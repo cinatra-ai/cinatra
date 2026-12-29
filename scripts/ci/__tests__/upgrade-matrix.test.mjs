@@ -74,13 +74,23 @@ describe("upgrade-matrix LIVE gate (the CI completeness/pin-drift check of recor
 const composeProfiles = (text) =>
   Object.values(parse(text)?.services ?? {}).flatMap((service) => service?.profiles ?? []);
 
+// A block of text that `cat` prints, and a message that one of the output commands
+// prints: its words in any quotes, and where they go if that is not the screen.
+const PRINTED_BLOCK = /^[ \t]*cat(?:[ \t]*>&2)?[ \t]*<<-?[ \t]*(["']?)(\w+)\1(?:[ \t]*>&2)?[ \t]*\n[\s\S]*?^[ \t]*\2[ \t]*$/gm;
+const MESSAGE =
+  /(?<=(?:^|[;&|(){]|\b(?:then|do|else))\s*)(?:info|warn|error|prompt|echo|printf)\b((?:[ \t]+|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\.|[^\s"'\\;&|<>()])*)([ \t]*1?>>?[ \t]*(?![&>]|"?\/dev\/)\S+|\|(?!\|))?/gm;
+
 // What the lines of a shell script do: without its comments, with continued
-// lines joined, and without the messages it prints.
+// lines joined, and without the messages it prints. A command inside a message
+// runs, so it stays; so does text that goes to a file or to another command.
 const shellCommands = (text) =>
   text
+    .replace(PRINTED_BLOCK, "")
     .replace(/"(?:\\[\s\S]|[^"\\])*"|'[^']*'|(^|\s)#.*/gm, (match, before) => (before === undefined ? match : before))
     .replace(/\\\n/g, " ")
-    .replace(/\b(?:info|warn|error|echo|printf)\s+(?:-\w+\s+)?"(?:\\[\s\S]|[^"\\])*"/g, "");
+    .replace(MESSAGE, (match, words, elsewhere) =>
+      elsewhere ? match : (words.match(/\$\([^)]*\)/g) ?? []).join(" "),
+    );
 
 // The profiles a shell script starts and the apps it waits for, by whole name.
 const startedAndAwaited = (text) => {
@@ -91,6 +101,10 @@ const startedAndAwaited = (text) => {
     ...[...commands.matchAll(/\bwait_for_app\s+["']?([\w.-]+)/g)].map((m) => m[1].toLowerCase()),
   ];
 };
+
+// The names Plane and Twenty had among core's services and volumes: they begin
+// with the app's name. A name that only holds the word ("control-plane") is not theirs.
+const demoNames = (names) => names.filter((name) => /^(cinatra-)?(plane|twenty)(-|$)/.test(name));
 
 describe("Plane and Twenty are not among the services core brings up (cinatra#5374)", () => {
   it("no service of the compose file and no pin of the matrix runs one of their images", () => {
@@ -103,7 +117,7 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
   it("core names no service, volume or profile of theirs", () => {
     const { services, topVolumes } = parseCompose(composeText);
     const names = [...Object.keys(services), ...topVolumes];
-    expect(names.filter((name) => /(^|-)(plane|twenty)(-|$)/.test(name))).toEqual([]);
+    expect(demoNames(names)).toEqual([]);
 
     const files = ["docker-compose.yml", "docker-compose.dev.yml", "docker-compose.exec.yml"];
     const profiles = files.flatMap((file) => composeProfiles(readFileSync(path.join(REPO_ROOT, file), "utf8")));
@@ -126,6 +140,32 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     expect(startedAndAwaited("up --profile twenty-other -d\n")).toEqual(["twenty-other"]);
     expect(startedAndAwaited('up \\\n  --profile a \\\n  --profile=twenty -d\nARGS="--profile plane"\n')).toEqual(["a", "twenty", "plane"]);
     expect(startedAndAwaited('COMPOSE_PROFILES=a,twenty up\nwait_for_app "Twenty" "http://localhost" 300\n')).toEqual(["a", "twenty", "twenty"]);
+  });
+
+  it.each([
+    ["in single quotes", "echo 'Removed --profile twenty'\n"],
+    ["in several parts", "printf '%s\\n' \"up --profile twenty\" 'or --profile plane' >&2\n"],
+    ["without quotes", "echo removed --profile twenty\n"],
+    ["after a condition", "if true; then warn 'no --profile twenty'; fi\n"],
+    ["as a block of text", "cat <<'EOF'\nIt's up --profile twenty no more\nEOF\n"],
+  ])("a message starts nothing: %s", (_form, message) => {
+    expect(startedAndAwaited(`${message}up --profile a\n`)).toEqual(["a"]);
+  });
+
+  it.each([
+    ["behind a message", "echo 'Up' && docker compose --profile twenty up\n"],
+    ["inside a message", 'info "Started: $(docker compose --profile twenty up -d)"\n'],
+    ["in a line written to a file", "printf 'COMPOSE_PROFILES=twenty\\n' >> .env\n"],
+    ["in a line given to another command", "echo 'COMPOSE_PROFILES=twenty' | tee -a .env\n"],
+    ["in a block written to a file", "cat > .env <<'EOF'\nCOMPOSE_PROFILES=twenty\nEOF\n"],
+  ])("a start next to a message is still read: %s", (_form, line) => {
+    expect(startedAndAwaited(line)).toEqual(["twenty"]);
+  });
+
+  it("their own names are refused, and a name that only holds the word is not", () => {
+    const own = ["plane", "plane-db", "cinatra-plane-uploads", "twenty-server", "cinatra-twenty-db"];
+    expect(demoNames(own)).toEqual(own);
+    expect(demoNames(["control-plane", "cinatra-control-plane", "exec-plane-worker", "planet"])).toEqual([]);
   });
 });
 
