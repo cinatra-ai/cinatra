@@ -257,14 +257,19 @@ describe("the installation an agent install writes its dependencies to", () => {
     expect(await targets({ installedRowId: "r2" })).toEqual([]);
   });
 
-  it("is the default installation at the scope when no row is named", async () => {
-    readRows.mockResolvedValue([
-      row("workspace", "locked", null, { ownerLevel: "workspace" }), row("image", "active", null, bundled), row("beside", "active", null, { isDefault: false }),
-      row("other", "active", "org-1"), row("old", "archived", null),
-    ]);
-    expect(await targets()).toEqual(["workspace"]);
-    expect(await targets({ organizationId: "org-1" })).toEqual(["other"]);
-    expect(await targets({ organizationId: "org-2" })).toEqual(["workspace"]);
+  it("is the installation in use when no row is named: the workspace's, the organization's, the platform's", async () => {
+    const rest = [
+      row("image", "active", null, bundled), row("beside", "active", null, { isDefault: false }),
+      row("old", "archived", null, { ownerLevel: "workspace" }),
+    ];
+    const [workspace, platform] = ["workspace", "platform"].map((ownerLevel) => row(ownerLevel, "active", null, { ownerLevel }));
+    // A locked installation of an organization stays when the workspace installs the package.
+    const own = row("own", "locked", "org-1");
+    readRows.mockResolvedValue([...rest, own, platform, workspace]);
+    for (const organizationId of [null, "org-1", "org-2"]) expect(await targets({ organizationId })).toEqual(["workspace"]);
+    readRows.mockResolvedValue([...rest, platform, own]);
+    expect(await targets({ organizationId: "org-1" })).toEqual(["own"]);
+    for (const organizationId of [null, "org-2"]) expect(await targets({ organizationId })).toEqual(["platform"]);
   });
 
   it("is never the installation of another organization", async () => {

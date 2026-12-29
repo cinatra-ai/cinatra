@@ -323,10 +323,10 @@ export type CanonicalEdgeTarget = {
  * caller's finalize seam against the pre-resolved targets.
  *
  * One installation is targeted, never every row of the package: the row named by
- * `installedRowId` at `organizationId`, or else the default installation at
- * `organizationId` (`null` = workspace and platform). Of several there, the one of
- * `owner` counts, and without a clear one the read refuses. An organization without one of
- * its own uses the one of the workspace, so an update that names no row writes there. A bundled copy is not a
+ * `installedRowId` at `organizationId`, or else the default installation in use there:
+ * the one of the workspace, then the one of the organization, then the one of the
+ * platform. Of several of an organization, the one of `owner` counts, and without a clear
+ * one the read refuses. A bundled copy is not a
  * target: its dependencies are those of the version in the image. ZERO rows is the
  * legitimate no-op (a direct agent install that never went through the dispatcher has
  * no canonical row).
@@ -341,14 +341,16 @@ export async function resolveLiveCanonicalEdgeTargets(input: {
   const live = (await readInstalledExtensionsByPackageName(input.packageName)).filter(
     (r) => r.status === "active" || r.status === "locked",
   );
-  const ownScope = live.filter((r) => (r.organizationId ?? null) === input.organizationId);
-  const installations = (candidates: typeof live) =>
-    candidates.filter((r) => r.isDefault !== false && !isStaticBundleAnchorSource(r.source));
-  let rows = input.installedRowId !== undefined
-    ? ownScope.filter((r) => r.id === input.installedRowId)
-    : installations(ownScope);
-  if (input.installedRowId === undefined && !rows.length) {
-    rows = installations(live.filter((r) => r.ownerLevel === "workspace"));
+  const at = (organizationId: string | null) => live.filter((r) => (r.organizationId ?? null) === organizationId);
+  let rows: typeof live;
+  if (input.installedRowId !== undefined) {
+    rows = at(input.organizationId).filter((r) => r.id === input.installedRowId);
+  } else {
+    const installation = (r: (typeof live)[number]) => r.isDefault !== false && !isStaticBundleAnchorSource(r.source);
+    const shared = at(null).filter(installation);
+    rows = shared.filter((r) => r.ownerLevel === "workspace");
+    if (!rows.length && input.organizationId !== null) rows = at(input.organizationId).filter(installation);
+    if (!rows.length) rows = shared;
   }
   if (rows.length > 1) {
     const { ownerLevel, ownerId = null } = input.owner ?? {};
