@@ -4,8 +4,7 @@ Agent authors declare only ``metadata.cinatra.contextSlots``; the loader
 injects the canonical 8-node context-resolution subflow at mount time from
 the single in-repo template (``context_subflow_template.json``) that versions
 together with the server routes it calls (/api/context-resolve,
-/api/context-finalize) and the server-side verifier
-(src/lib/artifacts/context-attestation.ts).
+/api/context-finalize).
 
 Replaces the hand-copied per-agent subflow (``context-<slotId>-subflow`` +
 the ``author-placed-context-resolution-for-<slotId>`` marker FlowNode) whose
@@ -37,9 +36,10 @@ Fail posture (converged with Codex, 2026-07-10):
     no start successors, consumer ambiguity, zero consumers) → mount error.
 
 All ids follow the EXISTING grammar (``context-<slotId>-subflow``,
-``context_<slotId>``, ``ctx-<slotId>-<kind>``): the runtime attestation
-minter signs the executing ApiCallStep's own id and, for a step injected
-into an embedded agent, the slot record of that agent (cinatra#5944).
+``context_<slotId>``, ``ctx-<slotId>-<kind>``): the runtime signs the executing
+ApiCallStep's own id and, for a step injected into an embedded agent, the slot
+record of that agent (cinatra#5944). For an author-placed step the server checks
+the marker in the flow stored for the run.
 """
 
 from __future__ import annotations

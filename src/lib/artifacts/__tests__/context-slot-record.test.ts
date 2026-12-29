@@ -6,6 +6,7 @@ import {
   computeContextAttestation,
   computeContextAttestationV2,
   evaluateContextAttestation,
+  parseInjectedContextNodeId,
 } from "../context-attestation";
 import { verifyContextRecord } from "../context-route-support";
 
@@ -94,4 +95,49 @@ it.each([
   ["different signed slot", { slotId: second.slotId }],
 ] as const)("refuses a correctly signed record with %s", (_, change) => {
   expect(verifyContextRecord({ ...valid, ...sign({ ...record, ...change }) }).ok).toBe(false);
+});
+
+it("refuses a correctly signed record on a node outside the step grammar", () => {
+  const other = "made-up-node";
+  const signature = createHmac("sha256", key)
+    .update(`v3\n${contextId}\n${other}\n${expiry}\n${valid.record}`)
+    .digest("hex");
+  expect(verifyContextRecord({ ...valid, nodeIdHeader: other, attestationHeader: `v3:${expiry}:${signature}` }))
+    .toMatchObject({ ok: false, code: "attestation_node_unrecognized" });
+});
+
+describe("parseInjectedContextNodeId", () => {
+  it("parses the three injected ApiNode kinds", () => {
+    expect(parseInjectedContextNodeId("ctx-ideaContext-resolve_context")).toEqual(
+      { slotId: "ideaContext", kind: "resolve" },
+    );
+    expect(
+      parseInjectedContextNodeId("ctx-ideaContext-finalize_interactive"),
+    ).toEqual({ slotId: "ideaContext", kind: "finalize" });
+    expect(
+      parseInjectedContextNodeId("ctx-ideaContext-finalize_autonomous"),
+    ).toEqual({ slotId: "ideaContext", kind: "finalize" });
+  });
+
+  it("keeps hyphenated slot ids intact (suffix match)", () => {
+    expect(
+      parseInjectedContextNodeId("ctx-a-b-c-resolve_context"),
+    ).toEqual({ slotId: "a-b-c", kind: "resolve" });
+  });
+
+  it("rejects non-context node kinds and malformed ids", () => {
+    for (const bad of [
+      "ctx-slot-start",
+      "ctx-slot-select_mode",
+      "ctx-slot-emit_context_payload",
+      "ctx-slot-context_select_gate",
+      "ctx-slot-end",
+      "ctx--resolve_context",
+      "context_slot",
+      "resolve_context",
+      "",
+    ]) {
+      expect(parseInjectedContextNodeId(bad)).toBeNull();
+    }
+  });
 });

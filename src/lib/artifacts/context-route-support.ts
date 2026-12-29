@@ -366,11 +366,11 @@ export function buildSelectionRows(input: {
 // ---------------------------------------------------------------------------
 // #822/#825 — compiled-workflow slot binding.
 //
-// Author-placed steps use the installed marker to bind their package.
+// Author-placed steps use the marker in the flow stored with the run to bind their package.
 // Ground truth (verified against blog-pipeline-agent's compiled cinatra/oas.json):
-// an orchestrator's installed OAS inlines each composed child's
-// context-resolution FlowNode carrying `metadata.cinatra.purpose ===
-// "author-placed-context-resolution-for-<slotId>"` INSIDE the child's subflow
+// an orchestrator's flow inlines each composed child's context-resolution
+// FlowNode, whose `metadata.cinatra.purpose` is the context marker for the slot
+// (author-placed, or injected by the loader at mount), INSIDE the child's subflow
 // DEFINITION (a Flow with an `id`), while the child's package identity lives on
 // the REFERENCING FlowNode (`subflow.$component_ref === <definition id>` plus
 // `metadata.cinatra.packageName`). Ownership therefore needs a two-pass join
@@ -401,12 +401,12 @@ function isFlowDefinition(node: Record<string, unknown>): boolean {
   );
 }
 
-/** Which child package does an ORCHESTRATOR'S OWN installed OAS bind to a
+/** Which child package does the flow of an ORCHESTRATOR'S run bind to a
  *  context slot?
  *
  *  Single recursive pass that collects both halves of a join:
- *   - the Flow definition ids whose subtree carries the author-placed
- *     context-resolution marker for `slotId`, and
+ *   - the Flow definition ids whose subtree carries a
+ *     context-resolution marker (of either family) for `slotId`, and
  *   - the `metadata.cinatra.packageName` of every FlowNode that references a
  *     definition via `subflow.$component_ref`.
  *  The slot's owner is the package that references a marked definition.
@@ -432,8 +432,8 @@ export function findBoundChildPackageForSlot(
     const rec = node as Record<string, unknown>;
     const cin = metadataCinatra(rec);
 
-    const marker = readContextMarker(rec);
-    if (marker?.slotId === slotId && marker.family === "author-placed" && enclosingDefinitionId) {
+    // Core's one reader of the marker (cinatra#5996).
+    if (enclosingDefinitionId && readContextMarker(rec)?.slotId === slotId) {
       markedDefinitionIds.add(enclosingDefinitionId);
     }
 
@@ -451,8 +451,7 @@ export function findBoundChildPackageForSlot(
       packageByDefinitionId.set(componentRef, set);
     }
 
-    const isDefinition = isFlowDefinition(rec);
-    const nextDefinitionId = isDefinition
+    const nextDefinitionId = isFlowDefinition(rec)
       ? (rec["id"] as string)
       : enclosingDefinitionId;
     for (const value of Object.values(rec)) walk(value, nextDefinitionId);

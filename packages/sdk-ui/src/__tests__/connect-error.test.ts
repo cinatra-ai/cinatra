@@ -57,3 +57,12 @@ describe("describeConnectError", () => {
     expect(describeConnectError("   ")).toBe("Authorization failed.");
   });
 });
+
+describe("the connect surfaces of ./connect", () => {
+  it("exports the connect button and the two connect cards", async () => {
+    const surface: Record<string, unknown> = await connect();
+    for (const name of ["UserConnectButton", "UserConnectCard", "ManagedApiCard"]) {
+      expect(typeof surface[name], name).toBe("function");
+    }
+  });
+});

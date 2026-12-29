@@ -22,10 +22,11 @@ import { readContextMarker, readContextMarkers } from "@cinatra-ai/agents/artifa
 // This module is intentionally dependency-light (node:crypto and the flow
 // grammar of @cinatra-ai/agents/artifact-binding) so it is unit-testable in
 // isolation. The IO caller (context-route-io.ts) supplies the
-// key, the trusted contextId, the request headers, and the run's installed OAS.
+// key, the trusted contextId, the request headers, and the flow stored with the run.
 //
-// v1/v2 bind the executing node to an installed author-placed marker.
-// v3 binds it to the embedded slot record verified in context-route-support.
+// v1/v2 bind the executing node to an author-placed marker in the flow stored
+// for the run. v3 binds it to the embedded slot record verified in
+// context-route-support.
 // ---------------------------------------------------------------------------
 
 export const CONTEXT_ATTESTATION_VERSION = "v1";
@@ -199,6 +200,7 @@ export function verifyContextAttestationSignatureV2(input: {
 //     and `ctx-<slotId>-finalize_interactive|autonomous` (→ context-finalize);
 //   - the OWNER marker is a FlowNode carrying
 //     `metadata.cinatra.purpose === "author-placed-context-resolution-for-<slotId>"`
+//     (or "loader-injected-", the step the loader adds at mount)
 //     whose `subflow.$component_ref` points at that context-resolution subflow def.
 //
 // So: enclosing-def(nodeId) === marker.subflow.$component_ref binds a context
@@ -206,7 +208,7 @@ export function verifyContextAttestationSignatureV2(input: {
 // ambiguous slots all fail closed.
 // ---------------------------------------------------------------------------
 
-// The copied-step audit checks both marker families through this export.
+// Re-exported for scripts/audit/copied-context-step-gate.mjs (cinatra#5941).
 export { readContextMarkers };
 
 /** ApiNode suffixes in the loader's context template. */
@@ -256,7 +258,10 @@ export type ContextNodeProvenance = {
   kind: ContextNodeKind;
 };
 
-/** Bind a unique context node to the slot marked on its enclosing flow. */
+/** Finds the slot and kind of an attested context step in the run's flow, from
+ *  the FlowNode that carries the context marker of either family. Null when the
+ *  node id is held twice, or not by a flow that the markers of exactly one slot
+ *  reference. The owner PACKAGE stays with findBoundChildPackageForSlot. */
 export function resolveContextNodeProvenance(
   oas: Record<string, unknown>,
   nodeId: string,
@@ -281,7 +286,7 @@ export function resolveContextNodeProvenance(
 
     // Owner marker → the context-resolution subflow def it references.
     const marker = readContextMarker(rec);
-    if (marker?.family === "author-placed" && marker.flowId !== null) {
+    if (marker && marker.flowId !== null) {
       const set = slotByContextDef.get(marker.flowId) ?? new Set<string>();
       set.add(marker.slotId);
       slotByContextDef.set(marker.flowId, set);
@@ -305,17 +310,13 @@ export function resolveContextNodeProvenance(
   walk(oas, null);
 
   const occ = occurrencesByNodeId.get(nodeId);
-  if (occ && occ.length === 1) {
-    // Legacy structural anchor: the node id exists in the installed bytes.
-    const { defId, kind } = occ[0];
-    if (!defId) return null;
-    const slots = slotByContextDef.get(defId);
-    // The enclosing def is not a single-slot marked context owner → fail closed.
-    if (!slots || slots.size !== 1) return null;
-    const slotId = [...slots][0];
-    return { slotId, kind };
-  }
-  return null;
+  if (occ?.length !== 1) return null; // missing or duplicated: fail closed
+  const { defId, kind } = occ[0];
+  if (!defId) return null;
+  const slots = slotByContextDef.get(defId);
+  // The enclosing def is not a single-slot marked context owner: fail closed.
+  if (!slots || slots.size !== 1) return null;
+  return { slotId: [...slots][0], kind };
 }
 
 // ---------------------------------------------------------------------------
@@ -353,7 +354,7 @@ export type ContextAttestationResult =
  *  failure is a 403-worthy fail-closed reason (the caller maps `code`/`message`
  *  to ContextRouteError). `contextId` MUST be the trusted x-cinatra-a2a-context-id
  *  binding (never a body value); `nodeIdHeader`/`attestationHeader` are the raw
- *  request header values; `runOas` is the run package's installed OAS.
+ *  request header values; `runOas` is the flow stored with the run.
  *
  *  A v2 attestation additionally carries a signed expiry: it is rejected once
  *  expired (past `expiry + skew`) or if its expiry is implausibly far in the
@@ -477,11 +478,6 @@ export function evaluateContextAttestation(input: {
     };
   }
   return legacyV1
-    ? {
-        ok: true,
-        slotId: prov.slotId,
-        kind: prov.kind,
-        legacyV1: true,
-      }
+    ? { ok: true, slotId: prov.slotId, kind: prov.kind, legacyV1: true }
     : { ok: true, slotId: prov.slotId, kind: prov.kind };
 }

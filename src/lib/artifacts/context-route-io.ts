@@ -20,10 +20,6 @@ import { resolveAgentRunMcpActor } from "@/lib/agent-run-actor-resolve";
 import { buildActorContextFromPrimitive } from "@/lib/authz/build-actor-context";
 import { resolveAssignmentScopeChain } from "@cinatra-ai/agents/effective-assigned-skills";
 import type { ActorContext } from "@/lib/authz/actor-context";
-import {
-  deriveOboCeilingChain,
-  oboCeilingContains,
-} from "@cinatra-ai/mcp-server/obo-ceiling";
 import { readTeamsForUser, readProjectGrantsForUser } from "@/lib/better-auth-db";
 import { resolveContextSlot } from "./context-resolver";
 import { captureSnapshotsForContextSlot } from "./object-content-snapshot";
@@ -166,22 +162,32 @@ export type DerivedContext = {
   verifiedSlots: AgentContextSlot[] | null;
 };
 
-/** #907 — enforce the per-node context-callback attestation on the composed-
- *  child path. Binds the callback to the ACTUALLY-EXECUTING context-resolution
- *  node (`nodeId` = the compiled `ctx-<slotId>-<kind>` ApiCallStep id the
- *  WayFlow runtime signs), so a composed child cannot resolve a SIBLING's slot
- *  by supplying the sibling's (package, slot) in the body.
- *
- *  Fails CLOSED via ContextRouteError(403) on: a missing trusted context-id
- *  binding, an unconfigured signing key, missing/malformed headers, a bad
- *  signature, an unrecognized/duplicated node (OAS provenance), or a slot/kind
- *  the attested node does not structurally own. `runOas` is the run package's
- *  own installed OAS (the trust root the #825 walk keys on). */
+async function readRunFlow(runId: string, orgId: string): Promise<Record<string, unknown>> {
+  const { readRunStepToolPolicy, RunStepToolPolicyRefusal } = await import("@cinatra-ai/agents/store");
+  const missing = new ContextRouteError(403, "run_flow_missing", "No valid flow bound to this run");
+  let source: string;
+  try {
+    source = (await readRunStepToolPolicy(runId, orgId)).source;
+  } catch (error) {
+    if (error instanceof RunStepToolPolicyRefusal) throw missing;
+    throw error;
+  }
+  let flow: unknown;
+  try {
+    flow = JSON.parse(source);
+  } catch {
+    throw missing;
+  }
+  if (!flow || typeof flow !== "object" || Array.isArray(flow)) throw missing;
+  return flow as Record<string, unknown>;
+}
+
+/** #907: checks that the calling step is a context step of the requested slot. */
 function enforceContextAttestation(input: {
   req: Request;
   attestationHeader: string | null;
   a2aContextId: string | null;
-  runOas: Record<string, unknown> | null;
+  runOas: Record<string, unknown>;
   slotId: string;
   expectedKind: ContextNodeKind;
 }): void {
@@ -268,9 +274,8 @@ export async function deriveContextRouteContext(
   //    3, and a token-selected run cross-checks it. Retiring the channel means it
   //    no longer SELECTS a run, not that it left the wire.
   //
-  //    Every first-party task carries a token: the worker dispatch and the host
-  //    content-editor dispatch mint one into the initial message, and each
-  //    RESUMED leg mints its own into the A2A message metadata (see
+  //    Every first-party task carries a token: the worker dispatch mints one into the
+  //    initial message, and each RESUMED leg mints its own into the A2A message metadata (see
   //    packages/agents/src/wayflow-run-token-carrier.ts). The resumed leg is the
   //    one that matters most here — the compiled context subflow interrupts at
   //    the HITL gate, so /api/context-finalize ALWAYS runs in a resumed task.
@@ -354,6 +359,13 @@ export async function deriveContextRouteContext(
       "parent run has no org/runBy — refusing unscoped context resolution",
     );
   }
+  if (!run.oboCeiling) {
+    throw new ContextRouteError(
+      403,
+      "run_scope_missing",
+      "parent run has no saved scope ceiling — refusing context resolution",
+    );
+  }
   // 3. Forged-body defense. The RUN's TEMPLATE package is the trust root
   //    (server-derived; an AgentRunRecord carries no packageName). A missing
   //    run package fails closed.
@@ -383,10 +395,10 @@ export async function deriveContextRouteContext(
     trustedSlotPackageName = body.parentPackageName; // matched the signed owner
     verifiedSlots = result.slots;
   } else if (body.parentPackageName !== runPackageName) {
-    // A placed step in an embedded copy that declares no slots uses v2. The run's installed
+    // A placed step in an embedded copy that declares no slots uses v2. The run's stored
     // flow must bind this slot to exactly the named package, and the signed step must be
     // that slot's marked step.
-    const runOas = await readInstalledOas(runPackageName);
+    const runOas = await readRunFlow(run.id, run.orgId);
     enforceContextAttestation({
       req,
       attestationHeader,
@@ -395,14 +407,14 @@ export async function deriveContextRouteContext(
       slotId: body.slotId,
       expectedKind,
     });
-    const boundChildPackage = runOas
-      ? findBoundChildPackageForSlot(runOas, body.slotId)
-      : null;
+    // #822: a child's slot is accepted only for the one package that the run's
+    // own flow binds to it.
+    const boundChildPackage = findBoundChildPackageForSlot(runOas, body.slotId);
     if (!boundChildPackage || boundChildPackage !== body.parentPackageName) {
       throw new ContextRouteError(
         403,
         "package_mismatch",
-        `parentPackageName '${body.parentPackageName}' is not the package bound to slot '${body.slotId}' by run package '${runPackageName}'`,
+        `parentPackageName '${body.parentPackageName}' is not the package bound to slot '${body.slotId}' by the flow of run package '${runPackageName}'`,
       );
     }
     trustedSlotPackageName = boundChildPackage;
@@ -445,25 +457,9 @@ export async function deriveContextRouteContext(
     },
   ) as unknown as ActorContext;
 
-  // Carry the agent's OBO scope-ceiling on this actor (same derivation as the
-  // bridge mint path). Re-derive from the run's LOCKED template anchor + project
-  // launch; prefer the run's PERSISTED chain when it contains the re-derived
-  // elements (superset-safe for composed-child parent elements), else the fresh
-  // derivation. A corrupt anchor derives null → no ceiling carried. No surface
-  // enforces it yet; this path attaches (never hard-fails on this internal
-  // context-resolution seam).
-  const recomputedCeiling = deriveOboCeilingChain({
-    ownerLevel: template?.ownerLevel ?? null,
-    ownerId: template?.ownerId ?? null,
-    orgId: run.orgId,
-    projectId: run.projectId,
-  });
-  if (recomputedCeiling) {
-    actor.oboCeiling =
-      run.oboCeiling && oboCeilingContains(run.oboCeiling, recomputedCeiling)
-        ? run.oboCeiling
-        : recomputedCeiling;
-  }
+  // The scopes saved with the run at its start, for a child run also when they
+  // were composed with those of its parent. None is derived here.
+  actor.oboCeiling = run.oboCeiling;
 
   // THE PERSONAL LAYER BELONGS TO A PERSON (cinatra#2815 S3, epic #2812).
   //

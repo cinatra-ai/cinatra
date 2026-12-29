@@ -15,7 +15,10 @@ checks its grammar.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -1765,3 +1768,167 @@ def test_3685_context_api_nodes_without_a_marker_are_untouched() -> None:
     out, report = inject_context_subflows(doc, "t")
     assert out is doc and report == []
     assert json.dumps(out) == text
+
+
+# ---------------------------------------------------------------------------
+# cinatra#6457 - a person's choice arrives through a step the author placed.
+#
+# The marker keeps the loader from adding a step of its own, so the placed step
+# must do the whole work: the run stops at its gate, and what the person picks
+# there reaches the step behind it. The real loader mounts the flow and the real
+# runtime runs it against a small HTTP server that stands for the application.
+# ---------------------------------------------------------------------------
+
+_PLACED_SLOT = "ideaContext"
+_PLACED_STEP = f"context_{_PLACED_SLOT}"
+_PLACED_GATE = f"ctx-{_PLACED_SLOT}-context_select_gate"
+_PICKED = {"artifactId": "picked-artifact", "representationRevisionId": "r1", "digest": "d1"}
+_OTHER = {"artifactId": "other-artifact", "representationRevisionId": "r2", "digest": "d2"}
+
+
+def _ref(cid: str) -> Dict[str, str]:
+    return {"$component_ref": cid}
+
+
+def _control(a: str, b: str) -> Dict[str, Any]:
+    return {"component_type": "ControlFlowEdge", "name": f"{a}_to_{b}", "from_node": _ref(a), "to_node": _ref(b)}
+
+
+def _data(a: str, out: str, b: str, into: str) -> Dict[str, Any]:
+    return {"component_type": "DataFlowEdge", "name": f"{a}_{out}_to_{b}_{into}", "source_node": _ref(a),
+            "source_output": out, "destination_node": _ref(b), "destination_input": into}
+
+
+def _placed_flow() -> Dict[str, Any]:
+    """start -> prepare -> the placed context step -> work -> end."""
+    doc = _slim_spec([_slot(_PLACED_SLOT)])
+    hand = _hand_authored()
+    refs = doc["$referenced_components"]
+    subflow = hand["subflow"]
+    refs[subflow["id"]] = subflow
+    refs[_PLACED_STEP] = {**hand["marker"], "inputs": subflow["inputs"], "outputs": subflow["outputs"]}
+    refs["prepare"] = {
+        "component_type": "ApiNode", "id": "prepare", "name": "Prepare",
+        "url": "{{CINATRA_BASE_URL}}/api/llm-bridge", "http_method": "POST",
+        "data": {"user": "prepare: {{ brief }}"},
+        "inputs": [{"title": "brief", "type": "string"}],
+        "outputs": [{"title": "prepared", "type": "string"}],
+    }
+    given = [{"title": t, "type": "string"} for t in ("brief", "parentRunId", "parentPackageName", "slotId")]
+    refs["start"]["inputs"] = given
+    doc["inputs"] = given
+    doc["nodes"] += [_ref("prepare"), _ref(_PLACED_STEP)]
+    doc["control_flow_connections"] = [
+        _control("start", "prepare"), _control("prepare", _PLACED_STEP), _control(_PLACED_STEP, "work"), _control("work", "end"),
+    ]
+    doc["data_flow_connections"] += [
+        _data("start", "brief", "prepare", "brief"),
+        *[_data("start", t, _PLACED_STEP, t) for t in ("parentRunId", "parentPackageName", "slotId")],
+        _data(_PLACED_STEP, "contextSlotBindings", "work", "contextSlotBindings"),
+    ]
+    return doc
+
+
+def _answer(path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """What the application answers. The binding is made from the body the flow sent, as the real route does."""
+    if path == "/api/context-resolve":
+        return {"candidates": [_PICKED, _OTHER], "selectedRefs": [], "plannedRefs": [_PICKED, _OTHER], "slotMeta": _slot(_PLACED_SLOT),
+                "selectionMode": "interactive", "resolutionMode": "accumulate", "allocationToken": "token-1"}
+    if path == "/api/context-finalize":
+        answer = json.loads(body["userResponse"])
+        return {"contextSlotBindings": [{"slotId": body["slotId"], "refs": answer["selectedRefs"]}]}
+    return {"prepared": "ready", "result": "done"}
+
+
+@pytest.fixture
+def application(monkeypatch):
+    calls: List[Any] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - the name http.server calls
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, body))
+            raw = json.dumps(_answer(self.path, body)).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("localhost", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base_url = f"http://localhost:{server.server_port}"
+    monkeypatch.setenv("CINATRA_BASE_URL", base_url)
+    yield base_url, calls
+    server.shutdown()
+    server.server_close()
+
+
+# red-first-pin: test_what_the_person_picks_in_a_placed_context_step_reaches_the_step_behind_it
+def test_what_the_person_picks_in_a_placed_context_step_reaches_the_step_behind_it(
+    application, monkeypatch, tmp_path
+):
+    pytest.importorskip("wayflowcore")
+    import agent_loader as al
+    from wayflowcore.agentserver.server import A2AServer  # type: ignore
+    from wayflowcore.agentspec import AgentSpecLoader  # type: ignore
+    from wayflowcore.executors.executionstatus import (  # type: ignore
+        FinishedStatus,
+        UserMessageRequestStatus,
+    )
+
+    # The loader's own start-up patch, undone after the test: a flow whose only pause is inside a step mounts.
+    monkeypatch.setattr(
+        A2AServer, "serve_agent", getattr(A2AServer.serve_agent, "__wrapped__", A2AServer.serve_agent)
+    )
+    al._patch_serve_agent_flow_validation()
+    base_url, calls = application
+    raw = json.dumps(_placed_flow()).encode("utf-8")
+    oas = tmp_path / "oas.json"
+    oas.write_bytes(raw)
+    mounted = al._mount_one_sync(
+        AgentSpecLoader(), "vendor", "placed", oas, hashlib.sha256(raw).hexdigest(), base_url
+    )
+    conversation = mounted.server.agent.start_conversation(inputs={
+        "brief": "b", "parentRunId": "run-1", "parentPackageName": "@example/made-up-agent", "slotId": _PLACED_SLOT,
+    })
+
+    # The run gets past the first step, looks up the context once, and stops at the placed step's gate.
+    status = conversation.execute()
+    assert isinstance(status, UserMessageRequestStatus)
+    assert al._find_yielding_step_id(status, conversation) == _PLACED_GATE
+    assert [path for path, _ in calls] == ["/api/llm-bridge", "/api/context-resolve"]
+    assert calls[1][1]["parentRunId"] == "run-1"
+    assert calls[1][1]["slotId"] == _PLACED_SLOT
+    offered = [m.content for m in conversation.get_messages() if "candidates" in (m.content or "")]
+    assert len(offered) == 1
+    assert json.loads(offered[0])["candidates"] == [_PICKED, _OTHER]
+
+    # The person picks one of the two.
+    pick = json.dumps({"slotId": _PLACED_SLOT, "resolutionMode": "accumulate", "selectedRefs": [_PICKED]})
+    conversation.append_user_message(pick)
+    assert isinstance(conversation.execute(), FinishedStatus)
+    assert [path for path, _ in calls[2:]] == ["/api/context-finalize", "/api/llm-bridge"]
+    finalized, worked = (body for _, body in calls[2:])
+    assert finalized["userResponse"] == pick
+    assert finalized["allocationToken"] == "token-1"
+    assert finalized["selectionMode"] == "interactive"
+    assert _PICKED["artifactId"] in worked["user"]
+    assert _OTHER["artifactId"] not in worked["user"]
+
+
+def test_stored_context_flow_matches_mount() -> None:
+    """The flow the host's route test reads is what the loader mounts, apart from
+    the screen of the select step: the fixture names a made-up one."""
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures" / "context_run_flow.json").read_text()
+    )
+    mounted, _ = inject_context_subflows(fixture["installed"], "composite")
+    step = mounted["$referenced_components"]["left"]["$referenced_components"][
+        "context-detail-subflow"
+    ]["$referenced_components"]["ctx-detail-context_select_gate"]
+    step["metadata"]["cinatra"]["renderer"] = "@example/picker:context-selector"
+    assert mounted == fixture["stored"]

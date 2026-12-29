@@ -47,6 +47,7 @@ import {
   contentDigest,
 } from "../schema-migration-gate.mjs";
 import { buildManifestUnion, readManifestUnion } from "../../../migrations/manifest-reader.mjs";
+import { dropContentAtBase, fixtureGit, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
@@ -2410,4 +2411,55 @@ test("the relocation pass never cancels WITHIN one file — an inline drop is un
   });
   assert.equal(r.verdict, "fail");
   assert.deepEqual(r.destructive.map((d) => d.rule), ["column-removed-from-ddl"]);
+});
+
+// ---------------------------------------------------------------------------
+// The gate's main program against a base in git (cinatra#7543): a file or folder
+// that is on the base and cannot be read ends the gate red; one that is not on
+// the base is absent. The head changes none of the base's files, so the diff
+// itself never reads the content that is missing.
+// ---------------------------------------------------------------------------
+
+const ON_BASE = [IN_SCOPE_FILE, LEAF_PATH, MIGRATION_MANIFEST_PATH, `${MIGRATION_FRAGMENT_DIR}/core__0001_first.json`];
+
+/** Runs the gate in a repository whose base holds `files`; `prepare` may take content out first. */
+function runInRepo(files, prepare = () => {}) {
+  const copied = ["scripts/audit/schema-migration-gate.mjs", "scripts/audit/lib/floor-base-guard.mjs", "migrations/manifest-reader.mjs"];
+  const { root, cleanup } = makeFloorRepo({
+    base: { ...Object.fromEntries(copied.map((p) => [p, readFileSync(join(REPO_ROOT, p), "utf8")])), ...files },
+    head: { "README.md": "head" },
+  });
+  try {
+    prepare(root);
+    const run = spawnSync(process.execPath, [join(root, "scripts/audit/schema-migration-gate.mjs")], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, SCHEMA_MIGRATION_BASE: "origin/main" },
+    });
+    return { status: run.status, out: `${run.stdout}${run.stderr}`, base: fixtureGit(root, ["rev-parse", "origin/main"]).trim() };
+  } finally {
+    cleanup();
+  }
+}
+
+const baseFiles = () => ({
+  [ON_BASE[0]]: LEAF_SPREAD_STORE,
+  [ON_BASE[1]]: "export function leafQueries() { return []; }\n",
+  [ON_BASE[2]]: { migrations: [] },
+  [ON_BASE[3]]: { seq: 1, name: "core__0001_first" },
+});
+
+for (const path of [...ON_BASE, MIGRATION_FRAGMENT_DIR]) {
+  test(`main program: ends red and names ${path} when it is on the base and cannot be read`, () => {
+    const r = runInRepo(baseFiles(), (root) => dropContentAtBase(root, path));
+    assert.match(r.out, new RegExp(`FAIL — ${path.replaceAll(".", "\\.")} cannot be read on the base "${r.base}"`));
+    assert.equal(r.status, 1);
+  });
+}
+
+// red-first-pin: main program: a file or folder that is not on the base is absent
+test("main program: a file or folder that is not on the base is absent", () => {
+  const r = runInRepo({});
+  assert.match(r.out, /OK — no in-scope core-store schema changes/);
+  assert.equal(r.status, 0);
 });
