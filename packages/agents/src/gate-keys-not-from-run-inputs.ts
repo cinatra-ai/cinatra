@@ -45,6 +45,13 @@ export const GATE_KEYS_NOT_FROM_RUN_INPUTS = "x-gate-keys-not-from-run-inputs";
  */
 export const GATE_OF_REVIEW_STEP = "x-gate-of-review-step";
 
+/**
+ * cinatra#7457: the gate node of a paused list step whose signed message `values.output` keeps. The host proved the node
+ * when the run paused and writes it into the stored record, so the list can be read as long as the record lives; the
+ * node's own claim is remembered for a few days only. `storedPauseSchema` is its only writer.
+ */
+export const GATE_SIGNED_CHOICE_NODE = "x-gate-signed-choice-node";
+
 /** The string entries of a list, or none when the value is not a list. */
 export function readKeyList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -116,6 +123,15 @@ const FIELD_ORDER = "x-declared-field-order";
 // jsonb keeps array order but reorders object keys.
 export function storeGateSchema(schema: Record<string, unknown>): Record<string, unknown> {
   return mapGateSchema(schema, true);
+}
+
+/**
+ * The schema of a pause as its record stores it. Both writers of that record use this, for every kind of pause: the list
+ * step comes from the host's own field beside the schema, and a schema that brings the key itself loses it.
+ */
+export function storedPauseSchema(pause: { inputSchema?: Record<string, unknown>; signedChoiceNode?: string }): Record<string, unknown> {
+  const schema = withoutKeys(storeGateSchema(pause.inputSchema ?? {}), [GATE_SIGNED_CHOICE_NODE]);
+  return pause.signedChoiceNode === undefined ? schema : { ...schema, [GATE_SIGNED_CHOICE_NODE]: pause.signedChoiceNode };
 }
 
 export function restoreGateSchema(schema: Record<string, unknown>): Record<string, unknown> {

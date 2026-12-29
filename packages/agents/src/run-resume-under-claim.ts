@@ -35,6 +35,8 @@ import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, ty
 import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
+import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { GATE_SIGNED_CHOICE_NODE } from "./gate-keys-not-from-run-inputs";
 import {
   CHOICE_STOP_RESUME_REFUSAL,
   DECISION_STOP_RESUME_REFUSAL,
@@ -53,6 +55,40 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const CHOICE_STEP_UNKNOWN_REFUSAL =
   "Choice answer rejected: the step this run waits at cannot be identified, so the answer cannot be checked against its choice. Start the run again.";
 
+type ChoiceRun = { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
+
+async function pausedChoiceSteps(run: ChoiceRun, templateSteps?: unknown) {
+  const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
+  if (bound) return (bound.approvalPolicy as { steps?: unknown }).steps;
+  if (templateSteps !== undefined || !run.templateId) return templateSteps;
+  return (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
+}
+
+async function verifiedPauseNode(run: ChoiceRun, taskId: string) {
+  const claim = await import("@cinatra-ai/a2a").then((a2a) => a2a.resolveWayflowGateNodeClaim(run.id, taskId)).catch(() => null);
+  return verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
+}
+
+const CHOICE_AUTO_READ_MIN_AGE_MS = 30_000;
+
+/** The list step whose signed message the pause's record keeps, as the host proved it when the run paused, or null. */
+function signedChoiceOf(gate: Awaited<ReturnType<typeof readDurableHitlGateForContinue>>) {
+  const node = gate?.inputSchema?.[GATE_SIGNED_CHOICE_NODE];
+  return typeof node === "string" && node !== "" ? { node, message: gate?.values?.output } : null;
+}
+
+/** Only an attested, empty list can ask the flow for another read. */
+export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templateSteps: unknown) {
+  const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
+  const signed = signedChoiceOf(gate);
+  if (!gate || !signed) return null;
+  const choice = readPausedStepChoice(await pausedChoiceSteps(run, templateSteps), { node: signed.node });
+  if (!choice?.declaration.retryValue) return null;
+  const age = Date.now() - Date.parse(gate.materializedAt);
+  if (!Number.isFinite(age) || age < CHOICE_AUTO_READ_MIN_AGE_MS) return null;
+  return readChoiceRows(signed.message, choice.declaration).state === "empty" ? choice.declaration.retryValue : null;
+}
+
 /**
  * cinatra#5290 — why an answer does not fit the choice the paused step declares,
  * as the text a refusal carries, or null. Shared by every road that answers a
@@ -67,10 +103,10 @@ export const CHOICE_STEP_UNKNOWN_REFUSAL =
  * logs a record it could not write), the pause may have shown a choice that
  * cannot be told now: the answer is refused, except at a context ask (core's
  * context step, which never shows a choice). A record that cannot be read
- * throws. The rows are those of the gate's own message, kept in its durable
- * values, and only when the verified node is the step's gate node (the pause's
- * own rule); else they are not known here, and the picks are checked against
- * the declaration only.
+ * throws. A pick is checked against the rows of the gate's signed message, which
+ * its record marks; a record without that message offered no row (the screen
+ * offers only Try again there), so no pick fits it. When the record is missing
+ * and the node is verified, the number of picks is checked, not the rows.
  *
  * `afterStop`: the resume of a stopped run, which answers whatever the run's
  * last task waits at. A task with no gate record never paused (a run stopped
@@ -80,7 +116,7 @@ export const CHOICE_STEP_UNKNOWN_REFUSAL =
  * sentence.
  */
 export async function choiceAnswerRefusalForPause(input: {
-  run: { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
+  run: ChoiceRun;
   taskId: string;
   /** The text the road sends into the flow. */
   resumeText: string;
@@ -92,18 +128,13 @@ export async function choiceAnswerRefusalForPause(input: {
   afterStop?: boolean;
 }): Promise<string | null> {
   const { run, taskId, resumeText, values } = input;
-  const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
-  const steps = bound
-    ? (bound.approvalPolicy as { steps?: unknown }).steps
-    : input.templateSteps !== undefined || !run.templateId
-      ? input.templateSteps
-      : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
+  const steps = await pausedChoiceSteps(run, input.templateSteps);
   const declaresAChoice = Array.isArray(steps) && steps.some((s) => (s as { choice?: unknown } | null)?.choice !== undefined);
   if (!declaresAChoice) return null;
   const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
   if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
-  const claim = await (async () => (await import("@cinatra-ai/a2a")).resolveWayflowGateNodeClaim(run.id, taskId))().catch(() => null);
-  const node = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
+  const signed = signedChoiceOf(gate);
+  const node = signed?.node ?? (await verifiedPauseNode(run, taskId));
   const recordedStep = gate?.values?.stepNumber;
   if (node === null && typeof recordedStep !== "number") {
     if (gate?.values && isContextSelectorInterruptPayload(gate.values)) return null;
@@ -114,12 +145,10 @@ export async function choiceAnswerRefusalForPause(input: {
     node !== null ? { node } : { stepNumber: recordedStep as number },
   );
   if (!choice) return null;
-  const gateValues = gate?.values;
-  const rowsFrom = choice.declaration.rowsFrom;
-  const rows =
-    node !== null && node === choice.gateNode && gateValues && Object.prototype.hasOwnProperty.call(gateValues, rowsFrom)
-      ? (gateValues[rowsFrom] ?? [])
-      : undefined;
+  const listed = readChoiceRows(signed?.message, choice.declaration);
+  // A record that holds no list offered none, so no pick fits. Without a record (the
+  // park only logs one it could not write) the rows on the screen cannot be told here.
+  const rows = listed.state === "rows" ? listed.rows : gate === null ? undefined : [];
   const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
   if (refusal === null) return null;
   return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;

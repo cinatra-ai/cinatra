@@ -39,7 +39,7 @@ const world = vi.hoisted(() => ({
   sent: [] as string[],
   answer: null as null | ((text: string) => unknown),
   // The gate records the park writes and the node claims it remembers, read back by the answer (cinatra#5290).
-  gates: {} as Record<string, { values?: Record<string, unknown> }>,
+  gates: {} as Record<string, { inputSchema?: Record<string, unknown>; values?: Record<string, unknown> }>,
   claims: {} as Record<string, unknown>,
 }));
 const publish = (name: "message" | "a2ui", payload: unknown) => {
@@ -55,6 +55,17 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
   readLatestAgUiInterrupt: vi.fn(async () =>
     world.stream.filter((e) => e.name === "message").map((e) => JSON.parse(e.data)).filter((e) => e.type === "INTERRUPT").at(-1) ?? null),
 }));
+/** The record of a pause as the real writer stores it. */
+async function storeGate(gate: Parameters<typeof import("../store").writeDurableHitlGateArtifact>[0]) {
+  const { writeDurableHitlGateArtifact } = await vi.importActual<typeof import("../store")>("../store");
+  await writeDurableHitlGateArtifact(gate, {
+    query: async (_text, row) => {
+      world.gates[gate.reviewTaskId] = { inputSchema: JSON.parse(row[3] as string), values: JSON.parse(row[4] as string) };
+      return [];
+    },
+  });
+}
+
 vi.mock("../store", () => {
   class RunTransitionError extends Error {
     constructor(readonly code: string, message: string) {
@@ -81,11 +92,12 @@ vi.mock("../store", () => {
       return { written: true };
     }),
     updateAgentRunA2AContextId: vi.fn(async () => undefined),
-    writeDurableHitlGateArtifact: vi.fn(async (gate: { reviewTaskId: string; values?: Record<string, unknown> }) => void (world.gates[gate.reviewTaskId] = gate)),
-    transitionRunStatus: vi.fn(async (_run: string, from: string, to: string) => {
+    writeDurableHitlGateArtifact: vi.fn((gate: Parameters<typeof storeGate>[0]) => storeGate(gate)),
+    transitionRunStatus: vi.fn(async (runId: string, from: AgentRunStatus, to: AgentRunStatus) => {
       if (world.run.status !== from) throw new RunTransitionError("stale_from_status", `the run is ${world.run.status}`);
       world.run.status = to;
       world.claimed = false;
+      await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: false });
     }),
   };
 });
@@ -112,7 +124,7 @@ vi.mock("../db", () => ({
 vi.mock("../agent-run-hitl-prompts", () => ({
   readDurableHitlGateForContinue: async (_run: string, reviewTaskId: string) => world.gates[reviewTaskId] ?? null,
   captureHitlPromptForContinue: vi.fn(async () => "prompt-1"),
-  recordSuccessfulContinue: async () => {},
+  recordSuccessfulContinue: vi.fn(async () => {}),
   writeDurableHitlGateArtifact: async () => undefined,
   continueBindingDigest: () => "",
   continueGateDigest: () => "",
@@ -148,6 +160,10 @@ vi.mock("../actions", () => ({
     const { approveReviewTaskInternal } = await import("../review-task-actions");
     await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3]);
   },
+  readListAgain: async (id: string) => {
+    const { approveReviewTaskInternal } = await import("../review-task-actions");
+    await approveReviewTaskInternal(id, "user-1", undefined, undefined, undefined, undefined, undefined, { readListAgain: true });
+  },
   rejectReviewTask: vi.fn(async () => undefined),
 }));
 
@@ -164,11 +180,19 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: 
 
 import { AgenticRunPanel } from "../agentic-run-panel";
 import { handleWayflowTaskState } from "../execution";
-import { approveReviewTask } from "../hitl-actions";
-import { captureHitlPromptForContinue } from "../agent-run-hitl-prompts";
+import { buildSchemaFieldGatePayload } from "../hitl-gate-submit";
+import { approveReviewTask, readListAgain } from "../hitl-actions";
+import { captureHitlPromptForContinue, recordSuccessfulContinue } from "../agent-run-hitl-prompts";
 import { __resetRegistryCacheForTests, compileOasAgentJson } from "../oas-compiler";
-import { CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
+import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
+import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
+import { dispatchRunWaitTransition, setRunWaitNotifier } from "../run-wait-notifier";
+import { choiceRetryPayload, CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
+import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { GATE_SIGNED_CHOICE_NODE } from "../gate-keys-not-from-run-inputs";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import type { AgentRunStatus } from "../run-status";
 import type { AgentRunRecord } from "../store";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -176,7 +200,21 @@ configure({ asyncUtilTimeout: 10_000 });
 type Case = { name: string; reads: unknown[]; pauses: Array<Record<string, unknown>> };
 type FlowDoc = {
   control_flow_connections: Array<{ from_node: { $component_ref: string }; to_node: { $component_ref: string }; from_branch?: string }>;
-  $referenced_components: Record<string, { mapping?: Record<string, string>; metadata?: { cinatra?: { choice?: Record<string, unknown> } } }>;
+  data_flow_connections: Array<{ destination_input: string }>;
+  $referenced_components: Record<string, {
+    mapping?: Record<string, string>;
+    inputs?: Array<{ title: string }>;
+    metadata?: { cinatra?: { choice?: Record<string, unknown>; inputMessageSchema?: Record<string, unknown> } };
+  }>;
+};
+type PauseOptions = {
+  rowsFrom?: string;
+  pendingApproval?: Record<string, unknown>;
+  runInputs?: Record<string, unknown>;
+  noHistory?: boolean;
+  schema?: Record<string, unknown>;
+  /** The stored steps, changed before the run pauses. */
+  steps?: (steps: Array<Record<string, unknown>>) => Array<Record<string, unknown>>;
 };
 const FIXTURE = path.resolve(__dirname, "fixtures/choice-retry-run.json");
 const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as { flow: FlowDoc; cases: Case[] };
@@ -187,7 +225,7 @@ const CTX = "ctx-q-1";
 const KEY = "attest-key-under-test";
 
 /** The runtime's stand-in: each read gives the case's next pause, and an answer takes the branch the document maps it to. */
-function serveFlow(doc: FlowDoc, pauses: Case["pauses"]) {
+function serveFlow(doc: FlowDoc, pauses: Case["pauses"], opts: PauseOptions) {
   const steps = { reads: 0 };
   const read = () => {
     const taskId = `task-${++steps.reads}`;
@@ -196,9 +234,10 @@ function serveFlow(doc: FlowDoc, pauses: Case["pauses"]) {
       id: taskId,
       contextId: CTX,
       status: { state: "input-required", message: { parts: [] } },
-      history: [{
+      ...(opts.pendingApproval ? { metadata: { pendingApproval: opts.pendingApproval } } : {}),
+      history: opts.noHistory ? [] : [{
         role: "agent",
-        parts: [{ kind: "text", text: JSON.stringify(pauses[steps.reads - 1]) }],
+        parts: steps.reads > pauses.length ? [] : [{ kind: "text", text: JSON.stringify(pauses[steps.reads - 1]) }],
         metadata: { cinatra_gate_node: { node: "pick_quill", attestation: `g1:${sig}` } },
       }],
     };
@@ -225,9 +264,17 @@ async function compile(doc: FlowDoc) {
 }
 
 /** Start a run of the fixture's flow, up to its first pause, and draw its panel. */
-async function startRun(name: string, opts: { declared?: boolean; pauses?: Case["pauses"] } = {}) {
+async function startRun(name: string, opts: PauseOptions & { declared?: boolean; pauses?: Case["pauses"]; mount?: boolean } = {}) {
   const doc = structuredClone(fixture.flow);
-  const choice = doc.$referenced_components.pick_quill!.metadata!.cinatra!.choice!;
+  const gate = doc.$referenced_components.pick_quill!;
+  const choice = gate.metadata!.cinatra!.choice!;
+  if (opts.rowsFrom) {
+    gate.inputs![0]!.title = opts.rowsFrom;
+    choice.rowsFrom = opts.rowsFrom;
+    doc.data_flow_connections.find((edge) => edge.destination_input === "candidates")!.destination_input = opts.rowsFrom;
+  }
+  if (opts.schema) gate.metadata!.cinatra!.inputMessageSchema = opts.schema;
+  if (opts.runInputs) world.run.inputParams = opts.runInputs;
   if (opts.declared === false) delete choice.retryValue;
   let compiled = await compile(doc);
   if (!compiled.ok && opts.declared !== false) {
@@ -239,11 +286,13 @@ async function startRun(name: string, opts: { declared?: boolean; pauses?: Case[
   expect(compiled.ok, compiled.ok ? "" : compiled.error).toBe(true);
   if (!compiled.ok) throw new Error("unreachable");
   world.policy = compiled.value.approvalPolicy;
-  const served = serveFlow(doc, opts.pauses ?? caseOf(name).pauses);
+  if (opts.steps) world.policy = { ...(world.policy as object), steps: opts.steps((world.policy as { steps: Array<Record<string, unknown>> }).steps) };
+  const served = serveFlow(doc, opts.pauses ?? caseOf(name).pauses, opts);
   await handleWayflowTaskState({
     authority: { orgId: "org-1", can: () => true }, runId: RUN,
     run: { ...world.run } as unknown as AgentRunRecord, fromStatus: "running", task: served.read() as never,
   });
+  if (opts.mount === false) return served;
   render(<AgenticRunPanel runId={RUN} initialStatus="pending_approval" initialError={null} initialMessages={[]} agUiEnabled templateId="tmpl-1" />);
   await waitFor(() => expect(region()?.querySelector('[role="alert"], [role="radio"]') ?? null, "the panel draws the first pause").not.toBeNull());
   return served;
@@ -433,5 +482,467 @@ describe("cinatra#6050: a run whose list read fails", () => {
     await settle();
     expect(world.sent).toEqual([JSON.stringify({ selected: [{ id: RETRY, title: "Odd" }] })]);
     expect(steps.reads).toBe(1);
+  });
+});
+
+describe("cinatra#7457: reading an empty list again", () => {
+  const empty = caseOf("empty").pauses[1]!;
+  const rows = caseOf("rows").pauses[1]!;
+  const failed = caseOf("rows").pauses[0]!;
+  const task = "wayflow-task-1";
+  const age = (id = task) => Object.assign(world.gates[id]!, { materializedAt: new Date(Date.now() - 30_000).toISOString() });
+
+  beforeEach(async () => {
+    vi.doMock("@/lib/artifacts/run-artifact-materializer", () => ({ materializeRunArtifacts: async () => [] }));
+    vi.doMock("../run-produced-review-hold", () => ({ holdRunForProducedReview: async () => ({ held: false, reason: "no-review" }) }));
+    vi.spyOn(await import("../run-send-fence"), "writeFencedHitlGateArtifact").mockImplementation(async (gate) => {
+      await storeGate(gate);
+      Object.assign(world.gates[gate.reviewTaskId]!, { materializedAt: new Date().toISOString() });
+    });
+    vi.spyOn(await import("../agent-hitl-screen-actions"), "getAgentHitlScreenStateAction").mockImplementation(async () => ({
+      state: "asking", runId: RUN, screenRef: null,
+      gate: {
+        reviewTaskId: `wayflow-${world.run.a2aTaskId}`, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+        inputSchema: { type: "object", properties: {} }, currentValues: { stepNumber: 1 }, fieldName: null,
+      },
+    }));
+  });
+  afterEach(() => {
+    vi.doUnmock("@/lib/artifacts/run-artifact-materializer");
+    vi.doUnmock("../run-produced-review-hold");
+    vi.restoreAllMocks();
+    setRunWaitNotifier(null);
+  });
+
+  async function pause(pauses: Case["pauses"], declared = true, opts: PauseOptions = {}) {
+    await startRun("empty", { ...opts, pauses, declared, mount: false });
+    Object.assign(world.gates[task]!, { materializedAt: new Date().toISOString() });
+    expect(world.run.status).toBe("pending_approval");
+  }
+
+  function open(chat = false, wireRef: string | null = "quills") {
+    const panel = <AgenticRunPanel runId={RUN} initialStatus="pending_approval" initialError={null} initialMessages={[]} agUiEnabled templateId="tmpl-1" />;
+    return render(chat ? (
+      <LifecycleCardSurfaceProvider host="chat_thread">
+        <AgentHitlScreenCard runId={RUN} wireRef={wireRef} />
+        {panel}
+      </LifecycleCardSurfaceProvider>
+    ) : panel);
+  }
+
+  const sources = [
+    { source: "ordinary", rowsFrom: "candidates" },
+    { source: "output", rowsFrom: "output" },
+    { source: "stepNumber", rowsFrom: "stepNumber" },
+    { source: "run input", rowsFrom: "candidates", runInputs: rows },
+    { source: "pending approval", rowsFrom: "candidates", pendingApproval: { candidates: [] } },
+  ];
+  const messages = [
+    { content: "rows", value: rows.candidates, expected: "rows" },
+    { content: "[]", value: [], expected: "empty" },
+    { content: "null", value: null, expected: "empty" },
+    { content: "missing", value: undefined, expected: "unread" },
+    { content: "text", value: "unreadable", expected: "unread" },
+  ];
+  const cases = sources.flatMap((source) => messages.flatMap((message) =>
+    ["screen", "automatic", "direct"].map((reader) => ({ ...source, ...message, reader })),
+  ));
+
+  it.each(cases)("$source / $content / $reader sees $expected", async (test) => {
+    const { rowsFrom, value, expected, reader } = test;
+    const message = value === undefined ? {} : { [rowsFrom]: value };
+    await pause([message, { [rowsFrom]: rows.candidates }], true, test);
+    const drawn = expected === "rows" ? "Swan" : expected === "empty" ? "No quill yet." : "This list could not be read.";
+    if (reader === "screen") {
+      open();
+      await waitFor(() => expect(region()?.textContent).toContain(drawn));
+      if (expected === "unread") expect(button("Try again")).toBeDefined();
+      return;
+    }
+    age();
+    const retry = expected === "empty";
+    if (reader === "direct") {
+      expect(await readListAgain(task)).toEqual({ ok: retry });
+    } else {
+      open();
+      await waitFor(() => expect(region()?.textContent).toContain(retry ? "Swan" : drawn));
+      await settle();
+    }
+    expect(world.sent).toEqual(retry ? [RETRY] : []);
+  });
+
+  it("shows a failed read and refuses pending approval alone without history", async () => {
+    await pause([], true, { noHistory: true, pendingApproval: { candidates: [] } });
+    expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
+    open();
+    await waitFor(() => expect(alertText()).toContain("This list could not be read."));
+    expect(button("Try again")).toBeDefined();
+    age();
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.sent).toEqual([]);
+    // No row was offered, so a pick sent past the screen is refused.
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    const selected = [{ id: "q-2", title: "Swan" }];
+    await expect(
+      approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) }),
+    ).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  it("takes the host's mark off a schema when the verified node has no message text", async () => {
+    await pause([], true, {
+      schema: { type: "object", [GATE_SIGNED_CHOICE_NODE]: "pick_quill" },
+      pendingApproval: { candidates: [] },
+    });
+    expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
+    age();
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.sent).toEqual([]);
+  });
+
+  it("refuses a message whose node verifies only after the pause", async () => {
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", "wrong-at-pause");
+    await pause([{ candidates: [] }, rows]);
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+    expect(world.claims["task-1"]).toBeDefined();
+    expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
+    age();
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.sent).toEqual([]);
+  });
+
+  it("reads an empty list again when the claim of its step is gone", async () => {
+    await pause([empty, rows]);
+    age();
+    world.claims = {};
+    expect(await readListAgain(task)).toEqual({ ok: true });
+    expect(world.sent).toEqual([RETRY]);
+  });
+
+  it.each(["the schema of the step", "the pending approval"])("takes the host's mark off %s when the pause is no list step", async (source) => {
+    // The step cannot be told when the run pauses, and its place names a step that is no list.
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", "wrong-at-pause");
+    const marked = { type: "object", [GATE_SIGNED_CHOICE_NODE]: "pick_quill" };
+    await pause([{ candidates: [] }, rows], true, {
+      ...(source === "the pending approval" ? { pendingApproval: marked } : {}),
+      steps: ([list]) => [
+        { stepNumber: 1, requiresApproval: true, firesRendererGate: true, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, ...(source === "the pending approval" ? {} : { inputMessageSchema: marked }) },
+        { ...list, stepNumber: 2, firesRendererGate: false },
+      ],
+    });
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+    expect(world.gates[task]?.inputSchema).toMatchObject({ type: "object" });
+    expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
+    age();
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.sent).toEqual([]);
+  });
+
+  it("draws the new rows in the chat when the return also read the screen between the two pauses", async () => {
+    const { getAgentHitlScreenStateAction } = await import("../agent-hitl-screen-actions");
+    const asking = vi.mocked(getAgentHitlScreenStateAction).getMockImplementation()!;
+    // As the server answers: a run that is not waiting asks nothing.
+    vi.mocked(getAgentHitlScreenStateAction).mockImplementation(async (input) =>
+      world.run.status === "pending_approval" ? asking(input) : { state: "none" } as never);
+    await pause([empty, rows]);
+    // With no signal of a waiting step the card reads once for each event and repeats nothing by itself.
+    open(true, null);
+    const card = () => document.querySelector('[data-lifecycle-card="agent_hitl_screen"] [data-a2ui-gate-surface]');
+    await waitFor(() => expect(card()?.textContent).toContain("No quill yet."));
+    age();
+    const branch = world.answer!;
+    let deliver!: () => void;
+    world.answer = (text) => new Promise((resolve) => { deliver = () => resolve(branch(text)); });
+    fireEvent.focus(window);
+    await waitFor(() => expect(world.run.status).toBe("running"));
+    fireEvent.focus(window);
+    await waitFor(() => expect(card(), "the list leaves the screen while the run works").toBeNull());
+    await act(async () => deliver());
+    await waitFor(() => expect(card()?.textContent ?? "").toContain("Swan"));
+  });
+
+  const approvePick = (selected: { id: string; title: string }[]) =>
+    approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) });
+  const answered = () => {
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+  };
+
+  it("reads no rows from a record without the signed choice marker", async () => {
+    await pause([{ candidates: rows.candidates }]);
+    delete world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE];
+    world.gates[task]!.values = { ...world.gates[task]!.values, candidates: rows.candidates };
+    answered();
+
+    await expect(approvePick([{ id: "q-2", title: "Swan" }])).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  it("checks picks against the signed rows when the node's claim can no longer be read", async () => {
+    await pause([{ candidates: rows.candidates }]);
+    delete world.claims["task-1"];
+    answered();
+
+    await expect(approvePick([{ id: "unknown", title: "Swan" }])).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+
+    // The fake claim stays held until a status transition.
+    world.claimed = false;
+    expect(await approvePick([{ id: "q-2", title: "Swan" }])).toEqual({ ok: true });
+  });
+
+  it.each(["unknown", "q-2"])("checks pick %s against the rows named output", async (id) => {
+    await pause([{ output: rows.candidates }], true, { rowsFrom: "output" });
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    const selected = [{ id, title: "Swan" }];
+    const userResponse = JSON.stringify({ selected });
+    const result = approveReviewTask(task, { approved: true, selected, userResponse });
+    if (id === "unknown") {
+      await expect(result).rejects.toThrow(/not one of the step's rows/);
+      expect(world.sent).toEqual([]);
+    } else {
+      expect(await result).toEqual({ ok: true });
+      expect(world.sent).toEqual([userResponse]);
+    }
+  });
+
+  it("refuses a pick when the signed message holds no readable list", async () => {
+    await pause([{ candidates: "unreadable" }]);
+    const selected = [{ id: "q-2", title: "Swan" }];
+    await expect(approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) })).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  const row = { id: "q-2", title: "Swan" };
+  it.each([
+    { name: "array", message: "[[]]", rowsFrom: "0", minSelected: 1 },
+    { name: "invalid JSON", message: "no JSON", rowsFrom: "candidates", minSelected: 1 },
+    { name: "too few rows", message: JSON.stringify({ candidates: [row] }), rowsFrom: "candidates", minSelected: 2 },
+    { name: "duplicate row", message: JSON.stringify({ candidates: [row, row] }), rowsFrom: "candidates", minSelected: 1 },
+  ])("readChoiceRows reports $name as unread", ({ message, rowsFrom, minSelected }) => {
+    expect(readChoiceRows(message, { rowsFrom, minSelected })).toEqual({ state: "unread" });
+  });
+
+  it.each(["chat", "run page"])("reload in the %s reads the new quill and sends the pick", async (host) => {
+    const pauses = [empty];
+    await pause(pauses);
+    const page = open(host === "chat");
+    await waitFor(() => expect(region()?.textContent).toContain("No quill yet."));
+    await settle();
+    expect(world.sent).toEqual([]);
+    page.unmount();
+    pauses.push(rows);
+    age();
+    open(host === "chat");
+    await waitFor(() => expect(region()?.textContent).toContain("Swan"));
+    if (host === "chat") expect(region()?.closest('[data-lifecycle-card="agent_hitl_screen"]')).toBeTruthy();
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
+    const branch = world.answer!;
+    world.answer = (text) => {
+      const next = branch(text) as { id: string };
+      return next.id === "task-done" ? { ...next, status: { state: "completed" } } : next;
+    };
+    fireEvent.click(region()!.querySelectorAll('[role="radio"]')[1]!);
+    await waitFor(() => expect(button("Continue")?.disabled).toBe(false));
+    fireEvent.click(button("Continue")!);
+    await waitFor(() => expect(world.run.status).toBe("completed"));
+    expect(world.sent).toEqual([RETRY, JSON.stringify({ selected: [{ id: "q-2", title: "Swan" }] })]);
+  });
+
+  it("a fresh empty pause waits for a return after thirty seconds", async () => {
+    await pause([{ candidates: [] }, empty, rows]);
+    age();
+    open();
+    await waitFor(() => expect(world.run.a2aTaskId).toBe("task-2"));
+    await settle();
+    fireEvent.focus(window);
+    await settle();
+    expect(world.sent).toEqual([RETRY]);
+    expect(region()?.textContent).toContain("No quill yet.");
+    age("wayflow-task-2");
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(region()?.textContent).toContain("Swan"));
+    expect(world.sent).toEqual([RETRY, RETRY]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("ignores focus during a send and after unmount, and leaves a failed request quiet", async () => {
+    await pause([empty, rows]);
+    age();
+    let fail!: (reason: Error) => void;
+    const pending = new Promise<void>((_, reject) => { fail = reject; });
+    const send = vi.spyOn(await import("../actions"), "readListAgain")
+      .mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(new Error("still offline"));
+    const page = open();
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    fireEvent.focus(window);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(send).toHaveBeenCalledTimes(1);
+    fail(new Error("offline"));
+    await settle();
+    expect(region()?.textContent).toContain("No quill yet.");
+    expect(toast.error).not.toHaveBeenCalled();
+    fireEvent.focus(window);
+    await settle();
+    expect(send).toHaveBeenCalledTimes(2);
+    page.unmount();
+    fireEvent.focus(window);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("two tabs sharing a pause get one read and a quiet refusal", async () => {
+    await pause([empty, rows]);
+    age();
+    const results = await Promise.all([readListAgain(task), readListAgain(task)]);
+    expect(world.sent).toEqual([RETRY]);
+    expect(results).toContainEqual({ ok: false });
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
+  });
+
+  it("a reader without approval rights leaves the empty gate open", async () => {
+    await pause([empty, rows]);
+    age();
+    const access = vi.spyOn(await import("../auth-policy"), "enforceRunAccess").mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("view only"));
+    const { approveReviewTaskInternal } = await import("../review-task-actions");
+    vi.spyOn(await import("../actions"), "readListAgain").mockImplementationOnce((id) =>
+      approveReviewTaskInternal(id, "viewer", undefined, undefined, null, { actorType: "human", source: "ui", userId: "viewer" }, undefined, { readListAgain: true }));
+    open();
+    await waitFor(() => expect(access.mock.calls.map((call) => call[2])).toEqual(["execute", "approveHitl"]));
+    await settle();
+    expect(region()?.textContent).toContain("No quill yet.");
+    expect(world.sent).toEqual([]);
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([rows, empty])("refuses a filled list or a step without retry %#", async (first) => {
+    await pause([first, rows], first === rows);
+    age();
+    open();
+    await waitFor(() => expect(region()?.textContent).toContain(first === rows ? "Swan" : "No quill yet."));
+    fireEvent.focus(window);
+    await settle();
+    expect(world.sent).toEqual([]);
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
+  });
+
+  it("an automatic read that returns no list draws the failed read with Try again", async () => {
+    await pause([empty, failed, rows]);
+    age();
+    open();
+    await waitFor(() => expect(alertText()).toContain("This list could not be read."));
+    expect(world.sent).toEqual([RETRY]);
+    await pressTryAgain();
+    await waitFor(() => expect(region()?.textContent).toContain("Swan"));
+    expect(world.sent).toEqual([RETRY, RETRY]);
+  });
+
+  it.each(["setup", "fresh", "unverified"])("refuses a %s gate before claiming it", async (kind) => {
+    await pause([empty, rows]);
+    if (kind !== "fresh") age();
+    if (kind === "unverified") delete world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE];
+    expect(await readListAgain(kind === "setup" ? `setup-${RUN}` : task)).toEqual({ ok: false });
+    expect((await import("../run-pause-claim")).claimPause).not.toHaveBeenCalled();
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
+    expect(world.sent).toEqual([]);
+  });
+
+  it("keeps both form fields on a normal answer", async () => {
+    await pause([empty]);
+    world.policy = { steps: [] };
+    const values = { readListAgain: true, choiceAutoRead: true };
+    const schema = { type: "object", properties: { readListAgain: { type: "boolean" }, choiceAutoRead: { type: "boolean" } } };
+    Object.assign(world.gates[task]!, { inputSchema: schema });
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    expect(await approveReviewTask(task, buildSchemaFieldGatePayload({ schema, next: values }))).toEqual({ ok: true });
+    expect(captureHitlPromptForContinue).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: values }));
+  });
+
+  function watchWait() {
+    const calls: string[] = [];
+    setRunWaitNotifier({
+      onLeaveHumanWait() { calls.push("leave"); },
+      onEnterHumanWait() { calls.push("enter"); },
+      onHumanWaitFailed() { calls.push("failed"); },
+    });
+    return calls;
+  }
+
+  it.each([
+    ["rows", rows], ["empty again", empty], ["failed list", failed], ["Try again", rows],
+  ] as const)("leaves and enters the wait for %s", async (kind, next) => {
+    const manual = kind === "Try again";
+    await pause([manual ? failed : empty, next]);
+    age();
+    const calls = watchWait();
+    const answer = world.answer!;
+    world.answer = text => {
+      expect(world.run.status).toBe("running");
+      expect(calls).toEqual(["leave"]);
+      return answer(text);
+    };
+    expect(await (manual ? approveReviewTask(task, choiceRetryPayload(RETRY)) : readListAgain(task))).toEqual({ ok: true });
+    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-2" });
+    expect(calls).toEqual(["leave", "enter"]);
+    expect(captureHitlPromptForContinue).toHaveBeenCalledTimes(manual ? 1 : 0);
+    expect(recordSuccessfulContinue).toHaveBeenCalledTimes(manual ? 1 : 0);
+  });
+
+  it("announces the next step when the flow waits at another node", async () => {
+    await pause([empty]);
+    age();
+    const calls = watchWait();
+    const node = "pick_ink";
+    const sig = createHmac("sha256", KEY).update(`g1\n${CTX}\ntask-2\n${node}`).digest("hex");
+    world.answer = () => ({
+      id: "task-2", contextId: CTX, status: { state: "input-required", message: { parts: [] } },
+      history: [{
+        role: "agent", parts: [{ kind: "text", text: "{}" }],
+        metadata: { cinatra_gate_node: { node, attestation: `g1:${sig}` } },
+      }],
+    });
+    expect(await readListAgain(task)).toEqual({ ok: true });
+    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-2" });
+    expect(calls).toEqual(["leave", "enter"]);
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
+  });
+
+  it("leaves the pause intact when the status change is rejected", async () => {
+    await pause([empty, rows]);
+    age();
+    const calls = watchWait();
+    vi.mocked((await import("../store")).transitionRunStatus).mockRejectedValueOnce(new Error("sender died"));
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-1" });
+    expect(calls).toEqual([]);
+    expect(world.sent).toEqual([]);
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
+  });
+
+  it.each(["completed", "failed", "send failed"])("matches an ordinary answer when %s", async (result) => {
+    const { settlePauseSend } = await import("../run-pause-claim");
+    async function resume(manual: boolean) {
+      setRunWaitNotifier(null);
+      world.run.status = "running";
+      await pause([manual ? failed : empty]);
+      age();
+      const calls = watchWait();
+      world.answer = () => {
+        if (result === "send failed") throw new Error("reply lost");
+        return { id: "task-done", contextId: CTX, status: { state: result, message: { parts: [] } }, history: [] };
+      };
+      vi.clearAllMocks();
+      const outcome = await (manual ? approveReviewTask(task, choiceRetryPayload(RETRY)).catch(() => ({ ok: false })) : readListAgain(task));
+      expect(outcome.ok).toBe(result !== "send failed");
+      expect(world.run.status).toBe(result === "send failed" ? "running" : result);
+      expect(settlePauseSend).toHaveBeenCalledTimes(1);
+      expect(captureHitlPromptForContinue).toHaveBeenCalledTimes(manual ? 1 : 0);
+      return { calls, settlement: vi.mocked(settlePauseSend).mock.calls[0]![2] };
+    }
+    const ordinary = await resume(true);
+    if (result === "send failed") expect(ordinary.settlement).toEqual({ sendFailed: true });
+    expect(await resume(false)).toEqual(ordinary);
   });
 });

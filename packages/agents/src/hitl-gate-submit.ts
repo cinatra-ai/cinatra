@@ -25,7 +25,7 @@ import {
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
-import { GATE_KEYS_NOT_FROM_RUN_INPUTS, GATE_OF_REVIEW_STEP } from "./gate-keys-not-from-run-inputs";
+import { GATE_KEYS_NOT_FROM_RUN_INPUTS, GATE_OF_REVIEW_STEP, GATE_SIGNED_CHOICE_NODE } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
 import { tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
@@ -1115,6 +1115,7 @@ const FORM_GATE_SCHEMA_KEYS: ReadonlySet<string> = new Set([
   "x-renderer",
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
   GATE_OF_REVIEW_STEP,
+  GATE_SIGNED_CHOICE_NODE,
 ]);
 
 /**

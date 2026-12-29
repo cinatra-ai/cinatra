@@ -615,6 +615,7 @@ import {
 // generic schema form's own reading of the gate.
 import { pausedStepSchema, readSchemaFieldGateForm } from "./hitl-gate-submit";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, HOST_TRANSPORT_KEYS, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
+import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
 // chunks to one output path (the same collision as #1507).
@@ -2904,25 +2905,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       pauseTemplate?.approvalPolicy?.steps,
       signedPauseNode !== null ? { node: signedPauseNode } : { stepNumber: wayflowStepNumber },
     );
-    // The choice's rows come ONLY from the gate's own message: the runtime
-    // renders a surfacing gate's inputs as its JSON message and signs the
-    // pausing node on it (docker/wayflow/agent_loader.py). Any other message,
-    // model text that looks alike included, gives no rows (the failed read).
-    // The template renders every falsy value as null: no rows.
-    const pauseChoiceRows: unknown = (() => {
-      if (!pauseChoice || historyText === undefined) return undefined;
-      if (signedPauseNode === null || signedPauseNode !== pauseChoice.gateNode) return undefined;
-      let gateMessage: unknown;
-      try {
-        gateMessage = JSON.parse(historyText);
-      } catch {
-        return undefined;
-      }
-      if (gateMessage === null || typeof gateMessage !== "object" || Array.isArray(gateMessage)) return undefined;
-      if (!Object.prototype.hasOwnProperty.call(gateMessage, pauseChoice.declaration.rowsFrom)) return undefined;
-      const value = (gateMessage as Record<string, unknown>)[pauseChoice.declaration.rowsFrom];
-      return value === null ? [] : value;
-    })();
+    const signedChoiceMessage = !!pauseChoice && signedPauseNode === pauseChoice.gateNode && historyText !== undefined;
     // ------------------------------------------------------------------------
     // cinatra#1796 (epic #1620 S13) — MARKED artifact-review gate: pin + route.
     //
@@ -3574,9 +3557,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           return;
         }
         if (pauseChoice) {
-          // cinatra#5666: a step that declares a choice also gets its surface,
-          // with the rows of the gate's own signed message (pauseChoiceRows).
-          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows: pauseChoiceRows });
+          const listed = readChoiceRows(signedChoiceMessage ? historyText : undefined, pauseChoice.declaration);
+          const rows = listed.state === "rows" ? listed.rows : listed.state === "empty" ? [] : undefined;
+          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows });
           return;
         }
         adapter.onInterrupt(
@@ -3596,6 +3579,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           reviewTaskId: artifact.reviewTaskId,
           xRenderer: artifact.xRenderer,
           inputSchema: artifact.schema,
+          ...(pauseChoice && signedChoiceMessage ? { signedChoiceNode: pauseChoice.gateNode } : {}),
           values: artifact.values,
           ...(artifact.fieldName ? { fieldName: artifact.fieldName } : {}),
         };

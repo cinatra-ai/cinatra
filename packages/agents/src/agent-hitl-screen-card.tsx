@@ -106,6 +106,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useInsertionEffect,
   useMemo,
   useRef,
@@ -142,7 +143,7 @@ import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, useGateBoxSlot, useGateFieldHold } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 import { toast } from "@/lib/cinatra-toast";
 import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
@@ -412,8 +413,9 @@ async function readHitlScreenThroughBroker(
 async function submitHitlScreenThroughBroker(input: {
   runId: string;
   reviewTaskId: string;
-  values: unknown;
-  fieldName: string | undefined;
+  readListAgain?: true;
+  values?: unknown;
+  fieldName?: string;
   auth: LifecycleCardAuth;
 }): Promise<boolean> {
   try {
@@ -423,7 +425,8 @@ async function submitHitlScreenThroughBroker(input: {
       body: JSON.stringify({
         runId: input.runId,
         reviewTaskId: input.reviewTaskId,
-        ...(input.values !== undefined ? { values: input.values } : {}),
+        readListAgain: input.readListAgain,
+        values: input.values,
         ...(input.fieldName !== undefined ? { fieldName: input.fieldName } : {}),
       }),
       credentials: input.auth.credentials,
@@ -1351,13 +1354,27 @@ export function AgentHitlScreenCard({
   const asking = hostSuppliesScreen || gate !== null;
 
   const submit = useCallback(
-    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void) => {
+    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void, automatic = false) => {
       if (!gate) return;
       // NO IDENTITY, NO REQUEST. A host that declares neither a cookie session
       // nor a credential has nothing to answer with, and firing either door
       // from it would be asking the server to guess who is calling. This is the
       // same silence the Continue's `blocked` state draws.
       if (!auth && !cookieSession) return;
+      if (automatic) {
+        const { reviewTaskId, xRenderer, fieldName } = gate;
+        const accepted = auth
+          ? await submitHitlScreenThroughBroker({ runId, reviewTaskId, readListAgain: true, auth })
+          : await readListAgain(reviewTaskId).then(result => result.ok, () => false);
+        if (!accepted) return;
+        // Also when the list has left the screen: the return to the window reads the screen too, and that read can find
+        // the run between its two pauses. Without this read the new rows would not be drawn.
+        const attempt = answeredRegister?.announceAnswered(runId, { reviewTaskId, xRenderer, fieldName });
+        answeredRegister?.acceptAnswered(attempt ?? null);
+        clearBufferOf(gateKey);
+        setReloadToken(n => n + 1);
+        return;
+      }
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit and on both doors.
       const payload = carryGateAnswer({
@@ -1569,7 +1586,7 @@ export function AgentHitlScreenCard({
           gate={gate}
           submitting={submitting}
           presentation={hitlFieldPresentationFor(host)}
-          onSend={(send) => submit(send.payload, undefined)}
+          onSend={(send) => submit(send.payload, undefined, undefined, send.automatic)}
         />
       );
     }
@@ -1708,16 +1725,21 @@ export type GateSurfaceGate = {
 /** The surface a paused step is drawn as; a form carries the step's form it was built from. */
 export type GateSurface = { kind: "choice"; frames: unknown } | { kind: "form"; frames: unknown; step: FormStep };
 
-/** The field names the latest whole data model of a surface's frames states, or null. */
-function formSurfaceNames(frames: unknown): unknown {
+function latestSurfaceModel(frames: unknown) {
   if (!Array.isArray(frames)) return null;
-  let names: unknown = null;
+  let data: Record<string, unknown> | null = null;
   for (const frame of frames as unknown[]) {
     const message = (frame as { message?: { updateDataModel?: { path?: unknown; value?: unknown } } } | null)?.message;
     const model = message?.updateDataModel;
-    if (model && (model.path === undefined || model.path === "/")) names = (model.value as { names?: unknown } | null)?.names ?? null;
+    if (model && (model.path === undefined || model.path === "/")) data = model.value as Record<string, unknown> | null;
   }
-  return names;
+  return data;
+}
+
+function emptyChoiceRetry(surface: GateSurface): string | null {
+  const data = surface.kind === "choice" ? latestSurfaceModel(surface.frames) : null;
+  return data?.read === "ok" && Array.isArray(data.rows) && data.rows.length === 0 &&
+    typeof data.retry === "string" && data.retry.length > 0 ? data.retry : null;
 }
 
 /**
@@ -1731,7 +1753,7 @@ function decisionFormOf(gate: GateSurfaceGate, frames: unknown): FormStep | null
   if (schema === undefined) return null;
   const step = readSchemaFieldGateForm({ schema, values: gate.values ?? gate.currentValues ?? {}, reviewTaskId: gate.reviewTaskId });
   if (step === null || !step.fields.some((f) => f.kind === "decision")) return null;
-  const names = formSurfaceNames(frames);
+  const names = latestSurfaceModel(frames)?.names;
   const same = Array.isArray(names) && names.length === step.fields.length && step.fields.every((f, i) => names[i] === f.name);
   return same ? step : null;
 }
@@ -1760,7 +1782,7 @@ export function selectGateSurface(args: {
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
-export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+export type GateSurfaceSend = { automatic?: boolean; payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
 
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
@@ -1862,6 +1884,29 @@ export function GateSurfaceMount({
 }) {
   const gateKey = hitlGateIdentityKey(gate);
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
+  const retry = emptyChoiceRetry(surface);
+  const reading = useRef(false);
+  const readAgain = useEffectEvent(async () => {
+    if (retry === null || submitting || blocked || reading.current) return;
+    reading.current = true;
+    try {
+      await onSend({ automatic: true, payload: {}, clearAttachmentsOnSuccess: false });
+    } finally {
+      reading.current = false;
+    }
+  });
+  useEffect(() => {
+    if (retry === null) return;
+    const focus = () => void readAgain();
+    const visible = () => { if (document.visibilityState === "visible") focus(); };
+    focus();
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [gateKey, retry]);
   return (
     <div
       className={HITL_FIELDS_REGION_CLASS[presentation]}

@@ -20,7 +20,16 @@ import { pauseClaimFake } from "./pause-claim-test-fake";
 import { RunTransitionError } from "../run-status";
 
 const row = vi.hoisted(() => ({ status: "pending_approval" as string }));
-const gate = vi.hoisted(() => ({ values: {} as Record<string, unknown>, node: null as string | null, absent: false }));
+// The record of the pause as the host writes it: the list step's signed message
+// (its rows) and the mark with the step's node. `marked: false` is a record without one.
+const gate = vi.hoisted(() => ({
+  values: {} as Record<string, unknown>,
+  node: null as string | null,
+  absent: false,
+  marked: true,
+  signedNode: "pick-quills",
+  rows: [] as Array<{ id: string; title: string }>,
+}));
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
@@ -41,8 +50,8 @@ vi.mock("../agent-run-hitl-prompts", () => ({
     runId,
     reviewTaskId,
     xRenderer: "@example/quill-flow:list",
-    inputSchema: { type: "object" },
-    values: gate.values,
+    inputSchema: { type: "object", ...(gate.marked ? { "x-gate-signed-choice-node": gate.signedNode } : {}) },
+    values: gate.marked ? { ...gate.values, output: JSON.stringify({ quills: gate.rows }) } : gate.values,
     materializedAt: new Date(0).toISOString(),
   }),
   captureHitlPromptForContinue: async () => "captured-prompt",
@@ -150,6 +159,11 @@ beforeEach(() => {
   gate.values = { stepNumber: 2 };
   gate.node = null;
   gate.absent = false;
+  gate.marked = true;
+  gate.rows = [
+    { id: "q1", title: "Quill one" },
+    { id: "q2", title: "Quill two" },
+  ];
   const run = {
     id: "run-5290",
     templateId: "tpl-5290",
@@ -214,20 +228,13 @@ describe("the approval road checks an answer against the paused step's declared 
   it("refuses a pick that is not one of the step's rows when the rows are known", async () => {
     useStep({ selection: "one", minSelected: 1 });
     gate.node = "pick-quills";
-    gate.values = { stepNumber: 2, quills: [{ id: "q1", title: "Quill one" }] };
+    gate.rows = [{ id: "q1", title: "Quill one" }];
     await expectRefused(answer([{ id: "q9", title: "Quill nine" }]), /not one of the step's rows/);
   });
 
   it("sends an answer that fits: the minimum met, and a known row", async () => {
     useStep({ selection: "several", minSelected: 2 });
     gate.node = "pick-quills";
-    gate.values = {
-      stepNumber: 2,
-      quills: [
-        { id: "q1", title: "Quill one" },
-        { id: "q2", title: "Quill two" },
-      ],
-    };
     await approveReviewTaskInternal(
       "wayflow-task-5290",
       "reader-a",
@@ -239,10 +246,11 @@ describe("the approval road checks an answer against the paused step's declared 
     expect(sendTask).toHaveBeenCalledTimes(1);
   });
 
-  it("with rows not known here, checks the count only", async () => {
+  it("with no signed message of the step, no pick fits", async () => {
     useStep({ selection: "one", minSelected: 1 });
-    await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id: "q9", title: "Quill nine" }]));
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    gate.marked = false;
+    gate.values = { stepNumber: 2, quills: [{ id: "q1", title: "Quill one" }] };
+    await expectRefused(answer([{ id: "q1", title: "Quill one" }]), /not one of the step's rows/);
   });
 
   it("refuses a plain approval with no picks when the step asks for at least one", async () => {
@@ -412,12 +420,14 @@ describe("a paused step that cannot be identified in a flow that declares a choi
 
   it("refuses when the node cannot be verified and the gate recorded no step number", async () => {
     useStep({ selection: "one", minSelected: 1 });
+    gate.marked = false;
     gate.values = {};
     await expectRefused({ approved: true }, /cannot be identified/);
   });
 
   it("admits an answer at a context ask, which never shows a choice", async () => {
     useStep({ selection: "one", minSelected: 1 });
+    gate.marked = false;
     gate.values = { slotMeta: { slotId: "slot-a", resolutionMode: "accumulate" }, candidates: [], selectedRefs: [] };
     await approveReviewTaskInternal("wayflow-task-5290", "reader-a", { approved: true });
     expect(sendTask).toHaveBeenCalledTimes(1);
@@ -428,5 +438,13 @@ describe("a paused step that cannot be identified in a flow that declares a choi
     gate.absent = true;
     gate.node = "pick-quills";
     await expectRefused({ approved: true }, /0 picked, the step asks for at least 1/);
+  });
+
+  it("with a missing record and a verified node, a pick goes on: the rows on the screen cannot be told here", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.absent = true;
+    gate.node = "pick-quills";
+    await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id: "q1", title: "Quill one" }]));
+    expect(sendTask).toHaveBeenCalledTimes(1);
   });
 });

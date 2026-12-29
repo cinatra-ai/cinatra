@@ -1,5 +1,5 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
-import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
+import { restoreGateSchema, storedPauseSchema } from "./gate-keys-not-from-run-inputs";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
@@ -2424,6 +2424,8 @@ export type DurableHitlGateArtifact = {
   readonly values: Record<string, unknown>;
   /** Setup-loop gates only — the single schema property the form writes back. */
   readonly fieldName?: string;
+  /** A list step only: its gate node, when the host proved it on the message `values.output` keeps (cinatra#7457). */
+  readonly signedChoiceNode?: string;
 };
 
 /** Minimal parameterized-query seam; tests inject a double. */
@@ -2482,7 +2484,7 @@ export async function writeDurableHitlGateArtifact(
       artifact.runId,
       artifact.reviewTaskId,
       artifact.xRenderer,
-      JSON.stringify(storeGateSchema(artifact.inputSchema ?? {})),
+      JSON.stringify(storedPauseSchema(artifact)),
       JSON.stringify(artifact.values ?? {}),
       artifact.fieldName ?? null,
       materializedAt,

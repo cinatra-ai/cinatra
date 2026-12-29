@@ -74,6 +74,7 @@ vi.mock("../run-name-actions", () => ({
 
 const hitlActions = vi.hoisted(() => ({
   approveReviewTask: vi.fn(async (..._args: unknown[]) => ({ ok: true as const })),
+  readListAgain: vi.fn(async () => ({ ok: false })),
 }));
 vi.mock("../hitl-actions", () => hitlActions);
 
@@ -132,12 +133,13 @@ function pausedStep(): Record<string, unknown> {
 }
 
 /** The choice surface the run published for the paused step, as the stream keeps it. */
-function publishedChoiceSurface(): Record<string, unknown> {
+function publishedChoiceSurface(empty = false): Record<string, unknown> {
   const surfaceId = a2uiGateSurfaceId(runId, reviewTaskId);
   const frames = translateChoiceGateToA2Ui({
     surfaceId,
     question: "Which quills?",
-    rows: [
+    retryValue: empty ? "read again" : undefined,
+    rows: empty ? [] : [
       { id: "row-a", title: "Quill one" },
       { id: "row-b", title: "Quill two" },
     ],
@@ -206,6 +208,14 @@ describe("OrchestratorStepperPanel - a paused step's choice surface (cinatra#626
     const sent = payload as Record<string, unknown>;
     expect(sent.approved).toBe(true);
     expect(sent.selected).toEqual([{ id: "row-b", title: "Quill two" }]);
+  });
+
+  it("reads an empty list on opening and keeps the same empty message when refused", async () => {
+    stream.surfaces = publishedChoiceSurface(true);
+    await mount();
+    await waitFor(() => expect(hitlActions.readListAgain).toHaveBeenCalledExactlyOnceWith(reviewTaskId));
+    expect(surfaceRegion()?.textContent).toBe("Which quills?Nothing to pick yet.Continue");
+    expect(continues()).toHaveLength(1);
   });
 
   it("a paused step with no published surface keeps its own screen", async () => {

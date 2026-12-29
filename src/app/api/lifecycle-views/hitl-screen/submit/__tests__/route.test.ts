@@ -145,6 +145,12 @@ describe("the grant", () => {
 });
 
 describe("the hand-off, and the binding it carries", () => {
+  it("passes a list read without values", async () => {
+    await POST(request({ runId: RUN_ID, reviewTaskId: "task-2930", readListAgain: true, values: { userResponse: "other" } }));
+    expect(submitAgentHitlScreenForActor).toHaveBeenCalledWith(expect.objectContaining({ readListAgain: true }));
+    expect(submitAgentHitlScreenForActor.mock.calls[0]![0].values).toBeUndefined();
+  });
+
   it("hands the run, the gate and the RESOLVED ACTOR to the shared submit core", async () => {
     const res = await POST(
       request({
