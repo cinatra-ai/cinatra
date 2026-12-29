@@ -297,6 +297,24 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     expect(await store.readAllowedRunEnd(runId, before.id)).toBeNull();
   });
 
+  it("cinatra#7708: a retry that failed before its call says nothing of the kind when an earlier attempt published", async () => {
+    const runId = await seedRun(`run-${randomUUID()}`, "running");
+    const before = await parkAt(runId, "post");
+    await store.decide(before.id, { from: "parked", to: "released", actor: "user-1" });
+    expect(await store.claimPublishCall(before.id, dbMod.db)).toBe(true);
+    await store.endPublishCall(before.id);
+    await setRun(runId, "failed");
+    expect(await store.readAllowedRunEnd(runId, before.id)).toBe("other");
+    await reset(runId, 0);
+    await setRun(runId, "running");
+    const again = await parkAt(runId, "post");
+    await store.decide(again.id, { from: "parked", to: "released", actor: "user-1" });
+    await setRun(runId, "failed");
+    // No call was started under the retry's own decision, but one was in the attempt before it.
+    expect(await store.readUnusedReleasedDecisionId(runId)).toBe(again.id);
+    expect(await store.readAllowedRunEnd(runId, again.id)).toBe("other");
+  });
+
   it("both readers answer the newest row: by created_at, then by id on a tie", async () => {
     const input = park();
     await seedRun(input.runId);
