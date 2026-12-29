@@ -456,7 +456,7 @@ async function stageTemplateLicense(input: PublishAgentPackageInput, config: Ver
   const manifest = (await isRegularFile(path.join(dir, "package.json"))) ? await readPackageManifest(dir) : null;
   if (manifest?.name !== name) throw new Error(`The source folder of ${name} has no package.json with this package name.`);
   const entry = manifest.license === null || manifest.license === "" ? undefined : manifest.license;
-  const licenseFiles = (await listLicenseFiles(dir, entry)).filter((file) => file !== ".spdx");
+  const licenseFiles = await listLicenseFiles(dir, entry);
   if (licenseFiles.length > 1) {
     throw new Error(`The source folder of ${name} holds more than one license file: ${licenseFiles.join(", ")}. Keep one.`);
   }
@@ -467,7 +467,7 @@ async function stageTemplateLicense(input: PublishAgentPackageInput, config: Ver
   const { BINARY_EXTS, scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
   if (file) {
     // Without an entry the header of the license file decides, and it is read under these names.
-    if (entry === undefined && !["LICENSE", "LICENSE.md", "COPYING"].includes(file)) {
+    if (entry === undefined && !["LICENSE", "LICENSE.md", "COPYING", ".spdx"].includes(file)) {
       throw new Error(`Without a license entry in package.json, name ${file} LICENSE, LICENSE.md or COPYING.`);
     }
     const generated = Object.keys(built.files).some((other) => other.toLowerCase() === file.toLowerCase());

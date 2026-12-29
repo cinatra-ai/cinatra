@@ -136,6 +136,12 @@ describe("cinatra#6986: the license of a package published from a stored templat
     expect((await received()).license).toBe("MIT");
   });
 
+  it("sends a .spdx file that states the license and has it judged", async () => {
+    await writeSource({}, { ".spdx": MIT });
+    await publish();
+    expect(await readFile(path.join((await received()).dir, ".spdx"), "utf8")).toBe(MIT);
+  });
+
   it("refuses two license files by name", async () => {
     await writeSource({ license: "MIT" }, { LICENSE: "Terms", COPYING: "Other terms" });
     await refused(/more than one license file: COPYING, LICENSE/);
@@ -171,6 +177,8 @@ describe("cinatra#6986: the license of a package published from a stored templat
     [{ license: "GPL-3.0-only" }, { LICENSE: "Terms" }, /copyleft/i],
     [{}, { "license.txt": GPL }, /name license\.txt LICENSE/],
     [{ license: "UNLICENSED" }, {}, /holds no license text/],
+    [{}, { ".spdx": GPL }, /copyleft/i],
+    [{}, { ".spdx": MIT, LICENSE: "Terms" }, /more than one license file: \.spdx, LICENSE/],
     [{ license: "SEE LICENSE IN README.md" }, { "README.md": "Terms" }, /cannot be sent as the license file/],
     [{ license: "SEE LICENSE IN terms.pdf" }, { "terms.pdf": "Terms" }, /cannot be sent as the license file/],
   ])("refuses %j with %j", async (manifest, files, reason) => {
