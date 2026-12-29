@@ -18,6 +18,10 @@ import {
   resolveUserContextForUserId,
 } from "@/lib/auth-session";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import {
+  buildThreadAssignmentScopeSnapshotText,
+  previewAssistantThreadAssignmentScopeText,
+} from "@/lib/assistant-thread-store";
 import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
 import { getCinatraAssistantRuntimeConfig } from "@/lib/assistant-runtime/cinatra-assistant-config";
 import { selectAdapterProvider } from "@/lib/assistant-runtime/model-routing";
@@ -236,12 +240,34 @@ function createRequestSnapshot() {
           }),
       );
     },
-    assignedSkillIds(agentId: string, sessionId: string): Promise<readonly string[]> {
+    assignedSkillIds(
+      agentId: string,
+      sessionId: string,
+      newThread: RoadInputs["newThread"],
+    ): Promise<readonly string[]> {
       return memoized(assignedSkills, JSON.stringify([agentId, sessionId]), async () => {
-        const { resolveAssistantAssignedSkillIds } = await import(
+        const { readThreadAssignmentScope, resolveAssistantAssignedSkillIds } = await import(
           "@/lib/assistant-assigned-skills-delivery"
         );
-        return resolveAssistantAssignedSkillIds({ agentId, sessionId });
+        return resolveAssistantAssignedSkillIds(
+          { agentId, sessionId },
+          {
+            // The turn freezes the scopes of a conversation that has none yet
+            // BEFORE it reads the assigned skills. The report derives the same
+            // scopes and writes nothing; frozen scopes always count.
+            readThreadScope: (threadId) => {
+              if (newThread) {
+                return {
+                  snapshot: buildThreadAssignmentScopeSnapshotText(newThread),
+                  orgId: newThread.orgId,
+                };
+              }
+              const scope = readThreadAssignmentScope(threadId);
+              if (!scope || scope.snapshot) return scope;
+              return { ...scope, snapshot: previewAssistantThreadAssignmentScopeText(threadId) };
+            },
+          },
+        );
       });
     },
   };
@@ -253,6 +279,8 @@ type RoadInputs = {
   platformRole: "platform_admin" | "member";
   sessionOrgId: string | null;
   sessionId: string;
+  /** What the turn creates the thread with, when it has no row yet. */
+  newThread?: { orgId: string | null; scopeActor: ActorContext };
 };
 
 /**
@@ -265,8 +293,8 @@ async function assembleRoad(
   runtimeConfig: Awaited<ReturnType<typeof getCinatraAssistantRuntimeConfig>>,
   road: RoadInputs,
 ): Promise<{ conversationOnly: boolean; tools: LlmTool[] }> {
-  // Both roads pass no `assistantId`, so the runtime uses the namespace.
-  const assistantAgentId = runtimeConfig.skillIdNamespace;
+  // The name the runtime asks under: the assistant's own package.
+  const assistantAgentId = runtimeConfig.assistantPackageName;
   const run = assembleAssistantTurnTools({
     provider: adapter.provider,
     defaultModel: adapter.defaultModel,
@@ -281,7 +309,7 @@ async function assembleRoad(
       sessionId: road.sessionId,
       requiredSkillIds: runtimeConfig.skillIds,
       resolveAssignedSkillIdsForSession: (sessionId) =>
-        snapshot.assignedSkillIds(assistantAgentId, sessionId),
+        snapshot.assignedSkillIds(assistantAgentId, sessionId, road.newThread),
     }),
     reads: snapshot.assemblyReads,
   });
@@ -449,6 +477,9 @@ async function answerManifest(
     platformRole: composerPlatformRole,
     sessionOrgId: composerOrgId,
     sessionId: threadId,
+    ...(threadAuthorization.needsStructuredRow
+      ? { newThread: { orgId: threadAuthorization.mirrorOrgId, scopeActor: composerActorContext } }
+      : {}),
   });
   const windowRoad = await assembleRoad(snapshot, adapter, runtimeConfig, {
     userId: windowActor.userId,

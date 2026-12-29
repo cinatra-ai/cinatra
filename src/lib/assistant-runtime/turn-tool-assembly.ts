@@ -248,19 +248,19 @@ export async function* assembleAssistantTurnTools(
     },
     input.injectionPorts,
   );
-  // The CINATRA assistant never truncates BY DESIGN: its bundle's SIZE
+  // The CINATRA assistant's own bundle never exceeds the cap: its SIZE
   // CONTRACT (cinatra-assistant-config.ts, pinned by its test) keeps the
-  // required set at 5 slugs — at most 7 — so 5 + the personal delta = 6 ≤ the
-  // hard cap of 8. This guard therefore exists for the OTHER configs that
-  // reach this runtime: an extension-declared assistant's `skillBundle` is
-  // schema-unbounded, and a drop the resolver recorded must reach an operator
-  // rather than vanish here.
+  // required set at no more than 7 slugs, which leaves room for the personal
+  // delta. The skills a person assigns share the same hard cap of 8 and come
+  // after the bundle, so they can be dropped, and an extension-declared
+  // assistant's `skillBundle` is schema-unbounded. A drop the resolver
+  // recorded must reach an operator rather than vanish here.
   const injectionDrops = injectedSkillDrops(injectedSkills);
   if (injectionDrops.length > 0) {
     console.error(
       `[assistant-runtime] the injection contract dropped ${injectionDrops.length} ` +
         `skill(s) for assistant "${input.assistantAgentId}" — its required bundle of ` +
-        `${input.skillIds.length} exceeds the hard cap of 8 per request: ` +
+        `${input.skillIds.length} and its assigned skills exceed the hard cap of 8 per request: ` +
         injectionDrops.map((d) => `${d.skillId} (${d.reason})`).join(", "),
     );
   }

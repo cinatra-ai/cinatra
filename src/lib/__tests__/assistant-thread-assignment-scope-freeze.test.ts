@@ -142,6 +142,14 @@ describe("the set-once freeze of a row this request did not create", () => {
       .mockReturnValue([{ rowCount: 1, rows: [] }]);
   }
 
+  it("names the row by the id exactly as it was given", () => {
+    seedRow({ owner_user_id: "user-1", org_id: "org-1" });
+    freezeAssistantThreadAssignmentScopeIfAbsent(" th1 ");
+    const ids = runPostgresQueriesSync.mock.calls.map((call) => call[0].queries[0].values[0]);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(new Set(ids)).toEqual(new Set([" th1 "]));
+  });
+
   it("derives the scopes from the row's own owner and organization", () => {
     seedRow({ owner_user_id: "owner-1", org_id: "org-A" });
     expect(freezeAssistantThreadAssignmentScopeIfAbsent("th1")).toBe(true);

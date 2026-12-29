@@ -1054,6 +1054,34 @@ export function bindThreadContainerIfUnbound(
   return verdict === "bindable" ? { kind: "raced" } : { kind: verdict };
 }
 
+/** The scopes the freeze derives for a row from its OWN creation-time columns. */
+function frozenScopeTextFromRow(row: {
+  owner_user_id?: string | null;
+  org_id?: string | null;
+}): string | null {
+  const ownerUserId = typeof row.owner_user_id === "string" ? row.owner_user_id.trim() : "";
+  return buildThreadAssignmentScopeSnapshotText({
+    orgId: row.org_id ?? null,
+    // No project, deliberately: see the freeze below.
+    scopeActor: ownerUserId
+      ? { principalType: "HumanUser", principalId: ownerUserId, teamIds: [] }
+      : null,
+  });
+}
+
+/**
+ * The scopes {@link freezeAssistantThreadAssignmentScopeIfAbsent} would write
+ * for this conversation, WITHOUT writing them (cinatra#7008): for a report that
+ * names what the next turn gets. Null when there is no such row or nothing to
+ * freeze. A caller asks only for a row that carries no frozen scopes.
+ */
+export function previewAssistantThreadAssignmentScopeText(threadId: string): string | null {
+  const thread = getAssistantThread(threadId);
+  return thread
+    ? frozenScopeTextFromRow({ owner_user_id: thread.ownerUserId, org_id: thread.orgId })
+    : null;
+}
+
 /**
  * Freeze a conversation's assignment scopes when the row carries none
  * (cinatra#2815 S3, epic #2812).
@@ -1089,8 +1117,8 @@ export function bindThreadContainerIfUnbound(
  * Returns true only when this call was the one that wrote.
  */
 export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): boolean {
-  const id = typeof threadId === "string" ? threadId.trim() : "";
-  if (id === "") return false;
+  // The id is used exactly as the caller checked it.
+  if (typeof threadId !== "string" || threadId === "") return false;
   try {
     ensurePostgresSchema();
     const schema = schemaIdent();
@@ -1101,7 +1129,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
           text: `SELECT owner_user_id, org_id
                  FROM "${schema}"."assistant_threads"
                  WHERE id = $1 AND assignment_scope_snapshot IS NULL`,
-          values: [id],
+          values: [threadId],
         },
       ],
     });
@@ -1109,14 +1137,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
       | { owner_user_id?: string | null; org_id?: string | null }
       | undefined;
     if (!row) return false;
-    const ownerUserId = typeof row.owner_user_id === "string" ? row.owner_user_id.trim() : "";
-    const snapshotText = buildThreadAssignmentScopeSnapshotText({
-      orgId: row.org_id ?? null,
-      // No project, deliberately: see above.
-      scopeActor: ownerUserId
-        ? { principalType: "HumanUser", principalId: ownerUserId, teamIds: [] }
-        : null,
-    });
+    const snapshotText = frozenScopeTextFromRow(row);
     if (snapshotText === null) return false;
     const [res] = runPostgresQueriesSync({
       connectionString: getPostgresConnectionString(),
@@ -1125,7 +1146,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
           text: `UPDATE "${schema}"."assistant_threads"
                  SET assignment_scope_snapshot = $2::jsonb
                  WHERE id = $1 AND assignment_scope_snapshot IS NULL`,
-          values: [id, snapshotText],
+          values: [threadId, snapshotText],
         },
       ],
     });

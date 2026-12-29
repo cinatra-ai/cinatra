@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => {
     resolveAssistantHandles: vi.fn(),
     lookupAssistantHandlesByIds: vi.fn(),
     createAssistantThread: vi.fn(),
+    freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
     getAssistantThread: vi.fn(),
     listAssistantThreadsForOrg: vi.fn(),
     listAssistantThreadsForOrgVisibleTo: vi.fn(),
@@ -58,7 +59,7 @@ const mocks = vi.hoisted(() => {
     xaddRunEvent: vi.fn(),
     readRecentRunEventsReverse: vi.fn(),
     expireRunStream: vi.fn(),
-    readAssistantConfigByPrincipalId: vi.fn(),
+    readAssistantRecordByPrincipalId: vi.fn(),
     isAssistantInCallerAudience: vi.fn(),
     cinatraConfig,
   };
@@ -70,6 +71,7 @@ vi.mock("@/lib/better-auth-db", () => ({
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   createAssistantThread: mocks.createAssistantThread,
+  freezeAssistantThreadAssignmentScopeIfAbsent: mocks.freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread: mocks.getAssistantThread,
   listAssistantThreadsForOrg: mocks.listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo: mocks.listAssistantThreadsForOrgVisibleTo,
@@ -96,7 +98,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 // P1.3: the template<->principal linked-config lookup behind the handle-generic
 // runtime binding (resolveTemplateLinkedAssistantConfig).
 vi.mock("@cinatra-ai/agents", () => ({
-  readAssistantConfigByPrincipalId: mocks.readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId: mocks.readAssistantRecordByPrincipalId,
 }));
 // cinatra#1875 W2 AC#6: the MCP audience closure. Mocked here (its own decision
 // is proven by assistant-audience-closure.test.ts); default-allow in beforeEach
@@ -209,6 +211,7 @@ beforeEach(() => {
     thread({ id: "thread-new", ...input }),
   );
   mocks.getCinatraAssistantRuntimeConfig.mockResolvedValue({
+    assistantPackageName: "@cinatra-ai/cinatra-assistant",
     skillIdNamespace: "@cinatra-ai/chat",
     skillIds: ["@cinatra-ai/chat:chat-assistant-core"],
     systemSkillId: "@cinatra-ai/chat:chat-assistant-core",
@@ -232,7 +235,7 @@ beforeEach(() => {
   // Default: no principal has a linked assistant template (the built-in Cinatra
   // handle then falls back to the reference config; every other principal fails
   // closed). Individual tests override for the linked-config / corrupt-config paths.
-  mocks.readAssistantConfigByPrincipalId.mockResolvedValue(null);
+  mocks.readAssistantRecordByPrincipalId.mockResolvedValue(null);
 });
 
 // ── registration + schema pin ────────────────────────────────────────────────
@@ -463,22 +466,25 @@ describe("runtime-config resolution", () => {
   });
 
   it("resolves the built-in Cinatra principal through the reference config when NO link is resolvable yet", async () => {
-    // readAssistantConfigByPrincipalId -> null (default) => kind:none => built-in fallback.
+    // readAssistantRecordByPrincipalId -> null (default) => kind:none => built-in fallback.
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
     expect(out.status).toBe("completed");
     expect(mocks.getCinatraAssistantRuntimeConfig).toHaveBeenCalledTimes(1);
   });
 
   it("P1.3 forward path: a NON-built-in principal with a valid LINKED config resolves (handle-generic, no reference fallback)", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockImplementation(async (id: string) =>
+    mocks.readAssistantRecordByPrincipalId.mockImplementation(async (id: string) =>
       id === HELPER_ID
-        ? JSON.stringify({
-            persona: "You are the Helper assistant.",
-            skillBundle: ["helper-core"],
-            allowedTools: [],
-            allowedAgents: [],
-            modelPrefs: {},
-          })
+        ? {
+            packageName: "@acme/helper-assistant",
+            assistantConfig: JSON.stringify({
+              persona: "You are the Helper assistant.",
+              skillBundle: ["helper-core"],
+              allowedTools: [],
+              allowedAgents: [],
+              modelPrefs: {},
+            }),
+          }
         : null,
     );
     const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
@@ -486,11 +492,21 @@ describe("runtime-config resolution", () => {
     // The linked config drove the turn — the Cinatra reference builder was NOT used.
     expect(mocks.getCinatraAssistantRuntimeConfig).not.toHaveBeenCalled();
     expect(mocks.runAssistantTurn).toHaveBeenCalledTimes(1);
+    // The turn runs under the assistant's OWN package and in its own thread:
+    // the two names its assigned skills are read by.
+    const [config, args] = mocks.runAssistantTurn.mock.calls[0];
+    expect(config.assistantPackageName).toBe("@acme/helper-assistant");
+    expect(args.sessionId).toBe(out.threadId);
   });
 
   it("a linked-but-CORRUPT sidecar fails CLOSED (NOT_FOUND) — never a silent reference fallback", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockImplementation(async (id: string) =>
-      id === HELPER_ID ? '{"persona":"x"}' /* missing required skillBundle => invalid */ : null,
+    mocks.readAssistantRecordByPrincipalId.mockImplementation(async (id: string) =>
+      id === HELPER_ID
+        ? {
+            packageName: "@acme/helper-assistant",
+            assistantConfig: '{"persona":"x"}' /* missing required skillBundle => invalid */,
+          }
+        : null,
     );
     const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
     expect(out.status).toBe("rejected");
@@ -523,6 +539,14 @@ describe("assistant_send", () => {
     const types = mocks.xaddRunEvent.mock.calls.map((c) => c[1].type);
     expect(types).toEqual(["user_message", "final_message"]);
     expect(mocks.expireRunStream).toHaveBeenCalledWith(out.runId);
+  });
+
+  it("creates no thread when the caller's teams cannot be read, and says nothing of the cause", async () => {
+    mocks.resolveUserContextForUserId.mockRejectedValue(new Error("secret store detail"));
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out.status).toBe("failed");
+    expect(JSON.stringify(out)).not.toContain("secret store detail");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
   });
 
   it("times out into status running + runId + streamRef, then STILL finalizes server-side", async () => {
