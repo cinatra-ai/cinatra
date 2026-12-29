@@ -637,12 +637,12 @@ receiver (`set.has.bind(set)`, `Set.prototype.has.call(set, "<name>")`) is not r
 assembled at run time (concatenation, a template with a substitution) is not a literal; a tag-named
 identity value and names outside the vendor set stay limits as before.
 
-Next stage: a named list or set (`PROVIDERS.has(x)`, following bindings), a short name held in a
-named constant and passed (`set.has(QUILL)`), other lookup methods (`.get`, `.find`, `.findIndex`,
-`.lastIndexOf`, `.every`, `.filter`), a short name as the argument of `.startsWith` or of a lookup
-function, the type position (`T["<name>"]`), object keys (a position rule first), the wrapped callee
-(`list.includes!("<name>")`, `(list.includes)("<name>")`) in the `.includes` readings of stages 5
-and 6, and the declared identity property of cinatra#5481.
+Read since by later rules: a short name handed to any call, the wrapped callee
+(`list.includes!("<name>")`) included, by `vendor-name-in-call-argument`; a list, a set or a constant
+at the top level of a file with a short name in it, by `vendor-name-in-permitted-value` and
+`vendor-name-in-module-constant`; object keys by stage 8 and the type position (`T["<name>"]`) by
+stage 9. Next stage: a list, a set or a constant inside a function, and the declared identity
+property of cinatra#5481.
 
 Stage 8 (cinatra#5481, stage 6, rule `vendor-short-name-key-in-core`) reads a vendor short name (the
 same derived set) as a key of an object literal that is a lookup table, in a product file of any
@@ -686,7 +686,8 @@ a wrapper on either object, a deeper level, a spread, an imported object, a comp
 assigned after the declaration), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
 vendor set are not read. A table whose key type is named against its meaning takes a disguise.
 
-Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
+Stage 9 reads the type position (`T["<name>"]`). Next stage: the declared identity property of
+cinatra#5481.
 
 Stage 9 (cinatra#5481, stage 7, rule `vendor-short-name-type-in-core`) reads a vendor short name (the
 same derived set) in a type position that picks or names one extension's entry, in a product file of
