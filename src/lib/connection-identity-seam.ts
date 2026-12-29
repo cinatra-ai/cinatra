@@ -83,9 +83,11 @@ import "@/lib/register-connection-ownership-readers";
  * its connector was disconnected, or a new key was refused. Asked BEFORE a save,
  * which writes a record again. A registration counts as left behind only when the
  * list of the connector's records was read and does not hold it. The reader asks
- * the database, not a cached copy, and throws on a fault or a broken value.
+ * the database, not a cached copy, and throws on a fault or a broken value. An
+ * external MCP server never has a saved record, so its registration is never one.
  */
 export async function findLeftRegistration(connectorKey: string, connectionId: string): Promise<string | null> {
+  if (connectorKey === EXTERNAL_MCP_CONNECTOR_KEY) return null;
   const row = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
   if (!row) return null;
   const stored = await readStoredConnectionRecords();

@@ -81,6 +81,7 @@ vi.mock("@/lib/auth-session", () => ({
 
 import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { findLeftRegistration } from "@/lib/connection-identity-seam";
+import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL } from "@/lib/connection-use-gate";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 
@@ -208,6 +209,16 @@ it("needs only the id of each entry to see that the saved record is missing", as
   state.stored = () => JSON.stringify({ connections: { [KEY]: [{ connectionId: "another" }, { connectionId: " " }] } });
   await connect();
   expect(live()).toEqual([["row-2", "admin-b"]]);
+});
+
+it("never takes over an external MCP server, which has no saved record while it works", async () => {
+  Object.assign(state.rows[0], { connector_key: "externalMcp", connector_package_id: EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL });
+  state.stored = () => JSON.stringify({ connections: { externalMcp: [] } });
+  state.user = "admin-b";
+  await gateway().saveNangoConnectionRecord("externalMcp", { connectionId: ID, providerConfigKey: "made-up-server" });
+  expect(state.saved).toEqual([ID]);
+  expect(live()).toEqual([["row-1", "admin-a"]]);
+  expect(logged).toHaveBeenCalledOnce();
 });
 
 it("leaves the former registration standing when the new one cannot be written", async () => {
