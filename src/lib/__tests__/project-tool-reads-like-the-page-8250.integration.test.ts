@@ -30,6 +30,8 @@ const seed = `
   CREATE TABLE cinatra.project_access (project_id text, role text, principal_level text,
     principal_id text, principal_user_id text, principal_team_id text, principal_org_id text);
   CREATE TABLE cinatra.project_co_owners (project_id text, user_id text, granted_by text, granted_at timestamptz DEFAULT now());
+  CREATE TABLE cinatra.role_grant (subject_user_id text, role text, scope_level text, scope_record_id text, org_id text,
+    granted_by text, granted_at timestamptz DEFAULT now(), expires_at timestamptz);
   INSERT INTO public."user" VALUES ('bea', 'user'), ('dan', 'user'), ('eve', 'user'), ('ada', 'admin'), ('cy', 'user');
   INSERT INTO public.member SELECT p, p, 'studio', CASE p WHEN 'eve' THEN 'admin' ELSE 'member' END FROM unnest(ARRAY['bea', 'dan', 'eve', 'ada', 'cy']) p;
   INSERT INTO public.member VALUES ('b2', 'bea', 'office', 'member'), ('a2', 'ada', 'office', 'member');
@@ -44,7 +46,9 @@ const seed = `
     ('co-owned', 'P', 'p', 'user', 'cy', 'studio', 'private'),
     ('discoverable', 'P', 'p', 'user', 'cy', 'studio', 'discoverable'),
     ('of-cy', 'P', 'p', 'user', 'cy', 'studio', 'private'),
-    ('of-office', 'P', 'p', 'organization', 'office', 'office', 'private');
+    ('of-office', 'P', 'p', 'organization', 'office', 'office', 'private'),
+    ('of-bea', 'P', 'p', 'user', 'bea', 'office', 'private'),
+    ('of-ada', 'P', 'p', 'user', 'ada', 'office', 'private');
   INSERT INTO cinatra.project_access VALUES
     ('shared-person', 'read', 'user', 'bea', 'bea', NULL, NULL),
     ('shared-team', 'read', 'team', 'art', NULL, 'art', NULL),
@@ -143,8 +147,13 @@ describe.skipIf(!enabled)("the project page and the project tool", () => {
   });
 
   it.each(["bea", "ada"])("the tool shows %s a project of the other organization only in a call made there", async (person) => {
-    expect(await throughTool(person, {}, ["of-office"])).toEqual([]);
-    expect(await throughTool(person, { orgId: "office" }, ["of-office"])).toEqual(["of-office"]);
+    const projects = ["of-office", `of-${person}`];
+    expect(await throughTool(person, {}, projects)).toEqual([]);
+    expect(await throughTool(person, { orgId: "office" }, projects)).toEqual(projects);
+  });
+
+  it.each(["bea", "cy"])("a caller recorded under %s, but not that person, is shown the project of the organization", async (person) => {
+    expect(await throughTool(person, { userIsCaller: false })).toEqual(["of-organization"]);
   });
 
   it.each(["dan", "ada"])("a run of %s limited to one project reads that project only", async (person) => {

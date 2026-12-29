@@ -36,6 +36,7 @@ const noRows = () => {
   const chain = { from: () => chain, innerJoin: () => chain, where: () => chain, orderBy: () => chain, limit: async () => [] };
   return chain;
 };
+vi.mock("@/lib/authz/role-grant-store", async (original) => ({ ...(await original<object>()), resolveEffectiveRoleNamesForUser: async () => [] }));
 vi.mock("@/lib/better-auth-db", async (original) => ({
   ...(await original<object>()),
   betterAuthDb: { select: noRows },

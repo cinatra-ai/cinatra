@@ -7,6 +7,7 @@ const world = vi.hoisted(() => ({ grants: vi.fn(), teams: vi.fn(), project: {} a
 vi.mock("@/lib/auth-session", async (original) => ({ ...(await original<object>()), getAuthSession: async () => null }));
 vi.mock("@/lib/projects-store-dao", async (original) => ({ ...(await original<object>()), readProjectById: async () => world.project }));
 vi.mock("@/lib/project-co-owners-store", async (original) => ({ ...(await original<object>()), readProjectCoOwners: async () => [] }));
+vi.mock("@/lib/authz/role-grant-store", async (original) => ({ ...(await original<object>()), resolveEffectiveRoleNamesForUser: async () => [] }));
 vi.mock("@/lib/better-auth-db", async (original) => ({
   ...(await original<object>()),
   readUserIsPlatformAdmin: async (user: string) => user === "ada",
@@ -63,7 +64,13 @@ describe.each(callers)("%s", (_name, userId, frame) => {
   it.each(["teams", "grants"] as const)("gets no answer when the %s cannot be read", async (failing) => {
     world.grants.mockResolvedValue([{ projectId: "project", effectiveRole: "read", accessSource: "user" }]);
     world[failing].mockRejectedValue(new Error("the database is away"));
-    await expect(read(userId, frame)).rejects.toThrow("the database is away");
+    await expect(read(userId, frame)).rejects.toThrow(/could not be read|the database is away/);
+  });
+
+  it.each(["teams", "grants"] as const)("gets no answer when the first read of the %s fails", async (failing) => {
+    world.grants.mockResolvedValue([{ projectId: "project", effectiveRole: "read", accessSource: "user" }]);
+    world[failing].mockRejectedValueOnce(new Error("the database is away"));
+    await expect(read(userId, frame)).rejects.toThrow(/could not be read|the database is away/);
   });
 });
 
@@ -73,6 +80,31 @@ it("a run reads the project that its limit names, and no other", async () => {
   await expect(read("bea", run("bea", limit("another")))).rejects.toMatchObject(hidden);
 });
 
-it("a person reads the own project", async () => {
+it("a person reads the own project, in its organization", async () => {
   expect(await read("cy")).toBe("project");
+  expect(await read("cy", run("cy", studio))).toBe("project");
+  for (const frame of [{}, chat("cy"), run("cy", studio)]) {
+    world.project = { ...world.project, organizationId: "office" };
+    await expect(read("cy", frame)).rejects.toMatchObject({ name: "AuthzError" });
+  }
+});
+
+describe("a caller that is not the person of the call", () => {
+  const notThePerson: Frame = { userIsCaller: false };
+
+  it("reads a project of the organization", async () => {
+    world.project = { ...world.project, ownerLevel: "organization", ownerId: "studio" };
+    expect(await read("cy", notThePerson)).toBe("project");
+  });
+
+  it("has neither the projects nor the grants of that person", async () => {
+    world.grants.mockResolvedValue([{ projectId: "project", effectiveRole: "read", accessSource: "user" }]);
+    await expect(read("cy", notThePerson)).rejects.toMatchObject(hidden);
+    await expect(read("bea", notThePerson)).rejects.toMatchObject(hidden);
+  });
+
+  it("reads no project of another organization", async () => {
+    world.project = { ...world.project, ownerLevel: "organization", ownerId: "office", organizationId: "office" };
+    await expect(read("cy", notThePerson)).rejects.toMatchObject(hidden);
+  });
 });
