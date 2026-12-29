@@ -11,6 +11,7 @@
     "scripts/audit/__tests__/lifecycle-content-gate.test.mjs": "cinatra#7909",
     "scripts/config/__tests__/generate-build-config.test.mjs": "cinatra#5323",
     "src/lib/__tests__/bridge-skill-set.test.ts": "cinatra#6457",
+    "src/lib/__tests__/connection-save-handlers.test.ts": "cinatra#5323",
     "src/lib/__tests__/optional-model-price-coverage-7621.test.ts": "cinatra#7621"
   },
   "machinery": {
