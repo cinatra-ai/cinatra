@@ -19,6 +19,7 @@ import {
   readDeclaredJsonTextMimes,
   resolveArtifactContentClass,
 } from "@/lib/artifacts/artifact-content-channel";
+import { GENERATED_ARTIFACT_RENDERERS } from "@/lib/generated/artifact-renderers";
 
 const FIXTURE_PACKAGE = "@fixture/declared-json-artifact";
 const FIXTURE_TYPE = `${FIXTURE_PACKAGE}:artifact`;
@@ -81,6 +82,17 @@ describe("declared JSON mimes of installed artifact types", () => {
     expect(
       resolveArtifactContentClass({ form: "file", mime: "application/vnd.fixture.other+json" }),
     ).toBeNull();
+  });
+
+  it("knows no package's own JSON form while no type that declares it is registered", () => {
+    const packageForms = [
+      ...new Set(Object.values(GENERATED_ARTIFACT_RENDERERS).flatMap((entry) => entry.representations)),
+    ].filter((mime) => isJsonDocumentMime(mime) && mime !== "application/json");
+    expect(packageForms.length).toBeGreaterThan(0);
+    const known = packageForms.filter(
+      (mime) => resolveArtifactContentClass({ form: "file", mime }) !== null,
+    );
+    expect(known).toEqual([]);
   });
 
   it("stops projecting the mime when its artifact type is removed", () => {

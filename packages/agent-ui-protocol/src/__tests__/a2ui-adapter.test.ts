@@ -200,7 +200,7 @@ describe("A2UiAdapter", () => {
       // The pause as the host builds it (cinatra#5951): the step's own message
       // in the values, its drawing hint on its own road in the schema.
       { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"], [GATE_DRAWING_HINT]: hint },
-      "@cinatra-ai/email-drafting-agent:output",
+      "@example/letter-draft-agent:output",
       { presentation: hint },
       "lg-run-1",
     );

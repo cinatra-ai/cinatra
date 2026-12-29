@@ -48,9 +48,9 @@ Each `skills/<name>/SKILL.md` also supplies the folder name.
 A linked `SKILL.md` counts when its target exists in the pinned commit.
 A link with a missing target does not count.
 
-The literal scan reads regular files under `src/` and `packages/` with the
-extensions `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`.
-It does not open excluded files. It skips these folders and files.
+The check reads regular files under `src/` and `packages/`. It reads source
+files (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`) and
+every `.json` file. Both scans skip these folders and trees.
 
 - At any depth, folders named `node_modules`, `.git`, `.next`, `.turbo`,
   `dist`, `build`, `coverage`, `__tests__`, `tests`, `__stubs__`, `__mocks__`,
@@ -58,16 +58,65 @@ It does not open excluded files. It skips these folders and files.
   A folder named `test` stays in scope.
 - The exact trees `src/lib/generated/`, `src/lib/authz/__generated__/`,
   `src/lib/object-history/__generated__/` and `src/app/design-fixtures/`.
+
+Only the source scan skips these files.
+
 - File names containing `.test.`, `.spec.`, `.fixture.` or `.stories.`,
   or starting with `vitest.` or `vite.config.`.
 - Files ending in `.d.ts`, `.d.mts` or `.d.cts`. The helper modules
   `fixtures`, `conformance-fixtures` and `testing` are also excluded with
   any of the listed source extensions.
 
-A file in this scope that does not parse fails the check.
+A file that fails to parse fails the check by name. The TypeScript parser
+reads JSON with comments, including `tsconfig.json`.
 
-A model id or skill name must match a whole string literal, a template
-without substitutions or a trimmed JSX text node. A quoted key counts.
+## What counts
+
+The check looks for model ids as whole words in these texts. A tagged template
+whose written text differs from its cooked text counts only as a whole text.
+CRLF line ends are read as LF.
+
+- String literals, including sentences, SQL, quoted keys and JSX attributes.
+- Templates without substitutions.
+- The fixed parts of a template with substitutions, as the table below says.
+- JSX text.
+- JSON keys and string values. JSON supplies model matches only.
+
+A letter, digit, underscore or hyphen on either side continues the word.
+Letters and digits include Unicode. A point continues the word only if
+the character beyond it is a letter or digit. So `example-5` counts in
+`Use example-5.`, `'example-5'` and `org/example-5`, but not in
+`example-5.5` or `example-5-mini`. A match that lies
+completely inside a longer one does not count. Matches that only overlap both
+count.
+
+Two occurrences in one sentence count twice. The report gives
+the line of each match, or the start of the piece if escapes change the text.
+The base and current files use the same rules.
+
+The TypeScript parser gives the fixed parts of a template with substitutions:
+the head, each middle and the tail. The check reads each part by itself, in an
+expression, a tagged template and a template type. An id at an edge where a
+substitution stands is no whole word, because the value can continue it. The
+same holds when only a point stands between them.
+
+| Text, with the declared id `example-5` | Outcome |
+|---|---|
+| Head: `` `Use example-5 or ${a}` `` | Reports the id. |
+| Middle: `` `${a} example-5 ${b}` `` | Reports the id. |
+| Tail: `` `${a}('example-5')` `` | Reports the id. |
+| Tagged template written as read: `` tag`Use example-5 or ${a}` `` | Reports the id. |
+| Template type: `` type X = `Use example-5 or ${string}` `` | Reports the id. |
+| Template inside a substitution: `` `${`Use example-5 or ${a}`}` `` | Reports the id. |
+| The edge without a substitution: `` `example-5 ${a}` ``, `` `${a} example-5` `` | Reports the id. |
+| The id in two parts of one template | Counts two, each with its line. |
+| A substitution touches the id: `` `example-5${a}` ``, `` `${a}example-5` ``, `` `${a}example-5${b}` `` | Ignores it. |
+| Only a point stands between them: `` `example-5.${a}` ``, `` `${a}.example-5` `` | Ignores it. |
+| Tagged template part written another way than read | Ignores it. |
+| An id of letters and digits alone in a part | Ignores it. |
+
+A skill name counts only as a whole string literal, a whole template
+without substitutions or a whole trimmed JSX text node. A quoted key counts.
 
 The job module is `src/lib/background-jobs-names.ts`. The check copies it
 into an empty folder and loads it alone from that copy.
@@ -76,9 +125,9 @@ Only the values of `BACKGROUND_JOB_NAMES` count as jobs.
 - The head's module is always read. A load error, a missing object or a
   value other than a string fails the check. Empty objects and blank
   strings are valid.
-- The base's module is read only when the list has a new skill entry
-  against a stage 2 base. The same faults then refuse the entry. Without
-  such an entry the base's module decides nothing.
+- The base's module is read only when the list has a new skill entry. The
+  same faults then refuse the entry. Without such an entry the base's module
+  decides nothing.
 
 The check reads core tool registrations separately from
 `src/lib/authz/__generated__/inventory.json`. It skips only rows marked `passthrough`.
@@ -124,7 +173,7 @@ model and skill scan. Each unlisted match fails the check.
 `core-declared-value-gate.recorded.json` records a count and an issue for
 each kind, file and value. For a tool, the value is its full name.
 
-The list must say `"stage": 2`. It may be empty.
+The list must say `"stage": 4`. It may be empty.
 Every match needs an entry with the exact count.
 Lower the count as matches disappear. Remove an entry only when its last
 match leaves the file. This holds even if the pack or declaration goes away.
@@ -139,9 +188,10 @@ valid base commit fails at this step. Next comes `origin/<branch>` from
 `GITHUB_BASE_REF`. Pull requests need a base. Other runs check the tree
 alone if no base is set.
 
-A base list without a stage counts as stage 1. Stage 1 allows and compares
-only model ids and tool prefixes. Stage 2 compares all four kinds.
-Other stages fail.
+The check compares only lists of the same stage. A base list of an earlier
+stage (or without one) was written under another reading of core, so its
+entries are not compared. The change that raises the stage writes the list new,
+and its review reads the entries it adds. A base list of a later stage fails.
 
 Git must confirm that both the gate and list were absent at introduction.
 If the list grew against the base, the base moved and the branch left the
@@ -149,7 +199,7 @@ list untouched, the check compares growth with the merge base. A merge
 group run always compares with its own base commit.
 
 Higher counts and new tool or persona entries fail. A new model entry or a new
-skill entry against stage 2 needs all of the following.
+skill entry needs all of the following.
 
 - The base file and both base locks must parse.
 - The same file must hold at least the recorded number of whole matches
@@ -166,9 +216,14 @@ the base comparison.
 
 ## Stated limits
 
-The literal scan excludes comments, unquoted property names and templates
-with substitutions. Only persona lines match inside longer text.
-The scan does not evaluate expressions.
+The check skips comments, regular expressions and unquoted property names.
+It does not assemble ids at run time, as in `"example-" + n` or
+`example-${n}`. In a template with substitutions it reads model ids only, and
+no id that touches a substitution. An id made of letters and digits alone
+counts only as a whole text after trimming.
+Skill names count only as a whole literal. Only persona lines also match inside
+longer text for that kind.
+
 The tool check covers only inventory registrations. A place can also
 appear in the border ledger.
 
@@ -180,8 +235,8 @@ can be ordinary words. The job module can import only Node's own modules,
 because it is loaded alone. Recurring schedule ids are not job names. A
 skill name that matches a whole job name belongs to core.
 
-Once a declaration is gone, the check does not follow a recorded value
-to another file.
+The check knows no ids that packs do not declare, except for recorded
+values in their recorded files.
 
 The shared readers refuse locks that pin no pack at all, an inventory
 without any core tool and a root `package.json` whose
@@ -194,7 +249,5 @@ check therefore compares the two pins, not the two manifests.
 
 ## Next stage
 
-- Read model ids inside longer text such as SQL statements (cinatra#5066).
-- Check model ids and skill names in templates with substitutions.
+- Check skill names in templates with substitutions.
 - Check persona lines in templates with substitutions.
-- Check core's JSON files.

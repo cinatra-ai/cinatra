@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { guardedExtensionImport } from "../extension-load-guard";
 
-const ABSENT_PKG = "@cinatra-ai/media-feeds-connector";
+const ABSENT_PKG = "@example/feed-source-connector";
 
 function absentLoader(specifier: string) {
   // A REAL guarded loader whose importer fails with a target-absent error —
@@ -40,13 +40,13 @@ describe("connector entry modules (loadConnectorModule)", () => {
   it("degrades an absent optional module to null (same as not-bundled) and keeps present modules loading", async () => {
     vi.doMock("@/lib/generated/extensions.server", () => ({
       GENERATED_CONNECTOR_ENTRY_MODULES: {
-        "media-feeds-connector": {
+        "feed-source-connector": {
           resolution: "guardedOptional",
           load: absentLoader(ABSENT_PKG),
         },
         "healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector", async () => ({
             ok: true,
           })),
         },
@@ -55,11 +55,11 @@ describe("connector entry modules (loadConnectorModule)", () => {
     const { loadConnectorModule, hasConnectorModule } = await import(
       "@/lib/connector-modules.server"
     );
-    expect(hasConnectorModule("media-feeds-connector")).toBe(true);
-    await expect(loadConnectorModule("media-feeds-connector")).resolves.toBeNull();
+    expect(hasConnectorModule("feed-source-connector")).toBe(true);
+    await expect(loadConnectorModule("feed-source-connector")).resolves.toBeNull();
     await expect(loadConnectorModule("healthy-connector")).resolves.toEqual({ ok: true });
     expect(console.warn).toHaveBeenCalledWith(
-      expect.stringContaining("media-feeds-connector"),
+      expect.stringContaining("feed-source-connector"),
     );
   });
 });
@@ -68,28 +68,28 @@ describe("connector MCP modules + primitive handlers", () => {
   it("skips the absent entry per slug and still registers the present one", async () => {
     vi.doMock("@/lib/generated/extensions.server", () => ({
       GENERATED_CONNECTOR_MCP_MODULES: {
-        "media-feeds-connector": {
+        "feed-source-connector": {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/mcp-module`),
           factory: "createMediaFeedsModule",
         },
         "healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/mcp-module", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/mcp-module", async () => ({
             createHealthyModule: () => ({ registerCapabilities: () => {} }),
           })),
           factory: "createHealthyModule",
         },
       },
       GENERATED_CONNECTOR_PRIMITIVE_HANDLERS: {
-        "media-feeds-connector": {
+        "feed-source-connector": {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/mcp-handlers`),
           factory: "createMediaFeedsPrimitiveHandlers",
         },
         "healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/mcp-handlers", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/mcp-handlers", async () => ({
             createHealthyPrimitiveHandlers: () => ({ healthy_tool: async () => "ok" }),
           })),
           factory: "createHealthyPrimitiveHandlers",
@@ -113,14 +113,14 @@ describe("external MCP toolboxes (loadExternalMcpToolboxBySlug)", () => {
   it("degrades an absent optional toolbox to null (registry path) instead of throwing", async () => {
     vi.doMock("@/lib/generated/extensions.server", () => ({
       GENERATED_EXTERNAL_MCP_TOOLBOXES: {
-        "media-feeds-connector": {
+        "feed-source-connector": {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/mcp-toolbox`),
           factory: "createMediaFeedsExternalMcpToolbox",
         },
         "healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/mcp-toolbox", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/mcp-toolbox", async () => ({
             createHealthyExternalMcpToolbox: () => ({ buildTools: () => [] }),
           })),
           factory: "createHealthyExternalMcpToolbox",
@@ -130,7 +130,7 @@ describe("external MCP toolboxes (loadExternalMcpToolboxBySlug)", () => {
     const { loadExternalMcpToolboxBySlug } = await import(
       "@/lib/external-mcp-toolbox-loader.server"
     );
-    await expect(loadExternalMcpToolboxBySlug("media-feeds-connector")).resolves.toBeNull();
+    await expect(loadExternalMcpToolboxBySlug("feed-source-connector")).resolves.toBeNull();
     const healthy = await loadExternalMcpToolboxBySlug("healthy-connector");
     expect(healthy).not.toBeNull();
     expect(typeof healthy?.buildTools).toBe("function");
@@ -155,9 +155,9 @@ describe("chat-widget catalog (resolveChatWidgetManifests)", () => {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/widgets`),
         },
-        "@cinatra-ai/healthy-connector": {
+        "@example/healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/widgets", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/widgets", async () => ({
             widgets: [],
           })),
         },
@@ -167,10 +167,10 @@ describe("chat-widget catalog (resolveChatWidgetManifests)", () => {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/widgets/manifest`),
         },
-        "@cinatra-ai/healthy-connector": {
+        "@example/healthy-connector": {
           resolution: "guardedOptional",
           load: guardedExtensionImport(
-            "@cinatra-ai/healthy-connector/widgets/manifest",
+            "@example/healthy-connector/widgets/manifest",
             async () => ({ manifest }),
           ),
         },
@@ -180,7 +180,7 @@ describe("chat-widget catalog (resolveChatWidgetManifests)", () => {
       readEffectiveStatusByPackageNames: async () =>
         new Map([
           [ABSENT_PKG, "active"],
-          ["@cinatra-ai/healthy-connector", "active"],
+          ["@example/healthy-connector", "active"],
         ]),
     }));
     const { resolveChatWidgetManifests } = await import("@/lib/chat-widget-catalog.server");
@@ -204,7 +204,7 @@ describe("static bundle loader (importServerEntry)", () => {
           sdkAbiRange: null,
         },
         {
-          packageName: "@cinatra-ai/healthy-connector",
+          packageName: "@example/healthy-connector",
           serverEntry: "./register",
           requestedHostPorts: [],
           sdkAbiRange: null,
@@ -215,9 +215,9 @@ describe("static bundle loader (importServerEntry)", () => {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/register`),
         },
-        "@cinatra-ai/healthy-connector": {
+        "@example/healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/register", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/register", async () => ({
             register: () => {},
           })),
         },
@@ -227,7 +227,7 @@ describe("static bundle loader (importServerEntry)", () => {
       readEffectiveStatusByPackageNames: async () =>
         new Map([
           [ABSENT_PKG, "active"],
-          ["@cinatra-ai/healthy-connector", "active"],
+          ["@example/healthy-connector", "active"],
         ]),
     }));
     vi.doMock("@/lib/static-bundle-lifecycle", () => ({
@@ -244,7 +244,7 @@ describe("static bundle loader (importServerEntry)", () => {
     const results = await loadStaticBundleExtensions();
     const absent = results.find((r) => r.packageName === ABSENT_PKG);
     const healthy = results.filter(
-      (r) => r.packageName === "@cinatra-ai/healthy-connector",
+      (r) => r.packageName === "@example/healthy-connector",
     );
     expect(absent?.status).toBe("failed");
     expect(healthy.some((r) => r.status === "registered")).toBe(true);
@@ -258,13 +258,13 @@ describe("connector setup/settings pages", () => {
   it("exposes entry.load so the dispatch surface can detect the degraded result (requires-rebuild path)", async () => {
     vi.doMock("@/lib/generated/connector-setup-pages", () => ({
       GENERATED_CONNECTOR_SETUP_PAGES: {
-        "media-feeds-connector": {
+        "feed-source-connector": {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/setup-page`),
         },
       },
       GENERATED_CONNECTOR_SETTINGS_PAGES: {
-        "media-feeds-connector": {
+        "feed-source-connector": {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/settings-page`),
         },
@@ -274,11 +274,11 @@ describe("connector setup/settings pages", () => {
       "@/lib/connector-setup-pages"
     );
     const { isDegradedExtensionLoad } = await import("@/lib/extension-load-guard");
-    const setupLoader = getConnectorSetupPageLoader("media-feeds-connector");
+    const setupLoader = getConnectorSetupPageLoader("feed-source-connector");
     expect(setupLoader).not.toBeNull();
     const mod = await setupLoader!();
     expect(isDegradedExtensionLoad(mod)).toBe(true);
-    const settingsLoader = getConnectorSettingsPageLoader("media-feeds-connector");
+    const settingsLoader = getConnectorSettingsPageLoader("feed-source-connector");
     const settingsMod = await settingsLoader!();
     expect(isDegradedExtensionLoad(settingsMod)).toBe(true);
     vi.doUnmock("@/lib/generated/connector-setup-pages");
