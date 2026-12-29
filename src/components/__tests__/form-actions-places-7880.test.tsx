@@ -19,6 +19,7 @@ vi.mock("../../../packages/metric-cost-api/src/actions", () => ({
   deleteLegacyCostAction: vi.fn(),
 }));
 
+import { PermissionsPanel } from "@cinatra-ai/sdk-ui/permissions-panel";
 import { DevelopmentLoggingSettingsPanel } from "@/components/development-logging-settings-panel";
 import { McpClientDetailManager, McpClientsDashboard } from "../../../packages/mcp-server/src/components/mcp-client-manager";
 import { McpConsentScreen } from "../../../packages/mcp-server/src/components/mcp-consent-screen";
@@ -77,6 +78,24 @@ describe("the main button is the last one of the shared row", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(rowOf("Save")).toEqual(["Cancel", "Save"]);
   });
+
+  it("the permissions panel", () => {
+    const done = async () => ({ ok: true }) as const;
+    render(
+      <PermissionsPanel
+        canEdit
+        initialPolicy={{ runListVisibility: ["owner"], runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: true }}
+        owner={{ userId: "u1", name: "Example Person", email: "person@app.example.test", image: null }}
+        coOwners={[]}
+        availableScopes={{ orgs: [], projects: [], canGrantWorkspace: true }}
+        currentUserId="u1"
+        allowSharing
+        selfRemoveRedirect="/"
+        actions={{ savePolicy: done, addCoOwner: done, removeCoOwner: done, searchCandidates: async () => ({ ok: true, results: [], hasMore: false }) }}
+      />,
+    );
+    expect(rowOf("Save changes")).toEqual(["Save changes"]);
+  });
 });
 
 describe("the logging settings", () => {
@@ -92,12 +111,16 @@ describe("the logging settings", () => {
     expect(rowOf("Save logging administration")).toEqual(["Delete all log entries", "Save logging administration"]);
   });
 
-  it("the Enter key saves: Save is the first submit button of its form", () => {
-    draw();
+  it("the Enter key saves: Save is the first submit button of its form", async () => {
+    const { action, clearAction } = draw();
     rowOf("Save logging administration");
     const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save logging administration" });
     const submits = [...document.querySelectorAll("button")].filter((button) => button.type === "submit" && button.form === save.form);
     expect(submits).toEqual([save]);
+    // What a browser does on Enter: the first submit button submits the form.
+    fireEvent.click(submits[0]!);
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(1));
+    expect(clearAction).not.toHaveBeenCalled();
   });
 
   it("Delete deletes and does not save", async () => {
