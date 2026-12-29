@@ -88,10 +88,14 @@ export function stripComments(text) {
  * their own manifests (`cinatra.mcpPrimitivePrefixes`, cinatra#5317). It takes the
  * connectors the catalog's lookups list too: kind connector with a setup page or
  * a schema-config surface. A connector without one is infrastructure whose prefix
- * another connector may carry. Exported for unit tests.
+ * another connector may carry. A short name (the part after the scope) is read as
+ * the catalog reads it (packages/connectors-catalog/src/descriptors.mjs): a hand
+ * entry keeps its own, and one that two connectors share belongs to neither.
+ * Exported for unit tests.
  */
 export function declaredConnectorPrefixes(extensionEntries, handPackageIds) {
-  const out = [];
+  const shortName = (packageName) => packageName.slice(packageName.lastIndexOf("/") + 1);
+  const connectors = new Map();
   for (const e of extensionEntries) {
     let pkg;
     try {
@@ -100,10 +104,18 @@ export function declaredConnectorPrefixes(extensionEntries, handPackageIds) {
       continue;
     }
     const c = pkg?.cinatra;
-    if (!pkg?.name || c?.kind !== "connector" || handPackageIds.has(pkg.name)) continue;
+    if (!pkg?.name || c?.kind !== "connector") continue;
     if (c.uiSurface !== "schema-config" && !existsSync(join(dirname(e.pkgPath), "src/setup-page.tsx"))) continue;
+    connectors.set(pkg.name, c);
+  }
+  const handNames = new Set([...handPackageIds].map(shortName));
+  const bearers = new Map();
+  for (const name of connectors.keys()) bearers.set(shortName(name), (bearers.get(shortName(name)) ?? 0) + 1);
+  const out = [];
+  for (const [packageName, c] of connectors) {
+    if (handNames.has(shortName(packageName)) || bearers.get(shortName(packageName)) > 1) continue;
     for (const prefix of Array.isArray(c.mcpPrimitivePrefixes) ? c.mcpPrimitivePrefixes : []) {
-      if (typeof prefix === "string" && prefix) out.push({ prefix, packageName: pkg.name });
+      if (typeof prefix === "string" && prefix) out.push({ prefix, packageName });
     }
   }
   return out;

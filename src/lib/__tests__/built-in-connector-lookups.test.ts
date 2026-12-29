@@ -178,14 +178,22 @@ describe("built-in connector lookups", () => {
     });
   });
 
-  it("keeps hand entries and omits new connectors with shared slugs", () => {
-    publish(manifest, declarations);
-    const hand = CONNECTOR_DESCRIPTORS[0];
-    const ids = [hand.packageId, `@one/${hand.slug}`, "@one/twin-connector", "@two/twin-connector"];
+  it("omits new connectors with shared slugs", () => {
+    const ids = ["@one/twin-connector", "@two/twin-connector"];
     publish(Object.fromEntries(ids.map((id) => [id, record(id, "Twin")])), {});
     expect(listConnectorDescriptors()).toEqual(CONNECTOR_DESCRIPTORS);
     expect(getConnectorDescriptorBySlug("twin-connector")).toBeUndefined();
-    expect(getConnectorDescriptorByPackageId(hand.packageId)).toEqual(hand);
+    for (const id of ids) expect(getConnectorDescriptorByPackageId(id)).toBeUndefined();
+  });
+
+  it("gives a hand entry's short name to no connector of another vendor", () => {
+    const hand = CONNECTOR_DESCRIPTORS[0];
+    const namesake = `@other/${hand.slug}`;
+    // Published alone: only the rule for a hand entry's short name can leave it out.
+    publish({ [namesake]: record(namesake, "Namesake") }, {});
+    expect(listConnectorDescriptors()).toEqual(CONNECTOR_DESCRIPTORS);
+    expect(getConnectorDescriptorByPackageId(namesake)).toBeUndefined();
+    expect(getConnectorDescriptorBySlug(hand.slug)).toEqual(hand);
   });
 
   it("the registry gives the setup address and chat lists the tool prefixes", async () => {

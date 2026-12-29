@@ -622,6 +622,34 @@ describe("declaredConnectorPrefixes — a connector without a hand entry declare
     ]);
     rmSync(tmp, { recursive: true, force: true });
   });
+
+  it("gives a short name to none when two connectors share it or a hand entry has it, as the catalog does", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "inv-prefix-slugs-"));
+    const entry = (scope, slug, prefix, surface) => {
+      const dir = join(tmp, scope, slug);
+      mkdirSync(dir, { recursive: true });
+      const pkgPath = join(dir, "package.json");
+      const cinatra = { kind: "connector", mcpPrimitivePrefixes: [prefix], ...surface };
+      writeFileSync(pkgPath, JSON.stringify({ name: `@${scope}/${slug}`, cinatra }));
+      return { pkgPath };
+    };
+    const form = { uiSurface: "schema-config" };
+    const entries = [
+      entry("one", "twin-connector", "one_twin_", form),
+      entry("two", "twin-connector", "two_twin_", form),
+      entry("other", "listed-connector", "other_listed_", form),
+      entry("made-up", "lamp-connector", "lamp_", form),
+      // No setup surface: the catalog does not list it, so it takes no name.
+      entry("two", "lamp-connector", "two_lamp_", {}),
+    ];
+    const read = inventory.declaredConnectorPrefixes;
+    // red-first-expect: expected 'undefined' to be 'function'
+    expect(typeof read).toBe("function");
+    expect(read(entries, new Set(["@made-up/listed-connector"]))).toEqual([
+      { prefix: "lamp_", packageName: "@made-up/lamp-connector" },
+    ]);
+    rmSync(tmp, { recursive: true, force: true });
+  });
 });
 
 // Facade-primitive overrides are DERIVED from extension manifests
