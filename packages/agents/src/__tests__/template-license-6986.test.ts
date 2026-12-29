@@ -149,14 +149,20 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     await unchanged();
   });
 
+  /** The files that were opened, read or copied, by any of these roads. */
+  function sourceReads() {
+    const spies = (["open", "readFile", "copyFile", "cp"] as const).map((road) => vi.spyOn(fs, road));
+    return () => spies.flatMap((spy) => spy.mock.calls.map((call) => String(call[0])));
+  }
+
   // red-first-pin: ignores an SPDX header when the entry is undefined
   // red-first-pin: ignores an SPDX header when the entry is null
   // red-first-pin: ignores an SPDX header when the entry is ""
   it.each([undefined, null, ""])("ignores an SPDX header when the entry is %j", async (license) => {
     const dir = await writeSource({ license }, { LICENSE: "SPDX-License-Identifier: MIT\n" });
-    const opens = vi.spyOn(fs, "open");
+    const reads = sourceReads();
     await unchanged();
-    expect(opens.mock.calls.map(([file]) => file)).not.toContain(path.join(dir, "LICENSE"));
+    expect(reads()).not.toContain(path.join(dir, "LICENSE"));
   });
 
   // red-first-pin: ignores another package with the same slug
@@ -232,9 +238,9 @@ describe("cinatra#6986: the license of a package built from a stored template", 
 
   it.each(["TERMS.txt", "package-lock.json", "@terms.txt", "README.md"])("refuses SEE LICENSE IN %s, a name that is not carried, without opening it", async (named) => {
     const dir = await writeSource({ license: `SEE LICENSE IN ${named}` }, { [named]: "Lantern terms.", LICENSE: "Other" });
-    const opens = vi.spyOn(fs, "open");
+    const reads = sourceReads();
     expect(await refused(/license text.*missing/i)).not.toContain(named);
-    expect(opens.mock.calls.map(([file]) => file)).not.toContain(path.join(dir, named));
+    expect(reads()).not.toContain(path.join(dir, named));
   });
 
   it("refuses UNLICENSED without license text", async () => {
@@ -477,6 +483,34 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(answer).toBe("package.json is not a regular file.");
     expect(sent).toEqual([]);
   }, 15_000);
+
+  it.each(["slug", "vendor"])("refuses a source folder whose %s directory is a link", async (level) => {
+    const dir = await writeSource({ license: "MIT" }, { LICENSE: "Terms from elsewhere" });
+    const linked = level === "slug" ? dir : path.dirname(dir);
+    const outside = path.join(work, "outside");
+    await fs.rename(linked, outside);
+    await fs.symlink(outside, linked);
+    expect(await refused(/link/i)).toBe("The source folder of this package is reached through a link. Put the files in the folder itself, then try again.");
+  });
+
+  it("accepts a source root that is itself reached through a link", async () => {
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    const root = path.join(work, "linked-root");
+    await fs.symlink(state.sourceRoot, root);
+    state.sourceRoot = root;
+    await carried("MIT");
+  });
+
+  it("refuses when a listed license file is gone when it is opened", async () => {
+    const dir = await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    const source = path.join(dir, "LICENSE");
+    const real = fs.open.bind(fs);
+    vi.spyOn(fs, "open").mockImplementation((async (file: string, flags?: never) => {
+      if (file === source) await fs.unlink(source);
+      return real(file, flags);
+    }) as never);
+    expect(await refused(/cannot be read/)).toBe("The license file of this package cannot be read. Correct the file or its permissions, then try again.");
+  });
 
   it("does not repeat a named file with a credential-like name", async () => {
     const name = key + ".txt";

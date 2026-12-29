@@ -14,7 +14,7 @@ import "server-only";
 // resolved config down. NO global module-init facility is used here because it
 // creates fragile import-order coupling and tighter architectural coupling.
 
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile, realpath } from "node:fs/promises";
 import { constants, promises as fsPromises } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -514,6 +514,14 @@ async function stageTemplateLicense(
   if (source?.name !== name) return;
   const entry = source.license;
   if (entry === undefined || entry === null || entry === "") return;
+  // O_NOFOLLOW guards the last part of a path only. The folders below the source root must be no links,
+  // or files from outside would be packed. The root itself can be reached through a link.
+  const { resolveDevExtensionSourceRoot } = await import("../agent-runtime-mount");
+  const root = resolveDevExtensionSourceRoot();
+  const [realRoot, realDir] = await Promise.all([realpath(root), realpath(dir)]).catch(() => { throw new Error(unreadable); });
+  if (realDir !== path.join(realRoot, path.relative(root, dir))) {
+    throw new Error("The source folder of this package is reached through a link. Put the files in the folder itself, then try again.");
+  }
 
   const built = buildAgentPackageFiles({ ...input, license: entry }, config);
   const manifest = built.files["package.json"];
@@ -523,7 +531,8 @@ async function stageTemplateLicense(
   const listed = await readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(unreadable); });
   for (const file of listed.filter((f) => !f.isDirectory() && isUsualLicenseName(f.name)).map((f) => f.name).sort()) {
     const bytes = await readSourceFile(path.join(dir, file), MAX_SCAN_BYTES, () => new Error(unreadable));
-    if (!bytes) continue;
+    // The file was listed: without it the package would go out without a text of the author.
+    if (!bytes) throw new Error(unreadable);
     const notText = () => new Error(`${file} is not a text file.`);
     utf8Text(bytes, notText);
     if (bytes.some((byte) => byte < 9 || (byte > 13 && byte < 32) || byte === 127)) throw notText();
