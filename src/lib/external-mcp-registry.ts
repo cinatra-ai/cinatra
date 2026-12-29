@@ -1209,8 +1209,8 @@ export async function buildSingleExternalMcpTool(
 ): Promise<LlmMcpServerTool | null> {
   try {
     const allRows = listExternalMcpServers();
-    const named =
-      allRows.find((r) => r.id === idOrLabel) ?? allRows.find((r) => r.label === idOrLabel);
+    const byId = allRows.find((r) => r.id === idOrLabel);
+    const named = byId ?? allRows.find((r) => r.label === idOrLabel);
     if (!named) return null;
 
     const { decideExternalMcpServerUse } = await import("@/lib/external-mcp-server-use");
@@ -1218,6 +1218,12 @@ export async function buildSingleExternalMcpTool(
       named.id,
       call ?? (await callOfActorFrame()),
     );
+    // The list can be older than the registration: a label must still be its label,
+    // or the agent gets a server that it did not name.
+    if (!byId && server.label !== idOrLabel) {
+      console.warn(`[external-mcp-registry] the server "${idOrLabel}" is left out: it has another name now`);
+      return null;
+    }
     if (isPrivateUrl(server.serverUrl)) {
       console.log(
         `[external-mcp-registry] skipping ${server.label} (${server.serverUrl}) — private URL not reachable by LLM provider`,

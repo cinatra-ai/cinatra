@@ -624,6 +624,24 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
       } else expect(tool).toBeNull();
     });
 
+  it("does not offer a renamed registration, with another address and connection, for its old label", async () => {
+    const [label, renamed] = [`Old ${randomUUID()}`, `New ${randomUUID()}`];
+    const { server: old } = await register(true, "organization", { ...DIRECT, label });
+    onTestFinished(() => deleteExternalMcpServer(old.id));
+    listExternalMcpServers();
+    let other!: Awaited<ReturnType<typeof register>>;
+    await inAnotherProcess(async () => {
+      other = await register(true, "organization", { ...DIRECT, id: old.id, label: renamed });
+    });
+    signIn(MEMBER);
+    expect(await nameServer(label)).toBeNull();
+    // Its id still names it, and so does its new label once the list was read again.
+    expect(await nameServer(old.id)).toMatchObject(directly(other.server, other.key));
+    upsertExternalMcpServer(other.server); // this process reads the list again
+    expect(await nameServer(renamed)).toMatchObject(directly(other.server, other.key));
+    expect(await nameServer(label)).toBeNull();
+  });
+
   it("gives a server with a list of catalog tools the address of the proxy route, without its key", async () => {
     const { server, recordId } = await register(true, "organization");
     onTestFinished(() => deleteExternalMcpServer(server.id));
