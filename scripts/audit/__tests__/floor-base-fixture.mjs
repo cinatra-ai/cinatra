@@ -119,6 +119,78 @@ export function withGitSpy(fn) {
   }
 }
 
+/**
+ * Run `fn` with a stand-in `git` on the front of PATH: on `fetch` it only waits,
+ * and it logs how it ends; every other call runs the real git. `lines` of the
+ * result, per fetch: "fetch", then "TERM" when SIGTERM ended it, or "gave-up"
+ * when nothing had ended it after `seconds`. SIGKILL cannot be caught, so a
+ * fetch ended that way logs neither. It speaks to no remote.
+ */
+export function withStalledGit(fn, { seconds = 20 } = {}) {
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const dir = mkdtempSync(join(tmpdir(), "floor-base-stalled-git-"));
+  const log = join(dir, "fetch.log");
+  writeFileSync(log, "");
+  const standIn = join(dir, "git");
+  writeFileSync(
+    standIn,
+    `#!/bin/sh
+case " $* " in
+  *" fetch "*) ;;
+  *) exec '${realGit}' "$@" ;;
+esac
+pid=
+trap 'echo TERM >> "${log}"; kill $pid 2>/dev/null; trap - TERM; kill -TERM $$' TERM
+echo fetch >> "${log}"
+sleep ${seconds} &
+pid=$!
+wait $pid
+echo gave-up >> "${log}"
+exit 1
+`,
+  );
+  chmodSync(standIn, 0o755);
+  const saved = { PATH: process.env.PATH, LC_ALL: process.env.LC_ALL };
+  process.env.PATH = `${dir}${delimiter}${saved.PATH ?? ""}`;
+  process.env.LC_ALL = "C";
+  try {
+    const result = fn();
+    return { result, lines: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Run `run` with `execFileSync` wrapped for the modules it loads anew, and give
+ * back the time limit of every `git fetch`. The stand-in git shows which signal
+ * ends a fetch; only this shows the limit itself. `vi` is vitest's, passed in,
+ * so that this file keeps to Node builtins.
+ */
+export async function withRecordedFetchLimits(vi, run) {
+  const limits = [];
+  vi.resetModules();
+  vi.doMock("node:child_process", async (original) => {
+    const real = await original();
+    const recording = (file, args, options) => {
+      if (file === "git" && args.includes("fetch")) limits.push(options?.timeout);
+      return real.execFileSync(file, args, options);
+    };
+    return { ...real, default: { ...real, execFileSync: recording }, execFileSync: recording };
+  });
+  try {
+    await run();
+    return limits;
+  } finally {
+    vi.doUnmock("node:child_process");
+    vi.resetModules();
+  }
+}
+
 /** A pull request's run against the fixture: its base branch is main. */
 export const PULL_REQUEST_RUN = Object.freeze({ GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" });
 

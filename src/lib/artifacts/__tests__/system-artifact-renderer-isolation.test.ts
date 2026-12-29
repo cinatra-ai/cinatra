@@ -29,6 +29,23 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       propsApiVersion: 1,
       load: async () => ({}),
     },
+    // A base for the served-class rule (cinatra#4847).
+    "@example/listed-artifact::preview": {
+      resolution: "required",
+      packageName: "@example/listed-artifact",
+      slot: "preview",
+      representations: ["application/pdf", "font/woff2", "text/html"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/listed-artifact::detail": {
+      resolution: "required",
+      packageName: "@example/listed-artifact",
+      slot: "detail",
+      representations: ["application/pdf", "font/woff2", "text/html"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
     "@vendor/marketplace-artifact::detail": {
       resolution: "guardedOptional",
       packageName: "@vendor/marketplace-artifact",
@@ -40,6 +57,39 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
   },
 }));
 
+// The host list with two made-up additions: a form of a transport class without a
+// byte cap, and a form that can run script. The caps are the real ones.
+const stored = vi.hoisted(() => ({ mime: "" }));
+const blob = vi.hoisted(() => ({ open: vi.fn(), openRange: vi.fn() }));
+vi.mock("@/lib/artifacts/artifact-read", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/artifacts/artifact-read")>();
+  return {
+    ...actual,
+    PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS: new Set([
+      ...actual.PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS,
+      "font/woff2",
+      "text/html",
+    ]),
+    resolveArtifactVersionForServe: () => ({ storageKey: "k", mime: stored.mime, sizeBytes: 5, originKind: "upload" }),
+  };
+});
+// The real preview route over the real registrar and registry: only the session,
+// the stored row and the blob are made up.
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: async () => ({ user: { id: "u" }, session: { activeOrganizationId: "org_route_4847" } }),
+  requireActorContext: async () => ({ principalType: "User", principalId: "u" }),
+}));
+vi.mock("@/lib/artifacts/artifact-service", () => ({ getArtifact: () => ({ artifactId: "a1" }) }));
+vi.mock("@/lib/artifacts/artifact-refs-store", () => ({ isRepresentationPinned: () => false }));
+vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
+  createLocalDiskBlobStore: () => ({ openByStorageKey: blob.open, openRangeByStorageKey: blob.openRange }),
+}));
+vi.mock("@/lib/artifacts/system-artifact-renderer-registrar", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/artifacts/system-artifact-renderer-registrar")>()),
+  ensureActivatedRepresentationProviders: async () => {},
+}));
+
+import { GET } from "@/app/api/artifacts/[artifactId]/versions/[versionId]/preview/route";
 import {
   systemArtifactRendererPackages,
   isSystemArtifactRendererPackage,
@@ -67,5 +117,33 @@ describe("registrar projects ONLY resolution:required entries as system bases", 
     // The guardedOptional artifact — same `image/*` representation — is never
     // auto-bound as a system provider (would be activate-without-install).
     expect(specs.some((s) => s.packageName === NON_SYSTEM)).toBe(false);
+  });
+});
+
+describe("a listed form binds only when the preview route serves it (cinatra#4847)", () => {
+  async function answer(mime: string) {
+    stored.mime = mime;
+    blob.open.mockReset().mockImplementation(async () => ({ stream: new Response("bytes").body, sizeBytes: 5 }));
+    blob.openRange.mockReset();
+    const res = await GET(new Request("http://localhost/preview"), {
+      params: Promise.resolve({ artifactId: "a1", versionId: "v1" }),
+    });
+    return `${res.status} ${res.headers.get("Content-Disposition")?.split(";")[0] ?? "none"}`;
+  }
+
+  it("binds the listed form with a cap, and neither the one without a cap nor the script-capable one", () => {
+    const listed = systemRepresentationProviderSpecs().filter((s) => s.packageName === "@example/listed-artifact");
+    expect(listed.map((s) => `${s.pattern} ${s.slot}`).sort()).toEqual(["application/pdf detail", "application/pdf preview"]);
+  });
+
+  it("the real preview route serves the bound form inline", async () => {
+    expect(await answer("application/pdf")).toBe("200 inline");
+    expect(blob.open).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["font/woff2", "text/html"])("the real preview route answers 415 for %s and opens no bytes", async (mime) => {
+    expect(await answer(mime)).toBe("415 none");
+    expect(blob.open).not.toHaveBeenCalled();
+    expect(blob.openRange).not.toHaveBeenCalled();
   });
 });

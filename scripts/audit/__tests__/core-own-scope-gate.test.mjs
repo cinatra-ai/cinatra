@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { PULL_REQUEST_RUN, UNREADABLE_BASE_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
+
 const LIST = "scripts/audit/core-own-scope-gate.recorded.json";
 
 async function gate() {
@@ -35,10 +37,10 @@ const listOf = (...places) => JSON.stringify({ places: places.map(([file, code, 
 const CUT = '"@cinatra-ai/"';
 const CUT_FILE = `export const short = (name) => name.replace(${CUT}, "");\n`;
 
-function run(m, root) {
+function run(m, root, env = envWithoutBase()) {
   const lines = [];
   const out = { log: (line) => lines.push(line), error: (line) => lines.push(line) };
-  const code = m.main([], { repoRoot: root, out });
+  const code = m.main([], { repoRoot: root, out, env });
   return { code, text: lines.join("\n") };
 }
 
@@ -153,6 +155,57 @@ describe("the recorded list", () => {
     const got = run(m, tree({ "src/lib/a.ts": CUT_FILE, [LIST]: listOf(["src/lib/a.ts", CUT, 1, " "]) }));
     expect(got.code).toBe(2);
     expect(got.text).toContain("an entry without a reason");
+  });
+});
+
+describe("the list against the base branch", () => {
+  const A = ["src/lib/a.ts", CUT];
+  const B = ["src/lib/b.ts", CUT];
+  /** A tree whose list holds these places and whose two files write them as often as the list says. */
+  function files(places, list = listOf(...places)) {
+    const source = (rel) => {
+      const count = places.find(([file]) => file === rel)?.[2] ?? (places.some(([file]) => file === rel) ? 1 : 0);
+      return `export const cut = [${Array(count).fill(CUT).join(", ")}];\n`;
+    };
+    return { "src/lib/a.ts": source("src/lib/a.ts"), "src/lib/b.ts": source("src/lib/b.ts"), [LIST]: list };
+  }
+  /** A pull request's run from a base tree to a head tree. */
+  function change(m, base, head, env = PULL_REQUEST_RUN) {
+    const repo = makeFloorRepo({ base, head });
+    cleanups.push(repo.cleanup);
+    return run(m, repo.root, { ...envWithoutBase(), ...env });
+  }
+
+  it("fails for a place that the change writes and records at once", async () => {
+    const m = await gate();
+    const got = change(m, files([A]), files([A, B]));
+    expect(got.code, got.text).toBe(1);
+    expect(got.text).toContain("GREW");
+    expect(got.text).toContain(`src/lib/b.ts: ${CUT} (0 -> 1)`);
+  });
+
+  it("fails for a recorded count that the change raises", async () => {
+    const m = await gate();
+    const got = change(m, files([A]), files([[...A, 2]]));
+    expect(got.code, got.text).toBe(1);
+    expect(got.text).toContain(`src/lib/a.ts: ${CUT} (1 -> 2)`);
+  });
+
+  it("passes a list that stays and a list that shrinks", async () => {
+    const m = await gate();
+    for (const head of [files([A, B]), files([A])]) {
+      const got = change(m, files([A, B]), head);
+      expect(got.code, got.text).toBe(0);
+    }
+  });
+
+  it("ends red when the list on the base cannot be read", async () => {
+    const m = await gate();
+    for (const [base, env] of [[files([A]), UNREADABLE_BASE_RUN], [files([A], "not json\n"), PULL_REQUEST_RUN], [{ "src/lib/a.ts": "export {};\n" }, PULL_REQUEST_RUN]]) {
+      const got = change(m, base, files([A]), env);
+      expect(got.code, got.text).toBe(2);
+      expect(got.text).toContain("cannot be compared with the base");
+    }
   });
 });
 
