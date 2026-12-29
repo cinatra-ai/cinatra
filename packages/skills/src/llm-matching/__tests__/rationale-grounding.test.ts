@@ -16,7 +16,7 @@ import {
 import type { AgentForMatching, SkillForMatching } from "../types";
 
 const baseAgent: AgentForMatching = {
-  packageId: "@cinatra-ai/email-outreach-agent",
+  packageId: "@example/outreach-agent",
   name: "Email Outreach Agent",
   description: "Drafts cold emails to leads in a contact list.",
   tags: ["email", "outreach", "cold-email", "sales"],
@@ -138,7 +138,7 @@ describe("checkRationaleGrounding", () => {
     // semantic surface. Confirm a rationale that ONLY uses identifier-derived
     // tokens (not the actual skill/agent names) does NOT trivially ground.
     const synthAgent: AgentForMatching = {
-      packageId: "@cinatra-ai/web-research-agent",
+      packageId: "@example/desk-research-agent",
       name: "Z",
       description: "Q",
       tags: [],

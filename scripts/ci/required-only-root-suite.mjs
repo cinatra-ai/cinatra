@@ -60,9 +60,26 @@
 //   - a file added against the base branch fails (lib/floor-base-guard.mjs, base
 //     from REQUIRED_ONLY_LIST_BASE, else the pull request's base branch);
 //   - a listed file that is not on disk fails;
+//   - a renamed file keeps its entry (see A RENAMED FILE);
 //   - a listed file that PASSES with only the required extensions fails: the
 //     listed files run in a second pass, which may fail per file, and every
 //     file that passes there must leave the list.
+//
+// A RENAMED FILE (cinatra#8167). An entry of `files`, a file listed under a
+// member of a group list, a member of the root integration files list, and a
+// file of `returnsEarlyHere` are each one test file. Such a file may be renamed
+// or moved together with its entry: the old and the new name count as one entry
+// when git pairs the two files as a rename between the base and the checkout
+// (`git diff -M`, its default similarity of 50%; a new file that git does not
+// track yet is not seen), and everything the list says about the old name stands
+// unchanged, at the same place, under the new one. A dropped entry, a new file,
+// and a new file that is not like the old one are judged as before, with one
+// addition: a file of `returnsEarlyHere` that is renamed keeps all its recorded
+// tests. A rename that also takes some or all of them off the list fails; they
+// leave the list in a change of their own. Limit, stated: only the list is
+// compared, not the cases inside the file, so a rename that cuts cases passes
+// here while git still pairs the files, as cutting them without a rename does.
+// Not followed (next stage, cinatra#8221): a renamed package folder or script.
 //
 // A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
 // reads vitest's JSON report per file: `testResults[].status` ("passed" or
@@ -457,7 +474,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
+import { compareFloorWithBase, introducesList, isNotOnBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const SCRIPT_REL = "scripts/ci/required-only-root-suite.mjs";
@@ -809,6 +826,58 @@ export function newRows(base, head, group) {
   return [...new Set(out)].sort();
 }
 
+/** `value` with the name `from` written as `to`, as a key and as a text, at any depth. */
+function withName(value, from, to) {
+  if (Array.isArray(value)) return value.map((v) => withName(v, from, to));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k === from ? to : k, withName(v, from, to)]));
+  return value === from ? to : value;
+}
+
+/** Everything a list says about `name`, as sorted lines: each place it stands at, with what stands there. */
+function saidAbout(doc, name) {
+  const out = [];
+  const sorted = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  const walk = (value, path) => {
+    if (Array.isArray(value)) return void (value.includes(name) && out.push(JSON.stringify([...path, name])));
+    if (!value || typeof value !== "object") return;
+    for (const [k, v] of Object.entries(value)) {
+      if (k === name) out.push(JSON.stringify([...path, k, sorted(v)]));
+      else walk(v, [...path, k]);
+    }
+  };
+  walk(doc, []);
+  return out.sort();
+}
+
+/** The renames git reads from `ref` to the checkout, as `[old, new]`; throws when git cannot tell, so the comparison fails. */
+function gitRenames(root, ref) {
+  const r = spawnSync("git", ["diff", "--no-ext-diff", "--name-status", "-z", "-M", "--diff-filter=R", ref, "--"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`git cannot read the renames against ${ref}: ${(r.stderr || r.error?.message || "").trim()}`);
+  const parts = r.stdout.split("\0");
+  const out = [];
+  for (let i = 0; i + 2 < parts.length; i += 3) out.push([parts[i + 1], parts[i + 2]]);
+  return out;
+}
+
+/** Those of `entries`, names in the base's list `base`, that stand renamed in `head` (see A RENAMED FILE), as `[old, new]`. */
+function renamedEntries({ root, ref, entries, base, head }) {
+  const same = (from, to) => JSON.stringify(saidAbout(withName(base, from, to), to)) === JSON.stringify(saidAbout(head, to));
+  return gitRenames(root, ref).filter(([from, to]) => entries.includes(from) && same(from, to));
+}
+
+/** The text of the base's list with each of `entries` that this change renames under its new name, and those renames. */
+function withRenames(text, { root, ref, list, entries }) {
+  const base = JSON.parse(text);
+  const renamed = renamedEntries({ root, ref, entries, base, head: JSON.parse(readFileSync(join(root, list), "utf8")) });
+  return { renamed, text: JSON.stringify(renamed.reduce((doc, [from, to]) => withName(doc, from, to), base)) };
+}
+
+/** The lines on renames below a comparison: each one that passed, and the rule when the list grew. */
+const renameLines = (suite, renamed, grew) => [
+  ...renamed.map(([from, to]) => `${suite.tag} renamed with its entry: ${from} -> ${to}`),
+  ...(grew ? [`${suite.tag} a renamed test file passes only when git pairs the old and the new file as a rename and its entry stands unchanged under the new name.`] : []),
+];
+
 /** Growth of the packages list. */
 export const packagesGrowth = (base, head) => groupGrowth(base, head, "package");
 
@@ -820,25 +889,36 @@ export const packagesGrowth = (base, head) => groupGrowth(base, head, "package")
  * (see A FILE SKIPPED IN BOTH TREES).
  */
 export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set() }) {
-  const result = compareFloorWithBase({
+  const parse = suite.group ? (text) => parseGroupList(text, suite.key) : parseList;
+  let renamed = [];
+  /** The base's list, with each entry that this change renames under its new name. */
+  const parseBase = (text, { ref }) => {
+    const floor = parse(text); // a base that is no list fails here
+    const entries = suite.group ? Object.entries(floor).flatMap(([member, rows]) => [member, ...Object.keys(rows)]) : Object.keys(floor);
+    const carried = withRenames(text, { root, ref, list: suite.list, entries });
+    renamed = carried.renamed;
+    return parse(carried.text);
+  };
+  const compared = compareFloorWithBase({
     gate: `required-only-${suite.name}-suite`,
     envVar: BASE_VAR,
     floorPath: suite.list,
     headFloor: files,
-    parse: suite.group ? (text) => parseGroupList(text, suite.key) : parseList,
+    parse: parseBase,
     grown: suite.group ? (base, head) => groupGrowth(base, head, GROUP_KINDS[suite.key].noun) : (base, head) => newKeys(Object.keys(base), Object.keys(head)),
     repoRoot: root,
     env,
   });
-  if (result.status === "unreadable" && result.ref && !readFileAtBase(root, result.ref, suite.list).ok) {
-    const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
-    const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(suite.list) : /is not on the base/.test(scriptAtBase.reason);
-    if (introducing) {
-      return { ok: true, introducing: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
-    }
+  const result = {
+    ...compared,
+    lines: [...compared.lines, ...renameLines(suite, renamed, compared.status === "grew")],
+  };
+  if (result.status === "unreadable" && result.ref && introducesList(root, result.ref, { list: suite.list, script: SCRIPT_REL, unnamed: true })) {
+    return { ok: true, introducing: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
   }
   if ((result.status === "grew" || result.status === "held") && result.ref && result.baseFloor && Object.hasOwn(SUITES, suite.name.split(" ")[0])) {
     const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
+    if (!scriptAtBase.ok && !isNotOnBase(scriptAtBase)) return { ...result, ok: false, lines: [...result.lines, `${suite.tag} FAIL — ${scriptAtBase.reason}.`] };
     if (scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE)) {
       // Against a base without the rule, every row new against it needs proof,
       // whatever its shape (newRows); a group member that left still fails.
@@ -870,28 +950,46 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
 
 /**
  * The base guard of `returnsEarlyHere` (see A TEST THAT ASSERTS NOTHING HERE):
- * a test added against the base, by file and name, fails, except against a
+ * a test added against the base, by file and name, fails, and so does the
+ * rename of a file whose tests leave the list with it (a renamed file keeps its
+ * tests, see A RENAMED FILE), except against a
  * base whose copy of this script does not hold TEST_RECORD_RULE (the
  * introducing change). Nothing to compare when the list's own guard found no
  * list on the base to compare with (`guard.introducing`, or no base named).
  */
 export function checkTestRecordsBase({ root, env, suite, tests, guard }) {
-  const head = testsOf(tests.returnsEarlyHere).map(testKey);
-  if (!head.length || guard.introducing || guard.status === "no-base") return { ok: true, lines: [] };
+  const rows = tests.returnsEarlyHere;
+  const head = testsOf(rows).map(testKey);
+  if (guard.introducing || guard.status === "no-base") return { ok: true, lines: [] };
+  const recorded = (text) => parseTestRecords(text, { suiteName: suite.name }).returnsEarlyHere;
+  let renamed = [];
+  let left = [];
+  /** The tests the base records, those of a file that this change renames under its new name. */
+  const parseBase = (text, { ref }) => {
+    const entries = Object.keys(recorded(text));
+    const carried = withRenames(text, { root, ref, list: suite.list, entries });
+    renamed = carried.renamed;
+    // A renamed file with no test left under either name: nothing is new, so the growth does not show it.
+    left = gitRenames(root, ref)
+      .filter(([from, to]) => entries.includes(from) && !Object.hasOwn(rows, from) && !Object.hasOwn(rows, to))
+      .map(([from, to]) => `${from} (its tests left the list with its rename to ${to}; take them off in a change of their own)`);
+    return testsOf(recorded(carried.text)).map(testKey);
+  };
   const result = compareFloorWithBase({
     gate: `required-only-${suite.name}-suite returnsEarlyHere`,
     envVar: BASE_VAR,
     floorPath: suite.list,
     headFloor: head,
-    parse: (text) => testsOf(parseTestRecords(text, { suiteName: suite.name }).returnsEarlyHere).map(testKey),
-    grown: (base, now) => newKeys(base, now),
+    parse: parseBase,
+    grown: (base, now) => [...newKeys(base, now), ...left],
     repoRoot: root,
     env,
   });
-  if (result.status !== "grew") return { ok: result.ok, lines: result.ok ? [] : result.lines };
+  if (result.status !== "grew") return { ok: result.ok, lines: [...(result.ok ? [] : result.lines), ...renameLines(suite, renamed, false)] };
   const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
+  if (!scriptAtBase.ok && !isNotOnBase(scriptAtBase)) return { ok: false, lines: [...result.lines, `${suite.tag} FAIL — ${scriptAtBase.reason}.`] };
   if (scriptAtBase.ok && scriptAtBase.text.includes(TEST_RECORD_RULE)) {
-    return { ok: false, lines: [...result.lines, `${suite.tag} \`returnsEarlyHere\` only shrinks: a test that returns early because an optional extension is absent is not added; move its proof into the extension, or fix the test.`] };
+    return { ok: false, lines: [...result.lines, ...renameLines(suite, renamed, true), `${suite.tag} \`returnsEarlyHere\` only shrinks: a test that returns early because an optional extension is absent is not added; move its proof into the extension, or fix the test.`] };
   }
   return { ok: true, lines: [`${suite.tag} the base "${result.ref}" does not record tests by name: this change brings in \`returnsEarlyHere\`, and the test proof proves each row:`, ...result.growth.map((g) => `  + ${g}`)] };
 }

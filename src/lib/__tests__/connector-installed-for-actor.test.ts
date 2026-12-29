@@ -15,8 +15,8 @@ vi.mock("server-only", () => ({}));
 // partial manifest the legacy `isConnectorInstalled` test uses.
 vi.mock("@/lib/generated/extensions.server", () => ({
   STATIC_EXTENSION_MANIFEST: {
-    "@cinatra-ai/openai-connector": {
-      packageName: "@cinatra-ai/openai-connector",
+    "@cinatra-ai/text-model-connector": {
+      packageName: "@cinatra-ai/text-model-connector",
       uiSurface: "bundled-react",
       configSchema: null,
       requestedHostPorts: [],
@@ -68,7 +68,7 @@ const outageRead = async (): Promise<InstallRowForPick[]> => {
 describe("isConnectorInstalledForActor (runtime row || bundled fallback, archive-aware)", () => {
   it("live row + bundled → installed", async () => {
     expect(
-      await isConnectorInstalledForActor("@cinatra-ai/openai-connector", actor, {
+      await isConnectorInstalledForActor("@cinatra-ai/text-model-connector", actor, {
         readRows: liveRowRead,
       }),
     ).toBe(true);
@@ -84,7 +84,7 @@ describe("isConnectorInstalledForActor (runtime row || bundled fallback, archive
 
   it("no rows + bundled (fresh instance, CG-1) → installed via bundled fallback", async () => {
     expect(
-      await isConnectorInstalledForActor("@cinatra-ai/openai-connector", actor, {
+      await isConnectorInstalledForActor("@cinatra-ai/text-model-connector", actor, {
         readRows: noRowsRead,
       }),
     ).toBe(true);
@@ -92,7 +92,7 @@ describe("isConnectorInstalledForActor (runtime row || bundled fallback, archive
 
   it("no rows + NOT bundled → NOT installed", async () => {
     expect(
-      await isConnectorInstalledForActor("@cinatra-ai/apollo-connector", actor, {
+      await isConnectorInstalledForActor("@cinatra-ai/contact-source-connector", actor, {
         readRows: noRowsRead,
       }),
     ).toBe(false);
@@ -102,7 +102,7 @@ describe("isConnectorInstalledForActor (runtime row || bundled fallback, archive
     // An operator archived a bundled connector — the bundled fallback must NOT
     // resurrect it. This is the load-bearing archive-vs-absent distinction.
     expect(
-      await isConnectorInstalledForActor("@cinatra-ai/openai-connector", actor, {
+      await isConnectorInstalledForActor("@cinatra-ai/text-model-connector", actor, {
         readRows: archivedRowRead,
       }),
     ).toBe(false);
@@ -121,7 +121,7 @@ describe("isConnectorInstalledForActor (runtime row || bundled fallback, archive
     // addressable row" — the bundled fallback applies (the row belongs to another
     // tenant and must not leak its archive/disable state into this actor's view).
     expect(
-      await isConnectorInstalledForActor("@cinatra-ai/openai-connector", actor, {
+      await isConnectorInstalledForActor("@cinatra-ai/text-model-connector", actor, {
         readRows: crossOrgRowRead,
       }),
     ).toBe(true);
@@ -137,7 +137,7 @@ describe("isConnectorInstalledForActor (runtime row || bundled fallback, archive
 
   it("store outage + bundled → installed (bundled fallback survives outage)", async () => {
     expect(
-      await isConnectorInstalledForActor("@cinatra-ai/openai-connector", actor, {
+      await isConnectorInstalledForActor("@cinatra-ai/text-model-connector", actor, {
         readRows: outageRead,
       }),
     ).toBe(true);
@@ -174,7 +174,7 @@ describe("isConnectorInstalledForActor (runtime row || bundled fallback, archive
     // The only addressable row is non-default, so it is dropped → treated as "no
     // addressable row" → the bundled fallback legitimately applies.
     expect(
-      await isConnectorInstalledForActor("@cinatra-ai/openai-connector", actor, {
+      await isConnectorInstalledForActor("@cinatra-ai/text-model-connector", actor, {
         readRows: nonDefaultRowRead,
       }),
     ).toBe(true);
@@ -187,7 +187,7 @@ describe("isConnectorInstalledForActor (runtime row || bundled fallback, archive
       }),
     ).toBe(false);
     expect(
-      await isConnectorInstalledForActor("@cinatra-ai/openai-connector", null, {
+      await isConnectorInstalledForActor("@cinatra-ai/text-model-connector", null, {
         readRows: noRowsRead,
       }),
     ).toBe(true);

@@ -59,7 +59,7 @@ function chatThread(children: React.ReactNode) {
 }
 
 const RUN_ID = "85bd2267-3f9a-4f0d-a1da-bb3a54f1a50d";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 
 const SETUP_GATE = {
   xRenderer: "schema-field",

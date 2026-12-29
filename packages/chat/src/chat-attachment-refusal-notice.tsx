@@ -1,10 +1,10 @@
 import Link from "next/link";
 import {
-  Alert,
   AlertAction,
   AlertDescription,
   AlertTitle,
 } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import type { ChatAttachmentRefusal } from "./ag-ui-chat-client";
 
@@ -37,7 +37,7 @@ export function ChatAttachmentRefusalNotice({
 }: ChatAttachmentRefusalNoticeProps) {
   if (refusals.length === 0) return null;
   return (
-    <Alert variant="destructive" aria-label="Attachment not added" className="mb-2">
+    <StatusAlert tone="destructive" aria-label="Attachment not added" className="mb-2">
       <AlertTitle>
         {refusals.length === 1
           ? "1 file wasn't attached"
@@ -69,6 +69,6 @@ export function ChatAttachmentRefusalNotice({
           Dismiss
         </Button>
       </AlertAction>
-    </Alert>
+    </StatusAlert>
   );
 }

@@ -9,6 +9,8 @@
  * returns the next parts array. Pure / immutable.
  */
 
+import { isRunStartToolName } from "./run-start-tool-names";
+
 export type AssistantTextPart = { kind: "text"; content: string };
 
 export type AssistantToolCallPart = {
@@ -18,12 +20,7 @@ export type AssistantToolCallPart = {
   status: "running" | "completed" | "failed";
   resultLabel?: string;
   serverLabel?: string;
-  /**
-   * When the tool is `agent_run`, the server parses the tool_result
-   * `result` JSON `{ runId, status }` and pins `runId` here so the chat
-   * renderer can mount <InlineAgentRunCard runId={...} /> inline beneath
-   * the assistant message. Always undefined for non-agent_run tools.
-   */
+  /** Server-pinned run ID for the inline card on a run-start tool call. */
   runId?: string;
   /**
    * The renderable views this tool call PRODUCED (cinatra#2827, epic #2784 S9i).
@@ -107,11 +104,7 @@ export function applyToolResultEvent(
     status?: "completed" | "failed";
     resultLabel?: string;
     serverLabel?: string;
-    /**
-     * agent_run runId extracted from the tool_result event. When present,
-     * attached to the matching tool_call part so the chat thread renderer
-     * can mount <InlineAgentRunCard runId={...} /> inline.
-     */
+    /** Run ID from the run-start tool result. */
     runId?: string;
   },
 ): AssistantMessagePart[] {
@@ -392,32 +385,14 @@ export function shouldShowLiveProgressStatus(message: StreamStatusMessage) {
 // ---------------------------------------------------------------------------
 // LIFECYCLE SLOTS — the parts a layout mode may not suppress (cinatra#2825, S9l)
 // ---------------------------------------------------------------------------
-// A lifecycle item reaches the transcript by one of two carriages: a typed
-// `DATA_PART` (carried on `dataParts`, an adjunct every layout already reveals)
-// or an ANCHORED SLOT in the ordered `parts` trace — today the `agent_run`
-// tool call the recommendation card mounts at (#2786). The second one is the
-// fragile half: the Slack layout pins its own turn shape and deliberately drops
-// `parts`, and an error turn skips the ordered-parts branch entirely, so a held
-// decision could be hidden by a presentation mode or by an unrelated stream
-// error. These helpers name that subset ONCE so the projection and the renderer
-// agree on what "a lifecycle slot" is instead of each testing for `agent_run`.
-//
-// This is a NARROWING of the trace, never a widening: the pinned Slack layout
-// keeps omitting the ordered `parts`, and what survives is only the anchored
-// lifecycle slot the reader may have to act on.
-
-/**
- * The tool calls that anchor a lifecycle card in the ordered trace. One entry
- * today; a kind that later anchors at its own tool call is added here, and both
- * the projection and the renderer follow with no further edit.
- */
-export const LIFECYCLE_SLOT_TOOL_NAMES: readonly string[] = ["agent_run"];
+// Slack omits the ordered trace and error turns hide ordinary parts.
+// Both keep run-start calls with a pinned run ID so their cards stay mounted.
 
 /** Is this part the anchor a lifecycle card mounts at? */
 export function isLifecycleSlotPart(part: AssistantMessagePart): boolean {
   return (
     part.kind === "tool_call" &&
-    LIFECYCLE_SLOT_TOOL_NAMES.includes(part.name) &&
+    isRunStartToolName(part.name) &&
     typeof part.runId === "string" &&
     part.runId.length > 0
   );

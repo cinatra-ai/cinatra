@@ -102,7 +102,7 @@ export async function registerSavedConnectionIdentity(input: {
    * org-shared BY CONSTRUCTION (the save route admin-gates them; pre-#950
    * semantics were org-global) and are minted by org-bound InternalWorker
    * principals that an owner-only grant would deny. Behavior-preserving, not
-   * broadening — mirrors the core__0015 legacy seed.
+   * broadening.
    */
   seed?: "owner" | "workspace";
   /**
