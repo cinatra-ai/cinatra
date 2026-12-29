@@ -921,7 +921,7 @@ async function invokeHeldToolCall(
     try {
       answer = await host.callHostPrimitive(input.toolName, input.args, {
         actor: input.actor,
-        onErrorAnswer: () => { isError = true; },
+        onErrorAnswer: (said) => { isError = true; words = said || undefined; },
       });
     } catch (err) {
       // An answer marked `isError` in words only arrives as a thrown error

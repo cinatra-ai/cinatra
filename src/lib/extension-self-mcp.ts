@@ -238,9 +238,10 @@ export function __resetHostSelfPrimitiveHandlers(): void {
 export type CallHostPrimitiveOptions = {
   /** Trusted actor resolved from the request/run context (NOT caller input). */
   actor?: ActorContext | null;
-  /** cinatra#6324: told when the tool marked its answer `isError`, before the
-   * unwrapped answer (which carries no such mark) is returned. */
-  onErrorAnswer?: () => void;
+  /** cinatra#6324: told when the tool marked its answer `isError`, with the
+   * answer's readable words (or ""), before the unwrapped answer (which carries
+   * neither) is returned. */
+  onErrorAnswer?: (words: string) => void;
 };
 
 /**
@@ -357,7 +358,7 @@ export async function callHostPrimitive(
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
     // Fail CLOSED on a deny OR any boundary error.
-    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string; message?: string };
+    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string; message?: string; releasedPendingCallId?: string };
     try {
       const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
       // cinatra#3745: a run frame's call first proves the run's verified executing
@@ -451,15 +452,26 @@ export async function callHostPrimitive(
     // runtimes, so re-run under `ctx` exactly as policedRegisterTool does, or the
     // handler would see a missing request context.
     const runHandler = () => handler(input, makeMinimalExtra());
+    // cinatra#6324: a confirmed call was checked against the generation read
+    // above, before the admission and boundary checks were awaited. The live one
+    // is read again here, with nothing awaited between this reading and the
+    // dispatch below.
+    if (decision.releasedPendingCallId !== undefined && getActivationGeneration() !== registrationGeneration) {
+      const { refuseOvertakenRelease } = await import("@/lib/authz/mcp-boundary");
+      const refused = await refuseOvertakenRelease(
+        { primitiveName, ctx, delegatedRestricted: !!ctx?.delegatedRestricted }, decision.releasedPendingCallId);
+      throw new Error(refused.allowed ? "not executed" : (refused.message ?? refused.reason));
+    }
     const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
       | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
-    if (result?.isError === true) options.onErrorAnswer?.();
-    // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool
-    // of the host may answer with an error and data; its callers read the data.
-    if (result?.isError === true && result.structuredContent === undefined) {
+    if (result?.isError === true) {
       const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
-      throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
+      const words = readableTexts(result).join("\n");
+      options.onErrorAnswer?.(words);
+      // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool
+      // of the host may answer with an error and data; its callers read the data.
+      if (result.structuredContent === undefined) throw new Error(words || "the tool answered with an error");
     }
     return unwrapCallToolResult(result);
   };

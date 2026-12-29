@@ -33,6 +33,8 @@ const hoisted = vi.hoisted(() => ({
   answer: null as null | Record<string, unknown>,
   // The verified install of the outward tool's handler (null: none).
   install: null as null | { installId: string; digest: string },
+  // Run once, at the next admission reading (null: nothing).
+  duringAdmission: null as null | (() => void),
 }));
 
 vi.mock("@/lib/mcp-server", () => {
@@ -99,7 +101,12 @@ vi.mock("@cinatra-ai/mcp-server/delegated-chat-admission", async (importOriginal
     hoisted.admitted ? { allowed: true } : { allowed: false, reason: "admission_revoked" },
 }));
 vi.mock("@/lib/delegated-chat-admission-store", () => ({
-  loadDelegatedChatAdmissionSnapshot: async () => ({}),
+  loadDelegatedChatAdmissionSnapshot: async () => {
+    const then = hoisted.duringAdmission;
+    hoisted.duringAdmission = null;
+    then?.();
+    return {};
+  },
 }));
 vi.mock("@/lib/connector-instance-pending-call-store", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -226,6 +233,7 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.replacementRuns = 0;
     hoisted.answer = null;
     hoisted.install = null;
+    hoisted.duringAdmission = null;
     __resetHostSelfPrimitiveHandlers();
     vi.restoreAllMocks();
     const realLookup = augmentModule.lookupPrimitiveClassification;
@@ -263,6 +271,7 @@ describe("a held chat call, end to end in one process", () => {
     ["returned", { structuredContent: { code: "review_blocked", error: "Step 2 has no text." } }, "review_blocked"],
     ["marked isError", { isError: true, content: [{ type: "text", text: "Step 2 has no text." }] }, "tool_refused"],
     ["marked isError with a code in its words", { isError: true, content: [{ type: "text", text: "{\"code\":\"review_blocked\",\"error\":\"Step 2 has no text.\"}" }] }, "review_blocked"],
+    ["marked isError with data and words", { isError: true, structuredContent: { code: "review_blocked" }, content: [{ type: "text", text: "Step 2 has no text." }] }, "review_blocked"],
   ])("does not report a confirmed call as executed when the tool refuses it (%s), and the next turn is told why", async (_label, answer, code) => {
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_6" }))).rejects.toThrow(
       /^pending_confirmation: /,
@@ -343,6 +352,35 @@ describe("a held chat call, end to end in one process", () => {
     __resetHostSelfPrimitiveHandlers();
     expect(await confirm()).toMatchObject({ outcome: "decided", status: "executed" });
     expect(hoisted.runs).toBe(1);
+  });
+
+  // The generation is read with the host's map, before the admission reading and
+  // the boundary's checks are awaited. An activation in that time, even one that
+  // leaves this tool as it is, changes what is registered.
+  it.each([
+    ["the admission reading", (activate: () => void) => { hoisted.duringAdmission = activate; }],
+    ["the boundary's own checks", (activate: () => void) => {
+      const lookup = vi.mocked(augmentModule.lookupPrimitiveClassification);
+      const real = lookup.getMockImplementation()!;
+      lookup.mockImplementationOnce((name: string) => {
+        activate();
+        return real(name);
+      });
+    }],
+  ])("runs nothing when an activation happens during %s of the confirmed call", async (_label, arm) => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_8" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    let activations = 0;
+    const result = await confirm({
+      afterIdentityRead: () => arm(() => {
+        activations += 1;
+        bumpActivationGeneration("hot-update");
+      }),
+    });
+    expect(activations).toBe(1);
+    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_changed" });
+    expect(hoisted.runs).toBe(0);
   });
 
   // Review finding 1: the activation changes between the executor's identity

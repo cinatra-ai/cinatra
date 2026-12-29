@@ -146,7 +146,7 @@ describe("the chat hold of an outward tool call", () => {
   it("lets exactly the released call through once, and holds a changed or repeated call again", async () => {
     await runWithOutwardHoldRelease(release(), async () => {
       expect(await call({ toolArguments: { ...ARGS, body: "changed" } })).toMatchObject({ reason: "pending_confirmation" });
-      expect(await call()).toEqual({ allowed: true });
+      expect(await call()).toEqual({ allowed: true, releasedPendingCallId: release().pendingCallId });
       expect(await call()).toMatchObject({ reason: "pending_confirmation" });
     });
     expect(park.fn).toHaveBeenCalledTimes(2);

@@ -933,17 +933,17 @@ async function parkPreparedRow(
     await auditFlips(audit, flipped);
 
     // cinatra#6324: a pending tool call made against another registration (a
-    // restart, a reinstall, a replaced handler) could only be refused at its
-    // confirm, so it is not a duplicate of this one and gives way to it.
+    // restart, a reinstall, a replaced handler, another version or owner of the
+    // tool) could only be refused at its confirm, so it is not a duplicate of
+    // this one and gives way to it.
     if (input.callKind === "tool") {
       const replaced = await tx<FlippedRow>(
         `UPDATE ${pendingCallTable}
           SET status = 'expired', args = NULL, updated_at = now()
-        WHERE org_id = $1 AND connector_key = $2 AND instance_id = $3 AND server_id = $4
-          AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
-          AND run_id IS NULL AND status = 'pending'
-          AND (tool_fingerprint, target_fingerprint, registration_mark)
-            IS DISTINCT FROM ($9::text, $10::text, $11::text)
+        WHERE org_id = $1 AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
+          AND call_kind = 'tool' AND run_id IS NULL AND status = 'pending'
+          AND (connector_key, instance_id, server_id, tool_fingerprint, target_fingerprint, registration_mark)
+            IS DISTINCT FROM ($2::text, $3::text, $4::text, $9::text, $10::text, $11::text)
         RETURNING id, connector_key, instance_id, status, failure_code`,
         [...dedupKey, toolFingerprint, targetFingerprint, input.registrationMark ?? null],
       );
@@ -1562,6 +1562,13 @@ const refusedReleases = new WeakSet<object>();
  * `runWithOutwardHoldRelease`. */
 export function wasOutwardHoldReleaseRefused(release: object): boolean {
   return refusedReleases.has(release);
+}
+
+/** Mark the release in scope as refused: its call was stopped after the release
+ * was taken, before anything ran. */
+export function markOutwardHoldReleaseRefused(): void {
+  const state = releaseStorage.getStore();
+  if (state) refusedReleases.add(state.source);
 }
 
 /** Run `fn` with the release of one confirmed pending call in scope. */

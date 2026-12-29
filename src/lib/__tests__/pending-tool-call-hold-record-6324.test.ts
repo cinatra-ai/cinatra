@@ -192,6 +192,86 @@ describe("the mark of an unverified load's registry entry", () => {
     expect(await parkedMark({ ...OWNER, registration: {} })).not.toBe(first);
   });
 
+  /** The chat call rows, answering the park's statements by the columns each one names. */
+  function cardTable() {
+    const rows: Array<Record<string, unknown>> = [];
+    const matching = (text: string, values: readonly unknown[]) => {
+      const where = text.slice(text.indexOf("WHERE"));
+      const equals = [...where.matchAll(/(\w+) = \$(\d+)/g)];
+      const kind = /call_kind = '(\w+)'/.exec(where)?.[1];
+      const differs = /\(([\w, ]+)\)\s+IS DISTINCT FROM\s+\(([^)]+)\)/.exec(where);
+      const columns = differs?.[1].split(",").map((column) => column.trim()) ?? [];
+      const others = differs?.[2].split(",").map((param) => values[Number(/\$(\d+)/.exec(param)![1]) - 1]) ?? [];
+      return rows.filter((row) =>
+        row.status === "pending" &&
+        !where.includes("expires_at <= now()") &&
+        (kind === undefined || row.call_kind === kind) &&
+        equals.every(([, column, n]) => row[column] === values[Number(n) - 1]) &&
+        (!differs || columns.some((column, i) => row[column] !== others[i])));
+    };
+    const query = (async (text: string, values: readonly unknown[] = []) => {
+      if (text.includes("count(*)")) return [{ n: 0 }];
+      if (text.trimStart().startsWith("INSERT")) {
+        const columns = text.slice(text.indexOf("(") + 1, text.indexOf(")")).split(",").map((column) => column.trim());
+        const row: Record<string, unknown> = Object.fromEntries(columns.slice(0, 19).map((column, i) => [column, values[i]]));
+        rows.push({ ...row, status: "pending", call_kind: values[20], registration_mark: values[21] });
+        return [{ id: values[0], expires_at: "2026-12-18T12:15:00.000Z" }];
+      }
+      if (text.trimStart().startsWith("UPDATE")) {
+        const hit = matching(text, values);
+        for (const row of hit) row.status = "expired";
+        return hit.map((row) => ({ id: row.id, connector_key: row.connector_key, instance_id: row.instance_id, status: "expired", failure_code: null }));
+      }
+      if (text.trimStart().startsWith("SELECT id, expires_at")) {
+        return matching(text, values).map((row) => ({ id: row.id, expires_at: "2026-12-18T12:15:00.000Z" }));
+      }
+      return [];
+    }) as unknown as PendingCallStoreQuery;
+    const park = async (call: { owner?: Record<string, unknown>; args?: Record<string, unknown>; userId?: string; toolName?: string } = {}) => {
+      const parked = await parkPendingToolCall(
+        { toolName: call.toolName ?? "mail_send", args: call.args ?? ARGS, owner: { ...OWNER, registration: entry, ...call.owner } as never,
+          declaredOutward: OUTWARD, surface: "chat", userId: call.userId ?? "u1", orgId: "org1" },
+        { query, audit: vi.fn() },
+      );
+      if (parked.outcome !== "parked") throw new Error(parked.outcome);
+      return parked;
+    };
+    const entry = {};
+    const statusOf = (id: string) => rows.find((row) => row.id === id)?.status;
+    return { rows, park, statusOf };
+  }
+
+  it.each([
+    ["a newer version", { version: "9.0.0" }],
+    ["another kind of owner", { kind: "extension-versioned" }],
+    ["another package", { packageName: "@acme/other" }],
+  ])("expires the card of the same call once it is made against %s", async (_label, owner) => {
+    const { park, statusOf } = cardTable();
+    const old = await park();
+    const renewed = await park({ owner });
+    expect(renewed).toMatchObject({ reused: false });
+    expect(statusOf(old.id)).toBe("expired");
+    expect(statusOf(renewed.id)).toBe("pending");
+  });
+
+  it("leaves every other card pending", async () => {
+    const { rows, park, statusOf } = cardTable();
+    const old = await park();
+    // A connector instance's own card is that instance's call, whatever its tool is named.
+    const instance = { ...rows[0], id: "cipc_instance", call_kind: "connector_instance", connector_key: "wordpress", instance_id: "site-1" };
+    rows.push(instance);
+    const others = [
+      await park({ args: { to: "c@example.com", body: "hi" } }),
+      await park({ userId: "u2" }),
+      await park({ toolName: "mail_draft" }),
+    ];
+    expect(await park()).toMatchObject({ id: old.id, reused: true });
+    await park({ owner: { version: "9.0.0" } });
+    expect(statusOf("cipc_instance")).toBe("pending");
+    for (const other of others) expect(statusOf(other.id)).toBe("pending");
+    expect(statusOf(old.id)).toBe("expired");
+  });
+
   it("does not reuse a pending row that another registration made", async () => {
     // One dedup key's rows, answered as the database answers the park's statements.
     const rows: Array<{ id: unknown; made: unknown[]; status: string }> = [];

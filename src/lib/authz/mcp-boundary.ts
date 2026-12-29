@@ -40,6 +40,7 @@ import {
   PENDING_CALL_EXPIRY_MS,
   parkPendingToolCall,
   takeOutwardHoldRelease,
+  markOutwardHoldReleaseRefused,
   pendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 
@@ -193,7 +194,13 @@ export function needsRecordedDecision(
 }
 
 export type McpBoundaryDecision =
-  | { allowed: true; reason?: never; shouldBlock?: never }
+  | {
+      allowed: true;
+      reason?: never;
+      shouldBlock?: never;
+      /** cinatra#6324: set when this is the one confirmed call of a parked record. */
+      releasedPendingCallId?: string;
+    }
   | {
       allowed: false;
       reason: string;
@@ -201,6 +208,8 @@ export type McpBoundaryDecision =
       /** cinatra#6324: the text the caller answers a HELD call with (the tool
        * did not run; a confirmation card is shown). Absent on every refusal. */
       message?: string;
+      /** As above: a refusal that does not block leaves the confirmed call to run. */
+      releasedPendingCallId?: string;
     };
 
 export type McpBoundaryRequest = {
@@ -406,7 +415,7 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
   // and checked against. Asked whether or not the call still declares an outward
   // effect: a replacement that dropped the statement is refused here too.
   const released = takeReleaseFor(req);
-  if (released.kind === "released") return decision;
+  if (released.kind === "released") return { ...decision, releasedPendingCallId: released.pendingCallId };
   if (released.kind === "registration_changed") return refuseChangedRegistration(req, released.pendingCallId);
   if (!isHeldOutwardChatCall(req)) return decision;
   return holdOutwardChatCall(req);
@@ -458,6 +467,13 @@ function takeReleaseFor(req: McpBoundaryRequest) {
     declaredOutward: req.declaresOutward === true ? req.outwardDeclaration ?? null : null,
     generation: req.registrationGeneration ?? null,
   });
+}
+
+/** The confirmed call was released, and an activation happened before its
+ * dispatch: what was checked is no longer what is registered, so nothing runs. */
+export async function refuseOvertakenRelease(req: McpBoundaryRequest, pendingCallId: string): Promise<McpBoundaryDecision> {
+  markOutwardHoldReleaseRefused();
+  return refuseChangedRegistration(req, pendingCallId);
 }
 
 async function refuseChangedRegistration(req: McpBoundaryRequest, pendingCallId: string): Promise<McpBoundaryDecision> {

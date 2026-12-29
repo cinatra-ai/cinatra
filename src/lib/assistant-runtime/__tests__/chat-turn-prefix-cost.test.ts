@@ -279,6 +279,14 @@ function turnArgs(
   };
 }
 
+/** Where the stable head (persona, skills, instance identity) ends: the first
+ * fragment of the volatile tail is the user context. */
+function stableHeadEnd(system: string): number {
+  const at = system.indexOf("\n\nUser context:");
+  expect(at).toBeGreaterThan(0);
+  return at;
+}
+
 async function runTurn(contents: string[], sessionOrgId: string | null = null) {
   capturedStreamInput = null;
   await runAssistantTurn(
@@ -510,6 +518,7 @@ describe("lever 2: the cacheable prefix is byte-identical across turns", () => {
 // ---------------------------------------------------------------------------
 describe("lever 2: a changing volatile source moves only the tail", () => {
   it("the divergence point is at or after the whole stable head", async () => {
+    instanceIdentity.value = { instanceNamespace: "acme", firstPublishedAt: null };
     volatileState.pending = "";
     const first = (await runTurn(["hi"], "org-2771")).system as string;
     volatileState.pending =
@@ -520,8 +529,8 @@ describe("lever 2: a changing volatile source moves only the tail", () => {
     const shared = commonPrefixLength(first, second);
     // The head — persona, skills, instance namespace, confirmation policy — is
     // entirely inside the shared prefix.
-    const headEnd = first.indexOf(SYSTEM_BODY) + SYSTEM_BODY.length;
-    expect(headEnd).toBeGreaterThan(0);
+    const headEnd = stableHeadEnd(first);
+    expect(first.slice(0, headEnd)).toContain("acme");
     expect(shared).toBeGreaterThanOrEqual(headEnd);
     // And the divergence really is the new section, not something earlier.
     expect(second.slice(shared)).toContain("user denied");
@@ -578,6 +587,7 @@ describe("policy outranks user-controlled content by position, not by hope", () 
   });
 
   it("the trailer costs no cacheability: two turns still share the whole stable head", async () => {
+    instanceIdentity.value = { instanceNamespace: "acme", firstPublishedAt: null };
     userSections.sections = ["Connected mailbox: alpha@example.test"];
     const first = (await runTurn(["hi"])).system as string;
     userSections.sections = ["Connected mailbox: beta@example.test"];
@@ -585,8 +595,8 @@ describe("policy outranks user-controlled content by position, not by hope", () 
 
     expect(second).not.toBe(first);
     const shared = commonPrefixLength(first, second);
-    const headEnd = first.indexOf(SYSTEM_BODY) + SYSTEM_BODY.length;
-    expect(headEnd).toBeGreaterThan(0);
+    const headEnd = stableHeadEnd(first);
+    expect(first.slice(0, headEnd)).toContain("acme");
     expect(shared).toBeGreaterThanOrEqual(headEnd);
     // Both turns still end in the identical trailer.
     expect(first.endsWith(CHAT_SYSTEM_POLICY_TRAILER)).toBe(true);
