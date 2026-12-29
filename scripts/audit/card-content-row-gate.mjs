@@ -13,10 +13,14 @@
  *   - A REVIEW: an InputMessageNode that declares a readable artifact review
  *     (`readArtifactReviewTargetsInput`).
  *   - THE READ OF THE APPROVED ITEM: a passthrough step that calls `artifact_content_read`
- *     and takes an input from a review's answer, directly or through steps that only
- *     reshape a value (template, extract, regular expression). Its `data` is read as an
- *     object or as the text of one (`readStepData`), as the run reads it.
- *   - THE DATA EDGES, as the product reads them (`readStepDataEdges`).
+ *     and takes its address (`artifactId`, or `references` of a batch) from an extract step
+ *     that takes a review's answer, itself or through one template, and whose query for that
+ *     output ends in a value that reads the answer's `review.targets` or `review.artifacts`
+ *     first, as in `answer.review.targets[0].artifactId`. The other inputs of the read (`objectType`, a revision, a size)
+ *     name no item. Its `data` is read as an object or as the text of one
+ *     before rendering (`readStepData`).
+ *   - THE DATA EDGES, as the product reads them (`readStepDataEdges`): a flow without a
+ *     list of them gives none, though the run connects it by equal names.
  *
  * A ROW IS A FINDING when the item's text goes from that read straight into the input the
  * row shows: the output `text` in a text row, or the output `contents` in a list row that
@@ -27,12 +31,16 @@
  *     model step or a sub-flow.
  *   - A text the agent files as an item in the same run (`artifact_materialize`,
  *     `contentFrom`), and the record of an item (`artifacts_get`).
- *   - A read at an address that does not come from the review's answer.
+ *   - An address that reaches the read in another way: a query that builds a result or an
+ *     object around the item, gives the item a name, takes `review` and `targets` in two
+ *     steps or ends in a call with a `;`; two templates in a row, a regular expression
+ *     step, a model step, a sub-flow.
+ *   - A read of another item.
  *   - Rows of kind artifacts, and agents without a review of their own.
  *
  * AN ABSENT PACK. A pack pinned only for development that is not checked out is named on
  * the run and its recorded items are not judged; a pack of the required lock that is not
- * checked out is a scanner error. So is a reviewed flow with rows and no list of data edges.
+ * checked out is a scanner error.
  *
  * THE LIST. `scripts/audit/card-content-row-gate.recorded.json`: the findings at the pins
  * when the check landed, each `{ item, issue }`, sorted by item. An item is
@@ -48,7 +56,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { isPassthroughUrl, readStepData } from "../ci/lib/passthrough-steps.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { FLOW_REL, forEachPinnedAgentFlow, listGrowth, parseList, REPO_ROOT } from "./outward-tool-publishing-step-gate.mjs";
@@ -60,9 +67,6 @@ export const GATE_REL = "scripts/audit/card-content-row-gate.mjs";
 export const LIST_REL = "scripts/audit/card-content-row-gate.recorded.json";
 export const BASE_VAR = "CARD_CONTENT_ROW_BASE";
 const TAG = `[${GATE}]`;
-
-/** The node kinds that only reshape a value. */
-const RESHAPING_KINDS = new Set(["PluginTemplateNode", "PluginExtractNode", "PluginRegexNode"]);
 
 /** The product's own readers. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
@@ -77,8 +81,45 @@ export async function loadProduct() {
   };
 }
 
-const readsContent = (step) =>
-  step.component_type === "ApiNode" && isPassthroughUrl(step.url) && readStepData(step.data).data?.tool === "artifact_content_read";
+/** A list written as text, as that list; a text that is none before rendering, as it is. */
+function listOf(value) {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * The inputs of a step that name the items a content read reads, or none when the step is
+ * no content read: the placeholders in `references` (a list, or the text of one), or in
+ * `artifactId` when there are no `references`.
+ */
+function addressInputs(step) {
+  if (step.component_type !== "ApiNode" || !isPassthroughUrl(step.url)) return [];
+  const { data } = readStepData(step.data);
+  if (data?.tool !== "artifact_content_read") return [];
+  const references = listOf(data.input?.references);
+  const address = Array.isArray(references) ? references.map((entry) => entry?.artifactId) : [references ?? data.input?.artifactId];
+  return address.filter((text) => typeof text === "string").flatMap((text) => [...text.matchAll(/\{\{\s*(\w+)/g)].map(([, name]) => name));
+}
+
+/**
+ * Whether a query of an extract step gives the item of a review's answer. The query's last
+ * expression (what follows its last `;`) is taken apart at `then`, `else` and `end`; in one
+ * of its values the path to `review.targets` or `review.artifacts` comes first. Before it
+ * stand only names, pipes, brackets and fixed places: a call (`select(`, `map(`) or a
+ * place that the answer fills (`.posts[...]`) starts at another list and gives another
+ * item. So does a value that goes on behind the item with a name it gave (`$name`).
+ */
+const FIRST = String.raw`^(?:\s|[|().\]]|(?<![\w.$\])])\[|\[\d*\]|(?<![\w$])\$?\w+\b(?!\s*\()|(?<![\w$])first\()*`;
+const REVIEWED_ITEM = new RegExp(String.raw`${FIRST}\breview\.(?:targets|artifacts)\b(?!.*(?:\bas\s+\$|\$\w+\s*[.[]))`, "s");
+function givesReviewedItem(query) {
+  if (typeof query !== "string") return false;
+  const last = query.slice(query.lastIndexOf(";") + 1).replace(/\b(?:el)?if\b.*?\bthen\b/gs, "\0");
+  return last.split(/\0|\belse\b|\bend\b/).some((value) => REVIEWED_ITEM.test(value));
+}
 
 /** The text and list rows a publishing step declares. */
 function rowsOf(step) {
@@ -97,7 +138,7 @@ function showsText(row, output) {
  * Judge one agent's flow: null when it has no review, else its text and list rows, each
  * `{ step, input, repeats }`, and the number of reads of an approved item.
  */
-export function judgeDocument(product, document, label) {
+export function judgeDocument(product, document) {
   const steps = new Map();
   product.forEachRunStep(document, ({ node, id }) => steps.set(node, id));
   const isReview = (step) => step.component_type === "InputMessageNode" && product.readArtifactReviewTargetsInput(step) !== undefined;
@@ -106,19 +147,19 @@ export function judgeDocument(product, document, label) {
   const edges = product.readStepDataEdges(document);
   const into = new Map();
   for (const edge of edges) into.set(edge.destination, [...(into.get(edge.destination) ?? []), edge]);
-  const takesAnswer = (step, seen = new Set()) => {
-    if (seen.has(step)) return false;
-    seen.add(step);
-    return (into.get(step) ?? []).some(({ source }) => isReview(source) || (RESHAPING_KINDS.has(source.component_type) && takesAnswer(source, seen)));
-  };
-  const approvedReads = new Set([...into.keys()].filter((step) => readsContent(step) && takesAnswer(step)));
+  const sources = (step) => (into.get(step) ?? []).map((edge) => edge.source);
+  const takesAnswer = (step) => sources(step).some((source) => isReview(source) || (source.component_type === "PluginTemplateNode" && sources(source).some(isReview)));
+  const givesAddress = ({ source, output }) => source.component_type === "PluginExtractNode" && givesReviewedItem(source.output_values?.[output]) && takesAnswer(source);
+  const approvedReads = new Set(
+    [...into.keys()].filter((step) => {
+      const address = addressInputs(step);
+      return into.get(step).some((edge) => address.includes(edge.input) && givesAddress(edge));
+    }),
+  );
 
   const rows = [];
   for (const [step, id] of steps) {
     for (const row of rowsOf(step)) {
-      if (!Array.isArray(document.data_flow_connections)) {
-        throw new ScannerError(`${label} has a review and a row and writes no data_flow_connections list; the check cannot read where the row's value comes from`);
-      }
       const repeats = (into.get(step) ?? []).some((edge) => edge.input === row.input && approvedReads.has(edge.source) && showsText(row, edge.output));
       rows.push({ step: id, input: row.input, repeats });
     }
@@ -133,7 +174,7 @@ export function scan(root, product) {
   let rowsRead = 0;
   let approvedReads = 0;
   const { notRead, counts } = forEachPinnedAgentFlow(root, (name, flow) => {
-    const judged = judgeDocument(product, flow, `${name}: ${FLOW_REL}`);
+    const judged = judgeDocument(product, flow);
     if (judged === null) return;
     agentsJudged += 1;
     rowsRead += judged.rows.length;

@@ -48,10 +48,17 @@ const ITEM = `${NAME}: cinatra/oas.json send body`;
 
 const node = (component_type, id, beside = {}) => ({ component_type, id, name: id, ...beside });
 /** A passthrough step; `asText` writes its data as the text of the same object. */
-const call = (id, tool, asText = false) => {
-  const data = { tool, input: { artifactId: "{{ artifactId }}" } };
+const call = (id, tool, asText = false, input = { artifactId: "{{ artifactId }}", representationRevisionId: "{{ revision }}", objectType: "{{ objectType }}" }) => {
+  const data = { tool, input };
   return node("ApiNode", id, { url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST", data: asText ? JSON.stringify(data) : data });
 };
+/** The read of several items: `references` in place of `artifactId`, with the type they are read as. */
+const batch = (references = "{{ references | tojson }}") => call("read", "artifact_content_read", false, { references, objectType: "@example-org/notice-artifact:notice" });
+/** An extract step that gives one output by this query. */
+const extract = (id, output, query) => node("PluginExtractNode", id, { output_values: { [output]: query } });
+const DEFS = 'def answer: [.answer | if type == "string" then (try fromjson catch null) else null end] | .[0]; def ok: answer.approved == true and answer.review.targets[0].artifactId == .artifactId; ';
+/** The query the agents write: the reviewed item when the answer approves it. */
+const REVIEWED = `${DEFS}if ok then answer.review.targets[0].artifactId else "" end`;
 const review = node("InputMessageNode", "review", { message: "?", metadata: { cinatra: { artifactReview: { targetsInput: "targets" } } } });
 const question = node("InputMessageNode", "question", { message: "?" });
 const model = node("ApiNode", "write", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {} });
@@ -79,10 +86,18 @@ function flow(nodes, edges) {
     $referenced_components: Object.fromEntries(all.map((n) => [n.id, n])),
   };
 }
-const ANSWER = "review.answer > read.artifactId";
-/** review > read > send: the read at the approved address, and what its row shows. */
-const notice = ({ nodes = [], read = call("read", "artifact_content_read"), rows = BODY, publishes = true, edges = [ANSWER, "read.text > send.body"] } = {}) =>
-  flow([review, read, ...nodes, send(rows, publishes)], edges);
+/** The review's answer and a start value in one template, the reviewed item's address taken out of it. */
+const wrap = node("PluginTemplateNode", "wrap");
+const TO_CHECK = ["review.answer > wrap.answer", "start.artifactId > wrap.artifactId", "wrap.output > check.text"];
+const ADDRESS = [...TO_CHECK, "check.artifactId > read.artifactId"];
+const SHOWN = "read.text > send.body";
+/** review > wrap > check > read > send: the read at the approved address, and what its row shows. */
+const notice = ({ nodes = [], query = REVIEWED, output = "artifactId", read = call("read", "artifact_content_read"), rows = BODY, publishes = true, edges = [...ADDRESS, SHOWN] } = {}) =>
+  flow([review, wrap, extract("check", output, query), read, ...nodes, send(rows, publishes)], edges);
+/** The same for a batch: the references of the reviewed items, and a list row of what the read answers. */
+const REFERENCES = "answer.review.targets | map({ artifactId, representationRevisionId })";
+const several = ({ query = `${DEFS}if ok then ${REFERENCES} else [] end`, read = batch(), field = "text" } = {}) =>
+  notice({ output: "references", query, read, rows: texts(field), edges: [...TO_CHECK, "check.references > read.references", "read.contents > send.body"] });
 
 function makeRoot({ oas, list = [], absent = false, required = false, root }) {
   const at = root ?? mkdtempSync(join(tmpdir(), "card-content-row-"));
@@ -119,49 +134,79 @@ async function expectClean(oas, { approvedReads, rowsRead }) {
 
 describe("a row that repeats the approved item", () => {
   it.each([
-    ["the text in a row without a kind", {}],
-    ["the text in a row of kind text", { rows: [{ kind: "text", ...BODY[0] }] }],
-    ["a read whose data is written as text", { read: call("read", "artifact_content_read", true) }],
-    ["an address that a template and an extract step take from the answer", {
-      nodes: [node("PluginTemplateNode", "wrap"), node("PluginExtractNode", "pick")],
-      edges: ["review.answer > wrap.answer", "start.id > wrap.id", "wrap.output > pick.text", "pick.artifactId > read.artifactId", "read.text > send.body"],
-    }],
-    ["an address that a regular expression step takes from the answer", {
-      nodes: [node("PluginRegexNode", "match")], edges: ["review.answer > match.text", "match.id > read.artifactId", "read.text > send.body"],
-    }],
-    ["the texts of several items in a list row", { rows: texts("text"), edges: ["review.answer > read.references", "read.contents > send.body"] }],
-    ["one of two ways into the row", { edges: [ANSWER, "start.body > send.body", "read.text > send.body"] }],
-  ])("is refused: %s", async (_what, options) => {
-    await expectFinding(notice(options));
+    ["the text in a row without a kind", notice()],
+    ["the text in a row of kind text", notice({ rows: [{ kind: "text", ...BODY[0] }] })],
+    ["a read whose data is written as text", notice({ read: call("read", "artifact_content_read", true) })],
+    ["an extract step that takes the answer itself", notice({ edges: ["review.answer > check.text", "check.artifactId > read.artifactId", SHOWN] })],
+    ["a query without a condition", notice({ query: ".answer | fromjson | .review.targets[0].artifactId" })],
+    ["a query with a value for no answer", notice({ query: `${DEFS}(answer.review.targets[0].artifactId) // ""` })],
+    ["a query that parses the answer in brackets", notice({ query: "(.answer | fromjson).review.targets[0].artifactId" })],
+    ["a query that names the parsed answer", notice({ query: "(.answer | fromjson) as $a | $a.review.targets[0].artifactId" })],
+    ["a query that names the parsed answer when it is a text", notice({ query: '(if (.answer | type) == "string" then (.answer | try fromjson catch null) else null end) as $a | ($a.review.targets[0].artifactId // "")' })],
+    ["a query that parses the answer in a list", notice({ query: '[.answer | if type == "string" then (try fromjson catch null) else null end] | .[0] | .review.targets[0].artifactId' })],
+    ["a query over the decided items", notice({ query: `${DEFS}if ok then "" else first(answer.review.artifacts[] | select(.decision == "approved") | .artifactId) end` })],
+    ["one of two ways into the row", notice({ edges: [...ADDRESS, "start.body > send.body", SHOWN] })],
+    ["the texts of several items in a list row", several()],
+    ["the texts of several items that are named one by one", several({ query: `${DEFS}[answer.review.targets[] | { artifactId }]` })],
+    ["the texts of items in a written list", notice({
+      read: batch([{ artifactId: "{{ artifactId }}", representationRevisionId: "{{ revision }}" }]), rows: texts("text"), edges: [...ADDRESS, "read.contents > send.body"],
+    })],
+    ["the texts of items in a list written as text", notice({
+      read: batch('[{"artifactId": "{{ artifactId }}", "representationRevisionId": "{{ revision }}"}]'), rows: texts("text"), edges: [...ADDRESS, "read.contents > send.body"],
+    })],
+  ])("is refused: %s", async (_what, oas) => {
+    await expectFinding(oas);
   }, 120_000);
 });
 
 describe("a row that does not repeat it", () => {
   const saw = { approvedReads: 1, rowsRead: 1 };
+  const other = { approvedReads: 0, rowsRead: 1 };
   it.each([
-    ["a start value", { edges: [ANSWER, "read.text > send.other", "start.destination > send.body"] }, saw],
-    ["the address the read answers beside the text", { edges: [ANSWER, "read.artifactId > send.body"] }, saw],
-    ["a list row without the text", { rows: texts("artifactId"), edges: ["review.answer > read.references", "read.contents > send.body"] }, saw],
-    ["a list row over another answer of the read", { rows: texts("text"), edges: [ANSWER, "read.notes > send.body"] }, saw],
-    ["a row of kind artifacts", { rows: [{ kind: "artifacts", label: "Items", input: "body" }] }, { approvedReads: 1, rowsRead: 0 }],
-    ["a step that does not publish", { publishes: false }, { approvedReads: 1, rowsRead: 0 }],
-    ["the text of another item, named by a start value", { edges: ["start.id > read.artifactId", "read.text > send.body"] }, { approvedReads: 0, rowsRead: 1 }],
-    ["the text of another item, named by a person's other answer", { nodes: [question], edges: ["question.answer > read.artifactId", "read.text > send.body"] }, { approvedReads: 0, rowsRead: 1 }],
-    ["the text of an item a model step names", { nodes: [model], edges: ["review.answer > write.answer", "write.id > read.artifactId", "read.text > send.body"] }, { approvedReads: 0, rowsRead: 1 }],
-    ["the answer of another tool", { read: call("read", "example_lookup") }, { approvedReads: 0, rowsRead: 1 }],
-    ["the answer of a step that calls another address", { read: { ...call("read", "artifact_content_read"), url: "https://example.invalid/read" } }, { approvedReads: 0, rowsRead: 1 }],
-    ["a template that mixes the text with a start value", {
-      nodes: [node("PluginTemplateNode", "mix")], edges: [ANSWER, "read.text > mix.text", "start.destination > mix.to", "mix.output > send.body"],
-    }, saw],
-    ["the title a step files with the item", {
-      nodes: [model, call("file", "artifact_materialize")], edges: [ANSWER, "write.title > file.title", "write.title > send.body"],
-    }, saw],
-  ])("passes: %s", async (_what, options, seen) => {
-    await expectClean(notice(options), seen);
+    ["a start value", notice({ edges: [...ADDRESS, "read.text > send.other", "start.destination > send.body"] }), saw],
+    ["the address the read answers beside the text", notice({ edges: [...ADDRESS, "read.artifactId > send.body"] }), saw],
+    ["a list row without the text", several({ field: "artifactId" }), saw],
+    ["a list row over another answer of the read", notice({ rows: texts("text"), edges: [...ADDRESS, "read.notes > send.body"] }), saw],
+    ["a row of kind artifacts", notice({ rows: [{ kind: "artifacts", label: "Items", input: "body" }] }), { approvedReads: 1, rowsRead: 0 }],
+    ["a step that does not publish", notice({ publishes: false }), { approvedReads: 1, rowsRead: 0 }],
+    ["the text of another item, named by a start value", notice({ edges: ["start.id > read.artifactId", SHOWN] }), other],
+    ["the text of another item, its type taken from the answer", notice({ edges: [...TO_CHECK, "start.id > read.artifactId", "check.artifactId > read.objectType", SHOWN] }), other],
+    ["the text of another item, its revision taken from the answer", notice({ edges: [...TO_CHECK, "start.id > read.artifactId", "check.artifactId > read.revision", SHOWN] }), other],
+    ["the texts of other items in a written list, the revision taken from the answer", notice({
+      read: batch([{ artifactId: "{{ id }}", representationRevisionId: "{{ revision }}" }]), rows: texts("text"), edges: [...TO_CHECK, "start.id > read.id", "check.artifactId > read.revision", "read.contents > send.body"],
+    }), other],
+    ["the texts of other items in a list written as text, the revision taken from the answer", notice({
+      read: batch('[{"artifactId": "{{ id }}", "representationRevisionId": "{{ revision }}"}]'), rows: texts("text"), edges: [...TO_CHECK, "start.id > read.id", "check.artifactId > read.revision", "read.contents > send.body"],
+    }), other],
+    ["the text of another item, handed on after the approval", notice({ query: `${DEFS}if ok then .otherId else "" end` }), other],
+    ["the text of another item, handed on when the answer names an item", notice({ query: `${DEFS}if answer.review.targets[0].artifactId != "" then .otherId elif answer.review.targets then .artifactId else "" end` }), other],
+    ["the text of another item, looked up by the reviewed one", notice({ query: `${DEFS}.posts[] | select(.source == answer.review.targets[0].artifactId) | .artifactId` }), other],
+    ["the text of another item, looked up by a name for the reviewed one", notice({ query: `${DEFS}answer.review.targets[0].artifactId as $id | .posts[$id]` }), other],
+    ["the text of another item, looked up behind the reviewed one", notice({ query: `${DEFS}. as $in | answer.review.targets[0].artifactId | $in.posts[.]` }), other],
+    ["the text of another item, found in a list with the reviewed one", notice({ query: `${DEFS}.posts[] | select(.source | IN(answer.review.targets[].artifactId)) | .artifactId` }), other],
+    ["the text of another item, taken at the reviewed one's place", notice({ query: `${DEFS}.posts[answer.review.targets[0].artifactId]` }), other],
+    ["the text of another item, named by a person's other answer", notice({ nodes: [question], edges: ["question.answer > check.text", "check.artifactId > read.artifactId", SHOWN] }), other],
+    ["the text of an item a model step names", notice({ nodes: [model], edges: ["review.answer > write.answer", "write.id > read.artifactId", SHOWN] }), other],
+    ["the answer of another tool", notice({ read: call("read", "example_lookup") }), other],
+    ["the answer of a step that calls another address", notice({ read: { ...call("read", "artifact_content_read"), url: "https://example.invalid/read" } }), other],
+    ["a template that mixes the text with a start value", notice({
+      nodes: [node("PluginTemplateNode", "mix")], edges: [...ADDRESS, "read.text > mix.text", "start.destination > mix.to", "mix.output > send.body"],
+    }), saw],
+    ["the title a step files with the item", notice({
+      nodes: [model, call("file", "artifact_materialize")], edges: [...ADDRESS, "write.title > file.title", "write.title > send.body"],
+    }), saw],
+  ])("passes: %s", async (_what, oas, seen) => {
+    await expectClean(oas, seen);
+  }, 120_000);
+
+  it("passes in a reviewed flow that writes no list of data edges, which has none", async () => {
+    const oas = notice();
+    delete oas.data_flow_connections;
+    await expectClean(oas, { approvedReads: 0, rowsRead: 1 });
   }, 120_000);
 
   it("passes in an agent without a review of its own, which is not judged", async () => {
-    const r = await check(makeRoot({ oas: flow([question, call("read", "artifact_content_read"), send(BODY)], ["question.answer > read.artifactId", "read.text > send.body"]) }));
+    const r = await check(makeRoot({ oas: flow([question, extract("check", "artifactId", REVIEWED), call("read", "artifact_content_read"), send(BODY)], ["question.answer > check.text", "check.artifactId > read.artifactId", SHOWN]) }));
     expect(r.ok, text(r)).toBe(true);
     expect(r.counts).toMatchObject({ agentsRead: 1, agentsJudged: 0, rowsRead: 0 });
   }, 120_000);
@@ -169,14 +214,6 @@ describe("a row that does not repeat it", () => {
 
 describe("the list and the packs", () => {
   const listed = [{ item: ITEM, issue: "cinatra#1" }];
-
-  it("a reviewed flow with a row and no list of data edges is a scanner error", async () => {
-    const oas = notice();
-    delete oas.data_flow_connections;
-    const r = await check(makeRoot({ oas }));
-    expect(r.ok).toBe(false);
-    expect(text(r)).toContain(`scanner error: ${NAME}: cinatra/oas.json has a review and a row and writes no data_flow_connections list`);
-  }, 120_000);
 
   it("a recorded finding passes; a recorded item that is gone fails; an entry without an issue fails", async () => {
     const recorded = await check(makeRoot({ oas: notice(), list: listed }));

@@ -2538,23 +2538,29 @@ may only shrink.
 - **What it reads.** The `cinatra/oas.json` of each pinned agent at its pinned
   commit. In it: the text and list rows (`metadata.cinatra.publishRows`) of the
   steps that declare `publishes: true`; the reviews (an InputMessageNode with a
-  readable artifact review); the passthrough steps that call
-  `artifact_content_read` and take an input from a review's answer, directly or
-  through steps that only reshape a value (template, extract, regular
-  expression); and the data edges, by the product's own reader. A step's `data`
-  is read as an object or as the text of one.
+  readable artifact review); the reads of the approved item; and the data edges,
+  by the product's own reader. A read of the approved item is a passthrough step
+  that calls `artifact_content_read` and takes its address (`artifactId`, or
+  `references` of a batch) from an extract step that takes a review's answer,
+  itself or through one template, and whose query for that output ends in a value
+  that reads the answer's `review.targets` or `review.artifacts` first, as in
+  `answer.review.targets[0].artifactId`. A step's `data` is read as an object or
+  as the text of one before rendering. A flow without a list of data edges gives
+  none, though the run connects it by equal names.
 - **What is a finding.** The item's text goes from that read straight into the
   input a row shows: the output `text` in a text row, or the output `contents`
   in a list row with a column for the field `text`. The agent removes the row.
 - **Not judged in this stage.** A text that passes another step on its way to
   the row (a template, an extract step, a model step, a sub-flow). A text the
   agent files as an item in the same run, and the record of an item
-  (`artifacts_get`). A read at an address that does not come from the review's
-  answer. Rows of kind artifacts, and agents without a review of their own.
+  (`artifacts_get`). An address that reaches the read in another way: a query
+  that builds a result or an object around the item, gives the item a name, takes
+  `review` and `targets` in two steps or ends in a call with a `;`; two templates
+  in a row, a regular expression step, a model step, a sub-flow. A read of another item. Rows of kind
+  artifacts, and agents without a review of their own.
 - **An absent pack.** A pack pinned only for development that is not checked out
   is named and its recorded items are not judged; a pack of the required lock
-  that is missing is a scanner error. So is a flow with a review and a row that
-  writes no data edges.
+  that is missing is a scanner error.
 - **Where it runs.** In the root vitest suite (`pnpm test:root`) through its test
   of record `scripts/audit/__tests__/card-content-row-gate.test.mjs`. On a pull
   request's run the list is compared with the base through the floor base guard
