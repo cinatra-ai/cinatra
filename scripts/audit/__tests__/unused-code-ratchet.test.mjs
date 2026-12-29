@@ -882,11 +882,12 @@ test.each([
 });
 
 // A package of the workspace with an entry file that passes on what another file declares.
-const { workspaces } = JSON.parse(readFileSync(new URL("../../../knip.json", import.meta.url), "utf8"));
+const { workspaces, ignoreExportsUsedInFile } = JSON.parse(readFileSync(new URL("../../../knip.json", import.meta.url), "utf8"));
 function withPackage(folder, passedOn) {
   const project = madeUpProject({
     "package.json": '{"name":"example","type":"module","workspaces":["packages/*"]}',
     "knip.json": JSON.stringify({
+      ignoreExportsUsedInFile,
       workspaces: {
         ".": { entry: ["src/main.ts!", "src/app/**/page.tsx!", "src/__tests__/lib.test.ts"], project: workspaces["."].project },
         "packages/*": workspaces["packages/*"],
@@ -928,28 +929,51 @@ test.each([
   }
 }, 120_000);
 
+// What the check does not read yet: `State` and `helper` have a use inside their own file, and the entry file imports
+// `carried` before it exports it. No other file imports one of them.
+test("a new export that only its own file uses is not named, the one beside it is", () => {
+  const project = withPackage("tools", 'export * from "./lib.ts";\n');
+  try {
+    project.asBase();
+    project.write("packages/tools/src/lib.ts",
+      `${lib}export type State = string;\nexport function helper(): State { return ""; }\nexport function fresh() { helper(); }\n`);
+    project.write("packages/tools/src/carried.ts", "export function carried() {}\n");
+    project.write("packages/tools/src/index.ts",
+      'import { carried } from "./carried.ts";\nexport * from "./lib.ts";\nexport { carried };\n');
+    const result = project.main();
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(["exports", "packages/tools/src/lib.ts", "fresh"])}`);
+    expect(result.stderr).not.toMatch(/"(State|helper|carried)"/);
+    expect(result.status).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
 // `other.ts` is another module of the package. It has a `Screen` of its own.
 test.each([
-  ["export *", "lib.ts", 'export * from "./lib.ts";\n'],
-  ["a name", "lib.ts", 'export { first, second, Screen, Other } from "./lib.ts";\n'],
-  ["an import and an export", "index.ts", 'import { first, Screen as Shown, Other } from "./lib.ts";\nexport { first, Shown as Screen, Other };\n'],
-])("a page uses the export it passes on, not one of that name in another module, nor what a helper passes on (%s)", (_, reportedAt, passedOn) => {
+  ["export *", 'export * from "./lib.ts";\n'],
+  ["a name", 'export { first, second, Screen, Farther, Other } from "./lib.ts";\n'],
+])("a page uses the export it passes on, not one of that name in another module, nor what a helper passes on (%s)", (_, passedOn) => {
   const project = withPackage("tools", 'export * from "./lib.ts";\n');
   try {
     project.write("packages/tools/src/other.ts", "export function kept() {}\n");
     project.write("src/main.ts", 'import { first } from "@cinatra-ai/tools";\nimport { kept } from "@cinatra-ai/tools/other";\nfirst();\nkept();\n');
     project.asBase();
     project.write("packages/tools/src/index.ts", passedOn);
-    project.write("packages/tools/src/lib.ts", `${lib}export function Screen() {}\nexport function Other() {}\n`);
+    project.write("packages/tools/src/lib.ts", `${lib}export function Screen() {}\nexport function Farther() {}\nexport function Other() {}\n`);
     project.write("packages/tools/src/other.ts", "export function kept() {}\nexport function Screen() {}\n");
     project.write("src/app/tools/page.tsx", 'export { Screen as default } from "@cinatra-ai/tools";\n');
+    // A second page passes on what a file of core passes on from the package.
+    project.write("src/app/more/page.tsx", 'export { Mounted as default } from "../../mounts.ts";\n');
+    project.write("src/mounts.ts", 'export { Farther as Mounted } from "@cinatra-ai/tools";\n');
     project.write("src/app/tools/helper.tsx", 'export { Other } from "@cinatra-ai/tools";\n');
     const result = project.main();
     const refused = (file, name) => `New unused ${JSON.stringify(["exports", `packages/tools/src/${file}`, name])}`;
-    expect(result.stderr).toContain(refused(reportedAt, "Other"));
+    expect(result.stderr).toContain(refused("lib.ts", "Other"));
     expect(result.stderr).toContain(refused("other.ts", "Screen"));
     expect(result.stderr).not.toContain(refused("lib.ts", "Screen"));
     expect(result.stderr).not.toContain(refused("index.ts", "Screen"));
+    expect(result.stderr).not.toContain('"Farther"');
     expect(result.status).toBe(1);
   } finally {
     project.remove();

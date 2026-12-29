@@ -31,10 +31,14 @@
 // tests use, a re-export of everything (export * and export * as), export
 // namespace, export import, export = , a destructuring export, assignments to
 // module.exports and a tag on a declaration that stands in another file.
+// Next stage, not read in any file: an export that its own file uses inside. knip.json sets
+// ignoreExportsUsedInFile, so such an export passes in both runs, also when no other file imports it. The same holds
+// for what an entry file imports and then exports in a statement of its own, without from.
 // An export of a core package counts as used only when code imports it. A package's entry file that passes it on,
-// by name or with export *, is no use of it: knip.json sets includeEntryExports for core's packages. A page,
-// route, layout or other file under src/app that Next.js loads by its name is one when it passes the export on: the
-// check follows it to its declaration. Any other file under src/app that passes it on is none.
+// with export { a } from or export * from, is no use of it: knip.json sets includeEntryExports for core's packages. A page,
+// route, layout or other file under src/app that Next.js loads by its name is one when it passes the export on with
+// export { a } from: the check follows it to its declaration, also through other files. Any other file under src/app
+// that passes it on is none. An export * in such a page or route is not followed.
 // Outside both runs: what the entry files of mcp-client, sdk-dashboard, sdk-extensions and sdk-ui pass on, because
 // extensions import it and are not read; the entry files of the extension check, of src and of scripts.
 
@@ -131,13 +135,6 @@ function follow(file, name, reached, resolve) {
     if (!item) continue;
     const local = (item.propertyName ?? item.name).text;
     if (moduleSpecifier) return go(moduleSpecifier, local);
-    for (const node of statements.filter(ts.isImportDeclaration)) {
-      const { name: whole, namedBindings } = node.importClause ?? {};
-      if (whole?.text === local) return go(node.moduleSpecifier, "default");
-      const named = namedBindings && ts.isNamedImports(namedBindings) &&
-        namedBindings.elements.find((element) => element.name.text === local);
-      if (named) return go(node.moduleSpecifier, (named.propertyName ?? named.name).text);
-    }
     return;
   }
   // A name that the file declares itself hides the one that export * would bring; export * never brings a default.
@@ -158,7 +155,7 @@ export function withoutPageExports(found, root = "src/app") {
   const resolve = (specifier, from) => {
     const target = ts.resolveModuleName(specifier, join(process.cwd(), from), compiler, ts.sys).resolvedModule;
     const file = target && relative(realpathSync("."), realpathSync(target.resolvedFileName)).replaceAll("\\", "/");
-    return file?.startsWith("packages/") && !file.endsWith(".json") ? file : null;
+    return /^(packages|src)\/.*\.[cm]?[jt]sx?$/.test(file ?? "") ? file : null;
   };
   const reached = new Set();
   const files = existsSync(root) ? readdirSync(root, { recursive: true }) : [];
