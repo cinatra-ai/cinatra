@@ -30,7 +30,8 @@ import { useEffect, useMemo, useRef, useState, useTransition, type ChangeEvent }
 import { useTheme } from "next-themes";
 import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -505,7 +506,7 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
             </p>
           </div>
           {importMessages.length > 0 ? (
-            <Alert variant="destructive" data-testid="import-refusals" data-conformance-id="theme-file-refusals">
+            <StatusAlert tone="destructive" data-testid="import-refusals" data-conformance-id="theme-file-refusals">
               <AlertTitle>The file was not imported</AlertTitle>
               <AlertDescription>
                 <ul className="list-disc pl-5">
@@ -514,7 +515,7 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
                   ))}
                 </ul>
               </AlertDescription>
-            </Alert>
+            </StatusAlert>
           ) : null}
         </CardContent>
       </Card>

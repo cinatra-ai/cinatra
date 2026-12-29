@@ -134,7 +134,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      calculation) is computed. A
      plain write and a delete are no read; `+=` and `++` are. Host port names stay
      exempt on this path. `vendor-connection-key-name-in-core` reuses this
-     reading for connection keys with its own tag handling.
+     reading for connection keys with its own tag handling, and
+     `vendor-outside-system-name-in-core` for the outside system a connector
+     declares (cinatra#7560).
      Next stage (cinatra#7325): a declared type or a wrapper on either object,
      deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
      literal keys in type arguments, computed destructuring
@@ -209,7 +211,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
      job names from `BACKGROUND_JOB_NAMES`. It checks model ids as whole
-     words in source text without substitutions, JSON keys and JSON string values. Ids made
+     words in source text, the fixed parts of templates included, JSON keys and JSON string values. Ids made
      of letters and digits alone must fill the trimmed text. Skill names
      must fill a whole source string. The inventory supplies tool names. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
@@ -219,7 +221,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 3.
+     also be absent from the base jobs. The list requires stage 4.
      A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
@@ -526,6 +528,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
      that holds no agent definition keeps no `.tsx` or `.jsx` file
      (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
+   - The connector skill rule (`connector.undeclared-skill`, cinatra#7999,
+     `connectorSkillFindings`, run by `checkMoreRoleRules`): a connector ships no
+     `SKILL.md` unless it is `skills/<name>/SKILL.md` and a value of
+     `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
+     `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
+     installation; no pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in

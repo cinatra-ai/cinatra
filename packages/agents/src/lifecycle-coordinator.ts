@@ -217,14 +217,6 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     startAccess: "asked",
   },
   {
-    key: "widget_content_edit",
-    module: "src/lib/host-content-editor-dispatch.ts",
-    routed: true,
-    tracking: null,
-    what: "the widget's content-edit run — a carrier the host drives inline, which keeps its blocking reply and its timeout",
-    startAccess: "asked",
-  },
-  {
     key: "external_agent_message",
     module: "packages/agents/src/a2a-actions.ts",
     routed: true,
