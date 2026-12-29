@@ -236,7 +236,7 @@ describe("runAssistantTurn(cinatra) → stream() byte-parity on the covered path
     // red-first-expect: to be called with arguments
     expect(vi.mocked(resolveChatExternalMcpTools)).toHaveBeenCalledWith("openai", {
       surface: "chat",
-    }, expect.objectContaining({ authSource: "ui" }));
+    }, { userId: "u1", organizationId: null, authSource: "ui" });
   });
 });
 

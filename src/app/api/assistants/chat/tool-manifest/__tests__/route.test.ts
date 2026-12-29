@@ -788,7 +788,10 @@ describe("one snapshot", () => {
     state.windowUser = { userId: "u1", orgId: "o2", platformRole: "member" };
     await get();
     expect(reads.readChatMcpCatalogState).toHaveBeenCalledTimes(2);
-    const askedFor = reads.resolveChatExternalMcpTools.mock.calls.map((call: unknown[]) => (call[2] as { organizationId: string }).organizationId);
-    expect(askedFor.sort()).toEqual(["o1", "o2"]);
+    const askedFor = reads.resolveChatExternalMcpTools.mock.calls.map((call: unknown[]) => {
+      const { userId, organizationId } = call[2] as { userId: string; organizationId: string };
+      return `${userId} in ${organizationId}`;
+    });
+    expect(askedFor.sort()).toEqual(["u1 in o1", "u1 in o2"]);
   });
 });

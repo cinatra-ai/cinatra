@@ -402,9 +402,9 @@ today:
   migration of the delegated-chat admission snapshot;
 - the external MCP registry list: its once-per-process managed-endpoint sweep
   and the notification of that sweep;
-- an external MCP server reached directly (no catalog allowlist): the
-  connection-use audit and the credential resolution through the connection
-  service;
+- each registered external MCP server of the list: the connection-use audit;
+  for one reached directly (no catalog allowlist) also the credential
+  resolution through the connection service;
 - the skill delivery: the migration of a legacy skill row that has content but
   no source path;
 - the extension toolbox builders that `resolveChatExternalMcpTools` runs: what

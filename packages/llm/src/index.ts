@@ -684,7 +684,7 @@ export type DeterministicLlmExecutionInput = StepToolPolicyInput & {
    */
   toolboxBuildContext?: ExtensionToolboxBuildContext;
   /**
-   * For whom a registered outside server that the agent names is used
+   * For whom a registered outside server is used, named by the agent or in a list
    * (cinatra#7169): the person, the organization and the run, as the host read
    * them. Given by a caller whose actor frame does not name them. Absent ⇒ the
    * person and the organization of the actor frame.
