@@ -74,7 +74,7 @@ export type ExternalMcpServerRecord = {
   /**
    * MCP wire transport this server speaks (llm-providers S2, #1713). Legacy
    * rows classify as `"unknown"` (the migration backfills the column default);
-   * `toRecord` coerces any unexpected stored value through
+   * `toExternalMcpServerRecord` coerces any unexpected stored value through
    * `normalizeExternalMcpTransport`. Persisted end-to-end so the injection
    * layer never infers transport from the URL.
    */
@@ -135,7 +135,7 @@ function invalidateCache(): void {
 // Row mapping
 // ---------------------------------------------------------------------------
 
-type RawRow = {
+export type ExternalMcpServerRow = {
   id: string;
   label: string;
   server_url: string;
@@ -151,7 +151,7 @@ type RawRow = {
   updated_at: string | Date;
 };
 
-function toRecord(row: RawRow): ExternalMcpServerRecord {
+export function toExternalMcpServerRecord(row: ExternalMcpServerRow): ExternalMcpServerRecord {
   const scope: ExternalMcpServerScope =
     row.scope === "org" ||
     row.scope === "team" ||
@@ -386,7 +386,7 @@ export function listExternalMcpServers(): ExternalMcpServerRecord[] {
       },
     ],
   });
-  const rows = ((result?.rows ?? []) as RawRow[]).map(toRecord);
+  const rows = ((result?.rows ?? []) as ExternalMcpServerRow[]).map(toExternalMcpServerRecord);
   if (!managedEndpointSweepDone) {
     managedEndpointSweepDone = true;
     try {
@@ -438,8 +438,8 @@ export function getExternalMcpServerByIdFresh(id: string): ExternalMcpServerReco
       },
     ],
   });
-  const rows = (result?.rows ?? []) as RawRow[];
-  return rows.length > 0 ? toRecord(rows[0]) : null;
+  const rows = (result?.rows ?? []) as ExternalMcpServerRow[];
+  return rows.length > 0 ? toExternalMcpServerRecord(rows[0]) : null;
 }
 
 /** Gate one external-MCP row's connection use (cinatra#952 W2). Returns true
@@ -500,11 +500,10 @@ async function gateExternalMcpConnectionUse(row: ExternalMcpServerRecord): Promi
 }
 
 /**
- * Resolve the upstream bearer for an external MCP server row via Nango. Used
- * by both the LLM-side injection (when the row has no catalog allowlist and
- * the bearer is forwarded directly in the Authorization header) and by the
- * host-side Layer B proxy route (when the row has a catalog allowlist and
- * the proxy forwards the bearer server-side after validating the toolName).
+ * Resolve the upstream bearer for an external MCP server row via Nango, for the
+ * LLM-side injection, which forwards it in the Authorization header when the row
+ * has no catalog allowlist. The proxy route does not use this: it reads the key
+ * of the server that `decideExternalMcpServerUse` decided (cinatra#7169).
  *
  * Returns null when Nango is not configured, the row has no Nango connection,
  * or credential resolution fails. Callers must treat null as "no auth header"
@@ -525,6 +524,14 @@ export async function resolveExternalMcpServerBearer(
   // credential is ever fetched past a deny.
   const gated = await gateExternalMcpConnectionUse(row);
   if (!gated) return null;
+  return readExternalMcpServerKey(row);
+}
+
+/** Read the saved key of a server whose use was already decided. Null without a key, or when it cannot be read. */
+export async function readExternalMcpServerKey(
+  row: Pick<ExternalMcpServerRecord, "nangoConnectionId">,
+): Promise<string | null> {
+  if (!row.nangoConnectionId || !isNangoConfigured()) return null;
   try {
     const credentials = await getNangoCredentials(
       EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
@@ -1386,13 +1393,16 @@ export function normalizeTwentyInstanceUrl(raw: string): { restBase: string; mcp
 }
 
 /**
- * The Nango connection id for a given instance. DERIVED FROM THE INSTANCE URL so
- * changing the URL yields a DIFFERENT connection id: a re-save under a new URL
- * never overwrites the previous URL's key, and if the row upsert fails the row
- * keeps pointing at its old {serverUrl, connection} pair (no key↔URL mismatch).
+ * The Nango connection id of one owner at one instance. The key store knows a
+ * key by this id only, so it is made from the instance URL, the person and the
+ * organization (cinatra#7169): two owners never share an id, and every save of
+ * one owner, two at the same moment included, has the same one. No person or no
+ * organization is a value of its own. Another URL is another id, so a failed
+ * row upsert leaves the row on its old {serverUrl, connection} pair.
  */
-function twentyConnectionIdFor(restBase: string): string {
-  const digest = createHash("sha256").update(restBase).digest("hex").slice(0, 16);
+function twentyConnectionIdFor(restBase: string, owner?: { userId: string; organizationId: string | null }): string {
+  const holder = JSON.stringify([restBase, owner?.userId ?? null, owner?.organizationId ?? null]);
+  const digest = createHash("sha256").update(holder).digest("hex").slice(0, 16);
   return `${TWENTY_WORKSPACE_ROW_ID}-${digest}`;
 }
 
@@ -1501,40 +1511,40 @@ export async function saveTwentyConnection(
 
   // (2) Import the key into Nango under the SHARED external-MCP provider key
   //     (the resolver reads exactly this pair). No connectorKey => no pointer
-  //     record; the resolver reads the raw connection. The connection id is
-  //     DERIVED FROM THE URL so a URL change never reuses the prior URL's key.
-  const connectionId = twentyConnectionIdFor(restBase);
-  // PRE-write foreign-identity guard (codex diff-round-3 finding 1): when the
-  // URL-derived connection id already has a LIVE identity owned by a
-  // different user/org, refuse BEFORE the vault import / row upsert mutate
-  // anything (the same fail-closed boundary the generic save route enforces).
-  at("foreign-owner");
-  if (input.owner) {
-    try {
-      const { readNangoConnectionByNaturalKey } = await import(
-        "@cinatra-ai/extensions/connection-identity-store"
-      );
-      const existing = await readNangoConnectionByNaturalKey("externalMcp", connectionId);
-      if (
-        existing &&
-        (existing.ownerUserId !== input.owner.userId ||
-          (existing.organizationId != null &&
-            input.owner.organizationId != null &&
-            existing.organizationId !== input.owner.organizationId))
-      ) {
-        throw new TwentyConnectionError(
-          "This Twenty instance is already connected under a different owner or workspace — disconnect it there first.",
-        );
-      }
-    } catch (err) {
-      if (err instanceof TwentyConnectionError) throw err;
-      // Identity store unavailable (degraded/unit contexts): the post-import
-      // seam still hard-fails a foreign row before any grant is seeded.
-    }
-  }
+  //     record; the resolver reads the raw connection.
+  //
+  // WHICH CONNECTION ID (cinatra#7169). The caller's own current connection at
+  // this address keeps its id, which can be one that was handed over; otherwise
+  // the id is the caller's own. A record of somebody else under either id
+  // refuses the save before anything is written; so does one that cannot be
+  // read. No organization equals no organization only, never any.
+  // This question is not one step with the write: saves of two owners at the
+  // same moment and the development handover (cinatra#8189) are not covered.
   at("row-read");
-  const priorConnectionId =
-    getExternalMcpServerByIdFresh(TWENTY_WORKSPACE_ROW_ID)?.nangoConnectionId ?? null;
+  const current = getExternalMcpServerByIdFresh(TWENTY_WORKSPACE_ROW_ID);
+  const priorConnectionId = current?.nangoConnectionId ?? null;
+  let connectionId = twentyConnectionIdFor(restBase, input.owner);
+  at("foreign-owner");
+  const ownRecordAt = async (id: string) => {
+    const { readNangoConnectionByNaturalKey } = await import(
+      "@cinatra-ai/extensions/connection-identity-store"
+    );
+    const held = await readNangoConnectionByNaturalKey("externalMcp", id);
+    if (
+      held &&
+      (held.ownerUserId !== input.owner?.userId || held.organizationId !== input.owner.organizationId)
+    ) {
+      throw new TwentyConnectionError(
+        "This Twenty instance is already connected under a different owner or workspace — disconnect it there first.",
+      );
+    }
+    return held;
+  };
+  if (priorConnectionId && current?.serverUrl === mcpUrl && (await ownRecordAt(priorConnectionId))) {
+    connectionId = priorConnectionId;
+  } else if (input.owner) {
+    await ownRecordAt(connectionId);
+  }
   at("nango-import");
   await ensureNangoIntegration({
     provider: TWENTY_NANGO_INTEGRATION_PROVIDER,
@@ -1598,8 +1608,8 @@ export async function saveTwentyConnection(
     });
   }
 
-  // (6) After a URL change, best-effort remove the PREVIOUS instance's Nango
-  // key — identity row FIRST (revocation-next-use), then the upstream token.
+  // (6) Best-effort remove the PREVIOUS connection when this save has another
+  // one — identity row FIRST (revocation-next-use), then the upstream token.
   at("cleanup");
   if (priorConnectionId && priorConnectionId !== connectionId) {
     // Identity row FIRST (revocation-next-use), each step independently best-effort so a
@@ -1947,6 +1957,6 @@ export async function listExternalMcpServersForPreflight(): Promise<ExternalMcpS
     const { runPostgresQueriesAsync } = await import("@/lib/postgres-async");
     const [result] = await runPostgresQueriesAsync({connectionString:getPostgresConnectionString(),transaction:false,queries:[{text:`SELECT id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at FROM "${q(postgresSchema)}"."external_mcp_servers" ORDER BY created_at ASC`}]});
     if (!Array.isArray(result?.rows)) throw new Error();
-    return (result.rows as RawRow[]).map(toRecord);
+    return (result.rows as ExternalMcpServerRow[]).map(toExternalMcpServerRecord);
   } catch { throw new Error("Connection metadata unavailable"); }
 }

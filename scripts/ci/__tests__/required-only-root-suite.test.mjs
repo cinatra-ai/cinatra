@@ -1855,18 +1855,170 @@ describe("a listed test file that is renamed (cinatra#8167)", () => {
     expect(r.ok, r.text).toBe(true);
   });
 
-  it("still fails a renamed file of `returnsEarlyHere`, and calls it no renamed entry", async () => {
-    await load();
-    const { files, to } = LISTS.root;
-    const list = (f) => ({ note: "t", files: {}, returnsEarlyHere: { [f]: { early: ISSUE } } });
-    const root = start("root");
-    write(root, SCRIPT_REL, `// ${suiteOf("root").list} ${SKIP_RULE} ${TEST_RECORD_RULE}\n`);
-    write(root, suiteOf("root").list, JSON.stringify(list(files[0])));
-    git(root, "commit", "-q", "-a", "-m", "base 2");
-    const r = after("root", root, move(files[0], to, cases("first")), list(to));
-    expect(r.ok, r.text).toBe(false);
-    expect(r.text).toContain("`returnsEarlyHere` only shrinks");
-    expect(r.text).not.toContain("renamed with its entry");
+  // `returnsEarlyHere` records tests by file and name; the unit suites' lists take it.
+  describe.each(["root", "agents", "packages"])("in `returnsEarlyHere` of the list %s", (suite) => {
+    const { files: [one, two], to, doc } = LISTS[suite];
+    const NONE = "a reason";
+    /** The list that records `rows`, with `none` in `countsNothingAnywhere`, and lists no file. */
+    const records = (rows, none = {}) => ({ ...(suite === "packages" ? { packages: { "packages/demo": {} } } : { files: {} }), note: "t", returnsEarlyHere: rows, countsNothingAnywhere: none });
+    const EARLY = { early: ISSUE, late: ISSUE };
+    const other = { [two]: { other: ISSUE } };
+    const grownBy = (file, ...tests) => tests.map((test) => `${file} > ${JSON.stringify(test)}`);
+    function recordRepo(list = records({ [one]: EARLY, ...other }), extra = {}) {
+      const root = start(suite, extra);
+      write(root, SCRIPT_REL, `// ${suiteOf(suite).list} ${SKIP_RULE} ${TEST_RECORD_RULE}\n`);
+      write(root, suiteOf(suite).list, JSON.stringify(list));
+      git(root, "commit", "-q", "-a", "-m", "base 2");
+      return root;
+    }
+    const RENAMED = `renamed with its entry: ${one} -> ${to}`;
+
+    it("passes with its tests carried over, while git pairs the files", async () => {
+      await load();
+      for (const text of [cases("first"), cases("first").replace("first 3", "first three"), cases("first", 11)]) {
+        const r = after(suite, recordRepo(), move(one, to, text), records({ ...other, [to]: { late: ISSUE, early: ISSUE } }));
+        expect(r.ok, r.text).toBe(true);
+        expect(r.text).toContain(RENAMED);
+      }
+    });
+
+    it("fails another file under the new name, one with more than half gone, and a copy", async () => {
+      await load();
+      const list = records({ [to]: EARLY, ...other });
+      for (const change of [move(one, to, cases("other")), move(one, to, cases("first", 9)), (root) => write(root, to, cases("first"))]) {
+        const r = after(suite, recordRepo(), change, list);
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual(grownBy(to, "early", "late"));
+        expect(r.text).not.toContain(RENAMED);
+        expect(r.text).toContain("passes only when git pairs the old and the new file as a rename");
+      }
+    });
+
+    it("fails the rename of a file that has no entry", async () => {
+      await load();
+      const from = `${to.replace(/[^/]*$/, "")}unlisted.test.ts`;
+      const r = after(suite, recordRepo(undefined, { [from]: cases("third") }), move(from, to, cases("third")), records({ [one]: EARLY, ...other, [to]: { third: ISSUE } }));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual(grownBy(to, "third"));
+    });
+
+    it("fails when what the list says of the file changes with the rename", async () => {
+      await load();
+      const changed = {
+        "another issue": [{ early: "cinatra#1", late: ISSUE }, ["early", "late"]],
+        "another test name": [{ earlier: ISSUE, late: ISSUE }, ["earlier", "late"]],
+        "one test more": [{ ...EARLY, more: ISSUE }, ["early", "late", "more"]],
+        "one test less": [{ early: ISSUE }, ["early"]],
+      };
+      for (const [name, [tests, grown]] of Object.entries(changed)) {
+        const r = after(suite, recordRepo(), move(one, to, cases("first")), records({ [to]: tests, ...other }));
+        expect(r.ok, name).toBe(false);
+        expect(r.grown, name).toEqual(grownBy(to, ...grown));
+      }
+      // The same file's record in `countsNothingAnywhere` belongs to what the list says of it.
+      const both = records({ [one]: EARLY, ...other }, { [one]: { none: NONE } });
+      const kept = after(suite, recordRepo(both), move(one, to, cases("first")), records({ [to]: EARLY, ...other }, { [to]: { none: NONE } }));
+      expect(kept.ok, kept.text).toBe(true);
+      const lost = after(suite, recordRepo(both), move(one, to, cases("first")), records({ [to]: EARLY, ...other }));
+      expect(lost.ok, lost.text).toBe(false);
+      expect(lost.grown).toEqual(grownBy(to, "early", "late"));
+    });
+
+    it("fails a rename that takes all of the file's tests off the list, and passes when they leave without one", async () => {
+      await load();
+      const left = `${one} (its tests left the list with its rename to ${to}; take them off in a change of their own)`;
+      // As the only file of the list, beside another one, and with the file's other record kept.
+      for (const [base, head] of [
+        [records({ [one]: EARLY }), records({})],
+        [records({ [one]: EARLY }), records(undefined)],
+        [records({ [one]: EARLY, ...other }), records(other)],
+        [records({ [one]: EARLY, ...other }, { [one]: { none: NONE } }), records(other, { [to]: { none: NONE } })],
+      ]) {
+        const r = after(suite, recordRepo(base), move(one, to, cases("first")), head);
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual([left]);
+        expect(r.text).not.toContain(RENAMED);
+        // The same list without the rename only got shorter.
+        const kept = after(suite, recordRepo(base), () => {}, JSON.parse(JSON.stringify(head).replaceAll(to, one)));
+        expect(kept.ok, kept.text).toBe(true);
+        // So it did when the file is gone and git pairs it with no other.
+        if (head.countsNothingAnywhere[to]) continue;
+        const gone = after(suite, recordRepo(base), move(one, to, cases("other")), head);
+        expect(gone.ok, gone.text).toBe(true);
+      }
+      // A file that has no entry is renamed freely, also beside a list that gets shorter.
+      const from = `${to.replace(/[^/]*$/, "")}unlisted.test.ts`;
+      const free = after(suite, recordRepo(undefined, { [from]: cases("third") }), move(from, to, cases("third")), records(other));
+      expect(free.ok, free.text).toBe(true);
+    });
+
+    it("fails only the rename that takes its tests off the list, beside one that carries them", async () => {
+      await load();
+      const moved = two.replace("two.", "moved.");
+      const r = after(suite, recordRepo(), (root) => {
+        move(one, to, cases("first"))(root);
+        move(two, moved, cases("second"))(root);
+      }, records({ [moved]: { other: ISSUE } }));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual([`${one} (its tests left the list with its rename to ${to}; take them off in a change of their own)`]);
+      expect(r.text).toContain(`renamed with its entry: ${two} -> ${moved}`);
+    });
+
+    it("leaves a file that stands only in `countsNothingAnywhere` free to be renamed", async () => {
+      await load();
+      const r = after(suite, recordRepo(records(other, { [one]: { none: NONE } })), move(one, to, cases("first")), records(other, { [to]: { none: NONE } }));
+      expect(r.ok, r.text).toBe(true);
+    });
+
+    it("fails when git cannot read the renames", async () => {
+      await load();
+      const r = after(suite, recordRepo(), (root) => {
+        move(one, to, cases("first").replace("first 3", "first three"))(root);
+        dropContentAtBase(root, one, "HEAD");
+      }, records(other));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.text).toContain("git cannot read the renames");
+    });
+
+    it("fails a new test beside a true rename, and names only that test", async () => {
+      await load();
+      const r = after(suite, recordRepo(), move(one, to, cases("first")), records({ [to]: EARLY, [two]: { other: ISSUE, added: ISSUE } }));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.grown).toEqual(grownBy(two, "added"));
+      expect(r.text).toContain(RENAMED);
+      expect(r.text).toContain("`returnsEarlyHere` only shrinks");
+    });
+
+    it("fails on the old name alone, which is not on disk", async () => {
+      await load();
+      const r = after(suite, recordRepo(), move(one, to, cases("first")), records({ [one]: EARLY, ...other }));
+      expect(r.ok, r.text).toBe(false);
+      expect(r.text).toMatch(/not on disk; REMOVE/);
+      expect(r.grown).toEqual([]);
+    });
+
+    it("passes beside the rename of a file in `files`, and compares with the base of a pull request", async () => {
+      await load();
+      const [LISTED, MOVED] = [two, two.replace("two.", "moved.")];
+      const mixed = (row, listed) => ({ ...doc([listed]), fullySkipped: undefined, returnsEarlyHere: { [row]: EARLY } });
+      const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+      for (const [text, ok] of [[cases("first"), true], [cases("other"), false]]) {
+        const root = recordRepo(mixed(one, LISTED));
+        git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+        const r = after(suite, root, (at) => {
+          move(one, to, text)(at);
+          // The base is not the parent of the last commit.
+          git(at, "add", "-A");
+          git(at, "commit", "-q", "-m", "first");
+          move(LISTED, MOVED, cases("second"))(at);
+        }, mixed(to, MOVED), env);
+        expect(r.ok, r.text).toBe(ok);
+        expect(r.grown).toEqual(ok ? [] : grownBy(to, "early", "late"));
+        expect(r.text).toContain(`renamed with its entry: ${LISTED} -> ${MOVED}`);
+        // Each rename is printed once, and none that did not pass.
+        expect(r.text.match(/renamed with its entry/g)).toHaveLength(ok ? 2 : 1);
+      }
+    });
   });
 
   it("fails a file that moves with its entry to another listed package", async () => {

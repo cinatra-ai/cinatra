@@ -89,9 +89,9 @@
     {
       "packageName": "@cinatra-ai/email-connector",
       "repo": "cinatra-ai/email-connector",
-      "resolvedSha": "68def9a696cea908e821f610e70bd9f9ece077ca",
+      "resolvedSha": "0368ccdc67bf3d1d63c3d177bb0e63ce01448bd4",
       "packageVersion": "0.1.5",
-      "treeSha256": "571530642693611e52cb0b4722a86e9958559164df7b4435ba73bf9c86145bbc"
+      "treeSha256": "e4fbdcc31dd9f0612687c203d757a1dd0ef437909399f237b3e439169ee613ad"
     },
     {
       "packageName": "@cinatra-ai/extension-authoring-skill",
@@ -124,9 +124,9 @@
     {
       "packageName": "@cinatra-ai/lint-policy-agent",
       "repo": "cinatra-ai/lint-policy-agent",
-      "resolvedSha": "95d3b9bda3b0f77429c4f2f7fb3bf9ec741a4d08",
-      "packageVersion": "0.1.1",
-      "treeSha256": "48f63d054147375bdcb2dd34d88ec2fce0ac8ecded6a319528365f5ed9def7c5"
+      "resolvedSha": "434534d4eec2c499be798217eb80e971d7e9ad7e",
+      "packageVersion": "0.1.2",
+      "treeSha256": "4ec7c606c4b0432e6747b2d00be8246ec50a63b99ff5c50cd0ed5e4ed712db3f"
     },
     {
       "packageName": "@cinatra-ai/markdown-artifact",

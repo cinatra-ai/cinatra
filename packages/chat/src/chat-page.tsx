@@ -57,7 +57,7 @@ import {
 import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as ThreadSummary } from "./types";
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
-import { editAndResend as runEditAndResend } from "./message-edit-flow";
+import { editAndResend as runEditAndResend, isEditedAway } from "./message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
   saveChatThreadInOrder,
@@ -133,6 +133,10 @@ import { ConversationColumn, CHAT_THREAD_HOST } from "./conversation-column";
 // within its file-size ceiling); the EMPTY_CHAT_VIEWS runtime default is inline
 // above.
 // ---------------------------------------------------------------------------
+
+/** The conversation that the reader has open. Kept outside the page, because a page
+ *  that another one replaced still ends what it began (cinatra#8188). */
+let openThreadId: string | null = null;
 
 export function ChatPage({ initialThreadId, initialThreadName, initialAssistantPackage, initialInstanceId, remoteChat, userId, initialMention, initialMode, initialPrompt, widgets = EMPTY_WIDGETS, widgetManifests = EMPTY_WIDGET_MANIFESTS, chatViews = EMPTY_CHAT_VIEWS }: ChatPageProps = {}) {
   // The code highlight follows the MODE, never the palette's name (cinatra#4727).
@@ -380,7 +384,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // (The auto-scroll lock release that used to sit here moved into
   // ConversationColumn with the lock itself — cinatra#2683.)
   useEffect(() => {
-    activeThreadIdRef.current = activeThreadId;
+    activeThreadIdRef.current = openThreadId = activeThreadId;
   }, [activeThreadId]);
 
   // Notify ChatThreadPanel of the active thread so it can highlight without router navigation.
@@ -674,8 +678,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // negotiation surfaces a turn error on a never-blank assistant bubble —
   // there is no legacy fallback to retry over. Externals are webhook-polled
   // and never touch this dispatcher.
-  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }) {
-    const threadId = activeThreadIdRef.current;
+  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, threadId = activeThreadIdRef.current) {
     if (!threadId) {
       // Unreachable in practice: every caller dispatches inside an active
       // thread (sendMessage creates + pins the thread id before dispatch).
@@ -811,7 +814,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // the next render): the AG-UI dispatcher reads the ref for the turn's
       // thread binding, and the routing await below is not guaranteed to span
       // a render flush.
-      activeThreadIdRef.current = threadId;
+      activeThreadIdRef.current = openThreadId = threadId;
       // New thread — reset pause state so stale participants from previous thread don't bleed in.
       setPausedParticipants([]);
       setActiveThreadId(threadId);
@@ -958,6 +961,11 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         handleMap: Object.fromEntries(assistantHandleMap),
       },
     );
+    // The answer is for this message in this conversation only (cinatra#8188): the
+    // reader may have opened another one, in this page or in one built after it, or
+    // edited the message, meanwhile. The turns below name the conversation themselves.
+    const isGone = () => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(userMessage.id);
+    if (isGone()) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
     const newlyTaggedIds = collectNewlyTaggedIds(routing.externalMentions);
@@ -992,7 +1000,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // Cinatra takeover — launch the stream FIRST so beginStream() registers the
         // abort controller in the same render batch that clears pendingExternalHandle
         // (removes the visible gap before the cinatra thinking indicator).
-        void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
+        if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
         setPendingExternalHandle(null);
       }, EXTERNAL_TAKEOVER_MS);
       return;
@@ -1007,11 +1015,11 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // is non-throwing (internal try/catch writes errors into the assistant message),
       // so void dispatch cannot leak an unhandled rejection.
       const displayHandle = nextActiveHandle ?? activeAssistantHandle ?? "Assistant";
-      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
+      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
     } else {
       // ChatGPT mode: preserve the existing synchronous, blocking behavior.
       try {
-        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined);
+        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId);
       } finally {
         settleTheClaimedCards();
       }
