@@ -47,7 +47,7 @@ import {
 } from "@/lib/lifecycle/suggestion-projector-registry";
 
 const DRAFT_KIND = "@example/field-note-artifact:post";
-const IMAGE_KIND = "@cinatra-ai/blog-image-artifact:image";
+const IMAGE_KIND = "@example/cover-picture-artifact:image";
 
 /** A target whose disclosed lead needs canonicalizing — R1 fires on it. */
 function entry(
@@ -127,7 +127,7 @@ describe("0.15 — the snapshot is multi-target", () => {
     const built = buildMultiTargetGateSuggestions({
       targets: [
         entry("art-draft", DRAFT_KIND, "@example/field-note-artifact#draft"),
-        entry("art-image", IMAGE_KIND, "@cinatra-ai/blog-image-artifact#image", " caption "),
+        entry("art-image", IMAGE_KIND, "@example/cover-picture-artifact#image", " caption "),
       ],
     });
     expect(built.payload.targets.map((t) => t.kind)).toEqual([DRAFT_KIND, IMAGE_KIND]);

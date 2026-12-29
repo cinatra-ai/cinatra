@@ -53,10 +53,6 @@ vi.mock("@/lib/background-jobs", () => ({
 
 // Other transitive imports referenced by generation.ts top-level.
 vi.mock("@/lib/notifications", () => ({ createNotification: vi.fn() }));
-// generation.ts routes LinkedIn through the social-media-connector facade.
-vi.mock("@cinatra-ai/social-media-connector", () => ({
-  publishSocialMediaPostThroughSystem: vi.fn(),
-}));
 vi.mock("@/lib/connector-client-providers", () => ({
   requireWordPressInstanceAdmin: () => ({ readInstanceById: vi.fn() }),
   requireWordPressContentClient: () => ({
