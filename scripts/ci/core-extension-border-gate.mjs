@@ -4719,7 +4719,7 @@ function isPicture(node, seen, modules) {
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
   // A call gives what its function returns; `createElement` and what an icon package exports give a picture.
-  if (ts.isCallExpression(n)) return holds(n.expression);
+  if (ts.isCallExpression(n) || ts.isAwaitExpression(n)) return holds(n.expression);
   if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
     return standsFor(n, modules).some((x) =>
       typeof x === "symbol" ? x !== REACT_MODULE : x !== n && !seen.has(x) && seen.add(x) && holds(x));
@@ -4768,15 +4768,18 @@ function conditionOf(n) {
   return [];
 }
 
-/** Whether an expression is only asked for being there: it, or a part of a condition that gives it on, stands
- *  before `&&`, in the condition of an `if` or a choice, after `!` or in `Boolean(…)`. */
+/** Whether what an expression gives is only asked, and not used: it is the condition of an `if`, a choice, `&&` or
+ *  a loop, or stands under `!`, `typeof`, an equality or `Boolean(…)`. An expression that hands it on (a branch of
+ *  a choice, a side of `||` or `??`, the right side of `&&`, `await`, parentheses, a type) is asked in its place. */
 function isOnlyAsked(n) {
   const { parent } = n;
-  if (conditionOf(parent)[0] === n || isNot(parent)) return true;
+  if (conditionOf(parent)[0] === n || isNot(parent) || isEquality(parent) || ts.isTypeOfExpression(parent)) return true;
+  if (ts.isWhileStatement(parent) || ts.isDoStatement(parent)) return true;
+  if (ts.isForStatement(parent)) return parent.condition === n;
   if (ts.isCallExpression(parent)) return parent.arguments[0] === n && ts.isIdentifier(parent.expression) && parent.expression.text === "Boolean";
-  const givesOn = unwrap(parent) !== parent || ts.isConditionalExpression(parent) || isLogical(parent) ||
+  const handsOn = unwrap(parent) !== parent || ts.isAwaitExpression(parent) || ts.isConditionalExpression(parent) || isLogical(parent) ||
     (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken);
-  return givesOn && isOnlyAsked(parent);
+  return handsOn && isOnlyAsked(parent);
 }
 
 /** The texts a condition asks for with `===` or `==`, alone or joined by `&&` and `||`. */
