@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CINATRA_ENDNODE_OUTPUTS_SENTINEL,
-  extractCinatraEndNodeOutputs,
+  readEndNodePart,
   stripCinatraEndNodeOutputMessages,
 } from "../execution";
 
@@ -42,37 +42,39 @@ function textMessage(text: string, role: string = "agent"): Msg {
   };
 }
 
-describe("extractCinatraEndNodeOutputs", () => {
+const endNodeOutputs = (history: Parameters<typeof readEndNodePart>[0]) => readEndNodePart(history)?.outputs ?? null;
+
+describe("readEndNodePart", () => {
   it("returns null for undefined / empty history", () => {
-    expect(extractCinatraEndNodeOutputs(undefined)).toBeNull();
-    expect(extractCinatraEndNodeOutputs([])).toBeNull();
+    expect(endNodeOutputs(undefined)).toBeNull();
+    expect(endNodeOutputs([])).toBeNull();
   });
 
   it("returns null when history has no sentinel DataPart", () => {
     const history: Msg[] = [textMessage("Hello"), textMessage("Goodbye", "user")];
-    expect(extractCinatraEndNodeOutputs(history)).toBeNull();
+    expect(endNodeOutputs(history)).toBeNull();
   });
 
   it("returns the EndNode outputs object when sentinel present", () => {
     const outputs = { transcript: "[Speaker 1]: Hello world.", kind: "audio" };
     const history: Msg[] = [textMessage("LLM output"), sentinelMessage(outputs)];
-    expect(extractCinatraEndNodeOutputs(history)).toEqual(outputs);
+    expect(endNodeOutputs(history)).toEqual(outputs);
   });
 
   it("works regardless of sentinel message position (start / middle / end)", () => {
     const outputs = { transcript: "x" };
     expect(
-      extractCinatraEndNodeOutputs([sentinelMessage(outputs), textMessage("after")]),
+      endNodeOutputs([sentinelMessage(outputs), textMessage("after")]),
     ).toEqual(outputs);
     expect(
-      extractCinatraEndNodeOutputs([
+      endNodeOutputs([
         textMessage("before"),
         sentinelMessage(outputs),
         textMessage("after"),
       ]),
     ).toEqual(outputs);
     expect(
-      extractCinatraEndNodeOutputs([textMessage("before"), sentinelMessage(outputs)]),
+      endNodeOutputs([textMessage("before"), sentinelMessage(outputs)]),
     ).toEqual(outputs);
   });
 
@@ -80,7 +82,7 @@ describe("extractCinatraEndNodeOutputs", () => {
     const first = { transcript: "first" };
     const last = { transcript: "last" };
     const history: Msg[] = [sentinelMessage(first), sentinelMessage(last)];
-    expect(extractCinatraEndNodeOutputs(history)).toEqual(last);
+    expect(endNodeOutputs(history)).toEqual(last);
   });
 
   it("ignores DataParts that lack the sentinel key", () => {
@@ -90,7 +92,7 @@ describe("extractCinatraEndNodeOutputs", () => {
         parts: [{ kind: "data", data: { tool_request: { name: "x" } } } as unknown],
       },
     ];
-    expect(extractCinatraEndNodeOutputs(history)).toBeNull();
+    expect(endNodeOutputs(history)).toBeNull();
   });
 
   it("ignores sentinel values that aren't plain objects (array / scalar / null)", () => {
@@ -118,9 +120,9 @@ describe("extractCinatraEndNodeOutputs", () => {
         ],
       },
     ];
-    expect(extractCinatraEndNodeOutputs(histArray)).toBeNull();
-    expect(extractCinatraEndNodeOutputs(histScalar)).toBeNull();
-    expect(extractCinatraEndNodeOutputs(histNull)).toBeNull();
+    expect(endNodeOutputs(histArray)).toBeNull();
+    expect(endNodeOutputs(histScalar)).toBeNull();
+    expect(endNodeOutputs(histNull)).toBeNull();
   });
 
   it("tolerates malformed history shapes (missing parts, non-array parts, missing data) without throwing", () => {
@@ -130,8 +132,8 @@ describe("extractCinatraEndNodeOutputs", () => {
       { role: "agent", parts: [{ kind: "data" } as unknown] }, // data field missing
       { role: "agent", parts: [{ kind: "data", data: null } as unknown] },
     ];
-    expect(() => extractCinatraEndNodeOutputs(history)).not.toThrow();
-    expect(extractCinatraEndNodeOutputs(history)).toBeNull();
+    expect(() => endNodeOutputs(history)).not.toThrow();
+    expect(endNodeOutputs(history)).toBeNull();
   });
 });
 

@@ -1,3 +1,4 @@
+// red-first-expect: Element type is invalid
 // @vitest-environment jsdom
 /**
  * The resolved install panel of the Upload Extension screen, against its OWN
@@ -91,7 +92,7 @@ const toastState = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning
 vi.mock("@/lib/cinatra-toast", () => ({ toast: toastState }));
 
 import { ImportAgentForm } from "../import-form";
-import { ImportPackageFromGitHubForm } from "../upload-repository-link-form";
+import { ImportPackageFromRepositoryForm } from "../upload-repository-link-form";
 
 const INSTALL_SCOPE = {
   installTargets: [
@@ -258,18 +259,18 @@ const MOUNTINGS: {
         ok: true,
         preview: {
           kind: "skill",
-          packageName: "@cinatra-ai/web-research-skill",
+          packageName: "@example/desk-research-skill",
           version: "0.1.0",
           contentDigest: "a".repeat(64),
           resolvedSha: SHA,
-          repo: "cinatra-ai/web-research-skill",
+          repo: "example/desk-research-skill",
           ref: "main",
-          archiveUrl: "https://codeload.github.com/cinatra-ai/web-research-skill/zip/main",
+          archiveUrl: "https://codeload.github.com/example/desk-research-skill/zip/main",
         },
       });
-      const { container } = render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+      const { container } = render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
       fireEvent.change(screen.getByLabelText("Repository URL"), {
-        target: { value: "https://github.com/cinatra-ai/web-research-skill" },
+        target: { value: "https://github.com/example/desk-research-skill" },
       });
       fireEvent.click(screen.getByTestId("github-upload-submit"));
       await waitFor(() => {
@@ -414,16 +415,16 @@ describe("the readings and the mounted panel are untouched by the drawn-surface 
     // version.
     expect(kind.textContent).toBe("Skill");
     const firstRow = kind.parentElement!;
-    expect(firstRow.textContent).toContain("@cinatra-ai/web-research-skill");
+    expect(firstRow.textContent).toContain("@example/desk-research-skill");
     expect(firstRow.textContent).toContain("0.1.0");
 
     // Row two, monospace: owner/repo pinned at the resolved commit sha.
-    expect(pinned.textContent).toBe(`cinatra-ai/web-research-skill pinned at ${SHA}`);
+    expect(pinned.textContent).toBe(`example/desk-research-skill pinned at ${SHA}`);
     expect(Array.from(pinned.classList)).toContain("font-mono");
 
     // Row three, monospace and breaking anywhere: the provenance line.
     expect(provenance.textContent).toContain(
-      "https://codeload.github.com/cinatra-ai/web-research-skill/zip/main",
+      "https://codeload.github.com/example/desk-research-skill/zip/main",
     );
     expect(Array.from(provenance.classList)).toContain("font-mono");
     expect(Array.from(provenance.classList)).toContain("break-all");
