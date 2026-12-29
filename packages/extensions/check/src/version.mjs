@@ -32,10 +32,11 @@ const counted = (path) =>
 export function rulesVersion(files) {
   const content = new Map();
   for (const { path, bytes } of files) {
-    if (!isPlainPath(path)) throw new Error(`${JSON.stringify(path)} is no plain path below the package folder.`);
+    // A lone surrogate is hashed as U+FFFD, so two such names would be one.
+    if (!isPlainPath(path) || !path.isWellFormed()) throw new Error(`${JSON.stringify(path)} is no plain path below the package folder.`);
+    if (!(bytes instanceof Uint8Array)) throw new Error(`the content of ${path} is no Uint8Array.`);
     if (!counted(path)) continue;
     if (content.has(path)) throw new Error(`${path} stands twice in the files of the check.`);
-    if (!(bytes instanceof Uint8Array)) throw new Error(`the content of ${path} is no Uint8Array.`);
     content.set(path, bytes);
   }
   const missing = NEEDED.filter((path) => !content.has(path));

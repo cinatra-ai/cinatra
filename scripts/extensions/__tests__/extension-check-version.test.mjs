@@ -30,6 +30,13 @@ describe("the version of the check", () => {
     expect(digestOf(made(small))).toBe("6f1d7ff9343faa749b3ba101b6e765e8122f8974dd2df65a981546f8c908dfc3");
   });
 
+  // Made with sha256sum too. "Z" stands before "c" by code unit, and the bytes
+  // are no UTF-8, with one CR LF and one CR alone.
+  it("orders the paths by code unit and keeps every byte but the CR of CR LF", () => {
+    const files = [...made(small), { path: "src/Z.mjs", bytes: new Uint8Array([0xff, 0x0d, 0x0a, 0x0d, 0x00]) }];
+    expect(digestOf(files)).toBe("448d329948c3922d3bab6e1f60575037c13454bea51e404431fb6d0f68290060");
+  });
+
   it("is the same for another order of the list and for CR LF line ends", () => {
     const crlf = own.map(({ path, bytes }) => ({ path, bytes: Buffer.from(bytes.toString("utf8").replace(/\r?\n/g, "\r\n")) }));
     expect(digestOf([...own].reverse())).toBe(digestOf(own));
@@ -47,9 +54,12 @@ describe("the version of the check", () => {
   });
 
   it("changes with any one of the counted files", () => {
-    const counted = own.filter(({ path }) => path === "package.json" || path.startsWith("src/"));
+    // A folder on a disk can hold files that are not counted.
+    const files = [...own, ...made({ "src/.DS_Store": "x" })];
+    // package.json and what lies under src/, no part hidden or node_modules.
+    const counted = files.filter(({ path }) => /^(package\.json|src(\/(?!\.|node_modules(\/|$))[^/]+)+)$/.test(path));
     expect(counted.length).toBeGreaterThan(10);
-    for (const { path } of counted) expect(digestOf(changed(own, path, (text) => `${text} `)), path).not.toBe(digestOf(own));
+    for (const { path } of counted) expect(digestOf(changed(files, path, (text) => `${text} `)), path).not.toBe(digestOf(files));
   });
 
   it("changes with a new file and with a new name under src/", () => {
@@ -59,7 +69,7 @@ describe("the version of the check", () => {
   });
 
   it("does not count other files, hidden files or node_modules", () => {
-    const more = { ...small, "README.md": "x", "__tests__/fixtures/a.json": "x", "src/.DS_Store": "x", "src/node_modules/a/index.js": "x", "node_modules/a.js": "x" };
+    const more = { ...small, "README.md": "x", "__tests__/fixtures/a.json": "x", "src/.DS_Store": "x", "src/.cache/a.mjs": "x", "__tests__/src/a.mjs": "x", "src/node_modules/a/index.js": "x", "node_modules/a.js": "x" };
     expect(digestOf(made(more))).toBe(digestOf(made(small)));
   });
 
@@ -71,9 +81,13 @@ describe("the version of the check", () => {
   it.each([
     ["without package.json", made({ "src/index.mjs": "a", "src/conformance-rules.mjs": "b" }), /lack package\.json/],
     ["without the rules", made({ "package.json": "{}", "src/index.mjs": "a" }), /lack src\/conformance-rules\.mjs/],
+    ["without src/index.mjs", made({ "package.json": "{}", "src/conformance-rules.mjs": "b" }), /lack src\/index\.mjs/],
     ["that is empty", [], /lack package\.json, src\/conformance-rules\.mjs, src\/index\.mjs/],
     ["with a file twice", [...made(small), ...made({ "src/index.mjs": "c" })], /stands twice/],
     ["with a path that is no plain path", made({ ...small, "src\\other.mjs": "c" }), /no plain path/],
+    ["with a file without a path", [...made(small), { bytes: new Uint8Array() }], /no plain path/],
+    ["with a path that is no well-formed text", made({ ...small, "src/\ud800.mjs": "c" }), /no plain path/],
+    ["with a file that does not count and is no bytes", [...made(small), { path: "README.md", bytes: "text" }], /README\.md is no Uint8Array/],
     ["with a content that is no bytes", [...made(small), { path: "src/other.mjs", bytes: "c" }], /no Uint8Array/],
   ])("gives no digest for a list %s", (_label, files, message) => {
     expect(() => rulesVersion(files)).toThrow(message);
