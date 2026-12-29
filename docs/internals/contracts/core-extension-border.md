@@ -2024,12 +2024,18 @@ keyed by a display name. It was built for a table that is being removed (cinatra
 come back.
 
 What it reads: the code files under `src/` and `packages/` that the literal rules read
-(`walkProductFiles` and `parseLiteralRuleFile`). In them, a row that names a pinned extension in one of
-three places, with a picture in the same row:
+(`walkProductFiles` and `parseLiteralRuleFile`). In them, a place that names a pinned extension beside a
+picture:
 
 - an object key: `{ linkedin: <Mark /> }`
 - the first member of a pair, the row of a `Map`: `["linkedin", <Mark />]`
 - a property beside the picture: `{ name: "LinkedIn", logo: "/marks/x.svg" }`
+- a property of a JSX element, with the picture in another property of it:
+  `<Tile name="LinkedIn" logo="/marks/x.svg" />`
+- a condition that asks for the name with `===` or `==`, alone or joined by `&&` and `||`, and gives a
+  picture: `name === "LinkedIn" ? <Mark /> : null`, `name === "LinkedIn" && <Mark />`,
+  `if (name === "LinkedIn") return <Mark />`. Only a name with a capital letter in it is read here;
+  the vendor short-name rules read short names in a condition.
 
 The names are compared exactly, never by a part of a word, and come from every package the two locks pin,
 whatever its name ends in. Read for each: its package name. For a package whose manifest says
@@ -2038,12 +2044,14 @@ declares (`MANIFEST_NAME_FIELDS`), the display name and the paired brand (`cinat
 written and in lower case). Any other package is read without its scope only when its name ends in a kind
 (`planner-agent`).
 
-A picture is one of these, written in the row or behind a name in it:
+A picture is one of these, written beside the name or behind a name there:
 
 - JSX, an inline `<svg>` included, and a text or a link too: the check cannot see what JSX draws
 - an image address: `data:image/…`, or a text that ends in an image file extension
 - a name imported from an image file (`import mark from "./quill.svg"`)
 - a name imported from an icon package: `lucide-react`, `react-icons`, `@icons-pack/react-simple-icons`
+- a call that gives a picture: `createElement(…)` of React, a call of an icon package such as
+  `createLucideIcon(…)`, and a call of a function that returns a picture
 
 It is also read inside a nested object, an array, a condition (`a ? b : c`, `a && b`, `a || b`,
 `a ?? b`), and a function, method or getter that returns it. Of `a && b` only `b` is read, because a
@@ -2061,6 +2069,9 @@ spelled decides nothing. TypeScript's own checker finds the declaration in the s
 | A name that a file passes on: `export { a } from`, `export * from`, `export * as` | yes |
 | A property of an object literal or of a whole module (`import * as`), `marks.site`, `marks["site"]`, `marks.sites.quill` | yes, to that member |
 | A parameter, a `let` or `var`, a caught error, a destructured name, a class | no |
+| A property of an imported image | its address only: `mark.src`, `mark.blurDataURL` |
+| A property of an icon | no |
+| A name that `export *` passes on both from an icon package and from a product file | to the product file |
 | A member that a spread brings, or one under a name of the program, `marks[kind]` | no |
 | An import from a file outside the product code, a test or a generated file | no |
 
@@ -2087,13 +2098,9 @@ that is the display name of a pinned connector. A component or a function of cor
 refused beside a name whatever it draws, a whole page too, and so is a constant that holds a picture
 somewhere inside.
 
-Not read (next stage), because product code uses these forms today:
-
-- A picture that a call returns: `createLucideIcon(…)`, `createElement(…)`.
-- Path data as text (`"M4.98 3.5…"`), as core holds its share networks.
-- A name and a picture side by side as the properties of one JSX element (`<Tile name="LinkedIn" logo="/x.svg" />`).
-- A display name compared in a condition that gives a picture (the short names there are read by the
-  vendor short-name rules).
+Path data as text (`"M4.98 3.5…"`) is not read either. The one table that core holds in this form is the
+row of share buttons (`src/components/svg-icons/share-network-icons.tsx`). It draws the networks a page can
+be shared on, `linkedin` among them, and gives no extension a logo.
 
 Stated limits, because no product code uses these forms (searched by syntax in all files this rule reads):
 
@@ -2101,6 +2108,7 @@ Stated limits, because no product code uses these forms (searched by syntax in a
 - The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
 - A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
 - A `switch` on a display name that returns a picture.
+- A condition with `!==`, `!` or a list (`["LinkedIn"].includes(name)`), and the picture in its other branch.
 - An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
 - An image file or a hand-drawn mark in core with no extension's name beside it: nothing says whose it is.
 

@@ -117,6 +117,18 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a class of the file", "class QuillLogo { render() { return <svg />; } }", "QuillLogo", false],
     ["an icon of a whole icon package", 'import * as Icons from "lucide-react";', "Icons.Globe", true],
     ["the address of an imported image", 'import mark from "./quill.svg";', "mark.src", true],
+    ["the width of an imported image", 'import mark from "./quill.svg";', "mark.width", false],
+    ["the name that an icon carries", 'import { Globe } from "lucide-react";', "Globe.displayName", false],
+    ["an icon made by a call of an icon package", 'import { createLucideIcon } from "lucide-react";', 'createLucideIcon("Quill", [])', true],
+    ["such an icon in a constant", 'import { createLucideIcon } from "lucide-react";\nconst Quill = createLucideIcon("Quill", []);', "Quill", true],
+    ["an element made by a call", 'import { createElement } from "react";', 'createElement("svg")', true],
+    ["an element made by a call of the whole of React", 'import * as React from "react";', 'React.createElement("svg")', true],
+    ["an element made by a call of the default export of React", 'import React from "react";', 'React.createElement("svg")', true],
+    ["another value of React", 'import React, { useId } from "react";', "[useId(), React.version, React]", false],
+    ["a function of that name from another package", 'import { createElement } from "made-up";', 'createElement("svg")', false],
+    ["a call of a component of the file", "function mark() { return <svg />; }", "mark()", true],
+    ["a call of a function that returns text", 'function label() { return "Quill"; }', "label()", false],
+    ["a call that only takes a picture", "", "count(<svg />)", false],
     ["a component of the file", "function QuillLogo() { return <svg />; }", "QuillLogo", true],
     ["an overloaded component of the file", "function QuillLogo(a: string): unknown;\nfunction QuillLogo(a?: unknown) { return <svg />; }", "QuillLogo", true],
     ["a component of the file written as a constant", "const QuillLogo = () => <svg />;", "QuillLogo", true],
@@ -148,6 +160,39 @@ describe("core/extension border — a table that gives an extension a picture", 
     expect(scan(`${before}\nconst T = { quillpress: ${value} };`)).toEqual(picture ? [`${at} quillpress (object key)`] : []);
     expect(scan(`${before}\nconst T = [{ name: "quillpress", value: ${value} }];`)).toEqual(picture ? [`${at} quillpress (record)`] : []);
     expect(scan(`${before}\nconst T = [["quillpress", ${value}]];`)).toEqual(picture ? [`${at} quillpress (pair)`] : []);
+  });
+
+  // One row per form: the element or the code, and what the rule says of it.
+  const ELEMENTS: [string, string, string[]][] = [
+    ["an address of an image", '<Tile name="QuillPress" logo="/marks/one.svg" />', ["1 QuillPress (JSX properties)"]],
+    ["an element", '<Tile logo={<svg />} name={"quillpress"} />', ["1 quillpress (JSX properties)"]],
+    ["the picture of the name itself", '<img alt="Inkwell Cloud" src="/marks/one.png" />', ["1 Inkwell Cloud (JSX properties)"]],
+    ["no picture", '<Tile name="QuillPress" href="/connectors" open />', []],
+    ["a picture for another name", '<Tile name="Quill presses" logo="/marks/one.svg" />', []],
+    ["a picture on another element", '<><Tile name="QuillPress" /><img src="/marks/one.svg" /></>', []],
+    ["properties that a spread brings", '<Tile name="QuillPress" {...rest} />', []],
+    ["a common word", '<Tile name="Email" logo={<svg />} />', []],
+  ];
+  it.each(ELEMENTS)("reads a name in a JSX element beside %s", (_form, element, found) => {
+    expect(scan(`const T = ${element};`)).toEqual(found);
+  });
+
+  const CONDITIONS: [string, string, string[]][] = [
+    ["a choice", 'const T = name === "QuillPress" ? <svg /> : null;', ["1 QuillPress (condition)"]],
+    ["a choice with the name on the left", 'const T = "QuillPress" == name ? "/marks/one.svg" : null;', ["1 QuillPress (condition)"]],
+    ["&&", 'const T = name === "QuillPress" && <svg />;', ["1 QuillPress (condition)"]],
+    ["one of two names", 'const T = (name === "QuillPress" || name === "Pennant Cloud") ? <svg /> : null;', ["1 QuillPress (condition)", "1 Pennant Cloud (condition)"]],
+    ["a name and something else", 'const T = on && name === "QuillPress" ? <svg /> : null;', ["1 QuillPress (condition)"]],
+    ["an if", 'function mark(name) {\n  if (name === "QuillPress") return <svg />;\n  return null;\n}', ["2 QuillPress (condition)"]],
+    ["an if with a block", 'function mark(name) {\n  if (name === "QuillPress") {\n    return "/marks/one.svg";\n  }\n}', ["2 QuillPress (condition)"]],
+    ["the picture for every other name", 'const T = name === "QuillPress" ? null : <svg />;', []],
+    ["a name that is not asked for", 'const T = name !== "QuillPress" ? <svg /> : null;', []],
+    ["a text", 'const T = name === "QuillPress" ? "Quill" : <svg />;', []],
+    ["a short name, which the vendor rules read", 'const T = name === "quillpress" ? <svg /> : null;', []],
+    ["a function that only stands in the block", 'function f(name) { if (name === "QuillPress") { run(() => { return <svg />; }); } }', []],
+  ];
+  it.each(CONDITIONS)("reads a display name in a condition: %s", (_form, code, found) => {
+    expect(scan(code)).toEqual(found);
   });
 
   it("follows a name by the scopes of its file", () => {
@@ -257,6 +302,10 @@ describe("core/extension border — the recorded picture tables", () => {
     ["a module that another one passes on whole", 'import { marks } from "./index";', "marks.Mark", { "src/index.ts": 'export * as marks from "./marks";', "src/marks.tsx": MARK }, true],
     ["a name exported apart from its declaration", 'import { Logo } from "./marks";', "Logo", { "src/marks.tsx": "function Mark() { return <svg />; }\nexport { Mark as Logo };" }, true],
     ["an icon that a module passes on", 'import { Pen } from "./marks";', "Pen", { "src/marks.ts": 'export { Pen } from "lucide-react";' }, true],
+    ["an icon that a module passes on with all others, beside a file of texts", 'import { Pen } from "./marks";', "Pen", { "src/marks.ts": 'export * from "lucide-react";\nexport * from "./labels";', "src/labels.ts": 'export const LABEL = "Quill";' }, true],
+    ["a text of the file beside such a package", 'import { LABEL } from "./marks";', "LABEL", { "src/marks.ts": 'export * from "lucide-react";\nexport * from "./labels";', "src/labels.ts": 'export const LABEL = "Quill";' }, false],
+    ["a variable of the file beside such a package", 'import { label } from "./marks";', "label", { "src/marks.ts": 'export * from "./labels";\nexport * from "lucide-react";', "src/labels.ts": 'export let label = "Quill";' }, false],
+    ["the default export, which such a line does not pass on", 'import Pen from "./marks";', "Pen", { "src/marks.ts": 'export * from "lucide-react";' }, false],
     ["text", 'import { NAME } from "./marks";', "NAME", { "src/marks.ts": 'export const NAME = "Quill";' }, false],
     ["a name that the file does not export", 'import { Mark } from "./marks";', "Mark", { "src/marks.tsx": "const Mark = <svg />;\nexport const other = 1;" }, false],
     ["modules that pass on each other", 'import { Mark } from "./a";', "Mark", { "src/a.ts": 'export * from "./b";', "src/b.ts": 'export * from "./a";' }, false],
