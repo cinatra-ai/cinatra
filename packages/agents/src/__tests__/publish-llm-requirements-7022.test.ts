@@ -165,12 +165,37 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["a brace in a text in a place", '"n": {{ x | default("}}") }}'],
     ["a comment", '{# it\'s {{ a }} "note" #}"n": 1'],
   ])("settings beside %s are read", (_, rest) => {
-    for (const text of [`{"cinatra_llm": ${JSON.stringify(NEED)}, ${rest}}`, `{${rest}, "cinatra_llm": ${JSON.stringify({ ...NEED, preferredModel: "{{ model }}" })}}`]) {
+    for (const text of [`{"cinatra_llm": ${JSON.stringify(NEED)}, ${rest}}`, `{${rest}, "cinatra_llm": ${JSON.stringify({ ...NEED, preferredModel: "m" })}}`]) {
       expect(llmRequirementsFromFlow(flow({ ask: model(text) })), text).toEqual([NEED]);
     }
   });
 
   it.each([
+    ["before the colon", '"cinatra_llm" {# routing #}: {"preferredProvider": "openai"}'],
+    ["behind the colon", '"cinatra_llm": {# routing: {{ a }} "x" #} {"preferredProvider": "openai"}'],
+    ["inside the settings", '"cinatra_llm": { {# routing\n} #} "preferredProvider": "openai"}'],
+    ["behind the settings", '"cinatra_llm": {"preferredProvider": "openai"} {# routing } #}'],
+  ])("a comment %s is white space", (_, settings) => {
+    for (const rest of ["", ', "items": {{ items | tojson }}']) expect(llmRequirementsFromFlow(flow({ ask: model(`{${settings}${rest}}`) })), rest).toEqual([OPENAI]);
+  });
+
+  it.each([
+    ["a condition", "{% if big %}large{% else %}small{% endif %}"],
+    ["a placeholder", "{{ model }}"],
+  ])("%s for the model is refused in every form of the settings", (_, preferredModel) => {
+    const settings = { ...OPENAI, preferredModel };
+    const text = JSON.stringify({ cinatra_llm: settings, x: 1 });
+    for (const data of [{ cinatra_llm: settings }, { cinatra_llm: { ...OPENAI, more: [{ preferredModel }] } }, text, text.replace('"x":1', '"x":{{ x }}')]) {
+      expect(() => llmRequirementsFromFlow(flow({ ask: model(data) })), JSON.stringify(data)).toThrow("$.$referenced_components.ask.data");
+    }
+    expect(() => llmRequirementsFromFlow(flow({}, settings))).toThrow("$.metadata.cinatra.llm");
+    expect(llmRequirementsFromFlow(flow({}, { ...OPENAI, preferredModel: `m{# not ${preferredModel} #}` }))).toEqual([OPENAI]);
+    // The same outside the settings changes nothing.
+    expect(llmRequirementsFromFlow(flow({ ask: model(JSON.stringify({ cinatra_llm: OPENAI, x: preferredModel })) }))).toEqual([OPENAI]);
+  });
+
+  it.each([
+    ["a condition before the colon", '{"cinatra_llm" {% if a %}: {"preferredProvider": "openai"}{% endif %}, "x": 1}'],
     ["settings that a template fills in", '{"cinatra_llm": {{ settings }}}'],
     ["a provider that a template fills in", '{"cinatra_llm": {"preferredProvider": "{{ provider }}"}, "items": {{ items }}}'],
     ["a provider that a template ends", '{"cinatra_llm": {"preferredProvider": "gemini{{ suffix }}"}, "items": {{ items }}}'],

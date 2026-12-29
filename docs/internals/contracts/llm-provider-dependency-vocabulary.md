@@ -45,8 +45,9 @@ each different need at the root of the flow (`metadata.cinatra.llm`) and at its
 model steps (`data.cinatra_llm`), subflows included, sorted and without
 duplicates. A model name is not copied. A flow that states neither a provider nor a
 capability gets no entry, and an entry that the author wrote is replaced by what
-the flow says. A stated need that cannot be read, such as a provider that a
-template fills in, stops the packaging step, which names its place. The entry
+the flow says. A stated need that cannot be read stops the packaging step, which
+names its place; so does a condition or a placeholder of a template anywhere in the
+settings, since the need is not certain before the run then. The entry
 states a need: nothing in the product picks a model from it, and it is no
 dependency on a connector.
 

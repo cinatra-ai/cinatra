@@ -18,37 +18,49 @@ function hasForm(/** @type {string} */ key, /** @type {unknown} */ value) {
 /** The flow states a need that cannot be read. It is never left out in silence. */
 export class UnreadableNeed extends Error {}
 
-/** The need that one block of model settings states. */
+/** Whether a template fills in or picks a text anywhere in the settings. A comment does neither. */
+function hasTemplate(/** @type {unknown} */ settings) {
+  const open = [settings];
+  while (open.length > 0) {
+    const value = open.pop();
+    if (typeof value === "string" && /\{\{|\{%/.test(value.replace(/\{#.*?#\}/gs, ""))) return true;
+    if (value !== null && typeof value === "object") for (const [key, held] of Object.entries(value)) open.push(key, held);
+  }
+  return false;
+}
+
+/** The need that one block of model settings states. One rule for every form it is written in: a template anywhere in it stops it. */
 function needOf(/** @type {unknown} */ block, /** @type {string} */ place) {
   if (block === undefined) return {};
   if (!isPlainObject(block)) throw new UnreadableNeed(`the model settings at ${place} are not an object`);
   const stated = KEYS.filter((key) => block[key] !== undefined);
   for (const key of stated) if (!hasForm(key, block[key])) throw new UnreadableNeed(`${place}.${key} is none of the values it can have`);
+  if (hasTemplate(block)) throw new UnreadableNeed(`the model settings at ${place} are not certain before the run, because a template stands in them`);
   return Object.fromEntries(stated.map((key) => [key, block[key]]));
 }
 
-// A place that a template fills in at run time, with the texts and objects written in it; and a tag that only steers it, or a comment.
+// A place that a template fills in at run time, with the texts and objects written in it; a tag that steers it; and a comment, which is white space.
 const PLACES = /\{\{(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\{(?:[^{}]|\{[^{}]*\})*\}|[^"'{}])*\}\}|\{%.*?%\}|\{#.*?#\}/gs;
-const [FILLED, STEERED] = ["\ue000", "\ue001"];
+const MARK = "\ue000";
 
 /**
  * The model settings in a text whose templates are not filled in yet. Their key
  * is looked for at the top of the object, so a text that only speaks of it states
  * none. The settings have to be certain before the run: written once, whole, and
- * without a condition in them. Anything else is refused.
+ * without a template in them. Anything else is refused.
  */
 function templatedSettings(/** @type {string} */ text, /** @type {string} */ place) {
-  const marked = text.replace(PLACES, (tag) => (tag.startsWith("{{") ? FILLED : STEERED));
+  const marked = text.replace(PLACES, (tag) => (tag.startsWith("{#") ? " ".repeat(tag.length) : MARK));
   /** @type {Array<{ from: number, to?: number }>} */
   const found = [];
   let depth = 0;
   let keys = 0;
-  for (const { 0: token, 1: string, 2: colon, index } of marked.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}[\]]/gs)) {
+  for (const { 0: token, 1: string, 2: colon, index } of marked.matchAll(/("(?:[^"\\]|\\.)*")([\s\ue000]*:)?|[{}[\]]/gs)) {
     const last = found.at(-1);
     if (string !== undefined) {
       if (string !== '"cinatra_llm"' || colon === undefined) continue;
       keys += 1;
-      if (depth === 1) found.push({ from: index + token.length });
+      if (depth === 1) found.push({ from: index + string.length });
     } else if (token === "{" || token === "[") depth += 1;
     else {
       depth -= 1;
@@ -57,9 +69,9 @@ function templatedSettings(/** @type {string} */ text, /** @type {string} */ pla
   }
   // Without an end that fits, a depth says nothing.
   if (keys === 0 || (depth === 0 && found.length === 0)) return undefined;
-  const settings = depth === 0 && found.length === 1 ? marked.slice(found[0].from, found[0].to) : STEERED;
+  const settings = depth === 0 && found.length === 1 ? marked.slice(found[0].from, found[0].to) : MARK;
   try {
-    if (!settings.includes(STEERED)) return JSON.parse(settings.replace(/"(?:[^"\\]|\\.)*"|\ue000/gs, (part) => (part === FILLED ? `"${FILLED}"` : part)));
+    if (!settings.includes(MARK)) return JSON.parse(settings.replace(/^\s*:/, ""));
   } catch {
     // Refused below.
   }
