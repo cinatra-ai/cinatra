@@ -857,7 +857,7 @@ async function readRowsAndAnchorForUpdate(
 ): Promise<{ rows: InstalledExtension[] | null; anchor: InstallRowOwnership | null }> {
   try {
     const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-    const { resolveLifecycleScope, lifecycleRowAnchor } = await import(
+    const { resolveUpdateScope, addressableLifecycleRows, lifecycleRowAnchor } = await import(
       "./lifecycle-target-resolver"
     );
     // ONE read, SHARED with the expected-version CAS below it (which used to
@@ -865,8 +865,18 @@ async function readRowsAndAnchorForUpdate(
     // manual update pays one extra canonical read on a path that is already
     // holding the per-package install lock and about to read again.
     const rows = await readInstalledExtensionsByPackageName(packageName);
-    const resolution = resolveLifecycleScope(rows, actor, selector);
-    return { rows, anchor: resolution.ok ? lifecycleRowAnchor(resolution.row) : null };
+    const resolution = resolveUpdateScope(rows, actor, selector);
+    if (resolution.ok) return { rows, anchor: lifecycleRowAnchor(resolution.row) };
+    // Only versions beside a default row are left: their owner is the one asked
+    // about, so the update is refused there and not installed at the actor's own
+    // scope (cinatra#7308, `assertUpdateHasDefaultRow`).
+    const left =
+      resolution.code === "no_addressable_row"
+        ? addressableLifecycleRows(rows, actor).all.find(
+            (r) => !selector || r.ownerLevel === selector.ownerLevel,
+          )
+        : undefined;
+    return { rows, anchor: left ? lifecycleRowAnchor(left) : null };
   } catch {
     // The canonical read is the dispatcher's own concern one step later
     // (syncCanonicalManifestInstall re-reads and fails loud for the
@@ -973,11 +983,13 @@ async function syncCanonicalManifestInstall(
 
   // A VERSION INSTALLED BESIDE (cinatra#7308): refused here, on the very rows
   // the steps below act on, so a failed earlier read cannot skip it. An install
-  // counts too: it can run the pipeline on a default row that is already there.
-  if (ref.version) {
-    const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
-    const replaced = all.find((r) => r.id === replaceInstalledRowId);
-    assertNoVersionInstalledBeside(packageName, ref.version, all, replaced ?? rowAnchor);
+  // counts too: it creates a default row or runs the pipeline on the one there.
+  {
+    const { assertNoVersionInstalledBeside, assertUpdateHasDefaultRow } = await import(
+      "./dependency-closure"
+    );
+    if (op === "update") assertUpdateHasDefaultRow(packageName, all, rowAnchor);
+    if (ref.version) assertNoVersionInstalledBeside(packageName, ref.version, all, orgId);
   }
 
   try {
@@ -1019,8 +1031,9 @@ async function syncCanonicalManifestInstall(
       return { needsPipeline: true, rowId: replaced.id, ownsRollback: false, replaced };
     }
     // An update writes the DEFAULT row. A version installed beside it stays as it
-    // is, and a failed update never goes back to that one (cinatra#7308).
-    if (op === "update" && existing.some((r) => r.isDefault !== false)) {
+    // is, and a failed update never goes back to that one. Nor does it stand in for
+    // a default row that is missing: an install then creates one (cinatra#7308).
+    if (op === "update" || !existing.some((r) => r.isDefault !== false)) {
       existing = existing.filter((r) => r.isDefault !== false);
     }
     if (existing.length > 0) {

@@ -369,6 +369,93 @@ describe.skipIf(!HAS_DB)("cinatra#7308 — the source and the version field name
     expect(await rawRows(PKG)).toEqual(before);
   });
 
+  // Without an organization a default row belongs to the workspace or to the platform;
+  // a version beside either of them belongs to the platform.
+  // A connector is never the platform's.
+  const NO_ORG_KINDS = ["agent", "skill"] as const;
+  const NO_ORG_ADMIN = { ...PLATFORM_ADMIN, orgId: null } as const;
+  const WORKSPACE = () => ({ rowOwnership: contract.WORKSPACE_ANCHOR_ROW_OWNERSHIP });
+  const owners = [
+    ["workspace", "platform"],
+    ["platform", "workspace"],
+  ] as const;
+
+  it.each(NO_ORG_KINDS.flatMap((kind) => owners.map(([first, second]) => [kind, first, second] as const)))(
+    "a version beside the default one of one owner is refused as the new default one of the other (%s, %s first, then %s)",
+    async (kind, first, second) => {
+      const id = await installAtAnchor(
+        first === "workspace" ? contract.WORKSPACE_ANCHOR_ROW_OWNERSHIP : anchors.actorDerivedRowAnchor(null),
+        { version: "1.0.0", kind },
+      );
+      await installBeside(id, "3.0.0");
+      const before = await rawRows(PKG);
+      const stored: string[] = [];
+      const { extensionRegistry } = await wireDispatcher(kind, stored, async () => {});
+      await expect(
+        extensionRegistry.install(kind, refTo("3.0.0"), NO_ORG_ADMIN, second === "workspace" ? WORKSPACE() : undefined),
+      ).rejects.toThrow(/3\.0\.0 is already installed beside it/);
+      expect(stored).toEqual([]);
+      expect(await rawRows(PKG)).toEqual(before);
+    },
+  );
+
+  // The person who updates has no organization, or works in one.
+  const people = [["no organization", NO_ORG_ADMIN], ["an organization", PLATFORM_ADMIN]] as const;
+  const updates = NO_ORG_KINDS.flatMap((kind) =>
+    (["active", "archived"] as const).flatMap((status) =>
+      people.map(([where, person]) => [kind, status, where, person] as const)));
+
+  it.each(updates)(
+    "an update of the workspace's default row leaves the platform's version beside it as it is (%s, that one %s, person in %s)",
+    async (kind, status, _where, person) => {
+      const id = await installAtAnchor(contract.WORKSPACE_ANCHOR_ROW_OWNERSHIP, { version: "1.0.0", kind });
+      await installBeside(id, "2.0.0", status);
+      const beside = (await rawRows(PKG)).find((r) => r.id === `${id}-beside`);
+      const { extensionRegistry } = await wireDispatcher(kind, [], async () => {});
+      await extensionRegistry.update(kind, refTo("3.0.0"), person);
+      expect(await versionsOf(id)).toEqual({ field: "3.0.0", source: "3.0.0" });
+      expect((await rawRows(PKG)).filter((r) => r.id !== id)).toEqual([beside]);
+    },
+  );
+
+  it.each(updates)(
+    "an update without a default row is refused, and the version that is left stays as it is (%s, %s, person in %s)",
+    async (kind, status, _where, person) => {
+      const id = await installAtAnchor(anchors.actorDerivedRowAnchor(null), { version: "1.0.0", kind });
+      await installBeside(id, "2.0.0", status);
+      await lifecycle.deleteScopedCanonicalRow(id);
+      const before = await rawRows(PKG);
+      const stored: string[] = [];
+      const { extensionRegistry } = await wireDispatcher(kind, stored, async () => {});
+      await expect(
+        extensionRegistry.update(kind, refTo("3.0.0"), person),
+      ).rejects.toThrow(/has no default version here to update/);
+      expect(stored).toEqual([]);
+      expect(await rawRows(PKG)).toEqual(before);
+    },
+  );
+
+  it.each(NO_ORG_KINDS)("an install without a default row makes one and leaves the version beside it as it is (%s)", async (kind) => {
+    const id = await installAtAnchor(anchors.actorDerivedRowAnchor(null), { version: "1.0.0", kind });
+    await installBeside(id, "2.0.0", "archived");
+    await lifecycle.deleteScopedCanonicalRow(id);
+    const [beside] = await rawRows(PKG);
+    const { extensionRegistry } = await wireDispatcher(kind, [], async () => {});
+    await extensionRegistry.install(kind, refTo("3.0.0"), NO_ORG_ADMIN);
+    const rows = await rawRows(PKG);
+    expect(rows.find((r) => r.id === beside!.id)).toEqual(beside);
+    expect(rows.filter((r) => r.id !== beside!.id).map((r) => [r.version, r.is_default])).toEqual([["3.0.0", true]]);
+  });
+
+  it.each(["active", "archived"])("the owner of an update is the one of the default row, with a version beside it that is %s", async (status) => {
+    const { resolveUpdateScope } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
+    const id = await installAtAnchor(contract.WORKSPACE_ANCHOR_ROW_OWNERSHIP, { version: "1.0.0", kind: "agent" });
+    await installBeside(id, "2.0.0", status);
+    expect(resolveUpdateScope(await rowsOf(), NO_ORG_ADMIN)).toMatchObject({ ok: true, row: { id } });
+    await lifecycle.deleteScopedCanonicalRow(id);
+    expect(resolveUpdateScope(await rowsOf(), NO_ORG_ADMIN)).toMatchObject({ ok: false, code: "no_addressable_row" });
+  });
+
   it("a side installation that starts during a reinstall waits, and the extension stays installed", async () => {
     const { withInstallLock } = await import("@cinatra-ai/agents");
     const { reinstallLatestExtensionPackage } = await import("@cinatra-ai/extensions/actions");

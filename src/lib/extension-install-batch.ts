@@ -1141,11 +1141,11 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
         const { readInstalledExtensionsByPackageName } = await import(
           "@cinatra-ai/extensions/canonical-store"
         );
-        const { resolveLifecycleScope } = await import(
+        const { resolveUpdateScope } = await import(
           "@cinatra-ai/extensions/lifecycle-target-resolver"
         );
         const rows = await readInstalledExtensionsByPackageName(packageName);
-        return resolveLifecycleScope(rows, actor).ok;
+        return resolveUpdateScope(rows, actor).ok;
       } catch {
         return false;
       }

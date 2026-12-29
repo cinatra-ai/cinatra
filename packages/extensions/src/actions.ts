@@ -502,7 +502,7 @@ export async function updateExtensionPackage(
       // the org-anchored copies would be invisible to every other organization
       // the root serves. `null` (no addressable row) keeps the batch's
       // actor-derived default, exactly as before this slice.
-      const rootRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
+      const rootRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor, "update");
       await installExtensionWithDependencies({
         packageName,
         version: packageVersion,
@@ -595,13 +595,14 @@ export async function uninstallExtensionPackage(
 async function resolveRowAnchorForLifecycle(
   packageName: string,
   actor: Actor,
+  op?: "update",
 ): Promise<InstallRowOwnership | null> {
   try {
     const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-    const { resolveLifecycleScope, lifecycleRowAnchor } = await import(
+    const { resolveLifecycleScope, resolveUpdateScope, lifecycleRowAnchor } = await import(
       "./lifecycle-target-resolver"
     );
-    const resolution = resolveLifecycleScope(
+    const resolution = (op === "update" ? resolveUpdateScope : resolveLifecycleScope)(
       await readInstalledExtensionsByPackageName(packageName),
       actor,
     );
@@ -779,12 +780,11 @@ export async function reinstallLatestExtensionPackage(
       // (cinatra#7308). Ask first, or the uninstall would leave it archived.
       const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
       const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
-      const { actorDerivedRowAnchor } = await import("./install-access-target");
       assertNoVersionInstalledBeside(
         packageName,
         latestVersion,
         await readInstalledExtensionsByPackageName(packageName),
-        priorRowAnchor ?? actorDerivedRowAnchor(actor.orgId ?? null),
+        priorRowAnchor ? priorRowAnchor.organizationId : (actor.orgId ?? null),
       );
       // Step 1: uninstall (archive or hard-delete per predicate)
       await extensionRegistry.uninstall(

@@ -461,7 +461,7 @@ export function findBrokenClosures(
 
 export class DependencyClosureError extends Error {
   constructor(
-    public readonly code: "REQUIRED_MISSING" | "ARCHIVE_BREAKS_CLOSURE" | "UPDATE_BREAKS_DEPENDENTS" | "VERSION_INSTALLED_BESIDE" | "RANGE_VIOLATION",
+    public readonly code: "REQUIRED_MISSING" | "ARCHIVE_BREAKS_CLOSURE" | "UPDATE_BREAKS_DEPENDENTS" | "VERSION_INSTALLED_BESIDE" | "NO_DEFAULT_VERSION" | "RANGE_VIOLATION",
     message: string,
     public readonly dependents: string[],
   ) {
@@ -493,18 +493,41 @@ export class ClosureCheckUnavailableError extends Error {
 }
 
 /**
- * A version installed beside the default one has its own row, so the default row
- * of the same organization cannot take that version too (cinatra#7308): with one
- * owner the database refuses it, with two owners neither row would be loaded. So
- * the owner of the other row does not count: beside a workspace installation it
- * is the platform.
- * `written` names the owner of the row an update or install rewrites, which is
- * not always the caller's own; without an organization its level tells apart the
- * default rows. PURE over the snapshot: wire it BEFORE any durable mutation.
+ * A version installed beside the default one has its own row, so no default row of
+ * the same organization can have that version too (cinatra#7308): with one owner
+ * the database refuses it, with two owners neither row would be loaded. So the
+ * owner does not count, and it does not matter whether the default row is there
+ * already or is created: without an organization the version beside belongs to the
+ * platform, also when the default row belongs to the workspace.
+ * PURE over the snapshot: wire it BEFORE any durable mutation.
  */
 export function assertNoVersionInstalledBeside(
   packageName: string,
   newVersion: string,
+  allRows: InstalledExtension[],
+  organizationId: string | null,
+): void {
+  const beside = allRows.some(
+    (r) =>
+      r.packageName === packageName &&
+      (r.organizationId ?? null) === organizationId &&
+      r.isDefault === false &&
+      r.version === newVersion,
+  );
+  if (!beside) return;
+  throw new DependencyClosureError(
+    "VERSION_INSTALLED_BESIDE",
+    `Cannot make ${newVersion} the default version of ${packageName} — ${newVersion} is already installed beside it.`,
+    [],
+  );
+}
+
+/**
+ * An update writes a default row (cinatra#7308). Where only versions beside one
+ * are left, none of them is taken in its place and no new one is created.
+ */
+export function assertUpdateHasDefaultRow(
+  packageName: string,
   allRows: InstalledExtension[],
   written: { organizationId: string | null; ownerLevel: string },
 ): void {
@@ -512,14 +535,19 @@ export function assertNoVersionInstalledBeside(
   const rows = allRows.filter(
     (r) => r.packageName === packageName && (r.organizationId ?? null) === organizationId,
   );
-  const rewritten = rows.some(
-    (r) => r.isDefault !== false && (organizationId !== null || r.ownerLevel === written.ownerLevel),
-  );
-  if (!rewritten) return;
-  if (!rows.some((r) => r.isDefault === false && r.version === newVersion)) return;
+  if (!rows.some((r) => r.isDefault === false)) return;
+  if (
+    rows.some(
+      (r) =>
+        r.isDefault !== false &&
+        (organizationId !== null || (r.ownerLevel ?? written.ownerLevel) === written.ownerLevel),
+    )
+  ) {
+    return;
+  }
   throw new DependencyClosureError(
-    "VERSION_INSTALLED_BESIDE",
-    `Cannot change the installed ${packageName} to ${newVersion} — ${newVersion} is already installed beside it.`,
+    "NO_DEFAULT_VERSION",
+    `${packageName} has no default version here to update — install it first.`,
     [],
   );
 }

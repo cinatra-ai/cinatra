@@ -1141,6 +1141,22 @@ export function resolveLifecycleScope(
 }
 
 /**
+ * The row an UPDATE writes: the default one (cinatra#7308). A version installed
+ * beside it is no candidate, so it cannot make the target ambiguous either.
+ */
+export function resolveUpdateScope(
+  rows: readonly InstalledExtension[],
+  actor: Actor,
+  selector?: LifecycleRowSelector | null,
+): LifecycleScopeResolution {
+  return resolveLifecycleScope(
+    rows.filter((r) => r.isDefault !== false),
+    actor,
+    selector,
+  );
+}
+
+/**
  * Throwing form of {@link resolveLifecycleScope} — THE enforcement entry point.
  * Zero matches → {@link NoAddressableRowError}; more than one →
  * {@link AmbiguousLifecycleTargetError} (F6).
