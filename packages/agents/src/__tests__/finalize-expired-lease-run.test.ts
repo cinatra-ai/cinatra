@@ -25,6 +25,7 @@
  * into one ordered log. No live DB.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const shared = vi.hoisted(() => ({
   kernelAnswers: {
@@ -35,7 +36,7 @@ const shared = vi.hoisted(() => ({
   },
   log: [] as string[],
   /** For each closing of the waiting calls: what its OWN transaction had written before it (cinatra#6469). */
-  closedCalls: [] as string[][],
+  closedCalls: [] as Array<{ after: string[]; sql: string; params: unknown[] }>,
   runRow: { status: "running" } as { status: string } | null,
   updateCalls: 0,
   failOnUpdateCall: null as number | null,
@@ -115,7 +116,10 @@ vi.mock("../db", async () => {
         if (/delete/i.test(text) && text.includes("org_archive_lease")) {
           note(written, "settle");
         }
-        if (/update/i.test(text) && text.includes("connector_instance_pending_call")) shared.closedCalls.push([...written]);
+        if (/update/i.test(text) && text.includes("connector_instance_pending_call")) {
+          const { sql, params } = new PgDialect().sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
+          shared.closedCalls.push({ after: [...written], sql, params });
+        }
         return inner.execute(q);
       },
     });
@@ -202,6 +206,8 @@ describe("finalizeExpiredLeaseRun — settle-orphan (already terminal)", () => {
     const outcome = await finalizeExpiredLeaseRun(ORG, RUN);
     expect(outcome).toEqual({ outcome: "settled", mode: "lease-only" });
     expect(shared.log).toEqual(["settle"]);
+    // A call that still waits for the run is closed here too (cinatra#6469).
+    expect(shared.closedCalls).toEqual([{ after: ["settle"], sql: expect.stringContaining("SET status = 'cancelled'"), params: [RUN] }]);
     expect(shared.expireRunStream).not.toHaveBeenCalled();
     expect(shared.dispatchRunWaitTransition).not.toHaveBeenCalled();
     expect(shared.auditEvents).toHaveLength(1);
@@ -230,8 +236,11 @@ describe("finalizeExpiredLeaseRun — the real settle (non-terminal run)", () =>
 
   it("closes the calls of the run that wait for a person once, in the same transaction and after the run is failed (cinatra#6469)", async () => {
     await finalizeExpiredLeaseRun(ORG, RUN);
-    expect(shared.closedCalls).toHaveLength(1);
-    expect(shared.closedCalls[0]).toContain("set:failed");
+    expect(shared.closedCalls).toEqual([{
+      after: expect.arrayContaining(["set:failed"]),
+      sql: expect.stringMatching(/SET status = 'cancelled', args = NULL, updated_at = now\(\) WHERE run_id = \$1 AND status = 'pending'$/),
+      params: [RUN],
+    }]);
   });
 
   it("never settles to `stopped` — always `failed` (an expired window is a failure, not user intent)", async () => {

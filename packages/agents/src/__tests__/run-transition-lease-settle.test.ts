@@ -21,6 +21,7 @@
  * `execute` layer captures it — every op lands in one ordered `log`. No live DB.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const shared = vi.hoisted(() => ({
   kernelAnswers: {
@@ -32,7 +33,7 @@ const shared = vi.hoisted(() => ({
   // Unified ordered op log: "set:<status>" (CAS + meta), "insert", "settle".
   log: [] as string[],
   /** For each closing of the waiting calls: what its OWN transaction had written before it (cinatra#6469). */
-  closedCalls: [] as string[][],
+  closedCalls: [] as Array<{ after: string[]; sql: string; params: unknown[] }>,
   returningRows: [] as Array<Array<{ id: string }>>,
   updateCalls: 0,
   failOnUpdateCall: null as number | null,
@@ -108,7 +109,10 @@ vi.mock("../db", async () => {
         if (/delete/i.test(text) && text.includes("org_archive_lease")) {
           note(written, "settle");
         }
-        if (/update/i.test(text) && text.includes("connector_instance_pending_call")) shared.closedCalls.push([...written]);
+        if (/update/i.test(text) && text.includes("connector_instance_pending_call")) {
+          const { sql, params } = new PgDialect().sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
+          shared.closedCalls.push({ after: [...written], sql, params });
+        }
         return inner.execute(q);
       },
     });
@@ -244,8 +248,11 @@ describe("terminal-tx lease-settle fold — statement order (Decision 4)", () =>
     ["the edge with a derivation record", { derivationOutbox: derivationCapture() }],
   ])("%s closes the run's waiting calls once, in the same transaction and after the CAS (cinatra#6469)", async (_name, meta) => {
     await transitionRunStatus(RUN, "running", "completed", meta, SESSION);
-    expect(shared.closedCalls).toHaveLength(1);
-    expect(shared.closedCalls[0]).toContain("set:completed");
+    expect(shared.closedCalls).toEqual([{
+      after: expect.arrayContaining(["set:completed"]),
+      sql: expect.stringMatching(/SET status = 'cancelled', args = NULL, updated_at = now\(\) WHERE run_id = \$1 AND status = 'pending'$/),
+      params: [RUN],
+    }]);
   });
 
   it("the new pending_trigger->stopped edge terminalizes AND settles the lease", async () => {

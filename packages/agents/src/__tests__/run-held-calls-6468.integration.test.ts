@@ -29,11 +29,11 @@ let dbMod: typeof import("../db");
 let runs: typeof import("../store");
 let admin: Client;
 
-async function seedRun(over: { status?: string; templateId?: string } = {}): Promise<string> {
+async function seedRun(over: { status?: string; templateId?: string; orgId?: string } = {}): Promise<string> {
   const id = `run-${randomUUID()}`;
   await admin.query(
     `INSERT INTO ${RUNS} (id, template_id, org_id, status, input_params, execution_attempt_id) VALUES ($1, $2, $3, $4, '{}', $5)`,
-    [id, over.templateId ?? `tpl-${randomUUID()}`, ORG, over.status ?? "running", ATTEMPT]);
+    [id, over.templateId ?? `tpl-${randomUUID()}`, over.orgId ?? ORG, over.status ?? "running", ATTEMPT]);
   return id;
 }
 
@@ -334,12 +334,33 @@ describe.skipIf(!HAS_DB)("the waiting calls of a run that ends (cinatra#6469)", 
     expect(await waiting(other)).toEqual([theirs]);
   });
 
-  it("stay when the run pauses, and when the move that would end it is refused", async () => {
+  it("are closed with it when its time under an archived organization is over, and only those", async () => {
+    const orgId = `org-${randomUUID()}`;
+    await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`, [orgId]);
+    try {
+      const [runId, other] = [await seedRun({ orgId }), await seedRun({ orgId })];
+      const [id, theirs] = [await hold(runId, { visit: { orgId } }), await hold(other, { visit: { orgId } })];
+      await admin.query(`UPDATE public."organization" SET "archivedAt" = now(), "archiveEpoch" = 1 WHERE id = $1`, [orgId]);
+      await admin.query(
+        `INSERT INTO "${TEST_SCHEMA}"."org_archive_lease" (org_id, archive_epoch, run_id, execution_attempt_id, acquired_at, expires_at)
+         VALUES ($1, 1, $2, $3, now(), now() - interval '1 minute')`, [orgId, runId, ATTEMPT]);
+      const { finalizeExpiredLeaseRun } = await import("../run-transition");
+      expect(await finalizeExpiredLeaseRun(orgId, runId)).toMatchObject({ outcome: "settled", mode: "run-and-lease", won: true });
+      expect(await row(id)).toMatchObject(closed);
+      expect(await waiting(other)).toEqual([theirs]);
+    } finally {
+      await admin.query(`DELETE FROM public."organization" WHERE id = $1`, [orgId]);
+    }
+  });
+
+  it("stay when the run pauses and when the move that would end it is refused, and go when the paused run is stopped", async () => {
     const runId = await seedRun();
     const id = await hold(runId);
     await runs.transitionRunStatus(runId, "running", "pending_approval", undefined, AUTHORITY);
     await expect(end(runId, "stopped")).rejects.toMatchObject({ code: "stale_from_status" });
     expect(await waiting(runId)).toEqual([id]);
+    await runs.transitionRunStatus(runId, "pending_approval", "stopped", { completedAt: new Date() }, AUTHORITY);
+    expect(await row(id)).toMatchObject(closed);
   });
 
   it("cannot stay behind: a run whose calls cannot be closed is not ended", async () => {
