@@ -85,9 +85,15 @@ describe("a connector that uses what a declared model provider names", () => {
     ["an address that ends in a value", "export const ask = (path: string) => fetch(`https://api.spark.example${path}`);\n", HOST],
     ["an address with a value in its path", "export const ask = (id: string) => fetch(`https://api.spark.example/v1/ask/${id}`);\n", HOST],
     ["an address held in a constant", 'const BASE = "https://api.spark.example";\nexport default BASE;\n', HOST],
+    ["an address with upper-case letters", 'export const ask = () => fetch("https://API.Spark.Example/v1/ask");\n', HOST],
     ["a socket", 'export const open = () => new WebSocket("wss://api.spark.example/v1/live");\n', HOST],
   ])("is refused: %s", (_what, code, finding) => {
     expect(beside(connector(code))).toEqual([finding]);
+  });
+
+  it("is refused with a host whose letters an address writes in another form", () => {
+    const provider = Object.fromEntries(Object.entries(PROVIDER).map(([path, text]) => [path, text.replaceAll("api.spark.example", "api.fünke.example")]));
+    expect(beside(connector('export const ask = () => fetch("https://api.fünke.example/v1/ask");\n'), provider)).toEqual([["src/index.ts", "host api.xn--fnke-0ra.example"]]);
   });
 
   it.each(["dependencies", "optionalDependencies", "peerDependencies"])("is refused with a library in %s", (field) => {
@@ -100,6 +106,20 @@ describe("a connector that uses what a declared model provider names", () => {
       more: { "lib/ask.mjs": REQUEST.replace(": string", "") },
     });
     expect(beside(all)).toEqual([["lib/ask.mjs", "host api.spark.example"], HOST, LIBRARY]);
+  });
+
+  it.each([
+    ["dist", ["dist/ask.mjs"]],
+    ["dist/*", ["dist/ask.mjs"]],
+    ["dist/**", ["dist/ask.mjs"]],
+    ["dist/**/*", ["dist/ask.mjs"]],
+    // Any other pattern counts as everything.
+    ["dist/**/*.mjs", ["dist/ask.mjs", "tools/ask.mjs"]],
+    ["*", ["dist/ask.mjs", "tools/ask.mjs"]],
+  ])("reads what `files` publishes with the entry %s", (entry, read) => {
+    const ask = SERVICE.replace(": any", "");
+    const all = connector(NONE, { manifest: { files: [entry] }, more: { "dist/ask.mjs": ask, "tools/ask.mjs": ask } });
+    expect(beside(all)).toEqual(read.map((file) => [file, "service llm-provider-adapter"]));
   });
 
   it("a provider that joins is covered with nothing changed here", () => {
@@ -203,11 +223,11 @@ describe.each([
   });
 });
 
-/** Every pinned extension on disk, read from its folder. */
-function pinnedOnDisk() {
+/** Every pinned extension, read from its folder. One that is not on disk fails the test. */
+function pinnedExtensions() {
   const names = pinnedPacks(root).map((pack) => pack.name);
-  const missing = pinnedExtensionsNotOnDisk(root, names);
-  return names.filter((name) => !missing.includes(name)).map((name) => {
+  expect(pinnedExtensionsNotOnDisk(root, names), "Missing pinned extensions").toEqual([]);
+  return names.map((name) => {
     const dir = join(root, "extensions", name.slice(1));
     const files = readdirSync(dir, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())
@@ -219,7 +239,7 @@ function pinnedOnDisk() {
 
 describe("the pinned extensions", () => {
   it("no connector asks a model but the declared providers, and each of these names a library or a host", () => {
-    const packages = pinnedOnDisk();
+    const packages = pinnedExtensions();
     const providers = packages.filter(({ pkg }) => pkg.cinatra?.kind === "connector" && pkg.cinatra.llmProvider);
     expect(providers.length).toBeGreaterThan(0);
     for (const { pkg, files, readText } of providers) {

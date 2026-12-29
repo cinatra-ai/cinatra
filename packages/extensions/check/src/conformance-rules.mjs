@@ -2240,11 +2240,13 @@ export function connectorSkillFindings(pkg, files) {
 // (scripts/extensions/__tests__/connector-model-rule.test.mjs).
 //
 // WHICH FILES: package.json, and every code file under `src/` or that the
-// manifest's `files` publishes (`filesFieldReader`: a pattern or no `files`
-// counts as everything, a `!` entry takes nothing out). Not read: declaration
-// files, `node_modules`, and tests (`*.test.*`, `*.spec.*`, `__tests__/`,
-// `tests/`, `test/`). Only a file that spells one of the names needs the parser;
-// such a file that does not parse is an error.
+// manifest's `files` publishes (`filesFieldReader`: `dist/*`, `dist/**` and
+// `dist/**/*` are the folder `dist`, as npm packs them; an entry with any other
+// pattern, or no `files`, counts as everything; a `!` entry takes nothing out).
+// Not read: declaration files, `node_modules`, and tests (`*.test.*`,
+// `*.spec.*`, `__tests__/`, `tests/`, `test/`). The parser is needed only for a
+// file that spells a library or a service or, where hosts are read, holds an
+// address; such a file that does not parse is an error.
 // WHAT IT REFUSES, compared exactly:
 //   - a library as a key of `dependencies`, `optionalDependencies` or
 //     `peerDependencies`;
@@ -2262,7 +2264,7 @@ export function connectorSkillFindings(pkg, files) {
 // scheme or put together from parts; an address in JSON or another field of the
 // manifest; code of a bundled package, of an unpublished file outside `src/` that
 // other code loads, or of the file `main` names when `files` leaves it out; a service id taken from a constant of the SDK.
-// LIMITS: every address in a provider's code counts as its host, also one that
+// LIMITS: a library or a service spelled with an escape in its string; every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that
 // declares a model provider and is none.
@@ -2282,6 +2284,9 @@ function modelRuleFiles(pkg, files) {
   const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:node_modules|tests?|__tests__)\//.test(rel) && (rel.startsWith("src/") || published(rel)));
   return [...new Set(read)].sort();
 }
+
+/** The start of an address in a text. */
+const ADDRESS_START = /(?:https?|wss?):\/\//i;
 
 /** The host of `text` when it is an address as a whole, or undefined. */
 function addressHostOf(text) {
@@ -2334,10 +2339,12 @@ export function connectorModelFindings(pkg, files, readText, facts = NO_MODEL_FA
       if (facts.libraries.includes(name)) found.push(refused("package.json", `declares the library ${name} in ${field}`, `${field} ${name}`));
     }
   }
-  const spellings = [...facts.libraries, ...facts.hosts, ...MODEL_SERVICES];
+  const spellings = [...facts.libraries, ...MODEL_SERVICES];
+  // An address can write its host in more than one form (letter case, a name that is not plain ASCII), so any address is parsed.
+  const mayUse = (text) => spellings.some((spelling) => text.includes(spelling)) || (facts.hosts.length > 0 && ADDRESS_START.test(text));
   for (const rel of modelRuleFiles(pkg, files)) {
     const text = readText(rel);
-    if (!spellings.some((spelling) => text.includes(spelling))) continue;
+    if (!mayUse(text)) continue;
     const uses = modelUses(rel, text);
     const items = [
       ...facts.libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
