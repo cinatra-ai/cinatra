@@ -525,6 +525,22 @@ describe("the assistant that answers a turn", () => {
     expect(appendAssistantTurn).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "cinatra", "second"])("is nobody when the site that the request names closes to this person while the turn is prepared, when the turn names %s", async (assistant) => {
+    stored({ assistantPackage: LOCAL });
+    const asks = { ...turn, chatContainer: { assistantPackage: REMOTE, instanceId: "site-1" }, ...(assistant ? { assistant } : {}) };
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true }), own, second,
+      entry({ packageName: REMOTE, launch: { kind: "remote", targetProvider: "wordpress" } })]);
+    // While it stays open, the chat keeps its stored home.
+    expect((await run(asks)).status).toBe(200);
+    vi.clearAllMocks();
+    describeLlmRuntimeUnavailability.mockImplementationOnce(async () => (authorizeInstance.mockResolvedValue(false), null));
+    // red-first-expect: expected 200 to be 404
+    expect((await run(asks)).status).toBe(404);
+    expect(runChatTurn).not.toHaveBeenCalled();
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(appendAssistantTurn).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, "cinatra", "helper"])("is nobody in a chat that is stored with a site and no assistant, when the turn names %s", async (assistant) => {
     stored({ instanceId: "site-1" });
     expect((await run({ ...turn, ...(assistant ? { assistant } : {}) })).status).toBe(404);

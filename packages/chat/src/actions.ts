@@ -357,7 +357,7 @@ async function readConversation(
   const thread = readable ? getAssistantThread(threadId) : null;
   const storedPause = thread ? listPausedParticipants(thread.id) : [];
   // The home first, as the turn route does it: a chat whose home is closed goes nowhere else.
-  const home = await homeOfChat(thread, asserted, actor, resolveChatContainerForCurrentActor);
+  const home = await homeOfChat(thread, { asserted, isSettled: false }, actor, resolveChatContainerForCurrentActor);
   if (!home) return { ownAssistant: { kind: "nobody" }, storedPause };
   const packageName = ownAssistantPackageOfChat({ thread, assertedPackage: home.assistantPackage, actor });
   if (!packageName) return { ownAssistant: null, storedPause };

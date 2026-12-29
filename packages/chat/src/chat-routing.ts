@@ -97,7 +97,7 @@ export function attachRoutingMentionsToMessage(
 }
 
 /** What the turn request sends as `assistant`: the assistant that the message named,
- *  when the server would take another one without the name, else nothing. */
+ *  else nothing. */
 export function turnSelector(routing: MessageRoutingResult): string | undefined {
   return routing.nobodyNamed ? undefined : routing.hostRuntimeMention?.handle ?? routing.hostSelector;
 }
@@ -137,9 +137,8 @@ export type MessageRoutingResult = {
    *  message as `authorUserId` so the host turn is attributed to @cinatra —
    *  the legacy gap where only @-mentioned externals carried attribution. */
   hostAssistantUserId?: string;
-  /** Set when Cinatra was named in the chat of another assistant, or where others take
-   *  part (cinatra#7877): the turn request has to name it, because one without a name
-   *  goes to the assistant of the chat and stops at a pause. */
+  /** Set when the message named Cinatra (cinatra#7877): the turn request names it too,
+   *  because one without a name goes to the assistant of the chat and stops at a pause. */
   hostSelector?: string;
 };
 

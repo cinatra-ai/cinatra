@@ -40,7 +40,8 @@ export type AnsweringAssistant = {
  * nobody is named: such an assistant answers no turn itself. So is a message sent while
  * a card waits in the conversation: only the turn of Cinatra is handed that card.
  *
- * The route asks this when a turn comes in and once more right before it is stored.
+ * The route asks this when a turn comes in and once more, with the same request, right
+ * before it is stored.
  * Pauses are read last, with no wait after them.
  */
 export async function assistantForTurn(input: {
@@ -49,13 +50,16 @@ export async function assistantForTurn(input: {
   threadId: string;
   /** Whose chat the caller says it is; counts only where this turn may store it. */
   asserted: ThreadContainer | null;
+  /** Whether this turn has already tried to store that home: then only the stored one is
+   *  the home, and the one the caller says still has to be open to this person. */
+  homeIsSettled: boolean;
   /** Whether the turn carries a waiting card. */
   cardWaits: boolean;
   person: { userId: string; sessionOrgId: string | null; platformRole: "platform_admin" | "member" };
 }): Promise<AnsweringAssistant | null> {
   const { userId, sessionOrgId, platformRole } = input.person;
   const thread = getAssistantThread(input.threadId);
-  const home = await homeOfChat(thread, input.asserted, { userId, orgId: sessionOrgId }, resolveChatContainerForCurrentActor);
+  const home = await homeOfChat(thread, { asserted: input.asserted, isSettled: input.homeIsSettled }, { userId, orgId: sessionOrgId }, resolveChatContainerForCurrentActor);
   if (!home) return null;
 
   const caller = sessionSelectorCaller(userId, sessionOrgId, platformRole);

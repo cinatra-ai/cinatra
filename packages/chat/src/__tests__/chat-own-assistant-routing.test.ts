@@ -111,15 +111,17 @@ describe("a name counts for its own message", () => {
     expect(turnSelector(await route("and now?"))).toBeUndefined();
   });
 
-  it("the request stays as it was when Cinatra is named in its own chat", async () => {
-    expect(turnSelector(await route("@cinatra hi", { ownAssistant: null }))).toBeUndefined();
-  });
-
-  it("the request names Cinatra where others take part, so its pause does not stop it there", async () => {
+  // Others can have joined and Cinatra can be paused since the page read the chat: the
+  // request says what the person wrote, whatever the page knows.
+  it.each([
+    ["knows of nobody else", undefined],
+    ["knows that others take part and that Cinatra is paused", participants(["id-second"], ["cinatra"])],
+  ])("the request names Cinatra in its own chat when the message does, and the page %s", async (_what, broadcastContext) => {
     // red-first-expect: is not a function
-    const r = await route("@cinatra hi", { ownAssistant: null, broadcastContext: participants(["id-second"], ["cinatra"]) });
+    const r = await route("@cinatra hi", { ownAssistant: null, broadcastContext });
     expect(turnSelector(r)).toBe("cinatra");
     expect(r.shouldCallLlm).toBe(true);
+    expect(turnSelector(await route("hi", { ownAssistant: null }))).toBeUndefined();
   });
 });
 

@@ -137,14 +137,15 @@ export function takesAssertedHome(
 
 /**
  * The home of a chat, or null when this person may not use it: then nobody answers,
- * whoever is named. The stored home counts. What the caller says counts only where this
- * turn may store it, and it has to be open to this person too. Every other chat without
+ * whoever is named. The stored home counts. What the caller says has to be open to this
+ * person too, and it counts only where this turn may still store it. Every other chat without
  * a home, a team chat for one, is a chat of Cinatra. One that is stored with a site and
  * no assistant belongs to nobody.
  */
 export async function homeOfChat(
   thread: AssistantThread | null,
-  asserted: ThreadContainer | null,
+  /** What the caller says, and whether this turn has already tried to store it. */
+  { asserted, isSettled }: { asserted: ThreadContainer | null; isSettled: boolean },
   actor: { userId: string; orgId: string | null },
   resolveHome: typeof resolveChatContainerForCurrentActor,
 ): Promise<ThreadContainer | null> {
@@ -159,7 +160,7 @@ export async function homeOfChat(
     });
     return stored.ok ? stored.container : null;
   }
-  return named && takesAssertedHome(thread, named.container.assistantPackage, actor)
+  return named && !isSettled && takesAssertedHome(thread, named.container.assistantPackage, actor)
     ? named.container
     : { assistantPackage: DEFAULT_ASSISTANT_PACKAGE, instanceId: null };
 }

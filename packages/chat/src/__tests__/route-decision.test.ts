@@ -86,6 +86,8 @@ describe("decideMessageRouting — @cinatra host default (byte-parity)", () => {
       shouldCallLlm: true,
       activeHandle: "cinatra",
       hostAssistantUserId: CINATRA_HOST_ID,
+      // The request says that the message named Cinatra (cinatra#7877).
+      hostSelector: "cinatra",
     });
     expect(r.chatEndpoint).toBeUndefined();
     expect(r.externalMentions).toBeUndefined();
@@ -97,7 +99,7 @@ describe("decideMessageRouting — @cinatra host default (byte-parity)", () => {
     // handle-string ("cinatra") host check missed the canonical `cinatra-2`
     // mention, so it fell through to the planner and came back as a host-runtime
     // DISPATCH (chatEndpoint + hostRuntimeMention). Identifying the host by
-    // principal keeps it the selector-less host default even when its delivery
+    // principal keeps it the host default even when its delivery
     // projects host-runtime.
     const r = decideMessageRouting({
       classified: [assistant(CINATRA_CANONICAL, CINATRA_HOST_ID, "@example/helper-assistant")],
@@ -136,7 +138,7 @@ describe("decideMessageRouting — @cinatra via ALIAS through the REAL classifie
         : null,
   };
 
-  it("@cinatra (bare alias) → canonical cinatra-2 classification → selector-less host default", async () => {
+  it("@cinatra (bare alias) → canonical cinatra-2 classification → host default", async () => {
     const classified = await classifyMentions("@cinatra hi", mintedResolver);
     // The classifier resolved the alias to the canonical handle + host principal.
     expect(classified).toHaveLength(1);
@@ -155,6 +157,8 @@ describe("decideMessageRouting — @cinatra via ALIAS through the REAL classifie
       shouldCallLlm: true,
       activeHandle: "cinatra",
       hostAssistantUserId: CINATRA_HOST_ID,
+      // The request says that the message named Cinatra (cinatra#7877).
+      hostSelector: "cinatra",
     });
     expect(r.chatEndpoint).toBeUndefined();
     expect(r.hostRuntimeMention).toBeUndefined();

@@ -638,7 +638,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         threadId,
         assistantId,
         authorUserId,
-        // Host-runtime assistant: explicit producer endpoint + selector; @cinatra only where it has to be named. `chatContainer` is the thread's HOME (cinatra#2650) — resolved from the LIVE list + mount binding at dispatch, never the producer.
+        // Host-runtime assistant: explicit producer endpoint + selector; @cinatra when the message named it, or where this page goes on for it. `chatContainer` is the thread's HOME (cinatra#2650) — resolved from the LIVE list + mount binding at dispatch, never the producer.
         ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), ...(shown ? { shownAssistant: shown } : {}), chatContainer: chatTurnContainer(threadId),
         slack: isSlackModeRef.current,
         signal: abortController.signal,
@@ -1015,7 +1015,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     // plan.kind === "stream". The producer selector: a declared host-runtime
     // assistant runs AS its own principal (canonical handle drives the endpoint);
-    // @cinatra is named only where the server needs the name (`turnSelector`).
+    // @cinatra is named when the message named it (`turnSelector`).
     const streamSelector = turnSelector(routing);
     if (isSlackMode) {
       // Slack mode: fire-and-forget so sendMessage returns immediately. streamResponse

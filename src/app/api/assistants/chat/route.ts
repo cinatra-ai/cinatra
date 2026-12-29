@@ -787,15 +787,16 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // A chat that is STORED with an assistant keeps that home, whatever the request
   // says. WHO ANSWERS is decided with it, in one place (cinatra#7877), and a null
   // is final.
-  const asserted = parsed.data.chatContainer;
-  const whoAnswers = (asserted: ThreadContainer | null) => assistantForTurn({
+  const container = parsed.data.chatContainer;
+  const whoAnswers = (homeIsSettled: boolean) => assistantForTurn({
     named: parsed.data.assistant,
     threadId,
-    asserted,
+    asserted: container ? { assistantPackage: container.assistantPackage, instanceId: container.instanceId ?? null } : null,
+    homeIsSettled,
     cardWaits: boundCardClaim !== null,
     person: { userId, sessionOrgId, platformRole },
   });
-  const answering = await whoAnswers(asserted ? { assistantPackage: asserted.assistantPackage, instanceId: asserted.instanceId ?? null } : null);
+  const answering = await whoAnswers(false);
   const shown = parsed.data.shownAssistant?.trim().toLowerCase();
   if (!answering || (shown !== undefined && shown !== (answering.assistant?.handle.toLowerCase() ?? CINATRA_SELECTOR))) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
@@ -910,10 +911,10 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     // The thread's HOME (cinatra#2650) — server-resolved above, never the
     // producer selected just below it.
     container: answering.home,
-    // The whole decision again. Only the stored thread counts by now: a home that could
-    // not be stored is none.
+    // The whole decision again, with the same request. The home is the stored one by now:
+    // one that could not be stored is none.
     stillAnswers: async () => {
-      const now = await whoAnswers(null);
+      const now = await whoAnswers(true);
       return now !== null && now.assistant?.assistantUserId === answering.assistant?.assistantUserId;
     },
   });
