@@ -893,7 +893,7 @@ function withPackage(folder, passedOn) {
         "packages/sdk-ui": workspaces["packages/sdk-ui"],
       },
     }),
-    [`packages/${folder}/package.json`]: `{"name":"@cinatra-ai/${folder}","type":"module","main":"./src/index.ts","exports":{".":"./src/index.ts"}}`,
+    [`packages/${folder}/package.json`]: `{"name":"@cinatra-ai/${folder}","type":"module","main":"./src/index.ts","exports":{".":"./src/index.ts","./other":"./src/other.ts"}}`,
     [`packages/${folder}/src/index.ts`]: passedOn,
     [`packages/${folder}/src/lib.ts`]: lib,
     "src/main.ts": `import { first } from "@cinatra-ai/${folder}";\nfirst();\n`,
@@ -928,15 +928,28 @@ test.each([
   }
 }, 120_000);
 
-test("a page that passes on an export of a package uses it, and only that one", () => {
+// `other.ts` is another module of the package. It has a `Screen` of its own.
+test.each([
+  ["export *", "lib.ts", 'export * from "./lib.ts";\n'],
+  ["a name", "lib.ts", 'export { first, second, Screen, Other } from "./lib.ts";\n'],
+  ["an import and an export", "index.ts", 'import { first, Screen as Shown, Other } from "./lib.ts";\nexport { first, Shown as Screen, Other };\n'],
+])("a page uses the export it passes on, not one of that name in another module, nor what a helper passes on (%s)", (_, reportedAt, passedOn) => {
   const project = withPackage("tools", 'export * from "./lib.ts";\n');
   try {
+    project.write("packages/tools/src/other.ts", "export function kept() {}\n");
+    project.write("src/main.ts", 'import { first } from "@cinatra-ai/tools";\nimport { kept } from "@cinatra-ai/tools/other";\nfirst();\nkept();\n');
     project.asBase();
+    project.write("packages/tools/src/index.ts", passedOn);
     project.write("packages/tools/src/lib.ts", `${lib}export function Screen() {}\nexport function Other() {}\n`);
+    project.write("packages/tools/src/other.ts", "export function kept() {}\nexport function Screen() {}\n");
     project.write("src/app/tools/page.tsx", 'export { Screen as default } from "@cinatra-ai/tools";\n');
+    project.write("src/app/tools/helper.tsx", 'export { Other } from "@cinatra-ai/tools";\n');
     const result = project.main();
-    expect(result.stderr).toContain(`New unused ${JSON.stringify(["exports", "packages/tools/src/lib.ts", "Other"])}`);
-    expect(result.stderr).not.toContain("Screen");
+    const refused = (file, name) => `New unused ${JSON.stringify(["exports", `packages/tools/src/${file}`, name])}`;
+    expect(result.stderr).toContain(refused(reportedAt, "Other"));
+    expect(result.stderr).toContain(refused("other.ts", "Screen"));
+    expect(result.stderr).not.toContain(refused("lib.ts", "Screen"));
+    expect(result.stderr).not.toContain(refused("index.ts", "Screen"));
     expect(result.status).toBe(1);
   } finally {
     project.remove();

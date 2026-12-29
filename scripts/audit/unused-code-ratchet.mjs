@@ -32,14 +32,15 @@
 // namespace, export import, export = , a destructuring export, assignments to
 // module.exports and a tag on a declaration that stands in another file.
 // An export of a core package counts as used only when code imports it. A package's entry file that passes it on,
-// by name or with export *, is no use of it: knip.json sets includeEntryExports for core's packages. A page or
-// route under src/app that passes it on from the package is one, because Next.js reads what it exports.
+// by name or with export *, is no use of it: knip.json sets includeEntryExports for core's packages. A page,
+// route, layout or other file under src/app that Next.js loads by its name is one when it passes the export on: the
+// check follows it to its declaration. Any other file under src/app that passes it on is none.
 // Outside both runs: what the entry files of mcp-client, sdk-dashboard, sdk-extensions and sdk-ui pass on, because
 // extensions import it and are not read; the entry files of the extension check, of src and of scripts.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import ts from "typescript";
@@ -109,25 +110,69 @@ export function testOnly(production, all) {
   return new Set([...production.difference(all)].filter((key) => testOnlyKinds.includes(JSON.parse(key)[0])));
 }
 
+/** The files of src/app that Next.js loads by their name. Any other file there is an ordinary module. */
+const nextFile = new RegExp("(^|/)(page|route|layout|template|default|loading|error|global-error|not-found|forbidden|" +
+  "unauthorized|((apple-)?icon|opengraph-image|twitter-image)\\d?|sitemap|robots|manifest)\\.tsx?$");
+
+/** Follows the export `name` of a file to its declaration, and adds each file and name on the way to `reached`. */
+function follow(file, name, reached, resolve) {
+  const step = JSON.stringify([file, name]);
+  if (reached.has(step)) return;
+  reached.add(step);
+  const { statements } = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+  const go = (specifier, next) => {
+    const target = resolve(specifier.text, file);
+    if (target) follow(target, next, reached, resolve);
+  };
+  const passedOn = statements.filter(ts.isExportDeclaration);
+  for (const { moduleSpecifier, exportClause } of passedOn) {
+    if (!exportClause || !ts.isNamedExports(exportClause)) continue;
+    const item = exportClause.elements.find((element) => element.name.text === name);
+    if (!item) continue;
+    const local = (item.propertyName ?? item.name).text;
+    if (moduleSpecifier) return go(moduleSpecifier, local);
+    for (const node of statements.filter(ts.isImportDeclaration)) {
+      const { name: whole, namedBindings } = node.importClause ?? {};
+      if (whole?.text === local) return go(node.moduleSpecifier, "default");
+      const named = namedBindings && ts.isNamedImports(namedBindings) &&
+        namedBindings.elements.find((element) => element.name.text === local);
+      if (named) return go(node.moduleSpecifier, (named.propertyName ?? named.name).text);
+    }
+    return;
+  }
+  // A name that the file declares itself hides the one that export * would bring; export * never brings a default.
+  if (name === "default" || declared(file, readFileSync(file, "utf8")).has(name)) return;
+  for (const { moduleSpecifier, exportClause } of passedOn) if (!exportClause) go(moduleSpecifier, name);
+}
+
 /**
- * The findings without the exports of a package that a page or route passes on from it: export { X as default } from
- * "@cinatra-ai/dashboards/screens". Knip takes that for a re-export like the one of a package's entry file.
+ * The findings without the declarations of a package that a page or another file that Next.js loads passes on:
+ * export { X as default } from "@cinatra-ai/dashboards/screens". Knip takes that for a re-export like the one of a
+ * package's entry file.
  */
 export function withoutPageExports(found, root = "src/app") {
-  const used = new Set();
+  const config = existsSync("tsconfig.json") ? ts.readConfigFile("tsconfig.json", ts.sys.readFile).config : {};
+  const { options: compiler } = ts.convertCompilerOptionsFromJson(
+    { module: "esnext", moduleResolution: "bundler", ...config.compilerOptions }, process.cwd(),
+  );
+  const resolve = (specifier, from) => {
+    const target = ts.resolveModuleName(specifier, join(process.cwd(), from), compiler, ts.sys).resolvedModule;
+    const file = target && relative(realpathSync("."), realpathSync(target.resolvedFileName)).replaceAll("\\", "/");
+    return file?.startsWith("packages/") && !file.endsWith(".json") ? file : null;
+  };
+  const reached = new Set();
   const files = existsSync(root) ? readdirSync(root, { recursive: true }) : [];
-  for (const file of files.filter((name) => /\.tsx?$/.test(name) && !/(^|\/)__tests__\/|\.(test|spec)\./.test(name))) {
-    const { statements } = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.Latest);
+  for (const file of files.filter((name) => nextFile.test(name)).map((name) => join(root, name))) {
+    const { statements } = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
     for (const { moduleSpecifier, exportClause } of statements.filter(ts.isExportDeclaration)) {
-      const name = moduleSpecifier?.text.match(/^@cinatra-ai\/([^/]+)/)?.[1];
-      if (!name || !exportClause || !ts.isNamedExports(exportClause)) continue;
-      for (const item of exportClause.elements) used.add(JSON.stringify([name, (item.propertyName ?? item.name).text]));
+      const target = moduleSpecifier && exportClause && ts.isNamedExports(exportClause) && resolve(moduleSpecifier.text, file);
+      if (!target) continue;
+      for (const item of exportClause.elements) follow(target, (item.propertyName ?? item.name).text, reached, resolve);
     }
   }
   return new Set([...found].filter((key) => {
     const [kind, file, name] = JSON.parse(key);
-    const [top, folder] = file.split("/");
-    return !(["exports", "types"].includes(kind) && top === "packages" && used.has(JSON.stringify([folder, name])));
+    return !(["exports", "types"].includes(kind) && reached.has(JSON.stringify([file, name])));
   }));
 }
 
