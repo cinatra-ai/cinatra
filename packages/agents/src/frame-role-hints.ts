@@ -33,6 +33,7 @@
 
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
 /** The transport-verified axes an in-process primitive actor envelope carries. */
 export type FrameRoleHintsEnvelope = {
@@ -63,6 +64,138 @@ export function roleHintsFromActorEnvelope(
     teamIds: actor?.teamIds ?? [],
     projectGrants: (actor?.projectGrants ?? []) as ActorRoleHints["projectGrants"],
   };
+}
+
+/** What an actor envelope says about its caller, as far as the platform role needs it. */
+export type CallerEnvelope = {
+  actorType?: string;
+  userId?: string | null;
+  platformRole?: string | null;
+  tokenScopes?: unknown;
+  oboCeiling?: unknown;
+};
+
+/** Whether a person calls for themselves, directly or in the chat: no agent, no run, no bounded or borrowed identity. */
+function isPersonalCall(actor: CallerEnvelope): boolean {
+  const frame = mcpRequestContextStorage.getStore();
+  return actor.actorType !== "a2a" &&
+    actor.tokenScopes === undefined &&
+    actor.oboCeiling === undefined &&
+    !frame?.runId && !frame?.runAttempt && !frame?.oboCeiling &&
+    !frame?.a2aActorContext && frame?.userIsCaller !== false &&
+    (!frame?.delegatedActor || frame.delegatedActor.delegation === "chat");
+}
+
+/** Whether the call is made for a person by something else, the chat's model included. */
+function actsOnBehalf(actor: CallerEnvelope): boolean {
+  return !isPersonalCall(actor) || Boolean(mcpRequestContextStorage.getStore()?.delegatedActor);
+}
+
+/**
+ * Whether the roles a person holds in `organizationId` count for this call: the
+ * person calls for themselves, never when the request names another person, and in
+ * the chat only in the organization the chat acts in.
+ */
+export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): boolean {
+  const frame = mcpRequestContextStorage.getStore();
+  const delegated = frame?.delegatedActor;
+  return isPersonalCall(actor) &&
+    (!frame?.userId || frame.userId === actor.userId) &&
+    (!delegated || delegated.orgId === organizationId);
+}
+
+/**
+ * Whether the user id of the call names somebody who is not the caller: the
+ * creator of a service account, the first administrator of the local fallback,
+ * or the user an agent of another system is recorded under. Such a caller has no
+ * access as a person. A run or a chat that a person delegated is that person.
+ */
+export function hasBorrowedUserId(actor: CallerEnvelope | null | undefined): boolean {
+  const frame = mcpRequestContextStorage.getStore();
+  return actor?.actorType === "a2a" || Boolean(frame && (frame.a2aActorContext || frame.userIsCaller === false));
+}
+
+/**
+ * THE PLATFORM ROLE OF A CALL. It comes from the caller's own identity:
+ *
+ *   1. the role the envelope states, `member` included;
+ *   2. else the session of the request, only when its user is the caller;
+ *   3. else the stored role of the caller's own user id.
+ *
+ * A caller without a user id has no role (`undefined`), whoever is signed in on
+ * the request. A caller that acts on a person's behalf (another agent, a token
+ * with bounded scopes, a run) has only the role it states. The request frame is
+ * asked for that as well as the envelope, so a caller that forgets to forward
+ * the ceiling of its run still gets no more than `member`.
+ * A failed read never answers `platform_admin`.
+ */
+export async function resolveCallerPlatformRole(
+  actor?: CallerEnvelope | null,
+): Promise<"platform_admin" | "member" | undefined> {
+  if (actor?.platformRole) {
+    return actor.platformRole === "platform_admin" ? "platform_admin" : "member";
+  }
+  const userId = actor?.userId;
+  if (!userId) return undefined;
+  if (actsOnBehalf(actor)) return "member";
+  try {
+    const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
+    const session = await getAuthSession();
+    if (session?.user?.id === userId) return isPlatformAdmin(session) ? "platform_admin" : "member";
+  } catch {
+    // No request, or a failed session read: the stored role decides.
+  }
+  try {
+    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+    return (await readUserIsPlatformAdmin(userId)) ? "platform_admin" : "member";
+  } catch {
+    return undefined;
+  }
+}
+
+type CallerRights = Pick<ActorRoleHints, "platformRole" | "teamIds" | "projectGrants"> & { roleNames?: string[] };
+
+/**
+ * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the teams,
+ * project grants and role names of the caller's own user id in the organization
+ * the request states, never of another one the person belongs to. A request that
+ * states none gets none of these three. They are read only for a person's own
+ * call, and together: when one read fails, none of them is returned.
+ */
+export async function resolveCallerRights(
+  actor: CallerEnvelope & { orgId?: string | null },
+): Promise<CallerRights> {
+  const { userId, orgId } = actor;
+  const platformRole = await resolveCallerPlatformRole(actor);
+  const rights: CallerRights = platformRole ? { platformRole } : {};
+  if (!userId || !orgId || !isPersonalCall(actor)) return rights;
+
+  try {
+    const { readTeamsForUser, readProjectGrantsForUserInOrg } = await import("@/lib/better-auth-db");
+    const { resolveEffectiveRoleNamesForUser } = await import("@/lib/authz/role-grant-store");
+    const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
+    const projectGrants = await readProjectGrantsForUserInOrg(userId, orgId, { teamIds });
+    const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
+    return { ...rights, teamIds, projectGrants, roleNames };
+  } catch {
+    return rights;
+  }
+}
+
+/**
+ * Is the caller a platform administrator on its own user record, read on `tx`?
+ * A stated role can only take the right away: an administrator that the record
+ * does not confirm is none, and neither is a caller without a user id of its own or one
+ * that acts on a person's behalf without stating the role. A failed read throws.
+ */
+export async function isRecordedPlatformAdmin(
+  actor: CallerEnvelope | null | undefined,
+  tx: import("@/lib/better-auth-db").AuthReadExecutor,
+): Promise<boolean> {
+  if (!actor?.userId || hasBorrowedUserId(actor)) return false;
+  if (actor.platformRole ? actor.platformRole !== "platform_admin" : actsOnBehalf(actor)) return false;
+  const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
+  return readUserIsPlatformAdminStrict(actor.userId, tx);
 }
 
 /**

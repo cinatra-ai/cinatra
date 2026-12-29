@@ -25,14 +25,14 @@ import "server-only";
 // into them would leave every facade perpetually not-ready. Each base's readiness
 // is surfaced as its OWN row on the /connectors grid, never folded here.
 //
-// FAIL-SOFT: `resolveConnectorBadgeState` already degrades a throwing/absent
-// probe to not-connected rather than 500-ing, so an unconfigured connector is
-// surfaced as a Configure affordance instead of crashing the screen — the same
-// posture as the setup-page badge.
+// FAIL-SOFT: an absent probe reads as not connected, and a failed one as
+// unknown. Both are surfaced as a Configure affordance instead of crashing the
+// screen, but an unknown connection does not refuse a start.
 
 import {
   getConnectorSetupHref,
   resolveConnectorBadgeState,
+  type ConnectorReadiness,
   type ConnectorReadinessContext,
 } from "@/lib/connectors-registry.server";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
@@ -92,7 +92,7 @@ export async function resolveAgentConfigurationNeeds(
  * promise so concurrent requesters share the in-flight probe rather than
  * starting a second one.
  */
-type ProbeCache = Map<string, Promise<{ connected: boolean }>>;
+type ProbeCache = Map<string, Promise<ConnectorReadiness>>;
 
 /**
  * How many connector readiness probes may be in flight at once (cinatra#2539).
@@ -105,10 +105,12 @@ function probeOnce(
   cache: ProbeCache,
   packageId: string,
   ctx: ConnectorReadinessContext,
-): Promise<{ connected: boolean }> {
+): Promise<ConnectorReadiness> {
   const inFlight = cache.get(packageId);
   if (inFlight) return inFlight;
-  const started = resolveConnectorBadgeState(packageId, ctx);
+  const started = resolveConnectorBadgeState(packageId, ctx).catch(
+    (): ConnectorReadiness => ({ connected: false, unknown: true }),
+  );
   cache.set(packageId, started);
   return started;
 }
@@ -121,8 +123,8 @@ function probeOnce(
  * are probed, each row carries the same fields, and the declared dependency
  * order is preserved — but a page rendering N agents that share M connectors
  * now performs `|distinct connectors|` probes in parallel instead of `N × M`
- * probes one after another. `resolveConnectorBadgeState` already degrades a
- * throwing probe to not-connected, so no probe can reject this batch.
+ * probes one after another. `probeOnce` caches a rejection as unknown for
+ * that connector alone.
  */
 async function resolveConfigurationNeedsBatch(
   targets: readonly AgentConfigurationTarget[],
@@ -189,6 +191,7 @@ async function resolveConfigurationNeedsBatch(
           displayName: edge.displayName,
           slug: edge.slug,
           connected: readiness.connected,
+          ...(readiness.unknown && { unknown: readiness.unknown }),
           settingsHref: getConnectorSetupHref(edge.slug),
           required: true,
         });

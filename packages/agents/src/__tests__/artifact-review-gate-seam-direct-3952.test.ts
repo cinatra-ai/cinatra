@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({
+  readArtifactRepresentationText: vi.fn(),
   readReviewGate: vi.fn(),
   listReviewGatesForRun: vi.fn(),
   listReviewLineageForRun: vi.fn(),
@@ -12,6 +13,10 @@ const store = vi.hoisted(() => ({
 
 // Isolate the database ports, not the seam under test. The real binder below
 // installs the implementation that the run executor reads from globalThis.
+vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
+  readArtifactRepresentationText: store.readArtifactRepresentationText,
+  isExtensionArtifactTextMime: (mime: string) => mime === "text/plain",
+}));
 vi.mock("../artifact-review-gate-store", () => ({
   readReviewGate: store.readReviewGate,
   listReviewGatesForRun: store.listReviewGatesForRun,
@@ -69,6 +74,23 @@ function boundSeam(): ArtifactReviewGateSeam {
 }
 
 describe("the actual artifact-review gate seam", () => {
+  it("reads only complete text for the requested item and revision", async () => {
+    const input = { orgId, ...firstTarget };
+    const result = { ...firstTarget, text: "draft", truncated: false, mime: "text/plain" };
+    const seam = boundSeam();
+    store.readArtifactRepresentationText.mockResolvedValueOnce(result);
+    // red-first-expect: the seam returns the pinned revision text
+    expect(await seam.readRevisionText?.(input), "the seam returns the pinned revision text").toEqual({ text: "draft" });
+    expect(store.readArtifactRepresentationText).toHaveBeenCalledExactlyOnceWith({ ...input, wholeAsRecorded: true });
+    for (const change of [{ truncated: true }, { representationRevisionId: "other" }, { artifactId: "other" },
+      { mime: "application/octet-stream" }]) {
+      store.readArtifactRepresentationText.mockResolvedValueOnce({ ...result, ...change });
+      expect(await seam.readRevisionText(input)).toBeNull();
+    }
+    store.readArtifactRepresentationText.mockRejectedValueOnce(new Error("unavailable"));
+    expect(await seam.readRevisionText(input)).toBeNull();
+  });
+
   it.each(readings)("projects complete pinned identity for a $label gate", async ({ reviewTaskId, status, pinnedTargets }) => {
     store.readReviewGate.mockResolvedValue({
       runId, orgId, reviewTaskId, status, pinnedTargets,
@@ -165,16 +187,23 @@ describe("the run's reviews, as the publish gate reads them (cinatra#4762)", () 
 
   it("carry each gate's identity and the successor its repair recorded, read in one statement of the store", async () => {
     const createdAt = new Date("2026-11-20T10:05:00.000Z");
+    // cinatra#4893: the organization and the revisions shown, without the pin's other fields.
+    const targets = [{ artifactId: "a1", representationRevisionId: "v1" }];
+    const pinnedTargets = [{ ...targets[0], reviewPlan: "x" }];
     const rows = [
-      { id: "g1", reviewTaskId: "r1", status: "resolved", disposition: "changes_requested", createdAt, createdAtMicros: "1795169100000100", runGeneration: null, fingerprint: HUMAN, successorGateId: "g2" },
-      { id: "g2", reviewTaskId: "r2", status: "resolved", disposition: "approve", createdAt, createdAtMicros: "1795169100000900", runGeneration: 0, fingerprint: HUMAN, successorGateId: null },
+      { id: "g1", orgId, pinnedTargets, reviewTaskId: "r1", status: "resolved", disposition: "changes_requested", createdAt,
+        runGeneration: null, fingerprint: HUMAN, successorGateId: "g2" },
+      { id: "g2", orgId, pinnedTargets, reviewTaskId: "r2", status: "resolved", disposition: "approve", createdAt,
+        runGeneration: 0, fingerprint: HUMAN, successorGateId: null },
     ];
     store.listReviewLineageForRun.mockResolvedValue(rows);
     store.listReviewGatesForRun.mockResolvedValue(rows.map(({ successorGateId: _successor, ...gate }) => gate));
     const seam = slot.__cinatraArtifactReviewGateSeam!;
     expect(await seam.listReviews(runId)).toEqual([
-      { id: "g1", status: "resolved", disposition: "changes_requested", createdAt, runGeneration: null, fingerprint: HUMAN, resolvedBy: null, successorGateId: "g2", reproducedGeneration: null },
-      { id: "g2", status: "resolved", disposition: "approve", createdAt, runGeneration: 0, fingerprint: HUMAN, resolvedBy: null, successorGateId: null, reproducedGeneration: null },
+      { id: "g1", status: "resolved", disposition: "changes_requested", createdAt,
+        runGeneration: null, fingerprint: HUMAN, resolvedBy: null, successorGateId: "g2", reproducedGeneration: null, orgId, targets },
+      { id: "g2", status: "resolved", disposition: "approve", createdAt,
+        runGeneration: 0, fingerprint: HUMAN, resolvedBy: null, successorGateId: null, reproducedGeneration: null, orgId, targets },
     ]);
     // A review whose pinned revision a later attempt wrote again carries that attempt.
     store.listReviewLineageForRun.mockResolvedValue([{ ...rows[1], reproducedGeneration: 1 }]);

@@ -10,7 +10,7 @@ import {
 } from "../cross-kind-dep-graph";
 
 const A = (over: Partial<CrossKindNode> = {}): CrossKindNode => ({
-  packageName: "@cinatra-ai/marketing-icp-artifact",
+  packageName: "@example/buyer-profile-artifact",
   kind: "artifact",
   agentDependencies: ["@cinatra-ai/marketing-strategy-draft-agent"],
   ...over,
@@ -18,7 +18,7 @@ const A = (over: Partial<CrossKindNode> = {}): CrossKindNode => ({
 const AG = (over: Partial<CrossKindNode> = {}): CrossKindNode => ({
   packageName: "@cinatra-ai/marketing-strategy-draft-agent",
   kind: "agent",
-  produces: ["@cinatra-ai/marketing-icp-artifact"],
+  produces: ["@example/buyer-profile-artifact"],
   ...over,
 });
 
@@ -49,7 +49,7 @@ describe("decideUninstall — block-or-archive", () => {
     // uninstalling the agent: the artifact declares agentDependencies on it
     const d = decideUninstall(g, "@cinatra-ai/marketing-strategy-draft-agent");
     expect(d.action).toBe("block");
-    if (d.action === "block") expect(d.dependents).toContain("@cinatra-ai/marketing-icp-artifact");
+    if (d.action === "block") expect(d.dependents).toContain("@example/buyer-profile-artifact");
   });
   it("does NOT block on a dependent that is not installed", () => {
     const g = buildCrossKindGraph([A(), AG()]);
@@ -60,16 +60,16 @@ describe("decideUninstall — block-or-archive", () => {
   });
   it("ARCHIVES an artifact ext with live rows (replay-safe) instead of removing", () => {
     const g = buildCrossKindGraph([A({ agentDependencies: [] })]);
-    const d = decideUninstall(g, "@cinatra-ai/marketing-icp-artifact", {
-      installed: new Set(["@cinatra-ai/marketing-icp-artifact"]),
+    const d = decideUninstall(g, "@example/buyer-profile-artifact", {
+      installed: new Set(["@example/buyer-profile-artifact"]),
       hasLiveArtifactRows: true,
     });
     expect(d.action).toBe("archive");
   });
   it("REMOVES when no installed dependents and no live rows", () => {
     const g = buildCrossKindGraph([A({ agentDependencies: [] })]);
-    const d = decideUninstall(g, "@cinatra-ai/marketing-icp-artifact", {
-      installed: new Set(["@cinatra-ai/marketing-icp-artifact"]),
+    const d = decideUninstall(g, "@example/buyer-profile-artifact", {
+      installed: new Set(["@example/buyer-profile-artifact"]),
     });
     expect(d.action).toBe("remove");
   });
@@ -80,7 +80,7 @@ describe("detectCycles — cross-kind cycle detection", () => {
     const g = buildCrossKindGraph([A(), AG()]); // icp→agent, agent→icp
     const cycles = detectCycles(g);
     expect(cycles.length).toBeGreaterThan(0);
-    expect(cycles[0]).toContain("@cinatra-ai/marketing-icp-artifact");
+    expect(cycles[0]).toContain("@example/buyer-profile-artifact");
   });
   it("no false cycle on a DAG", () => {
     const g = buildCrossKindGraph([
@@ -98,7 +98,7 @@ describe("detectCycles — cross-kind cycle detection", () => {
 describe("checkAuthoringRecursionBudget — authoring-chain guard", () => {
   it("a tight cycle stays depth-capped (never infinite)", () => {
     const g = buildCrossKindGraph([A(), AG()]);
-    const r = checkAuthoringRecursionBudget(g, "@cinatra-ai/marketing-icp-artifact", 8);
+    const r = checkAuthoringRecursionBudget(g, "@example/buyer-profile-artifact", 8);
     expect(Number.isFinite(r.maxDepthReached)).toBe(true);
     expect(r.maxDepthReached).toBeLessThanOrEqual(8);
   });

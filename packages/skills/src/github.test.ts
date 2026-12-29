@@ -1,12 +1,12 @@
 /**
  * GitHub install hook.
  *
- * Asserts that `installSkillPackageFromGitHub` invokes
+ * Asserts that `installSkillPackageFromRepository` invokes
  * `compileAndRegisterAgentSkillsForRepo` on the cloned target directory
  * when an `agents/` tree is present, and surfaces the result on the
  * return value as `agentSkills`.
  *
- * The test fully mocks Octokit (network) + the package store layer
+ * The test fully mocks the connector repository client (network) + the package store layer
  * (DB) + compile-agent-skills (the unit under test asserts only the *call*).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -14,6 +14,10 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
+// Before the fix core asked the connector for a token (getAccessToken) and
+// built its own client; the connector mock here offers only the repository
+// client, so the earlier code fails at that call.
+// red-first-expect: installSkillPackageFromRepository is not a function
 vi.mock("server-only", () => ({}));
 
 const {
@@ -53,22 +57,17 @@ const {
 
 vi.mock("@/lib/connector-client-providers", () => ({
   requireGitHubConnectionClient: () => ({
-    getAccessToken: getGitHubAccessTokenMock,
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: getGitHubOAuthSettingsMock,
   }),
   resolveGitHubConnectionClient: () => ({
-    getAccessToken: getGitHubAccessTokenMock,
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: getGitHubOAuthSettingsMock,
   }),
 }));
 
-vi.mock("octokit", () => ({
-  Octokit: function MockOctokit() {
-    return octokitInstance;
-  },
-}));
 
 vi.mock("./skills-store", () => ({
   upsertRepositoryBackedSkillPackage: upsertRepositoryBackedSkillPackageMock,
@@ -79,9 +78,9 @@ vi.mock("./compile-agent-skills", () => ({
   compileAndRegisterAgentSkillsForRepo: compileAndRegisterAgentSkillsForRepoMock,
 }));
 
-import { installSkillPackageFromGitHub } from "./github";
+import { installSkillPackageFromRepository } from "./github";
 
-describe("installSkillPackageFromGitHub GitHub install hook", () => {
+describe("installSkillPackageFromRepository GitHub install hook", () => {
   let tmpRoot: string;
 
   beforeEach(async () => {
@@ -163,7 +162,7 @@ describe("installSkillPackageFromGitHub GitHub install hook", () => {
       return { skillPackage: { id: "github:owner/repo" }, skills: [] };
     });
 
-    const result = await installSkillPackageFromGitHub("owner/repo");
+    const result = await installSkillPackageFromRepository("owner/repo");
 
     expect(compileAndRegisterAgentSkillsForRepoMock).toHaveBeenCalledTimes(1);
     expect(compileAndRegisterAgentSkillsForRepoMock.mock.calls[0][0]).toMatchObject({
@@ -184,7 +183,7 @@ describe("installSkillPackageFromGitHub GitHub install hook", () => {
       skills: [],
     }));
 
-    const result = await installSkillPackageFromGitHub("owner/no-agents");
+    const result = await installSkillPackageFromRepository("owner/no-agents");
 
     expect(compileAndRegisterAgentSkillsForRepoMock).not.toHaveBeenCalled();
     expect((result as { agentSkills?: unknown }).agentSkills).toBeUndefined();
