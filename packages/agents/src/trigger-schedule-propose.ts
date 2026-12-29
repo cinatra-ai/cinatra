@@ -396,3 +396,27 @@ export function naiveDatetimeToUtcMs(naive: unknown, timezone: string): number {
   return instants.length > 0 ? Math.min(...instants) : NaN;
 }
 
+/**
+ * A UTC instant as the timezone-naive "YYYY-MM-DDTHH:MM" the form emits,
+ * rendered in `timezone`. It drops the seconds and does not say which of two
+ * equal clock times is meant, so `naiveDatetimeToUtcMs` does not always give the
+ * instant back: a caller that holds the instant keeps it.
+ */
+export function naiveWallClockIn(at: Date, timezone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(at);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+    const hour = get("hour") === "24" ? "00" : get("hour");
+    return `${get("year")}-${get("month")}-${get("day")}T${hour}:${get("minute")}`;
+  } catch {
+    return at.toISOString().slice(0, 16);
+  }
+}

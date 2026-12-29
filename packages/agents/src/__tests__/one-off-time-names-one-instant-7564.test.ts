@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { proposeTriggerSchedule } from "../trigger-schedule-propose";
-import { installIntentFor } from "../trigger-schedule-proposal-service";
+import { installIntentFor, selectionsFromInstalled } from "../trigger-schedule-proposal-service";
 import { setRunTriggerForActor, updateRunTriggerScheduleForActor } from "../trigger-service";
 import { readRunTriggerByRunId, type TriggerRecord } from "../trigger-store";
 
@@ -43,7 +43,13 @@ vi.mock("../store", () => ({
 vi.mock("@/lib/background-jobs", () => ({
   BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release" },
   enqueueBackgroundJob: memory.enqueue,
-  ensureBackgroundJobRuntime: async () => ({ queue: { getJob: async () => null } }),
+  ensureBackgroundJobRuntime: async () => ({
+    queue: {
+      getJob: async () => null,
+      upsertJobScheduler: async () => undefined,
+      removeJobScheduler: async () => true,
+    },
+  }),
 }));
 vi.mock("@/lib/org-write/authority", () => ({ verifySessionAuthority: async () => ({ ok: true }) }));
 vi.mock("@/lib/pm-integration-providers", () => ({ syncRunTriggerPmTask: async () => undefined }));
@@ -161,6 +167,58 @@ describe("near a clock change", () => {
     expect(await propose(clock, timezone)).toEqual({ ok: true, token: expect.any(String), expiresAt: expect.any(Number) });
     vi.setSystemTime(Date.parse(iso));
     expect(await propose(clock, timezone)).toEqual({ ok: false, reason: "past_time" });
+  });
+
+  it("a set start saved unchanged keeps its instant -7674", async () => {
+    const save = (runAt: string, timezone: string) => updateRunTriggerScheduleForActor(actor, {
+      runId, schedule: { kind: "scheduled", runAt, timezone },
+    });
+    // The clock as the card reads it, then what is stored after a save of the same clock.
+    const kept: unknown[] = [];
+    for (const [timezone, iso] of [
+      [berlin, "2027-10-31T00:30:00.000Z"],
+      [berlin, "2027-10-31T01:30:00.000Z"],
+      ["America/New_York", "2027-11-07T06:30:00.000Z"],
+      ["Australia/Lord_Howe", "2027-04-03T15:15:00.000Z"],
+      [berlin, "2027-07-14T09:30:15.123Z"],
+    ]) {
+      await schedule(iso, timezone);
+      const shown = selectionsFromInstalled({
+        triggerType: "scheduled", scheduledAt: new Date(iso), cronExpression: null, timezone,
+      });
+      const runAt = shown.kind === "scheduled" ? shown.runAt : "";
+      memory.enqueue.mockClear();
+      const saved = await save(runAt, timezone);
+      const row = await readRunTriggerByRunId(runId);
+      kept.push([runAt, saved.ok, row?.scheduledAt?.toISOString(), memory.enqueue.mock.calls.length]);
+    }
+    expect(kept).toEqual([
+      ["2027-10-31T02:30", true, "2027-10-31T00:30:00.000Z", 1],
+      ["2027-10-31T02:30", true, "2027-10-31T01:30:00.000Z", 1],
+      ["2027-11-07T01:30", true, "2027-11-07T06:30:00.000Z", 1],
+      ["2027-04-04T01:45", true, "2027-04-03T15:15:00.000Z", 1],
+      ["2027-07-14T11:30", true, "2027-07-14T09:30:15.123Z", 1],
+    ]);
+
+    // Another clock or another zone is a change, and is read as on every road.
+    await schedule("2027-10-31T01:30:00Z");
+    await save("2027-10-31T02:45", berlin);
+    await expectScheduled("2027-10-31T00:45:00.000Z");
+    await schedule("2027-10-31T01:30:00Z");
+    await save("2027-10-31T02:30", "Europe/Paris");
+    await expectScheduled("2027-10-31T00:30:00.000Z");
+  });
+
+  it("a time beside a recurring schedule is not a set start -7674", async () => {
+    const stored = await setRunTriggerForActor(actor, {
+      runId, triggerType: "recurring", cronExpression: "0 9 * * *",
+      scheduledAt: "2027-10-31T01:30:00Z", timezone: berlin,
+    });
+    expect(stored).toMatchObject({ ok: true });
+    expect(await updateRunTriggerScheduleForActor(actor, {
+      runId, schedule: { kind: "scheduled", runAt: "2027-10-31T02:30", timezone: berlin },
+    })).toMatchObject({ ok: true });
+    await expectScheduled("2027-10-31T00:30:00.000Z");
   });
 
   // red-first-pin: UTC changes no clock and keeps both hours -7674

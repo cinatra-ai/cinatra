@@ -64,6 +64,7 @@ import {
 // service stays the one import site for callers that need both halves.
 import {
   naiveDatetimeToUtcMs,
+  naiveWallClockIn,
   proposeTriggerSchedule,
   adjustTriggerSchedule,
   reproposeExpiredSchedule,
@@ -1472,27 +1473,6 @@ export function selectionsFromInstalled(input: {
     selection: { ...DEFAULT_RECURRING_CONFIG, ...(partial ?? {}) },
     timezone: input.timezone,
   };
-}
-
-/** A UTC instant as the timezone-naive "YYYY-MM-DDTHH:MM" the form emits,
- *  rendered in `timezone`. The inverse of `naiveDatetimeToUtcMs`. */
-function naiveWallClockIn(at: Date, timezone: string): string {
-  try {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: timezone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).formatToParts(at);
-    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
-    const hour = get("hour") === "24" ? "00" : get("hour");
-    return `${get("year")}-${get("month")}-${get("day")}T${hour}:${get("minute")}`;
-  } catch {
-    return at.toISOString().slice(0, 16);
-  }
 }
 
 /**

@@ -26,7 +26,7 @@ import {
 } from "./trigger-store";
 import { agentStartRefusalSentence } from "./auth-policy";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
-import { naiveDatetimeToUtcMs } from "./trigger-schedule-propose";
+import { naiveDatetimeToUtcMs, naiveWallClockIn } from "./trigger-schedule-propose";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
 // immediate-trigger transition is a run-START dispatch and must consult the same
@@ -1927,6 +1927,17 @@ export async function updateRunTriggerScheduleForActor(
     reverify: saveScheduleGuardRefusal,
   };
 
+  // The card shows a one-off's instant as the clock of its zone. The same clock in the same
+  // zone is no change of the time, so the stored instant stays (cinatra#7674).
+  const unchangedAt =
+    args.schedule.kind === "scheduled" &&
+    existing?.triggerType === "scheduled" &&
+    existing.scheduledAt &&
+    existing.timezone === args.schedule.timezone &&
+    naiveWallClockIn(existing.scheduledAt, existing.timezone) === args.schedule.runAt
+      ? existing.scheduledAt.toISOString()
+      : null;
+
   const result =
     args.schedule.kind === "scheduled"
       ? await setRunTriggerForActor(
@@ -1934,7 +1945,7 @@ export async function updateRunTriggerScheduleForActor(
           {
             runId: args.runId,
             triggerType: "scheduled",
-            scheduledAt: args.schedule.runAt,
+            scheduledAt: unchangedAt ?? args.schedule.runAt,
             timezone: args.schedule.timezone,
           },
           strictness,
