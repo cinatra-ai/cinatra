@@ -103,7 +103,7 @@ describe("the slots of a flow file, as the package check reads them", () => {
   });
 
   // Not in the shared table: the loader takes these counts.
-  it.each(["minItems", "maxItems"])("refuses a %s that JavaScript cannot hold exactly", (field) => {
+  it.each(["minItems", "maxItems"])("refuses a %s that is an unsafe integer", (field) => {
     expect(contextSlotProblemsInFlow(file([{ ...slot("voice"), resolutionMode: "accumulate", [field]: 2 ** 53 }]))).toEqual([
       `context slot "voice": ${wanted[field]}`,
     ]);
