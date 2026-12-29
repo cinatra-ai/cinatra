@@ -71,6 +71,7 @@ export type ReadBlogImageArtifactBytesResult = {
   imageMimeType: string;
 };
 
+/** @internal Only `src/lib/blog/wordpress.ts` calls it; both go with cinatra#4863. */
 export async function readBlogImageArtifactBytes(
   input: ReadBlogImageArtifactBytesInput,
 ): Promise<ReadBlogImageArtifactBytesResult | null> {
