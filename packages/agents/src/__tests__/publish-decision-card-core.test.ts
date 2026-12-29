@@ -318,6 +318,24 @@ describe("the rows are the pack's words over the surfaced values", () => {
   });
 });
 
+describe("publish lookup for the run window", () => {
+  const lookup = () => core.readPublishWindowCard({ runId: RUN.id, who: WHO });
+
+  it("distinguishes an absent decision from an incomplete read", async () => {
+    decisions.readLatestDecisionForRun.mockResolvedValueOnce(null);
+    expect(await lookup()).toEqual({ state: "none" });
+    storeMock.readAgentRunById.mockResolvedValueOnce(null);
+    expect(await lookup()).toBeNull();
+    decisions.readLatestDecisionForRun.mockRejectedValueOnce(new Error("unavailable"));
+    expect(await lookup()).toBeNull();
+    storeMock.readAgentTemplateById.mockResolvedValueOnce(null);
+    expect(await lookup()).toBeNull();
+    decisions.readLatestDecisionForRun.mockResolvedValueOnce(decision({ status: "released" }));
+    access.releasedPublishAwaitsResume.mockResolvedValueOnce(null);
+    expect(await lookup()).toBeNull();
+  });
+});
+
 describe("the access door runs first", () => {
   it("reads the run through the door with the reader's own actor and role hints", async () => {
     const state = await resolvePublishDecisionCardStateForActor({ runId: "run-1", who: WHO });

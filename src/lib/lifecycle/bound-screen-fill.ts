@@ -251,7 +251,10 @@ export async function recordBoundScreenFill(input: {
   // the no-op rule compares to.
   const state = await readRunWindowState(bound.runId, input.ref, input.messageId);
   const shown = { ...bound.form.values, ...state.placedThisMessage };
-  const read = classifyDrawnFillValues({ ...bound.form, values: shown }, input.values);
+  const requested = bound.kind === "publish_note" && input.values.note === null
+    ? { ...input.values, note: "" }
+    : input.values;
+  const read = classifyDrawnFillValues({ ...bound.form, values: shown }, requested);
   const values = read.values;
   if (bound.kind === "publish_note" && typeof values.note === "string" && values.note.length > bound.maxLength) {
     return { kind: "too-large", fields: drawnScreenControls(bound.form) };

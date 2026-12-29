@@ -201,11 +201,11 @@ vi.mock("@/lib/assistant-runtime/runtime", () => ({
   },
 }));
 
-const publishRead = vi.fn(async (): Promise<Record<string, unknown>> => ({ state: "none" }));
+const publishRead = vi.fn(async (): Promise<Record<string, unknown> | null> => ({ state: "none" }));
 const publishDecide = vi.fn();
 vi.mock("@cinatra-ai/agents/publish-decision-card-core", async () => ({
   ...(await import("../../../../packages/agents/src/publish-decision-card")),
-  resolvePublishDecisionCardStateForActor: publishRead,
+  readPublishWindowCard: publishRead,
   decidePublishDecisionCardForActor: publishDecide,
 }));
 vi.mock("@cinatra-ai/agents/publish-decision-card-actions", () => ({
@@ -807,6 +807,15 @@ describe("the window is bound to the run's own waiting screen", () => {
     expect(decodeScheduleFormRef(claim!.candidateRefs![0]!)).toEqual({ runId: "run-1" });
   });
 
+  it.each(["run-page", "step-by-step", "review"] as const)("withholds card claims on an incomplete publish read on %s", async (surface) => {
+    publishRead.mockResolvedValueOnce(null);
+    await mod.runWindowTurn({
+      runId: "run-1", surface, prompt: "fill the form",
+      boundCard: { candidateRefs: ["gate-ref"], focusedRef: "gate-ref" },
+    });
+    expect(lastTurnArgs?.boundCard).toBeUndefined();
+  });
+
   it("leaves the REVIEW page's own claim alone — its card carries a ref of its own", async () => {
     await mod.runWindowTurn({
       runId: "run-1",
@@ -1024,7 +1033,10 @@ it.each(["run-page", "step-by-step"] as const)("binds the open publish card on %
     expect(lastTurnArgs?.boundCard).toBeUndefined();
   }
   publishRead.mockRejectedValueOnce(new Error("unavailable"));
-  await mod.runWindowTurn(input);
+  await mod.runWindowTurn({
+    ...input, boundCard: { candidateRefs: ["gate-ref"], focusedRef: "gate-ref" },
+  });
+  expect(lastTurnArgs?.boundCard).toBeUndefined();
   expect(lastTurnArgs?.runFrame).toContain("Also recorded on this run: review");
   expect(lastTurnArgs?.runFrame).toContain("Book a demo");
   expect(lastTurnArgs?.runFrame).not.toContain("Waiting on: publish");

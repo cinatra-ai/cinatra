@@ -46,6 +46,14 @@ const promptField = vi.hoisted(() => ({
 /** Every payload the one client bridge was handed, in order. */
 const sent = vi.hoisted(() => ({ turns: [] as Array<Record<string, unknown>> }));
 
+vi.mock("@/lib/generated/extensions.server", () => ({
+  STATIC_EXTENSION_MANIFEST: {},
+  GENERATED_CONNECTOR_ENTRY_MODULES: {},
+  GENERATED_CONNECTOR_MCP_MODULES: {},
+  GENERATED_DEV_SETUP_MODULES: {},
+  GENERATED_WIDGET_STREAM_AGENTS: {},
+}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
@@ -729,6 +737,26 @@ describe.each(["run-page", "step-by-step"] as const)("publish on %s", (surface) 
     expect(publish.decide).toHaveBeenCalledWith({
       runId: pending.runId, decisionId: "open", answer: "decline", note: "edited",
     });
+  });
+
+  it.each(["corrected", ""])("keeps a note edited during a turn to %j", async (value) => {
+    const { note } = await mount();
+    const reply = Promise.withResolvers<Awaited<ReturnType<typeof sendRunWindowTurn>>>();
+    vi.mocked(sendRunWindowTurn).mockReturnValueOnce(reply.promise);
+    let turn: unknown;
+    act(() => { turn = promptField.submit?.("fill the note"); });
+    fireEvent.change(note, { target: { value: "temporary" } });
+    fireEvent.change(note, { target: { value } });
+    await act(async () => {
+      reply.resolve({ ok: true, acted: false, entries: [], fills: [{ ref: "publish-note:run-3487:open", values: { note: "late" } }] });
+      await turn;
+    });
+    expect(note.value).toBe(value);
+    vi.mocked(sendRunWindowTurn).mockResolvedValueOnce({
+      ok: true, acted: false, entries: [], fills: [{ ref: "publish-note:run-3487:open", values: { note: "next" } }],
+    });
+    await act(async () => { await promptField.submit?.("try again"); });
+    expect(note.value).toBe("next");
   });
 
   it("withdraws the window without respond access and inside a conversation", async () => {

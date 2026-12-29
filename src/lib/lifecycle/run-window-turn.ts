@@ -461,10 +461,11 @@ export async function runWindowTurn(
   // surface gets which is `boundScreenClaimForSurface` above.
   const surfaceBinding = boundScreenClaimForSurface(input.surface, input.runId);
   const publish = await import("@cinatra-ai/agents/publish-decision-card-core")
-    .then(async ({ resolvePublishDecisionCardStateForActor, publishNoteRef }) => {
-      const card = await resolvePublishDecisionCardStateForActor({
+    .then(async ({ readPublishWindowCard, publishNoteRef }) => {
+      const card = await readPublishWindowCard({
         runId: input.runId, who: { actor: actor.actor, roleHints: actor.roleHints },
       });
+      if (!card) return null;
       const ref = card.state === "pending" && card.runId === input.runId && card.mayDecide && !card.resumeOnly
         ? publishNoteRef(input.runId, card.decisionId)
         : null;
@@ -477,18 +478,19 @@ export async function runWindowTurn(
     ...surfaceBinding.candidateRefs,
   ];
 
-  // An open publish card replaces any stale screen or browser claim.
-  const boundCard = screenRunIds.length > 0 && publish?.card.state === "pending"
-    ? publish.ref
-      ? { candidateRefs: [], focusedRef: null, publishNoteRef: publish.ref }
-      : null
-    : candidateRefs.length > 0 || screenRunIds.length > 0
-      ? {
-          candidateRefs,
-          focusedRef: claim?.focusedRef ?? null,
-          ...(screenRunIds.length > 0 ? { screenRunIds } : {}),
-        }
-      : null;
+  // A failed publish read cannot establish which card is current.
+  let boundCard;
+  if (publish && screenRunIds.length > 0 && publish.card.state === "pending") {
+    if (publish.ref) {
+      boundCard = { candidateRefs: [], focusedRef: null, publishNoteRef: publish.ref };
+    }
+  } else if (publish && (candidateRefs.length > 0 || screenRunIds.length > 0)) {
+    boundCard = {
+      candidateRefs,
+      focusedRef: claim?.focusedRef ?? null,
+      ...(screenRunIds.length > 0 ? { screenRunIds } : {}),
+    };
+  }
 
   // The person's message is committed BEFORE the model runs. A turn that dies
   // in the model still leaves what the person typed on the run.

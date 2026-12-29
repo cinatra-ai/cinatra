@@ -67,7 +67,11 @@ export async function publishDecisionCardStateForRun(
   run: AgentRunRecord,
   who: PublishDecisionCardActor,
 ): Promise<PublishDecisionCardState> {
-  return cardStateForRun(run, who, () =>
+  return (await actorCardForRun(run, who)) ?? PUBLISH_DECISION_CARD_NONE;
+}
+
+function actorCardForRun(run: AgentRunRecord, who: PublishDecisionCardActor) {
+  return cardStateForRun(run, () =>
     enforcePublishDecisionAccess({ runId: run.id, actorContext: who.actor, roleHints: who.roleHints }).then(
       () => true,
       () => false,
@@ -84,20 +88,20 @@ export async function publishDecisionCardStateForWidgetRun(
   run: AgentRunRecord,
   who: PublishDecisionCardActor,
 ): Promise<PublishDecisionCardState> {
-  return cardStateForRun(run, who, () =>
+  return (await cardStateForRun(run, () =>
     widgetReaderMayDecidePublish({ runId: run.id, actorContext: who.actor, roleHints: who.roleHints }),
-  );
+  )) ?? PUBLISH_DECISION_CARD_NONE;
 }
 
 async function cardStateForRun(
   run: AgentRunRecord,
-  who: PublishDecisionCardActor,
   readMayDecide: () => Promise<boolean>,
-): Promise<PublishDecisionCardState> {
-  const decision = await readLatestDecisionForRun(run.id).catch(() => null);
+): Promise<PublishDecisionCardState | null> {
+  const decision = await readLatestDecisionForRun(run.id).catch(() => undefined);
+  if (decision === undefined) return null;
   if (!decision || decision.status === "run_ended") return PUBLISH_DECISION_CARD_NONE;
   const template = await readAgentTemplateById(run.templateId).catch(() => null);
-  if (!template) return PUBLISH_DECISION_CARD_NONE;
+  if (!template) return null;
   // The rows the decision kept at its park: a later recompile of the template never relabels a decision. Only a row
   // older than that record (declaredRows null) falls back to the template's current rows. An own key only: a node id
   // that names an Object.prototype member reads as no declaration.
@@ -151,7 +155,7 @@ async function cardStateForRun(
       // pause from a later one (an older release with no latest-task key, or a read that faults) draws no card: never
       // Approved, never Allow.
       const awaits = await releasedPublishAwaitsResume(run, decision).catch(() => null);
-      if (awaits === null) return PUBLISH_DECISION_CARD_NONE;
+      if (awaits === null) return null;
       if (awaits) {
         const mayDecide = await readMayDecide().catch(() => false);
         return { state: "pending", ...common, decisionId: decision.id, mayDecide, resumeOnly: true };
@@ -172,18 +176,25 @@ export async function resolvePublishDecisionCardStateForActor(input: {
   runId: string;
   who: PublishDecisionCardActor;
 }): Promise<PublishDecisionCardState> {
-  if (!input.runId) return PUBLISH_DECISION_CARD_NONE;
+  return (await readPublishWindowCard(input)) ?? PUBLISH_DECISION_CARD_NONE;
+}
+
+/** Only a confirmed absence lets the window bind another screen. */
+export async function readPublishWindowCard(input: {
+  runId: string;
+  who: PublishDecisionCardActor;
+}): Promise<PublishDecisionCardState | null> {
+  if (!input.runId) return null;
   const run = await readAgentRunById(input.runId, input.who.actor, input.who.roleHints).catch(() => null);
-  if (!run) return PUBLISH_DECISION_CARD_NONE;
-  return publishDecisionCardStateForRun(run, input.who);
+  return run ? actorCardForRun(run, input.who) : null;
 }
 
 export async function readPublishNoteCard(runId: string, who: PublishDecisionCardActor): Promise<PublishDecisionCardState> {
   const run = await readAgentRunById(runId, who.actor, who.roleHints);
   if (!run) return PUBLISH_DECISION_CARD_NONE;
-  return cardStateForRun(run, who, () =>
+  return (await cardStateForRun(run, () =>
     windowReaderMayFillPublishNote({ runId, actorContext: who.actor, roleHints: who.roleHints }),
-  );
+  )) ?? PUBLISH_DECISION_CARD_NONE;
 }
 
 // ---------------------------------------------------------------------------

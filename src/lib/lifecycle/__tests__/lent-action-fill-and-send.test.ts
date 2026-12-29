@@ -280,7 +280,7 @@ it("rechecks the publish note on fill and refuses every press before spending", 
 
   const { recordBoundScreenFill } = await import("../bound-screen-fill");
   const append = vi.fn();
-  const fill = (note: string) => recordBoundScreenFill({
+  const fill = (note: string | null) => recordBoundScreenFill({
     ref, actorCtx: OWN_CREDENTIAL, values: { note, approve: true }, messageId: "msg_1",
     deps: { resolve, append, canRespond: async () => true },
   });
@@ -293,6 +293,8 @@ it("rechecks the publish note on fill and refuses every press before spending", 
     expect((await fill("ignored")).kind).toBe("unavailable");
   }
   expect(append).not.toHaveBeenCalled();
+  expect((await fill(null)).kind).toBe("filled");
+  expect(append).toHaveBeenLastCalledWith(expect.objectContaining({ fill: { ref, values: { note: "" } } }));
   const note = "x".repeat(limit);
   expect((await fill(note)).kind).toBe("filled");
   expect(append).toHaveBeenCalledWith(expect.objectContaining({ fill: { ref, values: { note } } }));
