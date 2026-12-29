@@ -28,7 +28,7 @@ import "server-only";
 // writers drained (a coordinated deploy, not a rolling one where pre-0005 and
 // post-0005 app processes write the journal concurrently). cinatra is a single
 // writable install region per deploy; the install path is additionally serialized
-// per-package in-process (`withInstallLock`).
+// (`withInstallLock`).
 //
 // Reads/writes go through an INJECTED query so the store is unit-testable
 // without a DB. The default path is a lazy, globalThis-cached `pg.Pool` (NEVER a

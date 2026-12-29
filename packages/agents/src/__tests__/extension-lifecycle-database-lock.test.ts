@@ -1,0 +1,160 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runBootPhase } from "@/lib/boot/boot-phase";
+
+vi.unmock("../extension-lifecycle-database-lock");
+const db = vi.hoisted(() => ({ calls: [] as string[], granted: true }));
+vi.mock("pg", async (original) => ({
+  ...await original<typeof import("pg")>(),
+  Client: class {
+    on() {}
+    async connect() { db.calls.push("connect"); }
+    async query(sql: string) {
+      db.calls.push(sql.replace(/\s+/g, " "));
+      return { rows: [{ granted: db.granted }] };
+    }
+    async end() { db.calls.push("end"); }
+  },
+}));
+
+async function change() {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  const run = vi.fn(async () => {});
+  const error = await withGlobalExtensionLifecycleLock(run).then(() => null, (err: Error) => err.message);
+  return { error, ran: run.mock.calls.length };
+}
+
+beforeEach(() => { db.calls = []; db.granted = true; });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+it("pins one transaction and uses only local settings before acquisition", async () => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  await withGlobalExtensionLifecycleLock(async () => { db.calls.push("work"); });
+  expect(db.calls).toEqual([
+    "connect", "BEGIN",
+    "SELECT set_config(name, '0', true) FROM pg_settings WHERE name IN ('idle_in_transaction_session_timeout', 'statement_timeout', 'transaction_timeout')",
+    "SET LOCAL tcp_keepalives_idle = 10; SET LOCAL tcp_keepalives_interval = 3; SET LOCAL tcp_keepalives_count = 3",
+    "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS granted",
+    "connect", "SELECT 1", "end",
+    "work", "end",
+  ]);
+});
+
+it("closes a refused attempt before waiting a second and connecting again", async () => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  vi.useFakeTimers();
+  db.granted = false;
+  const run = vi.fn(async () => true);
+  const pending = withDatabaseLock(Date.now() + 3000, new Error("deadline"), run);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(db.calls.at(-1)).toBe("end");
+  expect(db.calls.filter((call) => call === "connect")).toHaveLength(1);
+  expect(run).not.toHaveBeenCalled();
+  db.granted = true;
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(pending).resolves.toBe(true);
+  // The second attempt has the lock and tries a second connection before it starts.
+  expect(db.calls.filter((call) => call === "connect" || call === "end")).toEqual(["connect", "end", "connect", "connect", "end", "end"]);
+});
+
+it("closes a connection that misses the deadline before starting a transaction", async () => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  const { Client } = await import("pg");
+  vi.useFakeTimers();
+  const connecting = Promise.withResolvers<void>();
+  vi.spyOn(Client.prototype, "connect").mockImplementationOnce(() => connecting.promise);
+  const timeout = new Error("deadline");
+  const result = expect(withDatabaseLock(Date.now() + 50, timeout, vi.fn())).rejects.toBe(timeout);
+  await vi.advanceTimersByTimeAsync(51);
+  await result;
+  connecting.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(db.calls).toEqual(["end"]);
+});
+
+it.each([
+  { answer: "too many clients", failure: Object.assign(new Error("too many clients"), { code: "53300" }), own: true },
+  { answer: "another error", failure: new Error("wrong password"), own: false },
+])("starts nothing when the second connection ends in $answer", async ({ failure, own }) => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  const { Client } = await import("pg");
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const connect = Client.prototype.connect;
+  vi.spyOn(Client.prototype, "connect").mockImplementationOnce(connect).mockImplementationOnce(async () => { throw failure; });
+  const run = vi.fn(async () => {});
+  const error = await withDatabaseLock(Date.now() + 5000, new Error("deadline"), run).catch((reason: unknown) => reason);
+  if (own) expect(error).toMatchObject({ code: "EXTENSION_CHANGE_NEEDS_SECOND_CONNECTION", cause: failure });
+  else expect(error).toBe(failure);
+  expect(log).toHaveBeenCalledTimes(own ? 1 : 0);
+  expect(run).not.toHaveBeenCalled();
+  expect(db.calls.filter((call) => call === "end")).toHaveLength(2);
+});
+
+it("starts nothing when the lock is lost before the start", async () => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  const { Client } = await import("pg");
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const listeners: Array<() => void> = [];
+  vi.spyOn(Client.prototype, "on").mockImplementation(function (this: unknown, event: string, listener: () => void) {
+    if (event === "end") listeners.push(listener);
+    return this as never;
+  } as never);
+  const connect = Client.prototype.connect;
+  vi.spyOn(Client.prototype, "connect").mockImplementationOnce(connect).mockImplementationOnce(async () => { listeners[0]!(); });
+  const run = vi.fn(async () => {});
+  await expect(withDatabaseLock(Date.now() + 5000, new Error("deadline"), run)).rejects.toMatchObject({
+    code: "EXTENSION_CHANGE_CONNECTION_LOST",
+    message: "The change could not start: the connection to the database was lost. Try again.",
+  });
+  expect(log).toHaveBeenCalledWith("[extension-lifecycle] The database connection of the lock was lost.", "");
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("does not turn a database error into a refused attempt", async () => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  const { Client } = await import("pg");
+  const failure = Object.assign(new Error("statement failed"), { code: "55P03" });
+  vi.spyOn(Client.prototype, "query").mockImplementationOnce(async () => { throw failure; });
+  await expect(withDatabaseLock(Date.now() + 5000, new Error("deadline"), vi.fn())).rejects.toBe(failure);
+  expect(db.calls).toEqual(["connect", "end"]);
+});
+
+it("lets a start step wait longer than a person's change", async () => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  vi.useFakeTimers();
+  let release = () => {};
+  const running = withGlobalExtensionLifecycleLock(() => new Promise<void>((resolve) => { release = resolve; }));
+  await vi.advanceTimersByTimeAsync(0);
+  const person = change();
+  const step = vi.fn(async () => {});
+  const start = runBootPhase(
+    { name: "step", policy: "retryable", run: () => withGlobalExtensionLifecycleLock(step) },
+    { record: () => {} },
+  );
+  await vi.advanceTimersByTimeAsync(61_000);
+  release();
+  await running;
+  expect(await person).toEqual({ error: "Another installation is running. Try again in a moment.", ran: 0 });
+  expect(await start).toMatchObject({ status: "ok" });
+  expect(step).toHaveBeenCalledOnce();
+});
+
+it("gives work that outlives an operation no turn while the lock is given back", async () => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  const { Client } = await import("pg");
+  const closing = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  vi.spyOn(Client.prototype, "end").mockImplementationOnce(() => { closing.resolve(); return closed.promise; });
+  const late = vi.fn(async () => {});
+  let leftover: Promise<void> | undefined;
+  const operation = withGlobalExtensionLifecycleLock(async () => {
+    leftover = closing.promise.then(() => withGlobalExtensionLifecycleLock(late));
+  });
+  await closing.promise;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(late).not.toHaveBeenCalled();
+  closed.resolve();
+  await operation;
+  await leftover;
+  expect(late).toHaveBeenCalledOnce();
+  expect(db.calls.filter((call) => call === "connect")).toHaveLength(2);
+});

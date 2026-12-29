@@ -378,6 +378,8 @@ export function extensionActivationPhases(
         }
 
         const orphansAll = activeBatchKeys === null ? [] : await listUnfinalizedInstallOps(STALE_MS);
+        // The sweep can wait minutes for its turn. A batch that began meanwhile owns its steps too.
+        if (orphansAll.length) for (const key of await collectActiveBatchMemberKeys()) activeBatchKeys!.add(key);
         const orphans = orphansAll.filter(
           (op) => !activeBatchKeys!.has(`${op.packageName}::${op.orgId ?? "(global)"}`),
         );
