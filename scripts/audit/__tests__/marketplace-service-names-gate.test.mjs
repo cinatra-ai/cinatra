@@ -62,7 +62,7 @@ async function run({ files = {}, record = RECORD } = {}) {
   const { runCheck } = await load();
   const root = mkdtempSync(join(tmpdir(), "marketplace-service-names-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  for (const [rel, text] of Object.entries({ [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), [RECORDED]: JSON.stringify({ uses: [], ...record }), ...files })) {
+  for (const [rel, text] of Object.entries({ [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), [RECORDED]: JSON.stringify({ uses: [], through: [], ...record }), ...files })) {
     if (text === null) continue;
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
@@ -500,13 +500,95 @@ describe("where core uses a function that has to leave", () => {
   });
 });
 
+describe("where core reaches such a function through a file that uses it", () => {
+  const ACTIONS = "src/app/configuration/submissions/actions.ts";
+  const PAGE = "src/app/configuration/approvals/page.tsx";
+  const ACTION = 'export async function approveAction(data) {\n  await client.approve({ id: data.get("id") });\n}\n';
+  const page = (line, from = "approveAction") => `import { ${from} } from "../submissions/actions";\nexport default function Page() {\n  ${line}\n}\n`;
+  const FORM = "return <form action={approveAction} />;";
+  const uses = [{ file: ACTIONS, issue: "cinatra#1", functions: { approve: 1 } }];
+  const through = (functions, file = PAGE) => [{ file, issue: "cinatra#1", functions }];
+  const at = (text, { actions = ACTION, record = {} } = {}) => run({ files: { [ACTIONS]: `"use server";\n${actions}`, ...(text !== null && { [PAGE]: text }) }, record: { ...RECORD, uses, ...record } });
+
+  it("the file with the recorded use passes on its own", async () => {
+    expect(await at(null)).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it.each([
+    ["puts it on a form", page(FORM), "lines 1, 3"],
+    ["calls it", page("return <Button onClick={() => approveAction(data)} />;"), "lines 1, 3"],
+    ["imports it under another name", page("return <form action={decide} />;", "approveAction as decide"), "line 1"],
+    ["imports the file as a whole", 'import * as actions from "../submissions/actions";\nexport const Page = () => <form action={actions.approveAction} />;\n', "line 2"],
+    ["imports it at run time", 'export const decide = async (data) => (await import("../submissions/actions")).approveAction(data);\n', "line 1"],
+    ["passes it on", 'export { approveAction } from "../submissions/actions";\n', "line 1"],
+  ])("a new page fails when it %s", async (_, text, lines) => {
+    const r = await at(text);
+    expect(r).toMatchObject({ ok: false, findings: [`+ approveAction in ${PAGE}, ${lines} (0 recorded)`] });
+    expect(r.text).toContain("Prices, products and the approval of an extension belong on the marketplace");
+  });
+
+  it.each([
+    ["a constant", "export const approveAction = async (data) => client.approve({ id: data });\n"],
+    ["a wrapped function", "export const approveAction = asAdmin(async (data) => client.approve({ id: data }));\n"],
+    ["an object", "export const approveAction = { run: () => client.approve({}) };\n"],
+    ["a class", "export class approveAction { run() { return client.approve({}); } }\n"],
+    ["a function that is exported in a list", "async function approveAction() { await client.approve({}); }\nexport { approveAction };\n"],
+    ["a function that is exported under another name", "async function send() { await client.approve({}); }\nexport { send as approveAction };\n"],
+    ["a function that calls a helper of its file", "async function send() { await client.approve({}); }\nexport async function approveAction() { await send(); }\n"],
+    ["a function that calls it over two helpers", "export async function approveAction() { await second(); }\nconst second = async () => first();\nconst first = async () => client.approve({});\n"],
+  ])("the use is reached through %s", async (_, actions) => {
+    expect(await at(page(FORM), { actions })).toMatchObject({ ok: false, findings: [`+ approveAction in ${PAGE}, lines 1, 3 (0 recorded)`] });
+  });
+
+  it.each([
+    ["another function of that file", "export async function approveAction() { return 1; }\nexport async function other() { await client.approve({}); }\n"],
+    ["a function whose member has the name of a helper", "async function send() { await client.approve({}); }\nexport const other = send;\nexport async function approveAction() { await mail.send({ send: 1 }); }\n"],
+    ["a type of that file", "export interface approveAction { approve(): void }\n"],
+  ])("a page passes with %s", async (_, actions) => {
+    expect(await at(page(FORM), { actions })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a page passes with the name in a comment, in a longer name and in a longer text", async () => {
+    expect(await at('// approveAction\nexport const approveActions = ["the approveAction of a run"];\n')).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a recorded place passes, one more in the same file fails", async () => {
+    const record = { through: through({ approveAction: 2 }) };
+    expect(await at(page(FORM), { record })).toMatchObject({ ok: true, findings: [] });
+    expect(await at(page(`const again = approveAction;\n  ${FORM}`), { record })).toMatchObject({ ok: false, findings: [`+ approveAction in ${PAGE}, lines 1, 3, 4 (2 recorded)`] });
+  });
+
+  it("a recorded place that is gone fails until its entry goes", async () => {
+    expect(await at(null, { record: { through: through({ approveAction: 2 }) } })).toMatchObject({ ok: false, findings: [`- approveAction in ${PAGE} (2 recorded, 0 written)`] });
+  });
+
+  it.each([
+    ["no list", undefined],
+    ["no issue", [{ file: PAGE, functions: { approveAction: 2 } }]],
+    ["the same file twice", [...through({ approveAction: 2 }), ...through({ approveAction: 2 })]],
+  ])("a record with %s is not well formed", async (_, list) => {
+    const r = await at(page(FORM), { record: { through: list } });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("is not well formed");
+    expect(r.text).toContain("through");
+  });
+});
+
+it.each([
+  ["a member", "await client.\\u0061pprove({});"],
+  ["a text in quotes", 'await client["\\x61pprove"]({});'],
+])("a use whose name is written with an escape fails: %s", async (_, line) => {
+  const file = "src/lib/decide.ts";
+  expect(await run({ files: { [file]: `const send = async (client) => {\n  ${line}\n};\n` } })).toMatchObject({ ok: false, findings: [`+ approve in ${file}, line 2 (0 recorded)`] });
+});
+
 describe("against the base branch what has to leave only shrinks", () => {
-  // Both records get an empty list of uses unless they say otherwise, so that the lists are compared; `uses: undefined` leaves it out.
+  // Both records get empty lists of uses unless they say otherwise, so that the lists are compared; `uses: undefined` leaves one out.
   async function against(baseRecord, headRecord, { gate = "// the check\n", base = {}, head = {} } = {}) {
     const { runCheck } = await load();
     const repo = makeFloorRepo({
-      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], ...baseRecord } }), ...base },
-      head: { [RECORDED]: { uses: [], ...headRecord }, ...head },
+      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], through: [], ...baseRecord } }), ...base },
+      head: { [RECORDED]: { uses: [], through: [], ...headRecord }, ...head },
     });
     cleanups.push(repo.cleanup);
     const r = runCheck({ repoRoot: repo.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
@@ -602,6 +684,18 @@ describe("against the base branch what has to leave only shrinks", () => {
     const more = await against(uses(1), uses(2), { base: code(1), head: code(2) });
     expect(more.ok).toBe(false);
     expect(more.text).toContain(`use of approve in ${FILE} (1 before, 2 now)`);
+  });
+
+  it("the recorded places that reach a use through its file only shrink, and only the change that brings them has none to compare with", async () => {
+    const ACTIONS = "src/lib/decide.ts";
+    const PAGE = "src/app/page.tsx";
+    const code = (n) => ({ [ACTIONS]: "export const decideAction = async (client) => client.approve({});\n", [PAGE]: `const all = [${"decideAction, ".repeat(n)}];\n` });
+    const record = (n) => ({ ...RECORD, uses: [{ file: ACTIONS, issue: "cinatra#1", functions: { approve: 1 } }], through: n ? [{ file: PAGE, issue: "cinatra#1", functions: { decideAction: n } }] : [] });
+    expect((await against(record(2), record(1), { base: code(2), head: code(1) })).ok).toBe(true);
+    expect((await against({ ...record(0), through: undefined }, record(1), { base: code(0), head: code(1) })).ok).toBe(true);
+    const more = await against(record(1), record(2), { base: code(1), head: code(2) });
+    expect(more.ok).toBe(false);
+    expect(more.text).toContain(`way through decideAction in ${PAGE} (1 before, 2 now)`);
   });
 
   it("a base record that holds no fields yet is compared by its other names", async () => {

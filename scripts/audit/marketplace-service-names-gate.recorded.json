@@ -1,5 +1,5 @@
 {
-  "note": "The names and the input fields through which core talks to the marketplace (cinatra#7998; scripts/audit/marketplace-service-names-gate.md). stays: each with the reason core needs it. leaving: what belongs on the marketplace, each with the issue that removes it; this list can only shrink. uses: the files of core that use a function from leaving, how often, each with the issue that removes it; this list can only shrink.",
+  "note": "The names and the input fields through which core talks to the marketplace (cinatra#7998; scripts/audit/marketplace-service-names-gate.md). stays: each with the reason core needs it. leaving: what belongs on the marketplace, each with the issue that removes it; this list can only shrink. uses: the files of core that use a function from leaving, how often, each with the issue that removes it; this list can only shrink. through: the files of core that reach such a use through what its file exports, in the same form; this list can only shrink.",
   "stays": [
     {
       "name": "extensionGet",
@@ -289,6 +289,106 @@
       "issue": "cinatra#7706",
       "functions": {
         "vendorApplicationListAdmin": 1
+      }
+    }
+  ],
+  "through": [
+    {
+      "file": "packages/marketplace-application-reconcile/src/index.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "runVendorApplicationStateReconcile": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/become-a-vendor-card.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "applyVendorApplicationAction": 2
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/marketplace-publish-card.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "setMarketplaceProfileVisibilityAction": 2
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/vendor-application-status-card.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "cancelVendorApplicationAction": 2
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/submissions/admin/admin-action-buttons.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "approveSubmissionAction": 2,
+        "rejectSubmissionAction": 2,
+        "retryPromotionAction": 2
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/submissions/withdraw-submission-button.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "withdrawSubmissionAction": 2
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/vendor-applications/admin-action-buttons.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "approveVendorApplicationAction": 2,
+        "rejectVendorApplicationAction": 2
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-my-submissions.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "withdrawMarketplaceSubmission": 2
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-submission-moderation.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "decideMarketplaceSubmission": 2,
+        "marketplaceSubmissionModerationContract": 2
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-vendor-app-moderation.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "decideMarketplaceVendorApplication": 2,
+        "marketplaceVendorAppModerationContract": 2
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/nav-registry.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "marketplaceSubmissionModerationContract": 2,
+        "marketplaceVendorAppModerationContract": 2
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/registry.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "marketplaceSubmissionModerationSource": 2,
+        "marketplaceVendorAppModerationSource": 2
+      }
+    },
+    {
+      "file": "src/lib/background-jobs-registry.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "runVendorApplicationStateReconcile": 2
       }
     }
   ]

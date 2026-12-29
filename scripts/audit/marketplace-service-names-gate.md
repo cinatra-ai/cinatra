@@ -56,6 +56,23 @@ It also reads where core uses a function in `leaving`:
 function. A use that is not recorded fails, also one more in a recorded file, and so
 does a recorded use that is gone. Against the base branch the list can only shrink.
 
+And it reads where core reaches such a use through the file that holds it, such as a
+page with the form of a server action:
+
+5. In each file with a use, the names of the functions, classes and constants at its top
+   level that it exports and whose code holds the use, in itself or through helpers at the
+   top level of the same file. `export` before the declaration and `export { x }`,
+   `export { x as y }` are read. A type, and a function of that file that does not reach
+   the use, is none. Then, in the files of point 4, every place where such a name stands,
+   as a name or as a whole text in quotes; an import counts too. The file that exports the
+   name is left out.
+
+`through` lists these places in the same form and under the same rules as `uses`. The
+name is compared, not the file it is imported from.
+
+In both lists a name that is written with an escape (`client.\u0061pprove`) is the name
+it stands for.
+
 ## What it refuses
 
 - **Every other call with the name `callMarketplaceTool` in what it calls**, also
@@ -100,8 +117,11 @@ for themselves.
   field. A function in `leaving` gets no new field.
 - **A recorded name is gone.** Remove its entry.
 - **A new use of a function in `leaving`.** Take it out: the page or the call belongs on
-  the marketplace. It is never recorded, also when it only moves to another file.
-- **A recorded use is gone.** Lower its number under `uses`, or remove its entry.
+  the marketplace. It is never recorded, also when it only moves to another file. The same
+  holds for a new place that reaches a use through its file, such as a page with the form of
+  a server action.
+- **A recorded place is gone.** Lower its number under `uses` or `through`, or remove its
+  entry.
 - **A name cannot be read.** Write it out as the message says.
 
 ## What it does not read
@@ -119,8 +139,10 @@ for themselves.
 - Whether what the record says of a field is true: a person reads it in the review.
 - The answers of the marketplace.
 - Which files and pages of core use a function in `stays`.
-- A page that reaches a function in `leaving` through another file of core, such as a
-  server action that is recorded for its own use.
+- A page that reaches a function in `leaving` over more than one file: a page that draws a
+  recorded component, such as the button with the form of a server action.
+- What a file with a use exports as its default, by `export =` or by a pattern
+  (`export const { x } = …`).
 - A function in `leaving` whose name is put together at run time.
 - A place where the name `callMarketplaceTool` stands and is not called: a
   declaration, an import, an export, a type, or the function as a value. It is

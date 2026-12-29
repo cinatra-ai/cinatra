@@ -113,29 +113,65 @@ function readNames(repoRoot) {
   return { members, services, fields, refused: [...refused] };
 }
 
-/** Where core uses one of these functions: its name as a name in the code or as a whole text in quotes. By `<function> in <file>`, the lines. */
-function readUses(repoRoot, functions) {
-  const uses = new Map();
-  for (const abs of PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(repoRoot, dir), [], repoRoot))) {
-    const file = relative(repoRoot, abs).split(sep).join("/");
-    if (file.startsWith(CLIENT_DIR)) continue;
-    const text = readFileSync(abs, "utf8");
-    if (![...functions].some((name) => text.includes(name))) continue;
-    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+/** Where one of these names stands in the files of core: as a name in the code or as a whole text in quotes. By `<name> in <file>`, the lines. */
+const placeOf = (name, file) => `${name} in ${file}`;
+const isWritten = (names) => (n) => (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && names.has(n.text);
+function readPlaces(files, names, isLeftOut = () => false) {
+  const places = new Map();
+  const isPlace = isWritten(names);
+  for (const { file, text, parse } of files) {
+    // A name can be written with an escape, so a text that has one is read too.
+    if (!names.size || (!/\\[ux]/.test(text) && ![...names].some((name) => text.includes(name)))) continue;
+    const sf = parse();
     const visit = (node) => {
-      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && functions.has(node.text)) {
+      if (isPlace(node) && !isLeftOut(node.text, file)) {
         const key = placeOf(node.text, file);
-        uses.set(key, [...(uses.get(key) ?? []), sf.getLineAndCharacterOfPosition(node.getStart()).line + 1]);
+        places.set(key, [...(places.get(key) ?? []), sf.getLineAndCharacterOfPosition(node.getStart()).line + 1]);
       }
       ts.forEachChild(node, visit);
     };
     visit(sf);
   }
-  return uses;
+  return places;
 }
-const placeOf = (name, file) => `${name} in ${file}`;
-/** The recorded uses, by the same line, each with its number. */
-const recordedUses = (list) => new Map(list.flatMap((e) => Object.entries(e.functions).map(([name, n]) => [placeOf(name, e.file), n])));
+
+/** The names that a file exports and whose code uses one of these functions, in itself or through a helper of the file. */
+function exportedWays(sf, functions) {
+  const isExported = (n) => (ts.getCombinedModifierFlags(n) & (ts.ModifierFlags.Export | ts.ModifierFlags.Default)) === ts.ModifierFlags.Export;
+  const declared = sf.statements
+    .flatMap((s) => (ts.isVariableStatement(s) ? [...s.declarationList.declarations] : ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) ? [s] : []))
+    .filter((d) => d.name && ts.isIdentifier(d.name));
+  const contains = (node, test) => test(node) || Boolean(ts.forEachChild(node, (n) => contains(n, test)));
+  const reached = new Set(declared.filter((d) => contains(d, isWritten(functions))).map((d) => d.name.text));
+  // The name of a member or of a field is no use of the helper.
+  const isMember = (n) => (ts.isPropertyAccessExpression(n.parent) || ts.isPropertyAssignment(n.parent)) && n.parent.name === n;
+  const usesHelper = (n) => ts.isIdentifier(n) && reached.has(n.text) && !isMember(n);
+  for (let before = -1; before !== reached.size; ) {
+    before = reached.size;
+    for (const d of declared) if (contains(d, usesHelper)) reached.add(d.name.text);
+  }
+  const inLists = sf.statements.flatMap((s) => (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause) ? [...s.exportClause.elements] : []));
+  return [
+    ...declared.filter((d) => isExported(d) && reached.has(d.name.text)).map((d) => d.name.text),
+    ...inLists.filter((e) => reached.has((e.propertyName ?? e.name).text) && e.name.text !== "default").map((e) => e.name.text),
+  ];
+}
+
+/** Where core uses one of these functions, and where it reaches one through a file that uses it. */
+function readUses(repoRoot, functions) {
+  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(repoRoot, dir), [], repoRoot))
+    .map((abs) => ({ file: relative(repoRoot, abs).split(sep).join("/"), text: readFileSync(abs, "utf8") }))
+    .filter(({ file }) => !file.startsWith(CLIENT_DIR))
+    .map((f) => ({ ...f, parse: () => ts.createSourceFile(f.file, f.text, ts.ScriptTarget.Latest, true) }));
+  const uses = readPlaces(files, functions);
+  const ways = new Map(); // the files that export it, by name
+  for (const { file, parse } of files.filter((f) => [...functions].some((name) => uses.has(placeOf(name, f.file))))) {
+    for (const name of exportedWays(parse(), functions)) if (!functions.has(name)) ways.set(name, new Set(ways.get(name)).add(file));
+  }
+  return { uses, through: readPlaces(files, new Set(ways.keys()), (name, file) => ways.get(name).has(file)) };
+}
+/** The recorded places of a list, by the same line, each with its number. */
+const recordedPlaces = (list) => new Map(list.flatMap((e) => Object.entries(e.functions).map(([name, n]) => [placeOf(name, e.file), n])));
 
 const isText = (v) => typeof v === "string" && v.trim() !== "";
 /** The input fields that an entry names. A function that has to leave records only how many it has. */
@@ -146,6 +182,8 @@ const fieldLine = (owner, field) => `field ${JSON.stringify(field)} of ${JSON.st
 const keys = (list) => list.flatMap((e) => [...(e.name === undefined ? [] : [`function ${e.name}`]), ...(e.service === undefined ? [] : [`service ${e.service}`]), ...fieldNames(e).map((f) => fieldLine(e.name, f))]);
 
 const NEEDS_LISTS = 'it needs the lists "stays" and "leaving"';
+/** The lists of places in core, each with what core does not do when the list is empty. */
+const PLACE_LISTS = { uses: "uses no function that has to leave", through: "reaches none through a file that uses it" };
 const hasLists = (recorded) => Array.isArray(recorded?.stays) && Array.isArray(recorded?.leaving);
 
 function recordProblems(recorded) {
@@ -166,14 +204,18 @@ function recordProblems(recorded) {
     const { name, fields } = e ?? {};
     if (name !== undefined && !(Number.isInteger(fields) && fields >= 0)) out.push(`leaving: ${JSON.stringify(e)} needs in "fields" how many input fields it has (0 when it has none)`);
   }
-  if (!Array.isArray(recorded.uses)) return [...out, 'it needs the list "uses" (empty when core uses no function that has to leave)'];
-  for (const e of recorded.uses) {
-    const counts = Object.values(e?.functions ?? {});
-    if (!isText(e?.file) || !/^cinatra#\d+$/.test(e?.issue ?? "") || !counts.length || !counts.every((n) => Number.isInteger(n) && n > 0)) out.push(`uses: ${JSON.stringify(e)} needs a file, the issue that removes it (cinatra#123), and in "functions" how often it uses each function`);
+  for (const [list, holds] of Object.entries(PLACE_LISTS)) {
+    if (!Array.isArray(recorded[list])) out.push(`it needs the list "${list}" (empty when core ${holds})`);
+    else for (const e of recorded[list]) {
+      const counts = Object.values(e?.functions ?? {});
+      if (!isText(e?.file) || !/^cinatra#\d+$/.test(e?.issue ?? "") || !counts.length || !counts.every((n) => Number.isInteger(n) && n > 0)) out.push(`${list}: ${JSON.stringify(e)} needs a file, the issue that removes it (cinatra#123), and in "functions" how often it uses each function`);
+    }
   }
   if (out.length) return out;
-  const files = recorded.uses.map((e) => e.file);
-  const twice = files.filter((f, i) => files.indexOf(f) !== i).map((f) => `uses: ${f} is recorded twice`);
+  const twice = Object.keys(PLACE_LISTS).flatMap((list) => {
+    const files = recorded[list].map((e) => e.file);
+    return files.filter((f, i) => files.indexOf(f) !== i).map((f) => `${list}: ${f} is recorded twice`);
+  });
   if (twice.length) return twice;
   const all = keys([...recorded.stays, ...recorded.leaving]);
   return all.filter((k, i) => all.indexOf(k) !== i).map((k) => `${k} is recorded twice`);
@@ -186,11 +228,15 @@ function recordedGrowth(base, head) {
   const before = new Map(base.leaving.map((e) => [e.name, e.fields ?? 0]));
   const hasFields = [...base.stays, ...base.leaving].some((e) => e.fields !== undefined);
   const grown = hasFields ? head.leaving.filter((e) => before.has(e.name) && e.fields > before.get(e.name)) : [];
-  // Only the change that brings the uses has a base without that list.
-  const usedBefore = base.uses && recordedUses(base.uses);
-  const used = usedBefore ? [...recordedUses(head.uses)].filter(([use, n]) => n > (usedBefore.get(use) ?? 0)) : [];
+  // Only the change that brings a list of places has a base without it.
+  const more = (list, what) => {
+    if (!base[list]) return [];
+    const before = recordedPlaces(base[list]);
+    return [...recordedPlaces(head[list])].filter(([place, n]) => n > (before.get(place) ?? 0)).map(([place, n]) => `${what} ${place} (${before.get(place) ?? 0} before, ${n} now)`);
+  };
   return [
-    ...used.map(([use, n]) => `use of ${use} (${usedBefore.get(use) ?? 0} before, ${n} now)`),
+    ...more("uses", "use of"),
+    ...more("through", "way through"),
     ...keys(head.leaving).filter((k) => !leaving.has(k)).map((k) => `leaving ${k} (new)`),
     ...grown.map((e) => `leaving fields of ${e.name} (${before.get(e.name)} before, ${e.fields} now)`),
     ...keys(head.stays).filter((k) => leaving.has(k)).map((k) => `stays ${k} (moved from what has to leave)`),
@@ -221,9 +267,9 @@ export function runCheck({ repoRoot, env }) {
   }
 
   const leaving = new Set(recorded.leaving.map((e) => e.name).filter(isText));
-  let usesNow;
+  let placesNow;
   try {
-    usesNow = readUses(repoRoot, leaving);
+    placesNow = readUses(repoRoot, leaving);
   } catch (e) {
     return { ok: false, lines: [`${TAG} FAIL — a file cannot be read (never a pass): ${e?.message ?? e}`] };
   }
@@ -267,18 +313,18 @@ export function runCheck({ repoRoot, env }) {
   fail(`a function that has to leave takes fewer input fields than recorded (lower "fields" in ${RECORDED_REL})`, compared.filter((e) => e.now < e.fields).map((e) => `- ${counts(e)}`));
   fail(`a recorded name is gone from the client (remove it from ${RECORDED_REL})`, missing(listed, written).map((k) => `- ${k}`));
 
-  const usesRecorded = recordedUses(recorded.uses);
-  fail(
-    `core uses a function that has to leave at a place that is not recorded (remove the use; this list only shrinks). ${WHAT_TO_DO}`,
-    [...usesNow].filter(([use, at]) => at.length > (usesRecorded.get(use) ?? 0)).map(([use, at]) => `+ ${use}, ${at.length > 1 ? "lines" : "line"} ${at.join(", ")} (${usesRecorded.get(use) ?? 0} recorded)`).sort(),
-  );
-  fail(
-    `a recorded use of a function that has to leave is gone (lower its number under "uses" in ${RECORDED_REL}, or remove it)`,
-    [...usesRecorded].filter(([use, n]) => n > (usesNow.get(use)?.length ?? 0)).map(([use, n]) => `- ${use} (${n} recorded, ${usesNow.get(use)?.length ?? 0} written)`).sort(),
-  );
+  const comparePlaces = (list, isNew, isGone) => {
+    const now = placesNow[list];
+    const before = recordedPlaces(recorded[list]);
+    fail(`${isNew} (remove it; this list only shrinks). ${WHAT_TO_DO}`, [...now].filter(([place, at]) => at.length > (before.get(place) ?? 0)).map(([place, at]) => `+ ${place}, ${at.length > 1 ? "lines" : "line"} ${at.join(", ")} (${before.get(place) ?? 0} recorded)`).sort());
+    fail(`${isGone} (lower its number under "${list}" in ${RECORDED_REL}, or remove it)`, [...before].filter(([place, n]) => n > (now.get(place)?.length ?? 0)).map(([place, n]) => `- ${place} (${n} recorded, ${now.get(place)?.length ?? 0} written)`).sort());
+  };
+  comparePlaces("uses", "core uses a function that has to leave at a place that is not recorded", "a recorded use of a function that has to leave is gone");
+  comparePlaces("through", "core reaches a function that has to leave, through a file that uses it, at a place that is not recorded", "a recorded place that reaches a function that has to leave is gone");
 
+  const count = (list) => [...placesNow[list].values()].flat().length;
   const ok = (guard.ok || introduces) && !failed;
-  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, input fields ${[...found.fields.values()].reduce((n, names) => n + names.size, 0)}, names that have to leave ${keys(recorded.leaving).length}, uses of them in core ${[...usesNow.values()].flat().length}.`);
+  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, input fields ${[...found.fields.values()].reduce((n, names) => n + names.size, 0)}, names that have to leave ${keys(recorded.leaving).length}, uses of them in core ${count("uses")}, places that reach a use through its file ${count("through")}.`);
   return { ok, lines };
 }
 
