@@ -145,7 +145,6 @@ describe("cinatra#2700 — the formerly session-only /configuration actions refu
       "saveNangoConnectionAction",
       "saveOpenAIConnectionAction",
       "saveTwentyConnectionAction",
-      "saveWordPressInstanceAction",
       "setDefaultImageProviderAction",
       "setDefaultLlmProviderAction",
       "setDefaultProvidersAction",

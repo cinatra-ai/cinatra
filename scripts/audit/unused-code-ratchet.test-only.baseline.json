@@ -538,27 +538,7 @@
     [
       "exports",
       "src/app/campaigns/actions.ts",
-      "clearAnthropicConnectionAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "clearOpenAIConnectionAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
       "deleteCampaignAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "saveAnthropicConnectionAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "saveAnthropicPromptCachingAction"
     ],
     [
       "exports",
@@ -568,22 +548,7 @@
     [
       "exports",
       "src/app/campaigns/actions.ts",
-      "saveOpenAIPromptCachingAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
       "saveWordPressInstanceAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "setAnthropicMcpModeAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "setDefaultClaudeModelAction"
     ],
     [
       "exports",
@@ -1874,11 +1839,6 @@
       "exports",
       "src/lib/lifecycle/widget-lifecycle-actor.ts",
       "WIDGET_LIFECYCLE_READ_REQUIRED_SCOPES"
-    ],
-    [
-      "exports",
-      "src/lib/logging.ts",
-      "getAnthropicLoggingSettings"
     ],
     [
       "exports",
