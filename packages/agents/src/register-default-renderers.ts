@@ -98,24 +98,8 @@ const RENDERER_KIND_TABLE: Readonly<Record<
      * setup surface then draws the product's Continue beside the field.
      */
     drawsOwnSubmit?: true;
-    /** A component of this kind commits a pick, so its gate's Continue waits for one; see `FieldRendererEntry.holdsContinueUntilPicked` (cinatra#3035). The schema floor commits none, so a binding the floor draws never holds. */
-    holdsContinueUntilPicked?: true;
   }
 >> = {
-  // MIGRATED (cinatra#3380): blog-pipeline's `idea_selection_gate` chooser is
-  // shipped by @cinatra-ai/blog-pipeline-agent itself, activated by the binding
-  // id `@cinatra-ai/blog-pipeline-agent:idea-selection`. The host's former
-  // chooser component is gone. The KIND stays in the table (the binding still
-  // declares it: kind-vocabulary set-equality), but a bundled binding resolves
-  // map-first to the extension wrapper (hasFieldRendererComponent ->
-  // makeExtensionFieldRenderer), and a not-in-build binding of this kind
-  // degrades to the SchemaFieldRenderer floor here (AC4 never-blank). Same
-  // shape as final-list-review / scrape-schema-review below.
-  // The kind still declares the pick hold (cinatra#3035): the extension branch
-  // of registerFieldRendererBindings reads it from this table, so the pack's
-  // chooser keeps the step's Continue held until a pick is made. The floor
-  // below commits no pick, so a binding it draws does not hold.
-  "blog-idea-selection": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true, holdsContinueUntilPicked: true },
   "context-selector": {
     renderer: ContextSelectorRenderer,
     bareAliases: ["context-selector"],
@@ -243,9 +227,6 @@ export function registerFieldRendererBindings(
         // extension-shipped setup renderer is the next slice's work, not a
         // guess made on this one.
         drawsOwnSubmit: true,
-        // The kind's hold travels with the binding whoever draws the step (cinatra#3035).
-        // A wrapper instance that settles on the floor tells its own host (RendererFloorReportContext).
-        holdsContinueUntilPicked: kindEntryOf(b.kind)?.holdsContinueUntilPicked === true,
         midRunHitl: b.midRunHitl === true,
         // The binding's declared A2UI output translator (cinatra#5444).
         ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
@@ -287,9 +268,6 @@ export function registerFieldRendererBindings(
       // kind inherits its kind's declaration. The extension branch above
       // declares its own (true) — see the note there.
       drawsOwnSubmit: kindEntry.drawsOwnSubmit === true,
-      // The KIND's answer once more (cinatra#3035): a kind whose component commits a pick holds its gate's Continue until one is made.
-      // The schema floor commits no pick, so a kind drawn by the floor never holds.
-      holdsContinueUntilPicked: kindEntry.holdsContinueUntilPicked === true && kindEntry.renderer !== SchemaOnlyFloorRenderer,
       midRunHitl: b.midRunHitl === true,
       // The binding's declared A2UI output translator (cinatra#5444).
       ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),

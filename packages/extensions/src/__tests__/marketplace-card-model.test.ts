@@ -1094,7 +1094,7 @@ describe("cinatra#2698 — the workspace-reach CTA", () => {
 // map before the CTA is resolved.
 // ---------------------------------------------------------------------------
 describe("applyRunGateInstallTruth (cinatra#2944)", () => {
-  const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+  const PACKAGE = "@example/draft-writer-agent";
 
   /** The exact record shape from the issue: a catalog-governed opt-in package. */
   const catalog = {

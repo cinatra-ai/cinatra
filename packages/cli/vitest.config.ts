@@ -1,4 +1,5 @@
 import { defineConfig } from "vitest/config";
+import "../../tests/vitest.setup.git-env";
 
 export default defineConfig({
   test: {

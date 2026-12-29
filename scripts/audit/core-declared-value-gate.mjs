@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   DECLARATION_FILE_RE, FIXTURE_OR_TEST_HELPER_MODULE_RE, JOB_NAMES_FILE, PRODUCT_ROOTS,
-  exactStringLiterals, manifestSkillNames,
+  exactStringLiterals, fixedTextPieces, isProductFile, manifestSkillNames,
   readCoreToolRegistrations, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
 import { LOCK_FILES, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
@@ -23,7 +23,7 @@ export const RECORDED_REL = "scripts/audit/core-declared-value-gate.recorded.jso
 export const GATE_REL = "scripts/audit/core-declared-value-gate.mjs";
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const TAG = "[core-declared-value]";
-const STAGE = 2;
+const STAGE = 3;
 const keyOf = ({ kind, file, value }) => `${kind} :: ${file} :: ${value}`;
 const nonempty = (s) => typeof s === "string" && s.length > 0;
 const nonblank = (s) => nonempty(s) && s.trim() !== "";
@@ -128,6 +128,59 @@ export async function scan(root, entries = []) {
   return scanFiles(root, entries, { ...declarations(root, jobs), jobs });
 }
 
+/** Every place where an id stands as a whole word. Each id is searched by
+ * itself, so a match never hides one that starts inside it. A place inside a
+ * longer one is dropped. Places that only overlap both count. */
+function wordPlaces(text, ids) {
+  const left = /(?<![\p{L}\p{Nd}_-]|[\p{L}\p{Nd}]\.)/uy;
+  const right = /(?![\p{L}\p{Nd}_-]|\.[\p{L}\p{Nd}])/uy;
+  const holds = (pattern, at) => {
+    pattern.lastIndex = at;
+    return pattern.test(text);
+  };
+  const places = [];
+  for (const value of ids) {
+    for (let index = text.indexOf(value); index !== -1; index = text.indexOf(value, index + 1)) {
+      if (holds(left, index) && holds(right, index + value.length)) places.push({ value, index });
+    }
+  }
+  places.sort((a, b) => a.index - b.index || b.value.length - a.value.length);
+  let covered = 0;
+  return places.filter(({ value, index }) => {
+    if (index + value.length <= covered) return false;
+    covered = index + value.length;
+    return true;
+  });
+}
+
+function modelReader(models, entries) {
+  const extra = new Map();
+  for (const { kind, file, value } of entries) {
+    if (kind !== "model id" || models.has(value)) continue;
+    if (!extra.has(file)) extra.set(file, new Set());
+    extra.get(file).add(value);
+  }
+  const plain = /^[\p{L}\p{Nd}]+$/u;
+  const words = (ids) => ids.filter((id) => !plain.test(id));
+  const declared = words([...models.keys()]);
+  return function* (file, pieces) {
+    const recorded = extra.get(file);
+    const ids = recorded ? words([...models.keys(), ...recorded]) : declared;
+    for (const { value, line, multiline, written } of pieces) {
+      const trimmed = value.trim();
+      const lineAt = (i) => multiline ? line + value.slice(0, i).split(/\r\n?|\n/).length - 1 : line;
+      if (!written) {
+        // A tagged template not written as it reads counts only as its whole text, untrimmed.
+        if (models.has(value) || recorded?.has(value)) yield { value, line };
+      } else if ((models.has(trimmed) || recorded?.has(trimmed)) && plain.test(trimmed)) {
+        yield { value: trimmed, line: lineAt(value.indexOf(trimmed)) };
+      } else {
+        for (const place of wordPlaces(value, ids)) yield { value: place.value, line: lineAt(place.index) };
+      }
+    }
+  };
+}
+
 function scanFiles(root, entries, declared) {
   const matchingPersonas = personaMatcher(declared.personas, entries);
   const { models, skills, prefixes, packsRead, jobs } = declared;
@@ -156,19 +209,24 @@ function scanFiles(root, entries, declared) {
     tools.get(file).push({ value: primitiveName, owners });
   }
   const excluded = new Set(["fixtures", "test-support", "mocks", "e2e"]);
-  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root))
+  const readModels = modelReader(models, entries);
+  const accept = (name) => isProductFile(name) || name.endsWith(".json");
+  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root, accept))
     .map((path) => relative(root, path).split(sep).join("/"))
     .filter((file) => !file.split("/").some((part) => excluded.has(part))
       && !DECLARATION_FILE_RE.test(file) && !FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file));
   for (const file of files) {
-    const tokens = exactStringLiterals({ file, text: read(root, file) });
-    for (const { value, line } of tokens) {
+    const pieces = fixedTextPieces({ file, text: read(root, file) });
+    for (const { value, line } of readModels(file, pieces)) {
       add("model id", file, value, line, models.get(value));
+    }
+    if (file.endsWith(".json")) continue;
+    for (const { value, line } of pieces) {
       if (!jobs.has(value)) add("skill name", file, value, line, skills.get(value));
       for (const match of matchingPersonas(value)) add("persona", file, match, line, declared.personas.get(match));
     }
     for (const { value, owners } of tools.get(file) ?? []) {
-      add("tool prefix", file, value, tokens.find((t) => t.value === value)?.line ?? 1, owners);
+      add("tool prefix", file, value, pieces.find((t) => t.value === value)?.line ?? 1, owners);
     }
     tools.delete(file);
   }
@@ -180,10 +238,9 @@ function scanFiles(root, entries, declared) {
   return { ...declared, items, counts };
 }
 
-export function dataProblems(doc, base = false) {
-  const kinds = ["model id", "tool prefix"];
-  if (doc?.stage === STAGE) kinds.push("skill name", "persona");
-  else if (!base || doc?.stage !== 1) return [`stage must be ${base ? "1 or " : ""}${STAGE}`];
+export function dataProblems(doc) {
+  const kinds = ["model id", "tool prefix", "skill name", "persona"];
+  if (doc?.stage !== STAGE) return [`stage must be ${STAGE}`];
   if (!Array.isArray(doc?.entries)) return ["the list has no entries array"];
   const problems = [];
   const seen = new Set();
@@ -201,20 +258,30 @@ export function dataProblems(doc, base = false) {
   return problems;
 }
 
-function parseList(text, base = false) {
+function parseList(text) {
   const doc = JSON.parse(text);
-  if (base && Array.isArray(doc?.entries) && doc.stage === undefined) doc.stage = 1;
-  const problems = dataProblems(doc, base);
+  const problems = dataProblems(doc);
   if (problems.length) throw new Error(`${RECORDED_REL} is not well formed: ${problems.join(", ")}`);
   return doc;
 }
 
-function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }) {
+/** A base list of an earlier stage was written under another reading of core,
+ * so its entries are not compared. */
+function parseBaseList(text) {
+  const doc = JSON.parse(text);
+  const stage = doc?.stage ?? 1;
+  if (Array.isArray(doc?.entries) && Number.isInteger(stage) && stage < STAGE) return { earlier: true, entries: [] };
+  return parseList(text);
+}
+
+function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }, readModels) {
   if (!ref || kind === "tool prefix" || kind === "persona") return false;
   const r = readFileAtBase(repoRoot, ref, file);
   if (!r.ok) return false;
   try {
-    return exactStringLiterals({ file, text: r.text }).filter((t) => t.value === value).length >= count;
+    const source = { file, text: r.text };
+    const matches = kind === "model id" ? readModels(file, fixedTextPieces(source)) : exactStringLiterals(source);
+    return [...matches].filter((t) => t.value === value).length >= count;
   } catch {
     return false;
   }
@@ -242,16 +309,17 @@ function movedPins({ repoRoot, ref }, pinned) {
 
 export function recordedGrowth(base, head, found, lines, jobs) {
   let moved;
+  // The base is read with the ids it records too, so an id it held whole is not read as a shorter one.
+  const readModels = modelReader(found.models, [...head.entries, ...base.entries]);
   function admitted(e) {
     if (e.kind === "skill name") {
-      if (base.stage < 2) return true;
       if (!jobs) {
         lines.push(`${TAG} ${keyOf(e)}: the base's ${JOB_NAMES_FILE} gives no job names when it is loaded alone. The check reads it only for a new skill entry.`);
         return false;
       }
       if (jobs.has(e.value)) return false;
     }
-    if (!stoodAtBase(base, e)) return false;
+    if (!stoodAtBase(base, e, readModels)) return false;
     if (found.notRead.length) {
       lines.push(`${TAG} ${keyOf(e)}: check out the unread packs: ${found.notRead.join(", ")}`);
       return false;
@@ -273,7 +341,8 @@ export function recordedGrowth(base, head, found, lines, jobs) {
   }
   const dropped = [...before.values()];
   if (dropped.length) {
-    for (const item of scanFiles(base.repoRoot, dropped, found).items) {
+    // With the kept ids beside the dropped ones, the longer whole match still wins.
+    for (const item of scanFiles(base.repoRoot, [...head.entries, ...dropped], found).items) {
       const key = keyOf(item);
       if (before.has(key)) growth.push(`${key}. The base records this value and core still holds it here. Keep its entry until core drops the value.`);
     }
@@ -310,9 +379,10 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {})
     const compare = (jobs) => compareFloorWithBase({
       gate: "core-declared-value", envVar: "CORE_DECLARED_VALUE_BASE",
       floorPath: RECORDED_REL, headFloor: recorded, repoRoot, env,
-      parse: (text, context) => ({ ...parseList(text, true), ...context }),
+      parse: (text, context) => ({ ...parseBaseList(text), ...context }),
       grown: (base, head) => {
-        if (base.stage >= 2 && jobs === undefined) {
+        if (base.earlier) return [];
+        if (jobs === undefined) {
           const before = new Set(base.entries.map(keyOf));
           if (head.entries.some((e) => e.kind === "skill name" && !before.has(keyOf(e)))) {
             pending = base;
@@ -324,12 +394,10 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {})
     });
     let guard = compare();
     if (pending) guard = compare(await baseJobNames(pending));
-    if (guard.baseFloor?.stage < 2) {
-      lines.push(`${TAG} floor base guard: the base is at stage 1. This change introduces skill names. Their entries are not compared.`);
-    }
     const absent = (path) => readBaseFloor(repoRoot, guard.ref, path, "object").absent === true;
     const first = guard.status === "unreadable" && guard.ref && absent(GATE_REL) && absent(RECORDED_REL);
     if (first) lines.push(`${TAG} floor base guard: the base "${guard.ref}" holds neither the gate nor its list (the change that introduces the check).`);
+    else if (guard.ok && guard.baseFloor?.earlier) lines.push(`${TAG} floor base guard: the base list is at an earlier stage. Its entries are not compared.`);
     else lines.push(...guard.lines);
 
     if (found.notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${found.notRead.join(", ")}`);

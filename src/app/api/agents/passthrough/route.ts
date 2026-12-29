@@ -210,7 +210,8 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
     // injected (= the run's own id); keep it as a defensive fallback so a
     // future re-introduction of an un-injected source can't regress
     // trigger_config_set's Zod `runId: z.string().min(1)` to `too_small`.
-    const rawRunId = typeof raw.runId === "string" ? raw.runId.trim() : "";
+    const body: { runId?: unknown } & Record<string, unknown> = raw;
+    const rawRunId = typeof body.runId === "string" ? body.runId.trim() : "";
     const runId = rawRunId.length > 0 ? rawRunId : agentRunId.trim();
     const userResponse = typeof raw.userResponse === "string" ? raw.userResponse : "";
     let parsed: Record<string, unknown> = {};
