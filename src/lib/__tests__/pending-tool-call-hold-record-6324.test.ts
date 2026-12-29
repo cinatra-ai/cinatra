@@ -17,12 +17,12 @@ const hostPrimitives = {
     seams.frames.push(mcpRequestContextStorage.getStore());
     return seams.plan;
   },
-  callHostPrimitive: async (name: string, input: unknown, options?: { onErrorAnswer?: () => void }) => {
+  callHostPrimitive: async (name: string, input: unknown, options?: { onErrorAnswer?: (words: string) => void }) => {
     const frame = mcpRequestContextStorage.getStore();
     seams.frames.push(frame);
     seams.calls.push({ name, input, frame });
     if (seams.errorAnswer !== undefined) {
-      options?.onErrorAnswer?.();
+      options?.onErrorAnswer?.(seams.errorAnswer instanceof Error ? seams.errorAnswer.message : "");
       // An answer in words only arrives as a thrown error with those words.
       if (seams.errorAnswer instanceof Error) throw seams.errorAnswer;
       return seams.errorAnswer;
@@ -583,7 +583,6 @@ describe("decidePendingCall on a parked tool call", () => {
     ["a coded answer", { code: "quota", message: "limit reached" }, "quota", "limit reached"],
     ["a refusal that is only text", new Error('{"code":"invalid_input","reason":"Choose a recipient"}'), "invalid_input", '{"code":"invalid_input","reason":"Choose a recipient"}'],
     ["text that is no object", new Error("mailbox is full"), "tool_refused", "mailbox is full"],
-    ["nothing to read", { content: [] }, "tool_refused", undefined],
     ["the code of work that was saved", { code: "saved_not_published", message: "nothing was saved" }, "tool_refused", "nothing was saved"],
   ])("records an answer marked isError as failed on the default road: %s", async (_label, answer, failureCode, refusal) => {
     seams.plan = { dispatchTarget: { ...OWNER }, declaredOutward: OUTWARD };

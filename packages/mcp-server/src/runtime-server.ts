@@ -101,6 +101,15 @@ function registerPlaceholderCapabilities(server: InstanceType<typeof McpServer>)
 }
 
 /**
+ * cinatra#6324: did the registration give an input schema? A replayed registration without one carries the host's
+ * mark, because the schema the host serves in its place is not the tool's.
+ */
+function declaresInput(config: unknown): boolean {
+  const c = config as { inputSchema?: unknown; [mark: symbol]: unknown } | null | undefined;
+  return Boolean(c?.inputSchema) && !c?.[Symbol.for("@cinatra-ai/host:no-input-schema/v1")];
+}
+
+/**
  * Build a fresh per-request MCP runtime server.
  *
  * NOTE (future S5 — compiled capability cache, DEFERRED): per-request
@@ -420,8 +429,7 @@ export async function createMcpRuntimeServer(input: {
           outwardSubject: planned.declaredOutward?.subject ?? null,
           // cinatra#6324: a tool registered without an input schema takes no
           // arguments, so a chat call of it parks with none.
-          toolArguments: ctx?.runId || (config as { inputSchema?: unknown } | undefined)?.inputSchema
-            ? cbArgs[0] : {},
+          toolArguments: ctx?.runId || declaresInput(config) ? cbArgs[0] : {},
           // cinatra#6324: what a held chat call parks with — the planned
           // declaration and owner, never re-read here.
           outwardDeclaration: planned.declaredOutward,

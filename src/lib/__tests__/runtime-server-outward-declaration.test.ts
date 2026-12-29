@@ -36,7 +36,7 @@ import {
   type McpRequestContext,
 } from "../../../packages/mcp-server/src/request-context";
 import { coreDelegatedChatAdmissionRecords, type CapabilityPlan } from "../../../packages/mcp-server/src/capability-plan";
-import { createDelegatedChatAdmissionSnapshot } from "../../../packages/mcp-server/src/delegated-chat-admission";
+import { admissionRecordFor, createDelegatedChatAdmissionSnapshot } from "../../../packages/mcp-server/src/delegated-chat-admission";
 import {
   planExtensionToolDiscovery,
   type ResolveEdgeBoundExtensionDeps,
@@ -478,6 +478,55 @@ describe("a ctx.mcp.registerTool registration's outward declaration rides the re
     extensionSpy.mockRestore();
     vi.restoreAllMocks();
     extensionRegistryModule._resetExtensionMcpForTests();
+  });
+
+  it.each([
+    ["without an input schema with no arguments", undefined, {}],
+    ["with an input schema with its arguments", z.object({ id: z.string() }), { id: "acr_1" }],
+  ])("parks a chat call of a tool registered through ctx.mcp.registerTool %s", async (_label, inputSchema, parked) => {
+    const park = vi.spyOn(pendingCallStoreModule, "parkPendingToolCall").mockResolvedValue({
+      outcome: "parked", id: `cipc_${"a".repeat(32)}`, expiresAt: "2099-01-01T00:00:00.000Z", reused: false,
+      argsHash: "b".repeat(64), argsBytes: 2,
+    });
+    const handled: string[] = [];
+    extensionRegistryModule.registerExtensionMcpTool(
+      REGISTERED_PACKAGE,
+      { name: TOOL, handler: async () => "served", outward: {}, delegatedChat: "dispatch", ...(inputSchema === undefined ? {} : { inputSchema }) },
+      { resolvedVersion: REGISTERED_VERSION },
+    );
+    const registration = extensionRegistryModule.listExtensionMcpTools()[0]!;
+    const config = extensionRegistryModule.buildReplayedExtensionToolConfig(TOOL, registration, {
+      ownerPackage: REGISTERED_PACKAGE,
+      resolvedVersion: REGISTERED_VERSION,
+      dispatchTarget: { kind: "extension-default", packageName: REGISTERED_PACKAGE, version: REGISTERED_VERSION, name: TOOL },
+    });
+    const runtime = await createMcpRuntimeServer({
+      name: "outward-chat-replay-test",
+      version: "0.0.0",
+      toolPolicyMode: "delegated-chat",
+      delegatedChatAdmissionSnapshot: createDelegatedChatAdmissionSnapshot({
+        rawRecords: [admissionRecordFor({
+          ownerPackage: REGISTERED_PACKAGE, resolvedVersion: REGISTERED_VERSION, primitiveName: TOOL, declaredClass: "dispatch",
+        })],
+        activationGeneration: 1, admissionGeneration: 1,
+      }),
+      registerCapabilities: (toolServer) => {
+        (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+          TOOL, config, async () => { handled.push(TOOL); return { content: [] }; });
+      },
+    });
+    const entry = (runtime as unknown as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> })
+      ._registeredTools[TOOL]!;
+    const chatFrame = {
+      orgId: "org-1", userId: "user-1", platformRole: "member", delegatedRestricted: true,
+      delegatedActor: { delegation: "chat", userId: "user-1", orgId: "org-1", platformRole: "member" },
+    } as McpRequestContext;
+
+    const result = (await mcpRequestContextStorage.run(chatFrame, () => entry.handler({ id: "acr_1" }, {}))) as ToolResult;
+    expect(result.content?.[0]?.text).toMatch(/^pending_confirmation: /);
+    expect(handled).toEqual([]);
+    expect(park).toHaveBeenCalledTimes(1);
+    expect(park.mock.calls[0]![0].args).toEqual(parked);
   });
 
   it("plans `outward: {}` as outward and answers a call on a run's frame with the named reason, without invoking the handler", async () => {

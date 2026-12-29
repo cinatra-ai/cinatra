@@ -59,6 +59,8 @@ type CapturedHostPrimitive = {
   handler: CapturedMcpToolHandler;
   planned: PlannedPrimitive;
   inputSchema?: unknown;
+  /** The registration gave no input schema, and `inputSchema` is the host's (cinatra#6324). */
+  takesNoArguments?: true;
 };
 
 // GENERATION-KEYED CACHE (#310). The host's `name → handler` map is memoised,
@@ -419,7 +421,7 @@ export async function callHostPrimitive(
         ...(ctx?.runId ? {} : {
           // A tool registered without an input schema takes no arguments, so a
           // chat call of it parks with none, as on the transport.
-          toolArguments: captured.inputSchema ? input : {},
+          toolArguments: captured.inputSchema && !captured.takesNoArguments ? input : {},
           outwardDeclaration: captured.planned.declaredOutward,
           heldCallOwner,
           registrationGeneration,

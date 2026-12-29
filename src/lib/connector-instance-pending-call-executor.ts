@@ -930,8 +930,8 @@ async function invokeHeldToolCall(
       // An answer marked `isError` in words only arrives as a thrown error
       // with those words (cinatra#7117): it is read as the answer it was.
       if (!isError || !(err instanceof Error)) throw err;
-      words = err.message;
-      answer = parsedOrWords(words);
+      // An answer that says nothing is thrown with a sentence of the host, which is none of the tool's words.
+      answer = words === undefined ? {} : parsedOrWords(words);
     }
     if (isError) throw new ToolErrorAnswer(answer, words);
     return answer;

@@ -38,6 +38,7 @@ const hoisted = vi.hoisted(() => ({
   // The verified install of the outward tool's handler (null: none).
   // Registrations as they are with no input schema.
   noSchema: false,
+  replayed: null as null | { inputSchema?: unknown },
   // Run once, at the next admission reading (null: nothing).
   duringAdmission: null as null | (() => void),
   // The registry entry of the outward tool when an installed extension owns it (null: a tool of the host).
@@ -78,9 +79,23 @@ vi.mock("@/lib/mcp-server", () => {
       },
     };
   };
+  // An extension's `ctx.mcp.registerTool` registration, carried through the real replay and the real capture.
+  const replayedHandlers = async (registered: { inputSchema?: unknown }) => {
+    const registry = await import("@/lib/extension-mcp-registry");
+    const name = "agent_creation_request_edit";
+    const handler = async (input: unknown) => ({ structuredContent: { ok: true, input } });
+    const handlers = new Map();
+    (registry.createSelfPrimitiveRecordingServer(handlers).registerTool as unknown as (...a: unknown[]) => unknown)(
+      name,
+      registry.buildReplayedExtensionToolConfig(name, { ...registered, outward: {}, handler } as never,
+        { ownerPackage: "@acme/records", resolvedVersion: hoisted.version }),
+      handler,
+    );
+    return handlers;
+  };
   return {
     buildHostSelfPrimitiveHandlers: async () =>
-      new Map<string, { handler: (...args: unknown[]) => unknown; planned: unknown; inputSchema?: unknown }>([
+      hoisted.replayed ? replayedHandlers(hoisted.replayed) : new Map<string, { handler: (...args: unknown[]) => unknown; planned: unknown; inputSchema?: unknown }>([
         [
           "agent_creation_request_edit",
           hoisted.extension
@@ -280,6 +295,7 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.replacementRuns = 0;
     hoisted.answer = null;
     hoisted.noSchema = false;
+    hoisted.replayed = null;
     hoisted.duringAdmission = null;
     hoisted.extension = null;
     hoisted.duringEdgeReading = null;
@@ -344,6 +360,20 @@ describe("a held chat call, end to end in one process", () => {
     expect(section).not.toContain("→ executed");
   });
 
+  it.each([
+    ["says nothing", { isError: true, content: [] }, undefined],
+    ["says the sentence the host throws for silence", { isError: true, content: [{ type: "text", text: "the tool answered with an error" }] }, "the tool answered with an error"],
+  ])("keeps only the tool's own words of a confirmed call whose answer marked isError %s", async (_label, answer, refusal) => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_8" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    hoisted.answer = answer;
+    const result = (await confirm()) as { status: string; failureCode?: string; resultSummary: { refusal?: string } };
+    expect(result).toMatchObject({ status: "failed", failureCode: "tool_refused" });
+    expect(result.resultSummary.refusal).toBe(refusal);
+    expect(JSON.stringify(result.resultSummary).includes("the tool answered with an error")).toBe(refusal !== undefined);
+  });
+
   it("holds the outward call when another tool's handler makes it inside the chat request", async () => {
     const args = { requestId: "acr_2" };
     const stop = await inChat(() => callHostPrimitive("example_nesting_tool", args)).catch((error: unknown) => error);
@@ -364,6 +394,18 @@ describe("a held chat call, end to end in one process", () => {
     expect(hoisted.parks[0]!.args).toEqual({});
     expect(await confirm()).toMatchObject({ outcome: "decided", status: "executed" });
     expect(hoisted.runs).toBe(1);
+  });
+
+  it.each([
+    ["without an input schema with no arguments", {}, {}],
+    ["with an input schema with its arguments", { inputSchema: {} }, { requestId: "acr_7" }],
+  ])("parks a chat call of an extension's tool registered %s", async (_label, registered, parked) => {
+    hoisted.replayed = registered;
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_7" }))).rejects.toThrow(
+      /pending_confirmation: /,
+    );
+    expect(hoisted.parks).toHaveLength(1);
+    expect(hoisted.parks[0]!.args).toEqual(parked);
   });
 
   // A tool of the host has no identity that follows its code, so its card is
