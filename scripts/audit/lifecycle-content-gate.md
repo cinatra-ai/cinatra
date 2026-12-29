@@ -79,40 +79,47 @@ as one that deletes a page, is recorded with that reason.
 
 ### Forms of a flow
 
-Reads: plain references, the form every pinned flow uses, and a held flow in place. A
-plain reference is `{ "$component_ref": "<id>" }` and nothing else. Its component stands
-under that id in the `$referenced_components` of the same flow, or of a flow around it.
-The nearest flow counts; the runtime refuses a file where one id stands in both.
+Read are these places: the entries of the list `nodes`; the flow that a node holds as its
+`subflow`, its `flow` or an entry of its list `subflows`, when it is of the type `Flow`;
+the entries of the list `control_flow_connections`, and both ends of each.
 
-- an entry of the list `nodes`, by a plain reference;
-- a flow that a node holds as its `subflow`, its `flow` or an entry of its list
-  `subflows`, by a plain reference or written in place; it is of the type `Flow`;
-- an edge that stands in place in the list `control_flow_connections`, with a plain
-  reference at both ends.
+Each place is read in every form in which the runtime loads it (tried with core's loader
+and `pyagentspec` 26.1.2). Every pinned flow uses the first one:
 
-Passes unread: a file can also be written in other forms. At a place written in one
-of them the check reads nothing and reports nothing. The rest of the flow is read. A
-plain reference at an end of an edge leads on to the next edge also when its name is a
-name for another reference, or stands nowhere.
+- a reference, `{ "$component_ref": "<id>" }`. Its component stands under that name in a
+  `$referenced_components`;
+- a reference with something beside it. Only the reference counts;
+- a component in place of its reference;
+- a name for another reference, through any number of names.
 
-Forms that the runtime loads (tried with `pyagentspec` 26.1.2):
+A name is looked up in the `$referenced_components` of the component itself (a node and
+an edge can bring one, also an empty one), then in those around it, the nearest first,
+then in the whole file, when it stands there once, because the runtime keeps one list of
+names for the file.
 
-- a node or an end of an edge in place of its reference;
-- a reference with something beside it;
-- a name for another reference;
-- the references of a node or an edge that brings `$referenced_components` of its own,
-  also an empty one, and the names that such a node brings for a flow in place in it;
-- an edge that is itself a reference, whatever stands beside it.
+In one flow, two places are one step when their components have the same `id`: so an end
+of an edge in place leads to the node with its `id`. A step is printed under the name by
+which `nodes` refers to it, a node in place under its `id`, and one without an `id` as
+`nodes[<position>]`.
 
-Forms that the runtime refuses. The check leaves them to the runtime:
+Core's compile takes all of these forms in a flow that a node holds. In the root flow it
+takes only references in `nodes` and at the ends of an edge, and only an edge with its own
+kind, name and ends. The check reads the root flow in the same way as the others.
+
+Not read, because the runtime refuses the file:
 
 - a bare id;
-- a name that stands nowhere in the file;
+- a name that stands nowhere in the file. An edge still leads on through it;
+- names that lead to each other in a circle;
 - a flow that holds itself;
-- a list where one value is expected, and one value where a list is expected.
+- a list where one value is expected, and one value where a list is expected;
+- a node in place without an `id`, at an end of an edge.
 
-So a step, a way back or a pair behind such a place is not seen (next stage). A
-component that nothing uses is not judged.
+A name that stands in no list around the place, and more than once in the rest of the
+file, is not read either. The runtime refuses it when it loads two of them. When it loads
+only one, because nothing uses the other, the step behind that name is not seen.
+
+A component that nothing uses is not judged.
 
 Which module an import means is found first: a relative path from the file that
 imports, `@/` as `src/`, the SDK's package name as `packages/sdk-extensions/src`,
@@ -140,7 +147,7 @@ neither the check nor the list. A listed file that is renamed counts as a new pl
 
 Under `returns` stands a step that a flow really has to come back to, for example
 because a refused item is made again as a new revision. An entry names the `pack`,
-the `file`, the `step` as the check prints it (the node ids that lead to it), an
+the `file`, the `step` as the check prints it (the names of the nodes that lead to it), an
 `issue` and a `reason`; without a reason the check fails. A new entry may be added
 in a pull request, where the reviewer sees the reason, so this part is not compared
 with the base branch. An entry whose step no longer comes back fails until it is
