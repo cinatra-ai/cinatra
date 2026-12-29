@@ -3011,8 +3011,10 @@ async function handleAgentBuilderGitWriteFiles(
   const packageJsonPath = join(agentRoot, "package.json");
   const skillMdPath = join(agentRoot, "skills", packageSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(agentRoot, { recursive: true });
+    // mkdir names the first folder it made, and nothing when the package was there.
+    isNewPackage = (await mkdir(agentRoot, { recursive: true })) !== undefined;
     // cinatra/ dir kept — oas.json (written by handleAgentBuilderGitWrite) needs it.
     await mkdir(join(agentRoot, "cinatra"), { recursive: true }); // INNER pkg dir (oas.json) — not vendor
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
@@ -3022,8 +3024,8 @@ async function handleAgentBuilderGitWriteFiles(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    // Best-effort cleanup so a failed write doesn't leave a partial directory behind.
-    await rm(agentRoot, { recursive: true, force: true }).catch(() => {});
+    // Best-effort cleanup of a new package. A package that existed before is never removed.
+    if (isNewPackage) await rm(agentRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4575,8 +4577,9 @@ async function handleArtifactSourceWrite(
   const packageJsonPath = join(pkgRoot, "package.json");
   const skillMdPath = join(pkgRoot, "skills", packageSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(pkgRoot, { recursive: true });
+    isNewPackage = (await mkdir(pkgRoot, { recursive: true })) !== undefined;
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
     if (typeof skillMd === "string" && skillMd.length > 0) {
       await mkdir(join(pkgRoot, "skills", packageSlug), { recursive: true });
@@ -4584,7 +4587,7 @@ async function handleArtifactSourceWrite(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
+    if (isNewPackage) await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4931,14 +4934,15 @@ async function handleSkillSourceWrite(
   const packageJsonPath = join(pkgRoot, "package.json");
   const skillMdPath = join(pkgRoot, "skills", skillSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(pkgRoot, { recursive: true });
+    isNewPackage = (await mkdir(pkgRoot, { recursive: true })) !== undefined;
     await mkdir(join(pkgRoot, "skills", skillSlug), { recursive: true });
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
     await writeFile(skillMdPath, skillMd, "utf8");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
+    if (isNewPackage) await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
