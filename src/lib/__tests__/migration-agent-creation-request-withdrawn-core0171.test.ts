@@ -1,8 +1,7 @@
 // cinatra#6427 — the status check of agent_creation_request takes the author's
 // final status `withdrawn` (migrations/core/core__0171_agent-creation-request-withdrawn.mjs).
-// This file holds the statements' shape and the ledger entry; the statements were
-// run on a table with the old check, where they widen it once and keep refusing
-// an unknown status.
+// This file holds the statements' shape and the ledger entry; the statements run
+// on a table with the old check in agent-creation-approval-scope.integration.test.ts.
 //
 // The migration module is read with a guarded import so that this file loads
 // where the module does not exist yet, and its tests fail by assertion there.

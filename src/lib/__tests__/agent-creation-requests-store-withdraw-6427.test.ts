@@ -6,7 +6,8 @@
  *     and `status = 'proposed'`; another member's call, or a row a decision
  *     already left, does not land and leaves no record.
  *   - A withdrawn row cannot be approved: the decide CAS refuses it.
- *   - The table's status check takes `withdrawn`, also on a table made before.
+ *   - An edit that read the row while it was rejected does not reopen it once it
+ *     is withdrawn: the edit's own UPDATE needs `rejected`.
  *
  * Pattern: mock `postgres-sync` to capture the SQL and return canned results
  * per call, as the store's other tests do.
@@ -33,6 +34,7 @@ vi.mock("@/lib/database", () => ({
 
 import {
   decideAgentCreationRequestCas,
+  editRejectedRequest,
   withdrawAgentCreationRequestCas,
   InvalidStateTransitionError,
 } from "@/lib/agent-creation-requests-store";
@@ -144,5 +146,19 @@ describe("a withdrawn proposal cannot be approved", () => {
       }),
     ).toThrow(InvalidStateTransitionError);
     expect(capturedQueries.filter((q) => /^UPDATE/.test(q.text))).toHaveLength(0);
+  });
+
+  it("an edit that read the row while it was rejected does not reopen it", () => {
+    // Between the read and the write another edit reopened it and its author withdrew it.
+    cannedResults = [
+      { rows: [dbRow({ status: "rejected" })], rowCount: 1 },
+      { rows: [], rowCount: 0 },
+      { rows: [dbRow({ status: "withdrawn" })], rowCount: 1 },
+    ];
+    expect(() =>
+      editRejectedRequest({ id: "req-1", orgId: "org-1", authorId: "user-author", newSnapshot: { oas: {}, packageJson: {} } as never }),
+    ).toThrow(InvalidStateTransitionError);
+    const update = capturedQueries.find((q) => /^UPDATE/.test(q.text));
+    expect(update?.text).toMatch(/AND status = 'rejected'$/);
   });
 });

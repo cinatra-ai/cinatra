@@ -1144,6 +1144,39 @@ describe.skipIf(!hasDb)("cinatra#6427 — a withdrawn proposal: one statement in
     expect(await records(proposal.id)).toEqual([record]);
   }, 120_000);
 
+  it("the migration lets a table made before it take `withdrawn`, twice without harm, and its way back keeps the row", async () => {
+    const { buildUpSql, buildDownSql } = (await import(
+      "../../../../migrations/core/core__0171_agent-creation-request-withdrawn.mjs" as string
+    )) as { buildUpSql: (schema: string) => string[]; buildDownSql: (schema: string) => string[] };
+    const schema = `uat6427_${randomUUID().slice(0, 8)}`;
+    const run = async (statements: string[]) => {
+      for (const statement of statements) await pg(statement);
+    };
+    const setStatus = (id: string, status: string) =>
+      pg(`UPDATE "${schema}".agent_creation_request SET status = $2 WHERE id = $1`, [id, status]);
+    await run([
+      `CREATE SCHEMA "${schema}"`,
+      `CREATE TABLE "${schema}".agent_creation_request (id text PRIMARY KEY, status text NOT NULL,
+         CONSTRAINT acr_status_chk CHECK (status IN ('draft','proposed','approved','rejected','published')))`,
+      `INSERT INTO "${schema}".agent_creation_request VALUES ('a', 'proposed'), ('b', 'proposed')`,
+    ]);
+    try {
+      await expect(setStatus("a", "withdrawn")).rejects.toThrow(/acr_status_chk/);
+      await run(buildUpSql(schema));
+      await setStatus("a", "withdrawn");
+      await run(buildUpSql(schema));
+      await expect(setStatus("b", "gone")).rejects.toThrow(/acr_status_chk/);
+      await run(buildDownSql(schema));
+      await expect(setStatus("b", "withdrawn")).rejects.toThrow(/acr_status_chk/);
+      expect(await pg(`SELECT id, status FROM "${schema}".agent_creation_request ORDER BY id`)).toEqual([
+        { id: "a", status: "withdrawn" },
+        { id: "b", status: "proposed" },
+      ]);
+    } finally {
+      await pg(`DROP SCHEMA "${schema}" CASCADE`);
+    }
+  }, 60_000);
+
   it("a withdrawn version is not listed, not found and not installed on any road, though its tags name it", async () => {
     const proposal = await propose(`uat6427-${randomUUID().slice(0, 8)}`, "0.1.0");
     const withdrawn = await call("handleAgentCreationRequestWithdraw", { id: proposal.id }, AUTHOR);

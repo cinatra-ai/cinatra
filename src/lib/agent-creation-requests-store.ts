@@ -287,7 +287,7 @@ export function editRejectedRequest(input: {
   ensurePostgresSchema();
   const schema = q();
   const newHash = computeSnapshotHash(input.newSnapshot);
-  runPostgresQueriesSync({
+  const [res] = runPostgresQueriesSync({
     connectionString: conn(),
     queries: [
       {
@@ -303,7 +303,7 @@ SET proposal_snapshot = $3,
     notification_state = NULL,
     publish_result = NULL,
     updated_at = now()
-WHERE id = $1 AND org_id = $2`,
+WHERE id = $1 AND org_id = $2 AND status = 'rejected'`,
         values: [
           input.id,
           input.orgId,
@@ -315,7 +315,10 @@ WHERE id = $1 AND org_id = $2`,
       },
     ],
   });
-  return readAgentCreationRequestById(input.id, input.orgId)!;
+  const after = readAgentCreationRequestById(input.id, input.orgId)!;
+  // Another call moved the row since the read above (cinatra#6427).
+  if ((res?.rowCount ?? 0) !== 1) throw new InvalidStateTransitionError(after.status, "proposed");
+  return after;
 }
 
 /** CAS-guarded decide: proposed → approved | rejected. CAS on snapshot_hash:
