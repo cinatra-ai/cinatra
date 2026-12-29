@@ -18,6 +18,7 @@ type Row = {
   packageName: string;
   status: string;
   organizationId: string | null;
+  isDefault?: boolean;
   source: { type: string; integrity?: string } | null;
 };
 let rows: Row[] = [];
@@ -183,7 +184,7 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     // No NEW row was created (the broken row is retried), and the pipeline fired.
     expect(installExtensionManifest).not.toHaveBeenCalled();
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/c-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/c-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 
   it("an already-finalized NON-connector (agent) row short-circuits install — NO pipeline re-run, NO activate hook", async () => {
@@ -225,7 +226,7 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     await extensionRegistry.install("agent", makeRef("@v/store-agent"), orgActor);
 
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/store-agent", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/store-agent", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
     const pipeIdx = callOrder.indexOf("pipeline.fire");
     const handlerIdx = callOrder.indexOf("handler.install");
     expect(pipeIdx).toBeGreaterThanOrEqual(0);
@@ -370,7 +371,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // The activate hook RE-FIRES (idempotent re-materialize + replace-in-place
     // re-register) so the connector hot-activates without a restart. No new row
     // is created and the healthy finalized row is never deleted.
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/d-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/d-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
   });
@@ -706,7 +707,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     expect(handler.install).toHaveBeenCalledTimes(1);
     expect(installExtensionManifest).toHaveBeenCalledTimes(1);
     expect(rows.filter((r) => r.packageName === "@acme/cool-skill")).toHaveLength(1);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@acme/cool-skill", "org-1", "2.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@acme/cool-skill", "org-1", "2.0.0", { installedRowId: rows[0]!.id });
   });
 
   // -------------------------------------------------------------------------
@@ -771,7 +772,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // The hook fired again on the retry (so the package hot-activated without a
     // restart), no SECOND row was created (still exactly one create from step 1),
     // and the healthy finalized row was never deleted.
-    expect(fireExtensionActivate).toHaveBeenLastCalledWith("@v/retry-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenLastCalledWith("@v/retry-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
     expect(fireExtensionActivate).toHaveBeenCalledTimes(2);
     expect(installExtensionManifest).toHaveBeenCalledTimes(1);
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
@@ -823,6 +824,28 @@ describe("dispatcher host-install ordering + rollback", () => {
   // Restoring an archived connector RE-REGISTERS in-process via the
   // activate hook (archive tore down its in-memory registrations).
   // -------------------------------------------------------------------------
+  it.each([
+    ["finished", "sha512-real", "active"],
+    ["unfinished", "dispatcher-install", "active"],
+    ["archived", "sha512-real", "archived"],
+  ])("a re-install of a connector works on the default row (%s), not on a version installed beside it", async (_state, integrity, status) => {
+    const source = { type: "verdaccio", integrity: "sha512-real" };
+    const at = { packageName: "@v/two-connector", organizationId: "org-1" };
+    // The version beside it was never finished either, and comes first.
+    rows = [
+      { ...at, id: "iext_beside", status, isDefault: false, source: { ...source, integrity: "dispatcher-install" } },
+      { ...at, id: "iext_default", status, isDefault: true, source: { ...source, integrity } },
+      { ...at, id: "iext_beside_2", status, isDefault: false, source },
+    ];
+    extensionRegistry.register(makeHandler("connector"));
+    fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+
+    await extensionRegistry.install("connector", makeRef("@v/two-connector"), orgActor);
+
+    expect(fireExtensionActivate).toHaveBeenCalledTimes(1);
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/two-connector", "org-1", "1.0.0", { installedRowId: "iext_default" });
+  });
+
   it("Finding 5: explicit restore() of a connector fires the activate hook to RE-REGISTER in-process", async () => {
     rows = [
       {
@@ -839,7 +862,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     await extensionRegistry.restore("connector", makeRef("@v/k-connector"), orgActor);
 
     // The activate hook fired with the actor's org → the package re-registered.
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/k-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/k-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 
   it("Finding 5: restore() of a connector that does NOT re-register THROWS (no silent 'restored but not loaded')", async () => {
@@ -893,7 +916,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // The archived row was re-activated (transition) and the activate hook fired
     // to RE-REGISTER in-process — NOT a status-only flip. No new row was created.
     expect(installExtensionManifest).not.toHaveBeenCalled();
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/n-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/n-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
     // ownsRollback:false for a restore — a successful activation never deletes.
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
   });
@@ -1050,7 +1073,7 @@ describe("restore dependency-closure gate", () => {
     await extensionRegistry.restore("connector", makeRef("@v/ok-connector"), orgActor);
 
     // Closure passed → the handler restore + activate re-register proceeded.
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 
   it("MULTI-ROW: refuses restore when ANY archived same-package row across org scopes has a broken required dep (the SECOND broken row is not missed)", async () => {
@@ -1132,7 +1155,7 @@ describe("restore dependency-closure gate", () => {
     await extensionRegistry.restore("connector", makeRef("@v/mixed-scope-connector"), orgActor);
 
     // Closure passed → the restore + activate re-register proceeded.
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/mixed-scope-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/mixed-scope-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 });
 
@@ -1197,6 +1220,6 @@ describe("dispatcher REQUIRED-PIN GATE (versioned cinatra.extensions)", () => {
     await extensionRegistry.install("connector", makeRef("@v/ok-connector"), orgActor);
 
     expect(handler.install).toHaveBeenCalledTimes(1);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 });

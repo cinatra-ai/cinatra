@@ -1375,7 +1375,7 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       return (await readInstalledExtensionById(rowId))!.dependencies.map((d) => d.packageName);
     }
     /** A row of the image, at the platform level. */
-    async function bundledRow(kind: Kind, packageName: string, dependencies: ReturnType<typeof needs>[], first = false) {
+    async function bundledRow(kind: Kind, packageName: string, dependencies: ReturnType<typeof needs>[], first = false, version = "1.0.0") {
       const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
       // Before or after every installed row in id order.
       const id = `${first ? "0" : ""}iext_bundled_${++n}`;
@@ -1387,7 +1387,7 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
           ownerId: null,
           organizationId: null,
           kind,
-          source: { type: "bundled", packageName, version: "1.0.0" },
+          source: { type: "bundled", packageName, version },
           requiredInProd: false,
           dependencies,
           manifestHash: null,
@@ -1791,11 +1791,11 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       expect(await edgesOfRow(bundled)).toEqual(["@x7108/needed-by-the-image"]);
     });
 
-    it("connector: the bundled row of a connector this image ships keeps what it declares", async (ctx) => {
-      // Whichever connector this image ships: only for one on that list is there a
-      // declaration of the image to be written. Its own version and the next one stay inside
-      // the range a required connector is pinned to. A pinned one runs only the image's own
-      // copy, so an image that ships no other connector has no such pair of rows.
+    // Whichever connector this image ships: only for one on that list is there a
+    // declaration of the image to be written. Its own version and the next one stay inside
+    // the range a required connector is pinned to. A pinned one runs only the image's own
+    // copy, so an image that ships no other connector has no such pair of rows.
+    async function shippedConnector() {
       const { STATIC_EXTENSION_RECORDS, STATIC_EXTENSION_MANIFEST } = await import("@/lib/generated/extensions.server");
       // (One without a fixed access scope: the made-up package declares an open one.)
       const shipped = STATIC_EXTENSION_RECORDS.find(
@@ -1804,14 +1804,93 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
           (STATIC_EXTENSION_MANIFEST as Record<string, { resolution?: string }>)[r.packageName]?.resolution !== "required" &&
           !JSON.stringify(r.accessConfig ?? {}).includes('"only"'),
       );
+      const now = shipped?.version ?? "";
+      return shipped && { pkg: shipped.packageName, now, next: now.replace(/\d+$/, (patch) => String(Number(patch) + 1)) };
+    }
+    /** Every case below begins without the shipped connector. */
+    async function forget(pkg: string) {
+      const { transitionExtensionLifecycle } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      for (const row of await rowsOf(pkg)) {
+        await transitionExtensionLifecycle(row.id, "force_delete", { actor: { source: "test" }, reason: "next case" });
+      }
+      await db.query(`DELETE FROM ${T("extension_install_ops")} WHERE package_name = $1`, [pkg]);
+    }
+    it.for(["update", "restore", "install for one organization", "dependency of an update"])(
+      "connector: the bundled row of a connector this image ships keeps what it declares (%s)",
+      async (road, ctx) => {
+        const shipped = await shippedConnector();
+        if (!shipped) return ctx.skip();
+        const { pkg, now, next } = shipped;
+        await forget(pkg);
+        for (const version of [now, next]) await publish("connector", pkg, version);
+        const installedBefore = road === "update" || road === "restore";
+        if (installedBefore) await install("connector", pkg, ORG_A, WORKSPACE, now);
+        if (road === "restore") await registry.archive("connector", ref(pkg, now), adminOf(ORG_A));
+        const bundled = await bundledRow("connector", pkg, [], false, now);
+        const { recordExtensionConnectorConnectionDeclaration } = await import(
+          "@cinatra-ai/extensions/lifecycle-primitive"
+        );
+        await recordExtensionConnectorConnectionDeclaration(
+          bundled,
+          { mcpPrimitivePrefixes: ["earlier_"] },
+          { actor: { source: "test" }, reason: "an earlier image" },
+        );
+        const before = (await rowsOf(pkg)).find((r) => r.id === bundled);
+
+        if (road === "update") await update("connector", pkg, next, ORG_B);
+        else if (road === "restore") {
+          await registry.restore("connector", ref(pkg, now), adminOf(ORG_A), { rowSelector: { ownerLevel: "workspace" } });
+        } else if (road === "install for one organization") await install("connector", pkg, ORG_A, undefined, next);
+        else {
+          const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+          const root = nameOf("artifact");
+          await publish("artifact", root, "1.0.0");
+          await install("artifact", root, ORG_A, WORKSPACE);
+          await publish("artifact", root, "2.0.0", { dependencies: [needs(pkg, "required", next, "connector")] });
+          await approvePorts(pkg, null);
+          await installExtensionWithDependencies({
+            packageName: root, version: "2.0.0", rootAction: "update", actor: adminOf(ORG_A),
+          });
+          expect(await rowsOf(root)).toMatchObject([{ source: { version: "2.0.0" } }]);
+        }
+
+        const after = await rowsOf(pkg);
+        expect(after).toHaveLength(2);
+        expect(after.find((r) => r.id === bundled)).toEqual(before);
+        expect(after.find((r) => r.id !== bundled)).toMatchObject({
+          status: "active", source: { version: road === "restore" ? now : next },
+        });
+      },
+    );
+
+    it.each(["active", "archived"])("connector: an install without an organization loads the workspace installation, not the bundled row beside it (%s)", async (status) => {
+      const { pkg, bundled, installed } = await twoRows("connector");
+      await approvePorts(pkg, null);
+      if (status === "archived") {
+        const { transitionExtensionLifecycle } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+        await transitionExtensionLifecycle(bundled, "archive", { actor: { source: "test" }, reason: "archived before" });
+      }
+      const before = (await rowsOf(pkg)).find((r) => r.id === bundled);
+      // What the first installation loaded.
+      const firstLoads = loads().splice(0);
+
+      await registry.install("connector", ref(pkg, "1.0.0"), { ...adminOf(ORG_A), orgId: null } as never);
+
+      const after = await rowsOf(pkg);
+      expect(loads()).toEqual(firstLoads);
+      expect(new Set(firstLoads)).toEqual(new Set([`${pkg}@1.0.0`]));
+      // As before, an install activates the archived row at its place.
+      expect(after.find((r) => r.id === bundled)).toEqual({ ...before, status: "active", updated_at: expect.anything() });
+      expect(after.find((r) => r.id === installed)).toMatchObject({ status: "active", source: { version: "1.0.0" } });
+    });
+
+    it("connector: restoring the bundled row itself writes what this image declares", async (ctx) => {
+      const shipped = await shippedConnector();
       if (!shipped) return ctx.skip();
-      const pkg = shipped.packageName;
-      const now = shipped.version!;
-      const next = now.replace(/\d+$/, (patch) => String(Number(patch) + 1));
-      await publish("connector", pkg, now);
-      await install("connector", pkg, ORG_A, WORKSPACE, now);
-      const bundled = await bundledRow("connector", pkg, []);
-      const { recordExtensionConnectorConnectionDeclaration } = await import(
+      const { pkg, now } = shipped;
+      await forget(pkg);
+      const bundled = await bundledRow("connector", pkg, [], false, now);
+      const { recordExtensionConnectorConnectionDeclaration, transitionExtensionLifecycle } = await import(
         "@cinatra-ai/extensions/lifecycle-primitive"
       );
       await recordExtensionConnectorConnectionDeclaration(
@@ -1819,14 +1898,45 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
         { mcpPrimitivePrefixes: ["earlier_"] },
         { actor: { source: "test" }, reason: "an earlier image" },
       );
-      const before = (await rowsOf(pkg)).find((r) => r.id === bundled);
-      await publish("connector", pkg, next);
+      await transitionExtensionLifecycle(bundled, "archive", { actor: { source: "test" }, reason: "archived before" });
 
-      await update("connector", pkg, next, ORG_B);
+      await expect(registry.restore("connector", ref(pkg, now), adminOf(ORG_A))).rejects.toThrow(
+        "the package will load on the next boot",
+      );
 
-      const after = await rowsOf(pkg);
-      expect(after.find((r) => r.id === bundled)).toEqual(before);
-      expect(after.find((r) => r.id !== bundled)).toMatchObject({ source: { version: next } });
+      const [row] = await rowsOf(pkg);
+      expect(row).toMatchObject({ id: bundled, status: "active" });
+      expect(JSON.stringify(row)).not.toContain("earlier_");
+    });
+
+    it.each(
+      (["install", "update"] as const).flatMap((action) => [[action, "nowhere"], [action, "in the organization"]] as const),
+    )("%s: an extension of the workspace that needs an agent installed %s is refused before anything changes", async (rootAction, where) => {
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      const root = nameOf("artifact");
+      const agent = nameOf("agent");
+      await publish("agent", agent, "1.0.0");
+      if (where !== "nowhere") await install("agent", agent, ORG_A);
+      await publish("artifact", root, "1.0.0");
+      if (rootAction === "update") await install("artifact", root, ORG_A, WORKSPACE);
+      await publish("artifact", root, "2.0.0", { dependencies: [needs(agent, "required", "^1.0.0", "agent")] });
+      const before = await Promise.all([everythingOf(root), everythingOf(agent)]);
+      requests.length = 0;
+
+      const change = installExtensionWithDependencies({
+        packageName: root, version: "2.0.0", rootAction, actor: adminOf(ORG_A),
+        ...(rootAction === "install" ? { rowOwnership: WORKSPACE } : {}),
+      });
+
+      await expect(change).rejects.toMatchObject({
+        code: "REQUIRED_MISSING",
+        message:
+          `Cannot install ${root} — it requires ${agent} (missing), which dependency auto-install did not put in place ` +
+          "(only required runtime/install-time edges auto-install; the plan may also have drifted mid-install). " +
+          `Install ${agent} first, then retry.`,
+      });
+      expect(await Promise.all([everythingOf(root), everythingOf(agent)])).toEqual(before);
+      expect(requests.filter((url) => url.endsWith(".tgz"))).toEqual([]);
     });
 
     it.each(KINDS)("%s: an update that names the bundled row is refused and never writes the workspace installation", async (kind) => {

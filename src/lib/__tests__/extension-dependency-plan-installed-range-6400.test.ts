@@ -337,22 +337,26 @@ describe("only 'no listed version satisfies' is answered from the installed rows
 describe("the installed dependency is judged in the member's own scope, with the planner's precedence (cinatra#6400)", () => {
   const RANGE_LIB = { "1.0.0": { kind: "agent" }, "1.1.0": { kind: "agent" }, "1.2.0": { kind: "agent" } };
 
-  it("a workspace-anchored root: the agent dependency installed in the active organization is taken", async () => {
+  it("a workspace-anchored root: an agent dependency installed only in the active organization does not serve it", async () => {
     world("^1.0.0", RANGE_LIB, "artifact");
-    const p = await plan([row(LIB, "1.1.0", ORG), row(OTHER, "2.1.0", ORG)], { ...WORKSPACE_ANCHOR_ROW_OWNERSHIP });
-    expect(member(p, LIB)).toMatchObject({ version: "1.1.0", alreadyInstalled: true, action: "install" });
-    // The planner placed the agent member in the installer's organization, not at the workspace.
-    expect(member(p, LIB)!.rowOwnership.organizationId).toBe(ORG);
+    await expect(
+      plan([row(LIB, "1.1.0", ORG), row(OTHER, "2.1.0", null)], { ...WORKSPACE_ANCHOR_ROW_OWNERSHIP }),
+    ).rejects.toMatchObject({
+      code: "REQUIRED_MISSING",
+      message: expect.stringContaining(`it requires ${LIB} (missing), which`),
+    });
   });
 
   it("a workspace-anchored root: the agent member's ladder is [organization, platform], so a platform row is found too, an organization row first", async () => {
     world("^1.0.0", RANGE_LIB, "artifact");
-    const platformOnly = await plan([row(LIB, "1.2.0", null), row(OTHER, "2.1.0", ORG)], { ...WORKSPACE_ANCHOR_ROW_OWNERSHIP });
+    const platformOnly = await plan([row(LIB, "1.2.0", null), row(OTHER, "2.1.0", null)], { ...WORKSPACE_ANCHOR_ROW_OWNERSHIP });
     expect(member(platformOnly, LIB)).toMatchObject({ version: "1.2.0", alreadyInstalled: true });
-    const both = await plan([row(LIB, "1.1.0", ORG), row(LIB, "1.2.0", null), row(OTHER, "2.1.0", ORG)], {
+    const both = await plan([row(LIB, "1.1.0", ORG), row(LIB, "1.2.0", null), row(OTHER, "2.1.0", null)], {
       ...WORKSPACE_ANCHOR_ROW_OWNERSHIP,
     });
     expect(member(both, LIB)).toMatchObject({ version: "1.1.0", alreadyInstalled: true });
+    // The planner places the agent member in the installer's organization, not at the workspace.
+    expect(member(both, LIB)!.rowOwnership.organizationId).toBe(ORG);
   });
 
   it("a nearer row decides over an ancestor's higher version: the organization's 1.0.0 is taken, not the platform's 1.2.0", async () => {

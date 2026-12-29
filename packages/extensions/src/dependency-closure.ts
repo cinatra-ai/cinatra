@@ -782,6 +782,19 @@ export function assertArchivePackageDoesNotBreakClosure(
   }
 }
 
+/** What an install says that lacks something it requires: before it starts, and at its end. */
+export function requiredMissingMessage(
+  packageName: string,
+  missing: readonly { packageName: string; status: string }[],
+): string {
+  return (
+    `Cannot install ${packageName} — it requires ${missing.map((d) => `${d.packageName} (${d.status})`).join(", ")}, which ` +
+    `dependency auto-install did not put in place (only required runtime/` +
+    `install-time edges auto-install; the plan may also have drifted ` +
+    `mid-install). Install ${missing.map((d) => d.packageName).join(", ")} first, then retry.`
+  );
+}
+
 /**
  * FORWARD install gate (#180 item 5): at the END of a fresh install — after
  * the candidate row's manifest edges were persisted, before the install
@@ -833,15 +846,10 @@ export function assertForwardInstallClosureForPackage(
       );
     }
     if (result.missingRequired.length > 0) {
-      const missing = result.missingRequired.map((d) => `${d.packageName} (${d.status})`);
-      const names = result.missingRequired.map((d) => d.packageName);
       throw new DependencyClosureError(
         "REQUIRED_MISSING",
-        `Cannot install ${packageName} — it requires ${missing.join(", ")}, which ` +
-          `dependency auto-install did not put in place (only required runtime/` +
-          `install-time edges auto-install; the plan may also have drifted ` +
-          `mid-install). Install ${names.join(", ")} first, then retry.`,
-        names,
+        requiredMissingMessage(packageName, result.missingRequired),
+        result.missingRequired.map((d) => d.packageName),
       );
     }
   }

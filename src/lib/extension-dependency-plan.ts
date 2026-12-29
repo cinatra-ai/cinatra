@@ -47,6 +47,7 @@ import {
   assertUpdateDoesNotBreakDependents,
   DependencyClosureError,
   edgeVersionViolation,
+  requiredMissingMessage,
 } from "@cinatra-ai/extensions/dependency-closure";
 import { isStaticBundleAnchorSource, rowsInUse } from "@cinatra-ai/extensions/static-bundle-anchor";
 
@@ -114,6 +115,7 @@ export class DependencyPlanError extends Error {
       | "AUTHORIZATION_MISMATCH"
       | "RANGE_VIOLATION"
       | "INSTALLED_VERSION_CONFLICT"
+      | "REQUIRED_MISSING"
       | "UNSUPPORTED_CONSTRAINT"
       | "MEMBER_UNRESOLVABLE"
       | "NONCONFORMANT_METADATA"
@@ -1185,20 +1187,29 @@ export async function planDependencyInstall(
   const nodes = [...resolved.values()];
   // An extension of the workspace is never bound to an installation of one organization.
   // When the planned version comes for the organization, the extension stays bound to the
-  // installation of the workspace or the platform, so that one has to satisfy it.
+  // installation of the workspace or the platform, so that one has to be there and satisfy it.
   const plannedScope = (m: PlannedMember) =>
     (m.action === "install-side-by-side" ? m.sideBySideScopeOrgId
       : m.installedRowId !== undefined ? m.installedRowOrganizationId
       : m.rowOwnership.organizationId) ?? null;
   for (const dependent of nodes) {
     if (dependent.alreadyInstalled || plannedScope(dependent) !== null) continue;
+    const missing: { packageName: string; status: string }[] = [];
     for (const edge of dependent.edges) {
       const target = deps.isAutoInstallableEdge(edge) ? resolved.get(edge.packageName) : undefined;
       if (!target || target === dependent) continue;
       if (plannedScope(target) === null && !target.orForOrganization) continue;
       const shared = rowsInUse(installedRows.filter((r) =>
         r.packageName === edge.packageName && (r.status === "active" || r.status === "locked") && r.organizationId == null));
-      if (shared.length === 0 || shared.some((r) => edgeVersionViolation(edge, currentVersionOfRow(r)) === null)) continue;
+      if (shared.length === 0) {
+        if (plannedScope(target) !== null) {
+          const archived = installedRows.some((r) =>
+            r.packageName === edge.packageName && r.status === "archived" && r.organizationId == null);
+          missing.push({ packageName: target.packageName, status: archived ? "archived" : "missing" });
+        }
+        continue;
+      }
+      if (shared.some((r) => edgeVersionViolation(edge, currentVersionOfRow(r)) === null)) continue;
       // Only the update of the platform's own installation satisfies the extension.
       if (target.orForOrganization) {
         delete target.orForOrganization;
@@ -1210,6 +1221,9 @@ export async function planDependencyInstall(
         `${edge.packageName} is already installed at ${currentVersionOfRow(inUse)}, but ` +
           `${dependent.packageName} needs it at ${target.version} — refusing to silently change an installed version.`,
       );
+    }
+    if (missing.length > 0) {
+      throw new DependencyPlanError("REQUIRED_MISSING", requiredMissingMessage(dependent.packageName, missing));
     }
   }
 

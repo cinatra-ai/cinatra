@@ -173,8 +173,15 @@ describe("cinatra#2696 — resolveMemberRowOwnership (the rule, in isolation)", 
 });
 
 describe("cinatra#2696 — the planner encodes the rule", () => {
-  it("MIXED CLOSURE: workspace root + workspace non-agent deps + org-anchored agent dep", async () => {
-    const plan = await planDependencyInstall(
+  // An agent is installed for one organization, and an extension of the workspace is never
+  // bound to it, so without a shared installation of the agent it would stay without one.
+  const missingAgent = {
+    code: "REQUIRED_MISSING",
+    message: expect.stringContaining(`Cannot install ${ROOT} — it requires ${AGENT_DEP} (missing), which `),
+  };
+
+  it("MIXED CLOSURE: workspace root + workspace non-agent deps + a missing agent dep is refused", async () => {
+    const change = planDependencyInstall(
       {
         root: { packageName: ROOT, version: "1.0.0" },
         orgId: "org-1",
@@ -184,17 +191,7 @@ describe("cinatra#2696 — the planner encodes the rule", () => {
       makeDeps(MIXED_REGISTRY),
     );
 
-    const byName = new Map(plan.ordered.map((m) => [m.packageName, m]));
-    expect(byName.get(ROOT)!.rowOwnership).toEqual({
-      ownerLevel: "workspace",
-      ownerId: PLATFORM_OWNER_SENTINEL,
-      organizationId: null,
-    });
-    expect(byName.get(ARTIFACT_DEP)!.rowOwnership).toEqual(WORKSPACE);
-    expect(byName.get(SKILL_DEP)!.rowOwnership).toEqual(WORKSPACE);
-    expect(byName.get(AGENT_DEP)!.rowOwnership).toEqual(defaultRowOwnership("org-1"));
-    // The topo contract is untouched: dependencies first, root last.
-    expect(plan.ordered.at(-1)!.packageName).toBe(ROOT);
+    await expect(change).rejects.toMatchObject(missingAgent);
   });
 
   it("REGRESSION: the SAME closure at an ORGANIZATION target plans every member org-anchored", async () => {
@@ -213,10 +210,34 @@ describe("cinatra#2696 — the planner encodes the rule", () => {
     }
   });
 
-  it("an ORG-ANCHORED agent dep already installed IN THAT ORG is recognized as already-installed", async () => {
-    // The agent dep lives at the installer's org. The workspace root resolves on
-    // the org-NULL ladder; only a member-scoped conflict basis can see this row.
-    const plan = await planDependencyInstall(
+  it("an archived shared installation of the agent does not serve the workspace root, and the sentence says so", async () => {
+    const archived = { ...row(AGENT_DEP, "4.0.0", { ownerLevel: "workspace" }), status: "archived" } as InstalledExtension;
+    await expect(
+      planDependencyInstall(
+        { root: { packageName: ROOT, version: "1.0.0" }, orgId: "org-1", rowOwnership: WORKSPACE, closure: null },
+        makeDeps(MIXED_REGISTRY, [archived]),
+      ),
+    ).rejects.toMatchObject({
+      code: "REQUIRED_MISSING",
+      message: expect.stringContaining(`it requires ${AGENT_DEP} (archived), which `),
+    });
+  });
+
+  it("a workspace root that needs an agent only optionally, or beside it, is planned without the agent", async () => {
+    for (const over of [{ requirement: "optional" }, { edgeType: "peer" }] as Partial<ExtensionDependency>[]) {
+      const plan = await planDependencyInstall(
+        { root: { packageName: ROOT, version: "1.0.0" }, orgId: "org-1", rowOwnership: WORKSPACE, closure: null },
+        makeDeps({
+          ...MIXED_REGISTRY,
+          [ROOT]: { ...MIXED_REGISTRY[ROOT]!, dependencies: [{ ...edge(AGENT_DEP), ...over }] },
+        }),
+      );
+      expect(plan.ordered.map((m) => m.packageName)).toEqual([ROOT]);
+    }
+  });
+
+  it("an ORG-ANCHORED agent dep installed IN THAT ORG does not serve the workspace root", async () => {
+    const change = planDependencyInstall(
       {
         root: { packageName: ROOT, version: "1.0.0" },
         orgId: "org-1",
@@ -228,10 +249,7 @@ describe("cinatra#2696 — the planner encodes the rule", () => {
       ]),
     );
 
-    const agent = plan.ordered.find((m) => m.packageName === AGENT_DEP)!;
-    expect(agent.alreadyInstalled).toBe(true);
-    // …and the non-agent members are unaffected.
-    expect(plan.ordered.find((m) => m.packageName === ARTIFACT_DEP)!.alreadyInstalled).toBe(false);
+    await expect(change).rejects.toMatchObject(missingAgent);
   });
 
   it("an org-NULL row of the AGENT dep does NOT satisfy it — the org anchor is the basis", async () => {
@@ -252,6 +270,11 @@ describe("cinatra#2696 — the planner encodes the rule", () => {
 
     const agent = plan.ordered.find((m) => m.packageName === AGENT_DEP)!;
     expect(agent.rowOwnership).toEqual(defaultRowOwnership("org-1"));
+    // The other members come for the workspace, dependencies first and the root last.
+    for (const name of [ROOT, ARTIFACT_DEP, SKILL_DEP]) {
+      expect(plan.ordered.find((m) => m.packageName === name)!.rowOwnership, name).toEqual(WORKSPACE);
+    }
+    expect(plan.ordered.at(-1)!.packageName).toBe(ROOT);
   });
 
   it("a workspace NON-agent dep already installed at the WORKSPACE anchor is already-installed", async () => {
@@ -268,6 +291,7 @@ describe("cinatra#2696 — the planner encodes the rule", () => {
           ownerLevel: "workspace",
           ownerId: PLATFORM_OWNER_SENTINEL,
         }),
+        row(AGENT_DEP, "4.0.0", { organizationId: null, ownerLevel: "platform" }),
       ]),
     );
 

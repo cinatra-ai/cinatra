@@ -151,6 +151,7 @@ describe("cinatra#2696 — the dispatcher writes the row at the THREADED anchor"
     // `organization_id`, so the org alone no longer identifies the row.
     expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ws-artifact", null, "1.0.0", {
       ownerLevel: "workspace",
+      installedRowId: written.id,
     });
   });
 
@@ -190,7 +191,7 @@ describe("cinatra#2696 — the dispatcher writes the row at the THREADED anchor"
       ownerId: "org-1",
       organizationId: "org-1",
     });
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/org-artifact", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/org-artifact", "org-1", "1.0.0", { installedRowId: written.id });
   });
 
   it("REGRESSION: an actor with NO active org still writes the platform anchor", async () => {

@@ -38,6 +38,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 // itself stays behind its existing dynamic imports.
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
+import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
 
 // ---------------------------------------------------------------------------
 // ActiveDependentError: thrown when an active dependent
@@ -988,6 +989,9 @@ async function syncCanonicalManifestInstall(
     if (op === "update" && !existing.some((r) => r.status === "active" || r.status === "locked")) {
       throw new Error(`the installation of ${packageName} to be updated is no longer there`);
     }
+    // A version installed beside the default one is not the installation this one works on.
+    const defaults = existing.filter((r) => r.isDefault !== false);
+    const own = defaults.length > 0 ? defaults : existing;
     if (existing.length > 0) {
       // Re-activate any archived rows (locked rows are left as-is; transition
       // refuses them). Track the re-activated row: archive tore down the package's
@@ -996,7 +1000,10 @@ async function syncCanonicalManifestInstall(
       // status. The activate path is idempotent + does not re-record a new
       // version's provenance (it re-runs the SRI-checked materialize against the
       // already-finalized digest + hot-activates).
-      let reactivatedArchivedRow: { id: string; source: unknown } | null = null;
+      let reactivatedArchivedRow: Pick<InstalledExtension, "id" | "source"> | null = null;
+      // A bundled connector is not installed from anywhere: the host picks the row in use.
+      const toActivate = (row: Pick<InstalledExtension, "id" | "source">) =>
+        KINDS_USING_ACTIVATE_HOOK.has(kind) && isStaticBundleAnchorSource(row.source) ? null : row.id;
       // A supplied install carries its own bytes, so an archived row it takes over
       // names THEM from here on. With the old source left in place the pipeline
       // installed the old upload again, and a corrected package could never be
@@ -1005,7 +1012,7 @@ async function syncCanonicalManifestInstall(
       let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
         if (row.status === "archived") {
-          if (suppliedSource) {
+          if (suppliedSource && own.includes(row)) {
             const { sourceSwitchExtension } = await import("./lifecycle-primitive");
             await sourceSwitchExtension(row.id, suppliedSource, {
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -1019,10 +1026,10 @@ async function syncCanonicalManifestInstall(
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
               reason: "dispatcher re-install",
             });
-            reactivatedArchivedRow = { id: row.id, source: row.source };
+            if (own.includes(row)) reactivatedArchivedRow = { id: row.id, source: row.source };
           } catch {
             /* locked / race — ignore */
-            await takeBack?.();
+            if (own.includes(row)) await takeBack?.();
           }
         }
       }
@@ -1033,7 +1040,7 @@ async function syncCanonicalManifestInstall(
       // recorded, journal NOT finalized) — otherwise such a row reads as healthy
       // and the re-install wrongly short-circuits it (leaving it non-anchorable).
       let broken: (typeof existing)[number] | undefined;
-      for (const r of existing) {
+      for (const r of own) {
         if (await isNonFinalizedLiveRowAware(r)) {
           broken = r;
           break;
@@ -1052,7 +1059,7 @@ async function syncCanonicalManifestInstall(
         return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: true, takeBack };
       }
       if (reactivatedArchivedRow) {
-        return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: false };
+        return { needsPipeline: true, rowId: toActivate(reactivatedArchivedRow), ownsRollback: false };
       }
       // An UPDATE of a healthy (finalized, real-provenance) live row MUST re-run
       // the pipeline to materialize the NEW version (new digest), record its new
@@ -1060,7 +1067,7 @@ async function syncCanonicalManifestInstall(
       // superseded digest). ownsRollback:false — a failed update must NEVER delete
       // the previously-working install; the hot-update path leaves the old digest
       // intact on a non-finalizing new digest.
-      const live = existing.find((r) => r.status === "active" || r.status === "locked");
+      const live = own.find((r) => r.status === "active" || r.status === "locked");
       if (op === "update" && live) {
         return { needsPipeline: true, rowId: live.id, ownsRollback: false };
       }
@@ -1080,7 +1087,7 @@ async function syncCanonicalManifestInstall(
       // is FALSE — the row is healthy + finalized, so a re-activation failure must
       // NEVER delete it (it is restorable + the boot loader is the durable path).
       if (live && KINDS_USING_ACTIVATE_HOOK.has(kind)) {
-        return { needsPipeline: true, rowId: live.id, ownsRollback: false };
+        return { needsPipeline: true, rowId: toActivate(live), ownsRollback: false };
       }
       // INSTALL of an already-finalized live row for a NON-hot-loadable kind —
       // already installed; no runtime module to re-activate. No pipeline re-run (a
@@ -1714,7 +1721,8 @@ class ExtensionRegistryImpl {
       options?.replaceInstalledRowId,
       updateTarget?.row.id,
     );
-    const boundRowId = updateTarget?.row.id ?? ensure.replaced?.id;
+    // Another installation of the package can stand beside this one, for example its bundled copy.
+    const boundRowId = updateTarget?.row.id ?? ensure.rowId ?? undefined;
     // cinatra#5567: a replacement names the uploaded bytes to the pipeline; the
     // row still names the installed ones.
     const activateAnchor =
@@ -1842,8 +1850,7 @@ class ExtensionRegistryImpl {
         await handler.update(ref, actor);
       } else {
         // The handler writes to the same installation as the steps before it.
-        const installedRowId = boundRowId ?? ensure.rowId;
-        await handler.install(ref, actor, installedRowId ? { ...options, installedRowId } : options);
+        await handler.install(ref, actor, boundRowId ? { ...options, installedRowId: boundRowId } : options);
       }
     } catch (err) {
       if (pipelineFinalizedBeforeHandler && ensure.rowId) {
@@ -2394,17 +2401,12 @@ class ExtensionRegistryImpl {
     // A restore re-activates the EXISTING finalized digest (no version change), so
     // `ref.version` matches the row's recorded version — pass it for consistency
     // with the install/update path (the host hook falls back to the row's version).
-    // Same narrow rule as the install/update path: the tier is forwarded only
-    // where it can change which row the host resolves — and never as a trailing
-    // `undefined`, so a restore of an org row makes the byte-identical 3-arg call.
-    const restoreAnchor =
-      orgId === null && row.ownerLevel === "workspace"
-        ? { ownerLevel: row.ownerLevel }
-        : undefined;
-    const result =
-      restoreAnchor === undefined
-        ? await fireExtensionActivate(ref.packageName, orgId, ref.version)
-        : await fireExtensionActivate(ref.packageName, orgId, ref.version, restoreAnchor);
+    // The tier is forwarded only where it can change which row the host resolves; the
+    // row is always named, so no other installation of the package is taken or written.
+    const result = await fireExtensionActivate(ref.packageName, orgId, ref.version, {
+      ...(orgId === null && row.ownerLevel === "workspace" ? { ownerLevel: row.ownerLevel } : {}),
+      installedRowId: row.id,
+    });
     // A restore must surface a re-registration failure (so the user is not told
     // "restored" when the package did not load in-process). We never roll the row
     // back — a restored healthy install stays active (the boot loader is the
