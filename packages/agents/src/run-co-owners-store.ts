@@ -13,9 +13,11 @@ import "server-only";
 // coupling to the rest of the module.
 // ---------------------------------------------------------------------------
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { getTableConfig } from "drizzle-orm/pg-core";
 
 import { db } from "./db";
+import { holdsMembershipRoleSql } from "./membership-role-sql";
 import { agentRuns, runCoOwners } from "./schema";
 
 export type RunCoOwnerRecord = {
@@ -87,4 +89,49 @@ export async function clearRunRunBy(runId: string): Promise<void> {
     .update(agentRuns)
     .set({ runBy: null })
     .where(eq(agentRuns.id, runId));
+}
+
+/**
+ * Carry grants held in both lists by current members of the run's organization. Each list
+ * keeps its own grantor.
+ *
+ * ONE STATEMENT reads the lists as they stood when it began and writes both copies. It holds
+ * the membership rows until it commits and passes over one whose removal is under way, as the
+ * notice does (./run-wait-notifier). No lock outlives it. It locks no row of the schedule's
+ * lists: a removal there never waits.
+ */
+export async function carryCoOwnersToScheduledRun({
+  scheduleRunId,
+  runId,
+  orgId,
+}: {
+  scheduleRunId: string;
+  runId: string;
+  orgId: string;
+}): Promise<void> {
+  try {
+    const shared = sql`${sql.identifier(getTableConfig(runCoOwners).schema ?? "cinatra")}.extension_co_owners`;
+    await db.execute(sql`
+      WITH carried AS MATERIALIZED (
+        SELECT own.user_id, own.granted_by AS own_by, shared.granted_by AS shared_by
+        FROM ${runCoOwners} own
+        JOIN ${shared} shared
+          ON shared.resource_kind = 'agent_run'
+          AND shared.resource_id = own.run_id AND shared.user_id = own.user_id
+        JOIN public."member" org_member
+          ON org_member."organizationId" = ${orgId} AND org_member."userId" = own.user_id
+          AND ${sql.raw(holdsMembershipRoleSql("org_member.role"))}
+        WHERE own.run_id = ${scheduleRunId}
+        FOR KEY SHARE OF org_member SKIP LOCKED
+      ), own_copy AS (
+        INSERT INTO ${runCoOwners} (run_id, user_id, granted_by)
+        SELECT ${runId}, user_id, own_by FROM carried
+        ON CONFLICT DO NOTHING
+      )
+      INSERT INTO ${shared} (resource_kind, resource_id, user_id, granted_by)
+      SELECT 'agent_run', ${runId}, user_id, shared_by FROM carried
+      ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`);
+  } catch {
+    console.warn(`[trigger-release] Could not carry co-owners from run ${scheduleRunId} to run ${runId}`);
+  }
 }
