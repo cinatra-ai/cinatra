@@ -184,6 +184,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
       timeouts: { handshakeMs: 2_000, callMs: 60 },
     });
     await expect(
@@ -219,6 +220,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
     await dispatch({ name: "artifact_review_gates_list", args: {} });
 
@@ -263,6 +265,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
     await dispatch({ name: "artifact_review_gates_list", args: {} });
 
@@ -274,6 +277,8 @@ describe("the scripted turn's self-MCP transport", () => {
     });
     expect(actor?.parentJti).toBe(WIDGET_PRINCIPAL.parentTokenJti);
     expect(actor?.turnRunId).toBe(TURN_RUN_ID);
+    // The assistant that answers the turn rides beside them (cinatra#7915).
+    expect(actor?.assistant).toBe("assistant-1");
     // The per-turn nonce stays a fresh audit handle and is NOT either seal —
     // mistaking the nonce for the binding is the defect #2687 closed.
     expect(actor?.jti).not.toBe(TURN_RUN_ID);
@@ -293,6 +298,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
     await dispatch({ name: "artifact_review_gates_list", args: {} });
     const sent = (server.recorded[0]?.authorization ?? "").replace(/^Bearer\s+/, "");
@@ -334,6 +340,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: { ...WIDGET_PRINCIPAL, lifecycleRead: false },
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
     await dispatch({ name: "artifact_review_gates_list", args: {} });
     const actor = verifyWidgetMcpActorToken({
@@ -360,6 +367,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
       onDispatched: (text) => dispatched.push(text),
     });
     const toolCalls: string[] = [];

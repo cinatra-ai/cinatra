@@ -145,11 +145,11 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 The rule scans host files except client files and first-party endpoint files.
 Text is a string literal or a template without substitutions.
 An identifier or property named `instanceUrl`, `serverUrl` or `siteUrl` always
-counts as an address, however declared. Calling `replace`, `replaceAll`, `trim`
-or `trimEnd` on an address keeps it an address. Property and method reads use
+counts as an address, however declared. Calling `replace`, `replaceAll`, `trim`,
+`trimEnd` or `slice` on an address keeps it an address. Property and method reads use
 dot notation or brackets containing text.
 
-Stage 3 also follows these values in the same file. It reads no types.
+The rule also follows these values in the same file.
 
 - A helper call counts if its first argument is an address and its function
   or method name starts with `trim`, `strip`, `normalize`, `normalise`,
@@ -157,11 +157,25 @@ Stage 3 also follows these values in the same file. It reads no types.
 - For `??` and `||`, only the left operand decides.
 - Reading `origin` or `pathname` from any address gives another address.
   This includes reads from a saved field, a helper result or a local constant.
+- `new URL(address)` with one argument gives an address (stage 5).
 - For other names, the compiler resolves each use to a declaration in one file.
-  The rule follows a plain `const name = initializer` only when the initializer
-  is an address as described above, including another such constant. Cycles
-  stop the read. A `+` chain or template does not supply an address. The rule
-  still checks the join where the constant is declared.
+  The name counts if one of the values that the file gives it is an address as
+  described above. Stage 5 reads these values: the initializer of a `const`, `let`
+  or `var`, each value set later with `=`, the default of a parameter, and the
+  argument at its place in each call of the function in the same file. The function
+  is a declaration or the value of a variable, and the call uses its plain name; or
+  the function is called where it stands, such as `(function open(base) { … })(siteUrl)`.
+  Values that depend on each other in a circle stop the read.
+- A name taken out of an address counts, such as `const { origin } = new URL(siteUrl)`
+  or `const { root } = parseRoot(siteUrl)`, also later with
+  `({ root } = parseRoot(siteUrl))`, with another name or with a default (stage 5).
+  Parts of a URL that are no address do not count: `host`, `hostname`, `port`,
+  `protocol`, `search`, `searchParams`, `hash`, `username` and `password`.
+- A property with the name of an address counts also when it is taken out under another
+  name, such as `const { siteUrl: base } = row` (stage 5).
+- A `+` chain or a template is an address only if it holds addresses and no text,
+  such as origin and path name (stage 5). With added text it is none, because the
+  path would be incomplete. The rule still checks the join where it stands.
 
 Parentheses and type wrappers (`as`, `satisfies`, angle-bracket assertions and
 non-null assertions) around an expression do not change it.
@@ -173,6 +187,13 @@ The examples assume core serves only `/api/a2a`.
 | Local constant | `const base = serverUrl; new URL("/kites/view", base)` | `const base = other; new URL("/kites/view", base)` |
 | `origin` | `parseHttpUrl(siteUrl).origin + "/kites/view"` | `parseHttpUrl(other).origin + "/kites/view"` |
 | `pathname` | `siteUrl["pathname"] + "/kites/view"` | `other["pathname"] + "/kites/view"` |
+| Parsed URL | `new URL(siteUrl).origin + "/kites/view"` | `new URL(other).origin + "/kites/view"` |
+| Parameter | `function open(base) { return base + "/kites/view" }`, called as `open(siteUrl)` | the same function, called as `open(other)` |
+| Value set later | `let base; base = siteUrl; base + "/kites/view"` | `let base; base = other; base + "/kites/view"` |
+| Named part set later | `let root; ({ root } = parseRoot(siteUrl)); root + "/kites/view"` | the same with `parseRoot(other)` |
+| Function called where it stands | `(function open(base) { return base + "/kites/view" })(siteUrl)` | the same, called with `(other)` |
+| Origin and path name | `const base = url.origin + url.pathname; base + "/kites/view"`, if `url` is an address | `const base = siteUrl + "/api/a2a"; base + "/kites/view"` |
+| Origin and path name in the join | `` `${url.origin}${url.pathname}/kites/view` ``, also with `+`, if `url` is an address | the same, if `url` is no address |
 
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
@@ -200,6 +221,9 @@ No recorded path starts with one of them.
 Every template is checked independently against A, even at the start of an excluded chain.
 B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
+In A–C, the plain name of a `const` counts as its text if this file declares the
+`const` with a written text (stage 5): `const VIEW = "/kites/view"`, then
+`siteUrl + VIEW`. A `let`, a value that is put together and an import do not count so.
 
 A and B require the added text to start with `/`. C resolves the first argument
 against `http://core.invalid/` and keeps only same-origin results. The URL class
@@ -232,19 +256,34 @@ D does not know what a text of this form means. In a table it also refuses:
 A file that needs such a table goes on the list `first-party-endpoint-files` with
 its reason. No file on main needs this.
 
+The name of an address counts for all its uses. A parameter that gets an address
+in one call and another value in a second call counts as an address.
+
 The check treats a page or route file inside a Next.js private folder (a folder
 whose name starts with an underscore) as a served route. This can exempt a path
 that core does not serve.
 
 ### Not read, next stage
 
-- `new URL(address)` with or without additional arguments, including reads of
-  its `origin` or `pathname`. No code in core joins a path to such a URL today.
-- `href`, `toString()` and other URL parts such as `hostname`.
+- `new URL(address, base)` with a second argument as an address.
+- Every comparison: of a path name or an address with a path (`===`, `startsWith`, `endsWith`,
+  `includes`), of two origins, a `case` of a `switch`, and a regular expression. One regular
+  expression on main cuts `/mcp` from the end of a path name
+  (`src/lib/external-mcp-registry.ts`).
+- A path in a plain constant that no address is near. Three such constants on main hold
+  the path of the WordPress adapter's server, `/mcp/mcp-adapter-default-server`:
+  `DEFAULT_SERVER_REST_PATH` (`src/lib/connector-instance-server-store.ts`),
+  `DEFAULT_ADAPTER_SERVER_REST_PATH`
+  (`src/lib/connector-instance-site-inventory-contract.ts`) and `WP_MCP_ADAPTER_ROUTE`
+  (`src/lib/wordpress-mcp-connection.ts`). Paths of core's own services stand in the
+  same form, so the form alone does not tell them apart.
+- `href`, `toString()` and other URL parts such as `hostname`, also an address that is
+  put together from `protocol` and `host`.
+- A choice between two values before the path, such as `url.pathname === "/" ? "" : url.pathname`.
 - Uses of a constant made by appending a path, query, fragment or suffix to
   an address with `+` or a template. This includes uses through a helper.
 - Tagged templates.
-- A `+` chain beginning with a template with substitutions, in any position.
+- A `+` chain beginning with a template that holds substitutions and text, in any position.
 - The operands of a right-side addition as part of the outer path.
 - The contents of substitutions after the address in A, or in path templates in B and C.
 - `new globalThis.URL` or any constructor expression other than the identifier
@@ -256,21 +295,32 @@ that core does not serve.
 - Shorthand, spread and method properties in D, and a path there that is not a
   text or has one segment only.
 - The columns of database tables.
-- Parameters and return values under other names. The rule does not inspect
-  a helper's body to decide what its call returns.
-- Values assigned to `let` or `var`, and declarations in other files.
-- Pathname and origin comparisons.
-- Address field names outside the three listed above.
+- Return values of functions other than the helpers above. The rule does not inspect
+  a function's body to decide what its call returns.
+- A part of a helper result read with a dot, other than `origin` and `pathname`
+  (`parseRoot(siteUrl).root`), and text methods on an address other than `replace`,
+  `replaceAll`, `trim`, `trimEnd` and `slice`, such as `split` or `toLowerCase`.
+- Arguments of a method, of a constructor, of `call`, `apply` and `bind`, of a function
+  called from another file, of a function handed to another call (`rows.map((base) => …)`)
+  or set later with `=`, and spread arguments.
+- Names taken out of a list (`[base] = …`), out of an object inside another object, in
+  a parameter or in a loop; the variable of a loop. In a loop, a property with the name of
+  an address still counts.
+- The value of a second `var` declaration of the same name.
+- Assignments other than `=`, and a value held in a property, such as `this.base = siteUrl`
+  or `url.pathname = "/kites/view"`. A property with the name of an address still counts.
+- An address given by `?:`, `&&`, `await` or the right side of `??` and `||`.
+- A join made by a method, such as `concat` or `join`.
+- Declarations in other files, a path in an imported constant included.
+- Address names outside the three listed above, such as those that a record type or a
+  database table declares.
 
-These paths remain in core. This stage does not find them.
+These paths remain in core. They stand in comparisons, so this stage does not find them.
 
-| File | Function or constant | Path |
+| File | Function | Path |
 |---|---|---|
 | `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
 | `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/index.php` |
-| `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/wp-json` |
-| `src/lib/external-mcp-registry.ts` | `normalizeTwentyInstanceUrl` | `/mcp` |
-| `src/lib/external-mcp-registry.ts` | `probeTwentyKey` | `/rest/companies` |
 
 ## Repository scripts (`fixed-outside-host-in-script`)
 

@@ -28,7 +28,8 @@ import "server-only";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { Main } from "@/components/layout/main";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -149,9 +150,9 @@ function ReadinessAlertsSection({ nodes }: { nodes: SubAgentNodeData[] }) {
   return (
     <div className="flex flex-col gap-2">
       {hintNodes.map((node) => (
-        <Alert key={node.packageName} variant="default">
+        <StatusAlert key={node.packageName}>
           <AlertDescription>{node.readinessHint}</AlertDescription>
-        </Alert>
+        </StatusAlert>
       ))}
     </div>
   );

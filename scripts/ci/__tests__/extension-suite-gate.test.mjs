@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import nodeTopLevelReporter, {
   classifyPackage,
@@ -54,6 +54,7 @@ import nodeTopLevelReporter, {
 // The rule of the connector conformance caller (cinatra#3828) is reached by name through the namespace,
 // so that a gate without it fails an assertion in each case and not at the import.
 import * as gate from "../extension-suite-gate.mjs";
+import { makeOneCommitCheckout, withRecordedFetchLimits, withStalledGit } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 // The `yaml` package is a root dependency only from cinatra#3828 on: it is loaded here and not by a
 // static import, so that this file loads on a tree without it and the cases fail an assertion there.
@@ -2573,3 +2574,47 @@ describe("readWorkflowFilesAtPin — the workflow files of a pack at its pinned 
 
 // The rule over the packs, its recorded list and its run in the gate process are tested in
 // extension-conformance-callers.test.mjs.
+
+describe("fetchCoreCommit — a fetch that runs into its time limit", () => {
+  const checkout = () => makeOneCommitCheckout({ base: { "a.json": { a: 1 } }, head: { "a.json": { a: 2 } } });
+  const sha = "1".repeat(40);
+
+  it("is ended with SIGTERM at the limit, on both attempts, and a lock of another process stays", async () => {
+    const f = checkout();
+    try {
+      const lock = path.join(f.root, ".git", "shallow.lock");
+      fs.writeFileSync(lock, "another process");
+      let stalled;
+      const limits = await withRecordedFetchLimits(vi, async () => {
+        const reloaded = await import("../extension-suite-gate.mjs");
+        stalled = withStalledGit(() => reloaded.fetchCoreCommit({ repoRoot: f.root, sha, env: {}, timeoutMs: 3_210 }));
+      });
+      const { result, lines } = stalled;
+      expect(limits).toEqual([3_210, 3_210]);
+      expect(lines).toEqual(["fetch", "TERM", "fetch", "TERM"]);
+      expect(result).toMatchObject({ ok: false });
+      expect(fs.readFileSync(lock, "utf8")).toBe("another process");
+    } finally {
+      f.cleanup();
+    }
+  }, 90_000);
+
+  it("takes its limit from the floor base guard's constant when none is given", async () => {
+    const f = checkout();
+    vi.doMock("../../audit/lib/floor-base-guard.mjs", async (original) => ({ ...(await original()), FETCH_TIMEOUT_MS: 2_345 }));
+    try {
+      let stalled;
+      const limits = await withRecordedFetchLimits(vi, async () => {
+        const reloaded = await import("../extension-suite-gate.mjs");
+        stalled = withStalledGit(() => reloaded.fetchCoreCommit({ repoRoot: f.root, sha, env: {} }));
+      });
+      const { result, lines } = stalled;
+      expect(limits).toEqual([2_345, 2_345]);
+      expect(lines).toEqual(["fetch", "TERM", "fetch", "TERM"]);
+      expect(result).toMatchObject({ ok: false });
+    } finally {
+      vi.doUnmock("../../audit/lib/floor-base-guard.mjs");
+      f.cleanup();
+    }
+  }, 90_000);
+});

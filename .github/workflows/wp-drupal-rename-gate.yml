@@ -82,4 +82,4 @@ jobs:
     # protection, 2026-09-15). Requiring that context means dropping this
     # guard again, or moving the path condition inside the reusable gate.
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.changes.outputs.rename == 'true' }}
-    uses: cinatra-ai/ci/.github/workflows/wp-drupal-rename-gate.yml@8f5b5cd906800b6d575a7841b9c4e71f6616a3cc # v0.1.4-next.8f5b5cd
+    uses: cinatra-ai/ci/.github/workflows/wp-drupal-rename-gate.yml@9cabaf2a7480001c2563dc42b03d40f2468b53ce # v0.1.4-next.9cabaf2

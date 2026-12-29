@@ -35,6 +35,7 @@ import {
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
+  findActivatedLlmProviderDeclarationPackage,
   findSkillDeliveryTransportDeclaration,
   type SkillDeliveryTransportDeclaration,
 } from "@cinatra-ai/agents/llm-provider-policy";
@@ -60,18 +61,24 @@ export function getLlmProviderSurface(providerId: string): LlmProviderSurface | 
 }
 
 /**
- * The EXTENSION PACKAGE that registered one provider's surface, or null when
- * absent (S5, cinatra#2390). This is how host code addresses a provider's
+ * The EXTENSION PACKAGE that owns one provider (S5, cinatra#2390): the only one
+ * that registers its surface, and the only active one that declares it. Null when
+ * it is absent or when the two do not name one same package (cinatra#5115). A
+ * caller asks once and goes on with the name: asked again, the answer can be
+ * another one. This is how host code addresses a provider's
  * connector through the installed-extension dispatch WITHOUT ever naming a
  * concrete package (the core→extension instance-coupling ban): the registering
  * package identity comes off the LIVE capability registration, so it follows
  * renames and third-party providers for free.
  */
 export function getLlmProviderSurfacePackageName(providerId: string): string | null {
-  const provider = resolveCapabilityProviders(LLM_PROVIDER_SURFACE_CAPABILITY).find(
-    (p) => isLlmProviderSurface(p.impl) && p.impl.providerId === providerId,
+  const registering = new Set(
+    resolveCapabilityProviders(LLM_PROVIDER_SURFACE_CAPABILITY)
+      .filter((p) => isLlmProviderSurface(p.impl) && p.impl.providerId === providerId)
+      .map((p) => p.packageName),
   );
-  return provider?.packageName ?? null;
+  const declaring = findActivatedLlmProviderDeclarationPackage(providerId);
+  return registering.size === 1 && declaring !== undefined && registering.has(declaring) ? declaring : null;
 }
 
 /** Fail-loud variant for actions that cannot proceed without the provider. */

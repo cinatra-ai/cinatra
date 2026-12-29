@@ -239,8 +239,10 @@ describe("dead child-process cancellation subsystem removed (cinatra#849 finding
     expect(surface.registerBackgroundJobChildProcess).toBeUndefined();
     expect(surface.unregisterBackgroundJobChildProcess).toBeUndefined();
     expect(surface.enqueueChildJob).toBeUndefined();
-    // The live AbortController-based cancellation surface is retained.
+    // Cancelling takes a job that has not started out of the queue. No job
+    // registers to be stopped while it runs, so that surface is gone too.
     expect(typeof surface.cancelBackgroundJob).toBe("function");
-    expect(typeof surface.registerBackgroundJobAbortController).toBe("function");
+    expect(surface.registerBackgroundJobAbortController).toBeUndefined();
+    expect(surface.unregisterBackgroundJobAbortController).toBeUndefined();
   });
 });
