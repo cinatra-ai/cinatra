@@ -6,8 +6,8 @@
 // PURE, AND ALONE IN THIS MODULE ON PURPOSE. The closed-set rule is read by the
 // fill road AND by the turn that names the screen's rows to the assistant, and
 // the second of those must not drag the window store into its module graph for
-// one projection. Its one import is the zone list the Timezone field itself
-// offers, a module that imports nothing.
+// one projection. Its one import is the question whether a word is a time
+// zone, which the Timezone field asks too, from a module that imports nothing.
 //
 // THE DEFECT THIS REPAIRS. The closed set used to be read from the interrupt's
 // own `properties`, and for a SETUP-LOOP screen those are not the controls the
@@ -37,7 +37,7 @@
 // of the screen.
 // ---------------------------------------------------------------------------
 
-import { readSupportedTimezones } from "@cinatra-ai/agents/trigger-timezone";
+import { isTimezone } from "@cinatra-ai/agents/trigger-timezone";
 
 /**
  * Keys no fill may ever write, whatever the schema says.
@@ -221,18 +221,6 @@ export const LOCAL_DATE_TIME_FORMAT = "local-date-time";
 const LOCAL_DATE_TIME_SPELLING =
   /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/;
 
-let ianaZones: Set<string> | null | undefined;
-function isIanaTimezone(value: string): boolean {
-  if (ianaZones === undefined) {
-    const zones = readSupportedTimezones();
-    // A runtime that cannot list the zones cannot contradict one either; the
-    // control's own list is the browser's, and refusing every value here would
-    // take the timezone row away rather than keep it honest.
-    ianaZones = zones && new Set(zones);
-  }
-  return ianaZones === null ? value.trim() !== "" : ianaZones.has(value);
-}
-
 /**
  * The value as the control would HOLD it, where the row says how it is written.
  *
@@ -297,7 +285,7 @@ function valueFitsRow(row: Record<string, unknown> | null, value: unknown): bool
   }
   if (row.type === "string") {
     if (typeof value !== "string") return false;
-    if (row.format === IANA_TIMEZONE_FORMAT) return isIanaTimezone(value);
+    if (row.format === IANA_TIMEZONE_FORMAT) return isTimezone(value);
     if (row.format === LOCAL_DATE_TIME_FORMAT) {
       // THE VALUE MUST ALREADY BE THE ONE THE BOX HOLDS. `normalizeForRow` ran
       // first and returned the caller's own string unchanged when it could not

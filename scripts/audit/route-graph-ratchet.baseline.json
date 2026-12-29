@@ -29,8 +29,8 @@
     "/chat": {
       "from": 1459,
       "to": 1462,
-      "reason": "Issue 6981 (the schedule card takes only a real time zone). The card in the chat, packages/agents/src/schedule-proposal-card.tsx, draws the Timezone field of the scheduling step in place of a text field. So packages/agents/src/timezone-field.tsx and the stock list it draws, src/components/ui/combobox.tsx, join the route. The card and the assistant's fill of the scheduling form (src/lib/lifecycle/bound-screen-controls.ts) read one list of zones, packages/agents/src/trigger-timezone.ts, a small module without an import. These three modules join the route and none leaves it. Each is imported by its own path, not through an index file, and the route walk follows dynamic imports, so no import form keeps them off. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 37ac2385: 1462, +3 over the main ceiling of 1459, and 1459 or less with the imports of the three taken out.",
-      "pr": 0
+      "reason": "Issue 6981 (the schedule card takes only a real time zone). The card in the chat, packages/agents/src/schedule-proposal-card.tsx, draws the Timezone field of the scheduling step in place of a text field. So packages/agents/src/timezone-field.tsx and the stock list it draws, src/components/ui/combobox.tsx, join the route. The card and the assistant's fill of the scheduling form (src/lib/lifecycle/bound-screen-controls.ts) ask one module what a time zone is, packages/agents/src/trigger-timezone.ts, a small module without an import. These three modules join the route and none leaves it. Each is imported by its own path, not through an index file, and the route walk follows dynamic imports, so no import form keeps them off. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 37ac2385: 1462, +3 over the main ceiling of 1459, and 1459 or less with the imports of the three taken out.",
+      "pr": 8552
     },
     "/sign-in": {
       "from": 165,

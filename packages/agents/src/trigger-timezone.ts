@@ -12,9 +12,9 @@
  * The invariant belongs in ONE place, not re-argued at each call site:
  *
  *   THE VALUE HANDED TO THE CONTROL IS ALWAYS A MEMBER OF THE OPTION LIST
- *   RENDERED BENEATH IT, UNLESS IT IS NO TIME ZONE AT ALL.
+ *   RENDERED BENEATH IT, UNLESS IT IS NO NAME BY `isTimezone`.
  *
- * A bound value the platform does not take is still shown in the closed field,
+ * A bound value that is no such name is still shown in the closed field,
  * so a person sees what the schedule says, but it is not offered as a choice
  * (cinatra#6981).
  *
@@ -90,7 +90,7 @@ export function resolveTimezoneField(input: {
   // that is the invariant, stated as construction rather than as a check. A
   // word that is no zone does not join: nobody may pick it.
   const options = [
-    ...new Set(isTakenByPlatform(value) ? [...offered, value] : offered),
+    ...new Set(isTimezone(value) ? [...offered, value] : offered),
   ].sort();
 
   return {
@@ -129,13 +129,30 @@ const NAMES_A_PLATFORM_LEAVES_OUT = [
   "Pacific/Pohnpei",
 ];
 
+/** Does the platform take this name, and in this case, as far as it tells? */
 function isTakenByPlatform(timezone: string): boolean {
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
-    return true;
+    const zone = new Intl.DateTimeFormat("en-US", { timeZone: timezone }).resolvedOptions().timeZone;
+    return zone === timezone || zone.toLowerCase() !== timezone.toLowerCase();
   } catch {
     return false;
   }
+}
+
+/**
+ * Is this the name of a time zone? The one answer for the field and for what the
+ * assistant places in it. A name of the list is one. A platform takes more than its
+ * list, and only "Area/Place" of that is a name: it reads BST as Dhaka, and takes
+ * +01:00 and names in any case.
+ */
+export function isTimezone(timezone: string): boolean {
+  const listed = readSupportedTimezones() ?? NAMES_A_PLATFORM_LEAVES_OUT.filter(isTakenByPlatform);
+  if (listed.includes(timezone)) return true;
+  return (
+    /^[A-Z]\w*(\/[A-Z][\w+-]*)+$/.test(timezone) &&
+    isTakenByPlatform(timezone) &&
+    !listed.some((name) => name.toLowerCase() === timezone.toLowerCase())
+  );
 }
 
 /**

@@ -80,3 +80,13 @@ it("Enter on a zone typed in full takes it, and the next one saves it (#6981)", 
   await enter(input);
   await waitFor(() => expect(saved()).toEqual(["Europe/Lisbon"]));
 });
+
+it("Enter that ends the input of a character changes nothing (#6981)", async () => {
+  const input = step();
+  type(input, "Nowhere");
+  await screen.findByText("No time zone matches that search.");
+  // The browser takes this press itself and sends no form.
+  expect(fireEvent.keyDown(input, { key: "Enter", keyCode: 229, isComposing: true })).toBe(true);
+  expect(input.value).toBe("Nowhere");
+  expect(saved()).toEqual([]);
+});

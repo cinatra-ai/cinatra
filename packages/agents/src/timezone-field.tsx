@@ -94,6 +94,8 @@ export function TimezoneField({
   };
   const onKeyDown = (event: KeyboardEvent) => {
     // Enter would send the form around the field. A marked entry of the list is still picked: the list does that after this.
+    // 229 is a key that an input method takes, such as the Enter that ends a character. The list reads it the same way.
+    if (event.keyCode === 229) return;
     if (event.key !== "Enter" || text === field.value) return;
     event.preventDefault();
     settleText();
