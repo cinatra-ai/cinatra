@@ -109,9 +109,9 @@ test("unsupported hops, downgrades, and unknown services exit fail-closed 3", ()
   }
 });
 
-test("the matrix classifies no Plane service for a path to take", () => {
+test("the matrix classifies no Plane and no Twenty service for a path to take", () => {
   const ids = loadUpgradeMatrix().services.map((s) => s.id);
-  assert.deepEqual(ids.filter((id) => id.startsWith("plane-")), []);
+  assert.deepEqual(ids.filter((id) => /^(plane|twenty)-/.test(id)), []);
 });
 
 test("a matrix-revision skew is fail-closed (exit 3), never acted on", () => {
