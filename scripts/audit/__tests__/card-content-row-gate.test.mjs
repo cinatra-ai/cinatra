@@ -140,6 +140,12 @@ const OWN_QUERY = "(.answer | fromjson) | .review.targets[0].artifactId";
 /** review > wrap > check > read > send: the read at the approved address, and what its row shows. */
 const notice = ({ asked = review, nodes = [], template, query = REVIEWED, outputs = {}, read = readOf(), rows = BODY, says, edges = [...ADDRESS, SHOWN] } = {}) =>
   flow([asked, wrap(template), extract("check", { artifactId: query, ...outputs }), read, ...nodes, send(rows, says)], edges);
+/** The approved read, these steps behind it, and what the row shows of them. */
+const passed = (nodes, edges, rows) => notice({ nodes, rows, edges: [...ADDRESS, ...edges] });
+const mix = node("PluginTemplateNode", "mix", { template: "Text: {{ text }}" });
+const title = extract("title", { title: "split(\"\\n\")[0]" });
+/** A model step. */
+const model = (beside) => node("ApiNode", "model", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: { user: "{{ text }}" }, ...beside });
 /** Two items read at once: `references` in place of `artifactId`, and the list of what the read answers. */
 const several = (references, extra = [], outputs) =>
   notice({ outputs, read: readOf({ references, objectType: "@example-org/notice-artifact:notice" }), rows: TEXTS, edges: [...ADDRESS, ...extra, "read.contents > send.body"] });
@@ -183,6 +189,14 @@ describe("a row that repeats the approved item", () => {
     ["one of three ways into the text of the extract step", notice({ edges: [...TO_CHECK.slice(0, -1), "start.first > check.text", TO_CHECK.at(-1), "start.last > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     ["one of three ways into the answer in the template", notice({ edges: [`start.first > wrap.${STEP.answer}`, TO_CHECK[0], `start.last > wrap.${STEP.answer}`, ...ADDRESS.slice(1), SHOWN] })],
     ["the steps of a sub-flow", inside(notice())],
+    ["the text in a template with words of its own", passed([mix], ["read.text > mix.text", "mix.output > send.body"])],
+    ["a value an extract step takes out of the text", passed([title], ["read.text > title.text", "title.title > send.body"])],
+    ["the text by a template and an extract step", passed([mix, title], ["read.text > mix.text", "mix.output > title.text", "title.title > send.body"])],
+    ["the text with its own address and revision in one template", passed([mix], ["read.text > mix.text", "read.artifactId > mix.id", "read.representationRevisionId > mix.revision", "mix.output > send.body"])],
+    ["the texts of two approved items in one template", passed([call("again", "artifact_content_read"), mix], ["check.artifactId > again.artifactId", "read.text > mix.text", "again.text > mix.more", "mix.output > send.body"])],
+    ["the text as one of two ways into the template", passed([mix], ["start.note > mix.text", "read.text > mix.text", "mix.output > send.body"])],
+    ["the text by a step that also takes its own answer", passed([mix], ["read.text > mix.text", "mix.output > mix.text", "mix.output > send.body"])],
+    ["a list an extract step makes of the text", passed([title], ["read.text > title.text", "title.title > send.body"], TEXTS)],
     ["the second row of the step", notice({ rows: [{ label: "To", input: "to" }, ...BODY], edges: [...ADDRESS, "start.to > send.to", SHOWN] })],
     ["an address from an output with a name of its own", notice({ query: OWN_QUERY, outputs: { picked: REVIEWED }, edges: [...TO_CHECK, "check.picked > read.artifactId", SHOWN] })],
     ["an address in an input with a name of its own, with other spaces around it", notice({ read: readOf({ ...ONE, artifactId: " {{item}} " }), edges: [...TO_CHECK, "check.artifactId > read.item", "start.id > read.artifactId", SHOWN] })],
@@ -220,6 +234,13 @@ describe("a row that does not repeat it", () => {
     ["a template that mixes the text with a start value", notice({
       nodes: [node("PluginTemplateNode", "mix", { template: "{{ text }} for {{ to }}" })], edges: [...ADDRESS, "read.text > mix.text", "start.destination > mix.to", "mix.output > send.body"],
     }), saw],
+    ["an extract step behind such a template", passed([mix, title], ["read.text > mix.text", "start.destination > mix.to", "mix.output > title.text", "title.title > send.body"]), saw],
+    ["a template that takes the address of the item and not its text", passed([mix], ["read.artifactId > mix.text", "mix.output > send.body"]), saw],
+    ["a template that takes only a start value", passed([mix], ["start.note > mix.text", "mix.output > send.body"]), saw],
+    ["a template that takes nothing", passed([node("PluginTemplateNode", "mix", { template: "Draft" })], ["mix.output > send.body"]), saw],
+    ["a step that takes only its own answer", passed([mix], ["mix.output > mix.text", "mix.output > send.body"]), saw],
+    ["the answer of a model step that takes the text and a start value", passed([model()], ["read.text > model.text", "start.language > model.language", "model.answer > send.body"]), saw],
+    ["what a publishing step answers that takes only the text", passed([model({ metadata: { cinatra: { publishes: true } } })], ["read.text > model.text", "model.address > send.body"]), saw],
   ])("passes: %s", async (_what, oas, seen) => {
     const r = await check(makeRoot({ oas }));
     expect(r.ok, text(r)).toBe(true);
@@ -274,6 +295,10 @@ describe("a content read in another form", () => {
     ["a batch of another item as text, its revision from the answer", several(BESIDE, ["start.id > read.other", "check.revision > read.revision"], { revision: REVIEWED })],
     ["a batch beside an address", notice({ read: readOf({ ...ONE, references: "{{ references }}" }) })],
     ["a list row over the text of the approved item", notice({ rows: TEXTS }), 1],
+    ["the answer of a model step that takes only the text", passed([model()], ["read.text > model.text", "model.answer > send.body"]), 1],
+    ["a template behind such a model step", passed([model(), mix], ["read.text > model.text", "model.answer > mix.text", "mix.output > send.body"]), 1],
+    ["a template that takes the approved text and the text of another read", passed([call("again", "artifact_content_read"), mix], ["start.id > again.artifactId", "read.text > mix.text", "again.text > mix.more", "mix.output > send.body"]), 1],
+    ["a template behind a read of an address from a start value", notice({ nodes: [mix], edges: [...TO_CHECK, "start.id > read.artifactId", "read.text > mix.text", "mix.output > send.body"] })],
     ["a text row over the output `contents` of the approved read", notice({ edges: [...ADDRESS, "read.contents > send.body"] }), 1],
   ])("is named and not judged: %s", async (_what, oas, approvedReads = 0) => {
     const r = await check(makeRoot({ oas }));

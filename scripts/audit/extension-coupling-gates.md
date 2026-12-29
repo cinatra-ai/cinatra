@@ -2548,7 +2548,7 @@ only shrink. It was empty when the check landed.
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
   another base).
 
-## An agent's confirmation rows do not repeat the approved item (cinatra#7511, first stage)
+## An agent's confirmation rows do not repeat the approved item (cinatra#7511, second stage)
 
 Core puts the approved item on the confirmation card. An agent whose run has a
 review does not show the text of that item a second time in a row of its own.
@@ -2564,7 +2564,13 @@ may only shrink.
   product reads them:
   - a row of kind text, also without a kind, in `metadata.cinatra.publishRows` of
     a step that declares `publishes: true`. Its input takes the output `text` of a
-    content read, with no step between;
+    content read, straight or by steps that pass it on. Behind such a step a row of
+    kind list is read too;
+  - a step that passes it on: a template step or an extract step that takes that
+    text and nothing else. Every input of it that a data edge fills takes the text,
+    another output of a content read, or the output of a step that takes only these;
+    of an input that several edges fill, one is enough. What the step puts out
+    counts as the text of the item, whatever its template or query makes of it;
   - that read: a passthrough step whose `data` is an object with the tool
     `artifact_content_read`, no `references`, and an `artifactId` that is one
     placeholder and nothing else but spaces around it;
@@ -2577,9 +2583,13 @@ may only shrink.
     below); its new step is added to that file when it gives the address of the
     approved item.
 - **What is a finding.** Such a row. The agent removes it.
-- **Named and not judged.** A text or list row that takes `text` or `contents`
-  straight from a content read in another form is listed on the run as "not read
-  in this stage" and does not fail: an address from an extract step with another
+- **Named and not judged.** A text or list row whose text takes its way through a
+  step of another kind that takes nothing else, for example a model step or a
+  sub-flow. A publishing step is none of these: it answers what it did. A list row
+  straight over the text. And a text or list row that takes `text` or `contents`,
+  straight or by steps that pass it on, from a content read in another form. Each is
+  listed on the run as "not read in this stage" and does not fail. The other forms are
+  an address from an extract step with another
   query or another template, also one that differs in a space, or from another step
   or a start value; an answer that takes another way into the extract step; an
   `artifactId` that is more than one placeholder or is written
@@ -2592,8 +2602,9 @@ may only shrink.
   part, or whose `data` is a text that is no JSON object with these marks in it, for
   example one with `{% if %}`, one with a `}}` inside an expression, or one that is
   a single placeholder: it is no content read here, its row is not named, and
-  a recorded item of it counts as gone. A text that passes another step on its way to the
-  row. A step that is written into the list `nodes` itself, where the product's
+  a recorded item of it counts as gone. A value that a step
+  makes of the item's text together with something else. A text that goes into a
+  sub-flow, where a step inside shows it. A step that is written into the list `nodes` itself, where the product's
   own walk does not go. A text the agent files as an item in the same run, and
   the record of an
   item (`artifacts_get`). A flow without a list of data edges, though the run

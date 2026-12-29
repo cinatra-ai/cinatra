@@ -1,5 +1,5 @@
 /**
- * Confirmation card row check (cinatra#7511, check 1, first stage; epic cinatra#5056).
+ * Confirmation card row check (cinatra#7511, check 1, second stage; epic cinatra#5056).
  *
  * THE RULE. Core puts the approved item on the confirmation card. An agent whose run has
  * a review does not show the text of that item a second time in a row of its own.
@@ -12,7 +12,13 @@
  *     (`readArtifactReviewTargetsInput`).
  *   - THE ROW: an entry of kind text (also without a kind) in `metadata.cinatra.publishRows`
  *     of a step that declares `publishes: true`, whose input takes the output `text` of a
- *     content read, with no step between.
+ *     content read, straight or by steps that pass it on.
+ *   - A STEP THAT PASSES IT ON: a template step or an extract step that takes that text and
+ *     nothing else, so every input of it that an edge fills takes the output `text` of such
+ *     a read, another output of a content read, or the output of a step that takes only
+ *     these. What it puts out counts as the text of the item, whatever its template or query
+ *     makes of it: neither is parsed. Of an input that several edges fill, one is enough.
+ *     Behind such a step a row of kind list is judged too.
  *   - THE READ: a passthrough step whose `data` is an object with the tool
  *     `artifact_content_read`, no `references`, and an `artifactId` that is one placeholder
  *     `{{ name }}` and nothing else but spaces around it.
@@ -26,9 +32,12 @@
  *     list of them gives none, though the run connects it by equal names.
  * Such a row is a finding.
  *
- * NOT READ IN THIS STAGE (each is a note for the next one). A text or list row that takes
- * `text` or `contents` straight from any other content read is named on the run as "not
- * read in this stage" and does not fail: an address from an extract step with another query
+ * NOT READ IN THIS STAGE (each is a note for the next one). A text that takes its way
+ * through a step of any other kind that takes nothing else, for example a model step or a
+ * sub-flow, is named on the run as "not read in this stage" and does not fail; a publishing
+ * step is none of these, it answers what it did. So is a list row straight over the text,
+ * and a text or list row that takes `text` or `contents`, straight or by steps that pass it
+ * on, from any other content read: an address from an extract step with another query
  * or another template, also one that differs in a space, or from another step or a start
  * value; an answer that takes another way into the extract step; an `artifactId` that is more than one placeholder or is written out; a batch
  * (`references`); `data` that is written as text. Whether a step is a content read is
@@ -36,8 +45,10 @@
  * rendered is read with a mark in place of each `{{ }}`, up to its first `}}`. Not seen at
  * all: a step whose `tool` is a template itself, whole or in part, or whose text is no JSON
  * object with these marks in it (one with `{% if %}`, one with a `}}` inside an expression,
- * one that is a single placeholder); a step that is written into the list `nodes` itself, where the product's own walk does not go; a text
- * that passes another step on its way to the row; a text the agent files as an item in the
+ * one that is a single placeholder); a step that is written into the list `nodes` itself, where the product's own walk does not go; a value
+ * that a step makes of the item's text together with something else, the title or the address
+ * of the item from its record included; a text that goes into a sub-flow, where a step inside
+ * shows it; a text the agent files as an item in the
  * same run (`artifact_materialize`, `contentFrom`); the record of an item
  * (`artifacts_get`); rows of kind artifacts, and agents without a review of their own.
  *
@@ -115,6 +126,13 @@ function addressInput({ data }) {
   return /^\{\{\s*(\w+)\s*\}\}$/.exec(data.input.artifactId.trim())?.[1];
 }
 
+/** What an edge carries: the text of an approved item; a text of an item this stage does not judge; an output of a content read beside the text. */
+const APPROVED = "approved text";
+const OTHER = "other text";
+const BESIDE = "beside the text";
+/** The steps that make a value of what they take and ask nobody. */
+const PASSES_ON = ["PluginTemplateNode", "PluginExtractNode"];
+
 /** The text and list rows a publishing step declares. */
 function rowsOf(step) {
   const cinatra = step.metadata?.cinatra;
@@ -142,15 +160,36 @@ export function judgeDocument(product, document) {
       ({ query, template, answer }) =>
         source.output_values?.[output] === query && into(source, "text").some(({ source: text }) => text.template === template && into(text, answer).some((edge) => isReview(edge.source))),
     );
-  const reads = [...steps.keys()].filter(isContentRead);
-  const approvedReads = new Set(reads.filter((step) => into(step, addressInput(step)).some(givesAddress)));
+  const reads = new Set([...steps.keys()].filter(isContentRead));
+  const approvedReads = new Set([...reads].filter((step) => into(step, addressInput(step)).some(givesAddress)));
+
+  /** What an edge carries: one of the three above, or undefined when it is, or may be, something else. `behind` are the steps the way came by. */
+  const holdsOf = ({ source, output }, behind = []) => {
+    if (reads.has(source)) {
+      if (output === "text" && approvedReads.has(source)) return APPROVED;
+      return ["text", "contents"].includes(output) ? OTHER : BESIDE;
+    }
+    const taken = edges.filter((edge) => edge.destination === source);
+    if (behind.includes(source) || taken.length === 0 || source.metadata?.cinatra?.publishes === true) return undefined;
+    const inputs = [...new Set(taken.map((edge) => edge.input))].map((input) => {
+      const ways = into(source, input).map((edge) => holdsOf(edge, [...behind, source]));
+      return [APPROVED, OTHER, BESIDE].find((what) => ways.includes(what));
+    });
+    if (inputs.includes(undefined)) return undefined;
+    if (inputs.includes(OTHER)) return OTHER;
+    if (!inputs.includes(APPROVED)) return BESIDE;
+    return PASSES_ON.includes(source.component_type) ? APPROVED : OTHER;
+  };
 
   const rows = [];
   for (const [step, id] of steps) {
     for (const row of rowsOf(step)) {
-      const from = into(step, row.input).filter(({ source, output }) => reads.includes(source) && ["text", "contents"].includes(output));
-      const repeats = (edge) => row.kind !== "list" && edge.output === "text" && approvedReads.has(edge.source);
-      rows.push({ step: id, input: row.input, repeats: from.some(repeats), notRead: from.length > 0 && !from.some(repeats) });
+      const ways = into(step, row.input).map((edge) => {
+        const holds = holdsOf(edge);
+        // A list row straight over a text is no form the agents write.
+        return row.kind === "list" && holds === APPROVED && reads.has(edge.source) ? OTHER : holds;
+      });
+      rows.push({ step: id, input: row.input, repeats: ways.includes(APPROVED), notRead: !ways.includes(APPROVED) && ways.includes(OTHER) });
     }
   }
   return { rows, approvedReads: approvedReads.size };
@@ -214,7 +253,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (fresh.length) lines.push(`${TAG} FAIL  a pinned agent shows the approved item's text in a row of its own (core puts the item on the card; remove the row):`, ...fresh.map((i) => `  + ${i}  ${found.get(i)}`));
   if (stale.length) lines.push(`${TAG} FAIL  recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
   if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i}  ${found.get(i)}`));
-  if (otherForms.length) lines.push(`${TAG} not read in this stage (the row takes its text from a content read in another form; not judged):`, ...otherForms.map((i) => `  ? ${i}`));
+  if (otherForms.length) lines.push(`${TAG} not read in this stage (the row takes its text from a content read in another form, or by a step of another kind; not judged):`, ...otherForms.map((i) => `  ? ${i}`));
   if (notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${notRead.join(", ")}; their recorded items are not judged.`);
   ok &&= fresh.length + stale.length === 0;
   const summary = `${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read, ${counts.agentsJudged} of them with a review; ${counts.approvedReads} read(s) of an approved item, ${counts.rowsRead} text or list row(s); ${found.size} of them repeat the item, ${recorded.length} of them recorded; ${otherForms.length} not read in this stage.`;
