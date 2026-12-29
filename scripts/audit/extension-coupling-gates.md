@@ -548,8 +548,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      installation refuses in `cinatra/oas.json` of a package of kind `agent`,
      as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
      text and the parsed document; `flow.catch-node-or-reserved-name`
-     (OAS-RUNTIME-018) reads every component. The install roads call the same
-     functions (`packages/extensions/check/src/agent-flow.mjs`) and refuse.
+     (OAS-RUNTIME-018) reads every component; `flow.visible-input-not-asked`
+     (visible_input_setup_omission) reads the inputs and the start step of the
+     root flow. The install roads call the same functions
+     (`packages/extensions/check/src/agent-flow.mjs` and
+     `agent-flow-inputs.mjs`) and refuse.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
