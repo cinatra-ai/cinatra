@@ -19,6 +19,13 @@ vi.mock("@/lib/auth", () => ({
   ensureInitialAdminBootstrap: async () => undefined,
   ensureDefaultOrganizationMembership: async () => undefined,
 }));
+// Each dashboard request also lists the person's artifacts, through the synchronous
+// reader that starts a thread per read: most of this file's time. The fixture has no
+// artifacts and the runs do not depend on them, so this one read is answered here.
+vi.mock("@/lib/objects-store", async (original) => ({
+  ...(await original<typeof import("@/lib/objects-store")>()),
+  listObjectsByFilter: () => [],
+}));
 
 const base = process.env.SUPABASE_DB_URL ?? "";
 const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" && !isPlaceholderDbUrl(base);
@@ -78,14 +85,6 @@ async function seed(db: Client) {
     CREATE TABLE cinatra.project_access (project_id text, role text, principal_level text,
       principal_id text, principal_user_id text, principal_team_id text, principal_org_id text);
     CREATE TABLE cinatra.project_co_owners (project_id text, user_id text);
-    -- The web route also lists visible artifacts from the object store.
-    CREATE TABLE cinatra.objects (
-      id text, type text, parent_id text, parent_type text, data jsonb,
-      created_at timestamptz, updated_at timestamptz, created_by text, org_id text,
-      source text, run_id text, agent_id text, package_version text, agent_spec_version text,
-      version integer, deleted_at timestamptz, owner_level text, owner_id text,
-      visibility text, project_id text
-    );
     CREATE TABLE cinatra.agent_templates (id text, name text, agent_auth_policy text);
     CREATE TABLE cinatra.agent_runs (${columns(agentRuns)});
     CREATE TABLE cinatra.extension_co_owners (${columns(extensionCoOwners)});
@@ -229,8 +228,6 @@ describe.skipIf(!enabled)("dashboard run access", () => {
     await db.connect();
     try {
       await seed(db);
-      // The fixture owns the schema. Keep the object store from bootstrapping the full app.
-      vi.stubGlobal("__cinatraPostgresSchemaInitialized", true);
     } finally {
       await db.end();
     }

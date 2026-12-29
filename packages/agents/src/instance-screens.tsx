@@ -2269,7 +2269,8 @@ export async function SetupScreen({
   const runReviewSlot = run ? await readRunReviewSlot(run.id) : null;
   const initialReviewGate = run
     ? {
-        ref: runReviewSlot?.reviewTaskId
+        // After "Allow" the end of the run is drawn, not the review decided before it (cinatra#7954).
+        ref: runReviewSlot?.reviewTaskId && !runReviewSlot.endedAfterAllow
           ? encodeLifecycleGateRef({
               runId: run.id,
               reviewTaskId: runReviewSlot.reviewTaskId,
@@ -4273,7 +4274,7 @@ export async function TriggerScreen({
       */}
       {finishedNotice ? (
         <div
-          className="soft-panel rounded-card mb-4 flex flex-col items-start gap-2 p-4"
+          className="soft-panel rounded-2xl mb-4 flex flex-col items-start gap-2 p-4"
           data-run-finished-notice=""
         >
           <h2 className="text-sm font-semibold text-foreground">

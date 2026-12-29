@@ -60,7 +60,7 @@ from any RSC or server action.
 | File | Purpose |
 |---|---|
 | `src/mcp/handlers.ts` | All `projects_*`, `project_access_*`, `project_agent_template_bindings_*` handlers. Authz: `enforceResourceAccess` + `assertProjectGrantRole`. |
-| `src/mcp/registry.ts` | MCP registry; stamps `actor.projectGrants` from session via `resolveActorRoleExtensionFromSession`. |
+| `src/mcp/registry.ts` | MCP registry; stamps the rights of the caller, `actor.projectGrants` included, via `resolveCallerRights`. |
 | `src/mcp/schemas.ts` | Zod schemas (strict). `ownerLevel`/`ownerId` are NOT on `projects_update`; there is no `projectsDeleteSchema`. |
 | `src/index.ts` | Public surface — exports `handlers` (for in-process server-action wrappers) + `createProjectsModule` (for host wiring). |
 | `src/integration/module.ts` | Host registration for the project primitives in the MCP runtime. |
@@ -108,8 +108,8 @@ Every handler receives a `PrimitiveActorContext` with `userId`,
 `organizationId`, `roles`, `teamRoles`, AND **`projectGrants`** (the project
 access axis). The canonical helper for converting a Better Auth session into
 this shape is `actorFromSession()` in `@/lib/authz/build-actor-context`;
-for handlers reached via MCP the registry stamps it via
-`resolveActorRoleExtensionFromSession`. Anonymous actors (`userId: null`)
+for handlers reached via MCP the registry stamps the rights of the caller via
+`resolveCallerRights` (`@cinatra-ai/agents/frame-role-hints`). Anonymous actors (`userId: null`)
 are rejected at the MCP boundary.
 
 ## Validation

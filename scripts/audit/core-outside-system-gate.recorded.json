@@ -1,7 +1,7 @@
 {
   "note": "The vendor SDKs on main when the check landed (cinatra#5059), each with its manifest and the issue that removes it. This list only shrinks: a new entry fails against the base branch. When the dependency goes, its entry goes. fixed-outside-host-in-call: the core network calls with a fixed outside URL on main when the host rule landed, one entry per file and name (the const that holds the URL, else the enclosing function), each with the issue that removes it. The same rules apply. fixed-outside-host-in-call-stage: the stage of the host rule the check reads; a base with a lower stage is the change that introduces the stage, and its host entries are not compared on that run. fixed-outside-host-in-script: the same for a call in scripts/ (cinatra#7425).",
   "dependencies": [],
-  "connected-address-path-stage": 3,
+  "connected-address-path-stage": 5,
   "connected-address-path": [
     {
       "file": "src/lib/assistant-remote-target.ts",
@@ -14,6 +14,42 @@
       "name": "buildWordPressAdminEditUrl",
       "path": "/wp-admin/post.php",
       "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/connect-provisioning.ts",
+      "name": "CLIENT_CALLBACK_CONTRACT",
+      "path": "/admin/config/services/cinatra/connect/callback",
+      "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/connect-provisioning.ts",
+      "name": "CLIENT_CALLBACK_CONTRACT",
+      "path": "/wp-admin/admin-post.php",
+      "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/drupal-mcp-connection.ts",
+      "name": "resolveDrupalMcpServerUrl",
+      "path": "/_mcp_tools",
+      "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/external-mcp-registry.ts",
+      "name": "canonicalizeMcpEndpointUrl",
+      "path": "/wp-json",
+      "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/external-mcp-registry.ts",
+      "name": "normalizeTwentyInstanceUrl",
+      "path": "/mcp",
+      "issue": "cinatra#4528"
+    },
+    {
+      "file": "src/lib/external-mcp-registry.ts",
+      "name": "probeTwentyKey",
+      "path": "/rest/companies",
+      "issue": "cinatra#4528"
     },
     {
       "file": "src/lib/wordpress-mcp-connection.ts",
@@ -46,11 +82,6 @@
       "file": "packages/llm/src/tools/anthropic-custom-skills-client.ts",
       "name": "ANTHROPIC_API_BASE",
       "issue": "cinatra#5117"
-    },
-    {
-      "file": "packages/metric-cost-api/src/litellm-sync.ts",
-      "name": "LITELLM_PRICES_URL",
-      "issue": "cinatra#5066"
     },
     {
       "file": "src/app/configuration/mcp/llm-access/test/route.ts",

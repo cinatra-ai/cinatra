@@ -20,7 +20,7 @@ import {
   isGuardedExtensionLoader,
 } from "../extension-load-guard";
 
-const PKG = "@cinatra-ai/media-feeds-connector";
+const PKG = "@example/feed-source-connector";
 const SPEC = `${PKG}/mcp-module`;
 
 function nodeNotFound(message: string, code = "ERR_MODULE_NOT_FOUND"): Error {
@@ -70,7 +70,7 @@ describe("isAbsentModuleError", () => {
     expect(
       isAbsentModuleError(
         nodeNotFound(
-          `Cannot find module '/app/extensions/cinatra-ai/media-feeds-connector/src/mcp/module.ts' imported from /app/src/lib/generated/extensions.server.ts`,
+          `Cannot find module '/app/extensions/example/feed-source-connector/src/mcp/module.ts' imported from /app/src/lib/generated/extensions.server.ts`,
         ),
         PKG,
       ),
@@ -105,7 +105,7 @@ describe("isAbsentModuleError", () => {
     expect(
       isAbsentModuleError(
         nodeNotFound(
-          `Cannot find package 'left-pad' imported from /app/extensions/cinatra-ai/media-feeds-connector/src/index.ts`,
+          `Cannot find package 'left-pad' imported from /app/extensions/example/feed-source-connector/src/index.ts`,
         ),
         PKG,
       ),
@@ -116,7 +116,7 @@ describe("isAbsentModuleError", () => {
     expect(
       isAbsentModuleError(
         nodeNotFound(
-          `Package subpath './x' is not defined by "exports" in /app/node_modules/@cinatra-ai/other-connector/package.json`,
+          `Package subpath './x' is not defined by "exports" in /app/node_modules/@example/other-connector/package.json`,
           "ERR_PACKAGE_PATH_NOT_EXPORTED",
         ),
         PKG,

@@ -30,7 +30,8 @@
 
 import Link from "next/link";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel } from "@/components/ui/field";
 
@@ -63,14 +64,14 @@ export async function SetupAnthropicProviderStep({ keyReopened }: { keyReopened?
   const surface = getLlmProviderSurface("anthropic");
   if (!surface) {
     return (
-      <Alert>
+      <StatusAlert>
         <AlertTitle>Anthropic connector unavailable</AlertTitle>
         <AlertDescription>
           The Anthropic connector extension is not installed or active on this instance, so it
           cannot be configured here. Install/activate it (or choose a different provider) and
           reload this step.
         </AlertDescription>
-      </Alert>
+      </StatusAlert>
     );
   }
 
@@ -134,7 +135,7 @@ export async function SetupAnthropicProviderStep({ keyReopened }: { keyReopened?
               Continue action independently refuses to write anything without
               the literal consent input while the workspace opt-in does not
               already stand. */}
-          <label className="mt-4 flex items-start gap-3 rounded-card border border-line p-4 text-sm">
+          <label data-corner="box" className="mt-4 flex items-start gap-3 rounded-xl border border-line p-4 text-sm">
             <Checkbox
               name={ANTHROPIC_SETUP_CONSENT_FIELD}
               required={consentRequired}

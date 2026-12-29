@@ -171,12 +171,12 @@ describe("scripted widget turn — the lifecycle pull", () => {
     expect(s.text.join("")).toContain(UAT_SENTINEL);
   });
 
-  it("keeps the CONTENT-EDITOR stand-in unchanged for an edit instruction", async () => {
+  it("composes no call for an edit request, dispatcher or not", async () => {
     const s = sink();
     const callSelfMcpTool = vi.fn(async () => JSON.stringify({ refs: [] }));
 
     await runScriptedWidgetAssistantTurn({
-      instructions: "Shorten the headline on this page",
+      instructions: "Please rewrite the title to be punchier.",
       assistantHandle: "wordpress",
       callSelfMcpTool,
       onText: s.onText,
@@ -184,10 +184,12 @@ describe("scripted widget turn — the lifecycle pull", () => {
       onToolResult: s.onToolResult,
     });
 
-    // No lifecycle word in the instruction ⇒ the pull never fires and the twelve
-    // existing WP/Drupal scenarios are byte-unaffected by this extension.
+    // No lifecycle word in the instruction ⇒ the pull never fires, and there is
+    // no tool that edits a page to name.
     expect(callSelfMcpTool).not.toHaveBeenCalled();
-    expect(s.calls.map((c) => c.name)).toEqual(["wordpress_content_editor_run"]);
+    expect(s.calls).toEqual([]);
+    expect(s.results).toEqual([]);
+    expect(s.text.join("")).toContain(UAT_SENTINEL);
   });
 });
 
@@ -314,17 +316,17 @@ describe("scripted widget turn — the agent-run reference", () => {
     expect(s.calls.map((c) => c.name)).not.toContain(SCRIPTED_AGENT_RUN_TOOL);
   });
 
-  it("the CMS stand-in still wins for an ordinary edit, and the pull still wins over both", async () => {
-    // The twelve UAT scenarios say "rewrite the title" and name no run: unchanged.
+  it("composes no call for an ordinary edit, and the pull still wins over a named run", async () => {
     const edit = sink();
     await runScriptedWidgetAssistantTurn({
-      instructions: "Please rewrite the title",
+      instructions: "Please add a short summary.",
       assistantHandle: "wordpress",
       onText: edit.onText,
       onToolCall: edit.onToolCall,
       onToolResult: edit.onToolResult,
     });
-    expect(edit.calls.map((c) => c.name)).toEqual(["wordpress_content_editor_run"]);
+    expect(edit.calls).toEqual([]);
+    expect(edit.results).toEqual([]);
 
     // A turn that is BOTH a lifecycle question and names a run is a lifecycle
     // question — the narrower reading, and the one with a dispatcher behind it.
