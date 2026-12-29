@@ -16,14 +16,16 @@
  * The capability ids of the project tools (PROJECT_IDS) also count when they are written out as a string.
  * packages/sdk-extensions declares the contracts and is not read. A declaration of a table of
  * PROJECT_TABLES counts too, as `table <name>`; a further one in the same file as `table <name> #2`
- * (cinatra#8001).
+ * (cinatra#8001). So does a type, an interface, a class or a drizzle table for tasks (TASK_NAMES with one of
+ * TASK_FIELDS), as `task fields <name>`, and each place that declares an operation of TASK_OPERATIONS or takes
+ * one out of an object, as `operation <name>`.
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
  * with a kind and a reason. `recorded`: files on main where core writes itself, each with the issue
  * that removes it. An import that is not listed fails; a listed import that is gone fails until its
  * entry is corrected. Against the base branch (lib/floor-base-guard.mjs, CORE_OUTWARD_WRITE_BASE,
- * else the pull request's base) a new `recorded` import fails; a table's record is no growth only when
- * the base file declares it, whatever the base's list says. Text: core-outward-write-gate.md.
+ * else the pull request's base) a new `recorded` import fails; the record of a table, of task fields or of an
+ * operation is no growth only when the base file holds it, whatever the base's list says. Text: core-outward-write-gate.md.
  *
  * WHERE IT RUNS. In the root vitest suite through scripts/audit/__tests__/core-outward-write-gate.test.mjs,
  * and with `node scripts/audit/core-outward-write-gate.mjs` (`--census` prints every import found).
@@ -109,6 +111,11 @@ export const PROJECT_NAMES = Object.freeze({
 export const PROJECT_IDS = Object.freeze(["pm-provider", "pm-work-store"]);
 /** The tables core keeps for a connected project tool (cinatra#8001), by their name in the database. */
 export const PROJECT_TABLES = Object.freeze(["agent_run_pm_links", "project_instances", "project_leases", "project_dispatch_attempts"]);
+/** A type, an interface, a class or a drizzle table is one for tasks when it has one of TASK_NAMES and one of TASK_FIELDS; `due_date` is read as `dueDate`. */
+export const TASK_NAMES = Object.freeze(["title", "name"]);
+export const TASK_FIELDS = Object.freeze(["dueDate", "dueAt", "dueOn", "deadline", "startDate", "assignee", "assignees", "assigneeId", "assigneeIds", "dependsOn"]);
+/** The operations on tasks of the SDK's contracts for project tools. */
+export const TASK_OPERATIONS = Object.freeze(["createWorkItem", "updateWorkItem", "closeWorkItem", "getWorkItem", "getWorkItemByKey", "listWorkItems", "upsertTriggerTask", "readTriggerTask", "deleteTriggerTask"]);
 /**
  * The members that change a connected site, of the client that manages its connection. Everything else on that
  * client, and the whole client of a Drupal site, changes only what core keeps about the connection. Both types
@@ -127,8 +134,51 @@ function numbered(names) {
     return count.get(name) === 1 ? name : `${name} #${count.get(name)}`;
   });
 }
-const isTableImport = (name) => name.startsWith("table ");
+const isTaskPlace = (name) => /^(task fields|operation) /.test(name);
+/** A place that is read from the file's own source, not from an import: the base's source says whether it is new. */
+const isOwnPlace = (name) => name.startsWith("table ") || isTaskPlace(name);
 const tableImports = (declared) => numbered(declared.filter((t) => PROJECT_TABLES.includes(t.name)).map((t) => `table ${t.name}`));
+const camel = (name) => name.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+const nameText = (n) => (n && (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) ? n.text : undefined);
+const forTasks = (names) => TASK_NAMES.some((n) => names.includes(n)) && TASK_FIELDS.some((n) => names.includes(n));
+/** The name of the closest declaration around a type. */
+function nameAround(n) {
+  for (let up = n; up; up = up.parent) if (nameText(up.name)) return up.name.text;
+  return "without a name";
+}
+/** The columns of a drizzle table: each key, and the database name its column is given (`text("due_date")`). */
+function columnNames(columns) {
+  let body = columns;
+  if (body && ts.isArrowFunction(body)) body = ts.isBlock(body.body) ? body.body.statements.find(ts.isReturnStatement)?.expression : body.body;
+  while (body && ts.isParenthesizedExpression(body)) body = body.expression;
+  if (!body || !ts.isObjectLiteralExpression(body)) return [];
+  return body.properties.flatMap((p) => {
+    let call = p.initializer; // `text("a").notNull()`: the innermost call makes the column
+    while (call && ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && ts.isCallExpression(call.expression.expression)) call = call.expression.expression;
+    return [nameText(p.name), call && ts.isCallExpression(call) ? nameText(call.arguments[0]) : undefined].filter(Boolean).map(camel);
+  });
+}
+const DECLARES = [ts.isFunctionDeclaration, ts.isFunctionExpression, ts.isVariableDeclaration, ts.isMethodDeclaration, ts.isMethodSignature, ts.isPropertyDeclaration, ts.isPropertySignature, ts.isPropertyAssignment, ts.isShorthandPropertyAssignment, ts.isGetAccessorDeclaration, ts.isPropertyAccessExpression];
+/** The operation a node declares or takes out of an object. */
+function operationAt(n) {
+  const name = DECLARES.some((is) => is(n)) ? nameText(n.name)
+    : ts.isElementAccessExpression(n) ? nameText(n.argumentExpression)
+    : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) ? nameText(n.propertyName ?? n.name) : undefined;
+  return TASK_OPERATIONS.includes(name) ? name : undefined;
+}
+/** What a file has of its own for the tasks of a project tool: `task fields <name>`, `operation <name>` (cinatra#8001). */
+function taskPlaces({ file, text }) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
+  const tables = drizzleDeclaredTables({ file, text }).map((t) => `${t.name} ${t.line}`);
+  const places = [];
+  walk(sf, (n) => {
+    if ((ts.isTypeLiteralNode(n) || ts.isInterfaceDeclaration(n) || ts.isClassLike(n)) && forTasks(n.members.map((m) => camel(nameText(m.name) ?? "")))) places.push(`task fields ${nameAround(n)}`);
+    if (ts.isCallExpression(n) && tables.includes(`${nameText(n.arguments[0])} ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`) && forTasks(columnNames(n.arguments[1]))) places.push(`task fields ${n.arguments[0].text}`);
+    const operation = operationAt(n);
+    if (operation) places.push(`operation ${operation}`);
+  });
+  return numbered(places);
+}
 const NAMED = { ...CONTRACTS, ...PROJECT_NAMES, ...WRITERS };
 
 const walk = (node, visit) => { visit(node); ts.forEachChild(node, (c) => walk(c, visit)); };
@@ -309,6 +359,12 @@ export function scan(repoRoot = REPO_ROOT) {
       imports.push(`${file} ${name}`);
     }
   }
+  for (const file of read) {
+    for (const name of taskPlaces({ file, text: source(file).text })) {
+      project.add(name);
+      imports.push(`${file} ${name}`);
+    }
+  }
   return { filesRead: read.length, imports, project };
 }
 
@@ -336,14 +392,14 @@ export function recordedGrowth(base, head) {
   return keysOf(head?.recorded ?? []).filter((k) => !have.has(k)).sort();
 }
 
-/** The base's list, with its table entries taken from what the base's source declares, not from the list. */
-function withBaseTables(base, head, repoRoot, ref) {
-  const listed = (base?.recorded ?? []).map((e) => ({ ...e, imports: e.imports.filter((i) => !isTableImport(i)) }));
-  const declared = head.recorded.filter((e) => e.imports.some(isTableImport)).map(({ file }) => {
+/** The base's list, with the places of a file's own taken from the base's source, not from the list. */
+function withBasePlaces(base, head, repoRoot, ref) {
+  const listed = (base?.recorded ?? []).map((e) => ({ ...e, imports: e.imports.filter((i) => !isOwnPlace(i)) }));
+  const held = head.recorded.filter((e) => e.imports.some(isOwnPlace)).map(({ file }) => {
     const read = readFileAtBase(repoRoot, ref, file);
-    return { file, imports: read.ok ? tableImports(drizzleDeclaredTables({ file, text: read.text })) : [] };
+    return { file, imports: read.ok ? [...tableImports(drizzleDeclaredTables({ file, text: read.text })), ...taskPlaces({ file, text: read.text })] : [] };
   });
-  return { ...base, recorded: [...listed, ...declared] };
+  return { ...base, recorded: [...listed, ...held] };
 }
 
 /** Run the check. Returns `{ ok, lines }`; a failure starts with `[core-outward-write] FAIL`. */
@@ -361,7 +417,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     return { ok: false, lines: [`${TAG} FAIL — the check cannot read what it needs: ${e?.message ?? e}`] };
   }
 
-  const guard = compareFloorWithBase({ gate: GATE, envVar: "CORE_OUTWARD_WRITE_BASE", floorPath: LIST_REL, headFloor: list, parse: (t, { ref }) => withBaseTables(JSON.parse(t), list, repoRoot, ref), grown: recordedGrowth, repoRoot, env });
+  const guard = compareFloorWithBase({ gate: GATE, envVar: "CORE_OUTWARD_WRITE_BASE", floorPath: LIST_REL, headFloor: list, parse: (t, { ref }) => withBasePlaces(JSON.parse(t), list, repoRoot, ref), grown: recordedGrowth, repoRoot, env });
   let guardOk = guard.ok;
   if (!guard.ok && guard.status === "unreadable" && guard.ref) {
     const notOnBase = (path) => { const r = readFileAtBase(repoRoot, guard.ref, path); return !r.ok && r.reason.includes("is not on the base"); };
@@ -374,9 +430,11 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const listed = new Set(keysOf([...list.allowed, ...list.recorded]));
   const held = new Set(found.imports);
   const unlisted = found.imports.filter((k) => !listed.has(k));
-  const isTable = (k) => isTableImport(k.slice(k.indexOf(" ") + 1));
+  const nameOf = (k) => k.slice(k.indexOf(" ") + 1);
+  const isTable = (k) => isOwnPlace(nameOf(k)) && !isTaskPlace(nameOf(k));
   fail("core declares a table of a project tool that is not on the list. A project tool keeps its own projects and tasks, and an agent works with them (cinatra#8001)", unlisted.filter(isTable).map((k) => `+ ${k}`));
-  fail("a file of core takes what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", unlisted.filter((k) => !isTable(k)).map((k) => `+ ${k}`));
+  fail(`core declares a type, a table or an operation for tasks that is not on the list (${TASK_NAMES.join(" or ")}, together with a planning field: ${TASK_FIELDS.join(", ")}; or an operation of a project tool). A project tool keeps its own projects and tasks, and an agent works with them. If the type has nothing to do with a project tool, name it to the maintainers: the list of fields is then made narrower (cinatra#8001)`, unlisted.filter((k) => isTaskPlace(nameOf(k))).map((k) => `+ ${k}`));
+  fail("a file of core takes what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", unlisted.filter((k) => !isOwnPlace(nameOf(k))).map((k) => `+ ${k}`));
   fail(`a listed import is gone (correct its entry in ${LIST_REL})`, [...listed].filter((k) => !held.has(k)).map((k) => `- ${k}`));
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
   lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — files read ${found.filesRead}, files with a watched import ${new Set(found.imports.map((k) => k.split(" ")[0])).size}; allowed ${list.allowed.length}, recorded ${list.recorded.length}. See scripts/audit/core-outward-write-gate.md (cinatra#7962).`);

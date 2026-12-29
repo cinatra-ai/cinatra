@@ -575,3 +575,90 @@ it("20 a contract that no longer declares a watched member fails", () => {
   expect(r.ok, text(r)).toBe(false);
   expect(text(r)).toContain("no longer declares `WordPressInstanceAdminClient.webhookSubscriptions.register`");
 }, 120_000);
+
+// A type for the tasks of a project tool, and a table for them, as code is normally written here (cinatra#8001).
+const TASK_TYPE = `export interface ProjectTask {\n  id: string;\n  title: string;\n  dueDate?: string | null;\n}\n`;
+const columns = (body) => `import { pgSchema, text } from "drizzle-orm/pg-core";\nconst s = pgSchema("c");\nexport const t = s.table("project_tasks", ${body});\n`;
+const TASK_TABLE = columns(`{ id: text("id").primaryKey(), title: text("title").notNull(), dueDate: text("due_date") }`);
+const FAILS = "core declares a type, a table or an operation for tasks";
+
+it("21 a type and a table for the tasks of a project tool fail", () => {
+  const r = check({ [FILE]: TASK_TYPE, "packages/agents/src/project-tasks.ts": TASK_TABLE });
+  expect(r.ok, text(r)).toBe(false);
+  expect(text(r)).toContain(FAILS);
+  expect(text(r)).toContain(`+ ${FILE} task fields ProjectTask`);
+  expect(text(r)).toContain("+ packages/agents/src/project-tasks.ts task fields project_tasks");
+  expect(text(r)).toContain("name it to the maintainers");
+}, 120_000);
+
+it("22 each written form of such a type and table is read", () => {
+  const forms = {
+    "type A = { name: string; assignee: string };": ["task fields A"],
+    "class B { title = \"\"; dueAt = null; }": ["task fields B"],
+    "export const c = (task: { title: string; deadline: string }) => task;": ["task fields task"],
+    "type D = { \"title\": string; due_date: string };": ["task fields D"],
+    "type E = { name: string; parts: { title: string; dependsOn: string[] }[] };": ["task fields parts"],
+    [columns(`{ label: text("title"), due: text("due_date") }`)]: ["task fields project_tasks"],
+    [columns(`(c) => ({ title: c.text(), assigneeId: c.text() })`)]: ["task fields project_tasks"],
+    [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks", { name: text("name"), startDate: text() });`]: ["task fields tasks"],
+  };
+  const field = ["dueOn", "assignees", "assigneeIds"].map((f) => `type T_${f} = { title: string; ${f}: string };`);
+  const files = [...Object.keys(forms), ...field];
+  const wanted = [...Object.values(forms), ["task fields T_dueOn"], ["task fields T_assignees"], ["task fields T_assigneeIds"]];
+  const all = found(Object.fromEntries(files.map((source, i) => [`src/lib/form-${i}.ts`, `${source}\nexport {};\n`])));
+  expect(files.map((_, i) => all.filter((k) => k.startsWith(`src/lib/form-${i}.ts `)).map((k) => k.slice(k.indexOf(" ") + 1)))).toEqual(wanted);
+}, 120_000);
+
+it("23 a type with a name and no planning field passes, and one with a planning field and no name", () => {
+  const right = `export interface Team { id: string; name: string; title: string; status: string }
+export type Window = { startDate: string; dueDate: string };
+export const window = { title: "Review", dueDate: "2027-01-01" };
+export type Label = { nameOfTask: string; dueDates: string[]; assigneeName: string };
+`;
+  const both = found({ [FILE]: right, "src/lib/wrong.ts": TASK_TYPE });
+  expect(both).toEqual(["src/lib/wrong.ts task fields ProjectTask"]);
+}, 120_000);
+
+const OPERATIONS = ["createWorkItem", "updateWorkItem", "closeWorkItem", "getWorkItem", "getWorkItemByKey", "listWorkItems", "upsertTriggerTask", "readTriggerTask", "deleteTriggerTask"];
+
+it("24 each operation on tasks that core declares itself counts, in each written form", () => {
+  const each = found(Object.fromEntries(OPERATIONS.map((name) => [`src/lib/${name}.ts`, `export async function ${name}() {}\n`])));
+  expect(each).toEqual(OPERATIONS.map((name) => `src/lib/${name}.ts operation ${name}`).sort());
+  const forms = ["export const readTriggerTask = async () => null;", "export type T = { readTriggerTask: () => void };", "export interface T { readTriggerTask(): void }", "export class T { readTriggerTask() {} }", "export class T { readTriggerTask = () => null; }", "export const t = { readTriggerTask: () => null };", "export const t = { readTriggerTask() {} };"];
+  const all = found(Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source])));
+  expect(all).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts operation readTriggerTask`));
+}, 120_000);
+
+it("25 each place that takes an operation out of an object counts; another name or a text does not", () => {
+  const forms = ["export const a = (s: any) => s.createWorkItem({});", "export const a = (s: any) => s?.createWorkItem;", "export const a = (s: any) => s[\"createWorkItem\"]({});", "export const a = (s: any) => { const { createWorkItem: make } = s; return make; };", "export const a = ({ createWorkItem }: any) => createWorkItem;"];
+  const right = `// createWorkItem\nexport const createWorkItems = (s: any) => [s.createItem, "createWorkItem"];\n`;
+  const all = found({ [FILE]: right, ...Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source])) });
+  expect(all).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts operation createWorkItem`));
+}, 120_000);
+
+it("26 such a place can only be recorded with its issue, each one is counted, and the count only shrinks", () => {
+  const source = `${TASK_TYPE}export const createWorkItem = () => null;\nexport const o = { createWorkItem };\n`;
+  const imports = ["task fields ProjectTask", "operation createWorkItem", "operation createWorkItem #2"];
+  const recorded = check({ [FILE]: source }, { recorded: [{ file: FILE, imports, issue: "cinatra#1" }] });
+  expect(recorded.ok, text(recorded)).toBe(true);
+  const allowed = check({ [FILE]: source }, { allowed: [{ ...ALLOWED, imports }] });
+  expect(text(allowed)).toContain("can only be recorded");
+  const gone = check({ [FILE]: TASK_TYPE }, { recorded: [{ file: FILE, imports, issue: "cinatra#1" }] });
+  expect(text(gone)).toContain(`- ${FILE} operation createWorkItem #2`);
+}, 120_000);
+
+it("27 against the base branch such a record passes only for a place the base holds", () => {
+  const record = { file: FILE, imports: ["task fields ProjectTask"], issue: "cinatra#1" };
+  const run = (baseFiles) => {
+    const f = makeFloorRepo({ base: { ...coreFiles(baseFiles), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: TASK_TYPE }, { recorded: [record] }) });
+    roots.push(f.root);
+    return gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+  };
+  const held = run({ [FILE]: TASK_TYPE });
+  expect(held.ok, text(held)).toBe(true);
+  for (const base of [{}, { [FILE]: TASK_TYPE.replace("dueDate", "created") }]) {
+    const added = run(base);
+    expect(added.ok, text(added)).toBe(false);
+    expect(text(added)).toContain("GREW");
+  }
+}, 120_000);

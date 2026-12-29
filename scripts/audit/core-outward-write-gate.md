@@ -15,8 +15,8 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 
 ## What it judges
 
-Files, by the module they import, by two written-out ids, by four table names and by two members of a
-client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+Files, by the module they import, by two written-out ids, by four table names, by the fields and the
+operations of a task, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
@@ -46,6 +46,23 @@ workspace packages.
   `project_leases` or `project_dispatch_attempts`, read with the border check's reader
   (`coreDeclaredTables`). The list holds it as `table <name>`, only under `recorded`. Each
   declaration counts: a further one of the same name in a file is `table <name> #2`.
+- **A type or a table for tasks** (`TASK_NAMES`, `TASK_FIELDS`): a type written out with its fields, an
+  interface, a class, or a table declared through drizzle that has `title` or `name` together with one
+  of the planning fields `dueDate`, `dueAt`, `dueOn`, `deadline`, `startDate`, `assignee`, `assignees`,
+  `assigneeId`, `assigneeIds`, `dependsOn`. `due_date` is read as `dueDate`. Of a table the keys of its
+  columns and their database names are read. The list holds it as `task fields <name>`, with the name of
+  the closest declaration or of the table.
+- **An operation on tasks** (`TASK_OPERATIONS`): `createWorkItem`, `updateWorkItem`, `closeWorkItem`,
+  `getWorkItem`, `getWorkItemByKey`, `listWorkItems`, `upsertTriggerTask`, `readTriggerTask` and
+  `deleteTriggerTask`, the operations of the SDK's contracts for project tools. Each place counts that
+  declares a function, a method or a member with this exact name, and each that takes it out of an
+  object (`a.b`, `a["b"]`, `const { b } = a`), whatever the type of the object. The list holds it as
+  `operation <name>`.
+
+Both stand only under `recorded`, and a further place of the same name in a file is `#2`.
+
+A type with one of these planning fields can have nothing to do with a project tool. Core has none today.
+If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
 
 A file must be on the list when it takes one of them in one of these ways:
 
@@ -78,8 +95,9 @@ imports, and its uses of a member of `MEMBERS`.
 - `allowed`: the file may hold the import. Each entry has a reason and a kind: `agent call`,
   `core function`, `administrator`, `account mail`, `hands out a client`, `reads only`.
 - `recorded`: core writes itself there today. Each entry names the issue that removes it. This part
-  may only shrink: against the base branch a new import fails. A table's record is no growth only
-  when the base file declares it that often; the base's list alone does not count for a table.
+  may only shrink: against the base branch a new import fails. The record of a table, of task fields or
+  of an operation is no growth only when the base file holds it that often; the base's list alone does
+  not count for them.
 
 An import that is not listed fails. A listed import that is gone fails until its entry is corrected.
 
@@ -109,14 +127,27 @@ Each row is one test with the same number.
 | 18 | the other members of the client, those of a Drupal site, a use as a type, a function of core's own with the same name | passes |
 | 19 | the listed file that passes the connector's call on / a further call in that file / a listed one that is gone | passes / fails / fails |
 | 20 | a contract no longer declares a watched member | fails |
+| 21 | core declares a type and a table for the tasks of a project tool | fails |
+| 22 | each written form of such a type or table | fails |
+| 23 | a type with a name and no planning field; a type with a planning field and no title or name; a value | passes |
+| 24 | core declares an operation on tasks, each of the nine and in each written form | fails |
+| 25 | core takes such an operation out of an object / another name, a comment, a text | fails / passes |
+| 26 | such places under `recorded`, each counted / under `allowed`, a record whose place is gone | passes / fails |
+| 27 | against the base branch: a record for a type the base holds / does not hold | passes / fails |
 
 ## Next stage
 
 - A name taken beside a rest element from a file in between (`const { a, ...rest } = await import("...")`,
   also with `require`) is not seen.
-- A type or a function of core's own for the tasks of a project is not seen when it uses no contract
-  of the SDK. Neither is a table for them under another name than the four, a name that is not written
-  out in the declaration, or a table made by `CREATE TABLE` text.
+- A table made by `CREATE TABLE` text is not read, neither by its name nor by its columns.
+- A type or a table for tasks with none of the planning fields, for example only an id, a title and a
+  status, is not seen. Neither is a function for tasks under a name of its own, such as
+  `createProjectTask`, when it uses no contract of the SDK and no such type.
+- `externalTaskId` is no mark of a project tool: in `packages/agents/src/a2a-actions.ts` it is the id of an
+  agent-to-agent task.
+- A type put together from other types (`A & B`, `extends`, `Pick`), a schema of a validation library
+  (`z.object({ ... })`), columns that a table takes from another object, and the migration files are not
+  read for these fields. A table whose name is not written out in the declaration is not seen.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole
   (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
   `export * from`). A name taken from it is.
