@@ -24,14 +24,10 @@ import {
   readAgentRunMessages,
   appendAgentRunMessage,
   type AgentRunStatus,
-  updateAgentTemplate,
   resolveDefaultOrgId,
-  readAgentTemplateVersions,
-  readAgentTemplateVersionById,
   diffSnapshots,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
-  setAgentTemplatePackageName,
   bulkStopAgentRuns,
   readStoppableRunIdsByTemplate,
   readAgentTemplateByPackageName,
@@ -69,6 +65,7 @@ import {
   originScopeOfPublishedAgent,
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
+  resolveAgentOasPathForPackage,
   resolveAgentOasPathForRead,
   resolveAgentRootDirForRead,
   resolveAgentOasPathForWrite,
@@ -238,7 +235,7 @@ import {
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
-import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
+import { enforceRunAccess, actorContextFromMcpRequest, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
@@ -860,6 +857,14 @@ async function handleAgentBuilderRun(
     auditStart("denied");
     return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
   }
+  // A start in a chat asks for the assistant of the turn too (cinatra#7915): the
+  // one the turn's token names, beside the person above. Nothing is written yet.
+  const { refuseAssistantAgentStart } = await import("@/lib/assistant-runtime/assistant-agent-start");
+  const assistantRefusal = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
+  if (assistantRefusal) {
+    auditStart("denied", { via: "assistant", code: assistantRefusal.code });
+    return assistantRefusal;
+  }
   if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
   // Full project binding via the canonical `requireAccess` primitive: the
@@ -1155,9 +1160,8 @@ async function handleAgentBuilderGet(
   const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
-    const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
-    const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
-    return await authorizeAgentTemplateRead(request.actor, templateId, organizationId, isAdmin);
+    const { readAgent } = await import("../agent-version-access");
+    return await readAgent(request.actor as PrimitiveActorContext, templateId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };
@@ -1494,30 +1498,18 @@ async function handleAgentBuilderUpdate(
   if (executionProvider !== undefined) patch.executionProvider = executionProvider;
   if (agentDependencies !== undefined) patch.agentDependencies = agentDependencies;
 
-  // packageName is handled separately — setAgentTemplatePackageName guards immutability.
+  // packageName is no field to change; a caller who may change the agent is told so.
   const hasPackageName = packageName !== undefined && typeof packageName === "string" && packageName.length > 0;
 
   if (Object.keys(patch).length === 0 && !hasPackageName) return { error: "No fields to update provided." };
 
   try {
-    // set packageName only when null; reject if already set.
-    if (hasPackageName) {
-      const current = await readAgentTemplateById(templateId);
-      if (!current) return { error: `Template not found: ${templateId}` };
-      if (current.packageName) {
-        return {
-          error: `packageName is immutable once assigned. Current value: '${current.packageName}'. Create a new template if you need a different package identity.`,
-        };
-      }
-      await setAgentTemplatePackageName(templateId, packageName!);
-    }
-
-    if (Object.keys(patch).length === 0) {
-      return { templateId, updated: true };
-    }
-
-    const updated = await updateAgentTemplate(templateId, patch as Parameters<typeof updateAgentTemplate>[1]);
-    if (!updated) return { error: `Template not found: ${templateId}` };
+    // The decision, the change and its version are one transaction.
+    const { updateAgentAsCaller } = await import("../agent-change");
+    const result = await updateAgentAsCaller(
+      request.actor as PrimitiveActorContext, templateId, patch, hasPackageName ? packageName : undefined);
+    if ("error" in result) return result;
+    const { updated } = result;
 
     // Mirror the create path — re-save the updated
     // template through the Objects Layer so Graphiti reflects the latest state.
@@ -1548,12 +1540,6 @@ async function handleAgentBuilderUpdate(
       // eslint-disable-next-line no-console
       console.warn("[agents] objectsClient.save failed in handleAgentBuilderUpdate:", err);
     }
-
-    await createAgentTemplateVersionIfChanged(updated, {
-      createdBy: request.actor?.userId ?? null,
-      // No changelogLine — autoChangelog will derive one based on bumpType
-      // No bumpTypeOverride — determineBumpType will classify the change
-    });
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
@@ -2266,8 +2252,10 @@ async function handleAgentBuilderExport(
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
 
   try {
-    const template = await readAgentTemplateById(templateId);
-    if (!template) return { error: `Template not found: ${templateId}` };
+    const { readAgentAsCaller } = await import("../agent-version-access");
+    const read = await readAgentAsCaller(request.actor as PrimitiveActorContext, templateId);
+    if ("error" in read) return read;
+    const template = read.done;
 
     // Exports read the canonical on-disk OAS Flow document. The DB row is a
     // derived cache (inputSchema / approvalPolicy / taskSpec are compiler
@@ -2286,8 +2274,7 @@ async function handleAgentBuilderExport(
       };
     }
 
-    const exportSlug = template.packageName.split("/").pop() ?? "";
-    const resolved = exportSlug ? resolveAgentOasPathForRead(exportSlug) : null;
+    const resolved = resolveAgentOasPathForPackage(template.packageName);
     if (resolved && "error" in resolved) return { error: `Export unavailable: ${resolved.error}` };
     if (!resolved) {
       return {
@@ -2393,11 +2380,18 @@ async function handleAgentBuilderImport(
 // agent_version_list
 // ---------------------------------------------------------------------------
 
+async function readRequestedVersions(
+  actor: PrimitiveRequest["actor"], query: import("../store-template-versions").VersionQuery,
+) {
+  const { readVersions } = await import("../agent-version-access");
+  return readVersions(actor as import("@cinatra-ai/mcp-client").PrimitiveActorContext, query);
+}
+
 async function handleAgentBuilderVersionList(
   req: PrimitiveRequest<{ templateId: string; limit?: number; cursor?: string }>,
 ): Promise<unknown> {
-  const { templateId, limit, cursor } = req.input;
-  const page = await readAgentTemplateVersions(templateId, { limit, cursor });
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "list" });
+  if ("error" in page) return page;
   return {
     items: page.items.map(summarizeVersion),
     total: page.total,
@@ -2427,10 +2421,9 @@ function summarizeVersion(v: AgentTemplateVersionRecord) {
 async function handleAgentBuilderVersionGet(
   req: PrimitiveRequest<{ versionId: string }>,
 ): Promise<unknown> {
-  const version = await readAgentTemplateVersionById(req.input.versionId);
-  if (!version) {
-    throw new Error(`agent_version_get: version ${req.input.versionId} not found`);
-  }
+  const page = await readRequestedVersions(req.actor, { kind: "get", versionId: req.input.versionId });
+  if ("error" in page) throw new Error(page.error);
+  const [version] = page.items;
   return {
     ...summarizeVersion(version),
     snapshot: version.snapshot, // full parsed snapshot
@@ -2473,16 +2466,9 @@ async function handleAgentBuilderVersionRollback(
 async function handleAgentBuilderVersionDiff(
   req: PrimitiveRequest<{ templateId: string; fromVersionId: string; toVersionId: string }>,
 ): Promise<unknown> {
-  const [from, to] = await Promise.all([
-    readAgentTemplateVersionById(req.input.fromVersionId),
-    readAgentTemplateVersionById(req.input.toVersionId),
-  ]);
-  if (!from || from.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: from version not found for template ${req.input.templateId}`);
-  }
-  if (!to || to.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: to version not found for template ${req.input.templateId}`);
-  }
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "diff" });
+  if ("error" in page) return page;
+  const [from, to] = page.items;
   const diff = diffSnapshots(from.snapshot, to.snapshot);
   return {
     from: summarizeVersion(from),
@@ -4288,8 +4274,8 @@ export async function handleAgentRunTriggerSet(
   request: PrimitiveRequest<{
     runId: string;
     triggerType: "immediate" | "scheduled" | "recurring";
-    scheduledAt?: string;
-    cronExpression?: string;
+    scheduledAt?: string | null;
+    cronExpression?: string | null;
     timezone?: string;
     enabled?: boolean;
   }>,
@@ -4299,8 +4285,8 @@ export async function handleAgentRunTriggerSet(
   const args: SetTriggerForActorArgs = {
     runId: request.input.runId,
     triggerType: request.input.triggerType,
-    scheduledAt: request.input.scheduledAt,
-    cronExpression: request.input.cronExpression,
+    scheduledAt: request.input.scheduledAt ?? undefined,
+    cronExpression: request.input.cronExpression ?? undefined,
     timezone: request.input.timezone,
     enabled: request.input.enabled,
   };

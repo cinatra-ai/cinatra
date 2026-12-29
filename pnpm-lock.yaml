@@ -1852,9 +1852,6 @@ importers:
       '@cinatra-ai/sdk-ui':
         specifier: workspace:*
         version: link:../../../packages/sdk-ui
-      '@nangohq/frontend':
-        specifier: ^0.71.0
-        version: 0.71.2
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -2077,9 +2074,6 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.29.0
         version: 1.29.0(@cfworker/json-schema@4.1.1)(zod@4.4.3)
-      '@nangohq/frontend':
-        specifier: ^0.71.0
-        version: 0.71.2
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -2556,10 +2550,6 @@ importers:
         version: 2.0.0
 
   packages/marketplace-sync:
-    dependencies:
-      '@cinatra-ai/marketplace-mcp-client':
-        specifier: workspace:*
-        version: link:../marketplace-mcp-client
     devDependencies:
       vitest:
         specifier: ^4.1.10
@@ -2742,6 +2732,9 @@ importers:
 
   packages/projects:
     dependencies:
+      '@cinatra-ai/agents':
+        specifier: workspace:*
+        version: link:../agents
       '@cinatra-ai/mcp-client':
         specifier: workspace:*
         version: link:../mcp-client

@@ -1,11 +1,11 @@
 // cinatra#7017: the retired extension kind `workflow` is a warning, for a
 // package and for a dependency entry; a kind that never was stays an error.
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { runConformanceGate } from "../conformance-gate.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 
 const KIND = "manifest.kind-retired";
@@ -46,7 +46,8 @@ describe("the kind of a dependency entry", () => {
     expect(f.item).toBe("dependencies[0]");
   });
   it("each entry of the retired kind has its own warning", () => {
-    expect(of(entry("workflow"), entry("workflow", { packageName: "@example-org/flow" }))).toEqual([[DEPENDENCY, "advisory"], [DEPENDENCY, "advisory"]]);
+    const findings = check({ kind: "skill", dependencies: [entry("workflow"), entry("agent"), entry("workflow", { packageName: "@example-org/flow" })] });
+    expect(findings.map((f) => [f.rule, f.severity, f.item])).toEqual([[DEPENDENCY, "advisory", "dependencies[0]"], [DEPENDENCY, "advisory", "dependencies[2]"]]);
   });
   it.each(["agent", "connector", "artifact", "skill", undefined])("%s is no finding", (kind) => expect(of(entry(kind))).toEqual([]));
   it.each([null, "", "plugin", "Workflow", ["workflow"]])("%j is the same error as before", (kind) => expect(of(entry(kind))).toEqual([[MALFORMED, "error"]]));
@@ -59,16 +60,21 @@ describe("the kind of a dependency entry", () => {
   });
 });
 
-it("the gate over a package folder prints both as warnings and refuses neither", () => {
+it("the gate, run as a program over a package folder, prints both as warnings and refuses neither", () => {
   const packageDir = mkdtempSync(join(tmpdir(), "retired-kind-"));
   try {
     for (const [path, text] of Object.entries(packed({ kind: "workflow", dependencies: [entry("workflow")] }))) {
       mkdirSync(dirname(join(packageDir, path)), { recursive: true });
       writeFileSync(join(packageDir, path), text);
     }
-    const { blocking, advisory } = runConformanceGate({ packageDir, sdkRoot: fileURLToPath(new URL("../../../", import.meta.url)), baseline: {} });
-    expect(advisory.map((f) => f.rule).filter((rule) => RULES.includes(rule)).sort()).toEqual([DEPENDENCY, KIND]);
-    expect(blocking.map((f) => f.rule).filter((rule) => RULES.includes(rule))).toEqual([]);
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    const run = spawnSync(process.execPath, [join(root, "scripts/extensions/conformance-gate.mjs"), "--package", packageDir, "--sdk-root", root], { encoding: "utf8" });
+    const lines = run.stdout.split("\n").filter((line) => RULES.some((rule) => line.includes(`[${rule}]`)));
+    expect(lines.sort(), run.stdout + run.stderr).toEqual([
+      expect.stringMatching(/^ {2}WARN {2}\[manifest\.dependency-kind-retired\] package\.json: cinatra\.dependencies\[0\] names the extension kind "workflow"/),
+      expect.stringMatching(/^ {2}WARN {2}\[manifest\.kind-retired\] package\.json: .*names the extension kind "workflow"/),
+    ]);
+    expect(run.status, run.stdout + run.stderr).toBe(0);
   } finally {
     rmSync(packageDir, { recursive: true, force: true });
   }

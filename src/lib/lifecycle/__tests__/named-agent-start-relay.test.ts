@@ -43,7 +43,7 @@ import {
 import type { ReviewActorContext } from "@/app/artifacts/[id]/review-gate-ports";
 
 const PERSON = { userId: "usr_1", orgId: "org_1" };
-const AGENT = "@cinatra-ai/contact-discovery-agent";
+const AGENT = "@example/people-search-agent";
 
 const OWN_CREDENTIAL = {
   actor: { actorType: "human", source: "agent", userId: PERSON.userId, orgId: PERSON.orgId },
@@ -113,7 +113,7 @@ describe("the platform's report, relayed", () => {
     // And what travels is TRUE of the status beside it (cinatra#3147): the run
     // is queued, so the line says that and never that the run started.
     expect(PLATFORM_REPORT).toBe(
-      "Dispatched `@cinatra-ai/contact-discovery-agent` " +
+      "Dispatched `@example/people-search-agent` " +
         "(runId: `run_card_1`, status: `queued`). " +
         RUN_START_QUEUED_CLAUSE,
     );
