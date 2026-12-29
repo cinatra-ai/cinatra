@@ -3,10 +3,19 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { rows, compareAndSwap } = vi.hoisted(() => ({
+const { rows, compareAndSwap, afterRead } = vi.hoisted(() => ({
   rows: new Map<string, string>(),
   compareAndSwap: vi.fn(),
+  // Runs once after the next read of a row: another writer's change.
+  afterRead: { run: undefined as (() => void) | undefined },
 }));
+const readRow = (key: string) => {
+  const raw = rows.get(key) ?? null;
+  const run = afterRead.run;
+  afterRead.run = undefined;
+  run?.();
+  return raw;
+};
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/generated/connector-secret-settings", () => ({ GENERATED_SECRET_SETTINGS: {} }));
@@ -17,12 +26,14 @@ vi.mock("@/lib/skill-lifecycle-store", () => ({}));
 vi.mock("@/lib/skill-bundle-store", () => ({}));
 vi.mock("@/lib/database-metadata", () => ({
   compareAndSwapMetadataValueInternal: compareAndSwap,
-  readRawMetadataStringInternal: (key: string) => rows.get(key) ?? null,
+  readRawMetadataStringInternal: (key: string) => readRow(key),
   writeMetadataValueIfAbsentInternal: vi.fn(),
   writeMetadataValueIfGuardTokenHeldInternal: vi.fn(),
   safeParseJson: JSON.parse,
-  readMetadataValueInternal: (key: string, fallback: unknown) =>
-    rows.has(key) ? JSON.parse(rows.get(key)!) : fallback,
+  readMetadataValueInternal: (key: string, fallback: unknown) => {
+    const raw = readRow(key);
+    return raw === null ? fallback : JSON.parse(raw);
+  },
   writeMetadataValueInternal: (key: string, value: unknown) => rows.set(key, JSON.stringify(value)),
   deleteMetadataValueInternal: (key: string) => rows.delete(key),
 }));
@@ -62,6 +73,9 @@ beforeEach(() => {
   rows.clear();
   globalThis.__cinatraConnectorConfigCache?.clear();
   vi.clearAllMocks();
+  compareAndSwap.mockImplementation((key: string, next: string, expected: string) =>
+    rows.get(key) === expected ? Boolean(rows.set(key, next)) : false,
+  );
 });
 
 afterEach(() => {
@@ -92,6 +106,16 @@ it("removes a stored value on null and keeps it on a blank or missing field", ()
   }
   write("google_oauth", { clientSecret: null }, { secretFields: ["clientSecret"] });
   expect(stored(), "null removes the stored value").toEqual({});
+});
+
+it("does not bring back a value removed while a blank field was being saved", () => {
+  const key = "connector_config:google_oauth";
+  write(
+    "google_oauth", { clientId: "dummy-id", clientSecret: "dummy" }, { secretFields: ["clientSecret"] },
+  );
+  afterRead.run = () => rows.set(key, "{}");
+  write("google_oauth", { clientId: "next-id", clientSecret: "" }, { secretFields: ["clientSecret"] });
+  expect(JSON.parse(rows.get(key)!)).toEqual({ clientId: "next-id", clientSecret: "" });
 });
 
 // red-first-expect: OAuth writer names clientSecret

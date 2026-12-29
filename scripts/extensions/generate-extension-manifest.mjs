@@ -61,7 +61,7 @@ import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.
 import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "./lib/declared-logo.mjs";
 import { widgetStreamSitePathProblems } from "./lib/widget-stream-site-paths.mjs";
-import { connectorConnectionDeclarationOf, connectorConnectionProblems, secretSettingsEntries } from "./lib/connector-connection-fields.mjs";
+import { connectorConnectionDeclarationOf, connectorConnectionProblems, conflictingSecretPath, secretSettingsEntries } from "./lib/connector-connection-fields.mjs";
 
 // The setup form validator lives in the shared rules (cinatra#3828), so an
 // extension's own repository meets the same verdict as this generator.
@@ -1421,6 +1421,8 @@ export async function buildManifest() {
     if (cin.secretSettingsFields !== undefined) {
       for (const [id, paths] of secretSettingsEntries(x.name, cin.secretSettingsFields)) {
         secretSettings[id] = [...new Set([...(secretSettings[id] ?? []), ...paths])].sort();
+        const both = conflictingSecretPath(secretSettings[id]);
+        if (both) throw new Error(`${x.name} cinatra.secretSettingsFields.${id}: ${both} is both a field and the head of a list.`);
       }
     }
     // FAIL-CLOSED: a connector declaring uiSurface:"schema-config" with a

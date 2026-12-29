@@ -256,6 +256,7 @@ export async function verifyDigestImportsAndRegisters(
     metadataOnlyOk?: boolean;
   } = {},
 ): Promise<DigestVerification> {
+  let withdrawDeclaration: (() => void) | undefined;
   try {
     const { resolveServerEntry } = await import("@cinatra-ai/sdk-extensions");
     const { discoverStoreRecordsV2 } = await import("@/lib/extension-store-io");
@@ -281,11 +282,13 @@ export async function verifyDigestImportsAndRegisters(
     });
     if (!integrityOk) return { ok: false, reason: "integrity-mismatch" };
 
-    await registerSecretSettings(rec);
+    withdrawDeclaration = await registerSecretSettings(rec);
 
     // Metadata-only skip (cinatra#793): no declared serverEntry → nothing to
     // import or register after the integrity and declaration checks.
     if (opts.metadataOnlyOk && !rec.invalidExportsTargetDeclared && resolveServerEntryPath(rec) === null) {
+      // Nothing to register later: the declaration stays.
+      withdrawDeclaration = undefined;
       return { ok: true };
     }
 
@@ -330,6 +333,9 @@ export async function verifyDigestImportsAndRegisters(
       return { ok: false, reason: err.message, declarationError: err };
     }
     return { ok: false, reason: `verify-threw:${err instanceof Error ? err.message : String(err)}` };
+  } finally {
+    // The probe activates nothing: the activation that follows declares again.
+    withdrawDeclaration?.();
   }
 }
 

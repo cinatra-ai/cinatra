@@ -771,6 +771,21 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
   return unsealed as T;
 }
 
+// A value a blank field keeps must still be stored when the row is written, so a
+// row that exists is replaced only if it has not changed since it was read.
+function writeSealedRow(cacheKey: string, connectorId: string, value: unknown, named?: readonly string[]) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const raw = readRawMetadataStringInternal(cacheKey);
+    const next = prepareSealedWrite(
+      connectorId, value, raw === null ? null : safeParseJson<unknown>(raw, null), named,
+    );
+    if (raw === null) writeMetadataValueInternal(cacheKey, next);
+    else if (!compareAndSwapMetadataValueInternal(cacheKey, JSON.stringify(next), raw)) continue;
+    return next;
+  }
+  throw new Error(`[connector-config-secret] not saved: ${cacheKey} changed while it was being saved`);
+}
+
 export function writeConnectorConfigToDatabase(
   connectorId: string,
   value: unknown,
@@ -779,13 +794,9 @@ export function writeConnectorConfigToDatabase(
   const cacheKey = `connector_config:${connectorId}`;
   // A sealed field on the current row also participates in preserve-on-blank.
   // Extension secrets use their own whole-value codec.
-  const toPersist = connectorId.startsWith("ext-secret:")
-    ? value
-    : prepareSealedWrite(
-        connectorId, value, readMetadataValueInternal<unknown>(cacheKey, null), options?.secretFields,
-      );
-
-  writeMetadataValueInternal(cacheKey, toPersist);
+  let toPersist = value;
+  if (connectorId.startsWith("ext-secret:")) writeMetadataValueInternal(cacheKey, value);
+  else toPersist = writeSealedRow(cacheKey, connectorId, value, options?.secretFields);
   // Cache the SEALED value (never plaintext — MF#1).
   getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
 }

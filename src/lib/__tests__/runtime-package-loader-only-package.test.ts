@@ -77,7 +77,7 @@ vi.mock("@/lib/generated/connector-secret-settings", () => ({
   GENERATED_SECRET_SETTINGS: { quill: ["ink"] },
 }));
 
-import { prepareSealedWrite, unsealSecretFields, secretFieldsFor } from "@/lib/connector-config-secret-fields";
+import { prepareSealedWrite, secretFieldsFor, unsealSecretFields } from "@/lib/connector-config-secret-fields";
 
 const REGISTRY = "https://registry.cinatra.ai";
 
@@ -141,11 +141,22 @@ describe("loadRuntimePackageExtensions — onlyPackage targeted activation (DI-u
     }
   });
 
-  it("adds paths across packages and keeps the list when its head is declared", async () => {
+  it("withdraws the declaration of a version whose activation fails", async () => {
+    await activate("@example/reed", { reed: ["ink"] });
+    runRuntimePackageActivation.mockResolvedValueOnce([
+      { packageName: "@example/reed", status: "failed", reason: "register-threw" },
+    ] as never);
+    await activate("@example/reed", { reed: ["paper"] }, "2.0.0");
+    expect(secretFieldsFor("reed")).toEqual(["ink"]);
+  });
+
+  it("adds paths across packages and refuses a name that is both a field and a list", async () => {
     vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
     try {
       await activate("@example/pen", { pen: ["ink", "tips[].color"] });
-      await activate("@example/second", { pen: ["tips", "cap"] });
+      await activate("@example/second", { pen: ["cap"] });
+      const refused = await activate("@example/third", { pen: ["tips"] });
+      expect(refused).toEqual([expect.objectContaining({ packageName: "@example/third", status: "failed" })]);
       expect(runRuntimePackageActivation).toHaveBeenCalledTimes(2);
       const value = { ink: "blue", cap: "red", tips: [{ color: "green" }, { size: 2 }] };
       const row = prepareSealedWrite("pen", value, null);

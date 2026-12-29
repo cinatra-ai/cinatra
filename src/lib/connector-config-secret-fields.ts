@@ -9,40 +9,67 @@ import { GENERATED_SECRET_SETTINGS } from "@/lib/generated/connector-secret-sett
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
 
 declare global {
-  var __cinatraInstalledSecretSettings: Map<string, Set<string>> | undefined;
+  var __cinatraInstalledSecretSettings: Map<string, Map<string, number>> | undefined;
 }
 
-const installed = (globalThis.__cinatraInstalledSecretSettings ??= new Map<string, Set<string>>());
+// Settings id, then path, then the number of registrations that declare it.
+const installed = (globalThis.__cinatraInstalledSecretSettings ??= new Map<string, Map<string, number>>());
 
 export class SecretSettingsDeclarationError extends Error {}
 
 /** A save refused because a declared place holds a value of the wrong form. */
 export class SecretSettingsValueError extends Error {}
 
-/** Validate and publish together before the activation driver or update probe runs. */
+/**
+ * Validate and publish together before the activation driver or update probe runs.
+ * Returns what takes this registration back when the activation does not succeed.
+ */
 export async function registerSecretSettings({ packageName, secretSettingsFields }: {
   packageName: string;
   secretSettingsFields?: unknown;
-}): Promise<void> {
-  if (secretSettingsFields === undefined) return;
-  const { secretSettingsEntries } = await import("../../scripts/extensions/lib/connector-connection-fields.mjs");
+}): Promise<() => void> {
+  if (secretSettingsFields === undefined) return () => {};
+  const { secretSettingsEntries, conflictingSecretPath } = await import(
+    "../../scripts/extensions/lib/connector-connection-fields.mjs"
+  );
   let entries: [string, string[]][];
   try {
     entries = secretSettingsEntries(packageName, secretSettingsFields);
   } catch (error) {
     throw new SecretSettingsDeclarationError(error instanceof Error ? error.message : String(error));
   }
+  // Every id is checked against what is declared already before any is added.
   for (const [id, fields] of entries) {
-    const paths = installed.get(id) ?? new Set<string>();
-    for (const field of fields) paths.add(field);
-    installed.set(id, paths);
-    globalThis.__cinatraConnectorConfigCache?.delete(`connector_config:${id}`);
+    const both = conflictingSecretPath([...secretFieldsFor(id), ...fields]);
+    if (both) {
+      throw new SecretSettingsDeclarationError(
+        `${packageName} cinatra.secretSettingsFields.${id}: ${both} is both a field and the head of a list.`,
+      );
+    }
   }
+  const change = (by: 1 | -1) => {
+    for (const [id, fields] of entries) {
+      const paths = installed.get(id) ?? new Map<string, number>();
+      for (const field of fields) {
+        const count = (paths.get(field) ?? 0) + by;
+        if (count > 0) paths.set(field, count);
+        else paths.delete(field);
+      }
+      installed.set(id, paths);
+      globalThis.__cinatraConnectorConfigCache?.delete(`connector_config:${id}`);
+    }
+  };
+  change(1);
+  let withdrawn = false;
+  return () => {
+    if (!withdrawn) change(-1);
+    withdrawn = true;
+  };
 }
 
 export function secretFieldsFor(id: string): readonly string[] {
   const image = Object.hasOwn(GENERATED_SECRET_SETTINGS, id) ? GENERATED_SECRET_SETTINGS[id] : [];
-  return [...new Set([...image, ...(installed.get(id) ?? [])])].sort();
+  return [...new Set([...image, ...(installed.get(id)?.keys() ?? [])])].sort();
 }
 
 /** Field-scoped AAD binding a sealed blob to its connector + field. */
@@ -172,7 +199,7 @@ export function canonicalizeSealedFields(id: string, value: unknown): unknown {
 export function sealSecretFields(id: string, value: unknown, named?: readonly string[]): unknown {
   return transformFields(id, value, ({ row, key, path, wrong }) => {
     const field = row[key];
-    if (field == null || field === "") return;
+    if (field == null || (field === "" && !wrong)) return;
     if (!wrong && isSealed(field)) {
       row[key] = canonicalSealed(field);
     } else if (!wrong && typeof field === "string") {
@@ -186,6 +213,24 @@ export function sealSecretFields(id: string, value: unknown, named?: readonly st
   }, named);
 }
 
+// null removes a stored value; a blank or missing one keeps it.
+function keepStored(next: Row, stored: Row, declared: (key: string) => boolean) {
+  for (const [key, prior] of Object.entries(stored)) {
+    if (!declared(key) || !isSealed(prior)) continue;
+    const value = next[key];
+    if (value === null) delete next[key];
+    if (value !== undefined && value !== "") continue;
+    Object.defineProperty(next, key, {
+      value: canonicalSealed(prior), enumerable: true, writable: true, configurable: true,
+    });
+  }
+}
+
+function entryId(entry: unknown): string | null {
+  const id = asRecord(entry)?.id;
+  return typeof id === "string" && id ? id : null;
+}
+
 export function prepareSealedWrite(
   id: string,
   incoming: unknown,
@@ -195,17 +240,24 @@ export function prepareSealedWrite(
   const root = asRecord(incoming);
   if (!root || id.startsWith("ext-secret:")) return incoming;
   const paths = rowPaths(id, currentRaw, named);
-  const current = asRecord(currentRaw);
+  const current = asRecord(currentRaw) ?? {};
   const merged = { ...root };
-  // Only top-level fields have a stable identity across saves.
-  for (const [key, prior] of Object.entries(current ?? {})) {
-    if (!paths.has(key) || !isSealed(prior)) continue;
-    const next = merged[key];
-    // null removes a stored value; a blank or missing one keeps it.
-    if (next === null) delete merged[key];
-    if (next !== undefined && next !== "") continue;
-    Object.defineProperty(merged, key, {
-      value: canonicalSealed(prior), enumerable: true, writable: true, configurable: true,
+  keepStored(merged, current, (key) => paths.has(key));
+  // An entry of a list is the same entry across saves when it carries the same id.
+  for (const [head, list] of Object.entries(current)) {
+    const next = merged[head];
+    if (!Array.isArray(list) || !Array.isArray(next)) continue;
+    const stored = new Map(list.flatMap(entry => {
+      const key = entryId(entry);
+      return key ? [[key, entry as Row] as const] : [];
+    }));
+    merged[head] = next.map(entry => {
+      const key = entryId(entry);
+      const prior = key ? stored.get(key) : undefined;
+      if (!prior) return entry;
+      const copy = { ...(entry as Row) };
+      keepStored(copy, prior, (field) => paths.has(`${head}[].${field}`));
+      return copy;
     });
   }
   return sealSecretFields(id, merged, [...paths]);

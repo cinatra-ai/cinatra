@@ -21,7 +21,7 @@ type Generated = typeof import("@/lib/generated/connector-secret-settings");
 vi.mock("@/lib/generated/connector-secret-settings", () => ({
   GENERATED_SECRET_SETTINGS: {
     nango: ["secretKey"],
-    palette: ["colors", "colors[].tint"],
+    palette: ["colors[].tint"],
     case: ["pens[].ink"],
   },
 }));
@@ -239,7 +239,7 @@ describe("settings paths", () => {
     expect(db.rawRow("journal")).toMatchObject({ ink: { __enc: 1 } });
   });
 
-  it("keeps a declared list head and binds each seal to the path without an index", () => {
+  it("binds each seal in a list to the path without an index", () => {
     const db = makeFakeDb();
     const colors = [{ tint: "blue" }, { tint: "red" }, { size: 2 }, null];
     db.write("palette", { colors });
@@ -252,8 +252,51 @@ describe("settings paths", () => {
     expect(db.read("palette", {})).toEqual({ colors });
     expect(db.cache.get("palette")).toEqual(row);
     expect(db.read("palette", {})).toEqual({ colors });
-    db.write("palette", { colors: [{}, { tint: "" }] });
-    expect(db.rawRow("palette")).toEqual({ colors: [{}, { tint: "" }] });
+  });
+
+  it("keeps the stored value of a list entry with the same id on a blank or missing field", () => {
+    const db = makeFakeDb();
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }, { id: "b", tint: "red" }] });
+    db.write("palette", { colors: [{ id: "b", tint: "" }, { id: "a" }, { id: "c", tint: "" }] });
+    expect(db.read("palette", {})).toEqual({
+      colors: [{ id: "b", tint: "red" }, { id: "a", tint: "blue" }, { id: "c", tint: "" }],
+    });
+    db.write("palette", { colors: [{ id: "a", tint: null }, { id: "b" }] });
+    expect(db.read("palette", {})).toEqual({ colors: [{ id: "a" }, { id: "b", tint: "red" }] });
+    expect(db.rawRow("palette")).toMatchObject({ colors: [{ id: "a" }, { id: "b", tint: { __enc: 1 } }] });
+  });
+
+  it("refuses a blank list entry that is not an object", () => {
+    const db = makeFakeDb();
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }] });
+    const before = db.kv.get("connector_config:palette");
+    for (const next of [[""], ""]) {
+      expect(() => db.write("palette", { colors: next })).toThrow("was not accepted");
+    }
+    expect(db.kv.get("connector_config:palette")).toBe(before);
+  });
+
+  it("refuses a name declared both as a field and as the head of a list", async () => {
+    await expect(
+      registerSecretSettings({ packageName: "@example/both", secretSettingsFields: { both: ["seal", "seal[].wax"] } }),
+    ).rejects.toThrow("both a field and the head of a list");
+    await expect(
+      registerSecretSettings({ packageName: "@example/late", secretSettingsFields: { spare: ["ink"], nango: ["secretKey[].part"] } }),
+    ).rejects.toThrow("both a field and the head of a list");
+    expect(secretFieldsFor("both")).toEqual([]);
+    expect(secretFieldsFor("spare")).toEqual([]);
+    expect(secretFieldsFor("nango")).toEqual(["secretKey"]);
+  });
+
+  it("withdraws only what one registration added", async () => {
+    const field = { packageName: "@example/diary", secretSettingsFields: { diary: ["ink"] } };
+    const first = await registerSecretSettings(field);
+    const second = await registerSecretSettings(field);
+    second();
+    second();
+    expect(secretFieldsFor("diary")).toEqual(["ink"]);
+    first();
+    expect(secretFieldsFor("diary")).toEqual([]);
   });
 
   it("reads a plain value in a list as absent and stores no value of the wrong form", () => {

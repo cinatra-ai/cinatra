@@ -1529,7 +1529,7 @@ describe("conformance-gate — the declared connection fields of a connector (ci
       return { conform: result.conform, details: connectionFieldDetails(result) };
     };
     expect(run({ quill: ["ink", "nibs[].tip"] })).toEqual({ conform: true, details: [] });
-    const unsound = [null, "ink", ["ink"], { "Quill Box": ["ink"] }, { quill: [] }, { quill: "ink" }, { quill: ["ink", "ink"] }, { quill: ["a.b"] }, { quill: [7] }];
+    const unsound = [null, "ink", ["ink"], { "Quill Box": ["ink"] }, { quill: [] }, { quill: "ink" }, { quill: ["ink", "ink"] }, { quill: ["a.b"] }, { quill: [7] }, { quill: ["nibs", "nibs[].tip"] }];
     for (const value of unsound) {
       const { conform, details } = run(value);
       expect(conform, JSON.stringify(value)).toBe(false);

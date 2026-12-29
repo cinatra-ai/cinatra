@@ -922,6 +922,29 @@ describe("legacy-store defense (store dirs written by OLDER installers — fail 
     expect((globalThis as Record<string, unknown>).__quillImported).toBeUndefined();
   });
 
+  it("withdraws a secret declaration when the update probe fails", async () => {
+    const { verifyDigestImportsAndRegisters } = await import("@/lib/extension-runtime-activate");
+    const { secretFieldsFor } = await import("@/lib/connector-config-secret-fields");
+    const storeRoot = path.join(workDir, "store-secret-probe-throws");
+    const packageName = "@example/reed-probe";
+    const anchor = await handWriteLegacyStore({
+      storeRoot, packageName,
+      pkgJson: {
+        name: packageName, version: VERSION,
+        cinatra: {
+          kind: "connector", serverEntry: "./register.mjs", requestedHostPorts: [], sdkAbiRange: "^2",
+          secretSettingsFields: { reed: ["ink"] },
+        },
+      },
+      files: { "register.mjs": "export function register() { throw new Error('refused'); }\n" },
+    });
+    const verdict = await verifyDigestImportsAndRegisters(packageName, storeRoot, undefined, {
+      integrity: anchor.integrity, contentHash: anchor.contentHash, approvedPorts: [],
+    });
+    expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining("register-threw") });
+    expect(secretFieldsFor("reed")).toEqual([]);
+  });
+
   it("the pre-finalize hot-update PROBE refuses what the loader refuses — a declared-invalid exports target never executes top-level code (codex AB-r1 finding 1)", async () => {
     // serverEntry "./register.mjs" + a PRESENT literal register.mjs would import
     // fine as a literal — but the manifest DECLARES exports["./register.mjs"]

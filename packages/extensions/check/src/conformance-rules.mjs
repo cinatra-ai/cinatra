@@ -357,6 +357,12 @@ const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 const SECRET_SETTINGS_ID_RE = /^[a-z0-9_-]+$/;
 const SECRET_SETTINGS_PATH_RE = /^[A-Za-z_]\w*(?:\[\]\.[A-Za-z_]\w*)?$/;
 
+/** One name of a settings id is a field or the head of a list, never both. */
+export function conflictingSecretPath(paths) {
+  const heads = new Set(paths.filter((path) => path.includes("[].")).map((path) => path.split("[].")[0]));
+  return paths.find((path) => heads.has(path));
+}
+
 /**
  * The problems of a `cinatra.secretSettingsFields` value, one full sentence
  * each; empty when it is sound. The host seals the named fields of a settings
@@ -373,7 +379,9 @@ export function secretSettingsProblems(declaration) {
     if (!SECRET_SETTINGS_ID_RE.test(id)) return [`${field} has an invalid settings id ${JSON.stringify(id)}.`];
     const sound = Array.isArray(paths) && paths.length > 0 && new Set(paths).size === paths.length &&
       Array.from(paths).every((path) => typeof path === "string" && SECRET_SETTINGS_PATH_RE.test(path));
-    return sound ? [] : [`${field}.${id} must be a non-empty array of distinct paths (field or list[].field); it is ${JSON.stringify(paths)}.`];
+    if (!sound) return [`${field}.${id} must be a non-empty array of distinct paths (field or list[].field); it is ${JSON.stringify(paths)}.`];
+    const both = conflictingSecretPath(paths);
+    return both ? [`${field}.${id}: ${both} is both a field and the head of a list.`] : [];
   });
 }
 

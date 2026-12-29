@@ -62,6 +62,7 @@
 import { secretSettingsProblems } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 
 export {
+  conflictingSecretPath,
   CONNECTOR_CONNECTION_FIELDS,
   connectorConnectionDeclarationOf,
   connectorConnectionProblems,
