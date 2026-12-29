@@ -49,6 +49,7 @@ function req(runId: string, lastEventId?: string): [Request, { params: Promise<{
 }
 
 async function* oneTerminalEvent() {
+  yield { id: "1-0", event: { type: "RUN_STARTED", threadId: "th1", runId: "r1" } };
   yield {
     id: "7-0",
     event: { type: "RUN_FINISHED", threadId: "th1", runId: "r1" },
@@ -190,6 +191,29 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
         vi.unstubAllGlobals();
       }
     });
+  });
+
+  it.each([
+    ["the log has lost its beginning", undefined, false],
+    ["the log has lost its beginning, and the page asks for all of it", "0-0", false],
+    ["the log has lost what came after the last event that the page has", "4-0", true],
+  ])("never calls an answer complete when a part of it is missing: %s (cinatra#7964)", async (_name, lastEventId, gap) => {
+    subscribeToAgUiEventsWithId.mockImplementation(async function* (_run: string, options: { onGap?: () => void }) {
+      if (gap) options.onGap?.();
+      yield { id: "9-0", event: { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "the end" } };
+      yield { id: "10-0", event: { type: "RUN_FINISHED", threadId: "th1", runId: "r1" } };
+    });
+    const body = await (await GET(...req("r1", lastEventId))).text();
+    expect(body.match(/"type":"[A-Z_]+"/g)).toEqual(['"type":"TEXT_MESSAGE_CONTENT"', '"type":"RUN_ERROR"']);
+  });
+
+  it("gives a page the rest after the last event that it has, with its good end (cinatra#7964)", async () => {
+    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+      yield { id: "5-0", event: { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "the end" } };
+      yield { id: "6-0", event: { type: "RUN_FINISHED", threadId: "th1", runId: "r1" } };
+    });
+    const body = await (await GET(...req("r1", "4-0"))).text();
+    expect(body.match(/"type":"[A-Z_]+"/g)).toEqual(['"type":"TEXT_MESSAGE_CONTENT"', '"type":"RUN_FINISHED"']);
   });
 
   it("says nothing about an end to a reader that went away (cinatra#7964)", async () => {

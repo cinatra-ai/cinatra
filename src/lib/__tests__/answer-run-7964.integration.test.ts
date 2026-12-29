@@ -165,6 +165,32 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await turns(threadId)).toHaveLength(1);
   });
 
+  it("does not call a long answer complete for a page that comes after its beginning was dropped from the log", async () => {
+    const threadId = await conversation();
+    const speaks: Producer = async (send) => {
+      for (let word = 0; word < 1_300; word += 1) send("text", { content: `${word} ` });
+      send("done", {});
+    };
+    // The page that read from the beginning has all of it, and a good end.
+    const first = await (await ask(threadId, speaks, "m-1")).text();
+    expect([first.match(/TEXT_MESSAGE_CONTENT/g)?.length, first.includes("RUN_FINISHED")]).toEqual([1_300, true]);
+    const second = await (await ask(threadId, held("no").producer, "m-1")).text();
+    expect(second.match(/TEXT_MESSAGE_CONTENT/g)!.length).toBeLessThan(1_300);
+    expect([second.includes("RUN_FINISHED"), second.includes("RUN_ERROR")]).toEqual([false, true]);
+
+    // A page that has a part of it gets the good end only when the log still keeps all that follows.
+    const { readAnswerLog } = await import("@/lib/assistant-runtime/answer-log");
+    const ids = [...first.matchAll(/^id: (.+)$/gm)].map(([, id]) => id!);
+    const goesOnAfter = async (fromId: string) => {
+      const types: string[] = [];
+      const [turn] = await turns(threadId);
+      for await (const { event } of readAnswerLog(turn!.run_id!, { fromId, signal: AbortSignal.timeout(5_000) })) types.push(event.type);
+      return types.includes("RUN_FINISHED");
+    };
+    expect(await goesOnAfter(ids[1]!)).toBe(false);
+    expect(await goesOnAfter(ids.at(-10)!)).toBe(true);
+  });
+
   it("lets an answer go on after its page went away, keeps its card, and answers the next question at once", async () => {
     const threadId = await conversation();
     // The page stored its question, as it does before it asks.
