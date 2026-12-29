@@ -7,7 +7,7 @@
  * wrong conversation. What happens to the list of ONE conversation is
  * cinatra#8195.
  */
-import React, { useEffect } from "react";
+import React, { useEffect, useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
@@ -84,9 +84,13 @@ const savesOf = (id: string) => saves.filter((save) => save.id === id).map((save
 const held: Record<string, Promise<void> | undefined> = {};
 /** What the address that creates a staged thing answers. */
 let create: () => Promise<unknown> = async () => new Response("{}");
+/** An answer that says when the page has read it to its end. */
+const read = (value: unknown, done: () => void) => ({ ok: true, json: async () => { done(); return value; } });
 /** Reads of the first conversation that wait for their answer. */
 let waitingReads = 0;
-/** Answers that the other conversation's reads have got. */
+/** Reads of the first conversation that the page has taken. */
+let ownReads = 0;
+/** Reads of the other conversation that the page has taken. */
 let otherReads = 0;
 /** What the other conversation is stored with, beside its messages. */
 let settings: Record<string, unknown> = {};
@@ -98,24 +102,50 @@ const savedSettings: Record<string, unknown> = {};
 const allSettings: Array<{ id: string; beside: unknown }> = [];
 const settingsOf = (id: string) => [...new Set(allSettings.filter((save) => save.id === id).map((save) => JSON.stringify(save.beside)))].map((beside) => JSON.parse(beside) as unknown);
 /** Set: a save is answered with this status, when it ends. */
-let saving: Promise<number> | undefined;
+let saving: Promise<void> | undefined;
 /** Set: this says whether an answer can start. */
 let negotiated: Promise<boolean> | undefined;
+/** How often the page asked for the connection for answers. */
+let negotiations = 0;
 /** Set: an answer runs until this ends. */
 let answering: Promise<void> | undefined;
 /** The turns that Cinatra was asked to answer. */
 const turns: Turn[] = [];
+/** The answers of a step that the page has taken: not when a test lets them go, but when the page reads them. */
+let taken = 0;
+/** An answer that counts only for a page that waits for its value. */
+const taking = <T,>(answer: Promise<T>) => {
+  const then = (go: (value: T) => unknown, fail?: (error: unknown) => unknown) => answer.then((value) => { taken += 1; return go(value); }, fail);
+  return { then, catch: (fail: (error: unknown) => unknown) => then((value) => value, fail) } as unknown as Promise<T>;
+};
+/** The conversation that the page has selected last, and every change of messages it asked for, by conversation. */
+let selected: string | null = null;
+const changes: Array<string | null> = [];
+vi.mock("../conversation-on-page", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../conversation-on-page")>();
+  const useConversationOnPage: typeof real.useConversationOnPage = (openedWith, recalled) => {
+    const { onPage, openConversation, setMessages } = real.useConversationOnPage(openedWith, recalled);
+    const watched = useMemo((): Pick<ReturnType<typeof real.useConversationOnPage>, "openConversation"> & { setMessages: typeof setMessages } => ({
+      openConversation: (id) => { selected = id; openConversation(id); },
+      setMessages: (id, next) => { changes.push(id); setMessages(id, next); },
+    }), [openConversation, setMessages]);
+    return { onPage, ...watched };
+  };
+  return { ...real, useConversationOnPage };
+});
 /** Another one in each test: the page remembers messages per person. */
 let person = "";
 let tests = 0;
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
-  ensureAssistantChatWireNegotiated: vi.fn(async () => (await negotiated) ?? true),
+  ensureAssistantChatWireNegotiated: vi.fn(() => { negotiations += 1; return negotiated ? taking(negotiated) : Promise.resolve(true); }),
   driveAssistantChatTurn: vi.fn(async (turn: Turn) => {
     turns.push(turn);
     if (!answering) return;
     await answering;
+    const before = changes.length;
     turn.ui.updateMessages((list) => [...list, { id: "a-late", role: "assistant", content: "late answer" }]);
+    if (changes.length > before) taken += 1; // the page took it up
   }),
 }));
 
@@ -159,12 +189,14 @@ async function mount(together = false, more: Record<string, unknown> = {}) {
       allSettings.push({ id: sent.id, beside: savedSettings[sent.id] });
       if (sent.id === OTHER) otherStored = sent.messages;
       saves.push({ id: sent.id, said: texts(sent.messages) });
-      return new Response("{}", { status: (await saving) ?? 200 });
+      if (!saving) return new Response("{}");
+      await saving;
+      return { get ok() { taken += 1; return true; } };
     }
     if (path === "/api/assistants/threads") return json([thread(THREAD, []), thread(OTHER, [])]);
-    if (path === `/api/assistants/threads/${THREAD}`) { const now = stored; if (held[THREAD]) waitingReads += 1; await held[THREAD]; return json({ ...thread(THREAD, now), slackMode: together, ...ownSettings }); }
+    if (path === `/api/assistants/threads/${THREAD}`) { const now = stored; const waits = held[THREAD]; if (waits) waitingReads += 1; await waits; return read({ ...thread(THREAD, now), slackMode: together, ...ownSettings }, () => { ownReads += 1; if (waits) taken += 1; }); }
     if (path.startsWith("/api/demo/")) return create();
-    if (path === `/api/assistants/threads/${OTHER}`) { const now = otherStored; await held[OTHER]; otherReads += 1; return json({ ...thread(OTHER, now), ...settings }); }
+    if (path === `/api/assistants/threads/${OTHER}`) { const now = otherStored; await held[OTHER]; return read({ ...thread(OTHER, now), ...settings }, () => { otherReads += 1; }); }
     if (path.startsWith("/api/assistants/threads/")) { await held[path.split("/").at(-1)!]; return json(null); }
     if (path === "/api/assistants/list") return json({ assistants: [] });
     return json({});
@@ -249,7 +281,7 @@ beforeEach(() => {
   person = `u-${(tests += 1)}`;
   window.localStorage.clear(); // a text that was not sent
   for (const id of Object.keys(savedSettings)) delete savedSettings[id];
-  for (const id of Object.keys(held)) delete held[id]; create = async () => new Response("{}"); waitingReads = 0; otherReads = 0; answering = undefined; saving = undefined; negotiated = undefined; settings = {}; ownSettings = {};
+  for (const id of Object.keys(held)) delete held[id]; create = async () => new Response("{}"); taken = 0; selected = null; changes.length = 0; waitingReads = 0; ownReads = 0; otherReads = 0; answering = undefined; saving = undefined; negotiated = undefined; negotiations = 0; settings = {}; ownSettings = {};
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(CINATRA);
 });
@@ -295,6 +327,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await openThread(THREAD);
     late.resolve();
     await pass(500);
+    expect(otherReads).toBe(1);
     expect(on(view)).toEqual({ first: true, other: false });
     await send(view, "one more");
     await pass(500);
@@ -319,6 +352,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await openThread(OTHER);
     late.resolve();
     await pass(1_000);
+    expect(taken).toBe(1);
     expect(on(view)).toEqual({ first: false, other: true });
     view.unmount();
     await pass(500);
@@ -366,7 +400,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     let pressed = 0;
     const Form = ({ submitRef }: { submitRef: { current: unknown } }) => {
       useEffect(() => {
-        submitRef.current = { submit: () => { pressed += 1; return saved.promise; } };
+        submitRef.current = { submit: () => { pressed += 1; return taking(saved.promise); } };
       }, [submitRef]);
       return <p>demo form</p>;
     };
@@ -402,28 +436,32 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await editMessage(view, 0, before, take);
     return { view, started: () => turns.length, end: () => {} };
   }
-  const answers = (response: () => Response) => () => {
+  const created = () => read({}, () => { taken += 1; });
+  /** Not counted: when the page has taken this one is not checked. */
+  const refused = () => new Response("{}", { status: 500 });
+  const answers = (response: () => unknown) => () => {
     const { promise, resolve } = Promise.withResolvers<unknown>();
     return { ends: promise, end: () => resolve(response()) };
   };
   const answersInTwoParts = () => {
     const { promise, resolve } = Promise.withResolvers<unknown>();
-    return { ends: Promise.resolve({ ok: true, json: () => promise }), end: () => resolve({}) };
+    return { ends: Promise.resolve({ ok: true, json: () => taking(promise) }), end: () => resolve({}) };
   };
 
   it.each([
     ["a form that is saved", form],
-    ["a creation", () => creation(answers(() => new Response("{}")))],
+    ["a creation", () => creation(answers(created))],
     ["a creation whose answer comes in two parts", () => creation(answersInTwoParts)],
-    ["a creation that fails", () => creation(answers(() => new Response("{}", { status: 500 })))],
+    ["a creation that fails", async () => ({ ...(await creation(answers(refused))), unchecked: true })],
   ])("%s changes nothing in the conversation that was opened meanwhile", async (_step, start) => {
     // red-first-expect: to deeply equal [ 'another question' ]
-    const { view, started, end } = await start();
+    const { view, started, end, ...more } = await start();
     expect(started()).toBe(1);
     const before = texts(stored);
     await openThread(OTHER);
     end();
     await pass(1_000);
+    if (!("unchecked" in more)) expect(taken).toBe(1);
     const shown = { ...on(view), notice: NOTICE.test(view.container.textContent ?? "") };
     view.unmount();
     await pass(500);
@@ -436,7 +474,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
 
   it.each([
     ["a form", form],
-    ["a creation", (before: Before) => creation(answers(() => new Response("{}")), before)],
+    ["a creation", (before: Before) => creation(answers(created), before)],
   ])("%s of the conversation before does not start while the opened one loads", async (_step, start) => {
     // red-first-expect: to deeply equal [ 'another question' ]
     const late = Promise.withResolvers<void>();
@@ -485,7 +523,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
 
   it.each([
     ["a form is sent", (before: Before, take: Take) => form(before, take)],
-    ["a creation is asked for", (before: Before, take: Take) => creation(answers(() => new Response("{}")), before, take)],
+    ["a creation is asked for", (before: Before, take: Take) => creation(answers(created), before, take)],
     ["an edit is confirmed, one assistant", (before: Before, take: Take) => edit(false, before, take)],
     ["an edit is confirmed, several assistants", (before: Before, take: Take) => edit(true, before, take)],
   ])("%s when the messages of the opened conversation have arrived and are not drawn yet: nothing reaches it", async (_step, start) => {
@@ -509,7 +547,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
 
   it.each([
     ["a form", form],
-    ["a creation", () => creation(answers(() => new Response("{}")))],
+    ["a creation", () => creation(answers(created))],
   ])("%s that ends before its conversation has loaded again is never stored in the other one", async (_step, start) => {
     // red-first-expect: to deeply equal []
     const { view, end } = await start();
@@ -564,7 +602,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
 
   it("a creation goes on in its own conversation", async () => {
     // red-first-pin: a creation goes on in its own conversation
-    const { end } = await creation(answers(() => new Response("{}")));
+    const { end } = await creation(answers(created));
     end();
     await pass(1_000);
     expect(texts(stored)).toEqual([...texts(FIRST), expect.stringContaining("Ready to create."), expect.stringContaining("Created.")]);
@@ -593,13 +631,14 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     stored = FIRST;
     const view = await mount();
     await send(view, "one more");
+    expect(negotiations).toBe(1);
     return { view, end: () => resolve(false) };
   }
   async function whoAnswers() {
     const { promise, resolve } = Promise.withResolvers<unknown>();
     stored = FIRST;
     const view = await mount();
-    resolveMessageRouting.mockReturnValue(promise);
+    resolveMessageRouting.mockReturnValue(taking(promise));
     await send(view, "one more");
     expect(resolveMessageRouting).toHaveBeenCalled();
     return { view, end: () => resolve({ shouldCallLlm: false, externalMentions: [mention] }) };
@@ -607,17 +646,17 @@ describe("an answer that arrives late belongs to the conversation it was asked f
   async function editThatIsSaved(together: boolean) {
     stored = FIRST;
     const view = await mount(together);
-    const { promise, resolve } = Promise.withResolvers<number>();
+    const { promise, resolve } = Promise.withResolvers<void>();
     saving = promise;
     await editMessage(view, 0);
     expect(savesOf(THREAD)).toHaveLength(1);
-    return { view, end: () => { saving = undefined; resolve(200); } };
+    return { view, end: () => { saving = undefined; resolve(); }, goesOn: true };
   }
   async function whoAnswersTheEdit() {
     stored = FIRST;
     const view = await mount(true);
     const { promise, resolve } = Promise.withResolvers<unknown>();
-    resolveMessageRouting.mockReturnValue(promise);
+    resolveMessageRouting.mockReturnValue(taking(promise));
     await editMessage(view, 0);
     expect(resolveMessageRouting).toHaveBeenCalled();
     return { view, end: () => resolve({ shouldCallLlm: false, externalMentions: [mention] }) };
@@ -644,37 +683,82 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     expect(waitingReads).toBe(1);
     return { view, end: () => { delete held[THREAD]; late.resolve(); } };
   }
-  const select = (id: string) => () => void window.dispatchEvent(new CustomEvent("cinatra:chat:select", { detail: { threadId: id } }));
-  /** The steps, one after the other, before React draws the first of them. */
-  const undrawn = async (...steps: Array<() => void>) => {
+  /** A step, and the check that it has come to its end. */
+  type Step = { take: () => void; ended: () => void };
+  const select = (id: string): Step => ({
+    take: () => void window.dispatchEvent(new CustomEvent("cinatra:chat:select", { detail: { threadId: id } })),
+    ended: () => expect(selected).toBe(id),
+  });
+  const newChat: Step = {
+    take: () => void window.dispatchEvent(new CustomEvent("cinatra:chat:new")),
+    ended: () => expect(selected).toBeNull(),
+  };
+  /** The read of the other conversation that waits is answered. */
+  const arrives = (late: { resolve: () => void }): Step => {
+    const before = otherReads;
+    return { take: () => late.resolve(), ended: () => expect(otherReads).toBe(before + 1) };
+  };
+  const ticks = async () => {
+    for (let turn = 0; turn < 10; turn += 1) await new Promise<void>((next) => void realTick(next));
+  };
+  /** The steps, one after the other, before React draws the first of them. Each has ended when the next one begins. */
+  const undrawn = async (...steps: Step[]) => {
+    let wrong: unknown; // thrown when all has settled, so that the next test begins in order
     await act(async () => {
       const drawn = page!.container.textContent;
-      for (const step of steps) {
-        step();
-        for (let turn = 0; turn < 10; turn += 1) await new Promise<void>((next) => void realTick(next));
-        expect(page!.container.textContent).toBe(drawn);
+      try {
+        for (const step of steps) {
+          step.take();
+          await ticks();
+          step.ended();
+          await ticks();
+          expect(page!.container.textContent).toBe(drawn);
+        }
+      } catch (error) {
+        wrong = error;
       }
     });
     await pass(1_000);
+    if (wrong) throw wrong;
   };
-  const STEPS = [
+  /** `goesOn`: Cinatra is asked next. `unchecked`: when this step has ended is not known. */
+  type Started = { view: View; end: () => void; goesOn?: boolean; unchecked?: boolean };
+  /**
+   * The step that began in the first conversation. It has ended when the page has
+   * taken its answer and, while that conversation is open (`left`: it is not), has
+   * done what follows: changed the messages, asked for the next answer.
+   */
+  const ending = ({ end, goesOn, unchecked }: Started, left: boolean): Step => {
+    const before = { taken, changes: changes.length, turns: turns.length };
+    return {
+      take: () => { before.changes = changes.length; end(); },
+      ended: () => {
+        if (unchecked) return;
+        expect(taken).toBeGreaterThan(before.taken);
+        if (left) return;
+        expect(changes.slice(before.changes)).toContain(THREAD);
+        expect(turns).toHaveLength(before.turns + (goesOn ? 1 : 0));
+      },
+    };
+  };
+  const STEPS: ReadonlyArray<readonly [string, () => Promise<Started>]> = [
     ["the load", load],
     ["the regular read", regularRead],
     ["an answer that is written", answerThatIsWritten],
     ["an answer that cannot start", answerThatCannotStart],
     ["who answers a message", whoAnswers],
-    ["a form", () => form()],
+    ["a form", async () => ({ ...(await form()), goesOn: true })],
     ["a step of a form with several pages", () => form(undefined, atOnce, ["demo.form", "demo.next"])],
     ["the last step of a form with several pages", () => form(undefined, atOnce, ["demo.before", "demo.form"])],
-    ["a creation", () => creation(answers(() => new Response("{}")))],
-    ["a creation that fails", () => creation(answers(() => new Response("{}", { status: 500 })))],
+    ["a creation", async () => ({ ...(await creation(answers(created))), goesOn: true })],
+    ["a creation that fails", async () => ({ ...(await creation(answers(refused))), unchecked: true })],
     ["an edit that is saved, one assistant", () => editThatIsSaved(false)],
     ["an edit that is saved, several assistants", () => editThatIsSaved(true)],
     ["who answers an edit", whoAnswersTheEdit],
-  ] as const;
+  ];
   const ORDERS = [["ends, then the other one is opened", false], ["ends after the other one was opened", true]] as const;
   const onlyTheOther = async (view: View) => {
-    const shown = { ...on(view), more: /first answer|one more|edited|from outside|late answer|Configuration saved|Created|Failed to create|unavailable/.test(view.container.textContent ?? "") };
+    const shown = { ...on(view), more: /first answer|one more|edited|from outside|late answer|Configuration saved|Created|Failed to create|unavailable|could not be saved/.test(view.container.textContent ?? "") };
     view.unmount();
     await pass(500);
     expect(savesOf(OTHER)).toEqual([]);
@@ -712,9 +796,10 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       // red-first-pin: an edit that is saved, several assistants ends after the other one was opened
       // red-first-pin: who answers an edit ends, then the other one is opened
       // red-first-pin: who answers an edit ends after the other one was opened
-      const { view, end } = await start();
-      await undrawn(...(switchFirst ? [select(OTHER), end] : [end, select(OTHER)]));
-      await onlyTheOther(view);
+      const started = await start();
+      const ends = ending(started, switchFirst);
+      await undrawn(...(switchFirst ? [select(OTHER), ends] : [ends, select(OTHER)]));
+      await onlyTheOther(started.view);
     },
   );
 
@@ -740,13 +825,13 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       // red-first-pin: an edit that is saved, one assistant ends after the messages of the opened one have arrived
       // red-first-pin: an edit that is saved, several assistants ends after the messages of the opened one have arrived
       // red-first-pin: who answers an edit ends after the messages of the opened one have arrived
-      const { view, end } = await start();
+      const started = await start();
       const late = Promise.withResolvers<void>();
       held[OTHER] = late.promise;
       await openThread(OTHER);
-      const arrives = () => late.resolve();
-      await undrawn(...(loadFirst ? [arrives, end] : [end, arrives]));
-      await onlyTheOther(view);
+      const ends = ending(started, true);
+      await undrawn(...(loadFirst ? [arrives(late), ends] : [ends, arrives(late)]));
+      await onlyTheOther(started.view);
     },
   );
 
@@ -757,12 +842,15 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     // red-first-pin: an edit that is saved, one assistant ends while the opened conversation loads
     // red-first-pin: an edit that is saved, several assistants ends while the opened conversation loads
     // red-first-pin: who answers an edit ends while the opened conversation loads
-    const { view, end } = await start();
+    const started = await start();
+    const { view } = started;
     held[OTHER] = new Promise(() => {});
     await openThread(OTHER);
     const drawn = view.container.textContent;
-    end();
+    const ends = ending(started, true);
+    ends.take();
     await pass(1_000);
+    ends.ended();
     expect(view.container.textContent).toBe(drawn);
     view.unmount();
     await pass(500);
@@ -785,8 +873,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       if (wait) held[OTHER] = late.promise;
       await pass(Number(wait));
       held[THREAD] = new Promise(() => {}); // the first one does not load again
-      await undrawn(...(switchFirst ? [select(THREAD), () => late.resolve()] : [() => late.resolve(), select(THREAD)]));
-      expect(otherReads).toBeGreaterThan(0);
+      await undrawn(...(switchFirst ? [select(THREAD), arrives(late)] : [arrives(late), select(THREAD)]));
       if (switchFirst) expect({ first: view.queryAllByText("first question").length, other: view.queryAllByText(ANOTHER).length }).toEqual({ first: 1, other: 0 });
       await openThread(OTHER);
       view.unmount();
@@ -817,7 +904,6 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     expect(texts(stored)).toEqual(texts(FIRST));
   });
 
-  const newChat = () => void window.dispatchEvent(new CustomEvent("cinatra:chat:new"));
   it.each(LAYOUTS)("an open edit ends with its conversation, also when the opened one has a message with the same id (%s)", async (_layout, together) => {
     // red-first-expect: expected [ 'edited' ] to deeply equal [ 'another question'
     stored = FIRST;
@@ -880,7 +966,9 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     await pass(500);
     expect(view.queryByText("Configuration saved.")).not.toBeNull();
     delete held[THREAD];
+    const before = ownReads;
     await pass(3_100);
+    expect(ownReads).toBeGreaterThan(before); // it was read, and the read has answered
     expect(view.queryByText("Configuration saved.")).not.toBeNull();
     expect(on(view)).toEqual({ first: true, other: false });
   });
@@ -910,7 +998,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       if (wait) held[OTHER] = late.promise;
       await pass(wait);
       held[THREAD] = new Promise(() => {});
-      await undrawn(select(THREAD), () => late.resolve());
+      await undrawn(select(THREAD), arrives(late));
       await send(view, "one more");
       expect(savedSettings[THREAD]).toEqual({ assistants: [], several: false, active: null });
       await pass(500);
