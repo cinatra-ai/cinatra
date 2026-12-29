@@ -593,12 +593,13 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
     recordBlockedReviewRun(allowed.ticket, { orgId, authorId: userId });
     return { ...editBlocked };
   }
+  let row: AgentCreationRequestRow | undefined;
   try {
-    // A lost race for the same rejected request throws here; its run stays counted.
-    const row = recordReviewRun(allowed.ticket, () => editRejectedRequest({
+    row = recordReviewRun(allowed.ticket, () => editRejectedRequest({
       id: input.id,
       orgId,
       authorId: userId,
+      basedOn: cur,
       newSnapshot,
       newReviewReport: withReviewRun(editReviewReport, cur),
       packageVersion: editedVersion as string,
@@ -608,7 +609,9 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
     if ("error" in built) return toEnvelope(row, { buildError: refusalFor(built, isPlatformAdminActor(req.actor)) });
     return toEnvelope({ ...row, publishResult: built.proposalPackage });
   } catch (err) {
-    if (err instanceof InvalidStateTransitionError) {
+    if (err instanceof InvalidStateTransitionError || err instanceof StaleProposalError) {
+      // cinatra#8422 — the request changed while this edit was in review: its run counts as a refused one.
+      if (!row) recordBlockedReviewRun(allowed.ticket, { orgId, authorId: userId });
       return { error: err.message };
     }
     throw err;
@@ -693,11 +696,12 @@ function readAllowSelfApproval(): boolean {
 // This process also keeps a HOLD per call that passed the check (`recordReviewRun`):
 //   - while the call reviews, the hold counts as an open proposal and a run;
 //   - when the row is written, the row holds the run and the hold is removed;
-//   - when the filing is refused for a blocker, the metadata entry holds the
-//     run and the hold is removed;
-//   - when the write throws after the review ran (a database error, or an edit
-//     that lost a race for the same rejected request), the hold stays as a
-//     SPENT run for the review window, so the paid review still counts.
+//   - when the filing is refused for a blocker, or an edit because its request
+//     changed meanwhile, the metadata entry holds the run and the hold is
+//     removed;
+//   - when the write throws for another reason after the review ran (a database
+//     error), the hold stays as a SPENT run for the review window, so the paid
+//     review still counts.
 // Holds live in this process's memory only. Another server process does not
 // see them and a restart forgets them; the rows are the shared count. So the
 // overshoot is bounded: per process, calls that overlap one review, plus spent
@@ -1008,10 +1012,11 @@ function writeBlockedReviewRun(input: { orgId: string; authorId: string }): void
 }
 
 /**
- * End the hold of a call whose filing was refused for a blocker (cinatra#6341):
- * no row is written, so the run is written to the shared metadata entry and the
- * hold is removed. When that write fails, the hold stays as a SPENT run in this
- * process and the author still gets the blockers.
+ * End the hold of a call whose filing was refused for a blocker (cinatra#6341)
+ * or whose edited request changed meanwhile (cinatra#8422): no row is written,
+ * so the run is written to the shared metadata entry and the hold is removed.
+ * When that write fails, the hold stays as a SPENT run in this process and the
+ * author still gets the refusal.
  */
 function recordBlockedReviewRun(ticket: string, input: { orgId: string; authorId: string }): void {
   try {

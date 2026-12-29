@@ -106,10 +106,11 @@ export class AgentCreationRequestNotFoundError extends Error {
 }
 
 export class StaleProposalError extends Error {
-  constructor(id: string) {
-    super(
-      `agent_creation_request ${id} snapshot changed since this decision was prepared; refresh and try again`,
-    );
+  constructor(
+    id: string,
+    message = `agent_creation_request ${id} snapshot changed since this decision was prepared; refresh and try again`,
+  ) {
+    super(message);
   }
 }
 
@@ -263,27 +264,36 @@ LIMIT ${limitParam}`,
 }
 
 /** Author-edit a rejected request — re-snapshot, re-hash, transition back to
- *  proposed (reopenable). Allowed only when current status is `rejected`. */
+ *  proposed (reopenable). Allowed only when current status is `rejected`. The
+ *  UPDATE names what the edit replaces, `basedOn`: it lands only when the row
+ *  is rejected and still holds that snapshot and that review report. */
 export function editRejectedRequest(input: {
   id: string;
   orgId: string;
   authorId: string;
+  /** The request as the edit read it before its review. */
+  basedOn: Pick<AgentCreationRequestRow, "snapshotHash" | "reviewReport">;
   newSnapshot: AgentCreationRequestSnapshot;
   newReviewReport?: unknown;
   packageVersion?: string;
 }): AgentCreationRequestRow {
   const cur = readAgentCreationRequestById(input.id, input.orgId);
   if (!cur) throw new AgentCreationRequestNotFoundError(input.id);
-  if (cur.status !== "rejected") {
-    throw new InvalidStateTransitionError(cur.status, "proposed");
-  }
+  // The edit read a rejected request, so another status means that it changed since.
+  const changed = (status: AgentCreationRequestStatus) =>
+    new StaleProposalError(
+      input.id,
+      "The proposal changed since this edit began. Nothing was saved. Read the proposal again" +
+        (status === "rejected" ? ", then send the edit again." : "."),
+    );
+  if (cur.status !== "rejected") throw changed(cur.status);
   if (cur.authorId !== input.authorId) {
     throw new Error("only the original author may edit a rejected request");
   }
   ensurePostgresSchema();
   const schema = q();
   const newHash = computeSnapshotHash(input.newSnapshot);
-  runPostgresQueriesSync({
+  const [updated] = runPostgresQueriesSync({
     connectionString: conn(),
     queries: [
       {
@@ -299,7 +309,8 @@ SET proposal_snapshot = $3,
     notification_state = NULL,
     publish_result = NULL,
     updated_at = now()
-WHERE id = $1 AND org_id = $2`,
+WHERE id = $1 AND org_id = $2
+  AND status = 'rejected' AND snapshot_hash = $7 AND review_report IS NOT DISTINCT FROM $8::jsonb`,
         values: [
           input.id,
           input.orgId,
@@ -307,11 +318,16 @@ WHERE id = $1 AND org_id = $2`,
           input.newReviewReport ? JSON.stringify(input.newReviewReport) : null,
           newHash,
           input.packageVersion ?? null,
+          input.basedOn.snapshotHash,
+          input.basedOn.reviewReport ? JSON.stringify(input.basedOn.reviewReport) : null,
         ],
       },
     ],
   });
-  return readAgentCreationRequestById(input.id, input.orgId)!;
+  const now = readAgentCreationRequestById(input.id, input.orgId);
+  if (!now) throw new AgentCreationRequestNotFoundError(input.id);
+  if ((updated?.rowCount ?? 0) === 1) return now;
+  throw changed(now.status);
 }
 
 /** CAS-guarded decide: proposed → approved | rejected. CAS on snapshot_hash:
