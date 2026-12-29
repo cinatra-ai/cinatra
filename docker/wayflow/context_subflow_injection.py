@@ -237,9 +237,9 @@ def _is_integral_number(value: Any) -> bool:
 def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
     """Strictly validate a PRESENT contextSlots value.
 
-    Mirrors packages/extensions/src/agent-context-slots-reader.ts
-    (strict keys, enum modes, minItems<=maxItems) plus loader-level
-    duplicate-slotId rejection. Raises ContextInjectionError on ANY
+    The same rules as packages/extensions/check/src/context-slots.mjs (tested
+    on one table), and two that only the loader has: how a slotId is spelled,
+    and none twice. Raises ContextInjectionError on ANY
     malformation — a present declaration is executable input.
     """
     if not isinstance(raw, list):
