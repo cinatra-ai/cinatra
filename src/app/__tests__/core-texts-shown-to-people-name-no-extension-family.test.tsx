@@ -11,12 +11,14 @@
  * The recorded lists only shrink: a new place fails, and a place that is gone
  * has to leave its list.
  */
-// red-first-pin: the development page's email safety copy names a family only in the two recorded places
-// red-first-pin: the errors of the email system name a family only in the one recorded place
+// red-first-pin: the development page's email safety copy names a family only in its recorded places in development mode
+// red-first-pin: the development page's email safety copy names a family only in its recorded places outside development mode
+// red-first-pin: the sentences of the email system name a family only in the one recorded place
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -45,15 +47,20 @@ import { AssistantsTable } from "@/app/configuration/assistants/assistants-table
 import type { AssistantAdminRow } from "@/lib/assistant-admin-registry";
 import SettingsDevelopmentPage from "@/app/configuration/development/page";
 
-/** cinatra#5375: `src/app/configuration/development/page.tsx`, the notice outside development mode and the card's description. */
-const RECORDED_EMAIL_SAFETY_PLACES = ["outgoing campaign emails", "outgoing campaign and test emails"];
+/** cinatra#5375: `src/app/configuration/development/page.tsx`: the card's description, and before it the notice that only stands outside development mode. */
+const RECORDED_EMAIL_SAFETY_PLACES = {
+  "in development mode": ["outgoing campaign and test emails"],
+  "outside development mode": ["outgoing campaign emails", "outgoing campaign and test emails"],
+};
 
 /** cinatra#5375: `src/lib/email-system.ts`, the refusal of a sender address that a connector cannot use. */
-const RECORDED_EMAIL_SYSTEM_ERRORS = ["${activeConnector.name} does not support sending from a campaign-defined sender email."];
+const RECORDED_EMAIL_SYSTEM_SENTENCES = ["${activeConnector.name} does not support sending from a campaign-defined sender email."];
 
-/** The visible text of rendered markup: tags dropped, entities and spaces folded. */
+/** What a person reads in rendered markup: the text, a field's example and a tooltip. Tags dropped, entities and spaces folded. */
 function visibleText(html: string): string {
   return html
+    .replace(/<[^>]*?\s(?:placeholder|title|aria-label|alt)="[^>]*>/g, (tag) =>
+      [...tag.matchAll(/\s(?:placeholder|title|aria-label|alt)="([^"]*)"/g)].map(([, value]) => ` ${value} `).join(""))
     .replace(/<[^>]+>/g, " ")
     .replace(/&#x27;|&#39;/g, "'")
     .replace(/&quot;/g, '"')
@@ -94,25 +101,37 @@ describe("cinatra#5375: core texts shown to people name no extension family", ()
     expect(text.match(/@[a-z0-9][\w.-]*/gi) ?? []).toEqual([]);
   });
 
-  it("the development page's email safety copy names a family only in the two recorded places", async () => {
-    const previous = process.env.CINATRA_RUNTIME_MODE;
-    delete process.env.CINATRA_RUNTIME_MODE;
+  it.each([
+    ["in development mode", "development"],
+    ["outside development mode", undefined],
+  ] as const)("the development page's email safety copy names a family only in its recorded places %s", async (name, mode) => {
+    vi.stubEnv("CINATRA_RUNTIME_MODE", mode);
+    vi.stubEnv("APP_RUNTIME_MODE", undefined);
     try {
       const page = await SettingsDevelopmentPage({ searchParams: Promise.resolve({ tab: "email" }) });
       const text = visibleText(renderToStaticMarkup(page));
-      expect(text.match(/\w+ campaigns?( and \w+)? \w+/gi) ?? []).toEqual(RECORDED_EMAIL_SAFETY_PLACES);
-      expect(text.match(/campaign/gi) ?? []).toHaveLength(RECORDED_EMAIL_SAFETY_PLACES.length);
+      // The page is really drawn for this mode.
+      expect(text.includes("The form below is read-only.")).toBe(mode === undefined);
+      const recorded = RECORDED_EMAIL_SAFETY_PLACES[name];
+      expect(text.match(/\w+ campaigns?( and \w+)? \w+/gi) ?? []).toEqual(recorded);
+      expect(text.match(/campaign/gi) ?? []).toHaveLength(recorded.length);
     } finally {
-      if (previous === undefined) delete process.env.CINATRA_RUNTIME_MODE;
-      else process.env.CINATRA_RUNTIME_MODE = previous;
+      vi.unstubAllEnvs();
     }
   });
 
-  it("the errors of the email system name a family only in the one recorded place", () => {
-    const source = readFileSync(path.resolve(__dirname, "../../lib/email-system.ts"), "utf8");
-    // The text of every `new Error(...)`, up to the end of the statement.
-    const errors = [...source.matchAll(/new Error\(([\s\S]*?)\);/g)].map(([, text]) => text!);
-    expect(errors.length).toBeGreaterThan(1);
-    expect(errors.filter((text) => /campaign/i.test(text)).map((text) => text.trim().slice(1, -1))).toEqual(RECORDED_EMAIL_SYSTEM_ERRORS);
+  it("the sentences of the email system name a family only in the one recorded place", () => {
+    const file = path.resolve(__dirname, "../../lib/email-system.ts");
+    // Every text of the file that has a space in it, wherever it stands: in an
+    // error, in a constant, in a returned value. A key such as "campaignId" is no
+    // sentence. A text that the file takes from another file is not read.
+    const sentences: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) sentences.push(node.getText().slice(1, -1));
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true));
+    expect(sentences).toContain("No connected email connector is available.");
+    expect(sentences.filter((text) => /\s/.test(text) && /\bcampaigns?\b/i.test(text))).toEqual(RECORDED_EMAIL_SYSTEM_SENTENCES);
   });
 });
