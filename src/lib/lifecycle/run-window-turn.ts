@@ -470,6 +470,24 @@ export async function runWindowTurn(
     throw new Error("That message is too long for this window.");
   }
 
+  // The stop is open before the first wait and until the turn has ended. The same
+  // message can be sent twice; a stop then also reaches the copy that still
+  // prepares its answer, whatever the other copy has done by then.
+  const stopKey = windowTurnStopKey(input.runId, input.turnKey);
+  const stop = stopKey ? openTurnStop(stopKey) : null;
+  try {
+    return await answerInWindow(input, prompt, stop?.signal);
+  } finally {
+    stop?.close();
+  }
+}
+
+/** The turn itself. `stopSignal` fires when a person stops it. */
+async function answerInWindow(
+  input: RunWindowTurnInput,
+  prompt: string,
+  stopSignal: AbortSignal | undefined,
+): Promise<RunWindowTurnResult> {
   const { actor, run, template } = await requireRunWindowAccess(
     input.runId,
     "respondToHitl",
@@ -579,8 +597,6 @@ export async function runWindowTurn(
   let acted = false;
   let platformSentence: string | null = null;
   let runtimeError: string | null = null;
-  const stopKey = windowTurnStopKey(input.runId, input.turnKey);
-  const stop = stopKey ? openTurnStop(stopKey) : null;
   try {
     const { runAssistantTurn, getCinatraAssistantRuntimeConfig } =
       await loadAssistantRuntime();
@@ -597,7 +613,7 @@ export async function runWindowTurn(
         turnId: messageId,
         runId: `run-window:${input.runId}`,
       },
-      ...(stop ? { stopSignal: stop.signal } : {}),
+      ...(stopSignal ? { stopSignal } : {}),
       // W5a's claim, bounded and then passed through. The runtime re-resolves
       // it under this person's access and mints the single-use grant, or does
       // not; nothing here concludes anything from it.
@@ -641,10 +657,8 @@ export async function runWindowTurn(
   } catch {
     // The raw fault stays server-side; the window shows the platform's own line.
     runtimeError = runtimeError ?? "the assistant turn failed";
-  } finally {
-    stop?.close();
   }
-  const stopped = stop?.signal.aborted ?? false;
+  const stopped = stopSignal?.aborted ?? false;
 
   const answer = composeWindowAnswer({
     text, toolLess, platformToolsUnavailable, runtimeError, platformSentence, stopped,

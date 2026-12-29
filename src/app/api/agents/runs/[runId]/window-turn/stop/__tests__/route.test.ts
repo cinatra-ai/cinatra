@@ -9,7 +9,7 @@ vi.mock("@cinatra-ai/agents/auth-policy", () => ({
   resolveEffectivePolicy: () => ({}),
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readAgentRunById: async (id: string) => (id === "run-1" ? { id, templateId: "t-1", orgId: "org-1" } : null),
+  readAgentRunById: async (id: string) => (["run-1", "run-2"].includes(id) ? { id, templateId: "t-1", orgId: "org-1" } : null),
   readAgentTemplateById: async () => ({ id: "t-1" }),
   readRunCoOwners: async () => [],
 }));
@@ -66,9 +66,16 @@ describe("POST /api/agents/runs/<runId>/window-turn/stop", () => {
   });
 
   it("does not stop the answer of another run or another message", async () => {
-    expect((await press("run-2", { turnKey: "message-key-1" })).status).toBe(404);
+    // Both runs are open to the person, and both have a message of the same name.
+    const other = openTurnStop("run-window:run-2:message-key-1");
+    const next = openTurnStop("run-window:run-1:message-key-2");
+    expect((await press("run-2", { turnKey: "message-key-1" })).status).toBe(204);
+    expect([other, next, answer].map((turn) => turn.signal.aborted)).toEqual([true, false, false]);
     expect((await press("run-1", { turnKey: "message-key-2" })).status).toBe(204);
-    expect(answer.signal.aborted).toBe(false);
+    expect([other, next, answer].map((turn) => turn.signal.aborted)).toEqual([true, true, false]);
+    other.close();
+    next.close();
+    expect((await press("run-3", { turnKey: "message-key-1" })).status).toBe(404);
   });
 
   it("refuses a body without a usable name", async () => {

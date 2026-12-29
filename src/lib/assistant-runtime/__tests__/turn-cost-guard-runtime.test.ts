@@ -35,6 +35,8 @@ import type { RunWindowMessage } from "@cinatra-ai/agents/run-window-conversatio
 // Keep the runtime and window real; replace authorization/storage ports for the
 // stored-exchange boundary case. This suite never contacts a running instance.
 const windowRows: RunWindowMessage[] = [];
+/** Lets a test hold a turn of the box where it checks the access or reads the exchange. */
+let beforeRead: (what: "access" | "history") => Promise<void> = async () => {};
 // The provider connectors declare their skill delivery transport (cinatra#5112).
 // No connector is activated here, so the shell provider's declaration is stated:
 // without one a provider takes the inline transport.
@@ -57,7 +59,10 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readLatestDurableHitlGateArtifact: async () => null,
 }));
 vi.mock("@/lib/auth-session", () => ({
-  getAuthSession: async () => ({ user: { id: "u1" }, session: { activeOrganizationId: "org-claim" } }),
+  getAuthSession: async () => {
+    await beforeRead("access");
+    return { user: { id: "u1" }, session: { activeOrganizationId: "org-claim" } };
+  },
   resolveUserContextForUserId: async () => ({
     actorContext: { actorType: "user", userId: "u1" }, platformRole: "member", sessionOrgId: null,
   }),
@@ -82,7 +87,10 @@ vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
     windowRows.push(row);
     return row;
   },
-  readRunWindowMessages: async () => [...windowRows],
+  readRunWindowMessages: async () => {
+    await beforeRead("history");
+    return [...windowRows];
+  },
 }));
 
 // The chat's stream is real; its stores are stated here. The log is read until the page goes away.
@@ -263,6 +271,7 @@ function terminalFrames(send: ReturnType<typeof vi.fn>) {
 
 beforeEach(() => {
   windowRows.length = 0;
+  beforeRead = async () => {};
   capturedStreamInput = null;
   stepsRun = 0;
   stepScript = () => ({});
@@ -637,6 +646,38 @@ describe("cinatra#7836 — a stop ends the answer with every provider", () => {
     expect(send.mock.calls.filter(([event]) => event === "tool_result")).toHaveLength(1);
     expect(stepsRun).toBe(1);
   });
+
+  it.each(["access", "history"] as const)(
+    "a message sent twice: a stop also reaches the copy that still prepares its answer (held at the %s)",
+    async (place) => {
+      const held = Promise.withResolvers<void>();
+      const goOn = Promise.withResolvers<void>();
+      const ran: string[] = [];
+      let second: ReturnType<typeof say> | undefined;
+      stepScript = () => ({
+        coreTools: [{ name: "read", run: async () => {
+          ran.push("read");
+          if (second) return "ok";
+          let once = true;
+          beforeRead = async (what) => {
+            if (what !== place || !once) return;
+            once = false;
+            held.resolve();
+            await goOn.promise;
+          };
+          second = say();
+          await held.promise;
+          await pressStop();
+          return "ok";
+        } }],
+      });
+      expect((await say()).stopped).toBe(true);
+      // The first copy has ended; only now the second one goes on.
+      goOn.resolve();
+      expect((await second!).stopped).toBe(true);
+      expect(ran).toEqual(["read"]);
+    },
+  );
 
   it("a stop that comes before the answer has begun holds for it", async () => {
     await pressStop();
