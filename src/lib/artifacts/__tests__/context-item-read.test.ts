@@ -64,7 +64,7 @@ function store(content: string | Buffer, mime = "text/markdown") {
 beforeEach(() => {
   vi.resetAllMocks();
   h.answers.mockReturnValue([answer("a", 1, [ref("one")])]);
-  h.run.mockResolvedValue({ id: "run", orgId: "org", runBy: "person", oboCeiling: CEILING });
+  h.run.mockResolvedValue({ id: "run", orgId: "org", runBy: "person", oboCeiling: CEILING, status: "running" });
   h.person.mockResolvedValue({ principalId: "person" });
   h.row.mockReturnValue({ data: { title: "A note" }, deletedAt: null });
   h.audit.mockResolvedValue({ id: "record" });
@@ -243,6 +243,27 @@ describe("nothing is given without a right and a record", () => {
       message: "The scope of this run is not known, so nothing can be read.",
     });
     expect(h.row).not.toHaveBeenCalled();
+    expect(h.bytes).not.toHaveBeenCalled();
+    expect(h.audit).not.toHaveBeenCalled();
+  });
+
+  it.each(["completed", "failed", "stopped"])("reads nothing for a run that is %s", async (status) => {
+    const { readPickedContextItem } = await load();
+    h.run.mockResolvedValue({ id: "run", orgId: "org", runBy: "person", oboCeiling: CEILING, status });
+    expect(await readPickedContextItem({ runId: "run", item: "c1" })).toEqual({
+      status: "unavailable",
+      item: "c1",
+      reason: "run-ended",
+      message: "This run has ended, so nothing can be read.",
+    });
+    expect(h.bytes).not.toHaveBeenCalled();
+    expect(h.audit).not.toHaveBeenCalled();
+  });
+
+  it("says that the picked version is no longer stored when it does not resolve", async () => {
+    const { readPickedContextItem } = await load();
+    h.version.mockReturnValue(null);
+    expect(await readPickedContextItem({ runId: "run", item: "c1" })).toMatchObject({ reason: "version-gone" });
     expect(h.bytes).not.toHaveBeenCalled();
     expect(h.audit).not.toHaveBeenCalled();
   });

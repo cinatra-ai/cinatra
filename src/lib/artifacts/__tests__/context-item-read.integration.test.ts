@@ -438,7 +438,7 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     const notUtf8 = await seedItem("Not UTF-8", Buffer.concat([Buffer.from("a".repeat(512)), Buffer.from([0xff])]), "text/plain");
     const runId = await seedRun();
     await choose(runId, [empty, damaged, missing, deleted, notUtf8]);
-    await writeFile(damaged.file, "something else");
+    await writeFile(damaged.file, "as it waz"); // of the recorded length, so only the hash tells
     await rm(missing.file);
     await admin.query(`UPDATE ${S}."objects" SET deleted_at = now() WHERE id = $1`, [deleted.artifactId]);
     const answers = await Promise.all(["c1", "c2", "c3", "c4", "c5"].map((item) => read(runId, item)));

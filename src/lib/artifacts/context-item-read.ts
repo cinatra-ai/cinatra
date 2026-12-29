@@ -1,6 +1,7 @@
 import "server-only";
 
 import { readAgentRunById } from "@cinatra-ai/agents";
+import { TERMINAL_RUN_STATUSES } from "@cinatra-ai/agents/run-status";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import { getObjectById } from "@/lib/objects-store";
 import { baseMime } from "./artifact-content-channel";
@@ -21,9 +22,10 @@ import { readRunContextAnswers } from "./run-context-selections-store";
 // works in the same run, so it reads the items of the outer one by the same
 // names. A child started as a run of its own has its own answers, and only those.
 //
-// At every reading: the item is one the run picked, the person the run works
-// for may still see it, it lies inside the scope ceiling saved with the run, and
-// the reading is recorded before anything is given. No ceiling, no read.
+// At every reading: the run has not ended, the item is one the run picked, the
+// person the run works for may still see it, it lies inside the scope ceiling
+// saved with the run, and the reading is recorded before anything is given. No
+// ceiling, no read.
 // ---------------------------------------------------------------------------
 
 /** The length of one part of a text, in characters. */
@@ -59,6 +61,7 @@ export type ContextItemReading =
       item: string;
       reason:
         | "not-picked"
+        | "run-ended"
         | "no-scope"
         | "not-allowed"
         | "deleted"
@@ -178,6 +181,9 @@ export async function readPickedContextItem(input: {
 
   const run = await readAgentRunById(runId);
   if (!run?.orgId) return unavailable("not-picked", "This item was not picked for this run.");
+  if ((TERMINAL_RUN_STATUSES as ReadonlySet<string>).has(run.status)) {
+    return unavailable("run-ended", "This run has ended, so nothing can be read.");
+  }
   const { orgId } = run;
   const picked = listPickedContextItems({ orgId, runId }).find((entry) => entry.item === item);
   if (!picked) return unavailable("not-picked", "This item was not picked for this run.");
