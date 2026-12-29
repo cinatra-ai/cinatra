@@ -37,7 +37,7 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
-import { coreDeclaredTables, drizzleDeclaredTables } from "../ci/core-extension-border-gate.mjs";
+import { declarationReader } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "core-outward-write";
@@ -142,6 +142,38 @@ const camel = (name) => name.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
 const stringText = (n) => (n && ts.isStringLiteralLike(n) ? n.text : undefined);
 /** The name a declaration is written with: `a`, `"a"`, `["a"]` or `#a`. `[a]` with a variable is no name. */
 const nameText = (n) => (!n ? undefined : ts.isIdentifier(n) ? n.text : ts.isPrivateIdentifier(n) ? n.text.slice(1) : stringText(ts.isComputedPropertyName(n) ? n.expression : n));
+const DRIZZLE = "drizzle-orm/pg-core";
+/**
+ * The tables a file declares through drizzle, `{ name, columns }`: a call of `pgTable`, or of `table` on
+ * `pgSchema(...)` or on a `const` that holds it, with the name written out. What `pgTable`, `pgSchema` and
+ * the `const` stand for is read in the scope of the call, so the same name elsewhere in the file changes nothing.
+ */
+function tablesOf({ file, text }) {
+  if (/\.d\.ts$/.test(file) || !text.includes(DRIZZLE)) return [];
+  const sf = ts.createSourceFile(`/${file}`, text, ts.ScriptTarget.ESNext, true);
+  if (sf.parseDiagnostics?.length) throw new Error(`${file} does not parse (${ts.flattenDiagnosticMessageText(sf.parseDiagnostics[0].messageText, " ")})`);
+  const declarationOf = declarationReader(ts, sf);
+  const isImported = (n, name) => {
+    const d = ts.isIdentifier(n) ? declarationOf(n) : undefined;
+    return Boolean(d && ts.isImportSpecifier(d)) && d.parent.parent.parent.moduleSpecifier.text === DRIZZLE && (d.propertyName ?? d.name).text === name;
+  };
+  const isSchemaCall = (n) => {
+    const call = n && ts.skipOuterExpressions(n);
+    return Boolean(call && ts.isCallExpression(call)) && isImported(call.expression, "pgSchema");
+  };
+  const isSchema = (n) => {
+    const d = ts.isIdentifier(n) ? declarationOf(n) : undefined;
+    return isSchemaCall(n) || Boolean(d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && d.parent.flags & ts.NodeFlags.Const && isSchemaCall(d.initializer));
+  };
+  const tables = [];
+  walk(sf, (n) => {
+    const name = ts.isCallExpression(n) ? stringText(n.arguments[0]) : undefined;
+    if (name === undefined) return;
+    const to = n.expression;
+    if (isImported(to, "pgTable") || (ts.isPropertyAccessExpression(to) && to.name.text === "table" && isSchema(to.expression))) tables.push({ name, columns: n.arguments[1] });
+  });
+  return tables;
+}
 /** The members of a type or a class, with the fields its constructor declares (`constructor(readonly a: string)`). */
 const membersOf = (n) => n.members.flatMap((m) => [m, ...(ts.isConstructorDeclaration(m) ? m.parameters.filter((p) => ts.isParameterPropertyDeclaration(p, m)) : [])]);
 const forTasks = (names) => TASK_NAMES.some((n) => names.includes(n)) && TASK_FIELDS.some((n) => names.includes(n));
@@ -171,17 +203,20 @@ function operationAt(n) {
   return TASK_OPERATIONS.includes(name) ? name : undefined;
 }
 /** What a file has of its own for the tasks of a project tool: `task fields <name>`, `operation <name>` (cinatra#8001). */
-function taskPlaces({ file, text }) {
+function taskPlaces({ file, text }, tables) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
-  const tables = drizzleDeclaredTables({ file, text }).map((t) => `${t.name} ${t.line}`);
-  const places = [];
+  const places = tables.filter((t) => forTasks(columnNames(t.columns))).map((t) => `task fields ${t.name}`);
   walk(sf, (n) => {
     if ((ts.isTypeLiteralNode(n) || ts.isInterfaceDeclaration(n) || ts.isClassLike(n)) && forTasks(membersOf(n).map((m) => camel(nameText(m.name) ?? "")))) places.push(`task fields ${nameAround(n)}`);
-    if (ts.isCallExpression(n) && tables.includes(`${stringText(n.arguments[0])} ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`) && forTasks(columnNames(n.arguments[1]))) places.push(`task fields ${n.arguments[0].text}`);
     const operation = operationAt(n);
     if (operation) places.push(`operation ${operation}`);
   });
   return numbered(places);
+}
+/** Every place of a file's own source that counts: its tables of a project tool, then what it has for tasks. */
+function ownPlaces(source) {
+  const tables = tablesOf(source);
+  return [...tableImports(tables), ...taskPlaces(source, tables)];
 }
 const NAMED = { ...CONTRACTS, ...PROJECT_NAMES, ...WRITERS };
 
@@ -370,14 +405,8 @@ export function scan(repoRoot = REPO_ROOT) {
     });
     imports.push(...[...found, ...numbered(members)].sort().map((name) => `${rel} ${name}`));
   }
-  for (const [file, declared] of Map.groupBy(coreDeclaredTables(repoRoot), (t) => t.file)) {
-    for (const name of tableImports(declared)) {
-      project.add(name);
-      imports.push(`${file} ${name}`);
-    }
-  }
   for (const file of read) {
-    for (const name of taskPlaces({ file, text: source(file).text })) {
+    for (const name of ownPlaces({ file, text: source(file).text })) {
       project.add(name);
       imports.push(`${file} ${name}`);
     }
@@ -414,7 +443,7 @@ function withBasePlaces(base, head, repoRoot, ref) {
   const listed = (base?.recorded ?? []).map((e) => ({ ...e, imports: e.imports.filter((i) => !isOwnPlace(i)) }));
   const held = head.recorded.filter((e) => e.imports.some(isOwnPlace)).map(({ file }) => {
     const read = readFileAtBase(repoRoot, ref, file);
-    return { file, imports: read.ok ? [...tableImports(drizzleDeclaredTables({ file, text: read.text })), ...taskPlaces({ file, text: read.text })] : [] };
+    return { file, imports: read.ok ? ownPlaces({ file, text: read.text }) : [] };
   });
   return { ...base, recorded: [...listed, ...held] };
 }

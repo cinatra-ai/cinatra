@@ -754,3 +754,42 @@ it.each([
     expect(text(added)).toContain(`${FILE} ${grown}`);
   }
 }, 120_000);
+
+// The same name twice in one file is ordinary code: the schema of a table here, a parameter or another value there.
+const DRIZZLE = 'import { pgSchema, pgTable, text } from "drizzle-orm/pg-core";\n';
+const TASK_COLUMNS = "{ title: text(), dueDate: text() }";
+
+it.each([
+  ["a parameter", "export function without(schema: unknown, pgTable: unknown, pgSchema: unknown) { return [schema, pgTable, pgSchema]; }"],
+  ["a const of another function", "export function other() { const schema = {}, pgTable = 1, pgSchema = 2; return [schema, pgTable, pgSchema]; }"],
+  ["a name taken out of a value", "export const other = ({ schema, pgTable, pgSchema }: any) => [schema, pgTable, pgSchema];"],
+])("28 a table is read beside %s of the same name", (_, elsewhere) => {
+  const files = {
+    "src/lib/a.ts": `${DRIZZLE}${elsewhere}
+export function tables(name: string) {
+  const schema = pgSchema(name);
+  return { tasks: schema.table("tasks", ${TASK_COLUMNS}), leases: schema.table("project_leases", {}) };
+}
+`,
+    "src/lib/b.ts": `${DRIZZLE}${elsewhere}
+export const tasks = pgTable("tasks", ${TASK_COLUMNS});
+export const leases = pgSchema("c").table("project_leases", {});
+`,
+  };
+  expect(found(files).sort()).toEqual(["src/lib/a.ts table project_leases", "src/lib/a.ts task fields tasks", "src/lib/b.ts table project_leases", "src/lib/b.ts task fields tasks"]);
+}, 120_000);
+
+it("29 a name that stands for something else in its own scope declares no table", () => {
+  const right = `${DRIZZLE}const schema = pgSchema("c");
+export const notes = schema.table("notes", { title: text() });
+export function page(schema: any) { return [schema.table("tasks", ${TASK_COLUMNS}), schema.table("project_leases", {})]; }
+export function draw(pgTable: any) { return [pgTable("tasks", ${TASK_COLUMNS}), pgTable("project_leases", {})]; }
+`;
+  expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task fields project_tasks"]);
+}, 120_000);
+
+it("30 a file with a table that does not parse fails, never passes", () => {
+  const r = check({ [FILE]: `${DRIZZLE}export const t = pgTable("notes", {);\n` });
+  expect(r.ok).toBe(false);
+  expect(text(r)).toContain(`${FILE} does not parse`);
+}, 120_000);

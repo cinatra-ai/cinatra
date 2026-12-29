@@ -2368,7 +2368,7 @@ const ASSISTANT_SDK_ID_CONSTANTS = Object.freeze({ CHAT_USER_CONTEXT_CAPABILITY_
  * The declaration a name of the parsed file `sf` stands for, by the parser's own
  * scope reading. The program takes that one file: no disk, no library, no other module.
  */
-function declarationReader(ts, sf) {
+export function declarationReader(ts, sf) {
   const host = {
     getSourceFile: (name) => (name === sf.fileName ? sf : undefined),
     getDefaultLibFileName: () => "lib.d.ts",

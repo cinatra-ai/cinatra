@@ -41,10 +41,11 @@ workspace packages.
   capability ids of the project tools, wherever it stands in the code. A comment is not read. The list
   holds the id in its quotes, and only under `recorded`.
 
-- **Tables of a project tool** (`PROJECT_TABLES`): a table declared through drizzle under `src/` or
-  `packages/<name>/src` with the database name `agent_run_pm_links`, `project_instances`,
-  `project_leases` or `project_dispatch_attempts`, read with the border check's reader
-  (`coreDeclaredTables`). The list holds it as `table <name>`, only under `recorded`. Each
+- **Tables of a project tool** (`PROJECT_TABLES`): a table declared through drizzle with the database name
+  `agent_run_pm_links`, `project_instances`, `project_leases` or `project_dispatch_attempts`: a call of
+  `pgTable`, or of `table` on `pgSchema(...)` or on a `const` that holds it. What these names stand for is
+  read in the scope of the call (`tablesOf`), so the same name elsewhere in the file changes
+  nothing. The list holds it as `table <name>`, only under `recorded`. Each
   declaration counts: a further one of the same name in a file is `table <name> #2`.
 - **A type or a table for tasks** (`TASK_NAMES`, `TASK_FIELDS`): a type written out with its fields, an
   interface, a class, or a table declared through drizzle that has `title` or `name` together with one
@@ -139,6 +140,9 @@ Each row is one test with the same number.
 | 25 | core takes such an operation out of an object / another name, a comment, a text, a binding of any other kind | fails / passes |
 | 26 | such places under `recorded` / without an issue, under `allowed`, a record whose place is gone | passes / fails |
 | 27 | against the base branch, for a type, a table and an operation: as many places as the base's source holds, or fewer / one more | passes / fails |
+| 28 | a table whose schema, `pgTable` or `pgSchema` has a namesake elsewhere in the file | fails |
+| 29 | a call of a parameter that has the name of the schema or of `pgTable` | passes |
+| 30 | a file with a table that does not parse | fails |
 
 ## Next stage
 
@@ -160,8 +164,9 @@ Each row is one test with the same number.
 - The columns of a table that stand in the declaration with `as const` or `satisfies` behind them are not read.
 - A type put together from other types (`A & B`, `extends`, `Pick`), a schema of a validation library
   (`z.object({ ... })`), columns that a table takes from another object, and the migration files are not
-  read for these fields. A table whose name is not written out in the declaration, or that
-  stands in a fixture or test helper file, is not seen. Neither is SQL text built from parts.
+  read for these fields. A table whose name is not written out in the declaration, or whose schema is a
+  parameter or comes from another file, is not seen. Neither is one of a `drizzle-orm/pg-core` taken as a
+  whole (`import * as pg`), nor SQL text built from parts.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole
   (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
   `export * from`). A name taken from it is.
