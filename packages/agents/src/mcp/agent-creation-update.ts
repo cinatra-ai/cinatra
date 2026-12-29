@@ -3,6 +3,7 @@ import "server-only";
 import semver from "semver";
 import { listAgentCreationRequests } from "@/lib/agent-creation-requests-store";
 import { resolveInstanceVendorSegment } from "./agent-source-paths";
+import type { ActorContext } from "@/lib/authz";
 import type { AgentAuthPolicy } from "../auth-policy-types";
 
 // ---------------------------------------------------------------------------
@@ -119,27 +120,44 @@ export function isNewerVersion(version: string, agent: InstalledChatAgent): bool
 }
 
 /**
- * Whether the actor may change the installed agent: the rule of
+ * Whether the caller of a tool may change the installed agent: the rule of
  * `roleAllowsAgentUpdate`, with the access scope the approval chose for the
- * agent. A platform administrator may.
+ * agent, and with the roles this request gives the caller. A role the request
+ * does not give is not looked up here. A platform administrator may.
  */
 export async function mayEditInstalledAgent(actor: ActorLike, orgId: string, agent: InstalledChatAgent): Promise<boolean> {
   if (actor.platformRole === "platform_admin") return true;
   if (!actor.userId) return false;
-  const { actorContextFromMcpRequest, roleAllowsAgentUpdate } = await import("../auth-policy");
+  const { actorContextFromMcpRequest } = await import("../auth-policy");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const ctx = await actorContextFromMcpRequest(actor as any, orgId);
-  // The person asked about, not the session that asks (an approving
-  // administrator's session must not lend its standing to the author).
-  ctx.platformRole = undefined;
-  if (!ctx.orgRole) {
-    const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
-    ctx.orgRole = await resolveOrgRoleForUser(orgId, actor.userId);
-  }
-  const { template } = agent;
+  const caller = await actorContextFromMcpRequest(actor as any, orgId);
+  // Only the platform role the caller states counts here, checked above.
+  return personMayEdit({ ...caller, platformRole: undefined }, actor.userId, orgId, agent);
+}
+
+/**
+ * The same question about the author of a stored proposal. The author does not
+ * call: an administrator approves, and that request says nothing about the
+ * author. So the author's own roles and memberships are read from the store.
+ */
+async function authorMayEditInstalledAgent(authorId: string, orgId: string, agent: InstalledChatAgent): Promise<boolean> {
+  const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+  if (await readUserIsPlatformAdmin(authorId)) return true;
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { buildActorContextFromPrimitive } = await import("../auth-policy");
+  const author = buildActorContextFromPrimitive(
+    { actorType: "human", source: "ui", userId: authorId }, orgId, await resolveActorGrantsForUserInOrg(authorId, orgId),
+  );
+  return personMayEdit(author, authorId, orgId, agent);
+}
+
+async function personMayEdit(
+  person: ActorContext, userId: string, orgId: string, { template }: InstalledChatAgent,
+): Promise<boolean> {
+  const { roleAllowsAgentUpdate } = await import("../auth-policy");
   const { readRoleGrantsForUser } = await import("@/lib/authz/role-grant-store");
-  const grants = await readRoleGrantsForUser(actor.userId, orgId);
-  return roleAllowsAgentUpdate(ctx, orgId, template, template.agentAuthPolicy, grants);
+  const grants = await readRoleGrantsForUser(userId, orgId);
+  return roleAllowsAgentUpdate(person, orgId, template, template.agentAuthPolicy, grants);
 }
 
 /**
@@ -235,12 +253,7 @@ export async function installTargetRefusal(input: {
         code: PROPOSAL_UPDATE_VERSION_NOT_NEWER,
       };
     }
-    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
-    const author: ActorLike = {
-      userId: input.authorId,
-      platformRole: (await readUserIsPlatformAdmin(input.authorId)) ? "platform_admin" : null,
-    };
-    if (!(await mayEditInstalledAgent(author, orgId, agent))) {
+    if (!(await authorMayEditInstalledAgent(input.authorId, orgId, agent))) {
       return {
         error: `The author of this proposal may no longer edit ${packageName}, so it is not installed as a new version of it.` + nothing,
         code: PROPOSAL_UPDATE_NOT_PERMITTED,

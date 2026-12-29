@@ -223,6 +223,7 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
     ["an administrator who acts in another organization", "org_admin", "org_admin", "org-2", { error: "Access denied." }],
     ["an administrator whose request has a null organization", "org_admin", "org_admin", null, { error: "Access denied." }],
     ["an administrator whose request names no organization", "org_admin", "org_admin", undefined, { error: "Access denied." }],
+    ["an administrator without a request", "org_admin", null, null, { error: "Access denied." }],
   ] as const)("decides by the stored role in the agent's organization: %s", async (_who, orgRole, carried, actsIn, answer) => {
     const { readAgentTemplateById, deleteAgentTemplate } = await import("../store");
     vi.mocked(readAgentTemplateById).mockResolvedValue({ orgId: "org-1", id: "tpl-1" } as never);
@@ -237,13 +238,14 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
     vi.mocked(can).mockImplementation((await vi.importActual<typeof import("@/lib/authz")>("@/lib/authz")).can);
 
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
-    const result = await mcpRequestContextStorage.run({ userId: "u1", orgId: actsIn, orgRole: carried }, () =>
+    const call = () =>
       handlers["agent_delete"]({
         primitiveName: "agent_delete",
         input: { templateId: "tpl-1" },
         actor: { actorType: "human", userId: "u1", source: "ui", platformRole: "member" } as unknown as PrimitiveActorContext,
         mode: "deterministic",
-      }));
+      });
+    const result = await (carried ? mcpRequestContextStorage.run({ userId: "u1", orgId: actsIn, orgRole: carried }, call) : call());
 
     expect(result).toMatchObject(answer);
     expect(deleteAgentTemplate).toHaveBeenCalledTimes("deleted" in answer ? 1 : 0);
@@ -252,6 +254,7 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
   // red-first-pin: handleAgentBuilderDelete registry.uninstall gate decides by the stored role in the agent's organization: an administrator who acts in another organization
   // red-first-pin: handleAgentBuilderDelete registry.uninstall gate decides by the stored role in the agent's organization: an administrator whose request has a null organization
   // red-first-pin: handleAgentBuilderDelete registry.uninstall gate decides by the stored role in the agent's organization: an administrator whose request names no organization
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate decides by the stored role in the agent's organization: an administrator without a request
   // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role member and no primary owner
   // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role org_admin and no primary owner
   // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role org_owner and no primary owner

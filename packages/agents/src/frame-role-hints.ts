@@ -107,7 +107,8 @@ function isJobOfRun(): boolean {
  * Whether the roles a person holds in `organizationId` count for this call: the
  * person calls for themselves, not a job that a run queued, never when the request
  * names another person, and only in the organization the request and the chat act
- * in, as on a page. A request without an organization counts in none.
+ * in, as on a page. A request without an organization counts in none, and so does
+ * a call without a request.
  */
 export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): boolean {
   const frame = mcpRequestContextStorage.getStore();
@@ -115,7 +116,7 @@ export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): 
   return isPersonalCall(actor) &&
     !isJobOfRun() &&
     (!frame?.userId || frame.userId === actor.userId) &&
-    (!frame || frame.orgId === organizationId) &&
+    frame?.orgId === organizationId &&
     (!delegated || delegated.orgId === organizationId);
 }
 

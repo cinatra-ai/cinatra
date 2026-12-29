@@ -34,6 +34,8 @@
  * groups take the REAL install pipeline and `agent_source_*` handlers.
  *
  * Skips without a real DB, like every other *.integration.test.ts here.
+ *
+ * red-first-pin: cinatra#6317 — a chat-created agent is updated, archived and removed on the shared roads a new version is installed by the roles its author has now, not by those of the request that approves
  */
 import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -916,6 +918,32 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
       mounted: { version: "0.2.0", description: "second version" },
     });
     expect(registry.packages.get(first.packageName)?.["dist-tags"].latest).toBe("0.2.0");
+  }, 180_000);
+
+  it("a new version is installed by the roles its author has now, not by those of the request that approves", async () => {
+    const slug = `uat7765-${randomUUID().slice(0, 8)}`;
+    const first = await fileAndApprove({ slug, version: "0.1.0", description: "first version" });
+    expect(first.out.error).toBeUndefined();
+    const templateId = first.out.structuredContent?.agentTemplateId;
+    await applyApprovalAccess(templateId);
+    const before = await installedState(first.packageName, slug);
+    const second = await file(newVersionOf(slug, templateId));
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const approveAsAdmin = () =>
+      mcpRequestContextStorage.run({ userId: ADMIN_ID, orgId: ORG_ID, orgRole: "org_owner", platformRole: "platform_admin" }, () =>
+        approve(second));
+    const setRole = (role: string) =>
+      pg(`UPDATE public."member" SET role = $1 WHERE "userId" = $2 AND "organizationId" = $3`, [role, EDITOR_ID, ORG_ID]);
+
+    try {
+      await setRole("member");
+      expect((await approveAsAdmin()).error).toMatch(/may no longer edit/);
+      expect(await installedState(first.packageName, slug)).toEqual(before);
+    } finally {
+      await setRole("admin");
+    }
+    expect((await approveAsAdmin()).error).toBeUndefined();
+    expect((await installedState(first.packageName, slug)).rows).toEqual([{ status: "active", version: "0.2.0" }]);
   }, 180_000);
 
   it("a failing update leaves the installed version running", async () => {

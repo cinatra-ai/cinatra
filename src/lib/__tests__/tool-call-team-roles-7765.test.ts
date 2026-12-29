@@ -11,6 +11,9 @@
  * red-first-pin: what the organization role opens an administrator of another organization changes a workspace skill: false
  * red-first-pin: a read that fails leaves the project tools without any role: teams
  * red-first-pin: a read that fails leaves the project tools without any role: projects
+ * red-first-pin: a read that fails does not look up a role the call does not have before an update of an installed agent: her own call
+ * red-first-pin: a read that fails does not look up a role the call does not have before an update of an installed agent: a run that carries her role
+ * red-first-pin: a read that fails does not look up a role the call does not have before an update of an installed agent: a run that carries a member
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -285,11 +288,11 @@ describe("a read that fails", () => {
       },
     },
   };
-  const mayUpdate = async (id: string) => {
+  const mayUpdate = async (id: string, frame: McpRequestContext | null = {}) => {
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
     const { mayEditInstalledAgent } = await import("../../../packages/agents/src/mcp/agent-creation-update");
-    return mcpRequestContextStorage.run({ userId: id, orgId: "studio", userIsCaller: true }, () =>
-      mayEditInstalledAgent({ userId: id } as never, "studio", AGENT as never));
+    const ask = () => mayEditInstalledAgent({ userId: id } as never, "studio", AGENT as never);
+    return frame ? mcpRequestContextStorage.run({ userId: id, orgId: "studio", userIsCaller: true, ...frame }, ask) : ask();
   };
 
   it.each(["organization role", "teams", "projects"])("stops the call and is not read as no roles: %s", async (failing) => {
@@ -308,8 +311,27 @@ describe("a read that fails", () => {
     for (const key of ["orgRole", "teamRoles", "teamIds", "projectGrants"]) expect(rights).not.toHaveProperty(key);
   });
 
-  // The update check asks for the organization role by itself, so an empty
-  // answer in place of the failure would let the administrator through.
+  // Eve is stored as an administrator. The update check goes by the role this call has.
+  it.each<[string, boolean, McpRequestContext | null]>([
+    ["her own call", true, {}],
+    ["a run that carries her role", true, { runId: "run-1", oboCeiling: CEILING, orgRole: "org_admin" }],
+    ["a run that carries a member", false, { runId: "run-1", oboCeiling: CEILING, orgRole: "member" }],
+    ["a run that carries no role", false, { runId: "run-1" }],
+    ["a run with a ceiling that carries no role", false, { runId: "run-1", oboCeiling: CEILING }],
+    ["a request for another organization", false, { orgId: "office" }],
+    ["a request without an organization", false, { orgId: undefined }],
+    ["no request", false, null],
+  ])("does not look up a role the call does not have before an update of an installed agent: %s", async (_label, allowed, frame) => {
+    expect(await mayUpdate("eve", frame)).toBe(allowed);
+  });
+
+  it("a job that a run queued does not update an installed agent by the stored role", async () => {
+    const worker = new AsyncLocalStorage<{ jobName: string; agentRun?: object }>();
+    vi.stubGlobal(Symbol.for("@cinatra-ai/host:package-job-worker-frame") as never, worker);
+    expect(await worker.run({ jobName: "sample", agentRun: { runId: "run-1" } }, () => mayUpdate("eve"))).toBe(false);
+    expect(await worker.run({ jobName: "sample" }, () => mayUpdate("eve"))).toBe(true);
+  });
+
   it.each(["teams", "projects"])("never answers yes to an update of an installed agent: %s", async (failing) => {
     expect(await mayUpdate("eve")).toBe(true);
     expect(await mayUpdate("bea")).toBe(false);

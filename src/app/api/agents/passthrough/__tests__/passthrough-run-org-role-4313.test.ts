@@ -20,6 +20,8 @@
  * doubles. The kernel cases put the actor the handler receives through the
  * real resource kernel.
  *
+ * red-first-pin: cinatra#7765: the request of the tool carries the owner's membership role and none when it was not read
+ *
  *   pnpm exec vitest run src/app/api/agents/passthrough/__tests__/passthrough-run-org-role-4313.test.ts
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -73,6 +75,7 @@ vi.mock("@/lib/extension-host-context", () => ({
 
 import { POST } from "@/app/api/agents/passthrough/route";
 import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
 const RUN = { id: "run-4313", orgId: "org-1", runBy: "user-1", oboCeiling: null as unknown };
 
@@ -104,6 +107,17 @@ function writeAddressRequest() {
       agent_run_id: RUN.id,
     }),
   });
+}
+
+/** The organization role in the request frame the tool runs in. */
+async function carriedRole(): Promise<string | undefined> {
+  let role: string | undefined;
+  h.objectsUpdate.mockImplementation(async () => {
+    role = mcpRequestContextStorage.getStore()?.orgRole;
+    return { ok: true, changeSetId: "cs-1" };
+  });
+  await handlerActor();
+  return role;
 }
 
 type HandlerArg = { actor: Record<string, unknown>; input: Record<string, unknown> };
@@ -186,6 +200,18 @@ describe("cinatra#4313: the primitive actor carries the owner's membership role"
     h.resolveRunOwnerMembershipOrgRole.mockRejectedValue(new Error("db down"));
     const actor = await handlerActor();
     expect(actor).not.toHaveProperty("orgRole");
+  });
+});
+
+describe("cinatra#7765: the request of the tool carries the owner's membership role", () => {
+  it.each(["org_owner", "member"])("as it was read: %s", async (role) => {
+    h.resolveRunOwnerMembershipOrgRole.mockResolvedValue(role);
+    expect(await carriedRole()).toBe(role);
+  });
+
+  it("and none when it was not read", async () => {
+    h.resolveRunOwnerMembershipOrgRole.mockRejectedValue(new Error("db down"));
+    expect(await carriedRole()).toBeUndefined();
   });
 });
 

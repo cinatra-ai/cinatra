@@ -39,6 +39,20 @@ const GRANTS = {
 // ---------------------------------------------------------------------------
 
 describe("actorContextFromMcpRequest", () => {
+  const inStore = async <T,>(
+    store: Record<string, unknown>,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    return (mcpRequestContextStorage as {
+      run: (s: unknown, cb: () => Promise<T>) => Promise<T>;
+    }).run(store, fn);
+  };
+
+  /** The person's own call, with the organization its request states. */
+  const ownCall = (actor: PrimitiveActorContext) =>
+    inStore({ orgId: "org-1", userId: "user-1" }, () => actorContextFromMcpRequest(actor, "org-1"));
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(resolveActorGrantsForUserInOrg).mockResolvedValue(GRANTS);
@@ -46,7 +60,7 @@ describe("actorContextFromMcpRequest", () => {
 
   it("takes teams, team roles, project grants and the organization role from the shared reader when userId and orgId are both present", async () => {
     const actor = { userId: "user-1", source: "ui" } as unknown as PrimitiveActorContext;
-    const result = await actorContextFromMcpRequest(actor, "org-1");
+    const result = await ownCall(actor);
 
     expect(resolveActorGrantsForUserInOrg).toHaveBeenCalledWith("user-1", "org-1");
     expect(result).toMatchObject({ ...GRANTS, organizationId: "org-1", projectIds: ["proj-1"] });
@@ -79,7 +93,7 @@ describe("actorContextFromMcpRequest", () => {
     vi.mocked(resolveActorGrantsForUserInOrg).mockResolvedValueOnce({ teamIds: [], projectGrants: [] });
 
     const actor = { userId: "user-1", source: "ui" } as unknown as PrimitiveActorContext;
-    const result = await actorContextFromMcpRequest(actor, "org-1");
+    const result = await ownCall(actor);
 
     expect(resolveActorGrantsForUserInOrg).toHaveBeenCalled();
     expect(result.teamIds).toEqual([]);
@@ -89,7 +103,7 @@ describe("actorContextFromMcpRequest", () => {
   it("stops when the shared reader fails", async () => {
     vi.mocked(resolveActorGrantsForUserInOrg).mockRejectedValueOnce(new Error("no answer"));
     const actor = { userId: "user-1", source: "ui" } as unknown as PrimitiveActorContext;
-    await expect(actorContextFromMcpRequest(actor, "org-1")).rejects.toThrow("no answer");
+    await expect(ownCall(actor)).rejects.toThrow("no answer");
   });
 
   // -------------------------------------------------------------------------
@@ -99,16 +113,6 @@ describe("actorContextFromMcpRequest", () => {
   // org being attached AND the envelope's actor — otherwise it must stay
   // undefined (fail closed; on-demand per-gate resolution still covers).
   // -------------------------------------------------------------------------
-
-  const inStore = async <T,>(
-    store: Record<string, unknown>,
-    fn: () => Promise<T>,
-  ): Promise<T> => {
-    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
-    return (mcpRequestContextStorage as {
-      run: (s: unknown, cb: () => Promise<T>) => Promise<T>;
-    }).run(store, fn);
-  };
 
   it("attaches store orgRole when store org and user BOTH match (org-match guard pass)", async () => {
     const actor = { userId: "user-1", source: "mcp" } as unknown as PrimitiveActorContext;
@@ -140,8 +144,15 @@ describe("actorContextFromMcpRequest", () => {
   it("a person's own call has the role that was read, not the one the store carries", async () => {
     const actor = { userId: "user-1", source: "mcp" } as unknown as PrimitiveActorContext;
     const own = () => actorContextFromMcpRequest(actor, "org-1");
-    expect((await own()).orgRole).toBe("member");
     expect((await inStore({ orgId: "org-1", userId: "user-1", orgRole: "org_admin" }, own)).orgRole).toBe("member");
+  });
+
+  it("a call without a request has the memberships of the person and no role", async () => {
+    const actor = { userId: "user-1", source: "mcp" } as unknown as PrimitiveActorContext;
+    const result = await actorContextFromMcpRequest(actor, "org-1");
+    expect(result.teamIds).toEqual(["team-1"]);
+    expect(result.orgRole).toBeUndefined();
+    expect(result.teamRoles).toBeUndefined();
   });
 
   it("a run takes its memberships without the shared reader", async () => {
