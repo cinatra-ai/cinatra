@@ -227,7 +227,13 @@ describe("private key blocks", () => {
     ["a key put together from texts", keyBlock().map((line) => `"${line}\\n"`).join(" +\n  ")],
     ["a key in a list of texts", JSON.stringify(keyBlock(), null, 2).slice(1).trim()],
     ["an indented key", keyBlock().join("\n    ")],
-    ["a key in a comment", `# ${keyBlock().join("\n# ")}`],
+    ...["#", "//", "///", "--", ";", "%", "*", "!", ">", "'", '"', "|", "+", "REM", "rem", "dnl"].map((mark) => [`a key in a comment with ${mark} on each line`, keyBlock().map((line) => `${mark} ${line}`).join("\n")]),
+    ["a key in a comment without a space behind the mark", `//${keyBlock().join("\n//")}`],
+    ["a key in a block comment", `/*${keyBlock().join("\n * ")}\n */`],
+    ["a key in a comment of a page", `<!-- ${keyBlock().join("\n")} -->`],
+    ["a key on one line", keyBlock().join("")],
+    ["a key on one line with spaces", keyBlock().join(" ")],
+    ["a key whose line ends are written as numbers", keyBlock().join("\\u000a")],
     ["a key whose last line is missing", keyBlock().slice(0, -1).join("\n")],
   ])("reports %s, where it starts", async (_what, text) => {
     expect(await scan("a.txt", `made-up\n${text}`)).toEqual([secret("a.txt", 2, "privatekey")]);
@@ -252,7 +258,7 @@ describe("private key blocks", () => {
   });
 
   it("ends in good time for a text made to keep the search busy", async () => {
-    const busy = [`${first}${"\\".repeat(5000)}`, `${first}\n${"a: \n".repeat(5000)}`, `${first}\n${`${"A".repeat(39)} `.repeat(5000)}`, `${first}\n`.repeat(5000)].join("!");
+    const busy = [`${first}\n${`${"-".repeat(39)}: x\n`.repeat(6)}`, `${first}\n${`${"\\".repeat(8)}na: x`.repeat(6)}`, `${first}\n${"a: .".repeat(5000)}`, `${first}\n${"/+".repeat(5000)}`, `${first}${"\\".repeat(5000)}`, `${first}\n${"a: \n".repeat(5000)}`, `${first}\n${`${"A".repeat(39)} `.repeat(5000)}`, `${first}\n`.repeat(5000)].join("!");
     const started = Date.now();
     expect(await scan("a.txt", busy)).toEqual([]);
     expect(Date.now() - started).toBeLessThan(5000);
@@ -284,8 +290,11 @@ describe("the road", () => {
   });
 });
 
-// Everything the check gives out, with one value in the contents and in the path of a file. The
-// value is known from the file itself, from one before it or from one after it.
+// Everything the check gives out, with one value in the path of a file. The value is known from
+// the contents of the file itself, or only from the file before it or the file after it.
+const plainKey = keyBlock().join("\n").replaceAll("/", "a");
+const keyLines = plainKey.split("\n").slice(1, -1);
+const acrossLines = keyLines[0].slice(-6) + keyLines[1].slice(0, 6);
 describe.each([
   // [what, the value, a text that the search finds it in]
   ["a token", token(), token()],
@@ -294,24 +303,34 @@ describe.each([
   ["a password with a percent sign", "Wq-z", address("postgres", "reader", "Wq%2Dz")],
   ["the second password of two addresses", "Wq7z", address("postgres", "reader", "Kd4x", `db.made-up.net/x,${address("postgres", "eve", "Wq7z")}`)],
   ["a token that is the user of an address", "1b2c3d4e5f60".repeat(3), address("https", "1b2c3d4e5f60".repeat(3), "x-oauth-basic", "sub.made-up.net")],
-  ["the first line of a key", keyBlock()[1].replaceAll("/", "a"), keyBlock().join("\n").replaceAll("/", "a")],
+  ["the first line of a key", keyLines[0], plainKey],
+  ["eight characters of the second line of a key", keyLines[1].slice(20, 28), plainKey],
+  ["the last line of a key", keyLines[2], plainKey],
+  ["the last line of a key without its end", keyLines[2], plainKey.split("\n").slice(0, -1).join("\n")],
+  ["the second line of a key in a comment", keyLines[1], `//${plainKey.replaceAll("\n", "\n//")}`],
+  ["the end of one line of a key and the start of the next", acrossLines, plainKey],
+  ["the same in a comment", acrossLines, `//${plainKey.replaceAll("\n", "\n//")}`],
+  ["the same in a comment with a word", acrossLines, `REM ${plainKey.replaceAll("\n", "\nREM ")}`],
+  ["the same in a document", acrossLines, JSON.stringify({ key: plainKey })],
 ])("no output holds %s", (_what, value, text) => {
   const parts = Array.from({ length: value.length - 3 }, (_, at) => value.slice(at, at + 4));
   const holdsNothing = (output) => { for (const part of parts) expect(output).not.toContain(part); };
   const told = file("told.txt", text);
-  const manifest = JSON.stringify({ scripts: { install: "run" }, note: text });
+  const manifest = (note) => JSON.stringify({ scripts: { install: "run" }, note });
   const [secrets, machineCode, scripts] = ["secrets.key-in-package", "install.machine-code", "install.lifecycle-script"];
+  const other = address("ftp", "mallory", "Zk5vRt2x", "sub.made-up.net");
 
   it.each([
-    ["a password or key", "note.txt", text, secrets],
-    ["machine code", "binding.gyp", text, machineCode],
-    ["an install script", "package.json", manifest, scripts],
-    ["a package.json that is no JSON", "package.json", text, "is no valid JSON"],
-    ["a package.json that is no text", "package.json", Buffer.concat([Buffer.from([0, 0xff]), Buffer.from(text)]), "is no valid JSON"],
-  ])("%s", async (_form, name, content, sign) => {
+    // [what is found, the file's name, its contents with the value, its contents without it, the sign]
+    ["a password or key", "note.txt", text, other, secrets],
+    ["machine code", "binding.gyp", text, "{}", machineCode],
+    ["an install script", "package.json", manifest(text), manifest("made-up"), scripts],
+    ["a package.json that is no JSON", "package.json", `made-up ${text}`, "{", "is no valid JSON"],
+    ["a package.json that is no text", "package.json", Buffer.concat([Buffer.from([0, 0xff]), Buffer.from(text)]), Buffer.from([0, 0xff]), "is no valid JSON"],
+  ])("%s", async (_form, name, withValue, without, sign) => {
     for (const path of [`src/${value}/${name}`, `src/a-${value}-b/${name}`, `${value}/${value}/${name}`]) {
-      const entry = file(path, content);
-      for (const list of [[entry], [entry, told], [told, entry]]) {
+      const [own, harmless] = [file(path, withValue), file(path, without)];
+      for (const [entry, list] of [[own, [own]], [harmless, [harmless, told]], [harmless, [told, harmless]]]) {
         const instead = `(entry ${list.indexOf(entry) + 1} of the file list)`;
         const { findings, error } = await checkSubmissionFiles(list).then((result) => result, (reason) => ({ error: reason }));
         if (sign.startsWith("is no")) {
@@ -330,9 +349,9 @@ describe.each([
   });
 
   it("known only from a package.json that is no JSON", async () => {
-    const error = await failure([file("src/package.json", text), file(`${value}/package.json`, "{")]);
+    const error = await failure([file("src/package.json", `made-up ${text}`), file(`${value}/package.json`, "{")]);
     expect(error.message).toBe("src/package.json is no valid JSON; the check fails closed.");
-    const second = await failure([file(`${value}/package.json`, text)]);
+    const second = await failure([file(`${value}/package.json`, `made-up ${text}`)]);
     expect(second.message).toBe("(entry 1 of the file list) is no valid JSON; the check fails closed.");
   });
 
@@ -354,6 +373,19 @@ it.each([
 it("does not give out a path that holds a token no file holds", async () => {
   const files = [file("a.txt", "text"), file(`${token()}/binding.gyp`, "{}")];
   expect((await checkSubmissionFiles(files)).findings).toEqual([machine("(entry 2 of the file list)")]);
+});
+
+it("gives out the path of a file that shares only words with the text around a key", async () => {
+  const text = `madeUpWordBefore\n${keyBlock().join("\n")}\nmadeUpWordBehind and one more madeUpWordLater`;
+  const cut = `${keyBlock().slice(0, -1).join("\n")}\nshort= madeUpWordLater`;
+  for (const word of ["madeUpWordBefore", "madeUpWordBehind", "madeUpWordLater"]) expect(await scan(`${word}/a.txt`, text)).toEqual([secret(`${word}/a.txt`, 2)]);
+  expect(await scan("madeUpWordLater/a.txt", cut)).toEqual([secret("madeUpWordLater/a.txt", 1)]);
+});
+
+it.each([null, undefined, "text", 1])("names an entry that is no file by its number: %s", async (entry) => {
+  const error = await failure([file("a.txt", "text"), entry]);
+  expect(error).toBeInstanceOf(ScannerError);
+  expect(error.message).toBe("entry 2 of the file list is no file; the check fails closed.");
 });
 
 it("keeps the path of a file that holds a value, and one that only shares a common word with its address", async () => {
