@@ -1152,12 +1152,20 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(await readFile(String(sourcePath))).toEqual(file);
   }, 120_000);
 
-  it("outside a run the owner changes a shared skill, which keeps its owner, its agent and its access", async () => {
-    const { id } = await draft("Owner draft", "team:group");
+  it.each(grants)("outside a run the owner changes a skill shared with %s, which stays a personal skill", async (grant) => {
+    const { id, packageId, sourcePath } = await draft("Owner draft " + grant, grant);
     const { accessPolicy, level } = stored(id);
+    expect(level).not.toBe("personal");
     expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toMatchObject({ content });
-    expect(stored(id)).toMatchObject({ content, ownerUserId: skillOwner, agentId, accessPolicy, level });
+    expect(stored(id)).toMatchObject({
+      content, ownerUserId: skillOwner, agentId, accessPolicy, level, packageId, sourcePath, isCustomSkill: true,
+    });
     expect(await author(id)).toBe(skillOwner);
+    // The owner still finds the skill in the personal list and can edit it again.
+    const { listCustomSkills, upsertCustomSkill } = await import("../../../../packages/skills/src/skills-store");
+    expect((await listCustomSkills(skillOwner)).map((skill) => skill.id)).toContain(id);
+    await upsertCustomSkill({ skillId: id, ownerUserId: skillOwner, agentId, name: "Owner draft " + grant, content: "Use lists." });
+    expect(stored(id)).toMatchObject({ content: "Use lists.", accessPolicy, level, packageId, isCustomSkill: true });
   }, 120_000);
 
   it.each([

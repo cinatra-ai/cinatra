@@ -1066,7 +1066,8 @@ export function createSkillsPrimitiveHandlers() {
       try {
         updated = await retryWhileSkillCatalogMoves(() => upsertSkill({
           skillId: existing.id,
-          type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
+          // Sharing changes the level of a personal skill, not where it is stored.
+          type: existing.isCustomSkill ? "personal" : (existing.level ?? "system"),
           ownerUserId: existing.ownerUserId,
           authorUserId,
           agentId: existing.agentId,
