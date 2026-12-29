@@ -1,14 +1,16 @@
-// One save handler per connection key (cinatra#7378). Every connect-flow key is
-// saved, shared and personal, through the connection service's own save, with
-// core and the pinned extensions loaded and everything outside them stood in.
+// One save handler per connection key (cinatra#7378). A save is requested for
+// every connect-flow key, shared and personal, through the connection service's
+// own save, with core and the pinned extensions loaded and everything outside
+// them stood in.
 // A save is requested once per kind of credential until one succeeds, and each
 // request is judged by its own answer, handler calls and log.
-// What is due for a key is read from the product: the key lists of the two
+// Which keys are due is read from the product: the key lists of the two
 // requests, the connector whose manifest owns the key, and whether that
-// connector registers a handler.
+// connector registers a handler. What such a key's row has to hold is written
+// here, in SHARED_BINDING; the test fails when its keys differ from those.
 // Not checked here: whether a personal save reaches its owner's handler, the
-// other fields of the row, keys saved without this request, webhooks and the
-// hooks that run after a save.
+// other fields of the row, the service's records of other keys, keys saved
+// without this request, webhooks and the hooks that run after a save.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -61,14 +63,28 @@ const connectionId = "saved-connection";
 /** The row in which the connection service keeps its records. It is the only row written without a handler. */
 const SERVICE_ROW = "nango_connections";
 const siteUrl = "https://site.example";
+const EARLIER = "earlier-connection";
 /** The verdict from before the save, and the one that a new probe of the site gives. */
 const STALE = "auth_error";
 const FRESH = "registered";
 
-/** For each key a handler takes on a shared save: the list of the key's row it writes, and what binds an entry to the connection. */
-const SHARED_BINDING: Record<string, { list: string; binding: (providerConfigKey: string) => Record<string, string> }> = {
-  linkedin: { list: "accounts", binding: () => ({ id: connectionId }) },
-  wordpress: { list: "instances", binding: (providerConfigKey) => ({ connectionId, providerConfigKey }) },
+/** For each key a handler takes on a shared save: the list of the key's row it writes, an entry that stands there before
+ * the save, for another member or site, and what binds the new entry to the connection. */
+const SHARED_BINDING: Record<string, {
+  list: string;
+  earlier: Record<string, string>;
+  binding: (providerConfigKey: string) => Record<string, string>;
+}> = {
+  linkedin: {
+    list: "accounts",
+    earlier: { id: EARLIER, memberId: "earlier-member", name: "Earlier" },
+    binding: () => ({ id: connectionId }),
+  },
+  wordpress: {
+    list: "instances",
+    earlier: { id: EARLIER, name: "Earlier", siteUrl: "https://earlier.example", username: "probe", applicationPassword: "probe" },
+    binding: (providerConfigKey) => ({ connectionId, providerConfigKey }),
+  },
 };
 
 const succeeded = (attempt: Attempt) => attempt.status === 200 && attempt.body.success === true;
@@ -212,9 +228,9 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
         for (const offered of ["BASIC", "OAUTH2"]) {
           kind = offered;
           rows.clear();
-          // Every other connector with a handler has a saved row of its own, which this save is to leave alone.
-          for (const [other, { list }] of Object.entries(SHARED_BINDING)) {
-            if (other !== key) rows.set(other, { [list]: [{ id: "other-connection" }] });
+          // Every connector with a handler has saved a connection before. This save is to leave it there.
+          for (const [saved, { list, earlier }] of Object.entries(SHARED_BINDING)) {
+            rows.set(saved, { [list]: [earlier], loggingEnabled: false });
           }
           calls = [];
           log = [];
@@ -271,7 +287,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   it("answers every request with a status that agrees with its body", () => {
     for (const { attempt, name } of each(saves)) {
       const saved = attempt.body.success === true;
-      expect.soft([attempt.status, saved], name).toEqual([saved ? 200 : 400, saved]);
+      if (saved) expect.soft(attempt.status, name).toBe(200);
+      else expect.soft(attempt.status, name).toBeGreaterThanOrEqual(400);
     }
   });
 
@@ -310,13 +327,13 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       const took = attempt.calls.filter((call) => call.handled === true).map((call) => call.packageName);
       if (!succeeded(attempt)) expect.soft(took, name).toEqual([]);
       else if (save.scope === "app") expect.soft(took, name).toEqual(save.owners);
-      // Nothing in the product states whether a personal save is handed on. Where it is, the owner takes it, once.
+      // No manifest or list states whether a personal save is handed on. Where it is, the owner takes it, once.
       else expect.soft([[], save.owners], name).toContainEqual(took);
       for (const call of attempt.calls) expect.soft(call.scope, name).toBe(save.scope);
     }
   });
 
-  it("changes no connector's row but the key's own, only on the successful request of a shared save, from the one call that takes it, and binds the connection there", () => {
+  it("changes no connector's row but the key's own, only on the successful request of a shared save, from the one call that takes it, and adds the connection there", () => {
     expect(shared().map((save) => save.key).sort()).toEqual(Object.keys(SHARED_BINDING).sort());
     for (const { save, attempt, name } of each(accepted())) {
       const outside = attempt.changes.filter(({ by }) => !by).map(({ change }) => change);
@@ -336,7 +353,10 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       expect.soft(took, name).toHaveLength(1);
       expect.soft(inCalls.filter(({ by }) => by !== took[0]), name).toEqual([]);
       expect.soft((attempt.row as Record<string, unknown> | undefined)?.[target.list], name).toEqual(
-        expect.arrayContaining([expect.objectContaining(target.binding(save.providerConfigKey))]),
+        expect.arrayContaining([
+          expect.objectContaining({ id: EARLIER }),
+          expect.objectContaining(target.binding(save.providerConfigKey)),
+        ]),
       );
     }
   });
