@@ -177,8 +177,9 @@ type NewAgentCreationRequest = {
   reviewReport?: unknown;
   resolvedApproverIds?: string[];
 };
-/** An insert that ends in `RETURNING`, written in the statement that saves the request; `first` is its first parameter. */
-type OnlyWith = (schema: string, first: number) => { text: string; values: unknown[] };
+/** An insert that ends in `RETURNING`, written in the statement that saves the request; `first` is its first parameter.
+ * `lock` is a statement that runs before it in the same transaction. */
+type OnlyWith = (schema: string, first: number) => { lock: { text: string; values: unknown[] }; text: string; values: unknown[] };
 
 export function createAgentCreationRequest(input: NewAgentCreationRequest): AgentCreationRequestRow;
 /** With `onlyWith` (cinatra#6472) both rows are written or neither: null when that insert wrote nothing. */
@@ -203,7 +204,9 @@ export function createAgentCreationRequest(input: NewAgentCreationRequest & { on
   const other = input.onlyWith?.(schema, values.length + 1);
   runPostgresQueriesSync({
     connectionString: conn(),
+    transaction: other !== undefined,
     queries: [
+      ...(other ? [other.lock] : []),
       {
         text: `${other ? `WITH other AS (${other.text})\n` : ""}INSERT INTO "${schema}"."agent_creation_request" (
   id, org_id, author_id, package_slug, package_name, package_version,

@@ -48,8 +48,10 @@ export function __disconnectModelStepAnswer(): void {
   client = undefined;
 }
 
-function modelStepAnswerKey(contextId: string, executionAttemptId: string, stepId: string): string {
-  return `cinatra:wayflow:model-step-answer:${JSON.stringify([contextId, executionAttemptId, stepId])}`;
+/** With `pauseTaskId`: the answer as it stood when the run paused for a person at that task. */
+function modelStepAnswerKey(contextId: string, executionAttemptId: string, stepId: string, pauseTaskId?: string): string {
+  const parts = [contextId, executionAttemptId, stepId, ...(pauseTaskId ? [pauseTaskId] : [])];
+  return `cinatra:wayflow:model-step-answer:${JSON.stringify(parts)}`;
 }
 
 const openRecordOf = (invocation: string): string => JSON.stringify({ open: invocation });
@@ -100,14 +102,31 @@ export async function rememberModelStepAnswer(
   return filled === 1;
 }
 
-/** Open, absent, expired or malformed records read as null. Rejects when the store does not answer. */
+/**
+ * Keep the step's answer as it stands now under the pause the person is asked at, so a later call of the step does
+ * not change what the person was asked about. The first copy of a pause stays. It lives as long as its record.
+ */
+export async function keepModelStepAnswerForPause(
+  contextId: string,
+  executionAttemptId: string,
+  stepId: string,
+  pauseTaskId: string,
+): Promise<void> {
+  if (!contextId || !executionAttemptId || !stepId || !pauseTaskId) return;
+  await withStore((redis) => redis.copy(modelStepAnswerKey(contextId, executionAttemptId, stepId),
+    modelStepAnswerKey(contextId, executionAttemptId, stepId, pauseTaskId)));
+}
+
+/** Open, absent, expired or malformed records read as null. Rejects when the store does not answer. With
+ * `pauseTaskId` it reads the copy kept for that pause (`keepModelStepAnswerForPause`). */
 export async function readModelStepAnswer(
   contextId: string,
   executionAttemptId: string,
   stepId: string,
+  pauseTaskId?: string,
 ): Promise<ReadonlyMap<string, string> | null> {
   if (!contextId || !executionAttemptId || !stepId) return null;
-  const raw = await withStore((redis) => redis.get(modelStepAnswerKey(contextId, executionAttemptId, stepId)));
+  const raw = await withStore((redis) => redis.get(modelStepAnswerKey(contextId, executionAttemptId, stepId, pauseTaskId)));
   if (typeof raw !== "string") return null;
   try {
     const parsed: unknown = JSON.parse(raw);

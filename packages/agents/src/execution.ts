@@ -2633,6 +2633,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     if (gateNodeClaim) {
       try {
         await rememberWayflowGateNodeClaim(runId, task.id, gateNodeClaim);
+        // cinatra#6472 — and keep the answers the flow files, as the person is asked about them.
+        await (await import("./run-action-decision-consumption")).keepFiledAnswersForPause({ orgId: run.orgId, runId, taskId: task.id });
       } catch (err) {
         console.warn(
           `[wayflow-gate-node] run=${runId} task=${task.id} record failed: ${err instanceof Error ? err.message : String(err)}`,

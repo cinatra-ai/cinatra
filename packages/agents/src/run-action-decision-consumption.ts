@@ -323,31 +323,36 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   return { decision, decisionNodeId, runGeneration: run.resetGeneration ?? 0, source: policy.source };
 }
 
+/** The answer of a person that files: the one field of the paused step's decision and its one value (cinatra#6472). */
+export const PERSON_SEND = Object.freeze({ decision: "send" });
+
 /**
  * The single use of a person's send on a paused step (cinatra#6472), as the SQL that writes it. Unlike a released
  * decision it is used up in the statement that saves what the person sent (`createAgentCreationRequest`), so a refusal
- * before the save leaves it unused. It writes nothing, and the save then saves nothing, when the send was used before or
- * the run no longer runs the attempt the person was asked in, inside its deadline: the real clock is read once the run is
- * locked, so a save that waited for the lock past the deadline writes nothing. The row's primary key is the fence between two uses.
- * `first` is the number of the statement's next free parameter.
+ * before the save leaves it unused. `lock` runs first, in the same transaction: it locks the run, and every answer is
+ * written under a key of that run, so the second statement reads all answers there are. That statement writes nothing,
+ * and the save then saves nothing, when the send was used before, when the run no longer runs the attempt the person was
+ * asked in or is past its deadline by the real clock, and when an answer to the pause is not the send of the texts
+ * `shown`. The row's primary key is the fence between two uses. `first` is the number of its next free parameter.
  */
-export function usedSendSql(use: { gateId: string; runId: string; orgId: string; taskId: string; stepId: string;
+export function usedSendSql(use: { gateId: string; runId: string; orgId: string; taskId: string; stepId: string; shown: readonly string[];
   executionAttemptId: string; toolIdentity: Record<string, unknown>; executedSourceSha256: string }):
-  (schema: string, first: number) => { text: string; values: string[] } {
+  (schema: string, first: number) => { lock: { text: string; values: string[] }; text: string; values: Array<string | string[]> } {
   return (schema, first) => {
-    const p = (offset: number) => `$${first + offset}::text`;
+    const p = (offset: number, type = "text") => `$${first + offset}::${type}`;
     return {
-      text: `WITH locked AS MATERIALIZED (SELECT run.id, run.org_id, run.execution_deadline_at FROM "${schema}"."agent_runs" AS run
-WHERE run.id = ${p(4)} AND run.org_id = ${p(5)} AND run.status = 'running' AND run.a2a_task_id = ${p(6)}
-  AND run.execution_attempt_id = ${p(7)} AND run.human_wait_attempt_id = ${p(7)}
-FOR UPDATE)
-INSERT INTO "${schema}"."artifact_review_action_consumptions"
+      lock: { text: `SELECT id FROM "${schema}"."agent_runs" WHERE id = $1 AND org_id = $2 FOR UPDATE`, values: [use.runId, use.orgId] },
+      text: `INSERT INTO "${schema}"."artifact_review_action_consumptions"
   (gate_id, run_id, org_id, step_id, tool_identity, executed_source_sha256)
-SELECT ${p(0)}, locked.id, locked.org_id, ${p(1)}, ${p(2)}::jsonb, ${p(3)} FROM locked
-WHERE locked.execution_deadline_at > clock_timestamp()
+SELECT ${p(0)}, run.id, run.org_id, ${p(1)}, ${p(2, "jsonb")}, ${p(3)} FROM "${schema}"."agent_runs" AS run
+WHERE run.id = ${p(4)} AND run.org_id = ${p(5)} AND run.status = 'running' AND run.a2a_task_id = ${p(6)}
+  AND run.execution_attempt_id = ${p(7)} AND run.human_wait_attempt_id = ${p(7)} AND run.execution_deadline_at > clock_timestamp()
+  AND (SELECT bool_and(CASE WHEN jsonb_typeof(answer.submitted_values) = 'object'
+      THEN answer.submitted_values - ${p(8, "text[]")} = ${p(9, "jsonb")} ELSE false END)
+    FROM "${schema}"."agent_run_hitl_prompts" AS answer WHERE answer.run_id = run.id AND answer.step_key = run.a2a_task_id)
 ON CONFLICT DO NOTHING RETURNING gate_id`,
       values: [use.gateId, use.stepId, JSON.stringify(use.toolIdentity), use.executedSourceSha256, use.runId, use.orgId,
-        use.taskId, use.executionAttemptId],
+        use.taskId, use.executionAttemptId, [...use.shown], JSON.stringify(PERSON_SEND)],
     };
   };
 }
@@ -905,6 +910,22 @@ export async function rememberFiledAnswer(input: { source: string; contextId: st
     const value = isRecord(input.answer) ? ownValue(input.answer, name) : undefined;
     return value === undefined ? [] : [[name, answerDigest(value)]];
   })));
+}
+
+/**
+ * The run pauses for a person at `taskId`: keep the answers the bound flow files as they stand now. The person is asked
+ * about these, and only these can be filed on the person's send (`provePersonSentAnswer`, cinatra#6472).
+ */
+export async function keepFiledAnswersForPause(input: { orgId: string; runId: string; taskId: string }): Promise<void> {
+  const [binding] = await db.select({ policy: agentRunOutwardActionPolicies.policy, attempt: agentRunOutwardActionPolicies.executionAttemptId })
+    .from(agentRunOutwardActionPolicies).where(and(eq(agentRunOutwardActionPolicies.runId, input.runId), eq(agentRunOutwardActionPolicies.orgId, input.orgId)));
+  if (!binding) return;
+  const { source, contextId } = parseRunStepToolPolicy(binding.policy);
+  const steps = new Set<string>();
+  forEachRunStep(JSON.parse(source), ({ id }) => { if (id !== null && filedAnswerOutputs(source, id).length > 0) steps.add(id); });
+  if (steps.size === 0) return;
+  const { keepModelStepAnswerForPause } = await import("@cinatra-ai/a2a");
+  for (const step of steps) await keepModelStepAnswerForPause(contextId, binding.attempt, step, input.taskId);
 }
 
 /**

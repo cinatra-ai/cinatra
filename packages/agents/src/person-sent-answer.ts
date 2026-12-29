@@ -33,23 +33,24 @@ import { db } from "./db";
 import { runInputsForGate } from "./gate-keys-not-from-run-inputs";
 import { readSchemaFieldGateForm } from "./hitl-gate-submit";
 import { HOST_TRANSPORT_KEYS } from "./orchestrator-gate-predicate";
-import { answerDigest, assertPassthroughStepTool, lockCurrentRunSource, usedSendSql } from "./run-action-decision-consumption";
+import { answerDigest, assertPassthroughStepTool, lockCurrentRunSource, PERSON_SEND, usedSendSql } from "./run-action-decision-consumption";
 import { agentRunHitlPrompts, agentRuns, artifactReviewActionConsumptions } from "./schema";
 import { forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
 
 /** The field a person answers on the paused step, and the one value that files. */
-const DECISION_FIELD = "decision";
-const SEND = "send";
+const DECISION_FIELD = "decision" satisfies keyof typeof PERSON_SEND;
+const SEND = PERSON_SEND.decision;
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
 const refuse = (code: string): never => { throw new RunStepToolPolicyRefusal(code); };
 
-/** The model steps whose recorded answers the sent arguments are. The step's written input is one object whose values
- * are each exactly `{{ name }}`, and the sent object has the same keys. */
+/** The model steps whose answers the sent arguments are. The answers are read as they stood when the run paused at
+ * `taskId`: a later answer of the same step was not shown to the person. The step's written input is one object whose
+ * values are each exactly `{{ name }}`, and the sent object has the same keys. */
 async function readAnsweringSteps(input: { source: string; proof: VerifiedExecutedRunSource; toolName: string;
-  sent: unknown }): Promise<Set<string>> {
-  const { source, proof, toolName, sent } = input;
+  sent: unknown; taskId: string }): Promise<Set<string>> {
+  const { source, proof, toolName, sent, taskId } = input;
   const { flow, data } = assertPassthroughStepTool(source, proof.stepId, toolName);
   const written = data.input;
   if (!isRecord(written) || Object.keys(written).length === 0) return refuse("passthrough_step_argument_unreadable");
@@ -65,7 +66,7 @@ async function readAnsweringSteps(input: { source: string; proof: VerifiedExecut
     const from = edges.filter((e) => e.input === name);
     const step = from.length === 1 ? from[0]!.source.id : undefined;
     if (typeof step !== "string") return refuse("passthrough_step_answer_not_recorded");
-    const answers = await readModelStepAnswer(proof.contextId, proof.executionAttemptId, step);
+    const answers = await readModelStepAnswer(proof.contextId, proof.executionAttemptId, step, taskId);
     if (answers?.get(from[0]!.output) !== answerDigest(sent[key])) return refuse("passthrough_step_answer_not_recorded");
     steps.add(step);
   }
@@ -253,8 +254,6 @@ export async function provePersonSentAnswer(input: { orgId: string; runId: strin
   if (!proof) return refuse("action_decision_input_invalid");
   try {
     const { source } = await readCurrentRunStepToolPolicy(runId, orgId, proof);
-    const answering = await readAnsweringSteps({ source, proof, toolName, sent });
-
     // The task of the pause the run last waited at. It stays on the run until the flow answers the person's send.
     const [paused] = await db.select({ taskId: agentRuns.a2aTaskId, inputs: agentRuns.inputParams }).from(agentRuns)
       .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)));
@@ -263,9 +262,9 @@ export async function provePersonSentAnswer(input: { orgId: string; runId: strin
     const { resolveWayflowGateNodeClaim } = await import("@cinatra-ai/a2a");
     const gate = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: proof.contextId, taskId,
       claim: await resolveWayflowGateNodeClaim(runId, taskId) });
-    if (gate === null || !flowAsksBeforeFiling(source, gate, answering, proof.stepId)) {
-      return refuse("passthrough_step_answer_not_sent");
-    }
+    if (gate === null) return refuse("passthrough_step_answer_not_sent");
+    const answering = await readAnsweringSteps({ source, proof, toolName, sent, taskId });
+    if (!flowAsksBeforeFiling(source, gate, answering, proof.stepId)) return refuse("passthrough_step_answer_not_sent");
     const question = readQuestionAboutAnswer(source, gate, answering);
     if (question === null) return refuse("passthrough_step_answer_not_sent");
     const { shown, form } = question;
@@ -297,7 +296,7 @@ export async function provePersonSentAnswer(input: { orgId: string; runId: strin
         .where(eq(artifactReviewActionConsumptions.gateId, gateId));
       if (used.length > 0) refuse("passthrough_step_answer_already_filed");
     });
-    return usedSendSql({ gateId, runId, orgId, taskId, stepId: proof.stepId, executionAttemptId: proof.executionAttemptId,
+    return usedSendSql({ gateId, runId, orgId, taskId, shown, stepId: proof.stepId, executionAttemptId: proof.executionAttemptId,
       toolIdentity: { toolName, decisionNodeId: gate, personSend: true }, executedSourceSha256: proof.executedSourceSha256 });
   } catch (err) {
     if (!(err instanceof RunStepToolPolicyRefusal)) throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");

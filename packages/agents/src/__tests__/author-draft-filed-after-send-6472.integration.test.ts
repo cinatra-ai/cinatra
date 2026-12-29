@@ -152,6 +152,14 @@ type Story = { flow?: string; draft?: typeof DRAFT; answeredIn?: string; pausedA
   stored?: string;
   waited?: string | null; answers?: Array<Record<string, unknown> | null>; template?: string };
 
+/** The model step of the run is called and answers with this draft. */
+async function modelAnswers(run: Run, draft: typeof DRAFT, executionAttemptId = run.attempt): Promise<void> {
+  const { openModelStepAnswer } = await import("@cinatra-ai/a2a");
+  await consumption.rememberFiledAnswer({ source: run.flow, contextId: run.ctx, executionAttemptId, stepId: "author",
+    invocation: await openModelStepAnswer(run.ctx, executionAttemptId, "author"),
+    answer: { draft, agentName: "Summary", whatItDoes: "Summarises a page." } });
+}
+
 /** A run whose model step answered, that waited for the person, and that runs again after the person's answers. */
 async function seedRun(story: Story = {}): Promise<Run> {
   const run = { id: `run-${randomUUID()}`, ctx: `ctx-${randomUUID()}`, attempt: randomUUID(), task: `task-${randomUUID()}`, flow: story.flow ?? FLOW };
@@ -162,10 +170,7 @@ async function seedRun(story: Story = {}): Promise<Run> {
     [run.id, story.template ?? "tpl-author", ORG, JSON.stringify(story.inputs ?? {}), USER, run.attempt, run.ctx]);
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: run.attempt, authority: AUTHORITY,
     policy: serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: run.flow }), pauseSteps });
-  const { openModelStepAnswer } = await import("@cinatra-ai/a2a");
-  const executionAttemptId = story.answeredIn ?? run.attempt;
-  await consumption.rememberFiledAnswer({ source: run.flow, contextId: run.ctx, executionAttemptId, stepId: "author",
-    invocation: (await openModelStepAnswer(run.ctx, executionAttemptId, "author"))!, answer: { draft: story.draft ?? DRAFT, agentName: "Summary", whatItDoes: "Summarises a page." } });
+  await modelAnswers(run, story.draft ?? DRAFT, story.answeredIn);
   // The flow pauses, and the host stores the pause and parks the run.
   const node = story.pausedAt ?? "draft_gate";
   const claim = { node, attestation: `g1:${story.signature ?? mac(`g1\n${run.ctx}\n${run.task}\n${node}`)}` };
@@ -182,25 +187,29 @@ async function seedRun(story: Story = {}): Promise<Run> {
   for (const submittedValues of story.answers ?? [{ decision: "send" }]) await answer(run, submittedValues);
   return run;
 }
-/** Another connection takes the run's lock and lets it go three seconds later. The run's time ends in between. */
-async function lockedPastItsDeadline<T>(run: Run, act: () => T | Promise<T>): Promise<T> {
+/** Another connection takes the run's lock, waits three seconds, runs `change` and lets the lock go. Gives back how `act` ended. */
+async function whileLocked(run: Run, change: string, act: () => unknown): Promise<PromiseSettledResult<unknown>> {
   const holder = new Client({ connectionString: DB_URL });
   await holder.connect();
   try {
-    await admin.query(`UPDATE ${S}."agent_runs" SET execution_deadline_at = clock_timestamp() + interval '1500 milliseconds' WHERE id = $1`, [run.id]);
     await holder.query("BEGIN");
     await holder.query(`SELECT 1 FROM ${S}."agent_runs" WHERE id = $1 FOR UPDATE`, [run.id]);
     // One message to the database: it lets the lock go by itself, also while the save blocks this process.
-    const released = holder.query("SELECT pg_sleep(3); COMMIT");
+    const released = holder.query(`SELECT pg_sleep(3); ${change}; COMMIT`);
     const started = Date.now();
-    const result = await act();
-    expect(Date.now() - started, "it waited for the lock until the time was over").toBeGreaterThan(1_500);
+    const [ended] = await Promise.allSettled([(async () => act())()]);
+    expect(Date.now() - started, "it waited for the lock, also when it was refused").toBeGreaterThan(2_500);
     await released;
-    return result;
+    return ended!;
   } finally {
     await holder.end();
   }
 }
+const endsSoon = (run: Run) =>
+  admin.query(`UPDATE ${S}."agent_runs" SET execution_deadline_at = clock_timestamp() + interval '1500 milliseconds' WHERE id = $1`, [run.id]);
+/** The person's other answer to the same question, as SQL. */
+const otherAnswer = (run: Run) => `INSERT INTO ${S}."agent_run_hitl_prompts" (id, run_id, agent_id, step_key, message, submitted_values, excluded)
+  VALUES ('${randomUUID()}', '${run.id}', '${AUTHOR_AGENT}', '${run.task}', '', '{"decision":"do_not_send"}', true)`;
 const answer = (run: Run, submittedValues: Record<string, unknown> | null) =>
   prompts.writeHitlPrompt({ runId: run.id, agentId: AUTHOR_AGENT, stepKey: run.task, message: "", submittedValues, excluded: true });
 
@@ -317,6 +326,7 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
     ["the send was used", "passthrough_step_answer_already_filed", (run: Run) => ({
       text: `INSERT INTO ${S}."artifact_review_action_consumptions" (gate_id, run_id, org_id, step_id, tool_identity, executed_source_sha256)
         VALUES ($1, $2, $3, 'propose', '{}', 'another call')`, values: [`person_send:${run.id}/${run.task}`, run.id, ORG] })],
+    ["the person answered that it is not to be sent", "passthrough_step_answer_not_sent", (run: Run) => ({ text: otherAnswer(run), values: [] })],
   ])("says why nothing was filed when, right before the save, %s", async (_why, code, change) => {
     const { passthroughStepRefusalText } = await import("../run-status");
     const run = await seedRun();
@@ -331,7 +341,7 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
     const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
     const run = await seedRun();
     const use = { gateId: `person_send:${run.id}/${run.task}`, runId: run.id, orgId: ORG, taskId: run.task, stepId: "propose",
-      executionAttemptId: run.attempt, toolIdentity: { toolName: TOOL }, executedSourceSha256: "a".repeat(64) };
+      shown: ["agentName", "whatItDoes"], executionAttemptId: run.attempt, toolIdentity: { toolName: TOOL }, executedSourceSha256: "a".repeat(64) };
     const save = (change: Partial<typeof use> = {}) => createAgentCreationRequest({ orgId: ORG, authorId: USER, packageSlug: "x",
       packageName: "@example-org/x", packageVersion: "0.1.0", proposalSnapshot: { oas: {}, packageJson: {} }, onlyWith: usedSendSql({ ...use, ...change }) });
     for (const change of [{ taskId: "another-pause" }, { executionAttemptId: "an-earlier-attempt" }, { orgId: "another-org" }]) {
@@ -344,13 +354,17 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
     expect(await uses(run)).toHaveLength(1);
   });
 
-  it("the save writes nothing when it got the run's lock only after the run's time was over", async () => {
+  it.each([
+    ["the run's time was over", async (run: Run) => { await endsSoon(run); return "SELECT 1"; }],
+    ["the person had answered that it is not to be sent", async (run: Run) => otherAnswer(run)],
+  ])("the save writes nothing when it got the run's lock only after %s", async (_when, prepare) => {
     const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
     const run = await seedRun();
     const onlyWith = consumption.usedSendSql({ gateId: `person_send:${run.id}/${run.task}`, runId: run.id, orgId: ORG, taskId: run.task,
-      stepId: "propose", executionAttemptId: run.attempt, toolIdentity: { toolName: TOOL }, executedSourceSha256: "a".repeat(64) });
-    expect(await lockedPastItsDeadline(run, () => createAgentCreationRequest({ orgId: ORG, authorId: USER, packageSlug: "x",
-      packageName: "@example-org/x", packageVersion: "0.1.0", proposalSnapshot: { oas: {}, packageJson: {} }, onlyWith }))).toBeNull();
+      shown: ["agentName", "whatItDoes"], stepId: "propose", executionAttemptId: run.attempt, toolIdentity: { toolName: TOOL },
+      executedSourceSha256: "a".repeat(64) });
+    expect(await whileLocked(run, await prepare(run), () => createAgentCreationRequest({ orgId: ORG, authorId: USER, packageSlug: "x",
+      packageName: "@example-org/x", packageVersion: "0.1.0", proposalSnapshot: { oas: {}, packageJson: {} }, onlyWith }))).toEqual({ status: "fulfilled", value: null });
     expect([await proposals(), await uses(run)]).toEqual([[], []]);
   });
 
@@ -362,7 +376,8 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
       sourceSha256, executedSourceSha256, declarationSourceSha256 })!;
     const lock = () => dbMod.db.transaction((tx) => consumption.lockCurrentRunSource(tx as never, { orgId: ORG, runId: run.id, proof }));
     await expect(lock()).resolves.toMatchObject({ run: { id: run.id } });
-    await expect(lockedPastItsDeadline(run, lock)).rejects.toMatchObject({ code: "action_run_source_stale" });
+    await endsSoon(run);
+    expect(await whileLocked(run, "SELECT 1", lock)).toMatchObject({ status: "rejected", reason: { code: "action_run_source_stale" } });
   });
 
   it("is filed once when the step calls twice at the same time", async () => {
@@ -410,6 +425,15 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
     expect(await file(run, input)).toEqual({ status: 403, body: { code, error: expect.stringMatching(/^[A-Z][^_]{20,}\.$/) } });
     expect(await proposals()).toEqual([]);
     expect(await uses(run)).toEqual([]);
+  });
+
+  it("files the draft the person was asked about, and no later answer of the same step", async () => {
+    const run = await seedRun();
+    await modelAnswers(run, changed);
+    expect(await file(run, { draft: rendered(changed) })).toMatchObject({ status: 403, body: { code: NOT_RECORDED } });
+    expect([await proposals(), await uses(run)]).toEqual([[], []]);
+    expect((await file(run)).status).toBe(200);
+    expect((await proposals())[0].proposal_snapshot).toMatchObject({ packageJson });
   });
 
   it("does not use up the send for a draft the host refuses, or for another agent's run", async () => {
