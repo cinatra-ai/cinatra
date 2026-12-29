@@ -245,6 +245,9 @@ describe("the page in the chat of another assistant", () => {
 });
 
 describe("a message without a name while somebody is paused", () => {
+  /** The page knows the names of those who take part from the messages that named them. */
+  const before = () => [{ id: "u1", role: "user", content: "before", mentions: tagged.map((id) => mention(id.replace("id-", ""))) }];
+
   it.each([
     ["the assistant of the chat", ACME, [], ["id-acme"]],
     ["Cinatra, and another one takes part", null, ["id-other"], ["id-host"]],
@@ -252,7 +255,7 @@ describe("a message without a name while somebody is paused", () => {
     tagged = [...takePart];
     paused = [...arePaused];
     realDecision(own);
-    const view = await mount(THREAD, [{ id: "u1", role: "user", content: "before" }]);
+    const view = await mount(THREAD, before());
     await send(view, "what is new?");
     // red-first-expect: expected undefined to deeply equal
     expect(resolveMessageRouting.mock.calls.at(-1)?.[4]).toEqual(CONTAINER);
@@ -265,12 +268,14 @@ describe("a message without a name while somebody is paused", () => {
   it.each([
     ["it is paused", ["id-acme"], ["id-host"], 0],
     ["it is paused, and so is another one that takes part", ["id-acme", "id-other"], ["id-host", "id-other"], 0],
+    ["it is paused, and another one takes part", ["id-acme", "id-other"], ["id-host"], 0],
     ["nobody is paused", ["id-acme"], [], 1],
+    ["nobody is paused, and another one stays silent too", ["id-acme", "id-other"], [], 1],
   ] as const)("Cinatra takes over for a silent outside assistant only when it is not paused: %s", async (_who, takePart, arePaused, turns) => {
     tagged = [...takePart];
     paused = [...arePaused];
     realDecision(ACME, "webhook");
-    const view = await mount(THREAD, [{ id: "u1", role: "user", content: "before" }]);
+    const view = await mount(THREAD, before());
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await send(view, "what is new?");
     expect(view.queryByText("Waiting for @acme...")).not.toBeNull();
@@ -359,6 +364,20 @@ describe("the page goes on by itself after a form was saved", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     expect(view.queryByText(/Thing created\./)).toBeNull();
+    await act(async () => {
+      asked.resolve(OWN);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(drives).toHaveLength(0);
+  });
+
+  it("sends nothing when the page was replaced by another conversation while it asked who goes on", async () => {
+    // red-first-expect: expected undefined to deeply equal
+    const asked = Promise.withResolvers<unknown>();
+    resolveMessageRouting.mockReturnValueOnce(asked.promise);
+    const view = await saveForm();
+    view.unmount();
+    await mount("thr-other");
     await act(async () => {
       asked.resolve(OWN);
       await vi.advanceTimersByTimeAsync(100);

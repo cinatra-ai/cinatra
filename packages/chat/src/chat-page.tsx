@@ -288,6 +288,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     activeThreadIdRef.current = openThreadId = id; // at once, not only when it is drawn
     openConversation(id);
   }, [openConversation]);
+  /** Whether the reader still has this conversation open here, for whatever goes on after an await. */
+  const isOpen = (threadId: string | null) => activeThreadIdRef.current === threadId && openThreadId === threadId;
   // Paperclip upload + cinatra#1890 visible-refusal surface (see use-chat-attachments).
   const { pendingAttachments, clearPendingAttachments, handleAttachmentsSelected, refusalNotice } =
     useChatAttachments(activeThreadIdRef);
@@ -707,7 +709,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     const threadId = activeThreadId;
     if (onPage.of !== threadId) return;
     const ok = await widgetSubmitRef.current?.submit();
-    if (!ok || activeThreadIdRef.current !== threadId) return;
+    if (!ok || !isOpen(threadId)) return;
 
     // Determine which widget was just saved.
     const currentWidget = activeWidgets[0];
@@ -743,7 +745,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // A turn the page starts itself (./continue-turn), unless an edit took its last message away meanwhile (cinatra#8188).
   async function continueTurn(contextMessages: Message[], threadId: string | null) {
     const next = await whoContinues(threadId, participants(), chatTurnContainer(threadId));
-    if (activeThreadIdRef.current !== threadId || next.kind === "none" || isEditedAway(contextMessages[contextMessages.length - 1].id)) return;
+    if (!isOpen(threadId) || next.kind === "none" || isEditedAway(contextMessages[contextMessages.length - 1].id)) return;
     if (next.kind === "unknown") setMessages(threadId, (prev) => [...prev, nobodyAnswered()]);
     else await streamResponse(contextMessages, next.named, undefined, next.authorUserId, next.named, undefined, undefined, threadId);
   }
@@ -762,7 +764,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     }
 
     const result = await response.json().catch(() => ({})) as { resourceId?: string };
-    if (activeThreadIdRef.current !== threadId) return;
+    if (!isOpen(threadId)) return;
     const realId = result.resourceId ?? resourceId;
     const successMessage = `${manifest.wizard.confirmation.successMessage} The ${resourceType} ID is ${realId}. Continue with the next steps.`;
     const confirmMsg: Message = { id: generateId(), role: "assistant", content: successMessage };
@@ -787,7 +789,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         condemnedTurnIds: (removed) => streams.condemnedTurnIds(removed),
         settleRemovableRunIds: (removed) => streams.settleRunIdsForRemoval(removed),
         activeThreadId,
-        currentThreadId: () => activeThreadIdRef.current,
+        currentThreadId: () => (isOpen(activeThreadIdRef.current) ? activeThreadIdRef.current : null),
         loadedThreadCreatedAt: () => loadedThreadCreatedAtRef.current,
         threads,
         activeAssistantHandle,
@@ -982,7 +984,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // The answer is for this message in this conversation only (cinatra#8188): the
     // reader may have opened another one, in this page or in one built after it, or
     // edited the message, meanwhile. The turns below name the conversation themselves.
-    const isGone = () => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(userMessage.id);
+    const isGone = () => !isOpen(threadId) || isEditedAway(userMessage.id);
     if (isGone()) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.

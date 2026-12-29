@@ -489,7 +489,7 @@ describe("the assistant that answers a turn", () => {
       const res = await run({ ...turn, chatContainer: site, assistant: "helper" });
       expect(res.status).toBe(200);
       expect(answeredBy()).toBe("au-helper");
-      expect(bindThreadContainerIfUnbound.mock.calls.every((call) => (call[1] as { assistantPackage: string }).assistantPackage === REMOTE)).toBe(true);
+      expect(bindThreadContainerIfUnbound.mock.calls.map((call) => call[1])).toEqual([site]);
     });
   });
 

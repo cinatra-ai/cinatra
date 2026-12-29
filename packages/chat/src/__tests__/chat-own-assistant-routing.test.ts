@@ -145,6 +145,13 @@ describe("other assistants take part in the chat", () => {
     expect((await route("", { ...outside, broadcastContext: participants(["id-second"], ["id-own"]) })).hostMayStepIn).toBeUndefined();
   });
 
+  it("an outside assistant of the chat is waited for also when others take part", async () => {
+    const r = await route("what is new?", { delivery: { "id-own": "webhook", "id-second": "webhook" }, broadcastContext: participants(["id-own", "id-second"]) });
+    expect(r.externalMentions?.map((m) => m.assistantUserId)).toEqual(["id-own", "id-second"]);
+    expect(r.hostMayStepIn).toBe(true);
+    expect(resolveDispatchPlan(r, r.activeHandle)).toEqual({ kind: "wait-external", handle: "acme" });
+  });
+
   it("the message carries all of them, and only the outside ones are waited for", async () => {
     const message: UiMessage = { id: "u1", role: "user", content: "what is new?" };
     const r = await route("what is new?", { broadcastContext: participants(["id-own", "id-second"]) });

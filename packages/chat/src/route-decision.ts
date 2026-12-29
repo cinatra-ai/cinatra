@@ -152,11 +152,12 @@ function routeToOwnAssistant(
   }
   const mention = pushToMention(own);
   if ((deliveryFor(own) ?? "host-runtime") !== "host-runtime") {
+    // Not a broadcast, whoever else takes part: a broadcast is not waited for, and
+    // Cinatra goes on for an assistant of the chat that stays silent.
     return {
       shouldCallLlm: false,
       activeHandle: own.handle,
       externalMentions: [mention, ...others],
-      ...broadcast,
       hostMayStepIn: !cinatraPaused,
     };
   }

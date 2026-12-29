@@ -216,7 +216,6 @@ describe("the answer to who answers a message", () => {
   });
 
   it("does not change who answers in the conversation that was opened meanwhile", async () => {
-    // red-first-expect: to be undefined
     const view = await mount(true);
     const answer = await sendUndecided(view, "@acme what is new?");
     await openThread(OTHER);
@@ -238,7 +237,6 @@ describe("the answer to who answers a message", () => {
 
   it.each([["an outside assistant", OUTSIDE], ["Cinatra", CINATRA]])(
     "does not bring back a message that was edited meanwhile, when it is %s", async (_who, who) => {
-      // red-first-expect: to contain 'never mind'
       const view = await mount(true);
       const answer = await sendUndecided(view, "@acme what is new?");
       const edit = Promise.withResolvers<void>();
@@ -315,6 +313,24 @@ describe("the answer to who answers a message", () => {
       expect(turns).toEqual([]);
     },
   );
+
+  it.each([
+    ["is saved", false], ["is saved", true], ["is asked who answers it", false], ["is asked who answers it", true],
+  ])("starts no turn for an edited message when the page itself is replaced by another conversation while it %s (together: %s)", async (when, together) => {
+    // red-first-expect: to deeply equal []
+    stored = [{ id: "u1", role: "user", content: "what is new?" }];
+    const view = await mount(together);
+    const held = Promise.withResolvers<void>();
+    if (when === "is saved") beforeSave = (sent) => (sent.includes("never mind") ? held.promise : Promise.resolve());
+    else resolveMessageRouting.mockImplementationOnce(() => held.promise.then(() => CINATRA));
+    await submitEdit(view, "never mind");
+    view.unmount();
+    await mount(together, OTHER);
+    held.resolve();
+    await pass(200);
+    expect(JSON.stringify(stored)).toContain("never mind");
+    expect(turns).toEqual([]);
+  });
 
   it("lets Cinatra answer after the wait for an outside assistant when the reader stayed", async () => {
     // red-first-pin: lets Cinatra answer after the wait for an outside assistant when the reader stayed
