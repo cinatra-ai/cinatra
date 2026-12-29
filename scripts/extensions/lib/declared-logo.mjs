@@ -93,7 +93,7 @@ export function resolveDeclaredLogoInPackage(packageRoot, logoRel) {
     return {
       dataUri: null,
       error:
-        `cinatra.logo "${rel}" was REJECTED by the SVG sanitizer — ${logoProblem(svg)} It must be ${LOGO_FORM}`,
+        `cinatra.logo "${rel}" was REJECTED by the SVG sanitizer — ${logoProblem(svg)} The file must be ${LOGO_FORM}`,
     };
   }
   return { dataUri, error: null };

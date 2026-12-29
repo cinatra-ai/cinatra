@@ -42,16 +42,19 @@ const ACCEPTED = [
   ["the namespaces that drawing programs write", svg(PATH, ' xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:serif="http://www.serif.com/" xmlns:boxy="https://boxy-svg.com" xmlns:dtd="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" xmlns:made="http://made.example/a%20b"')],
   ["a label in plain words, which loads nothing", svg(PATH, ' aria-label="Paint (Pro) in C:\\art, see https://made.example"')],
   ["names of layers, which load nothing", svg(`<g id="Image (1)" class="paint (a) -webkit- C:\\art://x">${PATH}</g>`)],
+  ["the xmlns once more further in", svg(`<g xmlns="${SVG}"/>`)],
   ["an end tag with a space", svg(`<g>${PATH}</g >`)],
 ];
 
 /** Chromium draws no file that holds one of these for a prefix, although it is valid XML (tried by hand: no test here opens a browser). */
-const NO_ADDRESS = ["made up", "http://made.example/ ", "http://é.example/", "http://made.example/{x}", "[x]", "a|b", "http://made.example/%zz", "http://made.example:port/", "http://made.example:/", "http://made.example:2147483648/", "urn:made|up", "1:2", "a#b#c"];
+const NO_ADDRESS = ["made up", "http://made.example/ ", "http://é.example/", "http://made.example/{x}", "https://made.example/[x]", "https://made.example/a|b", "http://made.example/%zz", "http://made.example:port/", "http://made.example:/", "http://made.example:2147483648/", "urn:made|up", "1:2", "https://made.example/a#b#c"];
 /** Chromium draws a file with each of these (tried by hand as well). */
 const ADDRESSES = [
   "https://made.example/ns#icons/v1", "https://made.example/ns#a?b", "https://made.example#", "https://made.example:8080/ns", "https://made.example:999999999/", "https://made.example/ns?v=1", "https://made.example?v=1/2?3",
-  "https://made.example/ns?a=1&amp;b=2#c", "https://made.example/a%2Fb?c%20d#e%2F", "urn:made:up", "urn:uuid:12-34", "tag:made.example,2026:up", "x-made:a/b?c#d", "http://made_up.example",
+  "https://made.example/ns?a=1&amp;b=2#c", "https://made.example/a%2Fb?c%20d#e%2F", "urn:made:up", "urn:uuid:12-34", "tag:made.example,2026:up", "x-made:a/b?c#d", "http://made_up.example", "https://made.example/it&apos;s",
 ];
+/** A browser draws a file with each of these, and it is still refused: a stated limit. */
+const OTHER_ADDRESSES = ["made/up", "https://me@made.example/", "http://[::1]/", "http:///made", "http://made!up.example/"];
 const REFUSED = [
   ["a file that is cut off inside a tag", `<svg xmlns="${SVG}"><path d="M0 0h8v8z"`, "Line 1: the tag <path> is not written correctly"],
   ["a file that is cut off after a tag", `<svg xmlns="${SVG}">\n<g>${PATH}`, "Line 2: <g> has no end tag"],
@@ -79,7 +82,7 @@ const REFUSED = [
   ["another xmlns further in", svg('<g xmlns=""/>'), `Line 1: an xmlns is missing or is not "${SVG}"`],
   ["a prefix without an address", svg(PATH, ' xmlns:made=""'), 'Line 1: "xmlns:made" may not stand in a logo'],
   ["a prefix that XML keeps for itself", svg(PATH, ' xmlns:xml="http://made.example/up"'), 'Line 1: "xmlns:xml" may not stand in a logo'],
-  ...[...NO_ADDRESS, "&ns_made;"].map((address) => [`a prefix with the address "${address}"`, svg(PATH, ` xmlns:made="${address}"`), '"xmlns:made" may not stand in a logo with this value']),
+  ...[...NO_ADDRESS, ...OTHER_ADDRESSES, "&ns_made;"].map((address) => [`a prefix with the address "${address}"`, svg(PATH, ` xmlns:made="${address}"`), '"xmlns:made" may not stand in a logo with this value']),
   ["a stray end tag inside the document", svg(`<g>${PATH}</g></g>${PATH}`), "Line 1: </g> is not the end of the last open element"],
   ["a stray end tag two levels down", svg("<g><g></path></g></g>"), "Line 1: </path> is not the end of the last open element"],
   ["an element behind a root that closes itself", `<svg xmlns="${SVG}"/>\n${PATH}</svg>`, "Line 2: <path> stands outside of the first element"],
@@ -90,6 +93,7 @@ const REFUSED = [
   ["an end tag with a space at its start", svg(`<g>${PATH}</ g>`), "Line 1: an end tag is not written correctly"],
   ["elements with the prefix svg", `<svg:svg xmlns:svg="${SVG}"><svg:g/></svg:svg>`, "Line 1: a logo may not hold the element <svg:svg>"],
   ["a fault further down in a value", svg('<g\n id="a\nb & c"/>'), 'Line 3: an "&" starts none of &amp;, &lt;, &gt;, &quot; and &apos;'],
+  ["a prefix with two colons", svg(PATH, ' xmlns:a:b="http://made.example/up"'), 'Line 1: "xmlns:a:b" may not stand in a logo'],
   ["the prefix xmlns", svg(PATH, ' xmlns:xmlns="http://made.example/up"'), 'Line 1: "xmlns:xmlns" may not stand in a logo'],
   ["the address of the prefix xml under another name", svg(PATH, ' xmlns:made="http://www.w3.org/XML/1998/namespace"'), 'Line 1: "xmlns:made" may not stand in a logo'],
   ["an address that XML keeps for itself", svg(PATH, ' xmlns:made="http://www.w3.org/2000/xmlns/"'), 'Line 1: "xmlns:made" may not stand in a logo'],
@@ -165,7 +169,7 @@ describe("the strict pass", () => {
     const allowed = REFUSED.filter(([, text]) => isSvg(text)).map(([what]) => what);
     expect(allowed).toEqual([
       "an element name outside ASCII", "an attribute name outside ASCII", "an element in other letters", "an attribute in other letters",
-      "another xmlns further in", ...NO_ADDRESS.map((address) => `a prefix with the address "${address}"`), "elements with the prefix svg", "another encoding", "an instruction inside", "a document type", "a part that is not read as markup", "a numbered character", "a numbered & sign",
+      "another xmlns further in", ...[...NO_ADDRESS, ...OTHER_ADDRESSES].map((address) => `a prefix with the address "${address}"`), "elements with the prefix svg", "another encoding", "an instruction inside", "a document type", "a part that is not read as markup", "a numbered character", "a numbered & sign",
       "a reference in written quotes", "a fault further down in a tag",
     ]);
   });
@@ -221,7 +225,7 @@ describe("the strict pass", () => {
     const dir = mkdtempSync(join(tmpdir(), "logo-content-reader-"));
     try {
       writeFileSync(join(dir, "logo.svg"), svg("<title>Salt & Pepper</title>"));
-      expect(resolveDeclaredLogoInPackage(dir, "./logo.svg")).toEqual({ dataUri: null, error: expect.stringMatching(/REJECTED by the SVG sanitizer — Line 1: an "&" starts none of .*&apos;\. It must be /) });
+      expect(resolveDeclaredLogoInPackage(dir, "./logo.svg")).toEqual({ dataUri: null, error: expect.stringMatching(/REJECTED by the SVG sanitizer — Line 1: an "&" starts none of .*&apos;\. The file must be /) });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -296,7 +300,7 @@ describe("made-up texts, the same in every run", () => {
     const pick = (list) => list[below(list.length)];
     return { below, pick };
   };
-  const PIECES = ["<", ">", "/", "=", '"', "'", "&", "&amp;", "&#65;", "&lt;", " ", "\n", "\u00a0", "\u0001", "\f", "\v", "\u2028", "\uFEFF", "\uFFFE", "\\", "é", "-", "--", "<!--", "-->", "]]>", "<?", "?>", "<![CDATA[", "<g>", "</g>", "<g/>", "</svg>", ' id="a"', " id='b'", ' xmlns=""', ' xmlns:a="b"', " xmlns:a=''", ' xmlns:xml="b"', ' xmlns:1="b"', ' a:id="x"', "xml", ":", "1"];
+  const PIECES = ["<", ">", "/", "=", '"', "'", "&", "&amp;", "&#65;", "&lt;", " ", "\n", "\u00a0", "\u0001", "\f", "\v", "\u2028", "\uFEFF", "\uFFFE", "\\", "é", "-", "--", "<!--", "-->", "]]>", "<?", "?>", "<![CDATA[", "<g>", "</g>", "<g/>", "</svg>", ' id="a"', " id='b'", ' xmlns=""', ' xmlns:a="b"', " xmlns:a=''", ' xmlns:xml="b"', ' xmlns:1="http://made.example/up"', ' xmlns:a:b="http://made.example/up"', ' a:id="x"', "xml", ":", "1"];
   const BASES = [
     ...ACCEPTED.map(([, text]) => text),
     svg(`<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><g><path d="M0 0" fill="url(#g)"/></g>`, ' xmlns:made="http://made.example/up"'),

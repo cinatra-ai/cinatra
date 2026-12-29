@@ -28,7 +28,7 @@ const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
 // A browser does not draw a file with a namespace that is no valid address, although it is valid XML.
 // So an address is a scheme, a host with a port when "//" stands first, a path, a "?" part and a "#" part.
-const ADDRESS_SIGNS = "[\\w.~!$'()*+,;=:@/-]|%[0-9a-f]{2}|&amp;";
+const ADDRESS_SIGNS = "[\\w.~!$'()*+,;=:@/-]|%[0-9a-f]{2}|&(?:amp|apos);";
 const ADDRESS = new RegExp(`^[a-z][a-z0-9+.-]*:(?://[\\w.-]+(?::\\d{1,9})?(?=[/?#]|$)|(?!//))(?:${ADDRESS_SIGNS})*(?:\\?(?:${ADDRESS_SIGNS}|\\?)*)?(?:#(?:${ADDRESS_SIGNS}|\\?)*)?$`, "i");
 const NO_NAMESPACE = `an xmlns is missing or is not "${SVG_NAMESPACE}"`;
 const NOT_XML = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
