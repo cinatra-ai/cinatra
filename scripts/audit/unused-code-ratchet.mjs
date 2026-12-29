@@ -15,7 +15,8 @@
 // may not export more names than its copy on the base; the same holds for a file
 // that was unused as a whole and becomes one that only tests use. Read for that: export
 // const, let, var, function, class, type, interface and enum, export default, and
-// export { a, b as c }.
+// export { a, b as c }. A name tagged @internal or @public at its export or at its
+// declaration is not counted; of an overloaded function the signatures decide.
 // A name that stood in one record on the base may stand in the other one: when
 // its test is added or taken away, --write moves it, with the base set. It moves
 // the entries of a renamed file too, when git pairs the old and the new file.
@@ -28,8 +29,8 @@
 // __tests__, tests or test-support folder.
 // Next stage, not read: a re-export of everything (export * and export * as),
 // members of enums and namespaces, and, in a file that only tests use, export
-// namespace, export import, export = , a destructuring export and assignments to
-// module.exports. Exports of a package's entry file and extensions are outside
+// namespace, export import, export = , a destructuring export, assignments to
+// module.exports and a tag on a declaration that stands in another file. Exports of a package's entry file and extensions are outside
 // both runs.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -119,7 +120,40 @@ function baselineKeys(doc) {
   return keys;
 }
 
-/** The names a file exports, in the plain forms (see above). Knip names no export of an unused file. */
+/** Every name that a variable declaration binds. */
+const boundNames = (name) => ts.isIdentifier(name) ? [name.text]
+  : name.elements.flatMap((element) => (ts.isBindingElement(element) ? boundNames(element.name) : []));
+
+/**
+ * Whether a local name of these statements is exported without a tag: whether a caller can reach a declaration
+ * of that name that has none. A name that the file declares nowhere (an import, say) has none to read.
+ */
+function reachedUntagged(statements, tagged) {
+  const local = new Map();
+  const add = (name, declaration) => local.set(name, [...(local.get(name) ?? []), declaration]);
+  for (const node of statements) {
+    if (ts.isVariableStatement(node)) {
+      const marked = tagged(node);
+      for (const { name } of node.declarationList.declarations) for (const bound of boundNames(name)) add(bound, { marked });
+    } else if (node.name && ts.isIdentifier(node.name)) {
+      const isFunction = ts.isFunctionDeclaration(node);
+      add(node.name.text, { marked: tagged(node), isFunction, isSignature: isFunction && !node.body });
+    }
+  }
+  return (name) => {
+    const found = local.get(name);
+    if (found === undefined) return true;
+    // A caller of an overloaded function uses its signatures, never the implementation.
+    const overloaded = found.some((one) => one.isSignature);
+    return found.some((one) => !one.marked && !(overloaded && one.isFunction && !one.isSignature));
+  };
+}
+
+/**
+ * The names a file exports, in the plain forms (see above). Knip names no export of an unused file. A name is
+ * not counted when it is tagged @internal or @public: at its export, or at every declaration of this file that
+ * it leads to, and of overloads at every signature. A tag in another file is not read.
+ */
 export function declared(file, text) {
   const names = new Set();
   // Knip's production mode reports no export with one of these tags.
@@ -128,20 +162,29 @@ export function declared(file, text) {
     ts.isFunctionDeclaration, ts.isClassDeclaration, ts.isTypeAliasDeclaration, ts.isInterfaceDeclaration,
     ts.isEnumDeclaration,
   ];
-  for (const node of ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true).statements) {
+  const { statements } = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const untagged = reachedUntagged(statements, tagged);
+  for (const node of statements) {
     if (tagged(node)) continue;
     const modifiers = (ts.canHaveModifiers(node) && ts.getModifiers(node)) || [];
     const has = (kind) => modifiers.some((modifier) => modifier.kind === kind);
     if (ts.isExportAssignment(node)) {
-      if (!node.isExportEquals) names.add("default");
+      const { expression } = node;
+      if (!node.isExportEquals && (!ts.isIdentifier(expression) || untagged(expression.text))) names.add("default");
     } else if (ts.isExportDeclaration(node)) {
       if (!node.exportClause || !ts.isNamedExports(node.exportClause)) continue;
-      for (const item of node.exportClause.elements) if (!tagged(item)) names.add(item.name.text);
+      for (const item of node.exportClause.elements) {
+        if (tagged(item)) continue;
+        if (node.moduleSpecifier || untagged((item.propertyName ?? item.name).text)) names.add(item.name.text);
+      }
     } else if (!has(ts.SyntaxKind.ExportKeyword)) {
       continue;
     } else if (ts.isVariableStatement(node)) {
-      for (const { name } of node.declarationList.declarations) if (ts.isIdentifier(name)) names.add(name.text);
+      for (const { name } of node.declarationList.declarations) {
+        if (ts.isIdentifier(name) && untagged(name.text)) names.add(name.text);
+      }
     } else if (declaration.some((is) => is(node))) {
+      if (node.name && !untagged(node.name.text)) continue;
       names.add(has(ts.SyntaxKind.DefaultKeyword) ? "default" : node.name.text);
     }
   }

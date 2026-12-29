@@ -820,3 +820,37 @@ test("the names a file exports are read in the plain forms", () => {
     .toEqual(["E", "F", "G", "H", "a", "b", "c", "d", "default", "i", "k", "l", "n", "o", "x"]);
   expect([...declared("src/example.tsx", "const value = <div />;\nexport default value;")]).toEqual(["default"]);
 });
+
+// The tag is read at the declaration a name leads to, and of overloads at the signatures a caller can use.
+test.each([
+  ["a function exported later", "/** @internal */\nfunction helper() {}\nexport { helper };", []],
+  ["a function exported under another name", "/** @internal */\nfunction helper() {}\nexport { helper as other };", []],
+  ["a const that holds a function", "/** @internal */\nconst helper = () => {};\nexport { helper };", []],
+  [
+    "a class, a type, an interface and an enum",
+    "/** @internal */\nclass A {}\n/** @internal */\ntype B = string;\n/** @public */\ninterface C {}\n/** @internal */\nenum D {}\nexport { A, B, C, D };",
+    [],
+  ],
+  ["names taken apart", "/** @internal */\nconst { a, b: [c] } = d;\nexport { a, c };", []],
+  ["a name that is the default export", "/** @internal */\nfunction helper() {}\nexport default helper;", []],
+  ["a name exported as default", "/** @internal */\nfunction helper() {}\nexport { helper as default };", []],
+  [
+    "overloads whose signatures are all tagged",
+    "/** @internal */\nexport function f(a: string): void;\n/** @internal */\nexport function f(a: number): void;\nexport function f(a) {}",
+    [],
+  ],
+  ["such overloads exported later", "/** @internal */\nfunction f(a: string): void;\nfunction f(a) {}\nexport { f };", []],
+  ["such overloads as the default export", "/** @internal */\nexport default function f(a: string): void;\nexport default function f(a) {}", []],
+  ["a type and a value under one name, both tagged", "/** @internal */\nconst A = 1;\n/** @internal */\ntype A = number;\nexport { A };", []],
+  [
+    "overloads with one signature that has no tag",
+    "/** @internal */\nexport function f(a: string): void;\nexport function f(a: number): void;\nexport function f(a) {}",
+    ["f"],
+  ],
+  ["a type and a value under one name, one tagged", "/** @internal */\nexport const A = 1;\nexport type A = number;", ["A"]],
+  ["a declaration without a tag, exported later", "function helper() {}\nexport { helper as other };\nexport default helper;", ["default", "other"]],
+  ["a tag at the export of a name", "function helper() {}\nexport { /** @internal */ helper };", []],
+  ["names that another file brings", "import { helper } from \"./other\";\nexport { helper };\nexport { help as assist } from \"./other\";", ["assist", "helper"]],
+])("a tag holds for the name it leads to: %s", (_, text, names) => {
+  expect([...declared("src/example.ts", text)].sort()).toEqual(names);
+});
