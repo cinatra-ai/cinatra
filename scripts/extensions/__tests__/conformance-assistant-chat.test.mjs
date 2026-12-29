@@ -101,6 +101,20 @@ describe("the capability ids in the code", () => {
     expect(judge(MODEL, { "src/register.ts": text })).toEqual([[PROVIDER, "src/register.ts"]]);
   });
 
+  // Read: the id behind a name that the file declares once.
+  it.each([
+    ["a const of the file", 'const ID = "chat-user-context";\nctx.capabilities.registerProvider(ID, {});'],
+    ["a const inside a function", 'export function register(ctx) { const id = "chat-user-context"; ctx.capabilities.registerProvider(id, {}); }'],
+    ["a const declared outside the function that registers", 'const ID = "chat-user-context";\nexport function register(ctx) { ctx.capabilities.registerProvider(ID, {}); }'],
+    ["a const with a type", 'const ID: string = "chat-user-context";\nctx.capabilities.registerProvider(ID, {});'],
+    ["a const as const", 'const ID = "chat-user-context" as const;\nctx.capabilities.registerProvider(ID, {});'],
+    ["the SDK's constant", `import { ${NAME} } from ${SDK};\nctx.capabilities.registerProvider(${NAME}, {});`],
+    ["the SDK's constant from its root", `import { ${NAME} } from "@cinatra-ai/sdk-extensions";\nctx.capabilities.registerProvider(${NAME}, {});`],
+    ["the SDK's constant under another name", `import { ${NAME} as CHAT } from ${SDK};\nctx.capabilities.registerProvider(CHAT, {});`],
+  ])("reads %s", (_, text) => {
+    expect(judge(MODEL, { "src/register.ts": text })).toEqual([[PROVIDER, "src/register.ts"]]);
+  });
+
   // Correct code, and the forms that are not read yet. Each stands beside the
   // fault too, so a rule that reads nothing fails here.
   it.each([
@@ -114,8 +128,24 @@ describe("the capability ids in the code", () => {
     ["a text that holds the call", `const help = 'ctx.capabilities.registerProvider("chat-user-context")';`],
     ["a type", 'export type Id = "chat-user-context";'],
     // Not read yet.
-    ["a const of the file", 'const ID = "chat-user-context";\nctx.capabilities.registerProvider(ID, {});'],
-    ["the SDK's constant", `import { ${NAME} } from ${SDK};\nctx.capabilities.registerProvider(${NAME}, {});`],
+    ["a let, which may hold another id at the call", 'let ID = "chat-user-context";\nctx.capabilities.registerProvider(ID, {});'],
+    ["a var", 'var ID = "chat-user-context";\nctx.capabilities.registerProvider(ID, {});'],
+    ["a member of an object", 'const IDS = { chat: "chat-user-context" };\nctx.capabilities.registerProvider(IDS.chat, {});'],
+    ["a name taken out of an object", `import * as sdk from ${SDK};\nconst { ${NAME}: ID } = sdk;\nctx.capabilities.registerProvider(ID, {});`],
+    ["a name brought by another file of the package", `import { ${NAME} } from "./ids";\nctx.capabilities.registerProvider(${NAME}, {});`],
+    ["another name of the SDK", `import { LLM_PROVIDER_ADAPTER_CAPABILITY_ID } from ${SDK};\nctx.capabilities.registerProvider(LLM_PROVIDER_ADAPTER_CAPABILITY_ID, {});`],
+    ["a const with another id", 'const ID = "email-send";\nctx.capabilities.registerProvider(ID, {});'],
+    ["a const that holds another name", 'const ID = "chat-user-context";\nconst OWN = ID;\nctx.capabilities.registerProvider(OWN, {});'],
+    ["a const with a type in angle brackets", 'const ID = <string>"chat-user-context";\nctx.capabilities.registerProvider(ID, {});'],
+    ["a const with satisfies", 'const ID = "chat-user-context" satisfies string;\nctx.capabilities.registerProvider(ID, {});'],
+    ["a const of another block", 'function a() { const ID = "chat-user-context"; log(ID); }\nctx.capabilities.registerProvider(ID, {});'],
+    ["a parameter that hides the const", 'const ID = "chat-user-context";\nfunction b(ID) { ctx.capabilities.registerProvider(ID, {}); }'],
+    ["a second const of the same name", 'const ID = "chat-user-context";\nfunction b() { const ID = "email-send"; ctx.capabilities.registerProvider(ID, {}); }'],
+    ["a parameter that hides the SDK's constant", `import { ${NAME} } from ${SDK};\nfunction b(${NAME}) { ctx.capabilities.registerProvider(${NAME}, {}); }`],
+    ["a loop name that hides the SDK's constant", `import { ${NAME} } from ${SDK};\nfor (const ${NAME} of ids) ctx.capabilities.registerProvider(${NAME}, {});`],
+    ["a function expression with the const's name", 'const ID = "chat-user-context";\nexport const f = function ID() { ctx.capabilities.registerProvider(ID, {}); };'],
+    ["a local enum with the const's name", 'const ID = "chat-user-context";\nfunction b() { enum ID { one } ctx.capabilities.registerProvider(ID, {}); }'],
+    ["a decorator beside a parameter of the const's name", 'const ID = "chat-user-context";\nclass C { run(@on(ctx.capabilities.registerProvider(ID, {})) ID: string) {} }'],
     ["a member of the SDK", `import * as sdk from ${SDK};\nctx.capabilities.registerProvider(sdk.${NAME}, {});`],
     ["an id put together", 'const KIND = "user";\nctx.capabilities.registerProvider(`chat-${KIND}-context`, {});\nctx.capabilities.registerProvider("chat-user" + "-context", {});'],
     ["the id in parentheses or with a type beside it", 'ctx.capabilities.registerProvider(("chat-user-context"), {});\nctx.capabilities.registerProvider("chat-user-context" as const, {});'],

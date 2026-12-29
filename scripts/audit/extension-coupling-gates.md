@@ -538,9 +538,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      core's chat. A package with `cinatra.llmProvider`, `cinatra.widgetStream` or an
      `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
      and `objects`, declares no `cinatra.views` and no renderer component, and
-     makes no call `x.registerProvider("chat-user-context", ...)` with the id
-     written whole. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
-     in CI and at the installation; no pinned package breaks it.
+     makes no call `x.registerProvider("chat-user-context", ...)`, with the id
+     written whole or behind a name the file declares once: a `const` that holds
+     it (also with `as`), or the SDK's `CHAT_USER_CONTEXT_CAPABILITY_ID` imported by name. Any
+     other form of the call, and everything else, passes. The lists with their
+     reasons and the limits stand at the rule. It runs in CI and at the
+     installation; no pinned package breaks it.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to

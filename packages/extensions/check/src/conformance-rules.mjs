@@ -1355,16 +1355,18 @@ export function objectWriteLines(rel, text, label = rel) {
   };
   const bindings = localBindings(ts);
   // The names whose object gets a `typeHint`, or unread properties, after it is built.
-  const completed = new Set();
+  const completing = [];
+  const isAssigned = ({ parent: p }, node) =>
+    ts.isBinaryExpression(p) && p.left === node && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
   const collect = (node) => {
     bindings.collect(node);
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
       const target = unwrap(node.expression);
-      if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completed.add(target.text);
+      if (ts.isIdentifier(target) && nameOf(key) === "typeHint" && isAssigned(node, node)) completing.push(target);
     } else if (ts.isCallExpression(node) && node.arguments.length > 1 && node.expression.getText(sf) === "Object.assign") {
       const target = unwrap(node.arguments[0]);
-      if (ts.isIdentifier(target)) completed.add(target.text);
+      if (ts.isIdentifier(target)) completing.push(target);
     }
     ts.forEachChild(node, collect);
   };
@@ -1384,12 +1386,14 @@ export function objectWriteLines(rel, text, label = rel) {
     }
   };
   collect(sf);
+  // What a name holds tells its declaration from another one of the same spelling.
+  const completed = new Set(completing.map((target) => bindings.lookup(target)));
   const carriesNoTypeHint = (arg) => {
     let value = unwrap(arg);
     if (value && ts.isIdentifier(value)) {
-      const { text: name } = value;
-      if (completed.has(name)) return false;
-      value = unwrap(bindings.lookup(value));
+      const held = bindings.lookup(value);
+      if (completed.has(held)) return false;
+      value = unwrap(held);
     }
     if (!value || !ts.isObjectLiteralExpression(value)) return false;
     return value.properties.every((p) => {
@@ -2223,10 +2227,11 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // Everything else passes, so an assistant can be a mail or CRM connector too.
 //   - `cinatra.requestedHostPorts` is the whole truth about ports: the host
 //     throws on a port that is not requested.
-//   - A capability id is read in ONE FORM: the text written whole as the first
-//     argument of a call of `registerProvider` on an object,
-//     `x.registerProvider("...", ...)`, also with `?.`. Any other form passes, so
-//     it is never a wrong finding.
+//   - A capability id is read as the first argument of a call of
+//     `registerProvider` on an object, `x.registerProvider(...)`, also with `?.`:
+//     the text written whole, or a name the file declares once, for a `const`
+//     that holds the text (also with `as`) or for the SDK's imported constant.
+//     Any other form passes, so it is never a wrong finding.
 // WHICH FILES: every code file of the package, whoever loads it, but declaration
 // files, `node_modules`, and what its name or folder marks as a test:
 // `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
@@ -2236,8 +2241,9 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // passes, whatever its provider does; the id of a `registerAction` is not
 // judged by its meaning; a package without one of the three marks is not an
 // assistant here.
-// Not read yet: an id behind a name (a `const`, the SDK's constant, a member),
-// put together from texts, in parentheses or with a type beside it;
+// Not read yet: an id behind any other name (declared more than once, a `let`,
+// a member, one from another file), put together from texts, in parentheses or
+// with a type beside it;
 // `registerProvider` in brackets or under another name; a test the package
 // publishes; reading the capability instead of registering it.
 // ---------------------------------------------------------------------------
@@ -2260,6 +2266,37 @@ export const ASSISTANT_REFUSED_PORTS = Object.freeze({
 export const ASSISTANT_REFUSED_PROVIDERS = Object.freeze({
   "chat-user-context": "it carries text into every conversation",
 });
+
+const SDK_PROVIDER_CONSTANTS = Object.freeze({ CHAT_USER_CONTEXT_CAPABILITY_ID: "chat-user-context" });
+const NAMING_NODES = ["isVariableDeclaration", "isParameter", "isBindingElement", "isFunctionDeclaration", "isFunctionExpression", "isClassDeclaration",
+  "isClassExpression", "isEnumDeclaration", "isEnumMember", "isModuleDeclaration", "isImportClause", "isImportSpecifier", "isNamespaceImport", "isImportEqualsDeclaration"];
+
+/**
+ * The text behind the name `use`, or undefined. A name that the file declares
+ * more than once is not read, so that no scope has to be resolved.
+ */
+function textBehind(ts, sf, use) {
+  const declarations = [];
+  const collect = (node) => {
+    if (node.name?.text === use.text && NAMING_NODES.some((is) => ts[is](node))) declarations.push(node);
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+  if (declarations.length !== 1) return undefined;
+  const [declaration] = declarations;
+  if (ts.isImportSpecifier(declaration)) {
+    const from = declaration.parent.parent.parent.moduleSpecifier.text;
+    return /^@cinatra-ai\/sdk-extensions(\/|$)/.test(from) ? SDK_PROVIDER_CONSTANTS[(declaration.propertyName ?? declaration.name).text] : undefined;
+  }
+  const list = declaration.parent;
+  if (!ts.isVariableDeclaration(declaration) || !(list.flags & ts.NodeFlags.Const) || !declaration.initializer) return undefined;
+  // The call stands in the block that declares the name.
+  let around = use;
+  while (around && around !== list.parent.parent) around = around.parent;
+  const held = declaration.initializer;
+  const value = around && (ts.isAsExpression(held) ? held.expression : held);
+  return value && ts.isStringLiteralLike(value) ? value.text : undefined;
+}
 
 const VIEWS_REASON = "it draws a card into the chat";
 const RENDERER_REASON = "it draws a step of a run";
@@ -2286,9 +2323,10 @@ function refusedRegistrations(rel, text) {
   const found = [];
   const visit = (node) => {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerProvider") {
-      const [id] = node.arguments;
-      if (id && ts.isStringLiteralLike(id) && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id.text)) {
-        found.push({ id: id.text, line: sf.getLineAndCharacterOfPosition(node.expression.name.getStart(sf)).line + 1 });
+      const [argument] = node.arguments;
+      const id = argument && (ts.isStringLiteralLike(argument) ? argument.text : ts.isIdentifier(argument) ? textBehind(ts, sf, argument) : undefined);
+      if (id !== undefined && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) {
+        found.push({ id, line: sf.getLineAndCharacterOfPosition(node.expression.name.getStart(sf)).line + 1 });
       }
     }
     ts.forEachChild(node, visit);
@@ -2298,7 +2336,7 @@ function refusedRegistrations(rel, text) {
   return found.sort((a, b) => a.line - b.line);
 }
 
-/** RULE: an assistant declares and requests nothing of the lists above, and registers no refused id in the one form. */
+/** RULE: an assistant declares and requests nothing of the lists above, and registers no refused id in the forms read. */
 export function assistantChatFindings(pkg, files, readText) {
   const mark = assistantMarkOf(pkg, files, readText);
   if (mark === null) return [];

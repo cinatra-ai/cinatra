@@ -532,6 +532,27 @@ describe("class 5 — a connector that writes an object through the objects prov
     expect(borderFindings(gate(connector({ extra: { "src/client.ts": "export const a = (c, x) => c.saveObject(x);\n" } })))).toEqual([]);
   });
 
+  it.each([
+    ["a constant whose typeHint is only read", "export function b(client: any) { const row = { id: 1 }; log(row.typeHint, (row as any)[\"typeHint\"]); return client.saveObject(row); }\n"],
+    ["a constant beside a same name that gets a typeHint in another function", "export function a(other: any) { const row = other; row.typeHint = \"t\"; return row; }\nexport function b(client: any) { const row = { id: 1 }; return client.saveObject(row); }\n"],
+    ["a constant beside a same name that Object.assign completes elsewhere", "export function a(extra: any) { const row = {}; Object.assign(row, extra); return row; }\nexport function b(client: any) { const row = { id: 1 }; return client.saveObject(row); }\n"],
+    ["a constant whose typeHint is compared", "export function b(client: any) { const row = { id: 1 }; if (row.typeHint === \"t\") return; return client.saveObject(row); }\n"],
+  ])("U-o: a method of the same name is no object write with %s", (_label, source) => {
+    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } }));
+    expect(r.infra).toBe(false);
+    expect(borderFindings(r)).toEqual([]);
+  });
+
+  it.each([
+    ["by element access", "request[\"typeHint\"] = \"t\";"],
+    ["by an assignment that fills a gap", "request.typeHint ??= \"t\";"],
+    ["by Object.assign", "Object.assign(request, rawData);"],
+  ])("U-o: a request that gets its typeHint later %s is read as a write", (_label, statement) => {
+    const source = `export const w = (p: any, rawData: any) => {\n  const request = { rawData };\n  ${statement}\n  return p.saveObject(request);\n};\n`;
+    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }));
+    expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
+  });
+
   it("U-o: the recorded CRM pointer write is known, and strict fails it", () => {
     const dir = connector({ name: CRM, extra: { [CRM_FILE]: DRAFT_WRITER } });
     const r = gate(dir);
