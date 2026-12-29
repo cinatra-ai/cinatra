@@ -2314,8 +2314,7 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // judged by its meaning; a package without one of the three marks is not an
 // assistant here.
 // Not read yet: an id behind any other name (declared more than once, a `let`,
-// a member, one from another file), put together from texts, in parentheses or
-// with a type beside it;
+// a member, one from another file), or put together from texts;
 // `registerProvider` in brackets or under another name; a test the package
 // publishes; reading the capability instead of registering it.
 // ---------------------------------------------------------------------------
