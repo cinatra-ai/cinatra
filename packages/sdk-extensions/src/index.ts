@@ -677,9 +677,6 @@ export type { BlogConnectorProvider } from "./blog-connector-provider-contract";
 export type {
   HostConnectorConfigService,
   HostMcpPaginationService,
-  HostContentEditorDispatchService,
-  WidgetActorContext,
-  WidgetActorOverride,
   HostDrupalMcpService,
   HostDrupalWidgetAuthService,
   HostWordPressMcpService,
