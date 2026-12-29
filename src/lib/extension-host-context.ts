@@ -1428,13 +1428,16 @@ async function extensionJobFullName(
 
 /** cinatra#6459: the agent run of the current request frame, as a queued job
  * records it, or null off a run frame. The decision is the one the run's
- * runtime verified for the current visit (`verifiedPublishDecisionId`). */
-function packageJobAgentRunAtEnqueue(): { runId: string; orgId: string; publishDecisionId: string | null } | null {
+ * runtime verified for the current visit (`verifiedPublishDecisionId`).
+ * The frame of the run's own execution job names the run in `runAttempt` and no
+ * organisation: there it is the one of the current actor, and there is no decision. */
+async function packageJobAgentRunAtEnqueue(): Promise<{ runId: string; orgId: string; publishDecisionId: string | null } | null> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame || typeof frame !== "object") return null;
-  const runId = ownString(frame, "runId");
+  const runId = ownString(frame, "runId") ?? frame.runAttempt?.runId;
   if (!runId) return null;
-  const orgId = ownString(frame, "orgId");
+  const orgId = ownString(frame, "orgId") ??
+    (frame.runAttempt?.runId === runId ? (await resolveExtensionActorSummary())?.organizationId : undefined);
   if (!orgId) throw new Error("[ExtensionHostContext] ctx.jobs.enqueue: the agent run's frame names no organisation.");
   return { runId, orgId, publishDecisionId: ownString(frame, "verifiedPublishDecisionId") ?? null };
 }
@@ -1465,8 +1468,8 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       // during an agent run runs later, outside the run. It carries the run and
       // the person's decision of the run's visit (null: none), so the MCP
       // boundary admits the job's outward calls only on that decision.
-      const agentRun = packageJobAgentRunAtEnqueue();
-      const queued = agentRun && fullName.startsWith(`${packageName}/`) ? { ...data, __agentRun: agentRun } : data;
+      const agentRun = fullName.startsWith(`${packageName}/`) ? await packageJobAgentRunAtEnqueue() : null;
+      const queued = agentRun ? { ...data, __agentRun: agentRun } : data;
       const id = await enqueueBackgroundJob(
         fullName as Parameters<typeof enqueueBackgroundJob>[0],
         queued,
