@@ -1276,6 +1276,17 @@ export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
 }
 
+/** Whether `node` only stands around a value: parentheses, a type beside it (`as`, `satisfies`, angle brackets) or `!`. */
+const wrapsValue = (ts, node) =>
+  ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node);
+
+/** The value that `node` stands around, or `node` itself. */
+const unwrapValue = (ts, node) => {
+  let n = node;
+  while (n && wrapsValue(ts, n)) n = n.expression;
+  return n;
+};
+
 // Collect declarations before reading uses, so a parameter or a later local
 // declaration hides an outer constant throughout its scope.
 function localBindings(ts) {
@@ -1288,10 +1299,14 @@ function localBindings(ts) {
     if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
     const list = node.parent;
     let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
-    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
-    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
+    scope = blockOf(scope);
+    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!keepsVar(scope)) scope = scope.parent;
     return scope;
   };
+  // The cases of one `switch` share their names.
+  const blockOf = (node) => (ts.isCaseOrDefaultClause(node) ? node.parent : node);
+  // A `var` ends at a function, at a static block and at the body of a namespace.
+  const keepsVar = (node) => ts.isSourceFile(node) || ts.isFunctionLike(node) || ts.isClassStaticBlockDeclaration(node) || ts.isModuleBlock(node);
   const collect = (node) => {
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
       const scope = scopeOf(node);
@@ -1303,7 +1318,10 @@ function localBindings(ts) {
       };
       bind(node.name);
     } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      declare(node.parent, node.name.text, null);
+      declare(blockOf(node.parent), node.name.text, null);
+    } else if ((ts.isFunctionExpression(node) || ts.isClassExpression(node)) && node.name) {
+      // Its own name is seen inside it only.
+      declare(node, node.name.text, null);
     }
   };
   const lookup = (identifier) => {
@@ -1332,11 +1350,7 @@ export function objectWriteLines(rel, text, label = rel) {
   if (!text.includes(OBJECTS_PROVIDER_WRITE_METHOD)) return [];
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, label);
-  const unwrap = (node) => {
-    let n = node;
-    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
-    return n;
-  };
+  const unwrap = (node) => unwrapValue(ts, node);
   const nameOf = (n) => {
     const key = n && ts.isComputedPropertyName(n) ? unwrap(n.expression) : n;
     if (!key || (key !== n && ts.isIdentifier(key))) return null;
@@ -1365,7 +1379,7 @@ export function objectWriteLines(rel, text, label = rel) {
       if (ts.isBinaryExpression(p)) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === node;
       if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
       const passes =
-        ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) ||
+        wrapsValue(ts, p) ||
         ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isObjectLiteralExpression(p) ||
         (ts.isPropertyAssignment(p) && p.initializer === node);
       if (!passes) return false;
@@ -1398,7 +1412,7 @@ export function objectWriteLines(rel, text, label = rel) {
       const receiver = unwrap(node.expression);
       const own = receiver.kind === ts.SyntaxKind.ThisKeyword || receiver.kind === ts.SyntaxKind.SuperKeyword;
       let outer = node;
-      while (ts.isParenthesizedExpression(outer.parent) || ts.isNonNullExpression(outer.parent)) outer = outer.parent;
+      while (wrapsValue(ts, outer.parent)) outer = outer.parent;
       const call = ts.isCallExpression(outer.parent) && outer.parent.expression === outer ? outer.parent : null;
       if (!own && !(call && carriesNoTypeHint(call.arguments[0]))) add(member);
     } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && nameOf(node.propertyName ?? node.name) === OBJECTS_PROVIDER_WRITE_METHOD) {
@@ -2269,7 +2283,7 @@ function namedTexts(ts, sf) {
     // Null is a name that is no `const`; a value seen before is a circle of names.
     if (value === null || seen.has(value)) return undefined;
     seen.add(value);
-    while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) value = value.expression;
+    value = unwrapValue(ts, value);
     if (ts.isStringLiteralLike(value)) return value.text;
     return ts.isIdentifier(value) ? textOf(value, seen) : undefined;
   };

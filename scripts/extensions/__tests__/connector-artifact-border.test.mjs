@@ -495,6 +495,8 @@ describe("class 5 — a connector that writes an object through the objects prov
     ["a destructured constant that hides an outer one", "const request = { id: 1 };\nexport const own = request;\nexport function w(p, input) {\n  const { request } = input;\n  return p.saveObject(request);\n}\n"],
     ["a request that gets its typeHint later", 'export const w = (p, rawData) => {\n  const request = { rawData };\n  request.typeHint = "t";\n  return p.saveObject(request);\n};\n'],
     ["a spread request", "export const w = (p, base) => p.saveObject({ ...base });\n"],
+    ["a quoted member with a type in angle brackets", "export const w = (p: any, request: unknown) => p[<string>\"saveObject\"](request);\n"],
+    ["a request that gets its typeHint later, behind a type in angle brackets", "export const w = (p: any, rawData: unknown) => {\n  const request = { rawData };\n  (<any>request).typeHint = \"t\";\n  return p.saveObject(request);\n};\n"],
   ])("U-o: %s is read as a write", (_label, source) => {
     const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }));
     expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
@@ -530,6 +532,18 @@ describe("class 5 — a connector that writes an object through the objects prov
     expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": own } })))).toEqual([]);
     // A package that never names the objects provider is not read at all.
     expect(borderFindings(gate(connector({ extra: { "src/client.ts": "export const a = (c, x) => c.saveObject(x);\n" } })))).toEqual([]);
+  });
+
+  it.each([
+    ["a request with a type in angle brackets", "export const a = (client: any) => client.saveObject(<object>{ id: \"1\" });\n"],
+    ["this with a type in angle brackets", "export class Own {\n  saveObject(row: unknown) { return row; }\n  save(row: unknown) { return (<any>this).saveObject(row); }\n}\n"],
+    ["a method called behind a type in angle brackets", "export const a = (client: any) => (<any>client.saveObject)({ id: \"1\" });\n"],
+    ["a method called behind a type after it", "export const a = (client: any) => (client.saveObject as any)({ id: \"1\" });\n"],
+    ["a constant that a var of a static block does not hide", "const row = { id: \"2\" };\nclass C { static { var row = 1; } }\nexport const b = (client: any) => client.saveObject(row);\n"],
+  ])("U-o: a method of the same name is no object write with %s", (_label, source) => {
+    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } }));
+    expect(r.infra).toBe(false);
+    expect(borderFindings(r)).toEqual([]);
   });
 
   it("U-o: the recorded CRM pointer write is known, and strict fails it", () => {
