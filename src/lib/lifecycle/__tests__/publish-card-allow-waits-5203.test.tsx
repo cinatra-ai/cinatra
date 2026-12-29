@@ -85,8 +85,8 @@ async function mountCookie(rows: unknown[], decide: PublishDecisionDecide) {
   );
   const root = await waitFor(() => {
     const found = mounted.container.querySelector<HTMLElement>(ROOT);
-    if (!found) throw new Error("no card root");
-    return found;
+    expect(found, "no card root").not.toBeNull();
+    return found!;
   });
   await settle();
   return root;
@@ -101,8 +101,8 @@ async function mountWidget(rows: unknown[], decide: PublishDecisionDecide, assis
   );
   const root = await waitFor(() => {
     const found = mounted.container.querySelector<HTMLElement>(ROOT);
-    if (!found) throw new Error("no card root");
-    return found;
+    expect(found, "no card root").not.toBeNull();
+    return found!;
   });
   await settle();
   return root;

@@ -83,8 +83,8 @@ function mountOn(host: LifecycleCardHost, decide?: PublishDecisionDecide) {
 async function rootOf(mounted: ReturnType<typeof render>): Promise<HTMLElement> {
   return waitFor(() => {
     const found = mounted.container.querySelector<HTMLElement>(ROOT);
-    if (!found) throw new Error("no card root");
-    return found;
+    expect(found, "no card root").not.toBeNull();
+    return found!;
   });
 }
 
@@ -924,7 +924,7 @@ describe("the artifacts row (C1b)", () => {
     await settle();
     await frameSrc(root);
     const panel = root.querySelector('[data-publish-row-kind="artifacts"] > div')!;
-    // red-first-expect: one panel holds both headers
+    // red-first-expect: no card root
     expect(panel.className, "one panel holds both headers").toContain("border");
     const names = panel.querySelectorAll('[data-conformance-id="review-target-header"]');
     expect(Array.from(names, (name) => name.querySelector("span")?.textContent)).toEqual(["First item", "Second item"]);
