@@ -27,13 +27,14 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { NangoConnectionMaterializer } from "@cinatra-ai/sdk-extensions";
 import { HOST_CONNECTOR_SERVICE_CAPABILITIES, NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import type { CapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
 import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
 
 /** One run of a handler. Two runs of the same handler are two calls. */
 type Call = { packageName: string; scope: unknown; handled?: boolean };
-/** One write or delete of a connector's row, by the call that made it, or by no handler. */
+/** One write or delete of a row under its full storage key, by the call that made it, or by no handler. */
 type Change = { change: string; by?: Call };
 /** What one request does: its connector rows, each as the text that is stored, its handler calls and every change of a row. */
 type Work = { rows: Map<string, string>; calls: Call[]; changes: Change[] };
@@ -45,7 +46,7 @@ const current = await vi.hoisted(async () => {
   const outside: Work = { rows: new Map(), calls: [], changes: [] };
   const work = () => running.getStore()?.work ?? outside;
   const changed = (change: string) => {
-    work().changes.push({ change: change.replace(" connector_config:", " "), by: running.getStore()?.call });
+    work().changes.push({ change, by: running.getStore()?.call });
   };
   return { running, outside, work, changed };
 });
@@ -96,6 +97,33 @@ vi.mock("@/lib/db/pooled", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   runPostgresQueriesAsync: async (input: { queries: Array<{ text: string }> }) => refuseStatements(input),
 }));
+// Every save handler is registered inside a frame that books its calls. The extension's own object stays as it is.
+vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => {
+  const registry = await importOriginal<typeof import("@/lib/extension-capabilities-registry")>();
+  const framed = (packageName: string, handler: NangoConnectionMaterializer) => Object.create(handler, {
+    materialize: {
+      enumerable: true,
+      value: async (input: Parameters<NangoConnectionMaterializer["materialize"]>[0]) => {
+        const call: Call = { packageName, scope: input.scope };
+        const work = current.work();
+        work.calls.push(call);
+        const answer = await current.running.run({ work, call }, () => handler.materialize(input));
+        call.handled = answer?.handled;
+        return answer;
+      },
+    },
+  });
+  return {
+    ...registry,
+    registerCapabilityProvider: (capability: string, provider: CapabilityProvider) => {
+      const handler = provider?.impl as Partial<NangoConnectionMaterializer> | undefined;
+      const isHandler = capability === NANGO_CONNECTION_MATERIALIZER_CAPABILITY && typeof handler?.materialize === "function";
+      registry.registerCapabilityProvider(capability, isHandler
+        ? { ...provider, impl: framed(provider.packageName, handler as NangoConnectionMaterializer) }
+        : provider);
+    },
+  };
+});
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -128,14 +156,16 @@ const incomplete = missing.length > 0 && !requiredOnly;
 const packs = pinned.filter((pack) => !missing.includes(pack.name));
 const connectionId = "saved-connection";
 /** The row in which the connection service keeps its records. It is the only row written without a handler. */
-const SERVICE_ROW = "nango_connections";
+const SERVICE_ROW = "connector_config:nango_connections";
+/** The row of a connection key, where the product keeps a connector's settings. */
+const rowOf = (save: Save) => `connector_config:${save.key}`;
 const siteUrl = "https://site.example";
 
 /** A status by which the client takes the save as done. */
 const isSuccess = (status: number) => status >= 200 && status < 300;
 const succeeded = (attempt: Attempt) => isSuccess(attempt.status) && attempt.body.success === true;
 
-type Manifest = { kind?: string; serverEntry?: string; connectionKeys?: string[] };
+type Manifest = { kind?: string; serverEntry?: string };
 /** The `cinatra` block of a pinned pack's package.json, read at its pinned commit. */
 function manifestOf({ name, sha }: { name: string; sha: string }): Manifest | undefined {
   const { dir, rel } = packCheckout(root, name, sha);
@@ -201,11 +231,10 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     const serverUrl = `http://localhost:${(service.address() as AddressInfo).port}`;
     const manifests = packs.map((pack) => ({ name: pack.name, cinatra: manifestOf(pack) }));
     await register(manifests);
-    const { resolveCapabilityProviders, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
+    const { readConnectionKeyDeclarers, resolveCapabilityProviders, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
     // A save asks which installed connector owns the key. The pinned manifests stand in for the install records.
-    const records = manifests.flatMap(({ name, cinatra }) => cinatra?.kind === "connector"
-      ? [{ kind: "connector", status: "active", packageName: name, connectorConnectionDeclaration: cinatra }]
-      : []);
+    const records = manifests.map(({ name, cinatra }) =>
+      ({ kind: cinatra?.kind, status: "active", packageName: name, connectorConnectionDeclaration: cinatra }));
     setConnectionOwnershipReaders({
       listConnectorRecords: async () => records as never,
       readConnectionIdentity: async () => null,
@@ -221,19 +250,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     // Every read takes the row of its own request, never one that an earlier request left in the cache.
     globalThis.__cinatraConnectorConfigCache = Object.assign(new Map(), { get: () => undefined });
 
-    for (const { packageName, impl } of resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY)) {
-      registered.add(packageName);
-      const handler = impl as NangoConnectionMaterializer;
-      const materialize = handler.materialize.bind(handler);
-      vi.spyOn(handler, "materialize").mockImplementation(async (input) => {
-        const call: Call = { packageName, scope: input.scope };
-        const work = current.work();
-        work.calls.push(call);
-        const answer = await current.running.run({ work, call }, () => materialize(input));
-        call.handled = answer?.handled;
-        return answer;
-      });
-    }
+    for (const { packageName } of resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY)) registered.add(packageName);
 
     const { requireNangoSystem } = await import("@/lib/nango-system");
     const system = requireNangoSystem();
@@ -241,7 +258,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     sessionKeys = await keysOf(system.handleNangoConnectSessionRequest);
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
-      const owners = manifests.filter(({ cinatra }) => cinatra?.connectionKeys?.includes(key)).map(({ name }) => name);
+      // The product's own reading: a declaration counts only in a connector.
+      const owners = await readConnectionKeyDeclarers(key);
       for (const scope of ["app", "user"] as const) {
         const attempts: Attempt[] = [];
         // A key's handler reads one kind of credential; which one is not this test's to know.
@@ -354,8 +372,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
         expect.soft(inCalls, name).toEqual([]);
         continue;
       }
-      expect.soft(inCalls.map(({ change }) => change), name).toContain(`write ${save.key}`);
-      const others = inCalls.filter(({ change }) => change !== `write ${save.key}` && change !== `delete ${save.key}`);
+      expect.soft(inCalls.map(({ change }) => change), name).toContain(`write ${rowOf(save)}`);
+      const others = inCalls.filter(({ change }) => change !== `write ${rowOf(save)}` && change !== `delete ${rowOf(save)}`);
       expect.soft(others, name).toEqual([]);
       // A call that writes the row and then says it did not take the save is a second writer,
       // also when it is another run of the same handler.
