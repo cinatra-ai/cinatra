@@ -139,11 +139,15 @@ const isTaskPlace = (name) => /^(task fields|operation) /.test(name);
 const isOwnPlace = (name) => name.startsWith("table ") || isTaskPlace(name);
 const tableImports = (declared) => numbered(declared.filter((t) => PROJECT_TABLES.includes(t.name)).map((t) => `table ${t.name}`));
 const camel = (name) => name.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
-const nameText = (n) => (n && (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) ? n.text : undefined);
+const stringText = (n) => (n && ts.isStringLiteralLike(n) ? n.text : undefined);
+/** The name a declaration is written with: `a`, `"a"`, `["a"]` or `#a`. `[a]` with a variable is no name. */
+const nameText = (n) => (!n ? undefined : ts.isIdentifier(n) ? n.text : ts.isPrivateIdentifier(n) ? n.text.slice(1) : stringText(ts.isComputedPropertyName(n) ? n.expression : n));
+/** The members of a type or a class, with the fields its constructor declares (`constructor(readonly a: string)`). */
+const membersOf = (n) => n.members.flatMap((m) => [m, ...(ts.isConstructorDeclaration(m) ? m.parameters.filter((p) => ts.isParameterPropertyDeclaration(p, m)) : [])]);
 const forTasks = (names) => TASK_NAMES.some((n) => names.includes(n)) && TASK_FIELDS.some((n) => names.includes(n));
 /** The name of the closest declaration around a type. */
 function nameAround(n) {
-  for (let up = n; up; up = up.parent) if (nameText(up.name)) return up.name.text;
+  for (let up = n; up; up = up.parent) if (nameText(up.name)) return nameText(up.name);
   return "without a name";
 }
 /** The columns of a drizzle table: each key, and the database name its column is given (`text("due_date")`). */
@@ -155,14 +159,14 @@ function columnNames(columns) {
   return body.properties.flatMap((p) => {
     let call = p.initializer; // `text("a").notNull()`: the innermost call makes the column
     while (call && ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && ts.isCallExpression(call.expression.expression)) call = call.expression.expression;
-    return [nameText(p.name), call && ts.isCallExpression(call) ? nameText(call.arguments[0]) : undefined].filter(Boolean).map(camel);
+    return [nameText(p.name), call && ts.isCallExpression(call) ? stringText(call.arguments[0]) : undefined].filter(Boolean).map(camel);
   });
 }
-const DECLARES = [ts.isFunctionDeclaration, ts.isFunctionExpression, ts.isVariableDeclaration, ts.isMethodDeclaration, ts.isMethodSignature, ts.isPropertyDeclaration, ts.isPropertySignature, ts.isPropertyAssignment, ts.isShorthandPropertyAssignment, ts.isGetAccessorDeclaration, ts.isPropertyAccessExpression];
+const DECLARES = [ts.isFunctionDeclaration, ts.isFunctionExpression, ts.isVariableDeclaration, ts.isMethodDeclaration, ts.isMethodSignature, ts.isPropertyDeclaration, ts.isPropertySignature, ts.isPropertyAssignment, ts.isShorthandPropertyAssignment, ts.isGetAccessorDeclaration, ts.isSetAccessorDeclaration, ts.isPropertyAccessExpression];
 /** The operation a node declares or takes out of an object. */
 function operationAt(n) {
-  const name = DECLARES.some((is) => is(n)) ? nameText(n.name)
-    : ts.isElementAccessExpression(n) ? nameText(n.argumentExpression)
+  const name = DECLARES.some((is) => is(n)) || ts.isParameterPropertyDeclaration(n, n.parent) ? nameText(n.name)
+    : ts.isElementAccessExpression(n) ? stringText(n.argumentExpression)
     : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) ? nameText(n.propertyName ?? n.name) : undefined;
   return TASK_OPERATIONS.includes(name) ? name : undefined;
 }
@@ -172,8 +176,8 @@ function taskPlaces({ file, text }) {
   const tables = drizzleDeclaredTables({ file, text }).map((t) => `${t.name} ${t.line}`);
   const places = [];
   walk(sf, (n) => {
-    if ((ts.isTypeLiteralNode(n) || ts.isInterfaceDeclaration(n) || ts.isClassLike(n)) && forTasks(n.members.map((m) => camel(nameText(m.name) ?? "")))) places.push(`task fields ${nameAround(n)}`);
-    if (ts.isCallExpression(n) && tables.includes(`${nameText(n.arguments[0])} ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`) && forTasks(columnNames(n.arguments[1]))) places.push(`task fields ${n.arguments[0].text}`);
+    if ((ts.isTypeLiteralNode(n) || ts.isInterfaceDeclaration(n) || ts.isClassLike(n)) && forTasks(membersOf(n).map((m) => camel(nameText(m.name) ?? "")))) places.push(`task fields ${nameAround(n)}`);
+    if (ts.isCallExpression(n) && tables.includes(`${stringText(n.arguments[0])} ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`) && forTasks(columnNames(n.arguments[1]))) places.push(`task fields ${n.arguments[0].text}`);
     const operation = operationAt(n);
     if (operation) places.push(`operation ${operation}`);
   });

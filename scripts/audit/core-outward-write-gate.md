@@ -51,12 +51,14 @@ workspace packages.
   of the planning fields `dueDate`, `dueAt`, `dueOn`, `deadline`, `startDate`, `assignee`, `assignees`,
   `assigneeId`, `assigneeIds`, `dependsOn`. `due_date` is read as `dueDate`. Of a table the keys of its
   columns and their database names are read. The list holds it as `task fields <name>`, with the name of
-  the closest declaration or of the table.
+  the closest declaration or of the table. A field that a constructor declares
+  (`constructor(readonly title: string)`) counts, a plain parameter does not.
 - **An operation on tasks** (`TASK_OPERATIONS`): `createWorkItem`, `updateWorkItem`, `closeWorkItem`,
   `getWorkItem`, `getWorkItemByKey`, `listWorkItems`, `upsertTriggerTask`, `readTriggerTask` and
   `deleteTriggerTask`, the operations of the SDK's contracts for project tools. Each place counts that
   declares a function, a method or a member with this exact name, and each that takes it out of an
-  object (`a.b`, `a["b"]`, `const { b } = a`), whatever the type of the object. The list holds it as
+  object (`a.b`, `a["b"]`, `const { b } = a`), whatever the type of the object. A variable in brackets
+  (`rows[b]`) names no member. The list holds it as
   `operation <name>`.
 
 Both stand only under `recorded`, and a further place of the same name in a file is `#2`.
@@ -132,8 +134,8 @@ Each row is one test with the same number.
 | 23 | a type with a name and no planning field; a type with a planning field and no title or name; a value | passes |
 | 24 | core declares an operation on tasks, each of the nine and in each written form | fails |
 | 25 | core takes such an operation out of an object / another name, a comment, a text | fails / passes |
-| 26 | such places under `recorded`, each counted / under `allowed`, a record whose place is gone | passes / fails |
-| 27 | against the base branch: a record for a type the base holds / does not hold | passes / fails |
+| 26 | such places under `recorded` / without an issue, under `allowed`, a record whose place is gone | passes / fails |
+| 27 | against the base branch, for a type, a table and an operation: as many places as the base's source holds, or fewer / one more | passes / fails |
 
 ## Next stage
 

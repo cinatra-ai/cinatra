@@ -595,6 +595,11 @@ it("22 each written form of such a type and table is read", () => {
   const forms = {
     "type A = { name: string; assignee: string };": ["task fields A"],
     "class B { title = \"\"; dueAt = null; }": ["task fields B"],
+    "class F { constructor(readonly title: string, private dueDate: string) {} }": ["task fields F"],
+    "class G { name = \"\"; constructor(public assignee: string) {} }": ["task fields G"],
+    "class H { #title = \"\"; #dueDate = null; }": ["task fields H"],
+    "interface I { get title(): string; set deadline(value: string) }": ["task fields I"],
+    "type J = { [\"title\"]: string; [\"dueDate\"]: string };": ["task fields J"],
     "export const c = (task: { title: string; deadline: string }) => task;": ["task fields task"],
     "type D = { \"title\": string; due_date: string };": ["task fields D"],
     "type E = { name: string; parts: { title: string; dependsOn: string[] }[] };": ["task fields parts"],
@@ -614,9 +619,14 @@ it("23 a type with a name and no planning field passes, and one with a planning 
 export type Window = { startDate: string; dueDate: string };
 export const window = { title: "Review", dueDate: "2027-01-01" };
 export type Label = { nameOfTask: string; dueDates: string[]; assigneeName: string };
+export class Report { constructor(title: string, dueDate: string) { void [title, dueDate]; } }
+const title = "a", dueDate = "b";
+export type Keys = { [title]: string; [dueDate]: string };
 `;
   const both = found({ [FILE]: right, "src/lib/wrong.ts": TASK_TYPE });
   expect(both).toEqual(["src/lib/wrong.ts task fields ProjectTask"]);
+  // The name of a column is a text; a variable that is given to the column is no name.
+  expect(found({ [FILE]: columns(`{ label: text(title), due: text(dueDate) }`), "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task fields project_tasks"]);
 }, 120_000);
 
 const OPERATIONS = ["createWorkItem", "updateWorkItem", "closeWorkItem", "getWorkItem", "getWorkItemByKey", "listWorkItems", "upsertTriggerTask", "readTriggerTask", "deleteTriggerTask"];
@@ -624,41 +634,67 @@ const OPERATIONS = ["createWorkItem", "updateWorkItem", "closeWorkItem", "getWor
 it("24 each operation on tasks that core declares itself counts, in each written form", () => {
   const each = found(Object.fromEntries(OPERATIONS.map((name) => [`src/lib/${name}.ts`, `export async function ${name}() {}\n`])));
   expect(each).toEqual(OPERATIONS.map((name) => `src/lib/${name}.ts operation ${name}`).sort());
-  const forms = ["export const readTriggerTask = async () => null;", "export type T = { readTriggerTask: () => void };", "export interface T { readTriggerTask(): void }", "export class T { readTriggerTask() {} }", "export class T { readTriggerTask = () => null; }", "export const t = { readTriggerTask: () => null };", "export const t = { readTriggerTask() {} };"];
+  const forms = ["export const readTriggerTask = async () => null;", "export type T = { readTriggerTask: () => void };", "export interface T { readTriggerTask(): void }", "export class T { readTriggerTask() {} }", "export class T { readTriggerTask = () => null; }", "export const t = { readTriggerTask: () => null };", "export const t = { readTriggerTask() {} };", "export class T { constructor(readonly readTriggerTask: () => Promise<void>) {} }", "export class T { #readTriggerTask() {} }", "export const t = { [\"readTriggerTask\"]: () => null };", "export const t = { get readTriggerTask() { return null; } };", "export class T { set readTriggerTask(value: any) {} }"];
   const all = found(Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source])));
-  expect(all).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts operation readTriggerTask`));
+  expect(all).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts operation readTriggerTask`).sort());
 }, 120_000);
 
 it("25 each place that takes an operation out of an object counts; another name or a text does not", () => {
-  const forms = ["export const a = (s: any) => s.createWorkItem({});", "export const a = (s: any) => s?.createWorkItem;", "export const a = (s: any) => s[\"createWorkItem\"]({});", "export const a = (s: any) => { const { createWorkItem: make } = s; return make; };", "export const a = ({ createWorkItem }: any) => createWorkItem;"];
-  const right = `// createWorkItem\nexport const createWorkItems = (s: any) => [s.createItem, "createWorkItem"];\n`;
+  const forms = ["export const a = (s: any) => s.createWorkItem({});", "export const a = (s: any) => s?.createWorkItem;", "export const a = (s: any) => s[\"createWorkItem\"]({});", "export const a = (s: any) => { const { createWorkItem: make } = s; return make; };", "export const a = ({ createWorkItem }: any) => createWorkItem;", "export const a = (s: any) => { const { [\"createWorkItem\"]: make } = s; return make; };"];
+  const right = `// createWorkItem\nexport const createWorkItems = (s: any) => [s.createItem, "createWorkItem"];
+export const at = (rows: string[], createWorkItem: number) => rows[createWorkItem];
+export const of = (rows: any, createWorkItem: string) => { const { [createWorkItem]: row } = rows; return { [createWorkItem]: row }; };
+export class T { constructor(createWorkItem: number) { void createWorkItem; } }\n`;
   const all = found({ [FILE]: right, ...Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source])) });
   expect(all).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts operation createWorkItem`));
 }, 120_000);
 
-it("26 such a place can only be recorded with its issue, each one is counted, and the count only shrinks", () => {
+it("26 such a place can only be recorded, with its issue, and a record whose place is gone fails", () => {
   const source = `${TASK_TYPE}export const createWorkItem = () => null;\nexport const o = { createWorkItem };\n`;
   const imports = ["task fields ProjectTask", "operation createWorkItem", "operation createWorkItem #2"];
-  const recorded = check({ [FILE]: source }, { recorded: [{ file: FILE, imports, issue: "cinatra#1" }] });
+  const entry = { file: FILE, imports, issue: "cinatra#1" };
+  const recorded = check({ [FILE]: source }, { recorded: [entry] });
   expect(recorded.ok, text(recorded)).toBe(true);
-  const allowed = check({ [FILE]: source }, { allowed: [{ ...ALLOWED, imports }] });
-  expect(text(allowed)).toContain("can only be recorded");
-  const gone = check({ [FILE]: TASK_TYPE }, { recorded: [{ file: FILE, imports, issue: "cinatra#1" }] });
+  for (const issue of [undefined, "", "later"]) {
+    const none = check({ [FILE]: source }, { recorded: [{ ...entry, issue }] });
+    expect(none.ok, text(none)).toBe(false);
+    expect(text(none)).toContain("names no issue");
+  }
+  for (const name of imports) {
+    const allowed = check({ [FILE]: source }, { allowed: [{ ...ALLOWED, imports: [name] }], recorded: [{ ...entry, imports: imports.filter((i) => i !== name) }] });
+    expect(allowed.ok, text(allowed)).toBe(false);
+    expect(text(allowed)).toContain("can only be recorded");
+    expect(text(allowed)).toContain(`  ${FILE} ${name}`);
+  }
+  const gone = check({ [FILE]: TASK_TYPE }, { recorded: [entry] });
+  expect(gone.ok, text(gone)).toBe(false);
   expect(text(gone)).toContain(`- ${FILE} operation createWorkItem #2`);
 }, 120_000);
 
-it("27 against the base branch such a record passes only for a place the base holds", () => {
-  const record = { file: FILE, imports: ["task fields ProjectTask"], issue: "cinatra#1" };
-  const run = (baseFiles) => {
-    const f = makeFloorRepo({ base: { ...coreFiles(baseFiles), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: TASK_TYPE }, { recorded: [record] }) });
+const OPERATION = "export const o = { createWorkItem: () => null };\n";
+
+it.each([
+  ["task fields ProjectTask", TASK_TYPE, TASK_TYPE.replace("dueDate", "created")],
+  ["task fields project_tasks", TASK_TABLE, TASK_TABLE.replace("dueDate", "created").replace("due_date", "created")],
+  ["operation createWorkItem", OPERATION, OPERATION.replace("createWorkItem", "createItem")],
+])("27 against the base branch the count of `%s` only shrinks", (name, once, none) => {
+  const again = `${once}export namespace again {\n${once.replace(/^import .*\nconst .*\n/, "")}}\n`;
+  const run = (before, after, times) => {
+    const names = [name, `${name} #2`].slice(0, times);
+    const record = (imports) => ({ recorded: imports.length ? [{ file: FILE, imports, issue: "cinatra#1" }] : [] });
+    // The base's list names every place of the change: only the base's source says what is new.
+    const f = makeFloorRepo({ base: { ...coreFiles({ [FILE]: before }, record(names)), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: after }, record(names)) });
     roots.push(f.root);
     return gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
   };
-  const held = run({ [FILE]: TASK_TYPE });
-  expect(held.ok, text(held)).toBe(true);
-  for (const base of [{}, { [FILE]: TASK_TYPE.replace("dueDate", "created") }]) {
-    const added = run(base);
+  for (const [before, after, times] of [[once, once, 1], [again, again, 2], [again, once, 1]]) {
+    const held = run(before, after, times);
+    expect(held.ok, text(held)).toBe(true);
+  }
+  for (const [before, after, times, grown] of [[none, once, 1, name], [once, again, 2, `${name} #2`]]) {
+    const added = run(before, after, times);
     expect(added.ok, text(added)).toBe(false);
     expect(text(added)).toContain("GREW");
+    expect(text(added)).toContain(`${FILE} ${grown}`);
   }
 }, 120_000);
