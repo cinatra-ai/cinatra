@@ -1,34 +1,31 @@
 // Seals secret fields of connector_config:<id> rows. A connector declares them in
 // cinatra.secretSettingsFields, as `field` or `list[].field`; image and installed
 // declarations for one row add up, and a core writer can name fields for a write.
-// Opening follows the stored value, not the declaration, and the cache keeps
-// ciphertext. A plain value at a declared field reads as absent, like an empty
-// field. The row id and the path are the authenticated data of each seal.
+// Declarations only add. Opening a seal follows the stored value, not the
+// declaration. A plain value at a declared field reads as it is until the next
+// save of its row encrypts it. The row id and the path are the authenticated data
+// of each seal.
 
 import { GENERATED_SECRET_SETTINGS } from "@/lib/generated/connector-secret-settings";
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
 
 declare global {
-  var __cinatraInstalledSecretSettings: Map<string, Map<string, number>> | undefined;
+  var __cinatraInstalledSecretSettings: Map<string, Set<string>> | undefined;
 }
 
-// Settings id, then path, then the number of registrations that declare it.
-const installed = (globalThis.__cinatraInstalledSecretSettings ??= new Map<string, Map<string, number>>());
+const installed = (globalThis.__cinatraInstalledSecretSettings ??= new Map<string, Set<string>>());
 
 export class SecretSettingsDeclarationError extends Error {}
 
 /** A save refused because a declared place holds a value of the wrong form. */
 export class SecretSettingsValueError extends Error {}
 
-/**
- * Validate and publish together before the activation driver or update probe runs.
- * Returns what takes this registration back when the activation does not succeed.
- */
+/** Validate and publish together before the activation driver or update probe runs. */
 export async function registerSecretSettings({ packageName, secretSettingsFields }: {
   packageName: string;
   secretSettingsFields?: unknown;
-}): Promise<() => void> {
-  if (secretSettingsFields === undefined) return () => {};
+}): Promise<void> {
+  if (secretSettingsFields === undefined) return;
   const { secretSettingsEntries, conflictingSecretPath } = await import(
     "../../scripts/extensions/lib/connector-connection-fields.mjs"
   );
@@ -47,29 +44,15 @@ export async function registerSecretSettings({ packageName, secretSettingsFields
       );
     }
   }
-  const change = (by: 1 | -1) => {
-    for (const [id, fields] of entries) {
-      const paths = installed.get(id) ?? new Map<string, number>();
-      for (const field of fields) {
-        const count = (paths.get(field) ?? 0) + by;
-        if (count > 0) paths.set(field, count);
-        else paths.delete(field);
-      }
-      installed.set(id, paths);
-      globalThis.__cinatraConnectorConfigCache?.delete(`connector_config:${id}`);
-    }
-  };
-  change(1);
-  let withdrawn = false;
-  return () => {
-    if (!withdrawn) change(-1);
-    withdrawn = true;
-  };
+  for (const [id, fields] of entries) {
+    installed.set(id, new Set([...(installed.get(id) ?? []), ...fields]));
+    globalThis.__cinatraConnectorConfigCache?.delete(`connector_config:${id}`);
+  }
 }
 
 export function secretFieldsFor(id: string): readonly string[] {
   const image = Object.hasOwn(GENERATED_SECRET_SETTINGS, id) ? GENERATED_SECRET_SETTINGS[id] : [];
-  return [...new Set([...image, ...(installed.get(id)?.keys() ?? [])])].sort();
+  return [...new Set([...image, ...(installed.get(id) ?? [])])].sort();
 }
 
 /** Field-scoped AAD binding a sealed blob to its connector + field. */
@@ -129,15 +112,23 @@ function* positions(root: Row): Generator<Position> {
   }
 }
 
+// A sealed position stays a secret after its declaration is gone, except where the
+// current declaration gives its name the other shape (field or list).
 function rowPaths(id: string, value: unknown, named: readonly string[] = []) {
-  const paths = new Set([...secretFieldsFor(id), ...named]);
+  const declared = [...secretFieldsFor(id), ...named];
+  const paths = new Set(declared);
   const root = asRecord(value);
   if (root) {
     for (const { row, key, path } of positions(root)) {
-      if (isSealed(row[key])) paths.add(path);
+      if (isSealed(row[key]) && !conflictsWith(path, declared)) paths.add(path);
     }
   }
   return paths;
+}
+
+function conflictsWith(path: string, declared: readonly string[]): boolean {
+  const [head, leaf] = path.split("[].");
+  return leaf ? declared.includes(head) : declared.some((other) => other.startsWith(`${path}[].`));
 }
 
 function transformFields(
@@ -192,7 +183,7 @@ export function canonicalizeSealedFields(id: string, value: unknown): unknown {
   return transformFields(id, value, ({ row, key, wrong }) => {
     const field = row[key];
     if (!wrong && isSealed(field)) row[key] = canonicalSealed(field);
-    else if (field !== undefined) drop(row, key);
+    else if (field !== undefined && (wrong || typeof field !== "string")) drop(row, key);
   });
 }
 
@@ -213,15 +204,17 @@ export function sealSecretFields(id: string, value: unknown, named?: readonly st
   }, named);
 }
 
-// null removes a stored value; a blank or missing one keeps it.
+// null removes a stored value; a blank or missing one keeps it, and the save then
+// encrypts a value that was stored plain.
 function keepStored(next: Row, stored: Row, declared: (key: string) => boolean) {
   for (const [key, prior] of Object.entries(stored)) {
-    if (!declared(key) || !isSealed(prior)) continue;
+    if (!declared(key) || !(isSealed(prior) || (typeof prior === "string" && prior))) continue;
     const value = next[key];
     if (value === null) delete next[key];
     if (value !== undefined && value !== "") continue;
     Object.defineProperty(next, key, {
-      value: canonicalSealed(prior), enumerable: true, writable: true, configurable: true,
+      value: isSealed(prior) ? canonicalSealed(prior) : prior,
+      enumerable: true, writable: true, configurable: true,
     });
   }
 }
@@ -274,7 +267,7 @@ export function unsealSecretFields(id: string, value: unknown): UnsealResult {
   const result = { value, decryptFailed: false };
   result.value = transformFields(id, value, ({ row, key, path, wrong }) => {
     const field = row[key];
-    if (field == null || field === "") return;
+    if (field == null || field === "" || (!wrong && typeof field === "string")) return;
     if (!wrong && isSealed(field)) {
       try {
         row[key] = decryptSecret(canonicalSealed(field), aadFor(id, path));

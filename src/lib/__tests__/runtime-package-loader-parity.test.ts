@@ -922,7 +922,7 @@ describe("legacy-store defense (store dirs written by OLDER installers — fail 
     expect((globalThis as Record<string, unknown>).__quillImported).toBeUndefined();
   });
 
-  it("withdraws a secret declaration when the update probe fails", async () => {
+  it("keeps a secret declaration when the update probe fails", async () => {
     const { verifyDigestImportsAndRegisters } = await import("@/lib/extension-runtime-activate");
     const { secretFieldsFor } = await import("@/lib/connector-config-secret-fields");
     const storeRoot = path.join(workDir, "store-secret-probe-throws");
@@ -942,7 +942,7 @@ describe("legacy-store defense (store dirs written by OLDER installers — fail 
       integrity: anchor.integrity, contentHash: anchor.contentHash, approvedPorts: [],
     });
     expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining("register-threw") });
-    expect(secretFieldsFor("reed")).toEqual([]);
+    expect(secretFieldsFor("reed")).toEqual(["ink"]);
   });
 
   it("the pre-finalize hot-update PROBE refuses what the loader refuses — a declared-invalid exports target never executes top-level code (codex AB-r1 finding 1)", async () => {

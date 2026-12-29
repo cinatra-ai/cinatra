@@ -390,6 +390,9 @@ export function secretSettingsProblems(declaration) {
     const sound = Array.isArray(paths) && paths.length > 0 && new Set(paths).size === paths.length &&
       Array.from(paths).every((path) => typeof path === "string" && SECRET_SETTINGS_PATH_RE.test(path));
     if (!sound) return [`${field}.${id} must be a non-empty array of distinct paths (field or list[].field); it is ${JSON.stringify(paths)}.`];
+    // The `id` of a list entry is what carries its secrets from one save to the next.
+    const entryId = paths.find((path) => path.endsWith("[].id"));
+    if (entryId) return [`${field}.${id}: ${entryId} is the id of a list entry and cannot be a secret.`];
     const both = conflictingSecretPath(paths);
     return both ? [`${field}.${id}: ${both} is both a field and the head of a list.`] : [];
   });
@@ -3650,6 +3653,13 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     });
   }
 
+  // The host seals what any package declares, so every kind is checked.
+  if (Object.hasOwn(cinatra, "secretSettingsFields")) {
+    for (const detail of secretSettingsProblems(cinatra.secretSettingsFields)) {
+      findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
+    }
+  }
+
   if (kind === "artifact") {
     const extraneous = Object.keys(cinatra).filter((k) => !rules.artifactAllowedCinatraKeys.has(k));
     if (extraneous.length > 0) {
@@ -3683,11 +3693,6 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     // use, with the same sentence.
     for (const detail of connectorConnectionProblems(connectorConnectionDeclarationOf(kind, cinatra), pkg.name)) {
       findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
-    }
-    if (Object.hasOwn(cinatra, "secretSettingsFields")) {
-      for (const detail of secretSettingsProblems(cinatra.secretSettingsFields)) {
-        findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
-      }
     }
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.

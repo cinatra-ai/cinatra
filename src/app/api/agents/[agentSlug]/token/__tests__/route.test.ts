@@ -61,7 +61,6 @@ vi.mock("@/lib/generated/extensions.server", () => ({
   },
 }));
 
-import { sealSecretFields } from "@/lib/connector-config-secret-fields";
 import { POST } from "../route";
 
 const CONNECTOR_CONFIG: Record<string, unknown> = {
@@ -91,7 +90,6 @@ function tokenRequest(body: unknown, headers: Record<string, string> = {}): Requ
 const validBody = { contractVersion: "v2", origin: WP_ORIGIN, sub: "wp-user-42" };
 
 beforeEach(() => {
-  vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
   readConnectorConfigMock.mockReset();
   readConnectorConfigMock.mockImplementation(
     (key: string, fallback: unknown) => (key in CONNECTOR_CONFIG ? CONNECTOR_CONFIG[key] : fallback),
@@ -101,8 +99,7 @@ beforeEach(() => {
   readMetadataValueMock.mockReset();
   readMetadataValueMock.mockImplementation((key: string, fallback: unknown) => {
     const id = key.startsWith("connector_config:") ? key.slice("connector_config:".length) : key;
-    // A stored row holds its declared fields sealed; a fresh read opens them.
-    return id in CONNECTOR_CONFIG ? sealSecretFields(id, CONNECTOR_CONFIG[id]) : fallback;
+    return id in CONNECTOR_CONFIG ? CONNECTOR_CONFIG[id] : fallback;
   });
   ensureSchemaMock.mockReset();
   resolveVerifiedSiteMock.mockReset();

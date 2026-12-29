@@ -40,7 +40,7 @@ describe("reelectDefaultVersion (cinatra#1040 S4)", () => {
     });
     expect(res.ok).toBe(true);
     expect(teardown).toHaveBeenCalledWith("@x/p");
-    expect(activate).toHaveBeenCalledWith("@x/p", expect.any(Function));
+    expect(activate).toHaveBeenCalledWith("@x/p");
     // Teardown strictly precedes re-activation.
     expect(order).toEqual(["teardown", "activate"]);
   });
@@ -69,19 +69,4 @@ describe("reelectDefaultVersion (cinatra#1040 S4)", () => {
     expect(res.ok).toBe(false);
     expect(reactivatePriorDefault).toHaveBeenCalled();
   });
-
-  it("withdraws the declarations of a re-election that fails", async () => {
-    const withdraw = vi.fn();
-    await reelectDefaultVersion("@x/p", {
-      preVerify: async () => ({ ok: true }),
-      teardown: vi.fn(),
-      activate: async (pkg, onSecretDeclaration) => {
-        onSecretDeclaration?.(withdraw);
-        return failed(pkg);
-      },
-      reactivatePriorDefault: vi.fn(),
-    });
-    expect(withdraw).toHaveBeenCalledTimes(1);
-  });
-
 });

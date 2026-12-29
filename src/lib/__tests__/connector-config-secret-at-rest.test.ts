@@ -94,10 +94,10 @@ describe("connector-config-secret-fields — transform primitives", () => {
     expect("secretKey" in (value as Record<string, unknown>)).toBe(false);
   });
 
-  it("drops a plain secretKey at read", () => {
+  it("reads a plain secretKey as it is", () => {
     const { value, decryptFailed } = unsealSecretFields("nango", { secretKey: "plain_value_secret" });
-    expect("secretKey" in (value as Record<string, unknown>)).toBe(false);
-    expect(decryptFailed).toBe(true);
+    expect(value).toEqual({ secretKey: "plain_value_secret" });
+    expect(decryptFailed).toBe(false);
   });
 
   it("fail-closed on corrupted ciphertext: field absent, no throw, redacted log carries no secret", () => {
@@ -224,19 +224,54 @@ function makeFakeDb() {
 }
 
 describe("settings paths", () => {
-  it("reads a plain value at a declared field as absent and names only the field", async () => {
+  it("reads a plain value as it is and encrypts it at the next save, blank and missing fields too", async () => {
     await registerSecretSettings({ packageName: "@example/journal", secretSettingsFields: { journal: ["ink"] } });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const db = makeFakeDb();
     const raw = '{ "ink": "blue", "label": "kept" }';
+    const plain = { ink: "blue", label: "kept" };
     db.kv.set("connector_config:journal", raw);
-    expect(db.read("journal", {})).toEqual({ label: "kept" });
+    expect(db.read("journal", {})).toEqual(plain);
+    expect(db.read("journal", {})).toEqual(plain);
     expect(db.kv.get("connector_config:journal")).toBe(raw);
-    expect(db.cache.get("journal")).toEqual({ label: "kept" });
-    expect(db.read("journal", {})).toEqual({ label: "kept" });
-    expect(warn.mock.calls).toEqual([["[connector-config-secret] dropping unreadable secret at read: connector_config:journal.ink"]]);
-    db.write("journal", { ink: "green", label: "kept" });
-    expect(db.rawRow("journal")).toMatchObject({ ink: { __enc: 1 } });
+    expect(warn).not.toHaveBeenCalled();
+    for (const next of [{ label: "kept" }, { ink: "", label: "kept" }, { ink: undefined, label: "kept" }, plain]) {
+      db.kv.set("connector_config:journal", raw);
+      db.cache.clear();
+      db.write("journal", next);
+      expect(db.rawRow("journal"), JSON.stringify(next)).toMatchObject({ ink: { __enc: 1 } });
+      expect(db.kv.get("connector_config:journal")).not.toContain("blue");
+      expect(JSON.stringify([...db.cache])).not.toContain("blue");
+      expect(db.read("journal", {})).toEqual(plain);
+    }
+    db.kv.set("connector_config:journal", raw);
+    db.write("journal", { ink: null, label: "kept" });
+    expect(db.rawRow("journal")).toEqual({ label: "kept" });
+  });
+
+  it("encrypts a plain value of a list entry at the next save", () => {
+    const db = makeFakeDb();
+    db.kv.set("connector_config:palette", JSON.stringify({ colors: [{ id: "a", tint: "blue" }, { id: "b", tint: "red" }] }));
+    db.write("palette", { colors: [{ id: "a", tint: "" }, { id: "b" }] });
+    expect(db.rawRow("palette")).toMatchObject({ colors: [{ tint: { __enc: 1 } }, { tint: { __enc: 1 } }] });
+    expect(db.read("palette", {})).toEqual({ colors: [{ id: "a", tint: "blue" }, { id: "b", tint: "red" }] });
+  });
+
+  it("lets the current declaration win over a position the row still holds sealed", async () => {
+    await registerSecretSettings({ packageName: "@example/shape", secretSettingsFields: { drawer: ["shape[].ink"], shelf: ["box"] } });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const db = makeFakeDb();
+    const old = (sealSecretFields("nango", { secretKey: "old" }) as { secretKey: unknown }).secretKey;
+    db.kv.set("connector_config:drawer", JSON.stringify({ shape: old }));
+    expect(() => db.write("drawer", { shape: "text" })).toThrow("was not accepted");
+    expect(db.read("drawer", {})).toEqual({});
+    db.write("drawer", { shape: [{ id: "a", ink: "blue" }] });
+    expect(db.rawRow("drawer")).toMatchObject({ shape: [{ ink: { __enc: 1 } }] });
+    db.kv.set("connector_config:shelf", JSON.stringify({ box: [{ lid: old }] }));
+    expect(() => db.write("shelf", { box: [{ lid: "text" }] })).toThrow("was not accepted");
+    expect(db.read("shelf", {})).toEqual({});
+    db.write("shelf", { box: "text" });
+    expect(db.rawRow("shelf")).toMatchObject({ box: { __enc: 1 } });
   });
 
   it("binds each seal in a list to the path without an index", () => {
@@ -302,32 +337,21 @@ describe("settings paths", () => {
     expect(secretFieldsFor("nango")).toEqual(["secretKey"]);
   });
 
-  it("withdraws only what one registration added", async () => {
-    const field = { packageName: "@example/diary", secretSettingsFields: { diary: ["ink"] } };
-    const first = await registerSecretSettings(field);
-    const second = await registerSecretSettings(field);
-    second();
-    second();
-    expect(secretFieldsFor("diary")).toEqual(["ink"]);
-    first();
-    expect(secretFieldsFor("diary")).toEqual([]);
-  });
-
-  it("reads a plain value in a list as absent and stores no value of the wrong form", () => {
+  it("reads plain text in a list as it is and stores no value of the wrong form", () => {
     const db = makeFakeDb();
     db.kv.set("connector_config:case", JSON.stringify({ pens: [{ ink: "blue", cap: 1 }] }));
-    expect(db.read("case", {})).toEqual({ pens: [{ cap: 1 }] });
+    expect(db.read("case", {})).toEqual({ pens: [{ ink: "blue", cap: 1 }] });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const before = db.kv.get("connector_config:case");
     for (const pens of [{ ink: "green" }, "green", ["green"]]) {
       expect(() => db.write("case", { pens }), "a value of the wrong form is not stored").toThrow("was not accepted");
     }
     expect(db.kv.get("connector_config:case")).toBe(before);
-    for (const pens of [{ ink: "green" }, "green", ["green", { ink: "plain", cap: 1 }]]) {
+    for (const pens of [{ ink: "green" }, "green", ["green", { cap: 1 }]]) {
       db.kv.set("connector_config:case", JSON.stringify({ pens }));
       db.cache.clear();
-      expect(JSON.stringify(db.read("case", {}))).not.toMatch(/green|plain/);
-      expect(JSON.stringify([...db.cache])).not.toMatch(/green|plain/);
+      expect(JSON.stringify(db.read("case", {}))).not.toMatch(/green/);
+      expect(JSON.stringify([...db.cache])).not.toMatch(/green/);
     }
   });
 
@@ -457,11 +481,13 @@ describe("connector-config at-rest orchestration — nango secretKey", () => {
     expect("secretKey" in read).toBe(false); // fail-closed → Nango unconfigured
   });
 
-  // red-first-expect: a plain row reads as not set up
-  it("(d) a plaintext row reads as not set up", () => {
+  it("(d) a plaintext row reads as it is until a save encrypts it", () => {
     const db = makeFakeDb();
     db.kv.set("connector_config:nango", JSON.stringify({ secretKey: "plain_db_value", serverUrl: "u" }));
-    expect(db.read("nango", {}), "a plain row reads as not set up").toEqual({ serverUrl: "u" });
+    expect(db.read("nango", {})).toEqual({ secretKey: "plain_db_value", serverUrl: "u" });
+    db.write("nango", { serverUrl: "u" });
+    expect(db.kv.get("connector_config:nango")).not.toContain("plain_db_value");
+    expect(db.read("nango", {})).toEqual({ secretKey: "plain_db_value", serverUrl: "u" });
   });
 
   it("(g) non-secret keys are untouched: plaintext stored as before", () => {

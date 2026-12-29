@@ -17,25 +17,26 @@ fix it, each one anchored in a contract this repository already carries.
 ## Connector settings secrets
 
 Extensions declare secret paths by settings id in package.json under
-`cinatra.secretSettingsFields`, for example `{ "quill": ["ink", "pens[].color"] }`.
-Settings ids use lowercase letters, digits, underscores and hyphens. Each array
-contains one or more distinct paths of the form `field` or `list[].field`, with
-identifiers for list and field names. One name is a field or the head of a
-list, never both. Image and installed declarations add up
-across packages and versions, and the declaration of a package whose activation
-fails is withdrawn. Core also seals paths named by writers or already
-sealed in the row. A list path applies to every object entry. Reads open stored
-seals even without a declaration. The cache keeps ciphertext. A plain value at a
-declared path reads as absent, like an empty field, and the warning names the
-field only. A save with a value of the wrong form at a declared path is refused
-and names the path; such a stored value reads as absent. A save keeps a stored
-value when its field is blank or missing, and removes it when the field is null.
-An entry of a list is the same entry across saves when it carries the same text
-`id`; an entry without one, or with an `id` that two stored entries share, has to
-bring its values again. An entry or a list that is left out is removed with its
-values. A package changes a path from field to list, or back, only across a
-restart. A blank field never brings
-back a value that was removed while the save ran.
+`cinatra.secretSettingsFields`, for example `{ "quill": ["ink", "pens[].color"]
+}`. Settings ids use lowercase letters, digits, underscores and hyphens. Each
+array contains one or more distinct paths of the form `field` or `list[].field`,
+with identifiers for list and field names. One name is a field or the head of a
+list, never both, and the `id` of a list entry is not a secret path. Image and
+installed declarations add up across packages and versions and are never
+withdrawn. Core also seals paths named by writers or already sealed in the row.
+A list path applies to every object entry. Reads open stored seals even without
+a declaration; where a current declaration gives a name the other shape (field
+or list), the declaration wins. A plain value at a declared path reads as it is,
+and the next save of the row encrypts it, also a save that leaves the field
+blank. A value stored before stays as it was until its next save. A save with a
+value of the wrong form at a declared path is refused and names the path; such a
+stored value reads as absent. A save keeps a stored value when its field is
+blank or missing, and removes it when the field is null. An entry of a list is
+the same entry across saves when it carries the same text `id`; an entry without
+one, or with an `id` that two stored entries share, has to bring its values
+again. An entry or a list that is left out is removed with its values. A package
+changes a path from field to list, or back, only across a restart. A save that
+finds the row changed while it ran reads it again before it writes.
 
 ## Family contracts stay in the SDK and are neutral
 

@@ -1541,12 +1541,21 @@ describe("conformance-gate — the declared connection fields of a connector (ci
       return { conform: result.conform, details: connectionFieldDetails(result) };
     };
     expect(run({ quill: ["ink", "nibs[].tip"] })).toEqual({ conform: true, details: [] });
-    const unsound = [null, "ink", ["ink"], { "Quill Box": ["ink"] }, { quill: [] }, { quill: "ink" }, { quill: ["ink", "ink"] }, { quill: ["a.b"] }, { quill: [7] }, { quill: ["nibs", "nibs[].tip"] }];
+    const unsound = [null, "ink", ["ink"], { "Quill Box": ["ink"] }, { quill: [] }, { quill: "ink" }, { quill: ["ink", "ink"] }, { quill: ["a.b"] }, { quill: [7] }, { quill: ["nibs", "nibs[].tip"] }, { quill: ["nibs[].id"] }];
     for (const value of unsound) {
       const { conform, details } = run(value);
       expect(conform, JSON.stringify(value)).toBe(false);
       expect(details, JSON.stringify(value)).toHaveLength(1);
       expect(details[0]).toContain("cinatra.secretSettingsFields");
+    }
+  });
+
+  it("checks secret settings fields for a package of every kind", () => {
+    for (const kind of ["agent", "skill"]) {
+      const pkgDir = writeFixture(connectorDeclaring({ kind, secretSettingsFields: { quill: ["a.b"] } }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      rmSync(pkgDir, { recursive: true, force: true });
+      expect(connectionFieldDetails(result), kind).toHaveLength(1);
     }
   });
 

@@ -265,7 +265,7 @@
     {
       "packageName": "@cinatra-ai/google-oauth-connector",
       "repo": "cinatra-ai/google-oauth-connector",
-      "resolvedSha": "b9d444c4100ee6a5490b3954c33e165defe0741d"
+      "resolvedSha": "6faea4cbb876a00aafafbfb0e9e09d58133279d2"
     },
     {
       "packageName": "@cinatra-ai/linkedin-artifacts",

@@ -89,8 +89,6 @@ const denyAllResolver: InstallAnchorResolver = async () => null;
 export type RuntimeLoaderHostDeps = {
   /** the installer flow injects the DB-backed resolver; default denies all (fail closed). */
   resolveInstallAnchor?: InstallAnchorResolver;
-  /** Hands the caller what takes back each secret declaration of this pass. */
-  onSecretDeclaration?: (withdraw: () => void) => void;
   /**
    * MULTI-VERSION resolver (cinatra#1040 S4): returns EVERY live version anchor
    * for a package (the default + non-default siblings). When present it takes
@@ -474,7 +472,6 @@ export async function loadRuntimePackageExtensions(
   const bootstrapTrust = allowMarketplaceBootstrapTrust();
   const refused: string[] = [];
   const declarationFailures: ActivationResult[] = [];
-  const declarations: { packageName: string; withdraw: () => void }[] = [];
   for (const [packageName, recs] of byName) {
     // A pinned extension runs from the image only (cinatra#6790): its store copy
     // is refused here, before any import, so the image copy stays as it registered.
@@ -580,9 +577,7 @@ export async function loadRuntimePackageExtensions(
         // Check before migrations, module evaluation and both versions' register calls.
         if (rec.secretSettingsFields !== undefined) {
           try {
-            const withdraw = await registerSecretSettings(rec);
-            declarations.push({ packageName: rec.packageName, withdraw });
-            hostDeps.onSecretDeclaration?.(withdraw);
+            await registerSecretSettings(rec);
           } catch (error) {
             refused.push(`${label}: ${String(error)}`);
             declarationFailures.push({ packageName, status: "failed", error });
@@ -724,7 +719,6 @@ export async function loadRuntimePackageExtensions(
       !ambiguousIdentities.has(identityKey(rec.packageName, rec.version)),
   );
   if (activatable.length === 0) {
-    for (const { withdraw } of declarations) withdraw();
     // Same rationale as the trusted-empty return above (codex S8 round-1 #2).
     await refreshPreResolvedEdgeMaps();
     return declarationFailures;
@@ -1050,12 +1044,6 @@ export async function loadRuntimePackageExtensions(
   const failedNames = new Set(
     activationResults.filter((r) => r.status === "failed").map((r) => r.packageName),
   );
-  // A package that did not activate takes its secret declaration back.
-  for (const { packageName, withdraw } of declarations) {
-    const registered = activationResults.some((r) => r.status === "registered" && r.packageName === packageName);
-    const refusedBefore = !activatable.some((r) => r.packageName === packageName);
-    if (!registered && (refusedBefore || failedNames.has(packageName))) withdraw();
-  }
   // cinatra#2762 round-6: the DEFAULT record's OWN bootstrap outcome, which is
   // the one part of that record's outcome the settle hook cannot see. The
   // bootstrap pass runs for DEFAULT records only (a non-default sibling

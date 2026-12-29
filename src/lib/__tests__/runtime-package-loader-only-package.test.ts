@@ -141,13 +141,13 @@ describe("loadRuntimePackageExtensions — onlyPackage targeted activation (DI-u
     }
   });
 
-  it("withdraws the declaration of a version whose activation fails", async () => {
+  it("keeps the declaration of a version whose activation fails", async () => {
     await activate("@example/reed", { reed: ["ink"] });
     runRuntimePackageActivation.mockResolvedValueOnce([
       { packageName: "@example/reed", status: "failed", reason: "register-threw" },
     ] as never);
     await activate("@example/reed", { reed: ["paper"] }, "2.0.0");
-    expect(secretFieldsFor("reed")).toEqual(["ink"]);
+    expect(secretFieldsFor("reed")).toEqual(["ink", "paper"]);
   });
 
   it("adds paths across packages and refuses a name that is both a field and a list", async () => {

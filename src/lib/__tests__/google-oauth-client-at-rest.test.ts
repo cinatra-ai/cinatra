@@ -66,6 +66,7 @@ import { getGoogleOAuthSettings, saveGoogleOAuthSettings } from "@cinatra-ai/goo
 import { clearGoogleOAuthConnection } from "@cinatra-ai/google-oauth-connection/disconnect";
 
 import { readConnectorConfigFromDatabase as read, writeConnectorConfigToDatabase as write } from "@/lib/database";
+import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
 import { provisionConnectorServiceSecret } from "@/lib/dev-instance-provisioning/provision-connector-service-secret";
 
 const CLIENT = { clientId: "id-1", clientSecret: "SYNTHETIC_CLIENT_SECRET" };
@@ -84,18 +85,28 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// red-first-expect: a plain stored value reads as absent
-it("reads a plain stored value as absent without rewriting the row", async () => {
-  // Optional call: on a tree without the registry the read below is what fails.
+it("reads a plain stored value as it is, and the next save encrypts it even with the field blank", async () => {
+  // Optional call: on a tree without the registry the save below is what fails.
   await registerSecretSettings?.({ packageName: "@example/folio", secretSettingsFields: { folio: ["ink"] } });
   const key = "connector_config:folio";
   const raw = '{ "ink": "black" }';
-  rows.set(key, raw);
-  expect(read("folio", {}), "a plain stored value reads as absent").toEqual({});
-  expect(compareAndSwap).not.toHaveBeenCalled();
-  expect(rows.get(key)).toBe(raw);
-  write("folio", { ink: "black" });
-  expect(JSON.parse(rows.get(key)!)).toMatchObject({ ink: { __enc: 1 } });
+  for (const next of [{}, { ink: "" }]) {
+    rows.set(key, raw);
+    globalThis.__cinatraConnectorConfigCache?.clear();
+    expect(read("folio", {})).toEqual({ ink: "black" });
+    expect(read("folio", {})).toEqual({ ink: "black" });
+    expect(compareAndSwap).not.toHaveBeenCalled();
+    expect(rows.get(key)).toBe(raw);
+    write("folio", next);
+    expect(rows.get(key)).not.toContain("black");
+    expect(JSON.parse(rows.get(key)!)).toMatchObject({ ink: { __enc: 1 } });
+    expect(read("folio", {})).toEqual({ ink: "black" });
+    compareAndSwap.mockClear();
+  }
+  // The other write road refuses a row with declared fields.
+  const stored = rows.get(key);
+  expect(() => updateConnectorConfigInDatabase("folio", () => ({ ink: "black" }))).toThrow("secret fields");
+  expect(rows.get(key)).toBe(stored);
 });
 
 // red-first-expect: null removes the stored value

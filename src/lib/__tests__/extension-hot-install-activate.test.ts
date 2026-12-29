@@ -332,7 +332,6 @@ import {
 } from "@cinatra-ai/extensions";
 import { activateInstalledPackageInProcess, hotUpdateWithDurableRollback } from "@/lib/extension-runtime-activate";
 import { getActivationGeneration } from "@/lib/extension-activation-generation";
-import { secretFieldsFor } from "@/lib/connector-config-secret-fields";
 
 // The fixture's register(ctx) wires one of each dedup-relevant capability so a
 // re-activate exercises: MCP replace-by-name, capabilities replace-in-place,
@@ -974,7 +973,6 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
     digestSuffix: string,
     registerSrc: string,
     ports: string[] = ["mcp", "capabilities", "objects", "ui"],
-    manifest: Record<string, unknown> = {},
   ): Promise<MaterializedPackage> {
     const src = path.join(workDir, `src-designb-${marker}-${digestSuffix}`, "package");
     await mkdir(src, { recursive: true });
@@ -983,7 +981,7 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
       JSON.stringify({
         name: PKG,
         version: VERSION,
-        cinatra: { kind: "connector", serverEntry: "./register.mjs", requestedHostPorts: ports, sdkAbiRange: "^2", ...manifest },
+        cinatra: { kind: "connector", serverEntry: "./register.mjs", requestedHostPorts: ports, sdkAbiRange: "^2" },
       }),
     );
     await writeFile(path.join(src, "register.mjs"), registerSrc + `\n// digest:${digestSuffix}\n`);
@@ -999,34 +997,6 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
       { fetchTarball: async () => ({ bytes, integrity }), now: () => "2026-06-04T00:00:00.000Z" },
     );
   }
-
-  it.each([
-    { how: "throws at bootstrap", id: "hot_boot", source: () => NEW_BOOTSTRAP_THROWS, manifest: {} },
-    { how: "is skipped", id: "hot_skip", source: () => NEW_BOOTSTRAP_THROWS, manifest: { sdkAbiRange: "^99" } },
-  ])("withdraws the secret declaration of a new version that $how", async ({ id, source, manifest }) => {
-    const storeRoot = path.join(workDir, `store-declaration-${id}`);
-    const oldMat = await materializeWithRegister(
-      storeRoot, "v1", `${id}-old`, "export function register() {}\n", undefined,
-      { secretSettingsFields: { [id]: ["ink"] } },
-    );
-    const oldAnchor = trustAnchorFor(PKG, oldMat);
-    currentAnchorResolver = oldAnchor as never;
-    await activateInstalledPackageInProcess(PKG, null, { currentStoreDir: oldMat.storeDir, storeRoot });
-    const newMat = await materializeWithRegister(storeRoot, "v2", id, source(), undefined, {
-      ...manifest, secretSettingsFields: { [id]: ["paper"] },
-    });
-    currentAnchorResolver = trustAnchorFor(PKG, newMat) as never;
-    const res = await hotUpdateWithDurableRollback(PKG, null, newMat.storeDir, {
-      restoreDurableAnchor: async () => {
-        currentAnchorResolver = oldAnchor as never;
-        return { complete: true };
-      },
-      discardNewStoreDir: () => removeStoreDir(newMat.storeDir),
-    }, { storeRoot });
-    expect(res.activated).toBe(false);
-    // The new version's field is withdrawn; the old version keeps its own.
-    expect(secretFieldsFor(id)).toEqual(["ink"]);
-  });
 
   // cinatra#6094: org A updates OLD → NEW through the pipeline, and NEW fails its
   // live activation. `orgBUsesIt` says how org B came to use the same directory.
