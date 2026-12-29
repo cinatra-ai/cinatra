@@ -81,8 +81,7 @@ export default async function ConfigurationAgentProposalsPage() {
               <CardTitle>Limits</CardTitle>
               <CardDescription className="leading-6">
                 A proposal or an edit over a limit is refused before its review runs, and the refusal names the
-                limit. A proposal frees its place when an administrator approves or rejects it, or when its author
-                withdraws it.
+                limit. A proposal frees its place when an administrator approves or rejects it.
               </CardDescription>
             </CardHeader>
             <CardContent className="pb-4">
