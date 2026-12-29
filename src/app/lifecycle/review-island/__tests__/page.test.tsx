@@ -709,7 +709,7 @@ describe("the island paints in the palette the host named", () => {
     const el = await renderIsland(REF, { scheme: "dark" });
     expect(classOf(el)).toBe(`${islandBodyClassName("dark")} ${ISLAND_SOLE_PDF_FLOOR_CLASSES}`);
     expect(modeOf(el)).toBe("dark");
-    expect(classOf(el)).not.toMatch(/(^| )dark( |$)/);
+    expect(classOf(el)).not.toMatch(/(^| )(dark|cinatra)( |$)/);
     expect((el.props as { "data-island-color-scheme"?: string })["data-island-color-scheme"]).toBe(
       "dark",
     );
@@ -754,7 +754,7 @@ describe("the island paints in the palette the host named", () => {
     const el = await renderIsland(REF, { scheme: "light" });
     expect(classOf(el)).toBe(`${islandBodyClassName("light")} ${ISLAND_SOLE_PDF_FLOOR_CLASSES}`);
     expect(modeOf(el)).toBe("light");
-    expect(classOf(el)).not.toMatch(/(^| )cinatra( |$)/);
+    expect(classOf(el)).not.toMatch(/(^| )(dark|cinatra)( |$)/);
   });
 
   it("draws exactly what it drew before when the host names no palette", async () => {
@@ -786,7 +786,7 @@ describe("the island paints in the palette the host named", () => {
     for (const el of denials) {
       expect(isEmptyIsland(el)).toBe(true);
       expect(modeOf(el)).toBe("dark");
-      expect(classOf(el)).not.toMatch(/(^| )dark( |$)/);
+      expect(classOf(el)).not.toMatch(/(^| )(dark|cinatra)( |$)/);
     }
     const shapes = new Set(denials.map((el) => JSON.stringify(el.props)));
     expect(shapes.size).toBe(1);

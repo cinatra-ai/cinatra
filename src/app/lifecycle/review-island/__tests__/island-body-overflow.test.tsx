@@ -175,7 +175,7 @@ describe("the island body is the container a wide representation scrolls inside"
       expect(classes).toContain("min-h-dvh");
       expect(classes).toContain("text-foreground");
       expect(body.getAttribute("data-mode")).toBe(scheme);
-      expect(classes).not.toContain(scheme === "dark" ? "dark" : "cinatra");
+      expect(classes.filter((name) => name === "dark" || name === "cinatra")).toEqual([]);
     }
   });
 

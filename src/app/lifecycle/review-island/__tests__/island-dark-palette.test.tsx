@@ -145,6 +145,12 @@ const DARK_FRAME: Record<Pack, string> = {
   retro: '[data-theme="retro"] [data-mode="dark"]',
 };
 
+/** The block each pack paints a light frame with. */
+const LIGHT_FRAME: Record<Pack, string> = {
+  neutral: ':root:not([data-theme="retro"]) [data-mode="light"]',
+  retro: '[data-theme="retro"] [data-mode="light"]',
+};
+
 const ROOT_TOKENS = paletteBlock(":root");
 const THEME_COLORS = paletteBlock("@theme inline");
 
@@ -617,14 +623,20 @@ describe("the dark palette is closed, so it cannot reopen one alias at a time", 
   it("re-declares every alias whose token it overrides", () => {
     for (const pack of PACKS) {
       const darkTokens = paletteBlock(DARK_FRAME[pack]);
+      // What a dark frame would inherit from a light document: the root's tokens and the pack's own light block.
+      const lightTokens = new Map([...ROOT_TOKENS, ...paletteBlock(LIGHT_FRAME[pack])]);
       const unclosed: string[] = [];
-      for (const [name, value] of ROOT_TOKENS) {
+      const aliases: string[] = [];
+      for (const [name, value] of lightTokens) {
+        if (value.includes("var(")) aliases.push(name);
         if (darkTokens.has(name)) continue;
         const referenced = Array.from(value.matchAll(/var\(\s*(--[A-Za-z0-9-]+)/g)).map(
           (m) => m[1]!,
         );
         if (referenced.some((token) => darkTokens.has(token))) unclosed.push(name);
       }
+      // The light block brings the alias layer, so the reading cannot become empty unseen.
+      expect(aliases, pack).toEqual(expect.arrayContaining(["--sidebar-muted"]));
       expect(unclosed, pack).toEqual([]);
     }
   });

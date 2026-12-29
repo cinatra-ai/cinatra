@@ -319,11 +319,14 @@ describe.each<[string, IslandColorScheme]>([
   ["R1D — the dark palette", "dark"],
   ["R1L — the light palette", "light"],
 ])("cinatra#3150 %s: a JSON-typed pinned target draws its document or a named floor, never a blank", (_label, scheme) => {
+  /** Which of the two drawings the slot holds. Each input has exactly one that is right for it. */
+  const drawings = (slot: HTMLElement) =>
+    ["data-json-tree", "data-json-detail-floor"].filter((name) => slot.querySelector(`[${name}]`) !== null);
+
   it("draws the collapsible JSON tree for a pinned revision that holds a document, in ink the panel's ground does not swallow", () => {
     for (const pack of PACKS) {
       const slot = mountInIsland(pack, scheme, TEXT_CONTENT);
-      const drawn = slot.querySelector("[data-json-tree]") ?? slot.querySelector("[data-json-detail-floor]");
-      expect(drawn, "the JSON tree or a named floor element is present").not.toBeNull();
+      expect(drawings(slot), "a document is drawn as the JSON tree, not as a floor").toEqual(["data-json-tree"]);
       const readings = inkReadings(slot);
       console.info(`[3150 ${pack} ${scheme}] ink readings`, JSON.stringify(readings.map((r) => [r.text.slice(0, 24), r.ink, r.ratio.toFixed(2)])));
       expect(readings.length, "the panel draws text").toBeGreaterThan(0);
@@ -335,8 +338,7 @@ describe.each<[string, IslandColorScheme]>([
   it("draws the renderer's own named floor sentence when the revision carries no content, in readable ink", () => {
     for (const pack of PACKS) {
       const slot = mountInIsland(pack, scheme, ABSENT_CONTENT);
-      const drawn = slot.querySelector("[data-json-tree]") ?? slot.querySelector("[data-json-detail-floor]");
-      expect(drawn, "the JSON tree or a named floor element is present").not.toBeNull();
+      expect(drawings(slot), "absent content is drawn as a named floor, not as a tree").toEqual(["data-json-detail-floor"]);
       const readings = inkReadings(slot);
       expect(readings.length).toBeGreaterThan(0);
       expect(readings.filter((r) => r.ratio < MIN_READABLE_RATIO)).toEqual([]);
