@@ -62,8 +62,10 @@ And it reads which files import from a file with such a use:
    use: `import … from "…"`, `import "…"`, `export … from "…"`, `import("…")`,
    `require("…")` and `import x = require("…")`, with the path written as a plain text. The
    path is `./…`, `../…` or `@/…`, with or without an ending or as the folder of an index
-   file, or the name of a workspace package whose `exports` name the file. An import of types
-   only (`import type`, or each name with `type`) is none.
+   file, or a name that names the file: under `exports` of a workspace package (each target
+   but the one for `types`), its `main` or a path in it when it has no `exports`, or under
+   `paths` of `tsconfig.json`. An import of types only (`import type`, or each name with
+   `type`) is none.
 
 `importers` lists them: each file, the issue that removes it, and the files it imports from.
 Only the fact of the import counts, not which name is imported or what is done with it. An
@@ -141,6 +143,8 @@ for themselves.
   file can use more of the same file.
 - A page that reaches a use over more than one file: one that draws a recorded button, or
   imports from a file that gives the function on, such as the index file of a package.
+- A file name that is written with an escape in an import, and a name with a `*` in
+  `exports` or `paths` (only `@/*` is read).
 - An import whose path is put together, or that goes through another function than
   `import` and `require`.
 - A function in `leaving` whose name is put together at run time.

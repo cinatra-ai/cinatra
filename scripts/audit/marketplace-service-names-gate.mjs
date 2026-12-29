@@ -8,14 +8,13 @@
  * (scripts/audit/__tests__/marketplace-service-names-gate.test.mjs) and on its
  * own: `node scripts/audit/marketplace-service-names-gate.mjs`.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
 import { PRODUCT_ROOTS, walkProductFiles } from "../ci/core-extension-border-gate.mjs";
-import { resolveSpecifier, workspacePackages } from "./run-step-field-registry-gate.mjs";
 import { compareFloorWithBase, introducesList, isPermitReason } from "./lib/floor-base-guard.mjs";
 
 const GATE = "marketplace-service-names";
@@ -157,26 +156,55 @@ const importedBy = (n) => {
 };
 const ENDING = /\.(?:tsx?|mts|cts|mjs|cjs|jsx?)$/;
 const isIndex = (file) => posix.basename(file).replace(ENDING, "") === "index";
+/** The files that a value of `exports` can name at run time: each target but the one for types. */
+const runTargets = (v) => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.entries(v).flatMap(([key, inner]) => (key === "types" ? [] : runTargets(inner))) : []);
+/** The names that are no path: those of the workspace packages and those under `paths` of tsconfig.json, each with the files it names; and the folders of the packages without `exports`. */
+function readPackageNames(repoRoot) {
+  const names = new Map();
+  const folders = new Map();
+  const parsed = (rel) => {
+    const { config, error } = ts.parseConfigFileTextToJson(rel, readFileSync(join(repoRoot, rel), "utf8"));
+    if (error) throw new Error(`${rel}: ${ts.flattenDiagnosticMessageText(error.messageText, " ")}`);
+    return config ?? {};
+  };
+  const packages = join(repoRoot, "packages");
+  for (const dir of readdirSync(packages).filter((name) => existsSync(join(packages, name, "package.json"))).map((name) => `packages/${name}`)) {
+    const { name, exports, main } = parsed(`${dir}/package.json`);
+    const put = (key, value) => names.set(posix.join(name, key), runTargets(value).map((rel) => posix.join(dir, rel)));
+    if (!name) continue;
+    if (exports === undefined) {
+      put(".", main);
+      folders.set(name, dir);
+    } else if (typeof exports === "object" && Object.keys(exports).some((key) => key.startsWith("."))) for (const [key, value] of Object.entries(exports)) put(key, value);
+    else put(".", exports);
+  }
+  const paths = existsSync(join(repoRoot, "tsconfig.json")) ? parsed("tsconfig.json").compilerOptions?.paths : {};
+  for (const [name, to] of Object.entries(paths ?? {})) if (!name.includes("*")) names.set(name, to.map((rel) => posix.normalize(rel)));
+  return { names, folders };
+}
+
 /** Which files import, at run time, from one of these files. Lines of the form `<file> imports from <file>`. */
 function readImporters(repoRoot, files, targets) {
-  const packages = workspacePackages(repoRoot);
+  const { names, folders } = readPackageNames(repoRoot);
   // Each file by the ways to write its path in an import: as the folder of an index file, without its ending, and whole. What is set later wins.
   const byPath = new Map();
   for (const file of files) if (isIndex(file)) byPath.set(posix.dirname(file), file);
   for (const file of files) byPath.set(file.replace(ENDING, ""), file);
   for (const file of files) byPath.set(file, file);
-  const fileAt = (file, spec) => {
-    const path = spec.startsWith("@/") ? posix.join("src", spec.slice(2)) : /^\.\.?(?:\/|$)/.test(spec) ? posix.join(posix.dirname(file), spec) : undefined;
-    if (path === undefined) return resolveSpecifier(file, spec, repoRoot, packages);
-    const plain = path.replace(/\/$/, "");
-    // `./x.js` names `x.ts` where there is no `x.js`.
-    return byPath.get(plain) ?? byPath.get(plain.replace(ENDING, ""));
+  // `./x.js` names `x.ts` where there is no `x.js`.
+  const at = (path) => [byPath.get(path) ?? byPath.get(path.replace(ENDING, ""))];
+  const filesAt = (file, spec) => {
+    if (spec.startsWith("@/")) return at(posix.join("src", spec.slice(2)));
+    if (/^\.\.?(?:\/|$)/.test(spec)) return at(posix.join(posix.dirname(file), spec).replace(/\/$/, ""));
+    if (names.has(spec)) return names.get(spec);
+    const [name, dir] = [...folders].find(([owner]) => spec.startsWith(`${owner}/`)) ?? [];
+    return dir ? at(posix.join(dir, spec.slice(name.length))) : [];
   };
   // Only a file that writes one of these words can import from one of them.
   const words = [...targets].flatMap((file) => [
     ...(isIndex(file) ? [""] : []), // `import ".."` writes none
     posix.basename(file).replace(ENDING, ""),
-    ...[...packages].filter(([, p]) => file.startsWith(`${p.dir}/`)).map(([name]) => name),
+    ...[...names].filter(([, to]) => to.includes(file)).map(([name]) => name),
   ]);
   const found = new Set();
   for (const file of files) {
@@ -185,8 +213,7 @@ function readImporters(repoRoot, files, targets) {
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
     const visit = (node) => {
       const spec = importedBy(node);
-      const from = spec && ts.isStringLiteralLike(spec) ? fileAt(file, spec.text) : undefined;
-      if (from !== file && targets.has(from)) found.add(importLine(file, from));
+      for (const from of spec && ts.isStringLiteralLike(spec) ? filesAt(file, spec.text) : []) if (from !== file && targets.has(from)) found.add(importLine(file, from));
       ts.forEachChild(node, visit);
     };
     visit(sf);

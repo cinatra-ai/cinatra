@@ -543,11 +543,11 @@ describe("which files import from a file with such a use", () => {
     ["and gives on names that are all types", 'export { type Input } from "../actions";'],
     ["as a type in place", 'export const of = (x: import("../actions").Input) => x;'],
     ["in a comment only", '// import { approveAction } from "../actions";'],
-    ["another file of the same name", 'import { approveAction } from "./actions";'],
-    ["a file with a longer name", 'import { approveAction } from "../actions-view";'],
+    ["another file of the same name", 'import { approveAction } from "./actions";', "src/app/market/new/actions.ts"],
+    ["a file with a longer name", 'import { approveAction } from "../actions-view";', "src/app/market/actions-view.ts"],
     ["a package", 'import { approveAction } from "actions";'],
-  ])("a file that imports %s passes", async (_, line) => {
-    expect(await over(`${line}\n`)).toMatchObject({ ok: true, findings: [] });
+  ])("a file that imports %s passes", async (_, line, other) => {
+    expect(await over(`${line}\n`, { more: other && { [other]: "export const approveAction = 1;\n" } })).toMatchObject({ ok: true, findings: [] });
   });
 
   it("a use in the index file of a folder is found by the folder", async () => {
@@ -561,12 +561,42 @@ describe("which files import from a file with such a use", () => {
     expect(await run({ files: both, record: { ...RECORD, uses: [{ ...uses[0], file }] } })).toMatchObject({ ok: true, findings: [] });
   });
 
-  it("a use in a workspace package is found by the name of the package", async () => {
-    const file = "packages/made-up/src/worker.ts";
-    const more = { "packages/made-up/package.json": JSON.stringify({ name: "@cinatra-ai/made-up", exports: { ".": "./src/index.ts", "./worker": "./src/worker.ts" } }), "packages/made-up/src/index.ts": "export {};\n", [file]: code };
-    const over = (spec) => run({ files: { ...more, [PAGE]: `import { approveAction } from "${spec}";\n` }, record: { ...RECORD, uses: [{ ...uses[0], file }] } });
-    expect(await over("@cinatra-ai/made-up/worker")).toMatchObject({ ok: false, findings: [`+ ${PAGE} imports from ${file}`] });
-    expect(await over("@cinatra-ai/made-up")).toMatchObject({ ok: true, findings: [] });
+  const WORKER = "packages/made-up/src/worker.ts";
+  /** A page that imports from the made-up workspace package by `spec`. */
+  const overPackage = (spec, manifest, more = {}) =>
+    run({
+      files: { "packages/made-up/package.json": JSON.stringify({ name: "@cinatra-ai/made-up", ...manifest }), "packages/made-up/src/index.ts": "export {};\n", [WORKER]: code, [PAGE]: `import { approveAction } from "${spec}";\n`, ...more },
+      record: { ...RECORD, uses: [{ ...uses[0], file: WORKER }] },
+    });
+  const INDEX = "./src/index.ts";
+  const PATHS = { "tsconfig.json": '{ "compilerOptions": { "paths": { // as in the real file\n "@/*": ["./src/*"], "@cinatra-ai/made-up/work": ["./packages/made-up/src/worker.ts"], } } }' };
+
+  it.each([
+    ["a text in its exports", "@cinatra-ai/made-up/worker", { exports: { ".": INDEX, "./worker": "./src/worker.ts" } }],
+    ["exports that are one text", "@cinatra-ai/made-up", { exports: "./src/worker.ts" }],
+    ["exports for the package itself by condition", "@cinatra-ai/made-up", { exports: { types: "./src/index.ts", import: "./src/worker.ts" } }],
+    ["its default target beside types", "@cinatra-ai/made-up/worker", { exports: { "./worker": { types: "./src/worker.d.ts", default: "./src/worker.ts" } } }],
+    ["its import target", "@cinatra-ai/made-up/worker", { exports: { "./worker": { import: "./src/worker.ts", default: INDEX } } }],
+    ["a target in a condition", "@cinatra-ai/made-up/worker", { exports: { "./worker": { node: { import: "./src/worker.ts" }, default: INDEX } } }],
+    ["its main file", "@cinatra-ai/made-up", { main: "./src/worker.ts" }],
+    ["its main file without a leading dot", "@cinatra-ai/made-up", { main: "src/worker.ts" }],
+    ["a path in it, when it has no exports", "@cinatra-ai/made-up/src/worker", { main: INDEX }],
+    ["a name in the paths of tsconfig.json", "@cinatra-ai/made-up/work", { exports: { ".": INDEX } }, PATHS],
+  ])("a use in a workspace package is found by %s", async (_, spec, manifest, more) => {
+    expect(await overPackage(spec, manifest, more)).toMatchObject({ ok: false, findings: [`+ ${PAGE} imports from ${WORKER}`] });
+  });
+
+  it.each([
+    ["another file of the package", "@cinatra-ai/made-up", { exports: { ".": INDEX, "./worker": "./src/worker.ts" } }],
+    ["the main file, which has no use", "@cinatra-ai/made-up", { main: INDEX }],
+    ["a target for types only", "@cinatra-ai/made-up/worker", { exports: { "./worker": { types: "./src/worker.ts", default: INDEX } } }],
+    ["another name in the paths", "@cinatra-ai/made-up", { exports: { ".": INDEX } }, PATHS],
+  ])("%s passes", async (_, spec, manifest, more) => {
+    expect(await overPackage(spec, manifest, more)).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a package.json or tsconfig.json that cannot be parsed is never a pass", async () => {
+    for (const rel of ["packages/made-up/package.json", "tsconfig.json"]) expect((await overPackage("x", {}, { [rel]: "{ no" })).text, rel).toContain("a file cannot be read");
   });
 
   it("a test, and the file itself, are not judged", async () => {
