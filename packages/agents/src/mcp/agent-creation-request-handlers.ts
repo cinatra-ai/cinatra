@@ -28,7 +28,7 @@ import {
   writeMetadataValueToDatabase,
 } from "@/lib/database";
 import { countOtherPlatformAdmins, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
-import { logAuditEventStrict } from "@/lib/authz/audit";
+import { logAuditEventStrict, type AuditEventInput } from "@/lib/authz/audit";
 import {
   AgentApprovalAccessTargetSchema,
   type AgentApprovalAccessDecision,
@@ -1750,11 +1750,15 @@ export async function handleAgentCreationRequestWithdraw(req: PrimitiveReq): Pro
     id: cur.id,
     orgId,
     authorId: userId,
+    expectedSnapshotHash: cur.snapshotHash,
     audit: {
       organizationId: orgId,
       actorPrincipalId: userId,
-      actorPrincipalType: "human",
-      authSource: "ui",
+      // Who made the call and how it came in. A call that an assistant or a
+      // program made acts for the author, and the record names them for that.
+      actorPrincipalType: req.actor.actorType as AuditEventInput["actorPrincipalType"],
+      authSource: req.actor.source as AuditEventInput["authSource"],
+      delegatedBy: req.actor.actorType === "human" ? undefined : userId,
       resourceType: "agent_creation_request",
       resourceId: cur.id,
       operation: "withdraw",
@@ -1764,6 +1768,12 @@ export async function handleAgentCreationRequestWithdraw(req: PrimitiveReq): Pro
   });
   if (!after) {
     const status = readAgentCreationRequestById(cur.id, orgId)?.status ?? "gone";
+    if (status === "proposed") {
+      return {
+        error: "The proposal changed meanwhile, so it was not withdrawn. Read it again before you withdraw it.",
+        code: "proposal_changed",
+      };
+    }
     return {
       error: `This proposal is '${status}', not waiting for a decision, so it was not withdrawn.`,
       code: "not_open",

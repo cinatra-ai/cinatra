@@ -983,7 +983,13 @@ describe.skipIf(!hasDb)("cinatra#6427 — a withdrawn proposal: one statement in
   beforeAll(async () => {
     const real = await vi.importActual<typeof import("../mcp/handlers")>("../mcp/handlers");
     road.handlers = real.createAgentBuilderPrimitiveHandlers() as Record<string, unknown>;
+    auditColumns = (
+      await pg<{ name: string }>(
+        `SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'cinatra' AND table_name = 'audit_events'`,
+      )
+    ).map((column) => column.name);
   });
+  let auditColumns: string[] = [];
   beforeEach(async () => {
     // The limits count what the author filed in the last hour: the suite's own proposals too.
     await pg(`DELETE FROM cinatra.agent_creation_request WHERE org_id = $1`, [ORG_ID]);
@@ -1039,12 +1045,32 @@ describe.skipIf(!hasDb)("cinatra#6427 — a withdrawn proposal: one statement in
         [id],
       )
     )[0];
-  const records = (id: string) =>
-    pg<Record<string, unknown>>(
-      `SELECT organization_id, actor_principal_id, operation, decision, metadata->>'packageName' AS package
-         FROM cinatra.audit_events WHERE resource_type = 'agent_creation_request' AND resource_id = $1 AND operation = 'withdraw'`,
-      [id],
+  type Proposal = { id: string; packageName: string; snapshotHash: string };
+  /** EVERY record of the proposal or its package, whole, after the one its build left: an approval's would show. */
+  async function records(proposal: Proposal) {
+    const rows = await pg<Record<string, unknown>>(
+      `SELECT * FROM cinatra.audit_events WHERE resource_id = $1 OR metadata->>'packageName' = $2 ORDER BY created_at, id`,
+      [proposal.id, proposal.packageName],
     );
+    expect(rows[0]).toMatchObject({ operation: "publish_proposal", resource_id: proposal.id });
+    return rows.slice(1);
+  }
+  /** The whole record of the author's own withdrawal: every other column is empty. */
+  const withdrawalOf = (proposal: Proposal, made: Record<string, unknown> = {}) => ({
+    ...Object.fromEntries(auditColumns.map((column) => [column, null])),
+    id: expect.any(String),
+    created_at: expect.any(Date),
+    organization_id: ORG_ID,
+    actor_principal_id: AUTHOR_ID,
+    actor_principal_type: "human",
+    auth_source: "ui",
+    resource_type: "agent_creation_request",
+    resource_id: proposal.id,
+    operation: "withdraw",
+    decision: "allowed",
+    metadata: { snapshotHash: proposal.snapshotHash, packageName: proposal.packageName },
+    ...made,
+  });
 
   /** What each road that finds a version answers for the package. */
   async function found(packageName: string) {
@@ -1122,19 +1148,12 @@ describe.skipIf(!hasDb)("cinatra#6427 — a withdrawn proposal: one statement in
       await pg(`ALTER TABLE cinatra.audit_events DROP CONSTRAINT no_withdraw_6427`);
     }
     expect(await stored(proposal.id)).toMatchObject({ status: "proposed" });
-    expect(await records(proposal.id)).toEqual([]);
+    expect(await records(proposal)).toEqual([]);
 
     const out = await call("handleAgentCreationRequestWithdraw", { id: proposal.id }, AUTHOR);
     expect(out.structuredContent?.request?.status).toBe("withdrawn");
     expect(await stored(proposal.id)).toEqual({ status: "withdrawn", decided_by: null, decided: true });
-    const record = {
-      organization_id: ORG_ID,
-      actor_principal_id: AUTHOR_ID,
-      operation: "withdraw",
-      decision: "allowed",
-      package: proposal.packageName,
-    };
-    expect(await records(proposal.id)).toEqual([record]);
+    expect(await records(proposal)).toEqual([withdrawalOf(proposal)]);
 
     // Again, and an approval after it: neither lands, and neither leaves a record.
     expect((await call("handleAgentCreationRequestWithdraw", { id: proposal.id }, AUTHOR)).code).toBe("not_open");
@@ -1145,7 +1164,45 @@ describe.skipIf(!hasDb)("cinatra#6427 — a withdrawn proposal: one statement in
     );
     expect(approval.error).toMatch(/withdrawn/);
     expect(await stored(proposal.id)).toMatchObject({ status: "withdrawn" });
-    expect(await records(proposal.id)).toEqual([record]);
+    expect(await records(proposal)).toEqual([withdrawalOf(proposal)]);
+  }, 120_000);
+
+  it("records how the withdrawal was asked for, and for whom an assistant or a program made the call", async () => {
+    const callers: Array<[actor: Record<string, unknown>, type: string, source: string]> = [
+      // What the MCP registration builds for a chat that acts for the author, and for a call over A2A.
+      [{ ...AUTHOR, actorType: "model", source: "agent", delegatedRestricted: true }, "model", "agent"],
+      [{ ...AUTHOR, actorType: "a2a", source: "a2a" }, "a2a", "a2a"],
+    ];
+    for (const [actor, type, source] of callers) {
+      const proposal = await propose(`uat6427-${randomUUID().slice(0, 8)}`, "0.1.0");
+      expect((await call("handleAgentCreationRequestWithdraw", { id: proposal.id }, actor)).error).toBeUndefined();
+      expect(await records(proposal)).toEqual([
+        withdrawalOf(proposal, { actor_principal_type: type, auth_source: source, delegated_by: AUTHOR_ID }),
+      ]);
+    }
+  }, 120_000);
+
+  it("a proposal that was rejected, edited and filed again is not closed by a withdrawal of the version read before", async () => {
+    const store = await import("@/lib/agent-creation-requests-store");
+    const proposal = await propose(`uat6427-${randomUUID().slice(0, 8)}`, "0.1.0");
+    const { proposalSnapshot } = store.readAgentCreationRequestById(proposal.id, ORG_ID)!;
+    store.decideAgentCreationRequestCas({
+      id: proposal.id, orgId: ORG_ID, decidedBy: ADMIN_ID, decision: "reject", expectedSnapshotHash: proposal.snapshotHash,
+    });
+    const again = store.editRejectedRequest({
+      id: proposal.id, orgId: ORG_ID, authorId: AUTHOR_ID, newSnapshot: { ...proposalSnapshot, skillMd: "Another text." },
+    });
+    expect(again.snapshotHash).not.toBe(proposal.snapshotHash);
+
+    const withdraw = (expectedSnapshotHash: string) =>
+      store.withdrawAgentCreationRequestCas({
+        id: proposal.id, orgId: ORG_ID, authorId: AUTHOR_ID, expectedSnapshotHash,
+        audit: { resourceType: "agent_creation_request", resourceId: proposal.id, operation: "withdraw", metadata: { packageName: proposal.packageName } },
+      });
+    expect(withdraw(proposal.snapshotHash)).toBeNull();
+    expect(await stored(proposal.id)).toMatchObject({ status: "proposed" });
+    expect(await records(proposal)).toEqual([]);
+    expect(withdraw(again.snapshotHash)?.status).toBe("withdrawn");
   }, 120_000);
 
   it("the migration lets a table made before it take `withdrawn`, twice without harm, and its way back keeps the row", async () => {

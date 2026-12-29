@@ -499,8 +499,9 @@ WHERE id = $1 AND org_id = $2 AND snapshot_hash = $3 AND status IN ('proposed', 
 /** cinatra#6427 — the author withdraws their own OPEN proposal: proposed →
  *  withdrawn. One statement moves the row and writes its audit record, so there
  *  is no withdrawal without a record and no record of one that did not land. The
- *  update is guarded by the organization, the author and the status: a decision
- *  that lands first wins. A withdrawn row is final: the open-proposal limits
+ *  update is guarded by the organization, the author, the status and the
+ *  snapshot that was read: a decision that lands first wins, and a proposal that
+ *  was filed again in between stays open. A withdrawn row is final: the open-proposal limits
  *  count `proposed`, a decision needs `proposed`, an edit needs `rejected`, and
  *  the record of its proposal package needs `proposed` or `approved`.
  *  `decided_at` is the time of the withdrawal; `decided_by` stays empty, because
@@ -509,6 +510,8 @@ export function withdrawAgentCreationRequestCas(input: {
   id: string;
   orgId: string;
   authorId: string;
+  /** The snapshot the caller read; another one is not withdrawn. */
+  expectedSnapshotHash: string;
   audit: AuditEventInput;
 }): AgentCreationRequestRow | null {
   ensurePostgresSchema();
@@ -522,10 +525,11 @@ export function withdrawAgentCreationRequestCas(input: {
   UPDATE "${q()}"."agent_creation_request"
   SET status = 'withdrawn', decided_by = NULL, decided_at = now(), updated_at = now()
   WHERE id = $${n + 1} AND org_id = $${n + 2} AND author_id = $${n + 3} AND status = 'proposed'
+    AND snapshot_hash = $${n + 4}
   RETURNING id
 )
 ${record.text}`,
-        values: [...record.values, input.id, input.orgId, input.authorId],
+        values: [...record.values, input.id, input.orgId, input.authorId, input.expectedSnapshotHash],
       },
     ],
   });

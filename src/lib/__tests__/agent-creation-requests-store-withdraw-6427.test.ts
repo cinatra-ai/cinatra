@@ -88,7 +88,7 @@ describe("withdrawAgentCreationRequestCas", () => {
       { rows: [dbRow({ status: "withdrawn", decided_at: "2026-12-22T12:00:00.000Z" })], rowCount: 1 },
     ];
     expect(withdrawAgentCreationRequestCas, "the store exports it").toBeTypeOf("function");
-    const row = withdrawAgentCreationRequestCas({ id: "req-1", orgId: "org-1", authorId: "user-author", audit: AUDIT });
+    const row = withdrawAgentCreationRequestCas({ id: "req-1", orgId: "org-1", authorId: "user-author", expectedSnapshotHash: "hash-read", audit: AUDIT });
 
     expect(row?.status).toBe("withdrawn");
     expect(row?.decidedBy).toBeNull();
@@ -96,17 +96,23 @@ describe("withdrawAgentCreationRequestCas", () => {
     expect(capturedQueries).toHaveLength(2);
     expect(capturedQueries[1]!.text).toMatch(/^SELECT /);
     const { text, values } = capturedQueries[0]!;
-    // Each placeholder by its value, so the two halves cannot swap theirs.
+    // Each placeholder by its value, so none can take another's place.
     const filled = text.replace(/\$(\d+)/g, (_, n: string) => `<${String(values[Number(n) - 1])}>`).replace(/\s+/g, " ");
     expect(filled).toMatch(
       /^WITH withdrawn AS \( UPDATE "cinatra_test"\."agent_creation_request" SET status = 'withdrawn', decided_by = NULL, /,
     );
     expect(filled).toContain(
-      "WHERE id = <req-1> AND org_id = <org-1> AND author_id = <user-author> AND status = 'proposed' RETURNING id )",
+      "WHERE id = <req-1> AND org_id = <org-1> AND author_id = <user-author> AND status = 'proposed' AND snapshot_hash = <hash-read> RETURNING id )",
     );
-    const insert = /INSERT INTO "cinatra_test"\."audit_events" \(([^)]*)\) SELECT (.*) WHERE EXISTS \(SELECT 1 FROM withdrawn\)$/.exec(filled);
+    const insert = /INSERT INTO "cinatra_test"\."audit_events" \(([^)]*)\) SELECT (.*) WHERE EXISTS \(SELECT 1 FROM withdrawn\)$/.exec(
+      text.replace(/\s+/g, " "),
+    );
     expect(insert, "the record is written only when the row moved").not.toBeNull();
-    const record = Object.fromEntries(insert![1]!.split(", ").map((column, i) => [column, values[i]]));
+    // A column's value is the one its own place in the SELECT names.
+    const selected = insert![2]!.split(", ").map((term) => values[Number(/^\$(\d+)::/.exec(term)![1]) - 1]);
+    const columns = insert![1]!.split(", ");
+    expect(selected).toHaveLength(columns.length);
+    const record = Object.fromEntries(columns.map((column, i) => [column, selected[i]]));
     expect(record).toMatchObject({
       organization_id: "org-1",
       actor_principal_id: "user-author",
@@ -122,14 +128,14 @@ describe("withdrawAgentCreationRequestCas", () => {
     });
   });
 
-  it("another member's call, or a row that already left proposed, does not land", () => {
+  it("another member's call, a row that already left proposed, or another snapshot does not land", () => {
     cannedResults = [{ rows: [], rowCount: 0 }];
     expect(withdrawAgentCreationRequestCas, "the store exports it").toBeTypeOf("function");
     expect(
-      withdrawAgentCreationRequestCas({ id: "req-1", orgId: "org-1", authorId: "user-other", audit: AUDIT }),
+      withdrawAgentCreationRequestCas({ id: "req-1", orgId: "org-1", authorId: "user-other", expectedSnapshotHash: "hash-read", audit: AUDIT }),
     ).toBeNull();
     expect(capturedQueries).toHaveLength(1);
-    expect(capturedQueries[0]!.values.slice(-3)).toEqual(["req-1", "org-1", "user-other"]);
+    expect(capturedQueries[0]!.values.slice(-4)).toEqual(["req-1", "org-1", "user-other", "hash-read"]);
   });
 });
 
