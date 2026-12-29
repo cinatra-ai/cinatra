@@ -13,26 +13,35 @@ const MAX_HEADER_LENGTH = 512;
 const MAX_AGE_MS = 60_000;
 const MAX_AHEAD_MS = 30_000;
 const MAX_USED = 1_000;
-/** The form of a 12-byte IV and of base64 text, and the least sealed request: its value and the tag. */
-const SEALED_IV = /^[A-Za-z0-9+/]{16}$/;
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const IV_BYTES = 12;
+/** The least sealed request: its value and the authentication tag. */
 const MIN_SEALED_BYTES = 64 + 16;
 
 /** The used one-time values, each with the last moment at which its age still passes. */
 const used = new Map<string, number>();
 
 /**
- * The header as `encryptSecret` writes it, else null. Checked before anything is
- * decoded: the decoder takes an object with a length for a list of that length,
- * and a short text for a short authentication tag.
+ * How many bytes a text stands for, when it is the one form `encryptSecret`
+ * writes them in: standard base64 with its padding. Else -1, and for a value
+ * that is no text: the decoder takes an object with a length for a list.
+ */
+function sealedBytes(text: unknown): number {
+  if (typeof text !== "string") return -1;
+  const bytes = Buffer.from(text, "base64");
+  return bytes.toString("base64") === text ? bytes.length : -1;
+}
+
+/**
+ * The header, when it is `JSON.stringify` of what `encryptSecret` returns, else
+ * null. Checked before anything is opened.
  */
 function sealedRequest(header: string): { ciphertext: string; iv: string } | null {
-  const sealed: unknown = JSON.parse(header);
-  if (typeof sealed !== "object" || sealed === null || Object.keys(sealed).length !== 2) return null;
-  const { ciphertext, iv } = sealed as { ciphertext?: unknown; iv?: unknown };
-  if (typeof iv !== "string" || !SEALED_IV.test(iv)) return null;
-  if (typeof ciphertext !== "string" || !BASE64.test(ciphertext)) return null;
-  return Buffer.from(ciphertext, "base64").length < MIN_SEALED_BYTES ? null : { ciphertext, iv };
+  const { ciphertext, iv } = JSON.parse(header) as { ciphertext: string; iv: string };
+  // A short text would also give a short authentication tag.
+  if (sealedBytes(iv) !== IV_BYTES || sealedBytes(ciphertext) < MIN_SEALED_BYTES) return null;
+  // One way of writing it: the two members in this order, and no other member, white space, escape
+  // or member written twice.
+  return JSON.stringify({ ciphertext, iv }) === header ? { ciphertext, iv } : null;
 }
 
 /** The one-time value of a request that may be answered, else null. A value is taken once. */

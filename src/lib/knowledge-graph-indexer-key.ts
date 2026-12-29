@@ -49,8 +49,10 @@ export async function readIndexerKey(): Promise<IndexerKeyAnswer> {
     if (!provider) return { state: "absent", provider };
     const owner = getLlmProviderSurfaceOwner(provider);
     if (!owner?.surface.getConfiguredAPIKey) throw new Error();
-    const key = await owner.surface.getConfiguredAPIKey();
-    if (key?.trim()) return { state: "configured", provider, key };
+    const key: unknown = await owner.surface.getConfiguredAPIKey();
+    // Only a text is a key. Anything else that is not "none" is a key that cannot be read.
+    if (typeof key === "string" && key.trim()) return { state: "configured", provider, key };
+    if (key != null && typeof key !== "string") throw new Error();
     if (await isConnected(owner.packageName)) throw new Error();
     return { state: "absent", provider };
   } catch {

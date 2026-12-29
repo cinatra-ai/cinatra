@@ -105,7 +105,7 @@ describe("everyone else gets the same plain 404", () => {
     ["no JSON", () => request("{")],
     ["null", () => request("null")],
     ["not sealed", () => request(JSON.stringify({ value: fresh(), at: Date.now() }))],
-    ["an oversized header", () => request(`{${" ".repeat(600)}${seal().slice(1)}`)],
+    ["an oversized header", () => request(JSON.stringify(encryptSecret(JSON.stringify({ value: fresh(), at: Date.now(), more: "x".repeat(600) }), purpose)))],
     ["a short value", () => request(seal("ab"))],
     ["a value that is no hex", () => request(seal("g".repeat(64)))],
     ["a value that is no text", () => request(seal([fresh()]))],
@@ -164,6 +164,73 @@ describe("a header without the sealed form is refused and never decrypted", () =
   ])("%s", async (_, make) => {
     expect(await call(request(JSON.stringify(make())))).toEqual(refused);
     expect(decryptSecret).not.toHaveBeenCalled();
+  });
+
+  // A sealed request of a length that base64 ends with two padding signs, so that each other
+  // writing of the same bytes can be made of it. Each of them would open.
+  type Sealed = { ciphertext: string; iv: string };
+  const padded = () => encryptSecret(JSON.stringify({ value: fresh(), at: Date.now(), n: "" }), purpose);
+  const text = (change: (sealed: Sealed) => Partial<Sealed>) => () => {
+    const sealed = padded();
+    return JSON.stringify({ ...sealed, ...change(sealed) });
+  };
+  const inside = (value: string, what: string) => `${value.slice(0, 8)}${what}${value.slice(8)}`;
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  /** The same bytes with a bit set that the last sign does not carry. */
+  const trailingBits = (value: string) => `${value.slice(0, -3)}${alphabet[alphabet.indexOf(value.at(-3)!) + 1]}==`;
+  const urlAlphabet = () => {
+    let sealed = padded();
+    while (!/[+/]/.test(sealed.ciphertext)) sealed = padded();
+    return JSON.stringify({ ...sealed, ciphertext: sealed.ciphertext.split("+").join("-").split("/").join("_") });
+  };
+
+  it("takes the form that the sealing writes, padding included", async () => {
+    const sealed = padded();
+    expect(sealed.ciphertext).toMatch(/[^=]==$/);
+    expect(Buffer.from(trailingBits(sealed.ciphertext), "base64")).toEqual(Buffer.from(sealed.ciphertext, "base64"));
+    expect((await call(request(JSON.stringify(sealed)))).status).toBe(200);
+  });
+
+  it.each<[string, () => string]>([
+    // The sender's own request needs no padding.
+    ["a padding sign where none belongs", () => {
+      const sealed = JSON.parse(seal()) as Sealed;
+      return JSON.stringify({ ...sealed, ciphertext: `${sealed.ciphertext}=` });
+    }],
+    ["surplus padding", text((s) => ({ ciphertext: `${s.ciphertext}=` }))],
+    ["surplus padding on the IV", text((s) => ({ iv: `${s.iv}=` }))],
+    ["missing padding", text((s) => ({ ciphertext: s.ciphertext.slice(0, -2) }))],
+    ["half the padding", text((s) => ({ ciphertext: s.ciphertext.slice(0, -1) }))],
+    ["padding in the middle", text((s) => ({ ciphertext: inside(s.ciphertext, "=") }))],
+    ["the URL alphabet", urlAlphabet],
+    ["white space before", text((s) => ({ ciphertext: ` ${s.ciphertext}` }))],
+    ["white space after", text((s) => ({ ciphertext: `${s.ciphertext}\n` }))],
+    ["white space inside", text((s) => ({ ciphertext: inside(s.ciphertext, " ") }))],
+    ["white space inside the IV", text((s) => ({ iv: inside(s.iv, " ") }))],
+    ["non-zero trailing bits", text((s) => ({ ciphertext: trailingBits(s.ciphertext) }))],
+    ["white space between the members", () => `{ ${JSON.stringify(padded()).slice(1)}`],
+    ["the members in the other order", () => {
+      const { ciphertext, iv } = padded();
+      return JSON.stringify({ iv, ciphertext });
+    }],
+    ["a member written twice", () => `{"iv":"",${JSON.stringify(padded()).slice(1)}`],
+    ["a sign written as an escape", () => {
+      const written = JSON.stringify(padded());
+      const at = written.indexOf(":") + 2;
+      return `${written.slice(0, at)}\\u${written.charCodeAt(at).toString(16).padStart(4, "0")}${written.slice(at + 1)}`;
+    }],
+    ["an empty header", () => ""],
+    ["an empty header before a sealed one", () => `, ${JSON.stringify(padded())}`],
+  ])("%s", async (_, make) => {
+    expect(await call(request(make()))).toEqual(refused);
+    expect(decryptSecret).not.toHaveBeenCalled();
+  });
+
+  it("decodes no value that is no text", async () => {
+    const req = request(JSON.stringify({ ciphertext: { length: 100 }, iv: { length: 100 } }));
+    const decode = vi.spyOn(Buffer, "from");
+    expect(await call(req)).toEqual(refused);
+    expect(decode.mock.calls.filter(([value]) => typeof value !== "string")).toEqual([]);
   });
 
   it("a header sent twice", async () => {

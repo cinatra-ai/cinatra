@@ -246,6 +246,35 @@ describe("a connector without a key", () => {
   );
 });
 
+describe("what a connector gives back", () => {
+  it.each<[string, unknown]>([
+    ["an object whose trim gives a text", { trim: () => key }],
+    ["a text object", new String(key)],
+    ["a number", 7],
+    ["zero", 0],
+    ["false", false],
+    ["a list", [key]],
+  ])("is no key when it is %s", async (_, value) => {
+    connector("first", async () => value as string);
+    select("first");
+    await fails();
+  });
+
+  it.each(["", "  \t\n"])("is no key when it is empty or only blanks: %j", async (value) => {
+    connector("first", async () => value);
+    select("first");
+    expect(await readIndexerKey()).toEqual({ state: "absent", provider: "first" });
+    state.stored = { first: [{ connectionId: "one" }] };
+    await fails();
+  });
+
+  it("is taken as it is when it is a text", async () => {
+    connector("first", async () => ` ${key} `);
+    select("first");
+    expect(await readIndexerKey()).toEqual({ state: "configured", provider: "first", key: ` ${key} ` });
+  });
+});
+
 describe("an error reaches neither the thrown error nor the log", () => {
   it.each<[string, () => void]>([
     ["the read of the selection", () => (state.readMetadata = thrown)],
