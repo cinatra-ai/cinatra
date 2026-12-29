@@ -14,16 +14,35 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/database", () => {
   let stored: Record<string, unknown> | undefined;
+  /** What this process read earlier, while a test sets it. */
+  let oldCopy: Record<string, unknown> | undefined;
   return {
     readConnectorConfigFromDatabase: vi.fn(<T>(_key: string, fallback: T): T =>
-      (stored as T) ?? fallback,
+      ((oldCopy ?? stored) as T) ?? fallback,
     ),
+    __stored: () => stored,
+    __setOldCopy: (value: Record<string, unknown>) => {
+      oldCopy = value;
+    },
     writeConnectorConfigToDatabase: vi.fn((_key: string, value: Record<string, unknown>) => {
       stored = value;
     }),
     __reset: () => {
       stored = undefined;
+      oldCopy = undefined;
     },
+  };
+});
+
+// A settings change goes to what the stand-in above stores.
+vi.mock("@/lib/connector-config-update", async () => {
+  const stand = (await import("@/lib/database")) as unknown as {
+    __stored: () => Record<string, unknown> | undefined;
+    writeConnectorConfigToDatabase: (id: string, value: unknown) => void;
+  };
+  return {
+    updateConnectorConfigInDatabase: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) =>
+      stand.writeConnectorConfigToDatabase(id, change(stand.__stored() ?? {})),
   };
 });
 
@@ -65,5 +84,14 @@ describe("writeSkillAutosaveConfig return contract (cinatra#808)", () => {
   it("persists the merged value (write then read reflects the change without a reload)", () => {
     writeSkillAutosaveConfig({ enabled: true });
     expect(readSkillAutosaveConfig().enabled).toBe(true);
+  });
+
+  it("keeps the settings beside the saved one as they are stored", () => {
+    const stand = db as unknown as { __stored: () => unknown; __setOldCopy: (value: Record<string, unknown>) => void };
+    db.writeConnectorConfigToDatabase("skill_autosave", { enabled: false, userCanConfigure: true, userCanSeeIndicator: true });
+    stand.__setOldCopy({ enabled: false, userCanConfigure: false, userCanSeeIndicator: true });
+    const returned = writeSkillAutosaveConfig({ enabled: true });
+    expect(stand.__stored()).toEqual({ enabled: true, userCanConfigure: true, userCanSeeIndicator: true });
+    expect(returned).toEqual(stand.__stored());
   });
 });

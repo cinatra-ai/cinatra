@@ -23,6 +23,7 @@ import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
 import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { postgresSchema } from "@/lib/postgres-config";
+import { readSkillAutosaveConfig, writeSkillAutosaveConfig } from "@/lib/skill-autosave";
 
 const ROW = "instance_identity";
 
@@ -47,8 +48,8 @@ let client: Client | undefined;
 let made = false;
 
 /** The stored value, read past every cache. */
-async function stored(): Promise<unknown> {
-  const { rows } = await client!.query(`SELECT value FROM "${scratch.schema}"."metadata" WHERE key = $1`, [`connector_config:${ROW}`]);
+async function stored(row = ROW): Promise<unknown> {
+  const { rows } = await client!.query(`SELECT value FROM "${scratch.schema}"."metadata" WHERE key = $1`, [`connector_config:${row}`]);
   return rows.length === 0 ? null : JSON.parse(rows[0].value);
 }
 
@@ -98,6 +99,18 @@ describe("settings that share one stored row", () => {
 
     expect(await b(switches)).toEqual({ closed: to, single: to });
     expect(await stored()).toEqual({ closedRegistration: to, singleOrg: to });
+  });
+});
+
+describe("the autosave settings", () => {
+  it("saving one of them keeps the others, and answers with what is stored", async () => {
+    writeSkillAutosaveConfig({ enabled: false, userCanConfigure: false, userCanSeeIndicator: false });
+    const [a, b] = [newProcess(), newProcess()];
+    for (const one of [a, b]) await one(readSkillAutosaveConfig);
+    await a(() => writeSkillAutosaveConfig({ userCanConfigure: true, userCanSeeIndicator: true }));
+    const answer = await b(() => writeSkillAutosaveConfig({ enabled: true }));
+    expect(answer).toEqual({ enabled: true, userCanConfigure: true, userCanSeeIndicator: true });
+    expect(await stored("skill_autosave")).toEqual(answer);
   });
 });
 
