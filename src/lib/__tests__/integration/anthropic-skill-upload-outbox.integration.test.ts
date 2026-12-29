@@ -787,6 +787,8 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     ["names its owner as scope and grant", { scope: "u1", accessPolicy: policy("owner") }, {}, undefined],
     ["has its own owner-only policy over a shared package", { accessPolicy: policy("owner") }, { accessPolicy: policy("workspace") }, undefined],
     ["lists only its owner as co-owner", {}, {}, "u1"],
+    ["is personal without a stored level", { level: undefined, isCustomSkill: true, scope: "t1" }, {}, undefined],
+    ["is personal by its older mark", { level: undefined, isPersonal: true }, {}, undefined],
   ])("lets the write through when the skill %s", async (_case, skill, pkg, coOwner) => {
     await seed(skill, pkg, coOwner);
     expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("written");
@@ -799,6 +801,8 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     ["has another agent", { agentId: "other-agent" }, {}, undefined],
     ["has another owner", { ownerUserId: "u2" }, {}, undefined],
     ["is at team level", { level: "team" }, {}, undefined],
+    ["is a personal skill at team level", { level: "team", isCustomSkill: true }, {}, undefined],
+    ["has no level and no personal mark", { level: undefined }, {}, undefined],
     ["is scoped elsewhere", { scope: "t1" }, {}, undefined],
     ["grants a team", { accessPolicy: policy("owner", "team:t1") }, {}, undefined],
     ["grants the workspace as a bare value", { accessPolicy: { runListVisibility: "workspace" } }, {}, undefined],
@@ -964,7 +968,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(skills.some((row) => row.id === stale.id)).toBe(true);
   }, 120_000);
 
-  it("skips distillation until the stored personal level is restored", async () => {
+  it("a chat save goes by the level of the stored skill: a personal one without a stored level is personal, a shared one is left alone", async () => {
     const { first, save, readCatalog } = await createChatSkill("chat-level-owner");
     const setLevel = (level?: string) => {
       const catalog = readCatalog();
@@ -975,16 +979,17 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       db.replaceSkillCatalogInDatabase(catalog);
     };
     const stored = () => readCatalog().skills.find((skill) => skill.id === first.id);
-    setLevel();
+    setLevel("team");
     const before = stored();
-    expect(before).not.toHaveProperty("level");
     expect(await save("Use metric units.", "two")).toBeNull();
     expect(distill).toHaveBeenCalledTimes(1);
     expect(stored()).toEqual(before);
 
-    setLevel("personal");
+    setLevel();
+    expect(stored()).not.toHaveProperty("level");
     expect((await save("Use metric units.", "three"))?.id).toBe(first.id);
     expect(distill).toHaveBeenCalledTimes(2);
+    expect(stored()).toMatchObject({ level: "personal", scope: "chat-level-owner" });
   }, 120_000);
 
   const agentId = "draft-agent";
@@ -1168,9 +1173,42 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(stored(id)).toMatchObject({ content: "Use lists.", accessPolicy, level, packageId, isCustomSkill: true });
   }, 120_000);
 
+  it.each(grants)("an edit of a skill whose sharing with %s stands only in its level changes nobody's access", async (grant) => {
+    const { writeSkillAccessPolicy, upsertCustomSkill } = await import("../../../../packages/skills/src/skills-store");
+    const { id, packageId } = await draft("Level draft " + grant, grant);
+    expect(await writeSkillAccessPolicy(id, null)).toEqual({ ok: true });
+    const { level, scope } = stored(id);
+    expect(level).not.toBe("personal");
+    const kept = { accessPolicy: null, level, scope: scope ?? null, packageId, isCustomSkill: true, ownerUserId: skillOwner };
+    const access = () => ({ ...stored(id), accessPolicy: stored(id).accessPolicy ?? null, scope: stored(id).scope ?? null });
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toMatchObject({ content });
+    expect(access()).toMatchObject({ ...kept, content });
+    // The save on the skills page.
+    await upsertCustomSkill({ skillId: id, ownerUserId: skillOwner, agentId, name: "Level draft " + grant, content: "Use lists." });
+    expect(access()).toMatchObject({ ...kept, content: "Use lists." });
+  }, 120_000);
+
+  it("an edit of a team's own skill without an access policy keeps the team", async () => {
+    const { createSkillFromTemplate } = await import("../../../../packages/skills/src/skills-store");
+    const { id, packageId } = await createSkillFromTemplate({ name: "Team draft", packageName: "Team drafts", content: "Use short headings." });
+    replaceSkill(id, { scope: "group" });
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { userId: "draft-admin", admin: true })).toMatchObject({ content });
+    expect(stored(id)).toMatchObject({ content, level: "team", scope: "group", packageId });
+  }, 120_000);
+
+  it.each([["in a run", runContext], ["outside a run", {}]] as [string, McpRequestContext][])(
+    "an edit %s of a personal skill without a stored level is saved", async (word, context) => {
+      const { id } = await draft("Old draft " + word);
+      replaceSkill(id, { level: undefined, scope: undefined, isCustomSkill: undefined, isPersonal: true });
+      expect(stored(id)).not.toHaveProperty("level");
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context })).toMatchObject({ content });
+      expect(stored(id)).toMatchObject({ content, level: "personal", scope: skillOwner, isCustomSkill: true, ownerUserId: skillOwner, agentId });
+    }, 120_000);
+
   it.each([
     ["another person's", { ownerUserId: "other-owner", scope: "other-owner" }],
     ["another agent's", { agentId: "other-agent" }],
+    ["in another package", { packageId: "custom:other", packageName: "Other", packageSlug: "other" }],
     ["gone", null],
   ])("outside a run a save leaves a skill alone that is %s by the time of the write", async (word, patch) => {
     const { id } = await draft("Replaced draft " + word);

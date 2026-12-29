@@ -1052,7 +1052,7 @@ export function createSkillsPrimitiveHandlers() {
       let readByOthers = false;
       const guardWrite = async () => {
         const current = (await readSkillsCatalogSnapshot()).skills.find((skill) => skill.id === existing.id);
-        if (!current || current.ownerUserId !== existing.ownerUserId || current.agentId !== existing.agentId) {
+        if (!current || current.packageId !== existing.packageId || current.ownerUserId !== existing.ownerUserId || current.agentId !== existing.agentId) {
           throw new Error(PRIVATE_SKILL_CHANGED);
         }
         if (!inRun) return [];
