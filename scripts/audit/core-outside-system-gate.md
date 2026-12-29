@@ -201,6 +201,54 @@ The examples assume core serves only `/api/a2a`.
 | B | If the first operand on a `+` chain’s left spine is an address, read later text, split untagged templates into text and substitutions, and count each other operand as one expression. | `serverUrl + "/kites/" + id` | `serverUrl + "/api/" + "a2a"` |
 | C | In `new URL(first, address)` with identifier `URL`, read a text, an untagged template or a left-spine `+` chain starting with text and continuing as in B. | `new URL("/kites/" + id, siteUrl)` | `new URL("/api/./a2a", siteUrl)` |
 
+Stage 6 also reads comparisons of an address with a path, in one file. An address
+here is what the list above describes, and for a comparison also an address behind
+`href`, `toString()`, `toLowerCase()` or `toUpperCase()`, directly or through a
+name of the file. A text or a run that starts with `//` names a host and is no
+path.
+
+| Position | What the rule reads | Refused | Accepted |
+|---|---|---|---|
+| E | `===`, `!==`, `==`, `!=` with an address on one side and a text on the other. | `parseRoot(siteUrl).pathname === "/kites/view"` | `other.pathname === "/kites/view"` |
+| F | The text given to `startsWith`, `endsWith`, `includes`, `indexOf`, `lastIndexOf`, `split`, `replace` or `replaceAll` on an address. | `new URL(siteUrl).pathname.startsWith("/kites/")` | the same with `"/api/a2a"` |
+| G | Each text of an array, written there or kept in a `const`, whose `includes` or `indexOf` takes an address. | `["/kites/view"].includes(new URL(siteUrl).pathname)` | `["/api/a2a"].includes(new URL(siteUrl).pathname)` |
+| H | The text of a `case` in a `switch` over an address. | `switch (siteUrl) { case "/kites/view": }` | the same over `other` |
+| I | A regular expression used on an address (`test`, `exec`, `match`, `matchAll`, `search`, `replace`, `replaceAll`, `split`): written there, made with `RegExp` from a text, a template or a `+` chain, or kept in a `const`. | `/\/kites\/view$/.test(siteUrl)` | `siteUrl.replace(/\/+$/, "")` |
+
+In E to H the text is a literal, a template that starts with a text, a `+` chain
+that starts with a text, or a plain name of a `const` with a written text. In I an
+expression is read only when its path is plain text from start to end: letters,
+digits, `_`, `~`, `%`, `-`, `/` and an escaped `/`, `.`, `-`, `_` or `~`, after an
+optional `^` and in front of an optional `$`. A `RegExp` made from a template or a
+`+` chain is read when every part is a written text or the text of a `const`. A
+path that core serves passes. With `startsWith`, and in a regular expression right
+after `^`, the beginning of a route that core serves passes too.
+
+A comparison of an origin says nothing about a path and passes, also when the
+origin is kept under a name, as in `const at = new URL(siteUrl).origin`. A name
+that is given an origin anywhere in the file counts as one.
+
+A URL counts as an address also when the file compares its `origin` for equality
+with the origin of an address, such as
+`if (pasted.origin !== new URL(siteUrl).origin)`; `pasted` is then read like the
+saved address in every rule of this section. The compared origin can stand under a
+name of the file, as in `const incoming = pasted.origin` or
+`const { origin } = pasted`, and `raw` of `new URL(raw)` is read the same way.
+
+Not read yet: a part of a path compared without its `/` (such as
+`segments[0] === "kites"`), a text without a leading `/`, a comparison that a function of
+another file makes, a comparison in a callback over a list of paths (such as
+`PATHS.some((p) => pathname.startsWith(p))`), and a `Set` or a `Map` of paths.
+Next stage, not read yet: what a regular expression can match. An expression with
+a group, a choice, an optional or repeated part, a class or a wildcard, or made
+from a part that is not written, reports nothing, such as `/\/kites\/[^/]+$/`.
+Also not read: a `+` chain that begins with a template with a substitution, and an
+origin that is looked up in a list or a set instead of compared, such as
+`allowed.includes(pasted.origin)`. Not read either: a compared URL that is not
+under a name, such as `new URL(req.url)` written twice, an origin that another
+function returns, and the text a URL was made from after another step, as in
+`new URL(raw.trim())`.
+
 Stage 4 also reads tables of paths. The declaration is a `const` with one plain
 name, at the top of a file or in a function. Its value is an object literal, alone
 or as the argument of `Object.freeze`. No address has to be near it.

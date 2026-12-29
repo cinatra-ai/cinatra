@@ -1,0 +1,271 @@
+import { describe, expect, it } from "vitest";
+import { ALLOW_REL, GATE_REL, PATH_RULE_STAGE, RECORDED_REL, runCheck } from "../core-outside-system-gate.mjs";
+import { envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
+
+const rule = "connected-address-path";
+
+function check(source) {
+  const tree = {
+    "package.json": { name: "core", dependencies: {} },
+    [GATE_REL]: "// fixture",
+    [ALLOW_REL]: {
+      categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {},
+      "project-tooling-calls": [], "install-scripts": [],
+    },
+    [RECORDED_REL]: {
+      dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
+      [`${rule}-stage`]: 6, [rule]: [], "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
+    },
+    "src/app/api/flight/route.ts": "",
+    "src/app/api/kites/[id]/route.ts": "",
+    "src/app/api/kites/[id]/edit/route.ts": "",
+    "src/read.ts": source,
+  };
+  const fixture = makeFloorRepo({ base: tree, head: tree });
+  try {
+    return runCheck({ repoRoot: fixture.root, env: envWithoutBase() });
+  } finally {
+    fixture.cleanup();
+  }
+}
+
+const found = (result) =>
+  result.lines.join("\n").split("\n").map((line) => line.trim()).filter((line) => line.startsWith("+ src/read.ts"));
+
+/** The paths the rule reports in one function that has the saved address `siteUrl`. */
+const paths = (body, outside = "") =>
+  found(check(`${outside}\nfunction open(siteUrl, other) {\n${body}\n}`)).map((line) => line.split(" open ")[1]);
+
+it("is stage 6", () => expect(PATH_RULE_STAGE).toBe(6));
+
+describe("a connected address compared with a path", () => {
+  const forms = [
+    ["===", (value, path) => `return ${value} === ${path};`],
+    ["!==", (value, path) => `return ${value} !== ${path};`],
+    ["== with the path first", (value, path) => `return ${path} == ${value};`],
+    ["!=", (value, path) => `return ${value} != ${path};`],
+    ["startsWith", (value, path) => `return ${value}.startsWith(${path});`],
+    ["endsWith", (value, path) => `return ${value}.endsWith(${path});`],
+    ["includes", (value, path) => `return ${value}?.includes(${path});`],
+    ["indexOf", (value, path) => `return ${value}.indexOf(${path}) > -1;`],
+    ["lastIndexOf", (value, path) => `return ${value}.lastIndexOf(${path}) > -1;`],
+    ["split", (value, path) => `return ${value}.split(${path})[0];`],
+    ["replace", (value, path) => `return ${value}.replace(${path}, "");`],
+    ["replaceAll", (value, path) => `return ${value}.replaceAll(${path}, "");`],
+    ["a list written there", (value, path) => `return [${path}].includes(${value});`],
+    ["a case", (value, path) => `switch (${value}) {\n case ${path}:\n return 1;\n }`],
+  ];
+
+  it.each(forms)("%s: a path of the connected system fails", (_, use) => {
+    expect(paths(use("new URL(siteUrl).pathname", '"/kites/view"'))).toEqual(["/kites/view"]);
+    expect(paths(use("siteUrl", "VIEW"), 'const VIEW = "/kites/view";')).toEqual(["/kites/view"]);
+  });
+
+  it.each(forms)("%s: core's own route and another value pass", (_, use) => {
+    expect(paths(use("new URL(siteUrl).pathname", '"/api/flight"'))).toEqual([]);
+    expect(paths(use("other.pathname", '"/kites/view"'))).toEqual([]);
+  });
+
+  it.each([
+    ["a regular expression tested", "return /\\/kites\\/view/.test(new URL(siteUrl).pathname);", "/kites/view"],
+    ["exec", "return /^\\/kites$/.exec(siteUrl.toLowerCase());", "/kites"],
+    ["match", "return new URL(siteUrl).pathname.match(/\\/kites\\.php$/i);", "/kites.php"],
+    ["matchAll", "return siteUrl.matchAll(/\\/kites\\//g);", "/kites/"],
+    ["search", "return new URL(siteUrl).href.search(/\\/kites/);", "/kites"],
+    ["replace", "return siteUrl.replace(/\\/kites\\/view$/, \"\");", "/kites/view"],
+    ["split", "return siteUrl.toString().split(/\\/kites/)[0];", "/kites"],
+    ["a constant", "return VIEW.test(siteUrl);", "/kites/view"],
+    ["new RegExp", "return new RegExp(\"^\\\\/kites\\\\/view\").test(siteUrl);", "/kites/view"],
+    ["a template", "return siteUrl.startsWith(`/kites/${other}`);", "/kites/${}"],
+    ["a text that is put together", "return siteUrl.endsWith(\"/kites\" + \"/view\");", "/kites/view"],
+    ["a list in a constant", "return PAGES.includes(new URL(siteUrl).pathname);", "/kites/list"],
+  ])("%s", (_, body, path) => {
+    expect(paths(body, 'const VIEW = /\\/kites\\/view/;\nconst PAGES = ["/kites/list", "/api/flight"];')).toEqual([path]);
+  });
+
+  it.each([
+    ["no path in the expression", "return siteUrl.replace(/\\/+$/, \"\");"],
+    ["a scheme", "return /^https?:\\/\\//i.test(siteUrl);"],
+    ["a scheme as a text", "return siteUrl.startsWith(\"http://\");"],
+    ["two slashes", "return siteUrl.includes(\"//\");"],
+    ["an empty text", "return siteUrl === \"\";"],
+    ["a slash only", "return new URL(siteUrl).pathname !== \"/\";"],
+    ["another value in the expression", "return /\\/kites\\/view/.test(other.pathname);"],
+    ["the beginning of core's route", "return new URL(siteUrl).pathname.startsWith(\"/api/kites/\");"],
+    ["core's route after ^", "return /^\\/api\\/flight/.test(new URL(siteUrl).pathname);"],
+    ["the beginning of core's route after ^", "return /^\\/api\\/kites\\//.test(new URL(siteUrl).pathname);"],
+    ["a host after the scheme", "return siteUrl.replace(/^https?:\\/\\/www\\./, \"\");"],
+    ["a host in the expression", "return /^https?:\\/\\/localhost(:\\d+)?/.test(siteUrl);"],
+    ["a text that begins with a host", "return siteUrl.startsWith(\"//www.example.com\");"],
+    ["core's route with a part", "return new URL(siteUrl).pathname === \"/api/kites/7\";"],
+  ])("%s passes", (_, body) => {
+    expect(paths(body)).toEqual([]);
+  });
+
+  it.each([
+    ["a lower case path named first", "const path = new URL(siteUrl).pathname.toLowerCase(); return path.startsWith(\"/kites/\");"],
+    ["the whole URL named first", "const whole = new URL(siteUrl).href; return whole.includes(\"/kites/\");"],
+    ["href, then trimmed", "return new URL(siteUrl).href.replace(/\\/+$/, \"\").endsWith(\"/kites/\");"],
+    ["lower case, then trimmed", "return siteUrl.toLowerCase().replace(/\\/+$/, \"\").endsWith(\"/kites/\");"],
+    ["the URL as a text named first", "const whole = new URL(siteUrl).toString(); return whole.indexOf(\"/kites/\");"],
+  ])("keeps the address: %s", (_, body) => {
+    expect(paths(body)).toEqual(["/kites/"]);
+  });
+
+  it("an address compared with an address and a path is a join", () => {
+    expect(paths('return other === siteUrl + "/kites/view";')).toEqual(["/kites/view"]);
+  });
+});
+
+describe("a URL with the origin of a saved address", () => {
+  const read = (guard) => `
+    function reduce(raw, siteUrl) {
+      let pasted;
+      let site;
+      try {
+        pasted = new URL(raw);
+        site = new URL(siteUrl);
+      } catch {
+        return null;
+      }
+      ${guard}
+      return pasted.pathname.startsWith("/kites/view/") ? pasted.pathname.slice("/kites/view".length) : pasted.pathname;
+    }`;
+
+  it.each([
+    "if (pasted.origin !== site.origin) return null;",
+    "if (site.origin != pasted.origin) return null;",
+    "if (!(pasted.origin === new URL(siteUrl).origin)) return null;",
+    'if (pasted["origin"] !== site.origin) return null;',
+    "if (pasted.origin !== siteUrl) return null;",
+    "const incoming = pasted.origin; if (incoming !== new URL(siteUrl).origin) return null;",
+    "const incoming = pasted.origin; const mine = site.origin; if (mine !== incoming) return null;",
+    "const { origin } = pasted; if (origin !== site.origin) return null;",
+    "const { origin: incoming } = pasted; if (site.origin !== incoming) return null;",
+    "const first = pasted.origin; const incoming = first.toLowerCase(); if (incoming !== site.origin) return null;",
+    "let incoming; try { incoming = pasted.origin; } catch { return null; } if (incoming !== site.origin) return null;",
+    'let incoming = ""; ({ origin: incoming } = pasted); if (incoming !== site.origin) return null;',
+    "const incoming = String(pasted.origin); if (incoming !== site.origin) return null;",
+    'if ((pasted.origin ?? "") !== site.origin) return null;',
+    "if (`${pasted.origin}` !== site.origin) return null;",
+    "const url = pasted; if (url.origin !== site.origin) return null;",
+  ])("is an address of that system: %s", (guard) => {
+    expect(found(check(read(guard)))).toEqual(["+ src/read.ts:12 reduce /kites/view/"]);
+  });
+
+  it.each([
+    "",
+    "if (pasted.origin !== window.location.origin) return null;",
+    'if (pasted.origin === "null") return null;',
+    "if (pasted.host !== site.host) return null;",
+    'const incoming = pasted.origin; if (incoming === "null") return null;',
+    "const incoming = other.origin; if (incoming !== site.origin) return null;",
+  ])("is none without that comparison: %s", (guard) => {
+    expect(found(check(read(guard)))).toEqual([]);
+  });
+});
+
+it.each([
+  ["through `new URL`", "if (new URL(raw).origin !== new URL(siteUrl).origin) return null;"],
+  ["through `new URL` under a name", "const incoming = new URL(raw).origin; if (incoming !== new URL(siteUrl).origin) return null;"],
+  ["through `new URL` taken apart", "const { origin } = new URL(raw); if (origin !== new URL(siteUrl).origin) return null;"],
+  ["of the URL made from it", "const url = new URL(raw); if (url.origin !== new URL(siteUrl).origin) return null;"],
+])("a text whose origin is compared %s is an address of that system", (_, guard) => {
+  expect(paths(`const raw = other; ${guard} return raw.includes("/kites/");`)).toEqual(["/kites/"]);
+});
+
+it("a name compared with the origin and handed on by a function of the file is an address of that system", () => {
+  const outside = "function same(incoming, siteUrl) { return incoming === new URL(siteUrl).origin; }";
+  const body = 'const pasted = new URL(other); if (!same(pasted.origin, siteUrl)) return null; return pasted.pathname.startsWith("/kites/");';
+  expect(paths(body, outside)).toEqual(["/kites/"]);
+});
+
+it("the text of a URL that is assigned later is an address of that system", () => {
+  const body = 'const raw = other; let url; try { url = new URL(raw); } catch { return null; } ' +
+    'if (url.origin !== new URL(siteUrl).origin) return null; return raw.includes("/kites/");';
+  expect(paths(body)).toEqual(["/kites/"]);
+});
+
+describe("a regular expression that is plain text from start to end", () => {
+  it.each([
+    ["written there", "return /\\/kites\\/view/.test(siteUrl);", "/kites/view"],
+    ["between ^ and $", "return /^\\/kites\\/view$/.test(siteUrl);", "/kites/view"],
+    ["with an escaped dot", "return siteUrl.match(/\\/kites\\.php$/);", "/kites.php"],
+    ["from a text", 'return new RegExp("^/kites/view").test(siteUrl);', "/kites/view"],
+    ["from a template of constants", 'const BASE = "/kites"; return new RegExp(`^${BASE}/view`).test(siteUrl);', "/kites/view"],
+    ["from a joined text of constants", 'const BASE = "/kites"; return RegExp(BASE + "/view").exec(siteUrl);', "/kites/view"],
+    ["kept in a const", 'const re = new RegExp("^/kites/view"); return re.test(siteUrl);', "/kites/view"],
+  ])("a path of the connected system fails: %s", (_, body, path) => {
+    expect(paths(body)).toEqual([path]);
+  });
+
+  it.each([
+    ["core's route", "return /^\\/api\\/flight$/.test(siteUrl);"],
+    ["the beginning of core's route after ^", "return /^\\/api\\/kites\\//.test(siteUrl);"],
+    ["another value", "return /\\/kites\\/view/.test(other);"],
+    ["a text without a leading slash", "return /kites\\/view/.test(siteUrl);"],
+  ])("passes: %s", (_, body) => {
+    expect(paths(body)).toEqual([]);
+  });
+
+  // Next stage: what an expression can match is not read.
+  it.each([
+    ["a group", "return /\\/(kites)\\/view/.test(siteUrl);"],
+    ["a choice", "return /\\/kites\\/view|\\/kites\\/edit/.test(siteUrl);"],
+    ["an optional part", "return /\\/kites\\/view\\/?$/.test(siteUrl);"],
+    ["a repeated part", "return /\\/kites\\/+view/.test(siteUrl);"],
+    ["a class", "return /\\/kites\\/[^/]+/.test(siteUrl);"],
+    ["a class escape", "return /\\/kites\\/\\d/.test(siteUrl);"],
+    ["a wildcard", "return /\\/kites./.test(siteUrl);"],
+    ["a host in front", "return /^https?:\\/\\/[^/]+\\/kites\\/view/.test(siteUrl);"],
+    ["a whole address with an optional end", "return /^https?:\\/\\/[^/]+\\/api\\/kites\\/[^/]+(?:\\/edit)?$/.test(siteUrl);"],
+    ["a template with a part that is not written", "return new RegExp(`^/kites/${other}`).test(siteUrl);"],
+    ["a joined text with a part that is not written", 'return new RegExp("^/kites/" + other).test(siteUrl);'],
+  ])("is not read: %s", (_, body) => {
+    expect(paths(body)).toEqual([]);
+  });
+});
+
+describe("an origin kept under a name", () => {
+  it("a helper that joins an origin and a path name gives no origin", () => {
+    const body = 'const at = resolveUrl(new URL(siteUrl).origin, new URL(siteUrl).pathname); return at.includes("/kites/");';
+    expect(paths(body)).toEqual(["/kites/"]);
+  });
+
+  const origin = "new URL(siteUrl).origin";
+  it.each([
+    ["a const", `const at = ${origin}; return at.includes("/kites/");`],
+    ["compared as a whole", `const at = ${origin}; return at === "/kites/view";`],
+    ["taken out of the URL", 'const { origin } = new URL(siteUrl); return origin.includes("/kites/");'],
+    ["taken out under another name", 'const { origin: at } = new URL(siteUrl); return at.includes("/kites/");'],
+    ["taken out by an assignment", 'let at = ""; ({ origin: at } = new URL(siteUrl)); return at.includes("/kites/");'],
+    ["a name of a name", `const first = ${origin}; const at = first.toLowerCase(); return at.startsWith("/kites/");`],
+    ["a template of the origin", `const at = \`\${${origin}}\`; return at.includes("/kites/");`],
+    ["with a default", `const at = ${origin} ?? ""; return at.includes("/kites/");`],
+    ["with another scheme", `const at = ${origin}.replace(/^https:/, "wss:"); return at.includes("/kites/");`],
+    ["under a regular expression", `const at = ${origin}; return /\\/kites\\//.test(at);`],
+    ["a case", `const at = ${origin}; switch (at) { case "/kites/view": return 1; }`],
+    ["a list", `const at = ${origin}; return ["/kites/view"].includes(at);`],
+    ["given again from the address", 'let at = siteUrl; at = new URL(at).origin; return at.includes("/kites/");'],
+    ["through a helper", `const at = normalizeUrl(${origin}); return at.includes("/kites/");`],
+    ["through String", `const at = String(${origin}); return at.includes("/kites/");`],
+    ["made a URL again", `const at = new URL(${origin}); return at.href.includes("/kites/");`],
+    ["given to two names", `let at = ""; let first = ""; first = at = ${origin}; return first.includes("/kites/");`],
+  ])("%s passes", (_, body) => {
+    expect(paths(body)).toEqual([]);
+  });
+
+  it("an origin handed to a function of the file passes", () => {
+    const outside = 'function reads(at) { return at.includes("/kites/"); }';
+    expect(found(check(`${outside}\nfunction open(siteUrl) { return reads(${origin}); }`))).toEqual([]);
+  });
+
+  it.each([
+    ["an origin with the path name behind it", `const at = ${origin} + new URL(siteUrl).pathname; return at === "/kites/view";`, "/kites/view"],
+    ["the path name under a name", 'const at = new URL(siteUrl).pathname; return at.startsWith("/kites/");', "/kites/"],
+    ["a URL that only shares the origin", `const pasted = other; if (pasted.origin !== ${origin}) return null; return pasted.includes("/kites/");`, "/kites/"],
+  ])("%s still fails", (_, body, path) => {
+    expect(paths(body)).toEqual([path]);
+  });
+});
+
