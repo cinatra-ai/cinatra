@@ -351,8 +351,11 @@ const ONE_OFF_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z?)$
  * would read the string in the SERVER's zone (UTC), which is the bug this
  * exists to avoid.
  *
- * KNOWN LIMIT. A wall clock that a clock change leaves out or repeats is read
- * with the offset in force at that clock time in UTC, and nobody is asked.
+ * A wall clock that a clock change leaves out names no instant: NaN, as for a day
+ * that is not in the calendar.
+ *
+ * KNOWN LIMIT. A wall clock that a clock change repeats is read with the offset in
+ * force at that clock time in UTC, and nobody is asked.
  */
 export function naiveDatetimeToUtcMs(naive: unknown, timezone: string): number {
   // A server action passes on whatever the request holds.
@@ -392,6 +395,8 @@ export function naiveDatetimeToUtcMs(naive: unknown, timezone: string): number {
   const first = asUtcMs - guessed;
   const found = offsetAt(first);
   const second = asUtcMs - found;
-  return found !== guessed && offsetAt(second) === found ? second : first;
+  const instant = found !== guessed && offsetAt(second) === found ? second : first;
+  // A clock time that the change leaves out has no instant that reads back as it.
+  return instant + offsetAt(instant) === asUtcMs ? instant : NaN;
 }
 
