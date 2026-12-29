@@ -31,8 +31,8 @@ const VALID_SLOT: AgentContextSlot = {
   slotId: "offeringContext",
   acceptedArtifactExtensions: [
     "@example/buyer-profile-artifact",
-    "@cinatra-ai/marketing-strategy-artifact",
-    "@cinatra-ai/product-portfolio-artifact",
+    "@example/house-plan-artifact",
+    "@example/product-list-artifact",
   ],
   selectionMode: "interactive",
   resolutionMode: "accumulate",

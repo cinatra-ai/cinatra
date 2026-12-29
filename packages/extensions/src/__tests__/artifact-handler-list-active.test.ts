@@ -65,7 +65,7 @@ describe("artifact handler listActive (IoC reader facet)", () => {
   it("INTERSECTS registered artifacts with the visible-live manifest set by typeId-namespace", async () => {
     listArtifactsMock.mockReturnValue([
       artifactDef("@cinatra-ai/invoice-artifact:invoice"),
-      artifactDef("@cinatra-ai/contract-artifact:contract"),
+      artifactDef("@example/agreement-artifact:contract"),
       artifactDef("@cinatra-ai/not-live-artifact:thing"),
     ]);
     const result = (await handler.listActive!({
@@ -73,12 +73,12 @@ describe("artifact handler listActive (IoC reader facet)", () => {
       scope: scopeWith(),
       manifests: [
         manifest("@cinatra-ai/invoice-artifact"),
-        manifest("@cinatra-ai/contract-artifact"),
+        manifest("@example/agreement-artifact"),
       ],
     })) as Array<{ type: string }>;
     expect(result.map((d) => d.type).sort()).toEqual(
       [
-        "@cinatra-ai/contract-artifact:contract",
+        "@example/agreement-artifact:contract",
         "@cinatra-ai/invoice-artifact:invoice",
       ].sort(),
     );
@@ -161,27 +161,27 @@ describe("artifact handler listActive (IoC reader facet)", () => {
 
   it("3319 T45 (a) reports the bridge's surface of a live, visible pack as a package-level descriptor, after the object-type descriptors", async () => {
     listArtifactsMock.mockReturnValue([artifactDef("@cinatra-ai/invoice-artifact:invoice")]);
-    listSurfacesMock.mockReturnValue([surface("@cinatra-ai/linkedin-artifacts")]);
+    listSurfacesMock.mockReturnValue([surface("@example/social-note-artifacts")]);
     const result = await handler.listActive!({
       actor,
       scope: scopeWith(),
       manifests: [
         manifest("@cinatra-ai/invoice-artifact"),
-        manifest("@cinatra-ai/linkedin-artifacts"),
+        manifest("@example/social-note-artifacts"),
       ],
     });
     expect(result).toEqual([
       artifactDef("@cinatra-ai/invoice-artifact:invoice"),
       {
-        packageName: "@cinatra-ai/linkedin-artifacts",
-        artifactPack: surface("@cinatra-ai/linkedin-artifacts"),
+        packageName: "@example/social-note-artifacts",
+        artifactPack: surface("@example/social-note-artifacts"),
       },
     ]);
   });
 
   it("3319 T45 (b) does not report the surface of a pack that is not lifecycle-live", async () => {
     listArtifactsMock.mockReturnValue([]);
-    listSurfacesMock.mockReturnValue([surface("@cinatra-ai/linkedin-artifacts")]);
+    listSurfacesMock.mockReturnValue([surface("@example/social-note-artifacts")]);
     const result = await handler.listActive!({
       actor,
       scope: scopeWith(),

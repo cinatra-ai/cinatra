@@ -838,7 +838,7 @@ function agent(slotIds: string[], placed: Record<string, string>): Ref {
         packageName: "@cinatra-ai/synthetic-agent",
         contextSlots: slotIds.map((slotId) => ({
           slotId,
-          acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+          acceptedArtifactExtensions: ["@example/house-style-artifact"],
           selectionMode: "interactive",
           resolutionMode: "override",
         })),
