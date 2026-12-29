@@ -1541,6 +1541,10 @@ export const passEnv = (suite, env = process.env, readers = undefined) => ({ ...
 /** The file the run-errors reporter writes its record to (see THE RUNNER'S OWN ERRORS); set by vitest() per run. */
 export const RUN_ERRORS_VAR = "CINATRA_REQUIRED_ONLY_RUN_ERRORS";
 
+/** How long a test file is open before the reporter names it (see THE OPEN FILES). */
+const OPEN_FILES_AFTER_MS = 180_000;
+const OPEN_FILES_AFTER_VAR = "CINATRA_REQUIRED_ONLY_OPEN_FILES_AFTER_MS";
+
 /**
  * THE RUNNER'S OWN ERRORS. vitest 4.1.10's JSON reporter writes no unhandled
  * error (JsonReporter.onTestRunEnd(testModules) takes none:
@@ -1555,9 +1559,40 @@ export const RUN_ERRORS_VAR = "CINATRA_REQUIRED_ONLY_RUN_ERRORS";
  * hold a test declared with `.fails`, by the runner's own mark
  * (TestCase.options.fails, dist/chunks/reporters.d.DtoKVV2s.d.ts:339); the
  * JSON report carries no such mark (see A TEST DECLARED TO FAIL).
+ *
+ * THE OPEN FILES (cinatra#8270). The time limit of the step that runs the tests
+ * ends a silent run without a word from vitest, and no hook runs then. So the
+ * reporter prints, while the run goes on, every test file that has been open for
+ * longer than OPEN_FILES_AFTER_MS, again each minute: the names stand in the log
+ * when the limit hits. A file that only takes long is named too.
  */
 export default class RunErrorsReporter {
+  open = new Map();
+
+  onTestRunStart() {
+    const after = Number(process.env[OPEN_FILES_AFTER_VAR]) || OPEN_FILES_AFTER_MS;
+    this.timer = setInterval(() => this.printOpenFiles(after), Math.min(after, 60_000));
+    this.timer.unref();
+  }
+
+  onTestModuleQueued(testModule) {
+    this.open.set(testModule.moduleId, Date.now());
+  }
+
+  onTestModuleEnd(testModule) {
+    this.open.delete(testModule.moduleId);
+  }
+
+  printOpenFiles(after) {
+    const now = Date.now();
+    const lines = [...this.open]
+      .filter(([, since]) => now - since >= after)
+      .map(([file, since]) => `  ${relative(process.cwd(), file)} (open for ${Math.round((now - since) / 1000)} s)\n`);
+    if (lines.length) process.stdout.write(`[open test files] still running:\n${lines.join("")}`);
+  }
+
   onTestRunEnd(testModules, unhandledErrors = []) {
+    clearInterval(this.timer);
     const out = process.env[RUN_ERRORS_VAR];
     if (!out) return;
     const errors = [...unhandledErrors];
