@@ -30,6 +30,10 @@
  * always answers; starting a named agent is something the conversation's
  * assistant does, so the message has to reach it.
  *
+ * Everything said above about a message that names no assistant holds for a chat
+ * of Cinatra. In a chat that belongs to another assistant, that one takes
+ * Cinatra's place (cinatra#7877, `routeToOwnAssistant`).
+ *
  * PURE given the classification + a delivery lookup + the pre-resolved Cinatra
  * host principal (all built server-side in `./server-audience-resolver`) — so the
  * whole routing decision is unit-testable without a DB, a session, or the network.
@@ -69,6 +73,15 @@ export type RoutingBroadcastContext = {
   handleMap: Record<string, string>;
 };
 
+/** The assistant a conversation belongs to, when that is not Cinatra
+ *  (cinatra#7877). `unavailable`: the person can not use it any more. */
+export type ChatOwnAssistant =
+  | { kind: "assistant"; assistantUserId: string; handle: string; packageName: string | null }
+  /** With an id: the person may use the assistant, but not in the home of this chat. */
+  | { kind: "unavailable"; assistantUserId?: string }
+  /** The chat has no home that this person may use: nobody answers, whoever is named. */
+  | { kind: "nobody" };
+
 export type RouteDecisionInput = {
   /** The audience-scoped classification of the message's mention tokens. */
   classified: readonly MentionClassification[];
@@ -78,8 +91,10 @@ export type RouteDecisionInput = {
   /** The pre-resolved Cinatra host principal id (for host-reply attribution), or
    *  null when it is not yet seeded. */
   cinatraHostId: string | null;
-  /** Optional broadcast context (tagged participants). */
+  /** Who takes part and who is paused. Left out: nobody takes part, nobody is paused. */
   broadcastContext?: RoutingBroadcastContext;
+  /** The assistant the chat belongs to; absent or null when it is Cinatra. */
+  ownAssistant?: ChatOwnAssistant | null;
 };
 
 /** A push directive → a pending external mention (assistantUserId is what the
@@ -88,13 +103,88 @@ function pushToMention(d: { handle: string; assistantUserId: string }): Mention 
   return { handle: d.handle, assistantUserId: d.assistantUserId, offset: 0, length: 0 };
 }
 
+/** The tagged participants that are not paused, as pending mentions. */
+function activeParticipants(context: RoutingBroadcastContext | undefined): Mention[] {
+  const paused = context?.pausedParticipants ?? [];
+  return (context?.taggedAssistantUserIds ?? [])
+    .filter((id) => !paused.includes(id))
+    .map((id): Mention | null => {
+      const handle = context?.handleMap[id];
+      return handle ? { handle, assistantUserId: id, offset: 0, length: 0 } : null;
+    })
+    .filter((m): m is Mention => m !== null);
+}
+
+/** Whether Cinatra is paused in the conversation: under its principal id, or under the
+ *  legacy literal that a reply without an author is paused under. A check of the literal
+ *  alone would miss the pause of a reply that names its author. */
+function cinatraIsPaused(context: RoutingBroadcastContext | undefined, cinatraHostId: string | null): boolean {
+  const paused = context?.pausedParticipants ?? [];
+  return paused.includes(CINATRA_HANDLE) || (cinatraHostId != null && paused.includes(cinatraHostId));
+}
+
+/**
+ * A message that names no assistant, in the chat of an assistant that is not
+ * Cinatra (cinatra#7877): that assistant answers, the way it does when it is
+ * named, and so does every other participant that is not paused, each once.
+ * Cinatra answers here only when it is named.
+ */
+function routeToOwnAssistant(
+  own: ChatOwnAssistant,
+  deliveryFor: AssistantDeliveryLookup,
+  broadcastContext: RoutingBroadcastContext | undefined,
+  cinatraPaused: boolean,
+): MessageRoutingResult {
+  // The turn goes out without a name. The server looks the assistant up again
+  // and refuses the turn; nobody answers in its place.
+  if (own.kind !== "assistant") return { shouldCallLlm: true };
+
+  const others = activeParticipants(broadcastContext).filter(
+    (m) => m.assistantUserId !== own.assistantUserId,
+  );
+  const broadcast = others.length > 0 ? { isBroadcast: true } : {};
+  if (broadcastContext?.pausedParticipants.includes(own.assistantUserId)) {
+    return {
+      shouldCallLlm: false,
+      isBroadcast: true,
+      ...(others.length > 0 ? { externalMentions: others } : {}),
+    };
+  }
+  const mention = pushToMention(own);
+  if ((deliveryFor(own) ?? "host-runtime") !== "host-runtime") {
+    return {
+      shouldCallLlm: false,
+      activeHandle: own.handle,
+      externalMentions: [mention, ...others],
+      ...broadcast,
+      hostMayStepIn: !cinatraPaused,
+    };
+  }
+  return {
+    shouldCallLlm: true,
+    activeHandle: own.handle,
+    chatEndpoint: HOST_RUNTIME_ENDPOINT,
+    hostRuntimeMention: mention,
+    ...(others.length > 0 ? { externalMentions: others } : {}),
+    ...broadcast,
+  };
+}
+
 /**
  * Decide the routing for one message. See the module header for the invariants.
  * Pure.
  */
 export function decideMessageRouting(input: RouteDecisionInput): MessageRoutingResult {
-  const { classified, deliveryFor, cinatraHostId, broadcastContext } = input;
+  const { classified, deliveryFor, cinatraHostId, broadcastContext, ownAssistant } = input;
   const assistants = assistantMentions(classified);
+  const cinatraPaused = cinatraIsPaused(broadcastContext, cinatraHostId);
+
+  // Named or not, the assistant of a chat that this person may not use does not answer.
+  // The turn goes out without a name, and the server refuses it: nobody is told.
+  if (ownAssistant?.kind === "nobody") return { shouldCallLlm: true };
+  if (ownAssistant?.kind === "unavailable" && assistants.some((a) => a.assistantUserId === ownAssistant.assistantUserId)) {
+    return { shouldCallLlm: true };
+  }
 
   if (assistants.length > 0) {
     // @cinatra is the host default, NOT a planner directive — split it out so the
@@ -154,6 +244,8 @@ export function decideMessageRouting(input: RouteDecisionInput): MessageRoutingR
         activeHandle: pushMentions[pushMentions.length - 1]?.handle ?? CINATRA_HANDLE,
         ...(pushMentions.length > 0 ? { externalMentions: pushMentions } : {}),
         ...(cinatra.assistantUserId ? { hostAssistantUserId: cinatra.assistantUserId } : {}),
+        // Without a name the server would take the assistant of the chat.
+        ...(ownAssistant ? { hostSelector: CINATRA_HANDLE } : {}),
       };
     }
 
@@ -167,30 +259,17 @@ export function decideMessageRouting(input: RouteDecisionInput): MessageRoutingR
     };
   }
 
-  // No in-audience assistant mention.
+  // No in-audience assistant mention: the chat's own assistant answers.
+  if (ownAssistant) return routeToOwnAssistant(ownAssistant, deliveryFor, broadcastContext, cinatraPaused);
+
   const tagged = broadcastContext?.taggedAssistantUserIds ?? [];
-  const paused = broadcastContext?.pausedParticipants ?? [];
-  const handleMap = broadcastContext?.handleMap ?? {};
 
   if (tagged.length > 0) {
     // Broadcast: fire every non-paused tagged assistant; Cinatra also replies
     // unless paused. Unchanged from the retired broadcast branch (the
     // silent-reply-bug fix: an explicit human/unresolved mention still honors
     // pausedParticipants + taggedAssistantUserIds).
-    const activeExternalIds = tagged.filter((id) => !paused.includes(id));
-    const externalMentions: Mention[] = activeExternalIds
-      .map((id): Mention | null => {
-        const handle = handleMap[id];
-        return handle ? { handle, assistantUserId: id, offset: 0, length: 0 } : null;
-      })
-      .filter((m): m is Mention => m !== null);
-    // The host is paused when the client listed EITHER its principal id (an
-    // attributed host reply: `message.authorUserId` = cinatraHostId) OR the legacy
-    // literal sentinel (an unattributed host reply falls back to "cinatra"). A
-    // sentinel-only check would miss the principal-keyed pause — the same
-    // identify-the-host-by-principal class as the mention split above.
-    const cinatraPaused =
-      paused.includes(CINATRA_HANDLE) || (cinatraHostId != null && paused.includes(cinatraHostId));
+    const externalMentions = activeParticipants(broadcastContext);
     const hostId = cinatraPaused ? null : cinatraHostId;
     return {
       shouldCallLlm: !cinatraPaused,

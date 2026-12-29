@@ -57,7 +57,8 @@ import {
 import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as ThreadSummary } from "./types";
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
-import { editAndResend as runEditAndResend, isEditedAway } from "./message-edit-flow";
+import { editAndResend as runEditAndResend, isEditedAway, nobodyAnswered } from "./message-edit-flow";
+import { whoContinues } from "./continue-turn";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
   saveChatThreadInOrder,
@@ -74,6 +75,7 @@ import {
   attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
+  turnSelector,
 } from "./chat-routing";
 import { useConversationOnPage } from "./conversation-on-page";
 import { useChatUrlSync, useHeldChatTranscript } from "./chat-client-url"; // cinatra#1878 W3 /chat URL sync (push/restore/adopt/seed)
@@ -731,8 +733,19 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       const confirmMsg: Message = { id: generateId(), role: "assistant", content: label };
       const updatedMessages = [...messages, confirmMsg];
       setMessages(threadId, updatedMessages);
-      await streamResponse(updatedMessages);
+      await continueTurn(updatedMessages, threadId);
     }
+  }
+
+  /** Who takes part in the conversation and who is paused in it, for every question who answers. */
+  const participants = () => ({ taggedAssistantUserIds, pausedParticipants, handleMap: Object.fromEntries(assistantHandleMap) });
+
+  // A turn the page starts itself (./continue-turn), unless an edit took its last message away meanwhile (cinatra#8188).
+  async function continueTurn(contextMessages: Message[], threadId: string | null) {
+    const next = await whoContinues(threadId, participants(), chatTurnContainer(threadId));
+    if (activeThreadIdRef.current !== threadId || next.kind === "none" || isEditedAway(contextMessages[contextMessages.length - 1].id)) return;
+    if (next.kind === "unknown") setMessages(threadId, (prev) => [...prev, nobodyAnswered()]);
+    else await streamResponse(contextMessages, next.named, undefined, next.authorUserId, next.named, undefined, undefined, threadId);
   }
 
   async function activateResource(resourceType: string, resourceId: string) {
@@ -755,7 +768,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     const confirmMsg: Message = { id: generateId(), role: "assistant", content: successMessage };
     const updatedMessages = [...messages, confirmMsg];
     setMessages(threadId, updatedMessages);
-    await streamResponse(updatedMessages);
+    await continueTurn(updatedMessages, threadId);
   }
 
   // EDIT AND RESEND — the flow lives in ./message-edit-flow (the truncation
@@ -780,11 +793,20 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         activeAssistantHandle,
         setActiveAssistantHandle,
         taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
+        chatTurnContainer, tagAssistants, showWaitingFor,
       },
       messageId,
       newContent,
     );
   }
+
+  /** The sign that an outside assistant is waited for: until an answer arrives, or for the time after which `onSilence` runs. */
+  function showWaitingFor(handle: string, onSilence?: () => void) {
+    setPendingExternalHandle(handle);
+    if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
+    externalReplyTimerRef.current = window.setTimeout(() => { externalReplyTimerRef.current = null; onSilence?.(); setPendingExternalHandle(null); }, EXTERNAL_TAKEOVER_MS);
+  }
+  const tagAssistants = (ids: string[]) => { if (ids.length > 0) setTaggedAssistantUserIds((prev) => Array.from(new Set([...prev, ...ids]))); };
 
   async function sendMessage(text: string) {
     const trimmed = text.trim();
@@ -954,11 +976,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       trimmed,
       threadId,
       activeAssistantHandle,
-      {
-        taggedAssistantUserIds,
-        pausedParticipants,
-        handleMap: Object.fromEntries(assistantHandleMap),
-      },
+      participants(),
+      chatTurnContainer(threadId),
     );
     // The answer is for this message in this conversation only (cinatra#8188): the
     // reader may have opened another one, in this page or in one built after it, or
@@ -972,10 +991,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // First @mention opens directly in Slack mode (mirror the cold-load
       // suppression pattern — no "switching" animation).
       if (baseMessages.length === 0) prevIsSlackModeRef.current = true;
-      setTaggedAssistantUserIds((prev) => {
-        const merged = new Set([...prev, ...newlyTaggedIds]);
-        return Array.from(merged);
-      });
+      tagAssistants(newlyTaggedIds);
     }
     const nextActiveHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
     if (routing.activeHandle !== undefined) setActiveAssistantHandle(nextActiveHandle);
@@ -985,30 +1001,23 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     const plan = resolveDispatchPlan(routing, nextActiveHandle);
 
-    if (plan.kind === "none") {
-      // Broadcast fired to external assistants but Cinatra is paused — nothing more to do locally.
-      return;
-    }
+    if (plan.kind === "none") return; // Broadcast fired to external assistants but Cinatra is paused — nothing more to do locally.
 
     if (plan.kind === "wait-external") {
       // Only external assistants are active — show waiting indicator.
-      setPendingExternalHandle(plan.handle);
-      if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
-      externalReplyTimerRef.current = window.setTimeout(() => {
-        externalReplyTimerRef.current = null;
+      showWaitingFor(plan.handle, () => {
         // Cinatra takeover — launch the stream FIRST so beginStream() registers the
         // abort controller in the same render batch that clears pendingExternalHandle
         // (removes the visible gap before the cinatra thinking indicator).
-        if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
-        setPendingExternalHandle(null);
-      }, EXTERNAL_TAKEOVER_MS);
+        if (!isGone() && routing.hostMayStepIn !== false) void streamResponse(currentMessages, "cinatra", undefined, undefined, "cinatra", undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
+      });
       return;
     }
 
     // plan.kind === "stream". The producer selector: a declared host-runtime
     // assistant runs AS its own principal (canonical handle drives the endpoint);
-    // @cinatra/default carry NO selector (undefined ⇒ byte-identical runChatTurn).
-    const streamSelector = routing.hostRuntimeMention?.handle;
+    // no selector ⇒ the server takes the assistant of the chat, Cinatra if it has none.
+    const streamSelector = turnSelector(routing);
     if (isSlackMode) {
       // Slack mode: fire-and-forget so sendMessage returns immediately. streamResponse
       // is non-throwing (internal try/catch writes errors into the assistant message),

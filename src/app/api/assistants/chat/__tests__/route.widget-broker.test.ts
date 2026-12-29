@@ -94,6 +94,12 @@ vi.mock("@/lib/widget-user-auth", () => ({
 vi.mock("@/lib/widget-auth-audit", () => ({
   emitWidgetAuthAudit: (...a: unknown[]) => emitWidgetAuthAudit(...a),
 }));
+// The cookie path asks the stored conversation whose chat it is (cinatra#7877);
+// none is stored here.
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  ...((await importOriginal()) as typeof import("@/lib/assistant-thread-store")),
+  getAssistantThread: () => null,
+}));
 vi.mock("@/lib/assistant-registry-reader", () => ({
   isBuiltinAssistantByPackage: (...a: unknown[]) => isBuiltinAssistantByPackage(...a),
 }));

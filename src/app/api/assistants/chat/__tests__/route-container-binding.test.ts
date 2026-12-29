@@ -21,6 +21,7 @@ const runChatTurn = vi.fn();
 const readChatThreadOwnershipById = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
+const listPausedParticipants = vi.fn((_id: string): string[] => []);
 const bindThreadContainerIfUnbound = vi.fn();
 const appendAssistantTurn = vi.fn();
 const updateAssistantTurn = vi.fn();
@@ -62,6 +63,11 @@ vi.mock("@/lib/assistant-runtime/runtime", () => ({
 }));
 vi.mock("@/lib/assistant-selector-audience", () => ({
   isSelectedAssistantVisible: (...a: unknown[]) => isSelectedAssistantVisible(...a),
+  // The same visible registry the container gate reads below.
+  findVisibleAssistantByPackage: async (packageName: string) =>
+    ((await readVisibleRegistry()) as AssistantRegistryEntry[]).find(
+      (e) => e.packageName === packageName,
+    ) ?? null,
   sessionSelectorCaller: (userId: string, orgId: string | null, platformRole: string) => ({
     userId,
     orgId: orgId ?? "",
@@ -77,9 +83,14 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: () => false,
 }));
-vi.mock("@/lib/assistant-thread-store", () => ({
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  // The REAL reading of whether a stored conversation takes the container.
+  classifyThreadContainerBind: (
+    (await importOriginal()) as typeof import("@/lib/assistant-thread-store")
+  ).classifyThreadContainerBind,
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
+  listPausedParticipants: (id: string) => listPausedParticipants(id),
   bindThreadContainerIfUnbound: (...a: unknown[]) => bindThreadContainerIfUnbound(...a),
   // cinatra#2815 S3: the set-once scope freeze the harness runs beside the
   // bind, for a row this request did not create. Inert here; this suite is
@@ -161,6 +172,7 @@ const turn = { threadId: THREAD_ID, messages: [{ role: "user" as const, content:
 
 beforeEach(() => {
   vi.clearAllMocks();
+  listPausedParticipants.mockReturnValue([]);
   getAuthSession.mockResolvedValue({
     user: { id: "user-1" },
     session: { activeOrganizationId: "org-1" },
@@ -182,6 +194,17 @@ beforeEach(() => {
   ]);
   authorizeInstance.mockResolvedValue(true);
   runChatTurn.mockImplementation(async (args: { send: (e: string, d: unknown) => void }) => {
+    args.send("done", {});
+  });
+  // The assistant of the chat answers a turn that names nobody.
+  resolveAssistantHandles.mockImplementation(async (handles: string[]) =>
+    new Map(handles.map((h) => [h, `au-${h}`])));
+  isSelectedAssistantVisible.mockResolvedValue(true);
+  resolveAssistantRuntimeConfigByPrincipal.mockImplementation(async (who: { assistantUserId: string }) => ({
+    ok: true,
+    runtimeConfig: { answersAs: who.assistantUserId },
+  }));
+  runAssistantTurn.mockImplementation(async (_c: unknown, args: { send: (e: string, d: unknown) => void }) => {
     args.send("done", {});
   });
 });
@@ -339,5 +362,158 @@ describe("the create arm does not double-write", () => {
       { assistantPackage: LOCAL, instanceId: null },
       { userId: "user-1", orgId: "org-1" },
     );
+  });
+});
+
+// WHO ANSWERS (cinatra#7877). The container above is the chat's home; a turn
+// that names nobody is answered by the assistant that lives there.
+describe("the assistant that answers a turn", () => {
+  const own = entry({ packageName: LOCAL, assistantUserId: "au-helper", handle: "helper" });
+  const stored = (over: Record<string, unknown>) =>
+    getAssistantThread.mockReturnValue({
+      id: THREAD_ID, ownerUserId: "user-1", orgId: "org-1", teamId: null, assistantPackage: null, instanceId: null, ...over,
+    });
+  const answeredBy = () => (runAssistantTurn.mock.calls[0]?.[0] as { answersAs?: string } | undefined)?.answersAs;
+
+  beforeEach(() => {
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true }), own]);
+  });
+
+  it("is the one the new chat was opened with, when nobody is named", async () => {
+    // red-first-expect: expected undefined to be 'au-helper'
+    await run({ ...turn, chatContainer: { assistantPackage: LOCAL } });
+    expect(answeredBy()).toBe("au-helper");
+    expect(runAssistantTurn).toHaveBeenCalledTimes(1);
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  it("is the STORED one, whatever chat the request names", async () => {
+    stored({ assistantPackage: LOCAL });
+    await run(turn);
+    expect(answeredBy()).toBe("au-helper");
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: stays Cinatra in a stored chat of Cinatra
+  it("stays Cinatra in a stored chat of Cinatra, although the request names another chat", async () => {
+    stored({ assistantPackage: DEFAULT_ASSISTANT_PACKAGE });
+    await run({ ...turn, chatContainer: { assistantPackage: LOCAL } });
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+  });
+
+  it("is nobody while the assistant of the chat is paused there, unless the turn names it", async () => {
+    stored({ assistantPackage: LOCAL });
+    listPausedParticipants.mockReturnValue(["au-helper"]);
+    // red-first-expect: expected 200 to be 404
+    expect((await run(turn)).status).toBe(404);
+    expect(runChatTurn).not.toHaveBeenCalled();
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect((await run({ ...turn, assistant: "helper" })).status).toBe(200);
+    expect(answeredBy()).toBe("au-helper");
+  });
+
+  it("is Cinatra when it is named in the chat of another assistant", async () => {
+    resolveAssistantHandles.mockResolvedValue(new Map());
+    stored({ assistantPackage: LOCAL });
+    const res = await run({ ...turn, assistant: "cinatra" });
+    expect(res.status).toBe(200);
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+  });
+
+  it("is the named one for that turn, and the chat's own again for the next", async () => {
+    stored({ assistantPackage: LOCAL });
+    await run({ ...turn, assistant: "second" });
+    expect(answeredBy()).toBe("au-second");
+    runAssistantTurn.mockClear();
+    await run(turn);
+    expect(answeredBy()).toBe("au-helper");
+  });
+
+  // The page sends the home of the chat with every turn, also when this person
+  // cannot use that assistant any more.
+  it("is Cinatra when it is named in a stored chat whose own assistant is not available any more", async () => {
+    // red-first-expect: expected 404 to be 200
+    stored({ assistantPackage: LOCAL });
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);
+    const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL }, assistant: "cinatra" });
+    expect(res.status).toBe(200);
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["nobody is named in that chat", { assistantPackage: LOCAL }, {}],
+    ["the stored chat has no assistant yet", {}, { assistant: "cinatra" }],
+    ["the chat is new", null, { assistant: "cinatra" }],
+  ])("is nobody when the chat asserts an assistant that is not available and %s", async (_when, over, named) => {
+    if (over) stored(over);
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);
+    const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL }, ...named });
+    expect(res.status).toBe(404);
+    expect(runChatTurn).not.toHaveBeenCalled();
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  // The assistant is one that this person may use, the site of the chat is not.
+  describe("in a stored chat whose site this person may not use any more", () => {
+    const site = { assistantPackage: REMOTE, instanceId: "site-1" };
+    beforeEach(() => {
+      stored(site);
+      authorizeInstance.mockResolvedValue(false);
+      readVisibleRegistry.mockResolvedValue([
+        entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true }), own,
+        entry({ packageName: REMOTE, assistantUserId: "au-site", handle: "site", launch: { kind: "remote", targetProvider: "wordpress" } }),
+      ]);
+    });
+
+    it.each([
+      ["the message names nobody", { chatContainer: site }],
+      ["the page sends the assistant of the chat as the one that answers", { chatContainer: site, assistant: "site" }],
+      ["the request names no chat", {}],
+      ["the request names another chat", { chatContainer: { assistantPackage: LOCAL } }],
+    ])("is nobody when %s", async (_when, over) => {
+      // red-first-expect: expected 200 to be 404
+      const res = await run({ ...turn, ...over });
+      expect(res.status).toBe(404);
+      expect(runChatTurn).not.toHaveBeenCalled();
+      expect(runAssistantTurn).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+    });
+
+    it("is another assistant that the message names, and the chat keeps its home", async () => {
+      const res = await run({ ...turn, chatContainer: site, assistant: "helper" });
+      expect(res.status).toBe(200);
+      expect(answeredBy()).toBe("au-helper");
+      expect(bindThreadContainerIfUnbound.mock.calls.every((call) => (call[1] as { assistantPackage: string }).assistantPackage === REMOTE)).toBe(true);
+    });
+  });
+
+  it.each([
+    ["a team", { teamId: "team-1" }],
+    ["another organization", { orgId: "org-2" }],
+  ])("is Cinatra in a stored chat of %s, whatever assistant the page names as its home", async (_whose, over) => {
+    // red-first-expect: expected 404 to be 200
+    stored(over);
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);
+    const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL } });
+    expect(res.status).toBe(200);
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(bindThreadContainerIfUnbound.mock.calls.some((call) => (call[1] as { assistantPackage: string }).assistantPackage === LOCAL)).toBe(false);
+  });
+
+  it("is nobody when the assistant of the chat is not available: the turn is refused", async () => {
+    stored({ assistantPackage: LOCAL });
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);
+    const res = await run(turn);
+    expect(res.status).toBe(404);
+    expect(runChatTurn).not.toHaveBeenCalled();
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(appendAssistantTurn).not.toHaveBeenCalled();
   });
 });
