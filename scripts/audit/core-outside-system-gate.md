@@ -204,8 +204,9 @@ The examples assume core serves only `/api/a2a`.
 Stage 6 also reads comparisons of an address with a path, in one file. An address
 here is what the list above describes, and for a comparison also an address behind
 `href`, `toString()`, `toLowerCase()` or `toUpperCase()`, directly or through a
-name of the file. A text or a run that starts with `//` names a host and is no
-path.
+name of the file. What starts with `//`, put together from its written parts,
+names a host and is no path. An empty text in front of an address or beside it
+changes nothing.
 
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
@@ -216,11 +217,14 @@ path.
 | I | A regular expression used on an address (`test`, `exec`, `match`, `matchAll`, `search`, `replace`, `replaceAll`, `split`): written there, made with `RegExp` from a text, a template or a `+` chain, or kept in a `const`. | `/\/kites\/view$/.test(siteUrl)` | `siteUrl.replace(/\/+$/, "")` |
 
 In E to H the text is a literal, a template that starts with a text, a `+` chain
-that starts with a text, or a plain name of a `const` with a written text. In I an
+that starts with a text, or a plain name of a `const` with a written text. A text,
+a template or a `+` chain of written texts, also of `const`s that hold one, is
+written: compared, or a substitution of a compared template, it is read as its
+text, such as `` `/kites/${"view"}` ``. The joins of A to C do not put it together. In I an
 expression is read only when its path is plain text from start to end: letters,
 digits, `_`, `~`, `%`, `-`, `/` and an escaped `/`, `.`, `-`, `_` or `~`, after an
 optional `^` and in front of an optional `$`. A `RegExp` made from a template or a
-`+` chain is read when every part is a written text or the text of a `const`. A
+`+` chain is read when all of it is written. A
 path that core serves passes. With `startsWith`, and in a regular expression right
 after `^`, the beginning of a route that core serves passes too.
 
@@ -242,7 +246,8 @@ another file makes, a comparison in a callback over a list of paths (such as
 Next stage, not read yet: what a regular expression can match. An expression with
 a group, a choice, an optional or repeated part, a class or a wildcard, or made
 from a part that is not written, reports nothing, such as `/\/kites\/[^/]+$/`.
-Also not read: a `+` chain that begins with a template with a substitution, and an
+Also not read: a `+` chain that begins with a template with a substitution and
+holds a value that is not written, and an
 origin that is looked up in a list or a set instead of compared, such as
 `allowed.includes(pasted.origin)`. Not read either: a compared URL that is not
 under a name, such as `new URL(req.url)` written twice, an origin that another
@@ -255,7 +260,7 @@ or as the argument of `Object.freeze`. No address has to be near it.
 
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
-| D | Each `key: value` property with a text as its value, also in an object literal that is such a value. The key does not matter. | `const PAGES = { kite: { open: "/kites/view" } }` | `const PAGES = { open: "/api/a2a" }` |
+| D | Each `key: value` property with a written text as its value, also in an object literal that is such a value. The key does not matter. | `const PAGES = { kite: { open: "/kites/view" } }` | `const PAGES = { open: "/api/a2a" }` |
 | D, core's own path | A path that a page or route file under `src/app` serves, or that is the beginning of such a route, passes. | `{ open: "/api/kites" }` | `{ open: "/api/a2a" }`, and `{ base: "/api/v1" }` when a route is below it |
 | D, other texts | The text starts with `/`, has no white space and has at least two path segments. A text below a top folder of a file system is a file path (see below); `.` and `..` are resolved first. | `{ open: "/kites/view?id=1" }` | `{ open: "/kites" }`, `{ out: "/tmp/kites/view" }` |
 
@@ -314,10 +319,6 @@ that core does not serve.
 ### Not read, next stage
 
 - `new URL(address, base)` with a second argument as an address.
-- Every comparison: of a path name or an address with a path (`===`, `startsWith`, `endsWith`,
-  `includes`), of two origins, a `case` of a `switch`, and a regular expression. One regular
-  expression on main cuts `/mcp` from the end of a path name
-  (`src/lib/external-mcp-registry.ts`).
 - A path in a plain constant that no address is near. Three such constants on main hold
   the path of the WordPress adapter's server, `/mcp/mcp-adapter-default-server`:
   `DEFAULT_SERVER_REST_PATH` (`src/lib/connector-instance-server-store.ts`),
@@ -325,13 +326,13 @@ that core does not serve.
   (`src/lib/connector-instance-site-inventory-contract.ts`) and `WP_MCP_ADAPTER_ROUTE`
   (`src/lib/wordpress-mcp-connection.ts`). Paths of core's own services stand in the
   same form, so the form alone does not tell them apart.
-- `href`, `toString()` and other URL parts such as `hostname`, also an address that is
+- In a join, `href`, `toString()` and other URL parts such as `hostname`, also an address that is
   put together from `protocol` and `host`.
 - A choice between two values before the path, such as `url.pathname === "/" ? "" : url.pathname`.
 - Uses of a constant made by appending a path, query, fragment or suffix to
   an address with `+` or a template. This includes uses through a helper.
 - Tagged templates.
-- A `+` chain beginning with a template that holds substitutions and text, in any position.
+- In a join, a `+` chain beginning with a template that holds substitutions and text, in any position.
 - The operands of a right-side addition as part of the outer path.
 - The contents of substitutions after the address in A, or in path templates in B and C.
 - `new globalThis.URL` or any constructor expression other than the identifier
@@ -362,13 +363,6 @@ that core does not serve.
 - Declarations in other files, a path in an imported constant included.
 - Address names outside the three listed above, such as those that a record type or a
   database table declares.
-
-These paths remain in core. They stand in comparisons, so this stage does not find them.
-
-| File | Function | Path |
-|---|---|---|
-| `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
-| `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/index.php` |
 
 ## Repository scripts (`fixed-outside-host-in-script`)
 

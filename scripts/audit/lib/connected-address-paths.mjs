@@ -72,6 +72,26 @@ const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.P
 // A template that holds values only, no text.
 const valuesOnly = (e) => ts.isTemplateExpression(e) && !e.head.text && e.templateSpans.every((s) => !s.literal.text);
 
+/**
+ * The text an expression stands for when all of it is written: a text, or a template
+ * or a `+` chain of written texts, also under names that `constantValue` gives one.
+ */
+function writtenText(expr, unwrap, constantValue, held = new Set()) {
+  const e = expr && unwrap(expr);
+  if (!e) return;
+  if (ts.isIdentifier(e)) {
+    const value = constantValue(e);
+    if (!value || held.has(value)) return; // Stop cycles.
+    return writtenText(value, unwrap, constantValue, new Set(held).add(value));
+  }
+  const read = (part) => writtenText(part, unwrap, constantValue, held);
+  let parts;
+  if (ts.isTemplateExpression(e)) parts = [e.head.text, ...e.templateSpans.flatMap((s) => [read(s.expression), s.literal.text])];
+  else if (addition(e)) parts = [read(e.left), read(e.right)];
+  else return literal(e);
+  if (parts.every((part) => part !== undefined)) return parts.join("");
+}
+
 const isConst = (decl) => ts.isVariableDeclarationList(decl.parent) &&
   (decl.parent.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const;
 
@@ -102,6 +122,9 @@ function addressReader(sf, unwrap, keeping = joined) {
   const known = new Set();
   let seen = new Set();
   const symbolOf = (id) => checker.getSymbolAtLocation(id);
+  /** The values a template of values only, or a `+` chain, holds. An empty text adds nothing. */
+  const summed = (e) => (addition(e) ? [e.left, e.right] : e.templateSpans.map((s) => s.expression))
+    .filter((value) => literal(unwrap(value)) !== "");
 
   /** The names that `({ a, b: c, d = e } = value)` sets, each with a value. */
   function* taken(pattern, value) {
@@ -176,7 +199,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     const e = bare(expr, unwrap);
     if (!e) return;
     if (nameOf(e, unwrap) === "origin") return yield* holders(e.expression, names);
-    if (valuesOnly(e) && e.templateSpans.length === 1) return yield* originSources(e.templateSpans[0].expression, names);
+    if ((addition(e) || valuesOnly(e)) && summed(e).length === 1) return yield* originSources(summed(e)[0], names);
     if (ts.isBinaryExpression(e)) {
       if (e.operatorToken.kind === K.EqualsToken) return yield* originSources(e.right, names);
       if ([K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) yield* originSources(e.left, names);
@@ -249,12 +272,15 @@ function addressReader(sf, unwrap, keeping = joined) {
     const e = unwrap(expr);
     if (!e) return false;
     if (ts.isIdentifier(e)) return fields.has(e.text) || followed(e);
+    if (addition(e) || valuesOnly(e)) {
+      const values = summed(e);
+      return values.length > 0 && values.every(isAddress);
+    }
     if (ts.isBinaryExpression(e)) {
       if ([K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) return isAddress(e.left);
       if (e.operatorToken.kind === K.EqualsToken) return isAddress(e.right); // a = b = address
-      return addition(e) && isAddress(e.left) && isAddress(e.right);
+      return false;
     }
-    if (valuesOnly(e)) return e.templateSpans.every((s) => isAddress(s.expression));
     if (ts.isNewExpression(e)) {
       const made = unwrap(e.expression);
       return ts.isIdentifier(made) && made.text === "URL" && e.arguments?.length === 1 && isAddress(e.arguments[0]);
@@ -281,7 +307,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     const e = expr && bare(expr, unwrap);
     if (!e) return false;
     if (nameOf(e, unwrap) === "origin") return true;
-    if (valuesOnly(e)) return e.templateSpans.length === 1 && isOrigin(e.templateSpans[0].expression, names);
+    if (addition(e) || valuesOnly(e)) return summed(e).length === 1 && isOrigin(summed(e)[0], names);
     if (ts.isBinaryExpression(e)) {
       if (e.operatorToken.kind === K.EqualsToken) return isOrigin(e.right, names); // a = b = origin
       return [K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind) && isOrigin(e.left, names);
@@ -330,6 +356,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     isOrigin,
     constantValue,
     constantText: (expr) => literal(constantValue(expr)),
+    written: (expr) => writtenText(expr, unwrap, constantValue),
   };
 }
 
@@ -347,10 +374,10 @@ function operands(e, unwrap, leftSpine) {
   return parts.reverse();
 }
 
-function pieces(e, constantText) {
-  if (!ts.isTemplateExpression(e)) return [literal(e) ?? constantText(e) ?? e];
+function pieces(e, textOf) {
+  if (!ts.isTemplateExpression(e)) return [literal(e) ?? textOf(e) ?? e];
   const parts = [e.head.text];
-  for (const span of e.templateSpans) parts.push(constantText(span.expression) ?? span.expression, span.literal.text);
+  for (const span of e.templateSpans) parts.push(textOf(span.expression) ?? span.expression, span.literal.text);
   return parts;
 }
 
@@ -384,18 +411,6 @@ function regexPaths(source) {
   return text?.startsWith("/") ? [{ parts: [text], beginning: read[1] === "^" }] : [];
 }
 
-/** The text a `RegExp` is made from, when all of it is written: whole, or a template or a `+` chain of texts and constants. */
-function madeFrom(expr, unwrap, constantValue) {
-  const e = constantValue(expr) ?? expr;
-  const written = literal(e);
-  if (written !== undefined) return written;
-  const constantText = (part) => literal(constantValue(part));
-  const flat = (x) => (addition(x) ? [...flat(unwrap(x.left)), ...flat(unwrap(x.right))] : pieces(x, constantText));
-  if (!ts.isTemplateExpression(e) && !addition(e)) return;
-  const parts = flat(e);
-  return parts.every((part) => typeof part === "string") ? parts.join("") : undefined;
-}
-
 /** The source of a regular expression written there, built with `RegExp` or kept in a `const`. */
 function regexSource(expr, unwrap, constantValue) {
   let e = unwrap(expr);
@@ -404,7 +419,7 @@ function regexSource(expr, unwrap, constantValue) {
   if (e.kind === K.RegularExpressionLiteral) return e.text.slice(1, e.text.lastIndexOf("/"));
   if ((ts.isNewExpression(e) || ts.isCallExpression(e)) && ts.isIdentifier(e.expression) && e.expression.text === "RegExp") {
     const first = e.arguments?.[0] && unwrap(e.arguments[0]);
-    return first && madeFrom(first, unwrap, constantValue);
+    return first && writtenText(first, unwrap, constantValue);
   }
 }
 
@@ -474,7 +489,7 @@ function tablePaths(n, unwrap) {
       for (const p of e.properties) if (ts.isPropertyAssignment(p)) read(p.initializer);
       return;
     }
-    const text = literal(e);
+    const text = writtenText(e, unwrap, () => undefined);
     if (!text?.startsWith("/") || /\s/.test(text)) return;
     const path = pathname(text, false);
     if (path && !FILE_FOLDERS.has(segments(path)[0]) && segments(path).length > 1) found.push([e, n.name.text, path]);
@@ -488,12 +503,13 @@ function tablePaths(n, unwrap) {
 }
 
 export function readPaths(sf, serves, unwrap, enclosingName) {
-  const { savedAddress, constantText, constantValue } = addressReader(sf, unwrap);
+  const { savedAddress, constantText, constantValue, written } = addressReader(sf, unwrap);
   const { savedAddress: comparedAddress, isOrigin } = addressReader(sf, unwrap, compared);
   const read = (e) => pieces(e, constantText);
+  const empty = (part) => part === "" || (typeof part !== "string" && literal(unwrap(part)) === "");
   /** What follows the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`. */
   function afterAddress(parts) {
-    const at = parts.findIndex((part) => part !== "" && (typeof part === "string" || !savedAddress(part)));
+    const at = parts.findIndex((part) => !empty(part) && (typeof part === "string" || !savedAddress(part)));
     return at < 0 ? [] : parts.slice(at);
   }
   const findings = [];
@@ -503,14 +519,26 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
     findings.push({ file: sf.fileName, line, name, path });
   }
+  /** Does the join of these parts begin with an address? Empty texts in front add nothing. */
+  function beginsWithAddress(parts) {
+    const first = parts.find((part) => !empty(part));
+    return first !== undefined && typeof first !== "string" && savedAddress(first);
+  }
   /** The paths a value is compared with, each with whether it only has to begin the value. */
   function comparedPaths(against) {
     // What starts with `//` names a host, as in `https://www.`, and no path.
-    const pathOf = (parts) => (typeof parts[0] === "string" && parts[0].startsWith("//") ? undefined : readPath(parts, true));
+    const pathOf = (parts) => {
+      const at = parts.findIndex((part) => typeof part !== "string");
+      return parts.slice(0, at < 0 ? parts.length : at).join("").startsWith("//") ? undefined : readPath(parts, true);
+    };
     if ("regex" in against) {
       return regexPaths(against.regex).map(({ parts, beginning }) => [pathOf(parts), beginning]);
     }
-    const parts = operands(unwrap(against.text), unwrap, new WeakSet()).flatMap(read);
+    // A compared text is read with every part that is written, as one text where all of it is.
+    const whole = written(against.text);
+    const parts = whole === undefined
+      ? operands(unwrap(against.text), unwrap, new WeakSet()).flatMap((e) => pieces(e, written))
+      : [whole];
     return [[pathOf(parts), against.beginning]];
   }
   walk(sf, (n) => {
@@ -523,14 +551,14 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
       }
     }
     for (const [text, name, path] of tablePaths(n, unwrap)) if (!serves(path, true)) report(text, path, name);
-    if (ts.isTemplateExpression(n) && !n.head.text && n.parent.template !== n &&
-        savedAddress(n.templateSpans[0].expression)) {
-      // Find the end of the address first: the name of an address can be a constant with a text.
-      const parts = afterAddress(pieces(n, () => undefined));
+    // Find the end of the address first: the name of an address can be a constant with a text.
+    const template = ts.isTemplateExpression(n) && n.parent.template !== n ? pieces(n, () => undefined) : undefined;
+    if (template && beginsWithAddress(template)) {
+      const parts = afterAddress(template);
       report(n, readPath(parts.map((part) => (typeof part === "string" ? part : constantText(part) ?? part)), true));
     } else if (addition(n) && !leftSpine.has(n)) {
       const parts = operands(n, unwrap, leftSpine);
-      if (savedAddress(parts[0])) report(n, readPath(afterAddress(parts).flatMap(read), true));
+      if (beginsWithAddress(parts)) report(n, readPath(afterAddress(parts).flatMap(read), true));
     } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1])) {
       const arg = unwrap(n.arguments[0]);

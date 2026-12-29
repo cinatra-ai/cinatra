@@ -49,6 +49,8 @@ describe("path tables", () => {
     ["a query and a dot segment", 'const PAGES = { open: "/kites/./view?id=1#top" };', ["PAGES /kites/view"]],
     ["a path that leaves an operating system folder", 'const PAGES = { open: "/tmp/../kites/view" };', ["PAGES /kites/view"]],
     ["a new path below core's own", 'const PAGES = { open: "/api/kites" };', ["PAGES /api/kites"]],
+    ["paths written in parts", 'const PAGES = { open: `/kites/${"view"}`, add: "/yachts" + "/open" };',
+      ["PAGES /kites/view", "PAGES /yachts/open"]],
   ])("refuses %s", (_, source, found) => {
     expectFound(check({ "src/read.ts": source }), found.map((f) => `src/read.ts:1 ${f}`));
   });

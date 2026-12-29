@@ -226,6 +226,37 @@ describe("a regular expression that is plain text from start to end", () => {
   });
 });
 
+describe("a text that is written in parts", () => {
+  it.each([
+    ["a text in a substitution", 'return siteUrl.endsWith(`/kites/${"view"}`);', "/kites/view"],
+    ["a text in a substitution of a RegExp", 'return new RegExp(`^/kites/${"view"}`).test(siteUrl);', "/kites/view"],
+    ["a template in a template", 'return siteUrl.endsWith(`/kites/${`vi${"ew"}`}`);', "/kites/view"],
+    ["a constant of a template", 'const BASE = `/${"kites"}`; return siteUrl.endsWith(`${BASE}/view`);', "/kites/view"],
+    ["a template in front of a +", 'return siteUrl.endsWith(`/kites/${"view"}` + "/index");', "/kites/view/index"],
+    ["an empty text before the address in a template", 'return `${""}${siteUrl}/kites/view`;', "/kites/view"],
+    ["an empty text before the address in a +", 'return "" + siteUrl + "/kites/view";', "/kites/view"],
+    ["an empty text in the name of an address", 'const base = `${siteUrl}${""}`; return base + "/kites/view";', "/kites/view"],
+    ["an empty text added to the name of an address", 'const base = siteUrl + ""; return base + "/kites/view";', "/kites/view"],
+  ])("a path of the connected system fails: %s", (_, body, path) => {
+    expect(paths(body)).toEqual([path]);
+  });
+
+  it.each([
+    ["core's route with a text in a substitution", 'return siteUrl.endsWith(`/api/${"flight"}`);'],
+    ["core's route with a text and a value in substitutions", 'return siteUrl.endsWith(`/api/${"kites"}/${other}`);'],
+    ["two slashes from a constant", 'const HOST = "//"; return siteUrl.startsWith(`${HOST}example`);'],
+    ["two slashes from a constant before a value", 'const HOST = "//"; return siteUrl.includes(`${HOST}example/${other}`);'],
+    ["two slashes from two texts", 'return siteUrl.startsWith("/" + "/example");'],
+    ["two slashes from two substitutions", 'return siteUrl.startsWith(`${"/"}${"/"}example`);'],
+    ["two slashes behind an empty text", 'return siteUrl.startsWith(`${""}//example`);'],
+    ["two slashes of a RegExp from a constant", 'const HOST = "//"; return new RegExp(`^${HOST}example`).test(siteUrl);'],
+    ["an origin with an empty text added", 'const at = new URL(siteUrl).origin + ""; return at.includes("/kites/");'],
+    ["an origin in a template with an empty text", 'const at = `${new URL(siteUrl).origin}${""}`; return at.includes("/kites/");'],
+  ])("passes: %s", (_, body) => {
+    expect(paths(body)).toEqual([]);
+  });
+});
+
 describe("an origin kept under a name", () => {
   it("a helper that joins an origin and a path name gives no origin", () => {
     const body = 'const at = resolveUrl(new URL(siteUrl).origin, new URL(siteUrl).pathname); return at.includes("/kites/");';
