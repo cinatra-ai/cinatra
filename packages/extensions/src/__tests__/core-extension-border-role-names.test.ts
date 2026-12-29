@@ -15,6 +15,7 @@ type Gate = {
   keyOf: (f: Finding) => string;
   occurrenceDetail: (counts: Map<string, number>, rule: string, detail: string) => string;
   parseSource: (file: string, text: string) => Source;
+  nameCheckerOf: (source: Source) => unknown;
   walkProductFiles: (dir: string, acc: string[], repoRoot: string) => string[];
   loadPackUniverse: (repoRoot: string) => { pinnedPacks: Set<string> };
   scanRepository: (input: Record<string, unknown>) => { findings: Finding[]; violations: Finding[]; stale: string[] };
@@ -88,6 +89,24 @@ describe("where a role is read", () => {
   ])("in a call of one of the functions that %s gives another name", (_, line) => {
     expect(found(`${line}\nfind("agent-maple-notes");\nfind?.(\`agent-reed\` as Role);`)).toEqual([`2 ${NOTES}`, "3 agent-reed (@example-org/reed-agent)"]);
     expect(found(`${line.replaceAll("findAgentRole", "restampLaneSource")}\nfind(findings, "agent-maple-notes");`)).toEqual([`2 ${NOTES} [value]`]);
+  });
+
+  describe("a name in its own scope", () => {
+    const role = 'async function one() {\n  const { findAgentRole: impl } = await load();\n  impl("agent-maple-notes");\n}\n';
+    const other = 'async function two() {\n  const { other: impl } = await load();\n  impl("agent-reed");\n}\n';
+
+    it.each([
+      ["before another function with the same name for something else", role + other, 3],
+      ["after it", other + role, 7],
+      ["inside it", `async function two() {\n  const { other: impl } = await load();\n  impl("agent-reed");\n${role}}\n`, 6],
+      ["around it", `const { findAgentRole: impl } = await load();\n${other}impl("agent-maple-notes");`, 6],
+      ["around a parameter that hides it", 'import { findAgentRole as impl } from "made-up";\nconst run = (impl: Run) => impl("agent-reed");\nimpl("agent-maple-notes");', 3],
+      ["around a constant of a block that hides it", 'import { findAgentRole as impl } from "made-up";\n{\n  const impl = make();\n  impl("agent-reed");\n}\nimpl("agent-maple-notes");', 6],
+      ["as a parameter taken apart", `${other}const run = ({ findAgentRole: impl }: Roles) => impl("agent-maple-notes");`, 5],
+      ["beside something else under the name of a function", 'function two() {\n  const { other: findAgentRole } = load();\n  findAgentRole("agent-reed");\n}\nfindAgentRole("agent-maple-notes");', 5],
+    ])("is read %s", (_, text, line) => {
+      expect(found(text)).toEqual([`${line} ${NOTES}`]);
+    });
   });
 
   it("in the second argument of restampLaneSource", () => {
@@ -210,7 +229,7 @@ describe("the recorded places", () => {
     const { pinnedPacks } = gate.loadPackUniverse(ROOT);
     const places = gate.PRODUCT_ROOTS.flatMap((root) => gate.walkProductFiles(path.join(ROOT, root), [], ROOT)).flatMap((abs) => {
       const file = path.relative(ROOT, abs).split(path.sep).join("/");
-      return scanRoleNames(gate.parseSource(file, readFileSync(abs, "utf8")), { packs: pinnedPacks, occurrenceDetail: gate.occurrenceDetail });
+      return scanRoleNames(gate.parseSource(file, readFileSync(abs, "utf8")), { packs: pinnedPacks, occurrenceDetail: gate.occurrenceDetail, checkerOf: gate.nameCheckerOf });
     });
     const ledger = JSON.parse(readFileSync(path.join(ROOT, "scripts", "ci", "core-extension-border-baseline.json"), "utf8")) as { entries: Entry[] };
     const entries = ledger.entries.filter((e) => [RULE, VALUE_RULE].includes(e.rule));

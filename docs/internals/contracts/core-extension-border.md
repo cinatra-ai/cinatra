@@ -758,7 +758,7 @@ files. The packages are those the two extension locks pin.
 | A plain string in such a list as the value of a property `producedTypes` | yes |
 | A plain string as the value of a property `source`, `source: "…"` | yes |
 | `source` with a choice or a fallback, `source: given ?? "…"` | no |
-| The same functions under another name, given by an import `{ findAgentRole as find }` or by a taken apart object `{ findAgentRole: find }` in the same file | yes |
+| The same functions under another name, given by an import `{ findAgentRole as find }` or by a taken apart object `{ findAgentRole: find }` in the same file, each name in its own scope | yes |
 | The same functions under a name given in any other way, such as `const find = findAgentRole` or a renamed export of another file | no |
 | The same functions as a method in brackets, `roles["findAgentRole"](…)` | no |
 | A template type such as `` `agent-${string}` `` in one of these types | no |

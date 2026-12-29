@@ -4618,7 +4618,7 @@ const OUTSIDE_PICTURE = Symbol("picture");
 
 /** The checker of each file whose names were followed (singleFileChecker). */
 const nameCheckers = new WeakMap();
-function nameCheckerOf(sf) {
+export function nameCheckerOf(sf) {
   if (!nameCheckers.has(sf)) nameCheckers.set(sf, singleFileChecker(sf.fileName, sf.text, sf).checker);
   return nameCheckers.get(sf);
 }
@@ -7490,7 +7490,7 @@ export function scanRepository({
           findings.push(...read(literals, "connection").filter((f) => ordinaryWords.has(f.shortName)).map((f) => asOrdinaryWordFinding(f, f.shortName)));
         }
       }
-      findings.push(...scanRoleNames(parseSource(file, text), { packs: pinnedPacks, occurrenceDetail }));
+      findings.push(...scanRoleNames(parseSource(file, text), { packs: pinnedPacks, occurrenceDetail, checkerOf: nameCheckerOf }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       packNamedValues.push(...scanPackNamedValues({ file, text, reader: packNamedValue }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
