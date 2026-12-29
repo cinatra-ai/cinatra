@@ -7,12 +7,16 @@
  * red-first-pin: a caller without a user id and without a session has no role
  * red-first-pin: a stated administrator passes every administrator-only tool
  * red-first-pin: a stated organization wins over the caller's own session
+ * red-first-pin: the organization of a caller an administrator who calls as themselves keeps their rights
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   session: null as null | { user: { id: string; role: string }; session: { activeOrganizationId: string | null } },
   sessionThrows: false,
+  /** `person@organization` pairs whose membership has ended. */
+  left: new Set<string>(),
+  membershipThrows: false,
   admins: new Set<string>(),
   storeThrows: false,
   listQueries: [] as Array<{ organizationId?: string }>,
@@ -25,7 +29,10 @@ vi.mock("@/lib/auth-session", () => ({
     return state.session;
   }),
   isPlatformAdmin: (session: { user?: { role?: string } } | null) => session?.user?.role === "admin",
-  resolveOrgRoleForUser: vi.fn(async () => "member"),
+  resolveOrgRoleForUser: vi.fn(async (orgId: string, userId: string) => {
+    if (state.membershipThrows) throw new Error("membership read failed");
+    return state.left.has(`${userId}@${orgId}`) ? undefined : "member";
+  }),
 }));
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
@@ -56,7 +63,7 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { actorContextFromMcpRequest } from "../auth-policy";
-import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
+import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "../mcp/handlers";
 import { registerAgentBuilderPrimitives } from "../mcp/registry";
 
 const ADMIN = "user-admin";
@@ -75,6 +82,8 @@ beforeEach(() => {
   state.session = null;
   state.sessionThrows = false;
   state.storeThrows = false;
+  state.left = new Set();
+  state.membershipThrows = false;
   state.admins = new Set([ADMIN]);
   state.listQueries = [];
   vi.stubEnv("A2A_DEV_BYPASS", "");
@@ -306,6 +315,53 @@ describe("the organization of a caller", () => {
     expect(await listedOrg(model())).toEqual({ refused: NO_ORGANIZATION });
   });
 
+  // Catches: reading in an organization the caller's session still names after they left it.
+  it("a person who has left the organization does not read in it, one who is a member does", async () => {
+    state.left.add(`${MEMBER}@org-session`);
+    signIn(MEMBER, "org-session");
+    expect(await listedOrg(model({ userId: MEMBER }))).toEqual({ refused: NO_ORGANIZATION });
+    signIn("user-colleague", "org-session");
+    expect(await listedOrg(model({ userId: "user-colleague" }))).toBe("org-session");
+    signIn(MEMBER, "org-other");
+    expect(await listedOrg(model({ userId: MEMBER }))).toBe("org-other");
+  });
+
+  // Catches: the membership check taking an administrator's own rights away.
+  it("an administrator who calls as themselves keeps their rights", async () => {
+    signIn(ADMIN, "org-session");
+    expect(await listedOrg(model({ userId: ADMIN }))).toBe("org-session");
+    expect(state.listQueries[0]).toMatchObject({ skipOrgFilter: false });
+    // An administrator whose session names no organization reads those of every organization.
+    signIn(ADMIN, null);
+    expect(await listedOrg(model({ userId: ADMIN }))).toBeUndefined();
+    expect(state.listQueries[0]).toMatchObject({ skipOrgFilter: true });
+  });
+
+  // Catches: taking a refused organization for "none", which gives an administrator the
+  // lists of every organization.
+  it.each([
+    ["after they left it", () => state.left.add(`${ADMIN}@org-session`)],
+    ["while the membership cannot be read", () => { state.membershipThrows = true; }],
+  ])("an administrator gets no list, no run and no publish from the organization of their session %s", async (_when, arrange) => {
+    signIn(ADMIN, "org-session");
+    arrange();
+    const actor = model({ userId: ADMIN });
+    expect(await listedOrg(actor)).toEqual({ refused: NO_ORGANIZATION });
+    const handlers = createAgentBuilderPrimitiveHandlers() as Record<string, (req: unknown) => Promise<unknown>>;
+    const ask = (primitiveName: string, input: object) => handlers[primitiveName]!({ primitiveName, input, actor, mode: "deterministic" });
+    expect(await ask("agent_run_list", {})).toEqual({ error: "Run access denied." });
+    expect(await ask("agent_run_get", { runId: "run-1" })).toMatchObject({ error: expect.stringMatching(/denied/) });
+    for (const [tool, input] of [
+      ["agent_run", { packageName: "@sample/agent" }],
+      ["agent_registry_publish", { templateId: "template-1", semver: "1.0.0" }],
+      ["agent_source_publish", { packageSlug: "sample" }],
+    ] as const) {
+      expect(await ask(tool, input), tool).toEqual({ error: "Active organization required." });
+    }
+    const all = createAgentsPrimitiveHandlers() as Record<string, (req: unknown) => Promise<unknown>>;
+    expect(await all.agents_list!({ primitiveName: "agents_list", input: {}, actor, mode: "deterministic" })).toEqual([]);
+  });
+
   // Catches: the bypass giving the oldest organization to a caller beside the session of another
   // person, and the bypass or the check of the caller changing any other answer.
   it.each([
@@ -323,6 +379,8 @@ describe("the organization of a caller", () => {
       ["session of another person without an organization", () => signIn(ADMIN, null), caller, "refused"],
       ["a session, no user id", () => signIn(ADMIN, "org-session"), {}, "refused"],
       ["a session without an organization, no user id", () => signIn(ADMIN, null), {}, "refused"],
+      ["own session, membership ended", () => { signIn(MEMBER, "org-session"); state.left.add(`${MEMBER}@org-session`); }, caller, "refused"],
+      ["own session, failed membership read", () => { signIn(MEMBER, "org-session"); state.membershipThrows = true; }, caller, "refused"],
       ["failed session read", () => { state.sessionThrows = true; }, caller, "refused"],
     ];
     const answers: Record<string, unknown> = {};
@@ -331,6 +389,8 @@ describe("the organization of a caller", () => {
       for (const stated of [undefined, "org-stated"]) {
         state.session = null;
         state.sessionThrows = false;
+        state.left = new Set();
+        state.membershipThrows = false;
         arrange();
         const key = `${name}, ${stated ? "organization stated" : "no organization stated"}`;
         const answer = await listedOrg(model({ ...who, platformRole: "member", ...(stated ? { orgId: stated } : {}) }));

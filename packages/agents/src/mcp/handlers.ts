@@ -376,7 +376,9 @@ export async function resolveRoleHintsFromSession(actor: RoleHintsActor): Promis
 // resolve the active org id from the session at request
 // time so READ handlers can pass it to store options. Returns undefined when
 // the session is missing or has no active org. Caller is responsible for the
-// 403 when undefined is returned for a non-admin actor.
+// 403 when undefined is returned for a non-admin actor. Throws AuthzError when
+// the session names an organization the caller is no member of, or the membership
+// cannot be read.
 //
 // The `?? undefined` coercion is mandatory — Better Auth's session shape
 // returns `string | null | undefined`. Passing `null` to Drizzle's `eq()`
@@ -413,9 +415,17 @@ async function resolveOrgIdFromSession(
       // Only the caller's OWN session names its organization. Beside the session of
       // another person the caller has none, also with the dev-bypass below.
       const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
-      return callerId && session.user?.id === callerId
-        ? session.session?.activeOrganizationId ?? undefined
-        : undefined;
+      const organizationId = session.session?.activeOrganizationId;
+      if (!callerId || session.user?.id !== callerId || !organizationId) return undefined;
+      // The caller acts in it only while they are a member of it. This is a refusal and
+      // not "no organization": without one an administrator reads every organization.
+      const role = await resolveOrgRoleForUser(organizationId, callerId).catch(() => undefined);
+      if (role) return organizationId;
+      throw new AuthzError({
+        statusCode: 403,
+        reason: "forbidden",
+        message: "Active organization required.",
+      });
     }
     // Dev-bypass: no browser session (e.g. Claude Code MCP calls from localhost).
     // Mirror the MCP transport layer fallback (packages/mcp-server/src/index.tsx ~L963)
@@ -426,7 +436,8 @@ async function resolveOrgIdFromSession(
       return (await resolveDefaultOrgId()) ?? undefined;
     }
     return undefined;
-  } catch {
+  } catch (err) {
+    if (err instanceof AuthzError) throw err;
     return undefined;
   }
 }
@@ -771,7 +782,7 @@ async function handleAgentBuilderRun(
 
   const organizationId = await resolveOrgIdFromSession(
     request.actor as { orgId?: string | null } | undefined,
-);
+).catch(() => undefined);
   const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
   // hard-fail before any insert when no orgId is resolvable,
   // regardless of admin status. agent_runs.org_id is becoming NOT NULL and
@@ -3787,8 +3798,8 @@ async function handleAgentBuilderGitPublish(
     // ("packageSlug is required.") still rejects the missing-slug case after
     // the auth gate has audited; the sentinel only feeds the authz resource ref.
     const gateResourceId = gatePackageSlug ?? "<unknown>";
-    const gateOrgId =
-      gateActor?.orgId ?? (await resolveOrgIdFromSession(gateActor)) ?? undefined;
+    const gateOrgId = await resolveOrgIdFromSession(gateActor).catch(() => null);
+    if (gateOrgId === null) return { error: "Active organization required." };
 
     if (isAdmin) {
       // Admin superset allow — audit the allowed authz decision explicitly
@@ -4057,8 +4068,7 @@ async function handleAgentBuilderGitPublish(
   // agent_templates row carries creator_id + org_id and is visible in the caller's
   // own org-scoped /agents list. cinatra#2675 — resolved HERE, before the registry
   // write, so the preflight and the authoritative DB claim adjudicate the SAME
-  // claimant. Hoisting it is inert: resolveOrgIdFromSession is total (it catches
-  // and returns undefined), and the auth gate above already resolved this value.
+  // claimant. Hoisting it is inert: the auth gate above already resolved this value.
   const publisherActor = request.actor as { userId?: string; orgId?: string | null } | undefined;
   const publisherOrgId = await resolveOrgIdFromSession(publisherActor);
 
@@ -5661,6 +5671,10 @@ async function handleAgentBuilderRegistryPublish(
     return { error: "Unauthorized — admin session required to publish." };
   }
 
+  // Resolved before the publish, so that a refusal leaves nothing published.
+  const publisherOrgId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined).catch(() => null);
+  if (publisherOrgId === null) return { error: "Active organization required." };
+
   const { templateId, semver, changelog = "Initial release" } = request.input;
   if (!templateId) return { error: "templateId is required." };
   if (!semver) return { error: "semver is required." };
@@ -5755,7 +5769,7 @@ async function handleAgentBuilderRegistryPublish(
         scope: registryPublishConfig.packageScope,
         visibility: "private",
         registryUrl: registryPublishConfig.registryUrl,
-      }, claimOfAuthorizedTemplate(template, (await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined)) ?? null));
+      }, claimOfAuthorizedTemplate(template, publisherOrgId));
     } catch (originErr) {
       console.warn("[agent_registry_publish] Origin persistence failed:", originErr);
     }
@@ -5883,7 +5897,9 @@ export function createAgentsPrimitiveHandlers() {
     "agents_list": async (request: PrimitiveRequest<unknown>): Promise<AgentRunItem[]> => {
       // The caller's own organization, resolved as for `agent_run_list`; without one there is
       // no list, except for a platform administrator, who gets every organization, as there.
-      const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
+      // A refused organization gives no list to an administrator either.
+      const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined).catch(() => null);
+      if (organizationId === null) return [];
       const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as RoleHintsActor);
       if (!organizationId && !isAdmin) return [];
       // Only the runs the caller may see (cinatra#6964), the newest 200 of them.

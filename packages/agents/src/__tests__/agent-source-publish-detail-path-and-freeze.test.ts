@@ -153,6 +153,9 @@ vi.mock("@/lib/auth-session", () => ({
   getAuthSession: vi.fn(async () => null),
   isPlatformAdmin: vi.fn(() => true),
   requireAuthSession: vi.fn(),
+  // Both people of the publish tests are members of the organization a session names.
+  resolveOrgRoleForUser: vi.fn(async (orgId: string, userId: string) =>
+    orgId === "org-session" && ["u-admin", "u-other"].includes(userId) ? "member" : undefined),
 }));
 vi.mock("@/lib/authz", () => ({
   logAuditEvent: vi.fn(async () => undefined),
