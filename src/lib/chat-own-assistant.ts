@@ -1,4 +1,4 @@
-// WHICH ASSISTANT A CONVERSATION BELONGS TO (cinatra#7877).
+// WHICH ASSISTANT A CONVERSATION BELONGS TO (cinatra#7877), AND WHO MAY TAKE A TURN IN IT.
 //
 // A message that names no assistant is answered by the assistant of its chat.
 // The STORED conversation says which one that is. The request is read only where
@@ -11,10 +11,12 @@
 import { DEFAULT_ASSISTANT_PACKAGE } from "@cinatra-ai/chat/chat-path-codec";
 import {
   classifyThreadContainerBind,
+  getAssistantThread,
   type AssistantThread,
   type ThreadContainer,
 } from "@/lib/assistant-thread-store";
-import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
+import type { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
+import { isActorTeamMemberForChat, readChatThreadOwnershipById } from "@/lib/chat-thread-store";
 
 /** The value a turn request sends as `assistant` when Cinatra itself was named.
  *  A request without a name goes to the assistant of the chat, so "@cinatra" in
@@ -69,11 +71,12 @@ export async function homeOfChat(
   thread: AssistantThread | null,
   asserted: ThreadContainer | null,
   actor: { userId: string; orgId: string | null },
+  resolveHome: typeof resolveChatContainerForCurrentActor,
 ): Promise<ThreadContainer | null> {
-  const named = asserted ? await resolveChatContainerForCurrentActor(asserted) : null;
+  const named = asserted ? await resolveHome(asserted) : null;
   if (named && !named.ok) return null;
   if (thread?.assistantPackage) {
-    const stored = await resolveChatContainerForCurrentActor({
+    const stored = await resolveHome({
       assistantPackage: thread.assistantPackage,
       instanceId: thread.instanceId,
     });
@@ -82,4 +85,72 @@ export async function homeOfChat(
   return named && takesAssertedHome(thread, named.container.assistantPackage, actor)
     ? named.container
     : { assistantPackage: DEFAULT_ASSISTANT_PACKAGE, instanceId: null };
+}
+
+export type ThreadAuthorization =
+  | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean }
+  | { ok: false; status: number; error: string };
+
+/** Authorize the caller against the thread's PERSISTED ownership axes (the
+ *  POST /api/chat/save matrix), never against request-body claims. Shared by
+ *  every AG-UI chat producer so the authorization posture cannot drift between
+ *  endpoints. */
+export function authorizeThreadForTurn(params: {
+  threadId: string;
+  callerId: string;
+  isAdmin: boolean;
+  sessionOrgId: string | null;
+}): ThreadAuthorization {
+  const { threadId, callerId, isAdmin, sessionOrgId } = params;
+
+  const legacy = readChatThreadOwnershipById(threadId);
+  if (legacy) {
+    if (legacy.ownerUserId) {
+      if (legacy.ownerUserId !== callerId && !isAdmin) {
+        return { ok: false, status: 403, error: "Forbidden" };
+      }
+      return {
+        ok: true,
+        mirrorOrgId: sessionOrgId,
+        needsStructuredRow: getAssistantThread(threadId) === null,
+      };
+    }
+    if (legacy.teamId) {
+      if (!isAdmin && !isActorTeamMemberForChat(legacy.teamId, callerId)) {
+        return { ok: false, status: 403, error: "Forbidden" };
+      }
+      // Team threads keep the NULL org anchor (P2b mirror policy; the
+      // team→org anchoring decision is flagged on #1218 — set-once keeps it
+      // repairable).
+      return {
+        ok: true,
+        mirrorOrgId: null,
+        needsStructuredRow: getAssistantThread(threadId) === null,
+      };
+    }
+    // Legacy unowned thread — grandfathered writable (save-route parity).
+    return {
+      ok: true,
+      mirrorOrgId: null,
+      needsStructuredRow: getAssistantThread(threadId) === null,
+    };
+  }
+
+  // No legacy row. A structured row may exist (created by a previous turn on
+  // this wire before the client's unawaited legacy save landed, or a
+  // post-cutover thread): authorize against ITS owner axis. FAIL-CLOSED for
+  // an ownerless structured row (owner-or-admin only) — this route always
+  // claims new rows with an owner, and the resume route denies ownerless
+  // structured rows to non-admins too (POST/GET policy symmetry).
+  const structured = getAssistantThread(threadId);
+  if (structured) {
+    if (!isAdmin && structured.ownerUserId !== callerId) {
+      return { ok: false, status: 403, error: "Forbidden" };
+    }
+    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false };
+  }
+
+  // Absent everywhere — a brand-new /chat-initiated personal thread; the
+  // caller claims it.
+  return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true };
 }

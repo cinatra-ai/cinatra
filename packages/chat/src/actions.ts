@@ -14,8 +14,8 @@ import {
 } from "@/lib/auth-session";
 import { canDo } from "@/lib/authz/enforce";
 import { readChatThreadOwnershipById } from "@/lib/chat-thread-store";
-import { authorizeThreadForTurn } from "@/lib/assistant-runtime/thread-authorization";
-import { homeOfChat, ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
+import { authorizeThreadForTurn, homeOfChat, ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
+import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 import {
   getAssistantThread,
   getAssistantThreadByTeamId,
@@ -378,7 +378,7 @@ async function readConversation(
   const thread = readable ? getAssistantThread(threadId) : null;
   const storedPause = thread ? listPausedParticipants(thread.id) : [];
   // The home first, as the turn route does it: a chat whose home is closed goes nowhere else.
-  const home = await homeOfChat(thread, asserted, actor);
+  const home = await homeOfChat(thread, asserted, actor, resolveChatContainerForCurrentActor);
   if (!home) return { ownAssistant: { kind: "nobody" }, storedPause };
   const packageName = ownAssistantPackageOfChat({ thread, assertedPackage: home.assistantPackage, actor });
   if (!packageName) return { ownAssistant: null, storedPause };

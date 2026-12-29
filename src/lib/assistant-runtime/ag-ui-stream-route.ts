@@ -61,7 +61,7 @@ export type AgUiChatRunProducer = (
   turnIdentity: { turnId: string; runId: string },
 ) => Promise<void>;
 
-export { authorizeThreadForTurn, type ThreadAuthorization } from "@/lib/assistant-runtime/thread-authorization";
+export { authorizeThreadForTurn, type ThreadAuthorization } from "@/lib/chat-own-assistant";
 
 /** Publish one AG-UI event to the durable log. FAIL-LOUD (unlike the
  *  best-effort publishAgUiEvent): the log IS the wire here — a lost append

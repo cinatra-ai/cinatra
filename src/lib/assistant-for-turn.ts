@@ -5,6 +5,7 @@ import "server-only";
 import { findVisibleAssistantByPackage, sessionSelectorCaller } from "@/lib/assistant-selector-audience";
 import { getAssistantThread, listPausedParticipants, type ThreadContainer } from "@/lib/assistant-thread-store";
 import { CINATRA_SELECTOR, homeOfChat, ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
+import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 
 /**
  * The handle of the assistant that answers, or undefined for Cinatra, and the home
@@ -31,7 +32,7 @@ export async function assistantForTurn(input: {
 }): Promise<{ handle: string | undefined; home: ThreadContainer } | null> {
   const { userId, sessionOrgId, platformRole } = input.person;
   const thread = getAssistantThread(input.threadId);
-  const home = await homeOfChat(thread, input.asserted, { userId, orgId: sessionOrgId });
+  const home = await homeOfChat(thread, input.asserted, { userId, orgId: sessionOrgId }, resolveChatContainerForCurrentActor);
   if (!home) return null;
 
   const named = input.named?.trim().toLowerCase();
