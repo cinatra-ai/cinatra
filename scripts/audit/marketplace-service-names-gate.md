@@ -68,17 +68,25 @@ page with the form of a server action:
    (`const { send } = handlers`) or get its value later (`send = …`,
    `({ send } = handlers)`). When the object is
    written in the file, only the member that is named counts; an object that is handed on,
-   spread, changed later or that uses `this`, an object in an object that is taken out, a
-   class, a list and what a call returns count as a whole. What stands in a type only, a type and a type-only export are none.
+   changed later, a member that uses `this` or that stands before a spread, an object in an
+   object that is taken out, a class, a list and what a call returns count as a whole. What stands in a type only, in `implements` too, a type and a type-only export are none,
+   and a name that only gets another value is not read.
 
-   Then, in the files of point 4, every place where such a name stands, as a name or as a
-   whole text in quotes; an import counts too. Left out are the file that exports the name,
-   a type-only import and every other type, and a name that the file declares itself: a
-   function, class, enum, constant, parameter, a prop that a component takes, a field of an
-   object or a class, a type, an entry of a list (`const [x] = …`) and a new name for a value
-   (`const { y: x } = …`). A name that is taken out of an object under its own name counts
-   (`const { x } = …`, and in `.then(({ x }) => …)`), and so does a field that is read
-   through a type (`props.x`): its value can come from another file.
+   Then, in the files of point 4 but not in the file that exports the name, each place that
+   reads, at run time, what a module gives out under that name:
+
+   - the name in an import (`import { x }`, `import { x as y }`) and in an export from a file
+     (`export { x } from "…"`);
+   - a member of a whole module (`m.x`, `m["x"]`), and a name that is taken out of one
+     (`const { x } = m`, `({ x } = m)`). A whole module is `import * as m`, `import("…")`,
+     `require("…")`, what `.then(…)` gives on of such an import, an entry of
+     `Promise.all([import("…"), …])`, and a constant, a variable or a function of the file that
+     holds or returns one;
+   - each read of a name that came in by one of these: a call, a tag, a value.
+
+   No other place counts: not a name that the file gives itself (a function, a constant, a
+   parameter, a prop, a new name in an import), not a field of another object (`props.x`,
+   `useActions().x`), not a text, and not a type.
 
 `through` lists these places in the same form and under the same rules as `uses`. The
 name is compared, not the file it is imported from.
@@ -154,6 +162,8 @@ for themselves.
 - Which files and pages of core use a function in `stays`.
 - A page that reaches a function in `leaving` over more than one file: a page that draws a
   recorded component, such as the button with the form of a server action.
+- A module that a file gets from a function of another file, keeps in a field of an object
+  or a class, or passes on as a whole (`export * from "…"`, `run(m)`).
 - What a file with a use exports as its default, by `export =`, by `module.exports` or
   `exports.x = …`, and a helper inside a `namespace`.
 - A helper that gets its value inside another call, such as `Object.assign(handlers, …)`.

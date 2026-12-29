@@ -523,6 +523,16 @@ describe("where core reaches such a function through a file that uses it", () =>
     ["imports the file as a whole", 'import * as actions from "../submissions/actions";\nexport const Page = () => <form action={actions.approveAction} />;\n', "line 2"],
     ["imports it at run time", 'export const decide = async (data) => (await import("../submissions/actions")).approveAction(data);\n', "line 1"],
     ["passes it on", 'export { approveAction } from "../submissions/actions";\n', "line 1"],
+    ["passes it on under another name", 'export { approveAction as decide } from "../submissions/actions";\n', "line 1"],
+    ["passes it on in a list of its own", 'import { approveAction } from "../submissions/actions";\nexport { approveAction };\n', "lines 1, 2"],
+    ["exports it as its default", 'import { approveAction } from "../submissions/actions";\nexport default approveAction;\n', "lines 1, 2"],
+    ["puts it into an object", 'import { approveAction } from "../submissions/actions";\nexport const actions = { approveAction, decide: approveAction };\n', "lines 1, 2, 2"],
+    ["looks something up by it", 'import { approveAction } from "../submissions/actions";\nexport const run = (names) => names[approveAction];\n', "lines 1, 2"],
+    ["draws it around something", 'import { approveAction } from "../submissions/actions";\nexport const Page = () => <approveAction.Form>\n  text\n</approveAction.Form>;\n', "lines 1, 2"],
+    ["draws it", 'import { approveAction } from "../submissions/actions";\nexport const Page = () => <approveAction.Form />;\n', "lines 1, 2"],
+    ["gives it to a component under its name", 'import { approveAction } from "../submissions/actions";\nexport const Page = () => <Card approveAction={approveAction} />;\n', "lines 1, 2"],
+    ["reads it in quotes from the whole file", 'import * as actions from "../submissions/actions";\nexport const run = () => actions["approveAction"]();\n', "line 2"],
+    ["takes it out of the whole file", 'import * as actions from "../submissions/actions";\nconst { approveAction } = actions;\n', "line 2"],
   ])("a new page fails when it %s", async (_, text, lines) => {
     const r = await at(text);
     expect(r).toMatchObject({ ok: false, findings: [`+ approveAction in ${PAGE}, ${lines} (0 recorded)`] });
@@ -562,6 +572,9 @@ describe("where core reaches such a function through a file that uses it", () =>
     ["a member that calls another by this", "const handlers = { send() { return client.approve({}); }, load() { return this.send(); } };\nexport const approveAction = () => handlers.load();\n"],
     ["an object that is spread into another", `${HANDLERS}const all = { ...handlers, more: 1 };\nexport const approveAction = () => all.send();\n`],
     ["an export that is taken out of an object", "export const { approveAction } = { approveAction: () => client.approve({}) };\n"],
+    ["a member that stands before a spread", `${SEND}const handlers = { load: send, ...others };\nexport const approveAction = () => handlers.load();\n`],
+    ["a member that an object is spread into", `${HANDLERS}const all = { load: () => 1, ...handlers };\nexport const approveAction = () => all.load();\n`],
+    ["a class that extends one with a use", "class Base { run() { return client.approve({}); } }\nexport class approveAction extends Base {}\n"],
     ["a helper whose name an inner function also uses", "const send = () => client.approve({});\nexport function approveAction() { const log = (send) => send; log(1); return send(); }\n"],
   ])("the use is reached through %s", async (_, actions) => {
     expect(await at(page(FORM), { actions })).toMatchObject({ ok: false, findings: [`+ approveAction in ${PAGE}, lines 1, 3 (0 recorded)`] });
@@ -582,6 +595,10 @@ describe("where core reaches such a function through a file that uses it", () =>
     ["another member of the object taken out of it", `${HANDLERS}const { load } = handlers;\nexport const approveAction = () => load();\n`],
     ["another member taken out inside the function", `${HANDLERS}export function approveAction() { const { load } = handlers; return load(); }\n`],
     ["another function taken out of the client", "const { approve, submit } = client;\nexport const approveAction = () => submit({});\n"],
+    ["another member that stands behind a spread", `${HANDLERS}const all = { ...handlers, more: () => 1 };\nexport const approveAction = () => all.more();\n`],
+    ["another member of an object in which one uses this", `${SEND}const handlers = { send() { return this.go(); }, go: send, load: () => 1 };\nexport const approveAction = () => handlers.load();\n`],
+    ["a class that implements a class with a use", "class Base { run() { return client.approve({}); } }\nexport class approveAction implements Base { run() { return 1; } }\n"],
+    ["a function that only puts another value in the place of a helper", "let send = () => client.approve({});\nexport function approveAction() { send = null; }\n"],
     ["another member that is taken out later", `${HANDLERS}let load;\n({ load } = handlers);\nexport const approveAction = () => load();\n`],
     ["values that name each other", SEND + "const a = b.x;\nconst b = a;\nconst { c } = a;\nexport const approveAction = () => a.x + b.c + c;\n"],
     ["a type-only export", "class Approval { run() { return client.approve({}); } }\nexport type { Approval as approveAction };\n"],
@@ -606,6 +623,21 @@ describe("where core reaches such a function through a file that uses it", () =>
     ["takes a prop of that name", "export function Card({ approveAction }) { return <form action={approveAction} />; }\n"],
     ["names a state so", "export function Card() { const [approveAction, set] = useState(); return <form action={approveAction} />; }\n"],
     ["gives a value taken out of an object that name", "export function Card() { const { action: approveAction } = own; return <form action={approveAction} />; }\n"],
+    ["reads a field in quotes of its own object", 'const texts = { approveAction: 1 };\nexport const text = texts["approveAction"];\n'],
+    ["reads a field of a prop", "export const Card = (props) => <form action={props.approveAction} />;\n"],
+    ["reads a field of what a call returns", "export const run = () => useActions().approveAction();\n"],
+    ["takes a field out of what a call returns", "export function Card() { const { approveAction } = useActions(); return <form action={approveAction} />; }\n"],
+    ["takes the rest of an object under that name", "const { metadata, ...approveAction } = own;\nexport const text = approveAction.x;\n"],
+    ["takes the rest of a prop under that name", "export const Card = ({ metadata, ...approveAction }) => <form {...approveAction} />;\n"],
+    ["imports another thing under that name", 'import { submit as approveAction } from "../submissions/other";\nexport const Page = () => <form action={approveAction} />;\n'],
+    ["imports a whole other file under that name", 'import * as approveAction from "../submissions/other";\nexport const run = () => approveAction.submit();\n'],
+    ["implements an interface of that name", "interface approveAction { run(): void }\nexport class Run implements approveAction { run() {} }\n"],
+    ["gives a component a prop of that name", "export const Page = () => <Card approveAction={own} />;\n"],
+    ["fills in a field of that name", "export const run = (form) => { form.approveAction = 1; post({ approveAction: form.other }); };\n"],
+    ["has a text of that name", 'export const labels = ["approveAction"];\nexport const isIt = (kind) => kind === "approveAction";\n'],
+    ["has a label of that name", "approveAction: for (const x of list) { continue approveAction; }\n"],
+    ["exports another thing under that name", "const run = () => 1;\nexport { run as approveAction };\n"],
+    ["passes another thing on under that name", 'export { submit as approveAction } from "../submissions/other";\n'],
     ["has a constant of its own of that name", "const approveAction = () => 1;\nexport const Page = () => <form action={approveAction} />;\n"],
   ])("a page passes when it %s", async (_, text) => {
     expect(await at(text)).toMatchObject({ ok: true, findings: [] });
@@ -619,6 +651,14 @@ describe("where core reaches such a function through a file that uses it", () =>
   it.each([
     ["in what follows the import", 'export const run = (data) => import("../submissions/actions").then(({ approveAction }) => approveAction(data));\n', "lines 1, 1"],
     ["under another name", 'export async function run(data) {\n  const { approveAction: go } = await import("../submissions/actions");\n  await go(data);\n}\n', "line 2"],
+    ["with others at once", 'export async function run(d) {\n  const [{ approveAction }, other] = await Promise.all([import("../submissions/actions"), import("./other")]);\n  return approveAction(d, other);\n}\n', "lines 2, 3"],
+    ["as a whole with others at once", 'export async function run(d) {\n  const [other, actions] = await Promise.all([load(), import("../submissions/actions")]);\n  return actions.approveAction(d, other);\n}\n', "line 3"],
+    ["as a whole in what follows the import", 'export const Card = dynamic(() => import("../submissions/actions").then((m) => m.approveAction));\n', "line 1"],
+    ["with an answer for a failed import", 'export async function run(d) {\n  const actions = await import("../submissions/actions").catch(() => null);\n  return actions?.approveAction(d);\n}\n', "line 3"],
+    ["through a function that imports it", 'const load = () => import("../submissions/actions");\nexport const run = async (d) => (await load()).approveAction(d);\n', "line 2"],
+    ["through a function that keeps it", 'let kept;\nasync function load() {\n  kept ??= await import("../submissions/actions");\n  return kept;\n}\nexport async function run(d) {\n  const { approveAction } = await load();\n  return approveAction(d);\n}\n', "lines 7, 8"],
+    ["by a require of its own", 'const require = createRequire(import.meta.url);\nexport const run = () => require("../submissions/actions").approveAction();\n', "line 2"],
+    ["by require", 'const { approveAction } = require("../submissions/actions");\nmodule.exports = { run: approveAction };\n', "lines 1, 2"],
     ["later under another name", 'let go;\nexport async function start() { ({ approveAction: go } = await import("../submissions/actions")); }\n', "line 2"],
     ["later", 'let approveAction;\nexport async function start() { ({ approveAction } = await import("../submissions/actions")); }\n', "line 2"],
   ])("a page fails when it takes the name out of the file %s", async (_, text, lines) => {
@@ -779,7 +819,7 @@ describe("against the base branch what has to leave only shrinks", () => {
   it("the recorded places that reach a use through its file only shrink, and only the change that brings them has none to compare with", async () => {
     const ACTIONS = "src/lib/decide.ts";
     const PAGE = "src/app/page.tsx";
-    const code = (n) => ({ [ACTIONS]: "export const decideAction = async (client) => client.approve({});\n", [PAGE]: `const all = [${"decideAction, ".repeat(n)}];\n` });
+    const code = (n) => ({ [ACTIONS]: "export const decideAction = async (client) => client.approve({});\n", [PAGE]: n ? `import { decideAction } from "../lib/decide";\nexport const all = [${"decideAction, ".repeat(n - 1)}];\n` : "" });
     const record = (n) => ({ ...RECORD, uses: [{ file: ACTIONS, issue: "cinatra#1", functions: { approve: 1 } }], through: n ? [{ file: PAGE, issue: "cinatra#1", functions: { decideAction: n } }] : [] });
     expect((await against(record(2), record(1), { base: code(2), head: code(1) })).ok).toBe(true);
     expect((await against({ ...record(0), through: undefined }, record(1), { base: code(0), head: code(1) })).ok).toBe(true);
