@@ -170,18 +170,19 @@ describe("the composed surface reads as one panel", () => {
   });
 
   it("rules the footer off from the rows with the row hairline", () => {
-    const { container, footer } = renderPaginated();
+    const { container, frame, footer } = renderPaginated();
+    expect(frame.className.split(/\s+/)).toContain("[&_tr[data-last-shown]]:border-b-0!");
     const lastShown = () =>
       Array.from(container.querySelectorAll<HTMLTableRowElement>("tbody tr")).filter((row) => !row.hidden).at(-1)!;
     // The line with the pages draws the hairline on every page, and the last row
     // shown draws none. The stock border colour is the row hairline: no own token.
     expect(footer!.className.split(/\s+/)).toContain("border-t");
-    expect(lastShown().style.borderBottomWidth).toBe("0px");
+    expect(lastShown().hasAttribute("data-last-shown")).toBe(true);
 
     fireEvent.click(footer!.querySelector('[aria-label="Go to next page"]')!);
 
     expect(footer!.className.split(/\s+/)).toContain("border-t");
-    expect(lastShown().style.borderBottomWidth).toBe("0px");
+    expect(lastShown().hasAttribute("data-last-shown")).toBe(true);
   });
 });
 

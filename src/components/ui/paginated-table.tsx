@@ -19,8 +19,13 @@ type PaginatedTableProps = React.ComponentProps<typeof Table> & {
   pagination?: boolean
 }
 
+/** The frame's own table: the first one in it, never one inside a cell. */
+function getTable(frame: HTMLDivElement | null): HTMLTableElement | null {
+  return frame?.querySelector("table") ?? null
+}
+
 function getTableBodyRows(frame: HTMLDivElement | null): HTMLTableRowElement[] {
-  const table = frame?.querySelector("table")
+  const table = getTable(frame)
 
   if (!table) {
     return []
@@ -90,19 +95,16 @@ function PaginatedTable({
     })
 
     // The line with the pages draws the one line above it, so the last row shown
-    // draws none of its own. A table footer ends the table itself.
-    const lastShownRow = shouldPaginate && !frame?.querySelector("tfoot")
+    // draws none of its own: the frame's class takes it from the marked row, and
+    // the row's own class and style stay the caller's. A footer of this table
+    // ends the table itself.
+    const lastShownRow = shouldPaginate && !getTable(frame)?.tFoot
       ? rows[Math.min(rows.length, lastVisibleRow) - 1]
       : undefined
-    const ownLine = lastShownRow?.style.borderBottomWidth ?? ""
-    if (lastShownRow) {
-      lastShownRow.style.borderBottomWidth = "0px"
-    }
+    lastShownRow?.setAttribute("data-last-shown", "")
 
     return () => {
-      if (lastShownRow) {
-        lastShownRow.style.borderBottomWidth = ownLine
-      }
+      lastShownRow?.removeAttribute("data-last-shown")
       getTableBodyRows(frame).forEach((row) => {
         row.hidden = false
       })
@@ -129,7 +131,7 @@ function PaginatedTable({
     <div
       ref={frameRef}
       data-slot="table-frame"
-      className="w-full overflow-hidden rounded-md border bg-background"
+      className="w-full overflow-hidden rounded-md border bg-background [&_tr[data-last-shown]]:border-b-0!"
     >
       <Table
         id={tableId}

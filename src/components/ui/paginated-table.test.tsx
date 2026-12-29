@@ -3,6 +3,7 @@
 import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { compile } from "tailwindcss";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { PaginatedTable } from "./paginated-table";
@@ -86,18 +87,27 @@ function getLine(container: HTMLElement): HTMLElement {
   return line;
 }
 
+const NO_OWN_LINE = "[&_tr[data-last-shown]]:border-b-0!";
+
+// The row draws no line: it carries the mark that the frame's class reads.
+function drawsNoLine(row: HTMLTableRowElement | undefined): boolean {
+  const frame = row?.closest('[data-slot="table-frame"]');
+
+  return Boolean(row?.hasAttribute("data-last-shown") && frame?.classList.contains(NO_OWN_LINE));
+}
+
 // The one line above the pages is drawn by the line with the pages. So the last
 // row shown draws none, and every row before it keeps its own.
 function expectOneLineAboveThePages(container: HTMLElement) {
   const shown = getVisibleBodyRows(container);
 
   expect(getLine(container).classList.contains("border-t")).toBe(true);
-  expect(shown.at(-1)?.style.borderBottomWidth).toBe("0px");
+  expect(drawsNoLine(shown.at(-1))).toBe(true);
   for (const row of shown) {
     expect(row.classList.contains("border-b")).toBe(true);
   }
   for (const row of shown.slice(0, -1)) {
-    expect(row.style.borderBottomWidth).toBe("");
+    expect(drawsNoLine(row)).toBe(false);
   }
   expect(shown[0]?.parentElement?.classList.contains("[&_tr:last-child]:border-0")).toBe(true);
 }
@@ -186,7 +196,7 @@ describe("PaginatedTable", () => {
       getPaginationLink(container, "Go to next page").click();
     });
 
-    expect(getBodyRows(container)[24]?.style.borderBottomWidth).toBe("");
+    expect(drawsNoLine(getBodyRows(container)[24])).toBe(false);
   });
 
   it("draws the line above the pages for plain rows, which draw none", async () => {
@@ -216,7 +226,118 @@ describe("PaginatedTable", () => {
     const container = await renderTable(26, undefined, "Total");
 
     expect(getLine(container).classList.contains("border-t")).toBe(true);
-    expect(getVisibleBodyRows(container).at(-1)?.style.borderBottomWidth).toBe("");
+    expect(drawsNoLine(getVisibleBodyRows(container).at(-1))).toBe(false);
+  });
+
+  it("does not take the footer of a table inside a cell for its own", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(async () => {
+      root.render(
+        <PaginatedTable>
+          <TableBody>
+            {Array.from({ length: 26 }, (_, index) => (
+              <TableRow key={index} data-row="body">
+                <TableCell>
+                  <table>
+                    <tbody>
+                      <tr>
+                        <td>Part</td>
+                      </tr>
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td>Sum</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </PaginatedTable>,
+      );
+    });
+
+    expectOneLineAboveThePages(container);
+    expect(container.querySelectorAll("[data-last-shown]")).toHaveLength(1);
+  });
+
+  it("leaves a row's own line width to the caller, also when it changes with the paging", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+    const show = (width: string, pagination: boolean) =>
+      act(async () => {
+        root.render(
+          <PaginatedTable pagination={pagination}>
+            <TableBody>
+              {Array.from({ length: 26 }, (_, index) => (
+                <TableRow key={index} data-row="body" style={{ borderBottomWidth: width }}>
+                  <TableCell>Row {index + 1}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </PaginatedTable>,
+        );
+      });
+
+    await show("1px", true);
+    await show("2px", false);
+
+    const lastShownBefore = getBodyRows(container)[24];
+    expect(lastShownBefore?.style.borderBottomWidth).toBe("2px");
+    expect(drawsNoLine(lastShownBefore)).toBe(false);
+
+    await show("3px", true);
+
+    expect(lastShownBefore?.style.borderBottomWidth).toBe("3px");
+    expect(drawsNoLine(lastShownBefore)).toBe(true);
+  });
+
+  it("keeps the last row without a line when only the row changes its own class", async () => {
+    let mark: (on: boolean) => void = () => {};
+    function MarkedRow({ index }: { index: number }) {
+      const [on, setOn] = React.useState(false);
+      if (index === 24) mark = setOn;
+
+      return (
+        <TableRow data-row="body" className={on ? "font-medium" : undefined}>
+          <TableCell>Row {index + 1}</TableCell>
+        </TableRow>
+      );
+    }
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(async () => {
+      root.render(
+        <PaginatedTable>
+          <TableBody>
+            {Array.from({ length: 26 }, (_, index) => (
+              <MarkedRow key={index} index={index} />
+            ))}
+          </TableBody>
+        </PaginatedTable>,
+      );
+    });
+    await act(async () => mark(true));
+
+    expect(getBodyRows(container)[24]?.classList.contains("font-medium")).toBe(true);
+    expectOneLineAboveThePages(container);
+  });
+
+  it("takes the line away by a rule that also stands above a row's own inline width", async () => {
+    const css = (await compile("@tailwind utilities;")).build([NO_OWN_LINE]);
+
+    expect(css).toMatch(/tr\[data-last-shown\]/);
+    expect(css).toMatch(/border-bottom-width: 0(px)? !important/);
   });
 
   it("tells a screen reader the whole new range after a change of the page", async () => {
