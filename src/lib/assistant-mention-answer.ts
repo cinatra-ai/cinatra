@@ -20,7 +20,8 @@ export type MentionAnswer = {
  * False when no mark waits: another call has answered, or the message is gone.
  *
  * The conversation is locked first, as a save of the page does, in a statement of its
- * own: what follows then reads what the calls and saves before it have stored. The
+ * own: what follows then reads what the calls and saves before it have stored. Messages
+ * from before the numbers get theirs first, in the order they are shown in, and the
  * answer gets the number after the last message. A save that does not contain the
  * answer puts it behind its own messages (`buildAssistantTurnMirrorReconcileQueries`).
  */
@@ -40,6 +41,13 @@ export async function answerWaitingMention(answer: MentionAnswer): Promise<boole
     queries: [
       {
         text: `SELECT 1 FROM "${schema}"."assistant_threads" WHERE id = $1 FOR NO KEY UPDATE`,
+        values: [answer.threadId],
+      },
+      {
+        text: `UPDATE "${schema}"."assistant_turns" AS turn SET ordinal = shown.place
+FROM (SELECT id, row_number() OVER (ORDER BY ordinal, created_at, id)::int - 1 AS place, bool_or(ordinal IS NULL) OVER () AS unnumbered
+      FROM "${schema}"."assistant_turns" WHERE thread_id = $1 AND run_id IS NULL) AS shown
+WHERE turn.id = shown.id AND shown.unnumbered`,
         values: [answer.threadId],
       },
       {
@@ -77,5 +85,5 @@ RETURNING id`,
       },
     ],
   });
-  return results[1].rowCount === 1;
+  return results[2].rowCount === 1;
 }

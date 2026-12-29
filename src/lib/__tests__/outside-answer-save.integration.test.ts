@@ -3,7 +3,7 @@
 // that the page saves afterwards lacks the answer.
 //
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:outside-answer-save
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "pg";
 
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
@@ -260,14 +260,34 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
       expect(texts("reversed")).toEqual([marked.content, next.content, "one", "two"]);
     });
 
-    it("numbers a chat whose messages have no numbers yet", async () => {
-      await save(chat("none", [{ ...marked, createdAt: "2026-01-01T00:00:00.000Z" }]));
-      await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET ordinal = NULL WHERE thread_id = 'none'`);
-      expect(await answerNow("none", "one")).toBe(true);
-      expect(await answerNow("none", "two", "second")).toBe(true);
-      expect(texts("none")).toEqual([marked.content, "one", "two"]);
-      await save(chat("none", [marked, next]));
-      expect(texts("none")).toEqual([marked.content, next.content, "one", "two"]);
+    it.each([
+      ["no message has a number, the answers have one time", 0, ["2026-01-01T00:00:09.000Z", "2026-01-01T00:00:09.000Z"]],
+      ["no message has a number, the times are reversed", 0, ["2026-01-01T00:00:09.000Z", "2026-01-01T00:00:08.000Z"]],
+      ["no message has a number, the answers are older than the messages", 0, ["2025-01-01T00:00:01.000Z", "2025-01-01T00:00:00.000Z"]],
+      ["only the first message has a number", 1, ["2025-01-01T00:00:01.000Z", "2025-01-01T00:00:00.000Z"]],
+    ])("numbers the messages of a chat before an answer is added: %s", async (id, numbered, [first, second]) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      onTestFinished(() => void vi.useRealTimers());
+      const said: Message[] = [
+        { ...next, createdAt: `2026-01-01T00:00:0${numbered ? 5 : 0}.000Z` },
+        { ...reply, createdAt: "2026-01-01T00:00:01.000Z" },
+        { ...marked, createdAt: "2026-01-01T00:00:02.000Z" },
+      ];
+      await save(chat(id, said));
+      await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET ordinal = NULL WHERE thread_id = $1 AND ordinal >= $2`, [id, numbered]);
+      const numbers = async () => (await admin.query(
+        `SELECT content->>'content' AS text, ordinal FROM "${SCHEMA}"."assistant_turns" WHERE thread_id = $1 ORDER BY ordinal, id`, [id],
+      )).rows.map((row) => [row.text, row.ordinal]);
+      const before = said.map((message, at) => [message.content, at]);
+      vi.setSystemTime(first);
+      expect(await answerNow(id, "one")).toBe(true);
+      expect(await numbers()).toEqual([...before, ["one", 3]]);
+      vi.setSystemTime(second);
+      expect(await answerNow(id, "two", "second")).toBe(true);
+      expect(await numbers()).toEqual([...before, ["one", 3], ["two", 4]]);
+      expect(texts(id)).toEqual([...said.map((message) => message.content), "one", "two"]);
+      await save(chat(id, said));
+      expect(await numbers()).toEqual([...before, ["one", 3], ["two", 4]]);
     });
 
     it("numbers the messages and the answers without a gap", async () => {

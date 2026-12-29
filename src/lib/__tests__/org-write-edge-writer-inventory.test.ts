@@ -227,8 +227,9 @@ describe("newly registered stores — writer-set lockstep", () => {
       // reason this module exists. A second org-axis statement here is a
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
-      // cinatra#7877: the mark, the conversation and the answer, in one statement.
-      "src/lib/assistant-mention-answer.ts": 3,
+      // cinatra#7877: the numbers of older messages; then the mark, the conversation and the
+      // answer, in one statement.
+      "src/lib/assistant-mention-answer.ts": 4,
     });
   });
 
