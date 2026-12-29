@@ -126,6 +126,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     const add = (map, symbol, value) => {
       if (symbol) map.set(symbol, [...(map.get(symbol) ?? []), value]);
     };
+    const compared = [];
     walk(sf, (n) => {
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) {
         const left = unwrap(n.left);
@@ -134,16 +135,68 @@ function addressReader(sf, unwrap, keeping = joined) {
       } else if (ts.isCallExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
         add(given.calls, symbolOf(unwrap(n.expression)), n);
       } else if (equality(n)) {
-        // `if (pasted.origin !== site.origin)`: what follows reads `pasted` as of the same system.
-        const sides = [unwrap(n.left), unwrap(n.right)];
-        for (const [i, side] of sides.entries()) {
-          const origin = bare(side, unwrap);
-          if (!origin || nameOf(origin, unwrap) !== "origin") continue;
-          const url = unwrap(origin.expression);
-          if (ts.isIdentifier(url)) add(given.sameOrigin, symbolOf(url), sides[1 - i]);
-        }
+        compared.push([unwrap(n.left), unwrap(n.right)]);
       }
     });
+    // `if (pasted.origin !== site.origin)`: what follows reads `pasted` as of the same system.
+    // Read after the walk, so that a name has every value the file gives to it.
+    for (const sides of compared) {
+      for (const [i, side] of sides.entries()) {
+        for (const url of originSources(side, new Set())) add(given.sameOrigin, symbolOf(url), sides[1 - i]);
+      }
+    }
+  }
+
+  const madeUrl = (e) => {
+    if (!ts.isNewExpression(e) || e.arguments?.length !== 1) return;
+    const made = unwrap(e.expression);
+    return ts.isIdentifier(made) && made.text === "URL" ? e.arguments[0] : undefined;
+  };
+
+  /** The names that hold a URL: `url`, and what the file makes it from, as in `new URL(raw)`. */
+  function* holders(expr, names) {
+    if (!expr || typeof expr === "symbol" || expr.originOf) return;
+    const e = unwrap(expr);
+    if (!e) return;
+    if (madeUrl(e)) return yield* holders(madeUrl(e), names);
+    if (!ts.isIdentifier(e)) return;
+    const symbol = symbolOf(e);
+    const decl = symbol?.valueDeclaration;
+    if (!decl || names.has(decl)) return;
+    names.add(decl);
+    yield e;
+    if (!ts.isVariableDeclaration(decl) && !ts.isParameter(decl)) return;
+    for (const value of valuesOf(symbol, decl, [])) yield* holders(value, names);
+  }
+
+  /** The names whose origin a value is: `url.origin`, also under the names and forms that keep an origin. */
+  function* originSources(expr, names) {
+    if (!expr || typeof expr === "symbol") return;
+    if (expr.originOf) return yield* holders(expr.originOf, names);
+    const e = bare(expr, unwrap);
+    if (!e) return;
+    if (nameOf(e, unwrap) === "origin") return yield* holders(e.expression, names);
+    if (valuesOnly(e) && e.templateSpans.length === 1) return yield* originSources(e.templateSpans[0].expression, names);
+    if (ts.isBinaryExpression(e)) {
+      if (e.operatorToken.kind === K.EqualsToken) return yield* originSources(e.right, names);
+      if ([K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) yield* originSources(e.left, names);
+      return;
+    }
+    if (madeUrl(e)) return yield* originSources(madeUrl(e), names);
+    if (ts.isCallExpression(e)) {
+      const callee = unwrap(e.expression);
+      const method = nameOf(callee, unwrap);
+      const name = ts.isIdentifier(callee) ? callee.text : method;
+      if (name && helper.test(name) && e.arguments.length === 1) yield* originSources(e.arguments[0], names);
+      else if (joined.methods.has(method)) yield* originSources(callee.expression, names);
+      return;
+    }
+    if (!ts.isIdentifier(e)) return;
+    const symbol = symbolOf(e);
+    const decl = symbol?.valueDeclaration;
+    if (!decl || names.has(decl)) return;
+    names.add(decl);
+    for (const value of valuesOf(symbol, decl, [])) yield* originSources(value, names);
   }
 
   /** The arguments that calls in this file pass to a parameter. */
@@ -345,26 +398,122 @@ function behindSegment(tokens, from) {
   return i > from && plainText(tokens[i] ?? "") === "/" ? i : undefined;
 }
 
+// In a reading of a regular expression: a part that is not written.
+const ANY = "\u0001";
+
+/**
+ * The ways of reading a regular expression from the token `from` on: each branch
+ * of a group, ANY for a part that is not written, a character with `?` or `*`
+ * both ways. `used` names the tokens a reading takes, `end` what closed it.
+ */
+function readings(tokens, from) {
+  let at = from;
+  const nothing = (end = "") => [{ text: "", used: [], end }];
+  const behind = (list, next) => list.flatMap((a) => (a.end ? [a]
+    : next.map((b) => ({ text: a.text + b.text, used: [...a.used, ...b.used], end: b.end })))).slice(0, 128);
+  const sequence = () => {
+    let list = nothing();
+    while (at < tokens.length && tokens[at] !== "|" && tokens[at] !== ")") list = behind(list, atom());
+    return list;
+  };
+  const choice = () => {
+    let list = sequence();
+    while (tokens[at] === "|") {
+      at += 1;
+      list = [...list, ...sequence()].slice(0, 128);
+    }
+    return list;
+  };
+  const atom = () => {
+    const i = at++;
+    const token = tokens[i];
+    let read;
+    if (token === "(") {
+      let look = false; // `(?=`, `(?!`, `(?<=`, `(?<!` take no text
+      if (tokens[at] === "?") {
+        at += 1;
+        if (tokens[at] === "<" && !"=!".includes(tokens[at + 1])) {
+          while (at < tokens.length && tokens[at] !== ">") at += 1; // `(?<name>`
+          at += 1;
+        } else {
+          if (tokens[at] === "<") at += 1;
+          look = tokens[at] !== ":";
+          at += 1;
+        }
+      }
+      read = choice();
+      at += 1; // `)`
+      if (look) read = nothing();
+    } else if (token === "$") read = nothing("end");
+    else if (token === "\\?" || token === "#") read = nothing("query");
+    else if (token === "^" || token === "\\b") read = nothing();
+    else read = [{ text: plainText(token) || ANY, used: [i], end: "" }];
+    if (quantifier.test(tokens[at] ?? "")) {
+      const times = tokens[at++];
+      if (tokens[at] === "?") at += 1; // lazy
+      if (times === "?" || times === "*" || /^\{0[,}]/.test(times)) read = [...read, ...nothing()];
+    }
+    return read;
+  };
+  return choice();
+}
+
 // The literal paths a regular expression names: each run of plain characters that
-// starts with "/". `beginning` says that the run stands right after `^`.
+// starts with "/". `beginning` says that the run stands right after `^`, and
+// `matched` gives the readings of the expression that take the run.
 function regexPaths(source) {
   const found = [];
+  const tokens = source.match(/\\.|\[(?:\\.|[^\]\\])*\]|\{\d+(?:,\d*)?\}|[\s\S]/g) ?? [];
+  // The top-level alternative each token stands in, and the first path of each.
+  let depth = 0;
+  let alternative = 0;
+  const alternatives = tokens.map((token) => {
+    if (token === "(") depth += 1;
+    else if (token === ")") depth -= 1;
+    else if (token === "|" && !depth) alternative += 1;
+    return alternative;
+  });
+  const firsts = new Map();
+  // Whether a token stands right after `^`, also as the first of a branch of a group that opens there.
+  const groups = [];
+  let after = false;
+  const anchored = tokens.map((token, i) => {
+    const here = after;
+    if (token === "(") groups.push(after);
+    if (token === "^") after = true;
+    else if (token === "|") after = groups.at(-1) ?? false;
+    else if (token !== "(" && !(/^[?:]$/.test(token) && /^[(?]$/.test(tokens[i - 1] ?? ""))) after = false;
+    if (token === ")") groups.pop();
+    return here;
+  });
   let parts = []; // the earlier runs of one path, each with an unknown segment behind it
   let run = "";
   let beginning = false;
-  let anchor = false;
+  let from = 0; // the token the path starts at
   // `open`: an unknown part follows the run, as a substitution follows a text.
   const end = (open = false) => {
-    if ((parts[0] ?? run).startsWith("/")) found.push({ parts: open ? [...parts, run, {}] : [...parts, run], beginning });
+    if ((parts[0] ?? run).startsWith("/")) {
+      const start = from;
+      if (!firsts.has(alternatives[start])) firsts.set(alternatives[start], start);
+      const first = firsts.get(alternatives[start]);
+      // From the start of the expression too: a group can hold the slash a path begins with.
+      const whole = beginning || (tokens[0] === "^" && !alternative);
+      const matched = () => [...new Set([0, first, start])]
+        .flatMap((at) => readings(tokens, at).map((reading) => ({ ...reading, beginning: at ? beginning : whole })))
+        .filter((reading) => reading.used.includes(start));
+      found.push({ parts: open ? [...parts, run, {}] : [...parts, run], beginning, matched });
+    }
     parts = [];
     run = "";
   };
-  const tokens = source.match(/\\.|\[(?:\\.|[^\]\\])*\]|\{\d+(?:,\d*)?\}|[\s\S]/g) ?? [];
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     const plain = plainText(token);
     if (plain) {
-      if (!run && !parts.length) beginning = anchor;
+      if (!run && !parts.length) {
+        beginning = anchored[i];
+        from = i;
+      }
       run += plain;
     } else {
       // `/a/[^/]+/b` and `/a/${id}/b` are each one path. A host is no path, so what
@@ -383,7 +532,6 @@ function regexPaths(source) {
         end(token === UNKNOWN);
       }
     }
-    anchor = token === "^";
   }
   end();
   return found;
@@ -507,22 +655,36 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
     findings.push({ file: sf.fileName, line, name, path });
   }
+  /** Does a reading of a regular expression name a route that core serves? */
+  function servedReading({ text, end, beginning }) {
+    let read = text.replace(/\u0001+/g, ANY);
+    // Without `$`, the expression takes more behind a last `/`. Right after `^` the
+    // beginning of a route is enough, so nothing is added there.
+    if (!end && !beginning && read.endsWith("/")) read += ANY;
+    if (!read.startsWith("/") || read.startsWith("//")) return false;
+    const marker = "__dynamic__";
+    const path = pathname(read.replaceAll(ANY, marker), true);
+    if (!path || segments(path)[0]?.startsWith(marker)) return false;
+    return serves(path.replaceAll(marker, "${}"), beginning && !end);
+  }
   /** The paths a value is compared with, each with whether it only has to begin the value. */
   function comparedPaths(against) {
     // What starts with `//` names a host, as in `https://www.`, and no path.
     const pathOf = (parts) => (typeof parts[0] === "string" && parts[0].startsWith("//") ? undefined : readPath(parts, true));
     if ("regex" in against) {
-      return regexPaths(against.regex).map(({ parts, beginning }) => [pathOf(parts), beginning]);
+      return regexPaths(against.regex).map(({ parts, beginning, matched }) =>
+        [pathOf(parts), beginning, () => matched().some(servedReading)]);
     }
     const parts = operands(unwrap(against.text), unwrap, new WeakSet()).flatMap(read);
     return [[pathOf(parts), against.beginning]];
   }
   walk(sf, (n) => {
     for (const [value, against] of comparisons(n, unwrap, constantValue)) {
-      for (const [path, beginning] of comparedPaths(against)) {
+      for (const [path, beginning, matches] of comparedPaths(against)) {
         // The path comes first: most comparisons name none, and then no address is followed.
         // An origin has no path, so comparing it says nothing about one.
-        if (path && !(beginning && serves(path, true)) && !isOrigin(value) && comparedAddress(value)) report(n, path);
+        if (path && !(beginning && serves(path, true)) && !matches?.() &&
+            !isOrigin(value) && comparedAddress(value)) report(n, path);
       }
     }
     for (const [text, name, path] of tablePaths(n, unwrap)) if (!serves(path, true)) report(text, path, name);

@@ -19,6 +19,9 @@ function check(source) {
     "src/app/api/flight/route.ts": "",
     "src/app/api/kites/[id]/route.ts": "",
     "src/app/api/kites/[id]/edit/route.ts": "",
+    "src/app/api/docs/[...slug]/route.ts": "",
+    "src/app/api/shelf/[[...part]]/route.ts": "",
+    "src/app/api/(nest)/eggs/[egg]/route.ts": "",
     "src/read.ts": source,
   };
   const fixture = makeFloorRepo({ base: tree, head: tree });
@@ -136,6 +139,17 @@ describe("a URL with the origin of a saved address", () => {
     "if (!(pasted.origin === new URL(siteUrl).origin)) return null;",
     'if (pasted["origin"] !== site.origin) return null;',
     "if (pasted.origin !== siteUrl) return null;",
+    "const incoming = pasted.origin; if (incoming !== new URL(siteUrl).origin) return null;",
+    "const incoming = pasted.origin; const mine = site.origin; if (mine !== incoming) return null;",
+    "const { origin } = pasted; if (origin !== site.origin) return null;",
+    "const { origin: incoming } = pasted; if (site.origin !== incoming) return null;",
+    "const first = pasted.origin; const incoming = first.toLowerCase(); if (incoming !== site.origin) return null;",
+    "let incoming; try { incoming = pasted.origin; } catch { return null; } if (incoming !== site.origin) return null;",
+    'let incoming = ""; ({ origin: incoming } = pasted); if (incoming !== site.origin) return null;',
+    "const incoming = String(pasted.origin); if (incoming !== site.origin) return null;",
+    'if ((pasted.origin ?? "") !== site.origin) return null;',
+    "if (`${pasted.origin}` !== site.origin) return null;",
+    "const url = pasted; if (url.origin !== site.origin) return null;",
   ])("is an address of that system: %s", (guard) => {
     expect(found(check(read(guard)))).toEqual(["+ src/read.ts:12 reduce /kites/view/"]);
   });
@@ -145,8 +159,78 @@ describe("a URL with the origin of a saved address", () => {
     "if (pasted.origin !== window.location.origin) return null;",
     'if (pasted.origin === "null") return null;',
     "if (pasted.host !== site.host) return null;",
+    'const incoming = pasted.origin; if (incoming === "null") return null;',
+    "const incoming = other.origin; if (incoming !== site.origin) return null;",
   ])("is none without that comparison: %s", (guard) => {
     expect(found(check(read(guard)))).toEqual([]);
+  });
+});
+
+it.each([
+  ["through `new URL`", "if (new URL(raw).origin !== new URL(siteUrl).origin) return null;"],
+  ["through `new URL` under a name", "const incoming = new URL(raw).origin; if (incoming !== new URL(siteUrl).origin) return null;"],
+  ["through `new URL` taken apart", "const { origin } = new URL(raw); if (origin !== new URL(siteUrl).origin) return null;"],
+  ["of the URL made from it", "const url = new URL(raw); if (url.origin !== new URL(siteUrl).origin) return null;"],
+])("a text whose origin is compared %s is an address of that system", (_, guard) => {
+  expect(paths(`const raw = other; ${guard} return raw.includes("/kites/");`)).toEqual(["/kites/"]);
+});
+
+it("a name compared with the origin and handed on by a function of the file is an address of that system", () => {
+  const outside = "function same(incoming, siteUrl) { return incoming === new URL(siteUrl).origin; }";
+  const body = 'const pasted = new URL(other); if (!same(pasted.origin, siteUrl)) return null; return pasted.pathname.startsWith("/kites/");';
+  expect(paths(body, outside)).toEqual(["/kites/"]);
+});
+
+it("the text of a URL that is assigned later is an address of that system", () => {
+  const body = 'const raw = other; let url; try { url = new URL(raw); } catch { return null; } ' +
+    'if (url.origin !== new URL(siteUrl).origin) return null; return raw.includes("/kites/");';
+  expect(paths(body)).toEqual(["/kites/"]);
+});
+
+describe("a route whose part a regular expression does not write", () => {
+  it.each([
+    ["a last part", 'return new RegExp("/api/kites/[^/]+$").test(siteUrl);'],
+    ["a last part, not anchored", "return /\\/api\\/kites\\/[^/]+/.test(siteUrl);"],
+    ["a last part with an optional slash", "return /\\/api\\/kites\\/\\d+\\/?$/.test(siteUrl);"],
+    ["a slash or the end behind", "return /\\/api\\/kites(?:\\/|$)/.test(siteUrl);"],
+    ["an optional part behind", "return /\\/api\\/kites\\/[^/]+(?:\\/edit)?$/.test(siteUrl);"],
+    ["an optional segment", "return /\\/api\\/kites(?:\\/[^/]+)?$/.test(siteUrl);"],
+    ["a choice of a part or the end behind", "return /\\/api\\/kites\\/[^/]+(?:\\/edit|$)/.test(siteUrl);"],
+    ["a choice of two routes", "return /\\/api\\/(?:flight|kites\\/[^/]+\\/edit)$/.test(siteUrl);"],
+    ["an optional query behind", "return /\\/api\\/kites\\/[^/]+(\\?.*)?$/.test(siteUrl);"],
+    ["a part written in part", "return /\\/api\\/kites\\/kite-[^/]+$/.test(siteUrl);"],
+    ["a part of two classes", "return /\\/api\\/kites\\/[0-9a-f]{8}-[0-9a-f]{4}$/i.test(siteUrl);"],
+    ["any rest of a catch-all route", "return /\\/api\\/docs\\/.+$/.test(siteUrl);"],
+    ["a class of a catch-all route", "return /\\/api\\/docs\\/[^?#]+$/.test(siteUrl);"],
+    ["an optional catch-all route with a rest", "return /\\/api\\/shelf(?:\\/.*)?$/.test(siteUrl);"],
+    ["an optional catch-all route without one", "return /\\/api\\/shelf\\/?$/.test(siteUrl);"],
+    ["an optional catch-all route, a last part", "return /\\/api\\/shelf\\/[^/]+$/.test(siteUrl);"],
+    ["a route in a folder group", "return /\\/api\\/eggs\\/[^/]+$/.test(siteUrl);"],
+    ["a template that ends in a part", "return new RegExp(`/api/kites/${other}$`).test(siteUrl);"],
+    ["a joined text that ends in a part", 'return new RegExp("/api/kites/" + other + "$").test(siteUrl);'],
+    ["a text compared, not a regular expression", "return siteUrl.endsWith(`/api/kites/${other}`);"],
+    ["a group of its own", "return /\\/api\\/kites\\/([a-z0-9-]+)$/.exec(siteUrl);"],
+    ["a choice behind the beginning, with a slash at the end", "return /^\\/api\\/(?:kites|docs)\\//.test(siteUrl);"],
+    ["a group at the beginning that holds the slash", "return /^(?:\\/api)\\/kites\\//.test(siteUrl);"],
+    ["two routes in a group at the beginning", "return /^(?:\\/api\\/docs|\\/api\\/kites)\\//.test(siteUrl);"],
+  ])("passes: %s", (_, body) => {
+    expect(paths(body)).toEqual([]);
+  });
+
+  it.each([
+    ["a last part", "return /\\/kites\\/[^/]+$/.test(siteUrl);", "/kites/"],
+    ["a last part below another folder", "return /\\/api\\/nests\\/[^/]+$/.test(siteUrl);", "/api/nests/"],
+    ["a required part behind that no route has", "return /\\/api\\/kites\\/[^/]+(?:\\/burn)$/.test(siteUrl);", "/api/kites/"],
+    ["an optional part behind a folder that is no route", "return /\\/api\\/nests(?:\\/edit)?$/.test(siteUrl);", "/api/nests"],
+    ["a part written in part where no route takes any", "return /\\/api\\/flight\\/x-[^/]+$/.test(siteUrl);", "/api/flight/x-"],
+    ["a choice of which no branch is a route", "return /\\/api\\/(?:nests|burns)\\/all$/.test(siteUrl) || /\\/api\\/nests(?:\\/a|\\/b)$/.test(siteUrl);", "/api/nests"],
+    ["one branch of a choice that no route has", "return /\\/api\\/kites\\/[^/]+(?:\\/edit|\\/burn)$/.test(siteUrl);", "/burn"],
+    ["an optional path of the connected system behind core's route", "return /\\/api\\/flight(?:\\/kites\\/view)?$/.test(siteUrl);", "/kites/view"],
+    ["a choice behind the beginning that no route has", "return /^\\/api\\/(?:nests|burns)\\//.test(siteUrl);", "/api/${}/"],
+    ["a branch of a group at the beginning that no route has", "return /^(?:\\/api|\\/nests)\\//.test(siteUrl);", "/nests"],
+  ])("fails: %s", (_, body, path) => {
+    // What a group holds is also read as a path of its own, so more than one can be named.
+    expect(paths(body)).toContain(path);
   });
 });
 

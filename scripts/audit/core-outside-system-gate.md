@@ -224,6 +224,13 @@ the run; a character that a quantifier follows is left out. A path that core
 serves passes. With `startsWith`, and in a regular expression right after `^`,
 the beginning of a route that core serves passes too.
 
+Before a run of a regular expression is refused, the expression is also read the
+ways it can match: each branch of a group, an optional part both with and without
+it, and a part that is not written as a part of a route. A run that such a reading
+takes to a route that core serves passes. With `/api/kites/[id]` served,
+`/\/api\/kites\/[^/]+$/` passes, anchored or not, and `/\/kites\/[^/]+$/` is
+refused.
+
 In a `RegExp` made from a template or a `+` chain, a part that is not the text of
 a `const` is unknown and ends the run. A segment between two `/` that is not
 written, such as an unknown part, `[^/]+`, `\d+` or a group without a `/`, ends
@@ -239,13 +246,21 @@ that is given an origin anywhere in the file counts as one.
 A URL counts as an address also when the file compares its `origin` for equality
 with the origin of an address, such as
 `if (pasted.origin !== new URL(siteUrl).origin)`; `pasted` is then read like the
-saved address in every rule of this section.
+saved address in every rule of this section. The compared origin can stand under a
+name of the file, as in `const incoming = pasted.origin` or
+`const { origin } = pasted`, and `raw` of `new URL(raw)` is read the same way.
 
 Not read yet: a part of a path compared without its `/` (such as
 `segments[0] === "kites"`), a text without a leading `/`, a word inside a group
 or an alternation of a regular expression, a comparison that a function of
 another file makes, a comparison in a callback over a list of paths (such as
 `PATHS.some((p) => pathname.startsWith(p))`), and a `Set` or a `Map` of paths.
+Also not read: a `+` chain that begins with a template with a substitution, and an
+origin that is looked up in a list or a set instead of compared, such as
+`allowed.includes(pasted.origin)`. Not read either: a compared URL that is not
+under a name, such as `new URL(req.url)` written twice, an origin that another
+function returns, and the text a URL was made from after another step, as in
+`new URL(raw.trim())`.
 
 Stage 4 also reads tables of paths. The declaration is a `const` with one plain
 name, at the top of a file or in a function. Its value is an object literal, alone
