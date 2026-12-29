@@ -1,9 +1,3 @@
-// TODO: ALL pricing values are LOW confidence — verify against current provider pricing pages
-// before first production deployment. See:
-// - OpenAI: https://openai.com/api/pricing
-// - Anthropic: https://anthropic.com/pricing
-// - Gemini: https://ai.google.dev/gemini-api/docs/pricing
-
 import { eq } from "drizzle-orm";
 import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import { db } from "../db";
@@ -78,29 +72,8 @@ export function readStatedModelPrice(
   }
 }
 
-// TODO: Verify all values against current provider pricing pages
-export const LLM_PRICING: Record<string, ModelPricing> = {
-  // OpenAI — https://openai.com/api/pricing
-  // Canonical OpenAI default; without this fallback, gpt-5.5 usage records NULL cost_usd (#271).
-  "gpt-5.5":          { inputPerMillion: 5.00, outputPerMillion: 30.00, cachedInputPerMillion: 0.50 },
-  "gpt-5":            { inputPerMillion: 2.50, outputPerMillion: 10.00, cachedInputPerMillion: 1.25 },
-  "gpt-4o":           { inputPerMillion: 2.50, outputPerMillion: 10.00, cachedInputPerMillion: 1.25 },
-  "gpt-4o-mini":      { inputPerMillion: 0.15, outputPerMillion: 0.60,  cachedInputPerMillion: 0.075 },
-  // Anthropic — https://anthropic.com/pricing
-  "claude-sonnet-4-5-20250929": { inputPerMillion: 3.00, outputPerMillion: 15.00, cachedInputPerMillion: 0.30 },
-  "claude-opus-4":    { inputPerMillion: 15.00, outputPerMillion: 75.00, cachedInputPerMillion: 1.50 },
-  // Gemini text/media rates are owned by the online LiteLLM sync (#1714).
-  // Never reuse a retired model's rate for the current catalog. Until the
-  // model's row is synced, computeLlmCostUsd returns unknown cost (null).
-  // NON-INFERENCE provider calls the platform makes and COUNTS, but that bill
-  // nothing. Today that is the LLM-access key-validation probe's catalog read
-  // (cinatra#2579), which emits a zero-token usage event so validation is
-  // visible in /analytics/llm. Priced EXPLICITLY at zero: a missing entry
-  // yields cost_usd = NULL, and NULL is this module's "unknown model" signal —
-  // the cost summary surfaces it as "event(s) have unknown cost (missing model
-  // pricing)". A call we know is free must not read as a pricing GAP.
-  "models.list":      { inputPerMillion: 0, outputPerMillion: 0 },
-};
+// Core counts this free catalog read as a usage event.
+const FREE_CATALOG_READ = "models.list";
 
 export const APOLLO_PRICING = {
   peopleSearchPerRequest: 0,
@@ -114,11 +87,7 @@ export const APOLLO_PRICING = {
 /**
  * What one image model costs, in every unit its provider bills it in.
  *
- * SEPARATE FROM {@link LLM_PRICING} on purpose. That card is per MILLION TOKENS
- * of a text completion, and an image row's dominant charge is per IMAGE —
- * running the text card over an image row answers `0`, and a stored `0` reads as
- * "this image was free". Two units, two cards; no row is ever priced by the
- * wrong one.
+ * Image charges are separate because token rates alone can miss the image fee.
  *
  * EVERY COMPONENT A PROVIDER BILLS MUST APPEAR HERE. A card that lists only the
  * per-image charge for a provider that ALSO bills the prompt produces a partial
@@ -359,12 +328,11 @@ export function batchRateMultiplier(provider: string): number {
 }
 
 /**
- * Compute cost for an LLM call. Returns null (not 0) when model has no pricing entry.
- * cost_usd is stored as NULL for unknown models so pricing gaps are detectable.
+ * Return null for unpriced text models so the ledger can show pricing gaps.
  *
  * Sources, in order (cinatra#5066): the price a person entered for the
  * provider's model, the price the provider's own connector states, the stored
- * price list row, the hardcoded LLM_PRICING. A statement without both an input
+ * price list row, then the free catalog read. A statement without both an input
  * and an output rate is not a text price and is skipped. Without `provider` no
  * connector is asked.
  *
@@ -407,9 +375,9 @@ export async function computeLlmCostUsd(params: {
         outputPerMillion: dbPricing.outputPerMillion,
         cachedInputPerMillion: dbPricing.cacheReadPerMillion,
       }
-    : (statedText ?? LLM_PRICING[params.model]);
+    : statedText;
 
-  if (!pricing) return null;
+  if (!pricing) return params.model === FREE_CATALOG_READ ? 0 : null;
 
   const cachedRate = pricing.cachedInputPerMillion ?? pricing.inputPerMillion;
   const billableInput = params.inputTokens - params.cachedInputTokens;

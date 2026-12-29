@@ -54,13 +54,22 @@ import {
   mergeFieldRendererBindings,
   mergeRoleDeclarations,
   mergeNewAgentReviewDeclarations,
-  resolveRoleArtifactTypes,
+  mergeCoreRecordDeclarations,
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
 import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "./lib/declared-logo.mjs";
 import { widgetStreamSitePathProblems } from "./lib/widget-stream-site-paths.mjs";
 import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
+import {
+  validateWebhooksDeclaration,
+  deriveWebhookLabel,
+  webhookSegmentsOfPackageName,
+} from "./lib/connector-webhook-declarations.mjs";
+
+// The validator moved to the shared module (cinatra#5459); kept exported here for
+// the callers that import it from the generator.
+export { validateWebhooksDeclaration };
 
 // The setup form validator lives in the shared rules (cinatra#3828), so an
 // extension's own repository meets the same verdict as this generator.
@@ -344,7 +353,7 @@ export function validateAgentAssistantDeclaration(dir, packageName) {
   );
 }
 
-export { MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./lib/declared-logo.mjs";
+export { MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "../../packages/extensions/check/src/logo-content.mjs";
 
 /**
  * Resolve a DECLARED `cinatra.logo` of a repo-relative source dir to
@@ -779,53 +788,8 @@ export function emitWidgetStreamAgentEntries(widgetStreamAgents) {
 // error — a silently dropped hook would 404 a live webhook, and an over-emitted
 // one would dispatch to a non-existent handler.
 // ---------------------------------------------------------------------------
-const WEBHOOK_HOOK_ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const WEBHOOK_FACTORY_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const WEBHOOK_HANDLER_SUBPATH_RE = /^\.\/[A-Za-z0-9._/-]+$/;
-
-export function validateWebhooksDeclaration(pkgName, w) {
-  const errors = [];
-  const at = `${pkgName} cinatra.webhooks`;
-  if (!isObj(w)) return [`${at}: must be an object`];
-  if (!Array.isArray(w.hooks) || w.hooks.length === 0) {
-    return [`${at}.hooks: must be a non-empty array`];
-  }
-  const seen = new Set();
-  w.hooks.forEach((h, i) => {
-    const hat = `${at}.hooks[${i}]`;
-    if (!isObj(h)) {
-      errors.push(`${hat}: must be an object`);
-      return;
-    }
-    if (typeof h.id !== "string" || !WEBHOOK_HOOK_ID_RE.test(h.id)) {
-      errors.push(`${hat}.id: must be a kebab-case hook id`);
-    } else if (seen.has(h.id)) {
-      errors.push(`${hat}.id: duplicate hook id "${h.id}" within ${pkgName}`);
-    } else {
-      seen.add(h.id);
-    }
-    if (typeof h.handler !== "string" || !WEBHOOK_HANDLER_SUBPATH_RE.test(h.handler)) {
-      errors.push(`${hat}.handler: must be a package-relative subpath (e.g. "./src/webhooks/post")`);
-    }
-    if (typeof h.factory !== "string" || !WEBHOOK_FACTORY_RE.test(h.factory)) {
-      errors.push(`${hat}.factory: must be a non-empty identifier`);
-    }
-    if (h.label !== undefined && (typeof h.label !== "string" || !h.label.trim())) {
-      errors.push(`${hat}.label: must be a non-empty string when present`);
-    }
-    if (h.rejectStatus !== undefined) {
-      if (!Number.isInteger(h.rejectStatus) || h.rejectStatus < 400 || h.rejectStatus > 499) {
-        errors.push(`${hat}.rejectStatus: must be an integer 400-499 when present`);
-      }
-    }
-    if (h.schemaVersion !== undefined) {
-      if (!Number.isInteger(h.schemaVersion) || h.schemaVersion < 1) {
-        errors.push(`${hat}.schemaVersion: must be a positive integer when present`);
-      }
-    }
-  });
-  return errors;
-}
+// The validator lives in scripts/extensions/lib/connector-webhook-declarations.mjs
+// (cinatra#5459): the host reads a run-time install's hooks with it too.
 
 // Source-level assertion that a webhook handler module exports the named
 // `factory` as a CALLABLE function. The generator never transpiles/imports the
@@ -1222,13 +1186,6 @@ function stripCommentsAndStrings(source) {
   return out;
 }
 
-// Derive a default human label from a kebab-case hook id (title-case words).
-function deriveWebhookLabel(id) {
-  return id
-    .split("-")
-    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w))
-    .join(" ");
-}
 
 // schema-config vs bundled-react classification. The classifier
 // PREFERS a manifest-declared `cinatra.uiSurface`:
@@ -1407,7 +1364,7 @@ export async function buildManifest() {
   if (inv.undeclaredExtensionDirs.length > 0) {
     const n = inv.undeclaredExtensionDirs.length;
     console.log(
-      `[extension-manifest] note: ${n} on-disk extension director${n === 1 ? "y is" : "ies are"} NOT declared in root package.json (cinatra.devExtensions / .extensions / .systemExtensions / .vendoredSkillBundles) — skipped as stale clone-back leftovers, they contribute nothing to the generated maps. Delete them to silence this note:`,
+      `[extension-manifest] note: ${n} on-disk extension director${n === 1 ? "y is" : "ies are"} NOT declared in root package.json (cinatra.devExtensions / .extensions / .systemExtensions) — skipped as stale clone-back leftovers, they contribute nothing to the generated maps. Delete them to silence this note:`,
     );
     for (const e of inv.undeclaredExtensionDirs) {
       console.log(`  - ${e.packageName} (${e.dir})`);
@@ -1717,7 +1674,6 @@ export async function buildManifest() {
   // npm package name, both required to be kebab/alnum; the handler subpath must
   // resolve to a real file exporting the named factory. A duplicate
   // (vendor,slug,hook) across packages is a generation error.
-  const WEBHOOK_SEGMENT_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
   const webhookHooks = records
     .filter((r) => r.kind === "connector")
     .flatMap((r) => {
@@ -1730,15 +1686,14 @@ export async function buildManifest() {
         );
       }
       // FAIL-CLOSED segment derivation from the npm package name.
-      const m = /^@([^/]+)\/([^/]+)$/.exec(r.packageName);
-      if (!m || !WEBHOOK_SEGMENT_RE.test(m[1]) || !WEBHOOK_SEGMENT_RE.test(m[2])) {
+      const segments = webhookSegmentsOfPackageName(r.packageName);
+      if (!segments) {
         throw new Error(
           `[extension-manifest] ${r.packageName} declares cinatra.webhooks but its package name does not ` +
             `derive a kebab-case @<vendor>/<slug> pair (no silent remap)`,
         );
       }
-      const vendor = m[1];
-      const slug = m[2];
+      const { vendor, slug } = segments;
       return decl.hooks.map((h) => {
         // The handler subpath must resolve to a real file AND be importable
         // (tsconfig path alias or a package.json exports entry) so the generated
@@ -2086,6 +2041,7 @@ export async function buildManifest() {
   const allFieldRendererEntries = [];
   const roleDeclarations = [];
   const newAgentReviewDeclarations = [];
+  const coreRecordDeclarations = [];
   for (const r of records) {
     const cin = readCinatraManifest(r.sourceDir);
     const { entries, errors } = validateFieldRendererDeclarations(r.packageName, cin.fieldRenderers);
@@ -2112,6 +2068,7 @@ export async function buildManifest() {
     // canonical TS rules (see artifact-objecttypes-claims.mjs header).
     if (cin.kind === "artifact") {
       bindingErrors.push(...validateArtifactObjectTypeClaims(r.packageName, cin));
+      coreRecordDeclarations.push({ objectTypes: cin.artifact?.objectTypes });
     }
     // Assistant declaration gate (cinatra#1874 W1): a present `kind:"agent"`
     // extension whose `cinatra/config.json` declares an `assistant` block is
@@ -2141,15 +2098,11 @@ export async function buildManifest() {
   const { reviewers: newAgentReviewers, errors: newAgentReviewErrors } =
     mergeNewAgentReviewDeclarations(newAgentReviewDeclarations);
   bindingErrors.push(...newAgentReviewErrors);
-  // The type each role's claimant owns (cinatra#4849): host code that needs
-  // the claimant's TYPE reads it here instead of spelling a pack type id. A
-  // claimed type-bearing role that does not resolve to exactly one type is a
-  // generation error (TYPE_BEARING_ROLES in agent-binding-kinds.mjs).
-  const { types: roleArtifactTypes, errors: roleTypeErrors } = resolveRoleArtifactTypes(
-    agentRoleBindings,
-    Object.fromEntries(records.map((r) => [r.packageName, r.artifactObjectTypes ?? []])),
-  );
-  bindingErrors.push(...roleTypeErrors);
+  // The type whose rows stand for each kind of core record (cinatra#8061): host
+  // code reads the type here instead of spelling a pack type id.
+  const { types: coreRecordTypes, errors: coreRecordErrors } =
+    mergeCoreRecordDeclarations(coreRecordDeclarations);
+  bindingErrors.push(...coreRecordErrors);
 
   // Field-renderer COMPONENT map (cinatra#1625, epic #1620 S8 — M3 spine): the
   // literal-import BUILD table of extension-shipped field-renderer components,
@@ -2252,7 +2205,7 @@ export async function buildManifest() {
     agentFieldRendererBindings,
     fieldRendererComponents,
     agentRoleBindings,
-    roleArtifactTypes,
+    coreRecordTypes,
     newAgentReviewers,
   };
 }
@@ -3397,7 +3350,7 @@ export function emitClient(connectWindow) {
 export function emitAgentBindings(
   fieldRendererBindings,
   roleBindings,
-  roleArtifactTypes = {},
+  coreRecordTypes = {},
   newAgentReviewers = [],
 ) {
   const script = "scripts/extensions/generate-extension-manifest.mjs";
@@ -3418,8 +3371,8 @@ export function emitAgentBindings(
   const roleLines = Object.entries(roleBindings)
     .map(([role, pkg]) => `  ${JSON.stringify(role)}: ${JSON.stringify(pkg)},`)
     .join("\n");
-  const roleTypeLines = Object.entries(roleArtifactTypes)
-    .map(([role, type]) => `  ${JSON.stringify(role)}: ${JSON.stringify(type)},`)
+  const coreRecordTypeLines = Object.entries(coreRecordTypes)
+    .map(([kind, type]) => `  ${JSON.stringify(kind)}: ${JSON.stringify(type)},`)
     .join("\n");
   const newAgentReviewerLines = newAgentReviewers
     .map(
@@ -3467,14 +3420,12 @@ export function emitAgentBindings(
     `export const GENERATED_AGENT_ROLE_BINDINGS: Readonly<Record<string, string>> = {\n` +
     `${roleLines}\n` +
     `};\n\n` +
-    `// The object type each role's claimant OWNS (cinatra#4849): role name ->\n` +
-    `// the one type id namespaced by the claimant's own package. A claimant\n` +
-    `// that owns none or several types has no entry, except that a claimed\n` +
-    `// role core reads a type from fails generation. Host code that needs the\n` +
-    `// claimant's TYPE (the dashboards twin) reads it here through\n` +
-    `// src/lib/extension-roles.ts instead of spelling a pack type id.\n` +
-    `export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {\n` +
-    `${roleTypeLines}\n` +
+    `// Kind of core record -> the artifact type whose rows stand for it\n` +
+    `// (cinatra#8061). The type says so itself, in \`coreRecord\` on its\n` +
+    `// \`objectTypes\` claim; two types for one kind fail generation. Read\n` +
+    `// through src/lib/artifacts/core-record-type.ts.\n` +
+    `export const GENERATED_CORE_RECORD_TYPES: Readonly<Record<string, string>> = {\n` +
+    `${coreRecordTypeLines}\n` +
     `};\n\n` +
     `// The agents that review a newly created agent (cinatra#5378): each\n` +
     `// PRESENT agent package that declares \`cinatra.newAgentReview\`, with\n` +
@@ -3673,13 +3624,13 @@ async function main() {
     agentFieldRendererBindings,
     fieldRendererComponents,
     agentRoleBindings,
-    roleArtifactTypes,
+    coreRecordTypes,
     newAgentReviewers,
   } = await buildManifest();
   const files = [
     [OUT_SERVER, emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules)],    [OUT_SETUP, emitConnectorSetupPages(connectorSetupPages, connectorSettingsPages, connectorSkillsSettingsTabs)],
     [OUT_CLIENT, emitClient(connectWindow)],
-    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, roleArtifactTypes, newAgentReviewers)],
+    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, coreRecordTypes, newAgentReviewers)],
     [OUT_WIDGET_PATHS, emitWidgetStreamPublicPaths(widgetStreamAgents)],
     [OUT_WEBHOOKS_SERVER, emitWebhooksServer(webhookHooks)],
     [OUT_WEBHOOK_PATHS, emitWebhookPublicPaths(webhookHooks)],

@@ -81,6 +81,11 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
         .map((r) => ({ ...r }))[0] ?? null,
   ),
   listInstalledExtensions: vi.fn(async () => db.rows.map((r) => ({ ...r }))),
+  // No connection declaration is stored for these packages.
+  readStoredConnectionDeclarations: vi.fn(
+    async (name: string) =>
+      new Map(db.rows.filter((r) => r.packageName === name).map((r) => [r.id, { state: "absent" }])),
+  ),
   readEffectiveStatusByPackageNames: vi.fn(async () => new Map()),
   _internalDeleteInstalledExtension: vi.fn(async (id: string) => {
     db.rows = db.rows.filter((r) => r.id !== id);

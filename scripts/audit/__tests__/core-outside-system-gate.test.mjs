@@ -54,7 +54,7 @@ function coreTree({
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path-stage": 4, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
+      "connected-address-path-stage": 5, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
     },
     ...code,
   };
@@ -735,7 +735,8 @@ describe("connected-address-path", () => {
     const r = scan(source, options);
     expect(r.ok).toBe(false);
     expect(failText(r)).toContain("connected-address-path");
-    expect(failText(r)).toContain(path);
+    const reported = failText(r).split("\n").map((line) => line.trim()).filter((line) => line.startsWith("+ "));
+    expect(reported.map((line) => line.split(" ").at(-1))).toEqual([path]);
     expect(r.counts.pathFindings).toBe(1);
   }
   function passes(source, options) {
@@ -781,9 +782,9 @@ describe("connected-address-path", () => {
     ["Plain address", '`${row.siteUrl}/kites/view`', '`${row.root}/kites/view`'],
     ["Quoted address", 'row["siteUrl"] + "/kites/view"', 'row["root"] + "/kites/view"'],
     ["Computed address", 'new URL("/kites/view", row[(`siteUrl` as const)])', 'new URL("/kites/view", row[`root`])'],
-    ["Plain method", 'siteUrl.trim() + "/kites/view"', 'siteUrl.slice() + "/kites/view"'],
-    ["Quoted method", 'siteUrl["trim"]() + "/kites/view"', 'siteUrl["slice"]() + "/kites/view"'],
-    ["Computed method", 'siteUrl[(`trim` as const)]() + "/kites/view"', 'siteUrl[`slice`]() + "/kites/view"'],
+    ["Plain method", 'siteUrl.trim() + "/kites/view"', 'siteUrl.concat() + "/kites/view"'],
+    ["Quoted method", 'siteUrl["trim"]() + "/kites/view"', 'siteUrl["concat"]() + "/kites/view"'],
+    ["Computed method", 'siteUrl[(`trim` as const)]() + "/kites/view"', 'siteUrl[`concat`]() + "/kites/view"'],
     ["Wrapped constructor", 'new (URL)("/kites/view", siteUrl)', 'new (Kite)("/kites/view", siteUrl)'],
   ])("%s distinguishes an outside path from an accepted case", (_, refused, accepted) => {
     rejects(refused);
@@ -841,8 +842,6 @@ describe("connected-address-path", () => {
   });
 
   it.each([
-    ["", "new URL(row.siteUrl).origin"],
-    ["", "new URL(row.siteUrl).pathname"],
     ["function base() { return row.siteUrl }", "base()"],
     ["const list = [row.siteUrl]", "list[0]"],
     ["", "row.kiteUrl"],
@@ -860,16 +859,16 @@ describe("connected-address-path", () => {
   });
 
   it.each([
-    "const p = '/kites/view'",
+    "let p = '/kites/view'",
+    "const p = '/kites' + '/view'",
     "function get() { return '/kites/view' } const p = get()",
   ])("does not follow a path binding in %s", (setup) => {
     passes(setup + '; `${siteUrl}${p}`; siteUrl + p; new URL(p, siteUrl)');
   });
 
-  it("does not follow address or path parameters", () => {
+  it("does not follow path parameters", () => {
     passes(`
       function open(base, p) {
-        \`\${base}/kites/view\`; base + "/kites/view"; new URL("/kites/view", base);
         \`\${siteUrl}\${p}\`; siteUrl + p; new URL(p, siteUrl);
       }
       open(siteUrl, "/kites/view");
@@ -937,9 +936,8 @@ describe("connected-address-path", () => {
   it.each([
     'tag`${instanceUrl}/kites/view`',
     'instanceUrl + ("/kites/" + id)',
-    '`${instanceUrl}` + "/kites/view"',
+    '`x${instanceUrl}` + "/kites/view"',
     'function read() { return row.instanceUrl } read() + "/kites/view"',
-    'function open(base) { return base + "/kites/view" } open(row.instanceUrl)',
     'const list = [row.instanceUrl]; list[0] + "/kites/view"',
     'const box = { base: row.instanceUrl }; box.base + "/kites/view"',
     'new URL(row.instanceUrl).pathname === "/kites/view"',
