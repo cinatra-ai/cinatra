@@ -195,14 +195,18 @@ describe("a file that is as a whole a standard text", () => {
     }
   });
 
-  // red-first-expect: with other quotation marks
   it("is accepted under its own name", () => {
     for (const [name, how, texts] of ROWS) for (const text of texts) expect(brief(name, { LICENSE: text }), `${name} ${how}`).toEqual([]);
   });
 
-  it("is refused in each file name that is read, with how to correct it", () => {
-    for (const file of ["LICENSE", "LICENSE.md", "license.txt", "COPYING"]) expect(brief("Apache-2.0", { [file]: MIT }), file).toEqual(refused(file));
-    expect(found({ license: "Apache-2.0" }, { LICENSE: MIT })[0].detail).toContain("Put the text of Apache-2.0 in the file, or name MIT in package.json");
+  // red-first-expect: LICENCE
+  it("is refused in each file name of a license, with how to correct it", () => {
+    for (const file of ["LICENSE", "LICENSE.md", "license.txt", "COPYING", "LICENCE", "LICENCE.md", "licence.md", "LICENCE.txt", "Licence.txt"]) {
+      expect(brief("Apache-2.0", { [file]: MIT }), file).toEqual(refused(file));
+      expect(found({ license: "Apache-2.0" }, { [file]: MIT }).map((f) => f.detail), file).toEqual([
+        "package.json names the license Apache-2.0, but this file is the text of MIT. Put the text of Apache-2.0 in the file, or name MIT in package.json.",
+      ]);
+    }
   });
 
   it("is refused with the names of both licenses", () => {
@@ -335,13 +339,68 @@ describe("more than one license file", () => {
     expect(brief("MIT", { COPYING: APACHE, "LICENSE.md": TERMS })).toEqual(refused("COPYING"));
   });
 
-  it("the other text beside a file named like a license file gives the hint", () => {
-    for (const file of ["LICENSE-MIT", "LICENSE.mit", "LICENCE", "licence.txt", "COPYING.MIT", "MIT-LICENSE", "mit-license.txt"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(hinted());
+  it("the other text beside a file that is named like a license file and not read gives the hint", () => {
+    for (const file of ["LICENSE-MITX", "LICENSE-NOTES", "LICENSE-MIT.html", "COPYING.txt", "MIT-LICENSE", "mit-license.txt"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(hinted());
   });
 
   it("the other text beside a file with another name or in a folder is refused", () => {
     for (const file of ["MIT.txt", "src/LICENSE-MIT", "licenses/MIT.txt", "LICENSE-MIT/readme.txt"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(refused());
   });
+});
+
+/** The whole sentence of each finding, for a package that names MIT and a file with the text of Apache-2.0 or no standard text. */
+const SENTENCES = {
+  [REFUSED]: "package.json names the license MIT, but this file is the text of Apache-2.0. Put the text of MIT in the file, or name Apache-2.0 in package.json.",
+  [HINT]: "package.json names the license MIT. This file is not the standard text of MIT, so the check cannot confirm the license. It can when a file named LICENSE holds the unchanged text of MIT. This is a hint and refuses nothing.",
+};
+/** What the check reports for a package that names MIT: the text of LICENSE, or undefined for no such file, the text of `file`, and every finding, with its sentence. */
+const expectEach = (file, rows) => {
+  for (const [license, text, findings] of rows) {
+    const files = { ...(license === undefined ? {} : { LICENSE: license }), [file]: text };
+    const which = JSON.stringify(Object.entries(files).map(([path, all]) => [path, all.trim().slice(0, 20)]));
+    expect(brief("MIT", files), which).toEqual(findings);
+    expect(found({ license: "MIT" }, files).map((f) => f.detail), which).toEqual(findings.map(([rule]) => SENTENCES[rule]));
+  }
+};
+
+// Both files count the same. Of two, the finding names the one that is no standard text, or else the first by name.
+describe("a file with the other spelling of LICENSE", () => {
+  it.each(["LICENCE", "LICENCE.md", "LICENCE.txt"])("%s is read like LICENSE, alone and beside it", (file) =>
+    expectEach(file, [
+      [undefined, MIT, []],
+      [undefined, APACHE, refused(file)],
+      [undefined, "made up", hinted(file)],
+      [MIT, MIT, []],
+      [MIT, APACHE, []],
+      [MIT, "made up", []],
+      [APACHE, MIT, []],
+      [APACHE, APACHE, refused(file)],
+      [APACHE, "made up", hinted(file)],
+      ["made up", MIT, []],
+      ["made up", APACHE, hinted("LICENSE")],
+      ["made up", "made up", hinted(file)],
+    ]));
+});
+
+// The other names that are read. Such a file can hold the license of bundled code, so its text alone refuses nothing.
+const NAMED_AFTER_A_LICENSE = ["LICENSE-MIT", "LICENSE.mit", "LICENSE-MIT.txt", "licence-mit.md", "COPYING.MIT", "LICENSE-ISC", "LICENSE.BSD", "LICENSE-BSD-2-Clause", "LICENSE-BSD-3-Clause.txt", "LICENSE-APACHE", "LICENSE-Apache-2.0"];
+
+describe("a file named after a license", () => {
+  it.each(NAMED_AFTER_A_LICENSE)("%s is read, and its text counts and not its name", (file) =>
+    expectEach(file, [
+      [undefined, MIT, []],
+      [undefined, APACHE, hinted(file)],
+      [undefined, "made up", hinted(file)],
+      [MIT, MIT, []],
+      [MIT, APACHE, []],
+      [MIT, "made up", []],
+      [APACHE, MIT, []],
+      [APACHE, APACHE, hinted("LICENSE")],
+      [APACHE, "made up", hinted(file)],
+      ["made up", MIT, []],
+      ["made up", APACHE, hinted("LICENSE")],
+      ["made up", "made up", hinted("LICENSE")],
+    ]));
 });
 
 describe("not read", () => {

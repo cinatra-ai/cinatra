@@ -1,18 +1,21 @@
 // The license file of a package is compared as a whole with the standard text of a license.
 //
-// Read: `license` of package.json when it is exactly a name of STANDARD, and each file at the
-// top level named LICENSE, LICENSE.md, LICENSE.txt or COPYING, in any case. Every run of white
-// space counts as one space, every quotation mark as the same one, and a copyright line ends
-// where its line ends; nothing else is evened out. A file that is as a whole the text of
-// another license of STANDARD is refused, unless another file at the top level has "license" or
-// "copying" in its name: that one is not read and can hold the named license. A file that is no standard text
-// gets one hint, and the check does not say why it differs. A package without a file that is
-// read gets no finding.
+// Read: `license` of package.json when it is exactly a name of STANDARD, and at the top level, in
+// any case, each file named LICENSE or LICENCE, also with .md or .txt, or COPYING, and each file
+// named after a license, such as LICENSE-MIT.txt and LICENSE.BSD. Every run of white space counts
+// as one space, every quotation mark as the same one, and a copyright line ends where its line
+// ends; nothing else is evened out. One file with the text of the named license is enough. A file
+// that is as a whole the text of another license of STANDARD is refused, unless a file at the top
+// level has "license", "licence" or "copying" in its name and more: that one can hold the license
+// of bundled code, or is not read. Then, and for a file that is no standard text, there is one
+// hint, and the check does not say why the text differs. A package without a file that is read
+// gets no finding.
 
 import { APACHE_APPENDIX, APACHE_TERMS, BSD_2_CLAUSE_TEXT, BSD_3_CLAUSE_TEXT, ISC_TEXT, MIT_TEXT } from "./license-standard-texts.mjs";
 
-const LICENSE_FILE = /^(?:license(?:\.md|\.txt)?|copying)$/i;
-// Such as LICENSE-MIT and MIT-LICENSE. These are not read.
+const LICENSE_FILE = /^(?:licen[cs]e(?:\.md|\.txt)?|copying)$/i;
+const NAMED_AFTER_A_LICENSE = /^(?:licen[cs]e|copying)[-.](?:mit|isc|apache(?:-2\.0)?|bsd(?:-[23]-clause)?)(?:\.md|\.txt)?$/i;
+// The files named after a license, and others such as MIT-LICENSE, which are not read.
 const LIKE_A_LICENSE_FILE = /^[^/]*(?:licen[cs]e|copying)[^/]*$/i;
 
 // "Any variation of quotations (single, double, curly, etc.) should be considered equivalent":
@@ -68,7 +71,8 @@ function standardName(file) {
 export function licenseTextFindings(pkg, paths, readText) {
   const name = pkg.license;
   if (typeof name !== "string" || !Object.hasOwn(STANDARD, name)) return [];
-  const files = paths.filter((path) => LICENSE_FILE.test(path)).map((path) => ({ path, holds: standardName(readText(path)) }));
+  const read = [LICENSE_FILE, NAMED_AFTER_A_LICENSE].flatMap((names) => paths.filter((path) => names.test(path)));
+  const files = read.map((path) => ({ path, holds: standardName(readText(path)) }));
   if (files.length === 0 || files.some((file) => file.holds === name)) return [];
   const unknown = files.find((file) => file.holds === undefined);
   if (unknown || paths.some((path) => LIKE_A_LICENSE_FILE.test(path) && !LICENSE_FILE.test(path))) {

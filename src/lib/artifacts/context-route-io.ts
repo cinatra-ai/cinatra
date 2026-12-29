@@ -270,9 +270,8 @@ export async function deriveContextRouteContext(
   //    3, and a token-selected run cross-checks it. Retiring the channel means it
   //    no longer SELECTS a run, not that it left the wire.
   //
-  //    Every first-party task carries a token: the worker dispatch and the host
-  //    content-editor dispatch mint one into the initial message, and each
-  //    RESUMED leg mints its own into the A2A message metadata (see
+  //    Every first-party task carries a token: the worker dispatch mints one into the
+  //    initial message, and each RESUMED leg mints its own into the A2A message metadata (see
   //    packages/agents/src/wayflow-run-token-carrier.ts). The resumed leg is the
   //    one that matters most here — the compiled context subflow interrupts at
   //    the HITL gate, so /api/context-finalize ALWAYS runs in a resumed task.
