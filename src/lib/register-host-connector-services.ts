@@ -85,6 +85,7 @@ import {
   enforceInstanceConnectionUse,
   enforcePerUserInstanceConnectionUse,
   authorizeWorkerConnectionUse,
+  enforceConnectionUseForCurrentCall,
   isConnectionUseDeniedError,
   resolveTrustedSessionBinding,
 } from "@/lib/instance-connection-actor";
@@ -1735,6 +1736,9 @@ export function registerHostConnectorServices(): void {
     }),
     authorizeWorkerConnectionUse,
     resolveTrustedSessionBinding,
+    // Only these three fields go on: who asks is read from the call's own frame.
+    enforceConnectionUseForCall: ({ connectorKey, connectionId, source }) =>
+      enforceConnectionUseForCurrentCall({ connectorKey, connectionId, source }),
     isConnectionUseDenied: isConnectionUseDeniedError,
   } satisfies HostInstanceConnectionGateService);
 

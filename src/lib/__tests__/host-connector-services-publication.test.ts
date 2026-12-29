@@ -302,6 +302,7 @@ const instanceGateCalls: Record<string, unknown[][]> = {
   enforcePerUser: [],
   authorizeWorker: [],
   sessionBinding: [],
+  forCall: [],
 };
 const instanceGateMock = {
   resolveOrSeedInstanceIdentity: async (...args: unknown[]) => {
@@ -327,6 +328,12 @@ const instanceGateMock = {
     instanceGateCalls.authorizeWorker.push(args);
     const input = args[0] as { connectionId: string };
     return input.connectionId !== "no-identity-conn";
+  },
+  enforceConnectionUseForCurrentCall: async (...args: unknown[]) => {
+    instanceGateCalls.forCall.push(args);
+    if ((args[0] as { connectionId: string }).connectionId === "denied-conn") {
+      throw Object.assign(new Error("use denied"), { connectionUseDenied: true });
+    }
   },
   resolveTrustedSessionBinding: async (...args: unknown[]) => {
     instanceGateCalls.sessionBinding.push(args);
@@ -999,6 +1006,30 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     // check): deny -> true; a generic error -> false.
     expect(gate.isConnectionUseDenied(thrown)).toBe(true);
     expect(gate.isConnectionUseDenied(new Error("boom"))).toBe(false);
+  });
+});
+
+// cinatra#7169
+describe("the host answers a connector whether the current call may use a connection", () => {
+  const gate = () =>
+    resolveSingle<HostInstanceConnectionGateService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate);
+
+  it("hands on the connection only, and nothing the connector says about the caller", async () => {
+    const claimed = {
+      connectorKey: "linkedin", connectionId: "li-conn", source: "linkedin-api",
+      userId: "somebody", organizationId: "org-9", runId: "run-9",
+    };
+    await expect(gate().enforceConnectionUseForCall!(claimed)).resolves.toBeUndefined();
+    expect(instanceGateCalls.forCall.at(-1)).toEqual([
+      { connectorKey: "linkedin", connectionId: "li-conn", source: "linkedin-api" },
+    ]);
+  });
+
+  it("passes a refusal on, and the published classifier names it", async () => {
+    const refused = await gate()
+      .enforceConnectionUseForCall!({ connectorKey: "linkedin", connectionId: "denied-conn", source: "linkedin-api" })
+      .catch((error: unknown) => error);
+    expect(gate().isConnectionUseDenied(refused)).toBe(true);
   });
 });
 
@@ -1896,10 +1927,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.25.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.32.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.25.0");
+    expect(seen.abiVersion).toBe("2.32.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });

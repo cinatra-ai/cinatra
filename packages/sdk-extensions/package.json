@@ -90,7 +90,7 @@
     }
   },
   "cinatra": {
-    "sdkAbiVersion": "2.25.0",
+    "sdkAbiVersion": "2.32.0",
     "hostServedPeers": {
       "@cinatra-ai/design-primitives": "^1.2.0"
     }

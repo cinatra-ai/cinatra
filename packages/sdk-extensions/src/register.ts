@@ -107,8 +107,11 @@ import type { ExtensionHostContext } from "./host-context";
  *   artifact manifest: the kind of core record the rows of the type stand for
  *   (cinatra#8061). Older hosts refuse the field.
  * 2.25.0: added optional `settings` and `secrets` ports to
- *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.25.0" as const;
+ *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574).
+ * 2.32.0: added the optional `enforceConnectionUseForCall` to the host service
+ *   for the use of saved connections: may the current call use the connection
+ *   with this id (cinatra#7169). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.32.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

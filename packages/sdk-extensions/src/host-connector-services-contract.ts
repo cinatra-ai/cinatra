@@ -958,6 +958,24 @@ export type HostInstanceConnectionGateService = {
     runId?: string;
   }): Promise<boolean>;
   /**
+   * May the CURRENT CALL use the saved connection with this id (cinatra#7169,
+   * SDK ABI 2.32.0)? For a connector that is given an account by its id. It
+   * resolves when the call may use the connection and THROWS in every other
+   * case. A refusal is recorded by the host with its reason; the connector gets
+   * one and the same refusal for all of them, and `isConnectionUseDenied`
+   * classifies it. The host takes the person, the organization and
+   * the run from the call itself, so none of them is an input, and nothing of
+   * them comes back. Nothing is seeded: a connection without a recorded owner
+   * is refused. Ask right before the credential is read, each time.
+   * Optional: an older host does not publish it. Feature-detect it, and treat
+   * its absence as a refusal.
+   */
+  enforceConnectionUseForCall?(input: {
+    connectorKey: string;
+    connectionId: string;
+    source: string;
+  }): Promise<void>;
+  /**
    * The TRUSTED save-time `{orgId, runBy}` binding source (codex round-0
    * finding): resolves the CURRENT request's validated admin session to the
    * install→org binding persisted on instance rows (cinatra#274) — the host

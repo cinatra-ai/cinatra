@@ -303,6 +303,76 @@ export async function authorizeWorkerConnectionUse(input: {
   return true;
 }
 
+/** The one refusal a connector gets: it says nothing about the person, the owner, the sharing or the reason. */
+const CONNECTION_NOT_OPEN =
+  "This connection is not open to this call. Its owner or an administrator of the organization can give access.";
+
+/**
+ * May the CURRENT CALL use the saved connection with this id (cinatra#7169)?
+ * For a connector that is given an account by its id. It returns when the call
+ * may use it, and throws in every other case. A refusal is recorded with its
+ * reason (the same one of the same run once a minute); the connector gets one
+ * and the same refusal for all of them, which `isConnectionUseDeniedError` names.
+ *
+ * The person and the organization are those of the frame this call stands in.
+ * Nothing of them is taken from the connector or handed to it. The membership is
+ * read now, and the sharing setting decides as in `enforceConnectionUseForCall`.
+ * NO seeding: a connection without a recorded owner is used by nobody here. A
+ * caller that only carries the id of a person, such as a service account, is not
+ * that person.
+ */
+export async function enforceConnectionUseForCurrentCall(input: {
+  connectorKey: string;
+  connectionId: string;
+  source: string;
+}): Promise<void> {
+  try {
+    await decideForCurrentCall(input);
+  } catch (error) {
+    if (!isConnectionUseDeniedError(error)) throw error;
+    const { ConnectionUseDeniedError } = await import("@/lib/connection-use-gate");
+    throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: CONNECTION_NOT_OPEN });
+  }
+}
+
+async function decideForCurrentCall(input: {
+  connectorKey: string;
+  connectionId: string;
+  source: string;
+}): Promise<void> {
+  const { connectorKey, connectionId, source } = input;
+  const [gate, { resolveExtensionActorContext, resolveExtensionActorSummary }, { mcpRequestContextStorage }] = await Promise.all([
+    import("@/lib/connection-use-gate"),
+    import("@/lib/extension-host-actor"),
+    import("@cinatra-ai/mcp-server/request-context"),
+  ]);
+  const [summary, actor] = await Promise.all([resolveExtensionActorSummary(), resolveExtensionActorContext()]);
+  const frame = mcpRequestContextStorage.getStore();
+  const userId = summary?.userId ?? null;
+  const organizationId = summary?.organizationId ?? null;
+  // The run is for the record only: the host writes both fields from a run it has proved.
+  const runId = frame?.verifiedRunScopeId ?? frame?.runId;
+  const call = { userId, organizationId, runId, authSource: actor?.authSource };
+  const refuse = (reason: string) =>
+    gate.refuseConnectionForCall({
+      connectorKey, registrationId: null, connectionId, reason, call, source, message: CONNECTION_NOT_OPEN,
+    });
+
+  if (!userId || !organizationId) return refuse("no_person_or_organization");
+  if (frame?.userIsCaller === false && frame.userId === userId) return refuse("person_is_not_the_caller");
+
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  // Read on the database itself, so that nothing comes from the cache of the request.
+  const { orgRole } = await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb);
+  if (!orgRole) return refuse("not_a_member");
+
+  const { readNangoConnectionByNaturalKey } = await import("@cinatra-ai/extensions/connection-identity-store");
+  const identity = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
+  if (!identity) return refuse("no_recorded_owner");
+  await gate.enforceConnectionUseForCall({ identity, call, orgRole, source });
+}
+
 /**
  * The TRUSTED save-time `{orgId, runBy}` binding source (#975 Wave 3 / epic
  * #978, codex round-0 finding): resolves the CURRENT request's validated
