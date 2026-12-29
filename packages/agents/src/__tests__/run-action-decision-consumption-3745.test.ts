@@ -104,7 +104,9 @@ vi.mock("../org-write-run-seam", () => ({
                 if (table === agentRuns && lock === "update" && h.lockRuns && !holdsRun) { await lockRun("update"); holdsRun = true; }
                 if (table === artifactReviewActionConsumptions && h.barrier) await h.barrier.arrive();
                 if (isRevisionTable(table) && columns?.currentId) {
-                  return resolve(h.revisions.map(r => ({ currentId: r.id, artifactId: r.artifactId })));
+                  // As the store's own predicate: only the newest revision of an artifact, here the last one listed, is current.
+                  const newest = h.revisions.filter((r, i) => !h.revisions.slice(i + 1).some(n => n.orgId === r.orgId && n.artifactId === r.artifactId));
+                  return resolve(newest.map(r => ({ currentId: r.id, artifactId: r.artifactId })));
                 }
                 if (isRevisionTable(table)) return resolve(revisionRead(where));
                 let rows = rowsOf(table).map((r) => ({ ...r }));
@@ -1326,11 +1328,11 @@ describe("the values a bound outward call takes from the released decision (cina
       const rows = [...ROWS, { kind: "artifacts", label: "Other", input: "other" }];
       h.tables.set(agentRunPublishDecisions, [row({ items: [ITEM] }, rows)]);
       await consume(wholeInput());
+      expect(await codeOf(itemInput(restart(row({ items: [ITEM] }, rows))))).toBe("action_already_used_in_run");
+      // The item gets a new revision; the release after the next retry shows that one.
       const changed = { ...ITEM, representationRevisionId: "rev-3" };
       h.revisions.push({ id: "rev-3", orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId: "run-1" });
-      const again = restart(row({ items: [ITEM, changed] }, rows));
-      expect(await codeOf(itemInput(again))).toBe("action_already_used_in_run");
-      expect(await codeOf(itemInput({ ...again, subject: changed }))).toBeNull();
+      expect(await codeOf(itemInput({ ...restart(row({ items: [changed] }, rows)), subject: changed }))).toBeNull();
     });
 
     const values = { title: SURFACED.title, people: SURFACED.people };
