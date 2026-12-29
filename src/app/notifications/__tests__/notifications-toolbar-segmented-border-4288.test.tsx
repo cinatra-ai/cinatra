@@ -11,6 +11,9 @@
  * its toolbar, compiles the classes of both with Tailwind, and reads the border
  * widths that jsdom computes on the group and on each pill. A transparent border
  * counts as no line. A line drawn as a ring or a shadow is not part of this reading.
+ * The last case proves that the reading sees a line in the application's own colour.
+ *
+ * red-first-pin: cinatra#4288 — /notifications: the filter group has separate pills the reading sees the line between the segments of the assistants filter
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -105,6 +108,43 @@ function flat(css: string, parent = ""): string {
   return (parent && own ? `${parent} { ${own}}\n` : "") + rest;
 }
 
+/** The border widths of each element, with its classes compiled under the colours of the application. */
+async function bordersOf(elements: Element[]): Promise<string[][]> {
+  const read = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
+  // The border reset of preflight.css. jsdom drops that rule, because its selector
+  // list holds pseudo-elements that jsdom does not know.
+  const reset = "* { border: 0 solid; }";
+  const { build } = await compile(
+    [
+      read("node_modules/tailwindcss/theme.css"),
+      reset,
+      read("packages/design/src/theme.css"),
+      "@tailwind utilities;",
+    ].join("\n"),
+  );
+  // jsdom does not read a colour from a custom property, so each one is written out
+  // with the first value that tokens.css gives it.
+  const tokens = new Map<string, string>();
+  for (const [, name, value] of read("packages/design/src/tokens.css").matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)) {
+    if (!tokens.has(name!)) tokens.set(name!, value!);
+  }
+  const written = (css: string): string =>
+    css.replace(/var\((--[\w-]+)\)/g, (use, name: string) => (tokens.has(name) ? written(tokens.get(name)!) : use));
+  const style = document.createElement("style");
+  const compiled = written(build(elements.flatMap((element) => [...element.classList])));
+  style.textContent = flat(compiled.replace(/\/\*[\s\S]*?\*\//g, ""));
+  document.head.append(style);
+  try {
+    return elements.map((element) => {
+      const drawn = getComputedStyle(element);
+      return (["Top", "Right", "Bottom", "Left"] as const).map((side) =>
+        /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(drawn[`border${side}Color`]) ? "0px" : drawn[`border${side}Width`]);
+    });
+  } finally {
+    style.remove();
+  }
+}
+
 describe("cinatra#4288 — /notifications: the filter group has separate pills", () => {
   it("renders the filter group inside the Notifications toolbar", () => {
     const { toolbar } = renderGroup();
@@ -117,34 +157,20 @@ describe("cinatra#4288 — /notifications: the filter group has separate pills",
     expect(pills.map((pill) => pill.textContent)).toEqual(["All", "Needs action", "Unread", "In progress"]);
     // jsdom does not compute the width that the divide utilities give (a logical side with calc()).
     expect(group.className).not.toMatch(/\bdivide-/);
-    const read = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
-    // The border reset of preflight.css. jsdom drops that rule, because its selector
-    // list holds pseudo-elements that jsdom does not know.
-    const reset = "* { border: 0 solid; }";
-    const variants = read("packages/design/src/theme.css").match(/@custom-variant [a-z-]+ \{[\s\S]*?\n\}/g)!;
-    const { build } = await compile(
-      [read("node_modules/tailwindcss/theme.css"), reset, ...variants, "@tailwind utilities;"].join("\n"),
-    );
-    const style = document.createElement("style");
-    const probe = document.createElement("button");
+    const probe = document.body.appendChild(document.createElement("button"));
     probe.className = "border-l [&:not(a)]:border-t";
-    const compiled = build([group, ...pills, probe].flatMap((element) => [...element.classList]));
-    style.textContent = flat(compiled.replace(/\/\*[\s\S]*?\*\//g, ""));
-    document.head.append(style);
-    document.body.append(probe);
-    const borders = (element: Element) => {
-      const drawn = getComputedStyle(element);
-      return (["Top", "Right", "Bottom", "Left"] as const).map((side) =>
-        /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(drawn[`border${side}Color`]) ? "0px" : drawn[`border${side}Width`]);
-    };
-    try {
-      expect(borders(probe), "the reading sees a plain and a nested border").toEqual(["1px", "0px", "0px", "1px"]);
-      for (const element of [group, ...pills]) {
-        expect(borders(element), element.textContent!).toEqual(["0px", "0px", "0px", "0px"]);
-      }
-    } finally {
-      style.remove();
-      probe.remove();
-    }
+    const [seen, ...borders] = await bordersOf([probe, group, ...pills]);
+    probe.remove();
+    expect(seen, "the reading sees a plain and a nested border").toEqual(["1px", "0px", "0px", "1px"]);
+    expect(borders).toEqual([group, ...pills].map(() => ["0px", "0px", "0px", "0px"]));
+  });
+
+  it("the reading sees the line between the segments of the assistants filter", async () => {
+    const { group } = renderGroup();
+    // The divider of assistants-directory-client.tsx, on the same pills: its colour is the application's own.
+    group.classList.add("[&>*:not(:first-child)]:border-l", "[&>*:not(:first-child)]:border-line");
+    const [, ...pills] = await bordersOf([group, ...group.children]);
+    const left = pills.map((sides) => sides[3]);
+    expect(left, "the line before each segment but the first").toEqual(["0px", "1px", "1px", "1px"]);
   });
 });
