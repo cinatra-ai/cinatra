@@ -512,6 +512,26 @@ SELECT 1 / count(*) AS written FROM written WHERE $${n + 4}::boolean OR NOT crea
   };
 }
 
+/** A save that rests on a person's membership of a team's organization. */
+export type ThreadWriteMembership = { teamId: string; userId: string };
+
+/**
+ * Holds the membership a save rests on inside the save's own transaction
+ * (cinatra#7807): without it the transaction aborts like `guardThreadUpsert`, and
+ * with it the membership row stays locked until the write is done.
+ */
+function guardThreadMembership({ teamId, userId }: ThreadWriteMembership): { text: string; values: unknown[] } {
+  return {
+    text: `SELECT 1 / count(*) AS member FROM (
+  SELECT 1 FROM public."team" t
+  JOIN public."member" m ON m."organizationId" = t."organizationId"
+  WHERE t.id = $1 AND m."userId" = $2
+  FOR SHARE OF t, m
+) AS held`,
+    values: [teamId, userId],
+  };
+}
+
 /**
  * Build the assistant_threads mirror upsert. Semantics (codex-converged):
  *   - title mirrors the server-sanitized payload wholesale (the payload is the
@@ -851,6 +871,8 @@ export function buildAssistantThreadMirrorQueries(args: {
   actorUserId?: string | null;
   /** What the caller's check read (`guardThreadUpsert`). Absent: no check to hold. */
   checked?: StoredThreadOwnership | null;
+  /** The membership the caller's check rests on. Absent or null: it rests on none. */
+  memberOf?: ThreadWriteMembership | null;
 }): Array<{ text: string; values: unknown[] }> {
   const { schemaName, thread } = args;
   const ownership: StoredThreadOwnership = {
@@ -888,6 +910,7 @@ export function buildAssistantThreadMirrorQueries(args: {
     updatedAt: extractTimestampFieldFromThread(thread, "updatedAt"),
   });
   return [
+    ...(args.memberOf ? [guardThreadMembership(args.memberOf)] : []),
     args.checked === undefined ? upsert : guardThreadUpsert(upsert, args.checked, ownership),
     // The thread row precedes its turn rows + pause rows (both FK → threads).
     ...buildAssistantTurnMirrorReconcileQueries({

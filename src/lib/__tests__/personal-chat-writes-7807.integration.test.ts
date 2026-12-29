@@ -10,53 +10,45 @@
  *   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:lifecycle-moment
  */
 import { randomUUID } from "node:crypto";
+import Module from "node:module";
 
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
+// Named in front of every import: the writer reads its schema when it is loaded.
+const lane = vi.hoisted(() => {
+  const before = process.env.SUPABASE_SCHEMA;
+  const schema = `cinatra_x7807w_${Math.random().toString(36).slice(2, 10)}`;
+  process.env.SUPABASE_SCHEMA = schema;
+  return { before, schema };
+});
 const signedIn = vi.hoisted(() => ({ session: null as unknown }));
 /** Runs once, between the check of a save and its write. */
-const between = vi.hoisted(() => ({ checkAndWrite: null as (() => void) | null }));
+const between = vi.hoisted(() => ({ checkAndWrite: null as (() => void) | null, sent: [] as string[] }));
+vi.mock("@/lib/postgres-sync", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/postgres-sync")>();
+  return {
+    ...actual,
+    runPostgresQueriesSync: (input: Parameters<typeof actual.runPostgresQueriesSync>[0]) => {
+      // In front of the transaction of a save, which is after its check.
+      const meanwhile = input.transaction ? between.checkAndWrite : null;
+      if (meanwhile) {
+        between.checkAndWrite = null;
+        meanwhile();
+      }
+      between.sent.push(...input.queries.map((query) => query.text));
+      return actual.runPostgresQueriesSync(input);
+    },
+  };
+});
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth-session")>()),
   getAuthSession: async () => signedIn.session,
   requireAuthSession: async () => signedIn.session,
 }));
-// The writer loads its query builders with a `require("@/lib/...")` that only the
-// bundler resolves. Here the same builders run against the same database, and the
-// writer's own reading of a conflict (`isStatementAbort`) decides the answer.
-vi.mock("@/lib/database", async (importOriginal) => {
-  const sync = await import("@/lib/postgres-sync");
-  const { buildAssistantThreadMirrorQueries } = await import("@/lib/project-inheritance");
-  type Options = { assistantMirrorOrgId?: string | null; actorUserId?: string | null; checked?: never };
-  return {
-    ...(await importOriginal<typeof import("@/lib/database")>()),
-    upsertChatThreadInDatabase: (thread: { id: string }, options?: Options) => {
-      const meanwhile = between.checkAndWrite;
-      between.checkAndWrite = null;
-      meanwhile?.();
-      try {
-        sync.runPostgresQueriesSync({
-          connectionString: process.env.SUPABASE_DB_URL ?? "",
-          transaction: true,
-          queries: buildAssistantThreadMirrorQueries({
-            schemaName: process.env.SUPABASE_SCHEMA!, thread,
-            explicitMirrorOrgId: options?.assistantMirrorOrgId ?? null,
-            actorUserId: options?.actorUserId ?? null,
-            checked: options?.checked,
-          }),
-        });
-      } catch (error) {
-        if (options?.checked !== undefined && sync.isStatementAbort(error)) return "conflict";
-        throw error;
-      }
-      return "saved";
-    },
-  };
-});
-
+vi.mock("@/lib/database", () => vi.importActual("../database"));
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 if (process.env.CINATRA_LIFECYCLE_MOMENT_REALDB === "1" && process.env.X2928_ALLOW_SKIP !== "1" && !HAS_DB) {
@@ -64,7 +56,7 @@ if (process.env.CINATRA_LIFECYCLE_MOMENT_REALDB === "1" && process.env.X2928_ALL
 }
 
 const suffix = randomUUID().slice(0, 8);
-const schema = `cinatra_x7807w_${suffix}`;
+const { schema } = lane;
 const org = `org-7807w-${suffix}`;
 const otherOrg = `org-7807w-other-${suffix}`;
 const team = `team-7807w-${suffix}`;
@@ -81,17 +73,17 @@ type Person = keyof typeof people;
 const idOf = (person: Person) => `${person.replace(" ", "-")}-7807w-${suffix}`;
 
 type Way = "save" | "save from a widget" | "rename";
-type Chat = "personal" | "personal, with a team" | "team" | "of nobody";
+type Chat = "personal" | "personal, with a team" | "team" | "of nobody" | "personal, in no organization" | "of nobody, in no organization";
 const cases: Array<{ way: Way; chat: Chat; person: Person; allowed: boolean }> = [];
 for (const way of ["save", "save from a widget", "rename"] as const) {
-  for (const chat of ["personal", "personal, with a team", "team", "of nobody"] as const) {
+  for (const chat of ["personal", "personal, with a team", "team", "of nobody", "personal, in no organization", "of nobody, in no organization"] as const) {
     for (const person of Object.keys(people) as Person[]) {
       cases.push({
         way, chat, person,
         allowed:
           way === "save from a widget" ? chat === "personal" && person === "owner"
           : chat === "team" ? person !== "outsider"
-          : chat === "of nobody" || person === "owner",
+          : chat.startsWith("of nobody") || person === "owner",
       });
     }
   }
@@ -99,10 +91,21 @@ for (const way of ["save", "save from a widget", "rename"] as const) {
 
 describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
   let db: Client;
-  const before = { schema: process.env.SUPABASE_SCHEMA, ready: globalThis.__cinatraPostgresSchemaInitialized };
+  const before = { schema: lane.before, ready: globalThis.__cinatraPostgresSchemaInitialized };
+
+  // The writer loads its query builders with a `require` that only the bundler
+  // resolves. Here the same modules are handed to it, so the writer itself runs.
+  const loader = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
+  const load = loader._load;
 
   beforeAll(async () => {
-    process.env.SUPABASE_SCHEMA = schema;
+    const handed: Record<string, unknown> = {
+      "@/lib/project-inheritance": await import("@/lib/project-inheritance"),
+      "@/lib/artifacts/artifact-refs-store": await import("@/lib/artifacts/artifact-refs-store"),
+    };
+    loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
+      return handed[request] ?? load.call(this, request, ...rest);
+    };
     db = new Client({ connectionString: DB_URL });
     await db.connect();
     const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
@@ -130,6 +133,7 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
   }, 300_000);
 
   afterAll(async () => {
+    loader._load = load;
     try {
       const ids = (Object.keys(people) as Person[]).map(idOf);
       await db.query(`DELETE FROM public."member" WHERE id = ANY($1)`, [ids]);
@@ -175,6 +179,7 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
 
   async function change(way: Way, id: string, person: Person): Promise<number | null> {
     signIn(person);
+    between.sent.length = 0;
     if (way === "rename") {
       await (await import("../../../packages/chat/src/actions")).renameChatThread(id, "changed");
       return null;
@@ -193,8 +198,12 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
 
   it.each(cases)("$way / $chat / $person: allowed $allowed", async ({ way, chat, person, allowed }) => {
     const id = randomUUID();
-    (await upsert())({ ...payload(id, "original"), ...ownedBy(chat) }, { assistantMirrorOrgId: org });
+    const anchor = chat.endsWith("in no organization") ? null : org;
+    (await upsert())({ ...payload(id, "original"), ...ownedBy(chat) }, { assistantMirrorOrgId: anchor });
     const original = await stored(id);
+    // A chat that names a team is stored without an organization.
+    const anchored = ownedBy(chat).teamId ? null : anchor;
+    expect(original.thread).toMatchObject([{ org_id: anchored }]);
     const status = await change(way, id, person);
     const now = await stored(id);
     if (!allowed) {
@@ -203,10 +212,10 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
       return;
     }
     if (status) expect(status).toBe(200);
-    // Whose chat it is stays; a chat of nobody takes the organization of its writer, as before.
-    expect(now.thread).toEqual([
-      { ...original.thread[0], title: "changed", ...(way === "save" ? { org_id: now.thread[0].org_id } : {}) },
-    ]);
+    // Whose chat it is stays. A save gives a chat without a team and without an
+    // organization the one its writer acts in, as before.
+    const then = way === "save" && !ownedBy(chat).teamId ? (anchor ?? people[person].org) : anchored;
+    expect(now.thread).toEqual([{ ...original.thread[0], title: "changed", org_id: then }]);
     if (way === "rename") expect(now.turns).toEqual(original.turns);
     else expect(JSON.stringify(now.turns)).toContain("changed");
   });
@@ -270,14 +279,48 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     expect(await stored(id)).toEqual(original);
   });
 
-  it("a rename changes the title of the chat as it is by then, and nothing else", async () => {
+  it("a rename writes the title alone, and never a message", async () => {
     const id = randomUUID();
-    const save = await upsert();
-    save({ ...payload(id, "original"), ...own }, { assistantMirrorOrgId: org });
-    // A message that arrives while the rename is on its way stays.
-    save({ ...payload(id, "newer message"), ...own }, { assistantMirrorOrgId: org });
+    (await upsert())({ ...payload(id, "original"), ...own }, { assistantMirrorOrgId: org });
     const original = await stored(id);
     await change("rename", id, "owner");
+    // One statement, so no message that arrives meanwhile can be written over.
+    const writes = between.sent.filter((text) => /\b(INSERT INTO|UPDATE|DELETE FROM)\s+"/.test(text));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatch(/^UPDATE "[^"]+"\."assistant_threads" AS at SET title = \$2\s+WHERE/);
     expect(await stored(id)).toEqual({ ...original, thread: [{ ...original.thread[0], title: "changed" }] });
+  });
+
+  it.each([
+    ["into a team's chat", true],
+    ["that starts a team's chat", false],
+  ])("a save %s writes nothing when the person leaves the organization meanwhile", async (_what, exists) => {
+    const id = randomUUID();
+    if (exists) (await upsert())({ ...payload(id, "original"), teamId: team }, { assistantMirrorOrgId: org });
+    const original = await stored(id);
+    const member = idOf("member");
+    signIn("member");
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    between.checkAndWrite = () => {
+      runPostgresQueriesSync({ connectionString: DB_URL, queries: [{ text: `DELETE FROM public."member" WHERE id = $1`, values: [member] }] });
+    };
+    try {
+      const { handleSaveAssistantThread } = await import("@/lib/assistant-thread-http");
+      const res = await handleSaveAssistantThread(
+        new Request("https://app.test/api/assistants/threads", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...payload(id, "changed"), teamId: team }),
+        }),
+      );
+      expect(res.status).toBe(409);
+      expect(await stored(id)).toEqual(original);
+    } finally {
+      await db.query(
+        `INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $1, 'member', now())
+         ON CONFLICT DO NOTHING`,
+        [member, org],
+      );
+    }
   });
 });

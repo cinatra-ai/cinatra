@@ -203,9 +203,12 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   // boundary to a spoofable field. On a team or legacy-unowned thread this
   // caller is one writer among several, and the tombstone refuses itself there.
   // `checked` is the reading above: when the stored chat is another by the time of
-  // the write, nothing is written and the caller hears so (cinatra#7807).
+  // the write, nothing is written and the caller hears so (cinatra#7807). A save
+  // into a team's chat by a member rests on that membership, which the write holds
+  // as well; a platform admin overwrites such a chat without it.
   const saved = upsertChatThreadInDatabase(thread, {
     checked: existing,
+    memberOf: teamId && !ownerUserId && !(isAdmin && existing) ? { teamId, userId: callerId } : null,
     orgId,
     assistantMirrorOrgId: orgId,
     actorUserId: callerId,

@@ -185,6 +185,8 @@ describe("POST /api/assistants/threads (save)", () => {
       {
         // No such chat, as the check read it (cinatra#7807).
         checked: null,
+        // A chat of the person's own rests on no team membership.
+        memberOf: null,
         orgId: "org-9",
         assistantMirrorOrgId: "org-9",
         actorUserId: "user-self",
