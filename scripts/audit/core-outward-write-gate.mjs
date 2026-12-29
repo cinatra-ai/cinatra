@@ -60,8 +60,6 @@ export const WRITERS = Object.freeze({
   deliverOutbound: "packages/webhooks/src/outbound.ts",
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
   deliverMentionWebhook: "src/lib/assistant-webhook.ts",
-  publishBlogPostDraftToWordPress: "src/lib/blog/wordpress.ts",
-  deleteWordPressDraft: "src/lib/blog/generation.ts",
 });
 
 /** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */
@@ -73,7 +71,6 @@ export const CONTRACTS = Object.freeze({
   EmailSystemProvider: `${SDK}/host-connector-services-contract.ts`,
   EMAIL_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
   HostWordPressContentService: `${SDK}/host-connector-services-contract.ts`,
-  requireWordPressContentClient: "src/lib/connector-client-providers.ts",
   HostLinkedInConnectionService: `${SDK}/host-connector-services-contract.ts`,
   LinkedInConnectionClient: "src/lib/connector-client-providers.ts",
   resolveLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
