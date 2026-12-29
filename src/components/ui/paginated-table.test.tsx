@@ -64,6 +64,16 @@ function getVisibleBodyRows(container: HTMLElement): HTMLTableRowElement[] {
   return getBodyRows(container).filter((row) => !row.hidden);
 }
 
+function getLine(container: HTMLElement): HTMLElement {
+  const line = container.querySelector<HTMLElement>('[data-slot="table-pagination"]');
+
+  if (!line) {
+    throw new Error("The line with the pages is not there");
+  }
+
+  return line;
+}
+
 function getPaginationLink(container: HTMLElement, label: string): HTMLAnchorElement {
   const link = container.querySelector<HTMLAnchorElement>(`a[aria-label="${label}"]`);
 
@@ -87,7 +97,6 @@ describe("PaginatedTable", () => {
 
     expect(container.querySelector('[data-slot="table-pagination"]')).not.toBeNull();
     expect(container.textContent).toContain("1–25 of 26");
-    expect(container.textContent).toContain("Page 1 of 2");
     expect(getBodyRows(container)).toHaveLength(26);
     expect(getVisibleBodyRows(container)).toHaveLength(25);
     expect(getBodyRows(container)[25]?.hidden).toBe(true);
@@ -97,7 +106,6 @@ describe("PaginatedTable", () => {
     });
 
     expect(container.textContent).toContain("26–26 of 26");
-    expect(container.textContent).toContain("Page 2 of 2");
     expect(getVisibleBodyRows(container)).toHaveLength(1);
     expect(getBodyRows(container)[25]?.hidden).toBe(false);
   });
@@ -107,5 +115,58 @@ describe("PaginatedTable", () => {
 
     expect(container.querySelector('[data-slot="table-pagination"]')).toBeNull();
     expect(getVisibleBodyRows(container)).toHaveLength(26);
+  });
+
+  it("shows the rows, then Previous and Next, and no number of pages", async () => {
+    const container = await renderTable(200, { pageSize: 10 });
+
+    expect(getLine(container).textContent).toBe("1–10 of 200PreviousNext");
+  });
+
+  it("keeps one line with the pages, centred on a phone and at the right from there on", async () => {
+    const container = await renderTable(200, { pageSize: 10 });
+    const classes = getLine(container).classList;
+
+    expect([...classes]).toEqual(
+      expect.arrayContaining(["flex", "items-center", "justify-center", "sm:justify-end", "whitespace-nowrap"]),
+    );
+    expect(classes.contains("flex-col")).toBe(false);
+  });
+
+  it("separates the line with the pages from plain rows too, which draw no line of their own", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(async () => {
+      root.render(
+        <PaginatedTable>
+          <tbody>
+            {Array.from({ length: 26 }, (_, index) => (
+              <tr key={index}>
+                <td>Row {index + 1}</td>
+              </tr>
+            ))}
+          </tbody>
+        </PaginatedTable>,
+      );
+    });
+
+    expect(getLine(container).classList.contains("border-t")).toBe(true);
+  });
+
+  it("tells a screen reader the whole new range after a change of the page", async () => {
+    const container = await renderTable(200, { pageSize: 10 });
+    const region = getLine(container).querySelector('[aria-live="polite"]');
+
+    expect(region?.getAttribute("aria-atomic")).toBe("true");
+
+    await act(async () => {
+      getPaginationLink(container, "Go to next page").click();
+    });
+
+    expect(getLine(container).querySelector('[aria-live="polite"]')).toBe(region);
+    expect(region?.textContent).toBe("11–20 of 200");
   });
 });
