@@ -209,7 +209,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
      job names from `BACKGROUND_JOB_NAMES`. It checks model ids as whole
-     words in source text without substitutions, JSON keys and JSON string values. Ids made
+     words in source text, the fixed parts of templates included, JSON keys and JSON string values. Ids made
      of letters and digits alone must fill the trimmed text. Skill names
      must fill a whole source string. The inventory supplies tool names. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
@@ -219,7 +219,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 3.
+     also be absent from the base jobs. The list requires stage 4.
      A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
@@ -526,6 +526,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
      that holds no agent definition keeps no `.tsx` or `.jsx` file
      (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
+   - The connector skill rule (`connector.undeclared-skill`, cinatra#7999,
+     `connectorSkillFindings`, run by `checkMoreRoleRules`): a connector ships no
+     `SKILL.md` unless it is `skills/<name>/SKILL.md` and a value of
+     `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
+     `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
+     installation; no pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in
@@ -1340,7 +1346,8 @@ authority. Or by a content-type display (cinatra#3092): the extension's
 `cinatra.artifact.accepts` declares at least one form, names no key the SDK's
 contract does not name (`file`, `connectorRef`, `dashboard`), and every
 declared form is served — the form is in the application's preview-inline MIME
-allowlist (`src/lib/artifacts/artifact-read.ts`) and a build-map entry of
+allowlist (`src/lib/artifacts/artifact-read.ts`), in a transport class with a
+byte cap (`preview-transport-class-caps-mb.json` beside it) and not able to run script, and a build-map entry of
 `resolution: "required"` in the `detail` slot declares a representation that
 matches it exactly or by type wildcard, which is what the runtime binds as a
 system representation provider for every organization. The report prints each
@@ -1662,6 +1669,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind) | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |

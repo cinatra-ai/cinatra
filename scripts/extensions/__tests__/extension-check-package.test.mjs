@@ -244,7 +244,7 @@ describe("license declarations", () => {
     [{ license: "MIT OR UNLICENSED" }, {}, []],
     [{ license: "SEE LICENSE INSIDE" }, {}, []],
     [{ license: "SEE LICENSE IN " }, {}, noFile],
-    [{ license: "SEE LICENSE IN terms" }, { Terms: "ok" }, noFile],
+    [{ license: "SEE LICENSE IN terms" }, { Terms: "ok" }, ["manifest.file-name-case", ...noFile]],
     [{ license: "SEE LICENSE IN dir/terms" }, { "dir/terms": "ok" }, noFile],
     [{ license: "SEE LICENSE IN terms" }, { terms: " \n" }, noFile],
     [{ license: { type: " See\tLicence  IN\n./My Terms " } }, { "My Terms": "ok" }, []],

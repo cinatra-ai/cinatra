@@ -17,7 +17,7 @@ import { ConnectorAccessConfigError } from "@cinatra-ai/sdk-extensions/access-co
 import type { ResolvedConnectorAccessDeclaration } from "@cinatra-ai/extensions/canonical-types";
 
 const REGISTRY = "https://registry.cinatra.ai";
-const PKG = "@cinatra-ai/github-connector";
+const PKG = "@example/code-host-connector";
 const VER = "1.0.0";
 const INTEGRITY = sriForBytes(Buffer.from("the-connector-tarball"));
 
