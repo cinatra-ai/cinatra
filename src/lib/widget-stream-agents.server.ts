@@ -406,7 +406,7 @@ async function resolveRuntimeWidgetStreamAgent(
 //     never the response.
 //
 // NOT THE AUTHZ BOUNDARY. The cache holds a RESOLUTION, never authorization to
-// act. Every side effect (OBO-carrier run creation) RE-ASSERTS the pinned
+// act. Every side effect RE-ASSERTS the pinned
 // grant LIVE and uncached (isPinnedGrantStillAuthorized), so a grant revoked
 // within the positive ttl still fails
 // closed at point of use: the cache can only ever cause a self-healing liveness
