@@ -1,6 +1,6 @@
 // One run of the extension check and its run states (cinatra#7011).
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { gzipSync } from "node:zlib";
 import ts from "typescript";
 import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
@@ -169,5 +169,115 @@ describe("a run past its time is stopped, never an empty list", () => {
   it("a reading of the files that does not end", async () => {
     const result = await runExtensionCheck(() => new Promise(() => {}), { timeoutMs: 200 });
     expect(result).toEqual({ state: STOPPED, reason: expect.stringMatching(/\S/) });
+  });
+});
+
+describe("an outcome that arrives after the time is stopped, whatever it is", () => {
+  // The clock of the run is moved by hand, so no test depends on how fast the host is.
+  let clock = 0;
+  beforeEach(() => {
+    clock = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.doUnmock("../../../packages/extensions/check/src/submission-rules.mjs");
+    vi.resetModules();
+  });
+
+  const limit = 200;
+  const late = () => {
+    clock += 300;
+  };
+  const refusal = () => Object.assign(new Error("made-up refusal"), { name: "TarballError", code: "made-up" });
+  const stopped = { state: STOPPED, reason: "The check did not finish within 0.2 seconds." };
+
+  const readers = [
+    ["a list", () => connector()],
+    ["a refusal of the tarball reader", () => { throw refusal(); }],
+    ["a range error", () => { throw new RangeError("made-up"); }],
+    ["another error", () => { throw new Error("made-up"); }],
+  ];
+
+  it.each(readers)("a reader that works past the time and then gives %s", async (_label, outcome) => {
+    const reader = async () => {
+      late();
+      return outcome();
+    };
+    expect(await runExtensionCheck(reader, { timeoutMs: limit })).toEqual(stopped);
+  });
+
+  it.each(readers)("a reader whose answer comes late, before the timer fires, with %s", async (_label, outcome) => {
+    const reader = () =>
+      new Promise((resolve, reject) => {
+        setImmediate(() => {
+          late();
+          try {
+            resolve(outcome());
+          } catch (error) {
+            reject(error);
+          }
+        });
+      });
+    expect(await runExtensionCheck(reader, { timeoutMs: limit })).toEqual(stopped);
+  });
+
+  it.each([
+    ["ends", () => true],
+    ["ends with a range error", () => { throw new RangeError("made-up"); }],
+    ["ends with another error", () => { throw new Error("made-up"); }],
+  ])("a rule that %s just after the time", async (_label, outcome) => {
+    const rules = { ...builtInRules(), hostPortNames: { has: () => { late(); return outcome(); } } };
+    expect(await runExtensionCheck(connector({ requestedHostPorts: ["db"] }), { rules, timeoutMs: limit })).toEqual(stopped);
+  });
+
+  /** The entry point in a module graph of its own, so that a part of it can be replaced. */
+  async function freshRun(prepare = async () => {}) {
+    vi.resetModules();
+    await prepare();
+    return (await import("../../../packages/extensions/check/src/run-check.mjs")).runExtensionCheck;
+  }
+
+  it.each([
+    ["ends", () => ({ findings: [] })],
+    ["fails", () => { throw new Error("made-up"); }],
+  ])("the rules for a submission: one that %s just after the time", async (_label, outcome) => {
+    const run = await freshRun(async () => {
+      vi.doMock("../../../packages/extensions/check/src/submission-rules.mjs", () => ({
+        checkSubmissionFiles: () => {
+          late();
+          return outcome();
+        },
+      }));
+    });
+    expect(await run(connector(), { submission: true, timeoutMs: limit })).toEqual(stopped);
+  });
+
+  it.each([
+    ["loads", () => ts],
+    ["fails to load", () => { throw new Error("made-up"); }],
+  ])("a parser that %s after the time, and the files are not read", async (_label, outcome) => {
+    const run = await freshRun(async () => {
+      const rules = await import("../../../packages/extensions/check/src/conformance-rules.mjs");
+      rules.setTypeScriptParserLoader(() => {
+        late();
+        return outcome();
+      });
+    });
+    const reader = vi.fn(async () => connector());
+    expect(await run(reader, { timeoutMs: limit })).toEqual(stopped);
+    expect(reader).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["findings", connector, "checked"],
+    ["a refusal of the tarball reader", () => { throw refusal(); }, "checked"],
+    ["another error", () => { throw new Error("made-up"); }, "could-not-run"],
+  ])("a run inside the time still answers %s", async (_label, outcome, state) => {
+    const reader = async () => {
+      clock += limit - 10;
+      return outcome();
+    };
+    expect((await runExtensionCheck(reader, { timeoutMs: limit })).state).toBe(state);
   });
 });

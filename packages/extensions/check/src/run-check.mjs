@@ -18,6 +18,9 @@
 // end. It does not catch a process that runs out of memory: that ends the
 // process, with no answer. A single built-in operation that is running when the
 // time is up ends first. The rules block the thread while they run.
+//
+// One deadline holds for the whole run: what a step gives after it (a list, a
+// refusal, an error, findings) does not count, and the answer is the stopped one.
 
 import { Script } from "node:vm";
 import { loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
@@ -61,57 +64,65 @@ const answered = ({ rule, severity, file, detail }) => ({
  */
 export async function runExtensionCheck(files, { expectedKind, rules, version, submission = false, timeoutMs = RUN_TIME_LIMIT_MS } = {}) {
   const end = performance.now() + timeoutMs;
+  const past = () => performance.now() >= end;
   const answer = (state, rest) => ({ state, ...(version === undefined ? {} : { version }), ...rest });
   const stopped = () => answer(STOPPED, { reason: `The check did not finish within ${timeoutMs / 1000} seconds.` });
   const failed = (error) => answer("could-not-run", { reason: String(error?.message ?? error) });
   const oneError = (rule, message) => ({ rule, severity: "error", file: "", message });
 
-  // The parser is part of the check: it is loaded first and by itself, so that
-  // what fails here is no fault of the package. It stays outside the timed part:
-  // a load that is stopped half way would be left half done for the next run.
-  try {
-    loadTypeScriptParser();
-  } catch (error) {
-    return failed(error);
-  }
-
-  let list = files;
-  if (typeof files === "function") {
+  const run = async () => {
+    // The parser is part of the check: it is loaded first and by itself, so that
+    // what fails here is no fault of the package. Nothing stops it half
+    // way, or it would be left half done for the next run.
     try {
-      list = await within(end - performance.now(), files());
+      loadTypeScriptParser();
     } catch (error) {
-      // The tarball reader's refusal, told by its class name.
-      if (error?.name === "TarballError") return answer("checked", { findings: [oneError(`archive.${error.code}`, error.message)] });
       return failed(error);
     }
-    if (list === LATE) return stopped();
-  }
+    // No reading is started for a run that is over.
+    if (past()) return stopped();
 
-  const left = Math.floor(end - performance.now());
-  if (left < 1) return stopped();
+    let list = files;
+    if (typeof files === "function") {
+      try {
+        list = await within(end - performance.now(), files());
+      } catch (error) {
+        // The tarball reader's refusal, told by its class name.
+        if (error?.name === "TarballError") return answer("checked", { findings: [oneError(`archive.${error.code}`, error.message)] });
+        return failed(error);
+      }
+      if (list === LATE) return stopped();
+    }
 
-  const work = () => {
-    // One copy, so that both sets of rules judge the same bytes.
-    const data = list.map((file) => ({ path: file.path, bytes: Buffer.from(Buffer.from(file.bytes)) }));
-    const own = checkExtensionFiles(data, { expectedKind, rules }).findings;
-    // The rules for a submission read plain paths only.
-    const also = submission && !own.some((finding) => finding.rule === "files.unsafe-path");
-    // Its work is done before it gives its promise back, so the time covers it.
-    return { own, also: also ? checkSubmissionFiles(data) : { findings: [] } };
+    const left = Math.floor(end - performance.now());
+    if (left < 1) return stopped();
+
+    const work = () => {
+      // One copy, so that both sets of rules judge the same bytes.
+      const data = list.map((file) => ({ path: file.path, bytes: Buffer.from(Buffer.from(file.bytes)) }));
+      const own = checkExtensionFiles(data, { expectedKind, rules }).findings;
+      // The rules for a submission read plain paths only.
+      const also = submission && !own.some((finding) => finding.rule === "files.unsafe-path");
+      // Its work is done before it gives its promise back, so the time covers it.
+      return { own, also: also ? checkSubmissionFiles(data) : { findings: [] } };
+    };
+    // Kept when the rules for a submission meet a fault that the others did not.
+    let own = [];
+    try {
+      const ran = new Script("work()").runInNewContext({ work }, { timeout: left });
+      own = ran.own.map(answered);
+      return answer("checked", { findings: [...own, ...(await ran.also).findings.map(answered)] });
+    } catch (error) {
+      if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") return stopped();
+      // The parser is loaded, so these two are about the package: an error of the
+      // check, and a walk through a file that runs out of stack.
+      const unreadable = (message) => answer("checked", { findings: [...own, oneError("check.package-unreadable", message)] });
+      if (error instanceof RangeError) return unreadable("A file is nested too deeply to be checked.");
+      if (error instanceof ScannerError) return unreadable(error.message);
+      return failed(error);
+    }
   };
-  // Kept when the rules for a submission meet a fault that the others did not.
-  let own = [];
-  try {
-    const run = new Script("work()").runInNewContext({ work }, { timeout: left });
-    own = run.own.map(answered);
-    return answer("checked", { findings: [...own, ...(await run.also).findings.map(answered)] });
-  } catch (error) {
-    if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") return stopped();
-    // The parser is loaded, so these two are about the package: an error of the
-    // check, and a walk through a file that runs out of stack.
-    const unreadable = (message) => answer("checked", { findings: [...own, oneError("check.package-unreadable", message)] });
-    if (error instanceof RangeError) return unreadable("A file is nested too deeply to be checked.");
-    if (error instanceof ScannerError) return unreadable(error.message);
-    return failed(error);
-  }
+  // Every answer of a step leaves here: past the deadline it is the stopped one.
+  const result = await run();
+  return past() ? stopped() : result;
 }
