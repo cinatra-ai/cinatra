@@ -949,7 +949,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         effect: "none",
         reading: SERVER_MODULE,
         tagIncludes: [],
-        fileIncludes: ["? pacoteModule.default as typeof pacoteModule", ": pacoteModule;", "const pacote = createRedactingPacote(pacoteImpl);"],
+        fileIncludes: ["? pacoteModule.default as typeof pacoteModule", ": pacoteModule;", "const pacote = sayWhenTooLong(createRedactingPacote(pacoteImpl));"],
       },
     ],
   },
