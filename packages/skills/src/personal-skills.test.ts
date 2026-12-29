@@ -449,6 +449,14 @@ describe("createOrUpdateCustomSkillForAgent — Anthropic-only persist (cinatra#
     expect(taskArg.runtime).toEqual({ provider: "anthropic" });
   });
 
+  it("names the owner as the author, unless the caller says that nobody signed in makes the edit", async () => {
+    resolveConfiguredLlmRuntimeMock.mockResolvedValue({ provider: "anthropic" as const });
+    const input = { agentId: "agent-x", promptEntries, skillName: "Units", userId: "user-1" };
+    await createOrUpdateCustomSkillForAgent(input as never);
+    await createOrUpdateCustomSkillForAgent({ ...input, authorUserId: null } as never);
+    expect(upsertCustomSkillMock.mock.calls.map(([args]) => [args.ownerUserId, args.createdBy])).toEqual([["user-1", "user-1"], ["user-1", null]]);
+  });
+
   it("still throws the explicit no-provider error when NOTHING is configured", async () => {
     resolveConfiguredLlmRuntimeMock.mockResolvedValue(null);
 

@@ -235,8 +235,8 @@ async function guardPrivateSkillWrite(
 }
 
 /** Reads the access policy (its own or its package's), the access labels and the co-owners. */
-async function isReadByItsOwnerOnly(
-  skill: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+export async function isReadByItsOwnerOnly(
+  skill: Pick<import("./skills-store").PersistedSkill, "id" | "level" | "scope" | "accessPolicy" | "packageId">,
   ownerUserId: string,
   packages?: import("./skill-packages").SkillsCatalogSnapshot["skillPackages"],
 ) {
@@ -325,6 +325,8 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   updatePageSkill?: boolean;
   connection?: CampaignStore["openAIConnection"];
   userId?: string;
+  /** The person the revision names as its author: the owner when left out, nobody when null. */
+  authorUserId?: string | null;
   // Optional run id; when set, the resolver reads run.projectId from the
   // agent_runs row to scope the assignment to a project.
   runId?: string;
@@ -555,7 +557,7 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     basedOnSkillIds: basedOnIds,
     ownerType: resolvedOwner.ownerType,
     ownerId: resolvedOwner.ownerId,
-    createdBy: resolvedOwnerUserId,
+    createdBy: input.authorUserId === undefined ? resolvedOwnerUserId : input.authorUserId,
   };
   if (!pageSkill) return upsertCustomSkill(write);
   const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
@@ -665,6 +667,7 @@ export async function createOrUpdateChatCaptureSkill(input: {
       packageName: "Custom Skills",
       skillId,
       ownerUserId,
+      authorUserId: ownerUserId,
       name,
       description,
       content: skillContent,

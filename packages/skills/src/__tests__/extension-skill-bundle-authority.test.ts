@@ -275,13 +275,14 @@ describe("delivery — the canonical dir is MATERIALIZED FROM THE AUTHORITY, on 
   });
 });
 
+// red-first-expect: invalid revision source: [object Object]
 describe("resolveUpsertBundleFiles / buildUpsertRevisionWrite — the recorded manifest", () => {
   const content = "# Router\nSee [a](references/a.md).\n";
   const digest = computeSkillSourceRevision(content);
   const aBytes = Buffer.from("# a\n", "utf8");
 
   it("with no bundleFiles it is the cinatra#2088 BUNDLE OF ONE, unchanged", () => {
-    const w = buildUpsertRevisionWrite({ id: "s1", content, source: { revision: { value: digest } } }, false);
+    const w = buildUpsertRevisionWrite({ id: "s1", content, source: { revision: { value: digest } } });
     expect(w.bundleFiles).toHaveLength(1);
     expect(w.bundleFiles![0].path).toBe("SKILL.md");
     expect(w.bundleFiles![0].isRouter).toBe(true);
@@ -291,7 +292,6 @@ describe("resolveUpsertBundleFiles / buildUpsertRevisionWrite — the recorded m
   it("with bundleFiles it records the whole set, router digest ≡ contentDigest", () => {
     const w = buildUpsertRevisionWrite(
       { id: "s1", content, source: { revision: { value: digest } } },
-      false,
       null,
       undefined,
       [
@@ -318,7 +318,7 @@ describe("resolveUpsertBundleFiles / buildUpsertRevisionWrite — the recorded m
   });
 
   it("records NO bundle at all when there is no content digest (never a mismatched pair)", () => {
-    const w = buildUpsertRevisionWrite({ id: "s1", content, source: null }, false, null, undefined, [
+    const w = buildUpsertRevisionWrite({ id: "s1", content, source: null }, null, undefined, [
       { path: "references/a.md", bytes: aBytes },
     ]);
     expect(w.bundleFiles).toBeNull();

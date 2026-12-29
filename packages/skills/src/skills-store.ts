@@ -1094,7 +1094,7 @@ export function getSkillAnthropicUploadFlag(skillId: string): boolean {
  */
 export async function upsertSkill(input: {
   type: SkillLevel;
-  packageName: string;
+  packageName: string; packageId?: string; // packageId: the package an existing skill stays in; omitted, it is built from the name
   name: string;
   description?: string;
   content: string;
@@ -1105,7 +1105,7 @@ export async function upsertSkill(input: {
   /** Required when type === "personal". */
   ownerUserId?: string;
   /** Required when type === "personal". */
-  agentId?: string;
+  agentId?: string; authorUserId?: string | null; // authorUserId: the signed-in person who makes this edit, recorded on its revision; the owner can be someone else
   /**
    * Pre-set the prefillText for this skill. Pass a non-empty string (e.g. "-")
    * to mark the skill as not needing badge generation — useful for agent
@@ -1140,7 +1140,7 @@ export async function upsertSkill(input: {
   const packageSlug = isPersonal
     ? (slugify(DEFAULT_CUSTOM_SKILL_PACKAGE_NAME) || "custom-skills")
     : (slugify(input.packageName) || "custom-skills");
-  const packageId = isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_ID : `custom:${packageSlug}`;
+  const packageId = input.packageId ?? (isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_ID : `custom:${packageSlug}`);
 
   // Derive a stable slug base for ID generation.
   const requestedSlugBase =
@@ -1358,7 +1358,7 @@ export async function upsertSkill(input: {
   // Atomic revision (cinatra#1361; source threaded per cinatra#1367; real disk
   // bundle threaded per cinatra#2274). Dropped ONLY when a disk-derived
   // re-registration would re-record byte-identical authority (see the helper).
-  const revision = buildUpsertRevisionWrite(skillRecord, isPersonal, input.ownerUserId, input.revisionSource, input.bundleFiles);
+  const revision = buildUpsertRevisionWrite(skillRecord, input.authorUserId, input.revisionSource, input.bundleFiles);
   const redundant = isRedundantSkillBundleWrite(skillId, revision.bundleFiles, input.bundleFiles != null);
   replaceSkillCatalogInDatabase({ rowGuard: input.guardWrite && [...unmoved, ...(await input.guardWrite())],
     skillPackages: nextCatalog.skillPackages,
@@ -1391,7 +1391,7 @@ export async function createSkillFromTemplate(input: {
   return upsertSkill({ type: "team", ...input });
 }
 
-const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
+export const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
 const DEFAULT_CUSTOM_SKILL_PACKAGE_NAME = "Custom Skills";
 
 export async function upsertCustomSkill(input: {
@@ -1411,7 +1411,7 @@ export async function upsertCustomSkill(input: {
    */
   ownerType?: "user" | "team" | "project" | "organization" | "workspace";
   ownerId?: string;
-  createdBy?: string | null; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>;
+  createdBy?: string | null; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // createdBy: the signed-in person who saves, also the author of the revision
 }): Promise<PersistedSkill> {
   // Drift guard: when the assignment is user-owned and the legacy
   // catalog `ownerUserId` is also set, both must agree. Catches accidental
@@ -1448,7 +1448,7 @@ export async function upsertCustomSkill(input: {
     packageName: DEFAULT_CUSTOM_SKILL_PACKAGE_NAME,
     skillId: input.skillId,
     ownerUserId: catalogOwnerUserId,
-    agentId: input.agentId,
+    agentId: input.agentId, authorUserId: input.createdBy,
     name: input.name,
     description: input.description,
     content: input.content,

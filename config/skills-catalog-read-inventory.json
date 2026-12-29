@@ -10,7 +10,7 @@
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_installed_list package-inheritance resolution", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "installed-skill lifecycle listing package resolution", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_resolve_for_agent id-surface filter package resolution", "status": "pure-read" },
-    { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_installed_upsert manage-gate policy resolution", "status": "pure-read" },
+    { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_installed_upsert skill lookup, manage-gate policy resolution and check at the write", "status": "pure-read" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_packages_install_from_github handler (post-install)", "status": "explicit-rebuild-trigger" },
     { "file": "packages/skills/src/mcp/handlers.ts", "context": "skills_packages_uninstall handler (post-uninstall)", "status": "explicit-rebuild-trigger" },
     { "file": "packages/skills/src/actions.ts", "context": "createSkillAction basedOn-skill policy gate", "status": "pure-read" },

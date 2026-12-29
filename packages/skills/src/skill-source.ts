@@ -714,8 +714,8 @@ export function resolveUpsertBundleFiles(
  */
 export function buildUpsertRevisionWrite(
   skill: UpsertRevisionSkill,
-  isPersonal: boolean,
-  ownerUserId?: string | null,
+  /** The signed-in person who makes this edit; never derived from the skill's owner. */
+  authorUserId?: string | null,
   revisionSource?: RevisionSource,
   /**
    * The skill's REAL on-disk bundle (cinatra#2274). Omit for the authored /
@@ -736,7 +736,7 @@ export function buildUpsertRevisionWrite(
     contentDigest: digest,
     source: revisionSource ?? "manual",
     basedOnSkillIds: skill.basedOnSkillIds ?? (skill.basedOnSkillId ? [skill.basedOnSkillId] : null),
-    authorUserId: isPersonal ? (ownerUserId ?? null) : null,
+    authorUserId: authorUserId ?? null,
   });
   return {
     skillId: revision.skillId,

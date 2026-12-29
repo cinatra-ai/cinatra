@@ -1,9 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { PrimitiveInvocationError } from "@cinatra-ai/mcp-client";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
+  DEFAULT_CUSTOM_SKILL_PACKAGE_ID,
   readSkillContent,
   uninstallSkillPackage,
   listCustomSkills,
@@ -18,11 +21,17 @@ import {
 // snapshot read; the install/uninstall handlers trigger the EXPLICIT rebuild.
 // A read tool passes `{ snapshot: true }` to every registry and assignment read
 // it makes, so it writes no row and queues no job (cinatra#6471).
-import { readSkillsCatalogSnapshot, rebuildSkillsCatalog } from "../skill-packages";
+import {
+  buildPrivateSkillUnchangedGuard,
+  PRIVATE_SKILL_CHANGED,
+  readSkillsCatalogSnapshot,
+  rebuildSkillsCatalog,
+} from "../skill-packages";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
 import {
   createOrUpdateCustomSkillForAgent,
+  isReadByItsOwnerOnly,
   resolveCustomSkillContent,
 } from "../personal-skills";
 import { getInstalledSkillById, listInstalledSkills, listInstalledSkillPackages, parseFrontmatter } from "../skills-registry";
@@ -34,7 +43,8 @@ import { REQUEST_AWARE_SCORER_VERSION } from "../recommendation/request-aware-sc
 import { isWidgetChatSkillId } from "../extension-skill-resolver";
 import { isRuntimeDeliverableLifecycleState } from "../skill-source";
 import { getAssignedSkillIdsForAgent, matchAgentsToSkills } from "@/lib/agents-store";
-import { readSkillLifecycleStates } from "@/lib/database";
+import { postgresSchema, readSkillLifecycleStates } from "@/lib/database";
+import { SKILL_CATALOG_MOVED } from "@/lib/database-metadata";
 // Fan out scoped re-evaluation jobs on install / personal-skill upsert events
 // and purge skill_matches rows on package uninstall.
 import {
@@ -108,6 +118,21 @@ function isMcpSkillRuntimeDeliverable(skillId: string): boolean {
 // ---------------------------------------------------------------------------
 // Session helpers shared with the agent-builder MCP handler pattern.
 // ---------------------------------------------------------------------------
+
+/** Whether the call comes from an agent's run and not from a person. */
+function isRunCall(actor: PrimitiveActorContext) {
+  const context = mcpRequestContextStorage.getStore();
+  return context?.runId != null || context?.runAttempt != null || context?.oboCeiling != null ||
+    context?.delegatedActor?.delegation === "agent_run" || actor?.oboCeiling != null;
+}
+
+/**
+ * The signed-in person a revision names as its author: none when the request
+ * says that its user id is not the caller's own, as for a service account.
+ */
+function authorOf(userId: string | null | undefined): string | null {
+  return mcpRequestContextStorage.getStore()?.userIsCaller === false ? null : (userId ?? null);
+}
 
 async function resolveOrgIdFromSession(
   /**
@@ -403,7 +428,7 @@ export function createSkillsPrimitiveHandlers() {
     "skills_personal_upsert": async (request: PrimitiveInvocationRequest<unknown>) => {
       const input = upsertSkillSchema.parse(request.input);
       const resolved = await resolveOwnerUserId(input.ownerUserId, request);
-      return upsertCustomSkill({ ...input, ownerUserId: resolved });
+      return upsertCustomSkill({ ...input, ownerUserId: resolved, createdBy: authorOf(resolved) });
     },
 
     "skills_personal_delete": async (request: PrimitiveInvocationRequest<unknown>) => {
@@ -948,6 +973,7 @@ export function createSkillsPrimitiveHandlers() {
       const result = await createOrUpdateCustomSkillForAgent({
         ...(input as Parameters<typeof createOrUpdateCustomSkillForAgent>[0]),
         userId: ownerUserId,
+        authorUserId: authorOf(ownerUserId),
         actor: actorCtx,
       });
 
@@ -969,8 +995,14 @@ export function createSkillsPrimitiveHandlers() {
     },
 
     "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => {
+      // Both read the request's frame, so they come before the first await.
+      const inRun = isRunCall(request.actor as PrimitiveActorContext);
+      const authorUserId = authorOf(request.actor?.userId);
       const { skillId, content, description } = upsertInstalledSkillSchema.parse(request.input);
-      const existing = await getInstalledSkillById(skillId);
+      // The one reading that every check below goes by. It is the pure read: a
+      // syncing one would replace the catalog before the guarded write starts.
+      const checked = await readSkillsCatalogSnapshot();
+      const existing = checked.skills.find((skill) => skill.id === skillId);
       if (!existing) {
         return { error: `Skill '${skillId}' not found. Only existing installed skills can be updated via this tool.` };
       }
@@ -981,6 +1013,7 @@ export function createSkillsPrimitiveHandlers() {
       // project, workspace). WRITE path uses mode "manage". Workspace skills
       // are READABLE by every workspace user, but only org_admin/org_owner (or
       // platform_admin) may MUTATE them.
+      const accessPolicy = resolveEffectiveSkillAccessPolicy(existing, checked.skillPackages);
       const orgId = await resolveOrgIdFromSession(
         request.actor as { orgId?: string | null } | undefined,
       );
@@ -1001,10 +1034,7 @@ export function createSkillsPrimitiveHandlers() {
             // owned-skill manage denial in requireResourceAccess cannot fire.
             ownerUserId: existing.ownerUserId ?? null,
             // Effective policy (W4): skill override else parent package's.
-            accessPolicy: resolveEffectiveSkillAccessPolicy(
-              existing,
-              (await readSkillsCatalogSnapshot()).skillPackages ?? [],
-            ),
+            accessPolicy,
           }),
           "manage",
         );
@@ -1015,15 +1045,54 @@ export function createSkillsPrimitiveHandlers() {
         throw err;
       }
 
-      const updated = await upsertSkill({
-        skillId: existing.id,
-        type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
-        packageName: existing.packageName,
-        name: existing.name,
-        description: description ?? existing.description,
-        content,
-        prefillText: "-",
-      });
+      const { ownerUserId } = existing;
+      if (inRun) {
+        // A run changes only a skill that its owner alone reads.
+        if (existing.packageId !== DEFAULT_CUSTOM_SKILL_PACKAGE_ID) {
+          return { error: "This skill comes from a package, so it was not changed." };
+        }
+        if (!ownerUserId || !(await isReadByItsOwnerOnly(existing, ownerUserId, checked.skillPackages))) {
+          return { error: "This skill can be read by other people, so it was not changed." };
+        }
+      }
+      // The write goes through only on the row and the access policy that were
+      // checked above: owner, agent, package, level, scope and text. It runs after
+      // the write has read its generation token, so a later change stops it as well.
+      // A stopped write is not repeated: its permission would have to be checked anew.
+      const guardWrite = async () => {
+        const catalog = await readSkillsCatalogSnapshot();
+        const current = catalog.skills.find((skill) => skill.id === existing.id);
+        if (
+          !current || !isDeepStrictEqual(current, existing) ||
+          !isDeepStrictEqual(resolveEffectiveSkillAccessPolicy(current, catalog.skillPackages), accessPolicy)
+        ) {
+          throw new Error(PRIVATE_SKILL_CHANGED);
+        }
+        return inRun && ownerUserId
+          ? buildPrivateSkillUnchangedGuard(postgresSchema, { ...existing, ownerUserId, agentId: existing.agentId ?? "" })
+          : [];
+      };
+      let updated;
+      try {
+        updated = await upsertSkill({
+          skillId: existing.id,
+          // Sharing changes the level of a personal skill, not where it is stored.
+          type: existing.isCustomSkill ? "personal" : (existing.level ?? "system"),
+          ownerUserId,
+          authorUserId,
+          agentId: existing.agentId,
+          packageId: existing.packageId,
+          packageName: existing.packageName,
+          name: existing.name,
+          description: description ?? existing.description,
+          content,
+          prefillText: "-",
+          guardWrite,
+        });
+      } catch (err) {
+        if (!(err instanceof Error && [PRIVATE_SKILL_CHANGED, SKILL_CATALOG_MOVED].some((marker) => err.message.includes(marker)))) throw err;
+        return { error: "The skill changed in the meantime. Load it again, then save." };
+      }
       const { body } = parseFrontmatter(updated.content);
       return { ...updated, body: body.trim() };
     },

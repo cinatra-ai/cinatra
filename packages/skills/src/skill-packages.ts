@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { AgentAuthPolicySchema } from "@cinatra-ai/agents/auth-policy";
 import type { AgentAuthPolicy, AgentAuthPolicyVisibility } from "@cinatra-ai/agents/auth-policy";
+import { skillIsPersonalSqlPredicate } from "@/lib/skill-lifecycle-store";
 // Type-only (erased at runtime, so no import cycle with skills-store).
 import type { PersistedSkill, PersistedSkillPackage, SkillLevel } from "./skills-store";
 
@@ -657,10 +658,12 @@ function releaseCatalogRebuildLease(db: DatabaseModule, leaseToken: string): voi
 /**
  * Access-configuration preservation on an EXISTING-skill upsert (AC1/AC8): a
  * metadata / markdown edit of an existing skill must never clobber its canonical
- * accessPolicy nor the (level, scope) tuple projected from it — otherwise
- * "share → edit → grants gone" (silent narrowing). When the existing row carries
- * a canonical policy, carry the policy forward and keep the projected tuple; rows
- * without a policy keep the legacy write shape.
+ * accessPolicy nor its (level, scope) tuple — otherwise "share → edit → grants
+ * gone" (silent narrowing). The tuple also stands alone: it decides who reads a
+ * skill without a policy, for example after its policy was cleared. A personal
+ * skill keeps its tuple whatever its level is, because it is always written with
+ * the type "personal". Only a writer that registers the skill at another level
+ * sets the tuple anew.
  *
  * `ownerUserId` is persisted separately by the caller as the DURABLE owner
  * identity; the projected `scope` here stays a legacy label/index hint. For a
@@ -674,15 +677,11 @@ export function resolveUpsertAccessConfig(
   isPersonal: boolean,
   ownerUserId: string | undefined,
 ): { accessPolicy: PersistedSkill["accessPolicy"]; level: SkillLevel; scope: string | undefined } {
-  return {
-    accessPolicy: existingSkill?.accessPolicy ?? undefined,
-    level: existingSkill?.accessPolicy ? (existingSkill.level ?? inputType) : inputType,
-    scope: existingSkill?.accessPolicy
-      ? existingSkill.scope
-      : isPersonal
-        ? ownerUserId
-        : undefined,
-  };
+  const accessPolicy = existingSkill?.accessPolicy ?? undefined;
+  if (existingSkill?.level && (accessPolicy || isPersonal || existingSkill.level === inputType)) {
+    return { accessPolicy, level: existingSkill.level, scope: existingSkill.scope };
+  }
+  return { accessPolicy, level: inputType, scope: isPersonal ? ownerUserId : undefined };
 }
 
 /**
@@ -1048,7 +1047,8 @@ export function buildPrivateSkillUnchangedGuard(
         `CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(r.j->'accessPolicy', 'null'::jsonb), p.payload::jsonb->'accessPolicy')->'runListVisibility' AS grants) a ` +
         `WHERE k.id = $1 AND r.j->>'ownerUserId' = $2 AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
         `AND COALESCE(r.j->>'description', '') = $6 ` +
-        `AND r.j->>'level' = 'personal' AND COALESCE(NULLIF(r.j->>'scope', ''), $2) = $2 ` +
+        // The same reading of a stored row as in the check before: without a level, its scope says nothing.
+        `AND ${skillIsPersonalSqlPredicate("k")} AND (r.j->>'level' IS DISTINCT FROM 'personal' OR COALESCE(NULLIF(r.j->>'scope', ''), $2) = $2) ` +
         `AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(a.grants) WHEN 'array' THEN a.grants WHEN 'string' THEN jsonb_build_array(a.grants) ELSE '[]'::jsonb END) g(token) WHERE g.token <> 'owner') ` +
         `AND NOT EXISTS (SELECT 1 FROM ${s}."skill_co_owners" c WHERE c.skill_id = k.id AND c.user_id <> $2)` +
         `) THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
