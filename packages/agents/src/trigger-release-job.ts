@@ -34,8 +34,9 @@ import {
   readAgentRunById,
   readAgentTemplateById,
 } from "./store";
+import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import { runSetupIsOpen } from "./run-waits-for-schedule";
-import { firstScheduleId, rowNamesJob, scheduleIdOfJob } from "./trigger-job-id";
+import { firstScheduleId, newScheduleId, rowNamesJob, scheduleIdOfJob } from "./trigger-job-id";
 import {
   advanceAgentRun,
   clearRunLifecycleMoment,
@@ -185,6 +186,19 @@ export async function runAgentRunTriggerReleaseJob(
     }
   }
 
+  // Has an earlier attempt of this one-off opened its gate already? Then the start is decided: its time takes no change
+  // any more (firedOneOffRefusal in ./trigger-service), and this retry is the only thing that still hands the run to the
+  // queue. The two gates below are asked before that point only, or a refusal would leave the run waiting for good.
+  const startIsDecided = trigger.triggerType !== "recurring" && Boolean(trigger.releasedAt);
+
+  // ---------- Install gate (cinatra#7648) ----------
+  // The question the Run button and `agent_run` ask, asked again at the set time:
+  // a disabled or uninstalled agent starts nothing. The run stays as it is: a
+  // recurring schedule asks again at its next time, a one-off takes a new time.
+  // The shared gate lets the start go on when the install records cannot be read.
+  // THE AGENT IS READ ONCE, FOR BOTH GATES, AND A FAILED READ IS NOT CAUGHT: the
+  // attempt fails before anything has started, and the retry of the job asks again.
+
   // ---------- Configuration-needs FIRE gate (cinatra #1057 ruling (b)) ----------
   // A scheduled/recurring trigger must NOT fire an agent whose REQUIRED
   // connectors are not configured for its owner. Re-checked HERE, at FIRE time,
@@ -195,8 +209,10 @@ export async function runAgentRunTriggerReleaseJob(
   // infra error only — a glitch must never strand the run (matches this job's
   // local-side-effect philosophy). Covers BOTH branches below (recurring source
   // run + scheduled/immediate).
-  if (runForFire) {
-    const fireBlock = await agentRunConfigBlockForTrigger(runForFire);
+  if (runForFire && !startIsDecided) {
+    const template = await readAgentTemplateById(runForFire.templateId);
+    if (template && (await agentCannotRunAtItsTime(runForFire, template))) return;
+    const fireBlock = await agentRunConfigBlockForTrigger(runForFire, template);
     if (fireBlock) {
       console.warn(
         `[trigger-release] run ${data.runId} NOT fired — required connections unconfigured: ${fireBlock.unconfiguredConnectors
@@ -291,6 +307,9 @@ export async function runAgentRunTriggerReleaseJob(
           producer: "recurring_trigger_tick",
           frame: null,
           authority: releaseAuthority,
+          // cinatra#6436 - a scheduled copy belongs to the scope its schedule's run was
+          // launched from, so it takes the stored scope as it is.
+          launchScopeAnchor: source.launchScopeAnchor ?? null,
           create: {
             kind: "pre_dispatch",
             input: {
@@ -647,7 +666,7 @@ async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | 
 // ---------------------------------------------------------------------------
 // agentRunConfigBlockForTrigger — the cinatra #1057 (b) fire-time run gate
 // ---------------------------------------------------------------------------
-// Resolves the run's agent package (from the ALREADY-read run row) and
+// Takes the run's agent package (from the agent the job has read already) and
 // re-evaluates the shared configuration-needs run gate (src/lib/agent-run-
 // readiness) scoped to the run's OWNER (`runBy`). Returns the structured refusal
 // (naming each unconfigured connector) when the agent must NOT fire, else null.
@@ -656,16 +675,10 @@ async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | 
 // that could not be read and on any thrown infra error (returns null → fire) so
 // a glitch never strands the run; the primitive-level gates are the backstop. Dynamic imports
 // mirror the established @/lib boundary break used across this package.
-async function agentRunConfigBlockForTrigger(run: {
-  id: string;
-  templateId: string;
-  runBy: string | null;
-  orgId?: string | null;
-}): Promise<{
+async function agentRunConfigBlockForTrigger(run: RefusedRun, template: AgentOfTheRun | null): Promise<{
   unconfiguredConnectors: { displayName: string; packageName: string }[];
 } | null> {
   try {
-    const template = await readAgentTemplateById(run.templateId);
     if (!template?.packageName) return null;
 
     const { assertAgentRunReadyByPackage } = await import("@/lib/agent-run-readiness");
@@ -677,33 +690,11 @@ async function agentRunConfigBlockForTrigger(run: {
     if (!block) return null;
 
     // Decision record: the fire was refused because required connections are
-    // unconfigured. Best-effort — never let an audit-write failure change the
-    // fire decision.
-    try {
-      const { logAuditEvent, POLICY_VERSION } = await import("@/lib/authz");
-      void logAuditEvent({
-        actorPrincipalId: run.runBy ?? undefined,
-        actorPrincipalType: "system",
-        authSource: "scheduler",
-        resourceType: "agent_run",
-        resourceId: run.id,
-        operation: "create",
-        decision: "denied",
-        policyVersion: POLICY_VERSION,
-        runId: run.id,
-        organizationId: run.orgId ?? undefined,
-        metadata: {
-          via: "trigger-fire",
-          reason: block.code,
-          connectors: block.unconfiguredConnectors.map((c) => c.packageName),
-        },
-      });
-    } catch (auditErr) {
-      console.warn(
-        `[trigger-release] config-needs fire-gate audit write failed for run ${run.id} (continuing):`,
-        auditErr instanceof Error ? auditErr.message : auditErr,
-      );
-    }
+    // unconfigured.
+    await auditRefusedFire(run, {
+      reason: block.code,
+      connectors: block.unconfiguredConnectors.map((c) => c.packageName),
+    });
     return { unconfiguredConnectors: block.unconfiguredConnectors };
   } catch (err) {
     console.warn(
@@ -711,6 +702,50 @@ async function agentRunConfigBlockForTrigger(run: {
       err instanceof Error ? err.message : err,
     );
     return null;
+  }
+}
+
+type RefusedRun = { id: string; runBy: string | null; orgId?: string | null };
+type AgentOfTheRun = NonNullable<Awaited<ReturnType<typeof readAgentTemplateById>>>;
+
+/** Does the shared install gate refuse this run's agent now (cinatra#7648)? */
+async function agentCannotRunAtItsTime(run: RefusedRun, template: AgentOfTheRun): Promise<boolean> {
+  const refusal = await assertAgentPackageRunnable(
+    template.packageName,
+    template.packageName ?? template.name,
+    { packageVersion: template.packageVersion ?? null },
+  );
+  if (!refusal) return false;
+  console.warn("[trigger-release] run", run.id, "NOT fired —", refusal.error, "(left as it is; audited)");
+  await auditRefusedFire(run, { reason: "agent-not-runnable", package: template.packageName });
+  return true;
+}
+
+/** The audit record of a start a gate refused. A failure to write it never
+ *  changes the refusal. */
+async function auditRefusedFire(run: RefusedRun, why: Record<string, unknown>): Promise<void> {
+  try {
+    const { logAuditEvent, POLICY_VERSION } = await import("@/lib/authz");
+    void logAuditEvent({
+      actorPrincipalId: run.runBy ?? undefined,
+      actorPrincipalType: "system",
+      authSource: "scheduler",
+      resourceType: "agent_run",
+      resourceId: run.id,
+      operation: "create",
+      decision: "denied",
+      // Two refused starts of one owner within a minute are two records.
+      deniedCooldown: "record_every",
+      policyVersion: POLICY_VERSION,
+      runId: run.id,
+      organizationId: run.orgId ?? undefined,
+      metadata: { via: "trigger-fire", ...why },
+    });
+  } catch (auditErr) {
+    console.warn(
+      `[trigger-release] audit of a refused fire failed for run ${run.id} (continuing):`,
+      auditErr instanceof Error ? auditErr.message : auditErr,
+    );
   }
 }
 
@@ -738,10 +773,8 @@ async function agentRunConfigBlockForTrigger(run: {
 //   rescheduled → "skip" this tick — never fire the OLD tick after learning of a
 //       change (refresh-then-skip). RECURRING re-arms via scheduleTrigger/
 //       upsertJobScheduler with the PM cron + persists it. A scheduled ONE-SHOT
-//       in the FUTURE is NOT re-armed inline (the in-flight deterministic-id job
-//       is active + retained, so re-add would no-op/diverge); instead it PERSISTS
-//       the new instant + clears releasedAt + skips, and the reconcile loop
-//       (#318) re-arms the delayed job. now/past → fire.
+//       in the FUTURE gets a new job with an id of its own, then its row names
+//       that job (cinatra#7649). now/past → fire.
 //
 // FAIL-OPEN SIDE-EFFECTS: every local mutation here is wrapped — on ANY failure
 // we log and return "fire" so a transient local error never strands the run; the
@@ -931,8 +964,8 @@ async function checkPmStateBeforeFire(
           return "skip";
         }
 
-        // Scheduled one-shot: if the new instant is in the FUTURE, persist it +
-        // skip (reconcile #318 re-arms — see below); if now/past, fire this tick.
+        // Scheduled one-shot: if the new instant is in the FUTURE, move the
+        // schedule there + skip; if now/past, fire this tick.
         const newAtMs = pm.scheduledAt ? Date.parse(pm.scheduledAt) : NaN;
         if (!pm.scheduledAt || Number.isNaN(newAtMs)) {
           console.warn(
@@ -949,33 +982,33 @@ async function checkPmStateBeforeFire(
           );
           return "fire";
         }
-        // Scheduled ONE-SHOT moved to a FUTURE instant. We deliberately do NOT
-        // re-arm a BullMQ job inline here (codex#319): the in-flight job IS the
-        // deterministic-id one-shot (`trigger-release-{runId}`), it is ACTIVE and
-        // self-completes on this "skip", and BullMQ retains it (removeOnComplete:
-        // 200). Re-adding the SAME id now no-ops (HSETNX) and silently drops the
-        // reschedule; using a DIFFERENT id would diverge from the deterministic
-        // id the local reschedule path (setRunTriggerForActor → scheduleTrigger)
-        // reuses, leaving a retained completed job that later collides. Either
-        // inline re-arm is unsafe from within the firing job. So we PERSIST the
-        // new instant (and clear releasedAt) and SKIP — the run stays armed with
-        // the corrected time, and the reconcile loop (#318) re-arms the delayed
-        // job once this one-shot has completed and its id is free. This honors
-        // the reschedule (never fires the OLD tick) without any id hazard.
+        // Scheduled ONE-SHOT moved to a FUTURE instant. The new job gets an id
+        // of its own, because this job is still active and the queue keeps its
+        // id after it ends. The order is the one of every change of a schedule
+        // (./trigger-service): the job first, the row that names it last. So a
+        // failure needs no repair here. The catch below lets this start go on,
+        // the gate opens only while the row still names THIS job, and a new job
+        // the row does not name starts nothing.
         // UNDER THE CLAIM, for the same reason as the recurring refresh above.
         const persisted = await withTriggerClaim(runId, async (live) => {
           if (!live || live.stoppedAt) return false;
           if (triggerRevision(live) !== decisionRevision) return false;
+          const scheduledAt = new Date(newAtMs);
+          const { jobSchedulerId } = await scheduleTrigger({
+            runId,
+            triggerType: "scheduled",
+            scheduledAt,
+            timezone: trigger.timezone,
+            jobSchedulerId: newScheduleId(runId),
+          });
           await createOrUpdateRunTrigger({
             runId,
             triggerType: "scheduled",
-            scheduledAt: new Date(newAtMs),
+            scheduledAt,
             timezone: trigger.timezone,
             enabled: true,
-            // Keep the prior jobSchedulerId untouched; the in-flight one-shot is
-            // completing and #318 owns the deterministic re-arm. Clear releasedAt
-            // so the re-armed instant can open the gate.
-            jobSchedulerId: live.jobSchedulerId,
+            jobSchedulerId,
+            // Cleared, so the new instant can open the gate.
             releasedAt: null,
           });
           return true;
@@ -987,7 +1020,7 @@ async function checkPmStateBeforeFire(
           return "skip";
         }
         console.log(
-          `[trigger-release] PM rescheduled scheduled run ${runId} to ${pm.scheduledAt} — persisted new instant + skipping this tick (reconcile #318 re-arms the delayed job)`,
+          `[trigger-release] PM rescheduled scheduled run ${runId} to ${pm.scheduledAt} — a job waits for the new instant, skipping this tick`,
         );
         return "skip";
       } catch (err) {

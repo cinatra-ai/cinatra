@@ -1,6 +1,6 @@
 {
   "reasons": {
-    "files": "Not read by this run.",
+    "files": "Recorded when the check landed; only tests use it. The list only shrinks (cinatra#7808).",
     "dependencies": "Not read by this run.",
     "devDependencies": "Not read by this run.",
     "optionalPeerDependencies": "Not read by this run.",
@@ -147,11 +147,6 @@
     ],
     [
       "exports",
-      "packages/agents/src/gate-suggestion-snapshot-store.ts",
-      "readSuggestionSnapshotsForGates"
-    ],
-    [
-      "exports",
       "packages/agents/src/hitl-actions.ts",
       "rejectReviewTask"
     ],
@@ -184,11 +179,6 @@
       "exports",
       "packages/agents/src/lifecycle-repair-producer-registry.ts",
       "BLOG_POST_LIFECYCLE"
-    ],
-    [
-      "exports",
-      "packages/agents/src/lifecycle-suggestion-producer-lane.ts",
-      "produceSuggestionsForNewGate"
     ],
     [
       "exports",
@@ -573,11 +563,6 @@
     [
       "exports",
       "src/app/campaigns/actions.ts",
-      "saveWordPressInstanceAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
       "setAnthropicMcpModeAction"
     ],
     [
@@ -704,6 +689,11 @@
       "exports",
       "src/app/lifecycle/review-island/island-height-report.ts",
       "reviewIslandFrameName"
+    ],
+    [
+      "exports",
+      "src/components/dashboards/scope-dashboards-tab.tsx",
+      "ScopeDashboardsTabLoading"
     ],
     [
       "exports",
@@ -1287,11 +1277,6 @@
     ],
     [
       "exports",
-      "src/lib/blog/generation.ts",
-      "readBlogPostsProjectGenerationState"
-    ],
-    [
-      "exports",
       "src/lib/blog/integration/asset-blog-backfill.ts",
       "isSafeReconcileType"
     ],
@@ -1484,11 +1469,6 @@
       "exports",
       "src/lib/dashboards/authz.ts",
       "filterReadableDashboards"
-    ],
-    [
-      "exports",
-      "src/lib/dashboards/portlet-actions.ts",
-      "loadWordpressInstanceOptions"
     ],
     [
       "exports",
@@ -1754,11 +1734,6 @@
       "exports",
       "src/lib/external-mcp-registry.ts",
       "_resetManagedEndpointSweepForTests"
-    ],
-    [
-      "exports",
-      "src/lib/external-mcp-registry.ts",
-      "getTwentyConnectionState"
     ],
     [
       "exports",
@@ -2246,6 +2221,361 @@
       "CURRENT_CONTRACT_VERSION"
     ],
     [
+      "files",
+      "packages/agents/src/lifecycle-repair-recovery-store.ts",
+      "lifecycle-repair-recovery-store.ts"
+    ],
+    [
+      "files",
+      "packages/agents/src/run-started-by.ts",
+      "run-started-by.ts"
+    ],
+    [
+      "files",
+      "packages/agents/src/run-step-tool-policy-store.ts",
+      "run-step-tool-policy-store.ts"
+    ],
+    [
+      "files",
+      "packages/agents/src/run-step-tool-policy.ts",
+      "run-step-tool-policy.ts"
+    ],
+    [
+      "files",
+      "packages/cli/src/dev-local-token-client.mjs",
+      "dev-local-token-client.mjs"
+    ],
+    [
+      "files",
+      "packages/dashboards/src/components/entity-dashboards-shell.tsx",
+      "entity-dashboards-shell.tsx"
+    ],
+    [
+      "files",
+      "packages/dashboards/src/components/organization-overview-dashboard.tsx",
+      "organization-overview-dashboard.tsx"
+    ],
+    [
+      "files",
+      "packages/dashboards/src/components/seed-configs/entity-detail-config.ts",
+      "entity-detail-config.ts"
+    ],
+    [
+      "files",
+      "packages/dashboards/src/components/team-detail-dashboards.tsx",
+      "team-detail-dashboards.tsx"
+    ],
+    [
+      "files",
+      "packages/dashboards/src/screens/personal-dashboard-data-source.ts",
+      "personal-dashboard-data-source.ts"
+    ],
+    [
+      "files",
+      "packages/extensions/src/dependency-declaration-validator.ts",
+      "dependency-declaration-validator.ts"
+    ],
+    [
+      "files",
+      "packages/extensions/src/install-profiles.ts",
+      "install-profiles.ts"
+    ],
+    [
+      "files",
+      "packages/extensions/src/screens/marketplace-grid-columns.ts",
+      "marketplace-grid-columns.ts"
+    ],
+    [
+      "files",
+      "packages/extensions/src/screens/registry-risk.ts",
+      "registry-risk.ts"
+    ],
+    [
+      "files",
+      "packages/google-oauth-connection/src/disconnect.ts",
+      "disconnect.ts"
+    ],
+    [
+      "files",
+      "packages/llm/src/adapters/server-only-stub.mjs",
+      "server-only-stub.mjs"
+    ],
+    [
+      "files",
+      "packages/llm/src/attachments/provider-parts.ts",
+      "provider-parts.ts"
+    ],
+    [
+      "files",
+      "packages/llm/src/step-tool-offer-policy.ts",
+      "step-tool-offer-policy.ts"
+    ],
+    [
+      "files",
+      "packages/sdk-ui/src/ui/alert.tsx",
+      "alert.tsx"
+    ],
+    [
+      "files",
+      "packages/sdk-ui/src/ui/empty.tsx",
+      "empty.tsx"
+    ],
+    [
+      "files",
+      "packages/sdk-ui/src/ui/spinner.tsx",
+      "spinner.tsx"
+    ],
+    [
+      "files",
+      "packages/skills/src/exdev-safe-move.ts",
+      "exdev-safe-move.ts"
+    ],
+    [
+      "files",
+      "packages/skills/src/lifecycle-store.ts",
+      "lifecycle-store.ts"
+    ],
+    [
+      "files",
+      "packages/skills/src/llm-matching/eval-calibration.ts",
+      "eval-calibration.ts"
+    ],
+    [
+      "files",
+      "packages/skills/src/rollback.ts",
+      "rollback.ts"
+    ],
+    [
+      "files",
+      "packages/skills/src/skill-access-actions.ts",
+      "skill-access-actions.ts"
+    ],
+    [
+      "files",
+      "src/app/api/agents/passthrough/shaper-type-declarations.ts",
+      "shaper-type-declarations.ts"
+    ],
+    [
+      "files",
+      "src/app/artifacts/[id]/boundary/artifact-detail-cutover-probe.ts",
+      "artifact-detail-cutover-probe.ts"
+    ],
+    [
+      "files",
+      "src/app/artifacts/library-import-actions.ts",
+      "library-import-actions.ts"
+    ],
+    [
+      "files",
+      "src/app/configuration/network/actions.ts",
+      "actions.ts"
+    ],
+    [
+      "files",
+      "src/app/projects/[projectId]/project-dashboards-tab.tsx",
+      "project-dashboards-tab.tsx"
+    ],
+    [
+      "files",
+      "src/app/projects/[projectId]/project-overview-dashboard.tsx",
+      "project-overview-dashboard.tsx"
+    ],
+    [
+      "files",
+      "src/app/projects/actions.ts",
+      "actions.ts"
+    ],
+    [
+      "files",
+      "src/app/projects/admin-actions.ts",
+      "admin-actions.ts"
+    ],
+    [
+      "files",
+      "src/app/projects/scope-ratchet.ts",
+      "scope-ratchet.ts"
+    ],
+    [
+      "files",
+      "src/components/access-containment.ts",
+      "access-containment.ts"
+    ],
+    [
+      "files",
+      "src/components/artifacts/artifact-inline-preview.tsx",
+      "artifact-inline-preview.tsx"
+    ],
+    [
+      "files",
+      "src/components/data-safety/freshness-actions.ts",
+      "freshness-actions.ts"
+    ],
+    [
+      "files",
+      "src/components/data-safety/remote-effect-actions.ts",
+      "remote-effect-actions.ts"
+    ],
+    [
+      "files",
+      "src/components/data-safety/restore-object-version-action.ts",
+      "restore-object-version-action.ts"
+    ],
+    [
+      "files",
+      "src/components/data-safety/retention-badge.tsx",
+      "retention-badge.tsx"
+    ],
+    [
+      "files",
+      "src/components/extension-compat-badge.tsx",
+      "extension-compat-badge.tsx"
+    ],
+    [
+      "files",
+      "src/components/marketplace-detail-header.tsx",
+      "marketplace-detail-header.tsx"
+    ],
+    [
+      "files",
+      "src/components/permissions-form-draft.tsx",
+      "permissions-form-draft.tsx"
+    ],
+    [
+      "files",
+      "src/lib/agent-run-write-consent-store.ts",
+      "agent-run-write-consent-store.ts"
+    ],
+    [
+      "files",
+      "src/lib/artifacts/artifact-blob-verifier.ts",
+      "artifact-blob-verifier.ts"
+    ],
+    [
+      "files",
+      "src/lib/artifacts/artifact-content-channel-ports.ts",
+      "artifact-content-channel-ports.ts"
+    ],
+    [
+      "files",
+      "src/lib/artifacts/artifact-pinned-text.ts",
+      "artifact-pinned-text.ts"
+    ],
+    [
+      "files",
+      "src/lib/artifacts/artifact-template.ts",
+      "artifact-template.ts"
+    ],
+    [
+      "files",
+      "src/lib/artifacts/artifact-url-import.ts",
+      "artifact-url-import.ts"
+    ],
+    [
+      "files",
+      "src/lib/artifacts/current-decided-revision-read.ts",
+      "current-decided-revision-read.ts"
+    ],
+    [
+      "files",
+      "src/lib/artifacts/url-import.ts",
+      "url-import.ts"
+    ],
+    [
+      "files",
+      "src/lib/assistant-declaration-store-read.ts",
+      "assistant-declaration-store-read.ts"
+    ],
+    [
+      "files",
+      "src/lib/assistant-thread-dormant-content-purge.ts",
+      "assistant-thread-dormant-content-purge.ts"
+    ],
+    [
+      "files",
+      "src/lib/assistant-webhook.ts",
+      "assistant-webhook.ts"
+    ],
+    [
+      "files",
+      "src/lib/blog-system-provider.ts",
+      "blog-system-provider.ts"
+    ],
+    [
+      "files",
+      "src/lib/connection-credential-resolver.ts",
+      "connection-credential-resolver.ts"
+    ],
+    [
+      "files",
+      "src/lib/drizzle-store-member-dedup.ts",
+      "drizzle-store-member-dedup.ts"
+    ],
+    [
+      "files",
+      "src/lib/extension-activation-routing.ts",
+      "extension-activation-routing.ts"
+    ],
+    [
+      "files",
+      "src/lib/extension-update-plan-preview.ts",
+      "extension-update-plan-preview.ts"
+    ],
+    [
+      "files",
+      "src/lib/lifecycle/held-turn-card-contract.ts",
+      "held-turn-card-contract.ts"
+    ],
+    [
+      "files",
+      "src/lib/lifecycle/lifecycle-host-parity-ratchet.ts",
+      "lifecycle-host-parity-ratchet.ts"
+    ],
+    [
+      "files",
+      "src/lib/lifecycle/review-island-data-capability.ts",
+      "review-island-data-capability.ts"
+    ],
+    [
+      "files",
+      "src/lib/lifecycle/review-island-data-serving.ts",
+      "review-island-data-serving.ts"
+    ],
+    [
+      "files",
+      "src/lib/llm-purpose-policy.ts",
+      "llm-purpose-policy.ts"
+    ],
+    [
+      "files",
+      "src/lib/objects/effective-type-catalog.ts",
+      "effective-type-catalog.ts"
+    ],
+    [
+      "files",
+      "src/lib/objects/surface-inventory.ts",
+      "surface-inventory.ts"
+    ],
+    [
+      "files",
+      "src/lib/org-write/job-system-authority-mint.ts",
+      "job-system-authority-mint.ts"
+    ],
+    [
+      "files",
+      "src/lib/postgres-sync-inventory.ts",
+      "postgres-sync-inventory.ts"
+    ],
+    [
+      "files",
+      "src/lib/social-media-system-provider.ts",
+      "social-media-system-provider.ts"
+    ],
+    [
+      "files",
+      "src/lib/status-adapter.ts",
+      "status-adapter.ts"
+    ],
+    [
       "types",
       "packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts",
       "LifecycleCardCarriage"
@@ -2277,18 +2607,13 @@
     ],
     [
       "types",
+      "src/lib/authz/audit.ts",
+      "AuditEvent"
+    ],
+    [
+      "types",
       "src/lib/authz/resource-ref.ts",
       "ProjectRefinementTarget"
-    ],
-    [
-      "types",
-      "src/lib/blog/application/use-cases.ts",
-      "BlogContentUseCases"
-    ],
-    [
-      "types",
-      "src/lib/blog/mcp/client/deterministic-client.ts",
-      "DeterministicBlogContentClient"
     ],
     [
       "types",

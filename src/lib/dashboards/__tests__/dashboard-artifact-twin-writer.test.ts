@@ -257,13 +257,13 @@ describe("twin writer — delete query list (tombstone, Q2)", () => {
   });
 });
 
-describe("twin writer — the object type comes from the artifact-dashboard-twin role (cinatra#4849)", () => {
-  it("writes the type the generated bindings carry for the role's claimant", async () => {
+describe("twin writer — the object type comes from the type's own declaration (cinatra#8061)", () => {
+  it("writes the type the generated bindings carry for the dashboard record", async () => {
     const generated = await import("@/lib/generated/agent-bindings");
-    const roleTypes = (generated as Record<string, unknown>).GENERATED_ROLE_ARTIFACT_TYPES as
+    const recordTypes = (generated as Record<string, unknown>).GENERATED_CORE_RECORD_TYPES as
       | Record<string, string>
       | undefined;
-    const declared = roleTypes?.["artifact-dashboard-twin"];
+    const declared = recordTypes?.dashboard;
     expect(declared).toBeTruthy();
     expect(DASHBOARD_OBJECT_TYPE).toBe(declared);
     // The stored value is unchanged: it is the type existing twin rows carry,
@@ -276,16 +276,16 @@ describe("twin writer — the object type comes from the artifact-dashboard-twin
     expect(objects.values).toContain(declared);
   });
 
-  it("a build where no pack claims the role fails the twin upsert with the reason", async () => {
+  it("a build where no pack declares the record fails the twin upsert with the reason", async () => {
     vi.resetModules();
     vi.doMock("@/lib/generated/agent-bindings", async (importOriginal) => ({
       ...(await importOriginal<Record<string, unknown>>()),
-      GENERATED_ROLE_ARTIFACT_TYPES: {},
+      GENERATED_CORE_RECORD_TYPES: {},
     }));
     try {
       const writer = await import("@/lib/dashboards/dashboard-artifact-twin-writer");
       expect(() => writer.buildDashboardTwinQueries(upsertCtx)).toThrow(
-        /no artifact pack in this build claims the artifact-dashboard-twin role/,
+        /no artifact pack in this build declares a type for the core record "dashboard"/,
       );
     } finally {
       vi.doUnmock("@/lib/generated/agent-bindings");

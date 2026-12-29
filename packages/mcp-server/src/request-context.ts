@@ -38,6 +38,13 @@ export type DelegatedMcpActor =
       userId: string;
       orgId: string | null;
       platformRole: "platform_admin" | "member";
+      /**
+       * The assistant that answers the turn (cinatra#7915): the signed `asst`
+       * claim of the token, never a tool argument. The transport is the only
+       * writer. A frame without it names no assistant, and a start of an agent
+       * in it is refused.
+       */
+      assistant?: string;
     }
   | {
       delegation: "agent_run";
@@ -79,6 +86,8 @@ export type DelegatedMcpActor =
       verifiedExecutedSource?: VerifiedExecutedRunSource;
       /** The token's `pdc` claim (cinatra#3745): the publish decision the call was made under, only beside a proof. */
       verifiedPublishDecisionId?: string;
+      /** The token's `sci` claim (cinatra#6469): the visit of the model step that made the call, only beside a proof. */
+      verifiedStepCallId?: string;
     }
   | {
       delegation: "public_site_widget";
@@ -108,6 +117,8 @@ export type DelegatedMcpActor =
        * that binding, and reading it as one is the defect #2687 closed.
        */
       jti: string;
+      /** The assistant that answers the turn (the token's `asst` claim); see the chat branch. */
+      assistant?: string;
       /**
        * The end user's REAL platform tier (cinatra#2674, epic #2564 S8e).
        *
@@ -417,6 +428,15 @@ export type McpRequestContext = {
    */
   verifiedPublishDecisionId?: string;
   /**
+   * The ONE visit of the model step that made this call, VERIFIED
+   * (cinatra#6469): the id the flow runtime signed beside the executing-source
+   * proof, from the on-behalf-of token's `sci` claim. Present only with
+   * `verifiedExecutedSource` from the same token; never from request input.
+   * Calls of a repeated request share it, calls of a later visit do not. It
+   * grants nothing.
+   */
+  verifiedStepCallId?: string;
+  /**
    * The LENT-ACTION GRANT this turn presented (cinatra#2932, lifecycle-b W5a).
    *
    * WHAT IT IS. A server-minted, signed, single-use authority naming the person,
@@ -608,6 +628,8 @@ export type ResolvedRequestRunContext = {
   verifiedExecutedSource?: VerifiedExecutedRunSource;
   /** The on-behalf-of token's publish decision (cinatra#3745), only beside that token's served proof. */
   publishDecisionId?: string;
+  /** The on-behalf-of token's step call id (cinatra#6469), only beside that token's served proof. */
+  stepCallId?: string;
   /** Which channel supplied the run id (the cutover metric dimension). */
   servedBy: RunContextServedBy;
   /** True when a durable "invalid" outcome suppressed the legacy channels. */
@@ -667,6 +689,9 @@ export function resolveRequestRunContext(input: {
   /** delegatedActor.verifiedPublishDecisionId when delegation === "agent_run" (cinatra#3745). Used only when the
    *  delegated run id serves with its proof. */
   delegatedPublishDecisionId?: string;
+  /** delegatedActor.verifiedStepCallId when delegation === "agent_run" (cinatra#6469). Used only when the delegated
+   *  run id serves with its proof. */
+  delegatedStepCallId?: string;
   /** The ONE per-request durable resolution (undefined when not consulted —
    *  e.g. a delegated request or no bearer). */
   durable?: DurableRunContextResolution;
@@ -782,9 +807,12 @@ export function resolveRequestRunContext(input: {
     agentSpecVersion: durableCtx?.agentSpecVersion ?? effHeaderAgentSpecVersion,
     ...(stepId ? { stepId } : {}),
     ...(source ? { verifiedExecutedSource: source } : {}),
-    // The publish decision rides only with the on-behalf-of proof it was signed beside (cinatra#3745).
+    // The publish decision (cinatra#3745) and the step call id (cinatra#6469) ride only with the on-behalf-of proof
+    // they were signed beside.
     ...(source && nonEmpty(input.delegatedRunId) && nonEmpty(input.delegatedPublishDecisionId)
       ? { publishDecisionId: input.delegatedPublishDecisionId } : {}),
+    ...(source && nonEmpty(input.delegatedRunId) && nonEmpty(input.delegatedStepCallId)
+      ? { stepCallId: input.delegatedStepCallId } : {}),
     servedBy,
     suppressed,
     denied,

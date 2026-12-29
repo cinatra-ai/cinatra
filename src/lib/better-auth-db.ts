@@ -970,8 +970,8 @@ export async function listTeamsForOrg(
  * Used by `buildSecurityContextWithAccessibleOrgIds` to widen the cube
  * access predicate from active-org-only to multi-org membership.
  *
- * Returns an empty array if the user has no memberships (defensive — the
- * caller fails closed to active-org-only in that case).
+ * Returns an empty array if the user has no memberships. The dashboard
+ * context still includes the active organization for run access.
  */
 export async function listAccessibleOrgIdsForUser(
   userId: string,
@@ -1602,21 +1602,26 @@ export function mergeProjectGrants(grants: ProjectGrant[]): ProjectGrant[] {
  * Source 1 default reader. Predicate is byte-identical to the legacy
  * `readProjectsForUser` multi-org union (own ∪ team-owned ∪ org-owned across
  * ALL the user's orgs/teams); the SELECT additionally returns owner_level/
- * owner_id so role-by-authority can be computed.
+ * owner_id so role-by-authority can be computed. With `onlyOrgId` it reads the
+ * ownership in that organization alone; a person's own project that belongs to
+ * no organization stays theirs everywhere.
  */
 async function readImplicitOwnedProjectRowsSql(
   userId: string,
   tx?: AuthReadExecutor,
+  onlyOrgId?: string,
 ): Promise<ImplicitOwnedProjectRow[]> {
   const readTeamIds = () => (tx ?? betterAuthDb).execute<{ teamId: string }>(sql`
       SELECT tm."teamId" AS "teamId"
       FROM public."teamMember" tm
+      ${onlyOrgId === undefined ? sql`` : sql`JOIN public.team t ON t.id = tm."teamId" AND t."organizationId" = ${onlyOrgId}`}
       WHERE tm."userId" = ${userId}
     `);
   const readOrgIds = () => (tx ?? betterAuthDb).execute<{ organizationId: string }>(sql`
       SELECT m."organizationId" AS "organizationId"
       FROM public.member m
       WHERE m."userId" = ${userId}
+      ${onlyOrgId === undefined ? sql`` : sql`AND m."organizationId" = ${onlyOrgId}`}
     `);
   // One connection answers one query at a time.
   const [teamRows, orgRows] = tx
@@ -1649,10 +1654,15 @@ async function readImplicitOwnedProjectRowsSql(
     })
     .from(projects)
     .where(
-      or(
-        ownClause,
-        ...(teamClause ? [teamClause] : []),
-        ...(orgClause ? [orgClause] : []),
+      and(
+        or(
+          ownClause,
+          ...(teamClause ? [teamClause] : []),
+          ...(orgClause ? [orgClause] : []),
+        ),
+        onlyOrgId === undefined
+          ? undefined
+          : or(eq(projects.organizationId, onlyOrgId), isNull(projects.organizationId)),
       ),
     )
     .orderBy(projects.id);
@@ -1883,4 +1893,19 @@ export async function readTeamsByIdsForOrg(
     )
     .orderBy(betterAuthTeams.name, betterAuthTeams.id);
   return rows;
+}
+
+/**
+ * The same resolver for ONE organization: ownership is read in `orgId` too, so
+ * no project of another organization the person belongs to is in the answer.
+ */
+export async function readProjectGrantsForUserInOrg(
+  userId: string,
+  orgId: string,
+  hints: ProjectGrantHints,
+): Promise<ProjectGrant[]> {
+  return readProjectGrantsForUser(userId, orgId, hints, {
+    ...DEFAULT_PROJECT_GRANT_DEPS,
+    readImplicitOwnedProjectRows: (id) => readImplicitOwnedProjectRowsSql(id, undefined, orgId),
+  });
 }

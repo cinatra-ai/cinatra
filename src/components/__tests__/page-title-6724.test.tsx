@@ -26,10 +26,13 @@ function retroRule(selector: string): string {
   return RETRO.slice(at, RETRO.indexOf("}", at));
 }
 
-/** The classes of the h1 that carries the page-title slot. */
+/** The opening tag of the h1 that carries the page-title slot. */
+function titleTag(source: string): string {
+  return /<h1\b[^>]*data-slot="page-title"[^>]*>/.exec(source)?.[0] ?? "";
+}
+
 function titleClasses(source: string): string[] {
-  const tag = /<h1\b[^>]*data-slot="page-title"[^>]*>/.exec(source)?.[0] ?? "";
-  return (/class(?:Name)?="([^"]*)"/.exec(tag)?.[1] ?? "").split(/\s+/);
+  return (/class(?:Name)?="([^"]*)"/.exec(titleTag(source))?.[1] ?? "").split(/\s+/);
 }
 
 const TITLES: Array<[string, () => string]> = [
@@ -57,7 +60,9 @@ describe("the page title of the default theme", () => {
   it("has no top margin of its own; the lift is an attribute that retro.css reads", () => {
     for (const Header of [PageHeader, SdkPageHeader]) {
       const html = renderToStaticMarkup(<Header title="Workspace" />);
-      expect(html).toContain('data-optical-lift=""');
+      // The rule in retro.css needs both attributes on the same element.
+      expect(titleTag(html)).toContain('data-optical-lift=""');
+      expect(html.match(/data-optical-lift/g)).toHaveLength(1);
       expect(html).not.toContain("-mt-2");
       expect(renderToStaticMarkup(<Header title="Workspace" label="Area" />)).not.toContain("data-optical-lift");
     }

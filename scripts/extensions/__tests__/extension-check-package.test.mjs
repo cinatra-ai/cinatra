@@ -72,6 +72,7 @@ function forbiddenLoads(rel, code) {
   // `node:module` stays: the parser is loaded through it, on demand.
   const allowed = new Set(["node:module", "node:path"]);
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
+  if (rel === join("src", "submission-rules.mjs")) allowed.add("node:util/types");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
@@ -244,7 +245,7 @@ describe("license declarations", () => {
     [{ license: "MIT OR UNLICENSED" }, {}, []],
     [{ license: "SEE LICENSE INSIDE" }, {}, []],
     [{ license: "SEE LICENSE IN " }, {}, noFile],
-    [{ license: "SEE LICENSE IN terms" }, { Terms: "ok" }, noFile],
+    [{ license: "SEE LICENSE IN terms" }, { Terms: "ok" }, ["manifest.file-name-case", ...noFile]],
     [{ license: "SEE LICENSE IN dir/terms" }, { "dir/terms": "ok" }, noFile],
     [{ license: "SEE LICENSE IN terms" }, { terms: " \n" }, noFile],
     [{ license: { type: " See\tLicence  IN\n./My Terms " } }, { "My Terms": "ok" }, []],
@@ -604,7 +605,7 @@ describe("a rule that reads a JSON file passes a failed read on", () => {
   const codes = ["EACCES", "ENOENT", "EISDIR"];
   const agent = {
     ...connector,
-    "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent" } }),
+    "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent", sdkAbiRange: "^2" } }),
     "cinatra/oas.json": "{}",
   };
   const unpublished = { ...agent, "package.json": JSON.stringify({ ...JSON.parse(agent["package.json"]), files: ["logo.svg"] }) };

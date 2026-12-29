@@ -52,7 +52,7 @@ import {
   RenderableViewCard,
   RenderableViewFallback,
 } from "./renderable-views";
-import { AppRouteLink } from "./app-route-link";
+import { AppRouteLink, useBrokerCredentialSurface } from "./app-route-link";
 import { buildChartView } from "@cinatra-ai/agent-ui-protocol/renderable-views/chart";
 import { FriendlyErrorBody } from "./chat-error-display"; // friendly error card (#534)
 import { InlineAgentRunCard } from "./inline-agent-run-card";
@@ -1376,6 +1376,7 @@ function OrderedPartsSection({
    *  sentence is the turn's one line — and only the slots know the answer. */
   onScheduleStandingReadingsChange?: (readings: readonly ScheduleCardReading[]) => void;
 }) {
+  const appLinksInNewTab = useBrokerCredentialSurface();
   // WHICH RUNS IN THIS TURN ARE WAITING FOR A SCHEDULE (cinatra#3044). Each
   // run's own container reads its row for the card it draws and reports the
   // answer here, because the sentence that has to be corrected is a SIBLING of
@@ -1596,7 +1597,7 @@ function OrderedPartsSection({
               data-embed-content
               data-transcript-slot={idx}
               className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
             />
           );
         }
@@ -1899,7 +1900,8 @@ function UserMessageBubble({
   mentionables = [],
 }: {
   message: UiMessage;
-  onEdit: (messageId: string, newContent: string) => void;
+  /** `false`: the edit was not taken, so the field stays open with its text. */
+  onEdit: (messageId: string, newContent: string) => void | false;
   disabled?: boolean;
   isSlackMode?: boolean;
   editRequested?: boolean;
@@ -1955,8 +1957,7 @@ function UserMessageBubble({
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }
             if (e.key === "Escape") {
@@ -1981,8 +1982,7 @@ function UserMessageBubble({
             type="button"
             onClick={() => {
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }}
             className="h-auto rounded-lg bg-primary px-[0.75rem] py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/[0.8]"
@@ -2508,6 +2508,7 @@ function FlatAssistantContent({
   streaming: boolean;
   onMarkdownClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
+  const appLinksInNewTab = useBrokerCredentialSurface();
   const scheduleSentences = useContext(ScheduleWaitContext);
   // THE TURN'S ONE PROSE LINE IS THE DRAWN SENTENCE, ON THIS ROAD TOO
   // (cinatra#3281). This is the identical decision `OrderedPartsSection` makes
@@ -2568,7 +2569,7 @@ function FlatAssistantContent({
     <div
       data-embed-content
       className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
       /* renderMarkdown strips mermaid blocks; they are rendered separately below */
       onClick={onMarkdownClick}
     />
@@ -2651,6 +2652,8 @@ function MessageCitations({ message }: { message: UiMessage }) {
 
 export type ChatMessagesViewProps = {
   messages: UiMessage[];
+  /** The conversation that `messages` belong to. A row keeps nothing (an open edit) for a message of another one. */
+  messagesOf?: string | null;
   isSlackMode: boolean;
   animating: boolean;
   theme: ThemeName;
@@ -2671,7 +2674,7 @@ export type ChatMessagesViewProps = {
   hasActiveStream: boolean;
   /** True while `messageId` has an in-flight stream (abort-controller registry). */
   isStreaming: (messageId: string) => boolean;
-  onEditAndResend: (messageId: string, newContent: string) => void;
+  onEditAndResend: (messageId: string, newContent: string) => void | false;
   onActivateResource: (resourceType: string, resourceId: string) => void;
   widgetRuntime: ChatWidgetRuntime;
   widgetSubmitRef: React.RefObject<WidgetSubmitHandle | null>;
@@ -2701,6 +2704,7 @@ export type ChatMessagesViewComponent = ComponentType<ChatMessagesViewProps>;
 
 export function ChatMessagesView({
   messages,
+  messagesOf,
   isSlackMode,
   animating,
   theme,
@@ -2811,6 +2815,8 @@ export function ChatMessagesView({
     }
   }, []);
 
+  const rowKey = (messageId: string) => `${messagesOf ?? ""}/${messageId}`;
+
   // The signed-in person's avatar ground (cinatra#4292): their persisted
   // accent, else one derived from their stable id. Assistants keep their own.
   const sessionUserAccent = userAvatarAccent({
@@ -2851,7 +2857,7 @@ export function ChatMessagesView({
           const assistantIcon = !isUser ? getAssistantProviderIcon(messageHandle ?? undefined) : null;
           return (
             <div
-              key={message.id}
+              key={rowKey(message.id)}
               className={cn(
                 "group flex flex-col gap-1",
                 animating && "animate-slack-slide-left",
@@ -3121,7 +3127,7 @@ export function ChatMessagesView({
         const nmAssistantIcon = !isUser ? getAssistantProviderIcon(nmHandle ?? undefined) : null;
         const nmInitials = !isUser ? getParticipantInitials(nmHandle ?? undefined) : nmUserInitials;
         return (
-          <div key={message.id} className={cn("flex flex-col gap-1", isUser && "items-end")}>
+          <div key={rowKey(message.id)} className={cn("flex flex-col gap-1", isUser && "items-end")}>
             {showParticipantHeaders && (
               isUser ? (
                 <div className="flex items-center gap-2">

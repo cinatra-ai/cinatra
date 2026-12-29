@@ -1,0 +1,149 @@
+# Core puts nothing into an outside system itself
+
+Check: `scripts/audit/core-outward-write-gate.mjs` (cinatra#7962 and cinatra#8001, first stage, part of cinatra#7956).
+
+An agent puts something into an outside system: a step of its flow calls the tool of a
+connector. Core asks the person, checks the right and the recorded decision, and carries that
+call. Core does not start such a write itself.
+
+Why it exists: core wrote outside by itself in the places the list records, and a new one must be
+stopped before it lands. Row 9 writes that violation out as code. The same check holds that core
+has no project logic (rows 10 and 11): a project tool is changed and read by its agent.
+
+The check runs in the root suite through `scripts/audit/__tests__/core-outward-write-gate.test.mjs`.
+`node scripts/audit/core-outward-write-gate.mjs --census` prints every import it finds.
+
+## What it judges
+
+Files, by the module they import, by two written-out ids, by four table names and by two members of a
+client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+`src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
+contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
+workspace packages.
+
+- **Writers** (`WRITERS`): twelve functions of core that write outside or queue such a
+  write, the finished publishing functions of the blog among them. They count by value.
+  A type-only import or export is no use, wherever on its way the name became a type.
+- **Contracts** (`CONTRACTS`): the connector contracts that can write, with their types, their
+  capability ids and the functions that hand out a client, and the two services of the host that
+  carry a call to a connected site or to Google. They count as a type and as a value.
+- **Project tools and project templates** (`PROJECT_FILES`, `PROJECT_NAMES`): every export of the
+  SDK's five contract files for them, the two capability ids, and the function that reads a task
+  back. They count like contracts, but an entry can only stand under `recorded`, never `allowed`.
+  The same holds for the whole file that declares one of them.
+- **Members that change a connected site** (`MEMBERS`): `webhookSubscriptions.register` and
+  `webhookSubscriptions.remove`, reached through the client that manages the connection of a WordPress
+  site (`WordPressInstanceAdminClient`) or through the service core offers to connectors
+  (`HostWordPressMcpService`). They put a webhook on the site or take it away. The other members of that
+  client, and all members of the client of a Drupal site, change only what core keeps about the
+  connection, so a file may use them freely. See below.
+- **Written-out ids** (`PROJECT_IDS`): a string that is exactly `pm-provider` or `pm-work-store`, the
+  capability ids of the project tools, wherever it stands in the code. A comment is not read. The list
+  holds the id in its quotes, and only under `recorded`.
+
+- **Tables of a project tool** (`PROJECT_TABLES`): a table declared through drizzle under `src/` or
+  `packages/<name>/src` with the database name `agent_run_pm_links`, `project_instances`,
+  `project_leases` or `project_dispatch_attempts`, read with the border check's reader
+  (`coreDeclaredTables`). The list holds it as `table <name>`, only under `recorded`. Each
+  declaration counts: a further one of the same name in a file is `table <name> #2`.
+
+A file must be on the list when it takes one of them in one of these ways:
+
+- **By name** from any module: `import { a }`, `export { a } from`, `import("...").A` as a type,
+  `const { a } = await import("...")`, `({ a } = await import("..."))`, `(await import("...")).a`, the
+  same with `require`, `import("...").then(({ a }) => ...)` and
+  `const [{ a }] = await Promise.all([import("...")])`. What counts is the declaration behind the name. Another name, a subpath or a file in between changes
+  nothing. A harmless function of the same module does not count, and neither does a function of the
+  same name declared elsewhere.
+- **The file that declares it, as a whole**: `import * as m`, `import("...")`, `require("...")`,
+  `import m = require("...")`, `export * as m from`. This counts whatever the file then does with it;
+  a file that needs a harmless function takes it by name. The list says `* from <file>`.
+- **`export * from`** the file that declares it: each writer and contract of that file counts.
+
+A member of `MEMBERS` counts at each place that takes it out of its object: `a.b`, `a?.b`, `a["b"]`,
+`a?.["b"]`, `const { b } = a` and `const { ["b"]: c } = a`, also under another name, in a parameter or in a nested pattern, whether it is called there
+or handed on. TypeScript says which declaration the member has, so it makes no difference where the file got
+the client from, and a `register` of another object does not count. Neither does a use as a type, or a
+parameter taken apart in a function type or in a declaration without a body: nothing runs there. The list
+holds the member once for each place: the second one in a file is `webhookSubscriptions.register #2`. So the
+one file that passes the connector's own call on is listed, and a call that core adds to that file fails.
+
+A watched name or member that its file no longer declares, or a contract file that is gone, fails the check. So
+does a source file that git tracks and the working tree does not hold: the failure names it.
+
+## The list
+
+`scripts/audit/core-outward-write-gate.recorded.json`. An entry names a file and what it takes: its
+imports, and its uses of a member of `MEMBERS`.
+
+- `allowed`: the file may hold the import. Each entry has a reason and a kind: `agent call`,
+  `core function`, `administrator`, `account mail`, `hands out a client`, `reads only`.
+- `recorded`: core writes itself there today. Each entry names the issue that removes it. This part
+  may only shrink: against the base branch a new import fails. A table's record is no growth only
+  when the base file declares it that often; the base's list alone does not count for a table.
+
+An import that is not listed fails. A listed import that is gone fails until its entry is corrected.
+
+## Rows
+
+Each row is one test with the same number.
+
+| Row | Case | Result |
+|---|---|---|
+| 1 | a file imports a writer by value, also under another name or over another file, or passes it on | fails |
+| 2 | a file takes the file of a writer or a contract as a whole / names a harmless function of it, or takes a file in between as a whole | fails / passes |
+| 3 | a file imports a contract, as a type or a value, also in a declaration file | fails |
+| 4 | a type-only use of a writer, in each form and also over a file in between; another function of the same name, the file's own or imported; a test | passes |
+| 5 | a listed import / one that is gone, or an entry without its issue or reason | passes / fails |
+| 6 | against the base branch: a new recorded import / a removed one | fails / passes |
+| 7 | a watched name is no longer in its file; a tracked source file is missing from the working tree | fails |
+| 8 | the real tree | passes |
+| 9 | core puts an approved text into an outside system by itself: through a connector's client, a tool of the website, a publishing function core has already, the service core offers to connectors, the client of a repository, or a request to Google | fails |
+| 10 | a file imports a contract of a project tool or a project template / a type of core's own with the same name | fails / passes |
+| 11 | such an import, or the whole file that declares one, under `recorded` / under `allowed` | passes / fails |
+| 12 | the id of a project tool's capability written out in core; other ids and a comment / under `recorded`, under `allowed` | fails, passes / passes, fails |
+| 13 | a declaration of one of the four tables / under `recorded` / under `allowed`, another table name, a record whose declaration is gone | fails / passes / fails, passes, fails |
+| 14 | against the base branch: a table record for a declaration the base holds / does not hold | passes / fails |
+| 15 | a second declaration of a table in one file / a second record with one declaration / both recorded against a base that declares one, two | fails / fails / fails, passes |
+| 16 | the base's list records a table that the base's source does not declare, and the change declares it | fails |
+| 17 | core registers or removes a webhook of a connected site by itself, in each form in which the member is taken; beside a function type with the same parameter it counts once | fails |
+| 18 | the other members of the client, those of a Drupal site, a use as a type, a parameter taken apart in a function type or a declaration without a body, a function of core's own with the same name | passes |
+| 19 | the listed file that passes the connector's call on / a further call in that file / a listed one that is gone | passes / fails / fails |
+| 20 | a contract no longer declares a watched member | fails |
+
+## Next stage
+
+- A name that a file takes from a module by a computed text (`const { ["a"]: b } = await import("...")`) is
+  not read as a name: the module counts as taken as a whole.
+- A name taken beside a rest element from a file in between (`const { a, ...rest } = await import("...")`,
+  also with `require`) is not seen.
+- A type or a function of core's own for the tasks of a project is not seen when it uses no contract
+  of the SDK. Neither is a table for them under another name than the four, a name that is not written
+  out in the declaration, or a table made by `CREATE TABLE` text.
+- A file that only passes a writer or a contract on is not followed when it is taken as a whole
+  (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
+  `export * from`). A name taken from it is.
+- A writer imported by value counts also when the file uses it only as a type; `import type` does not.
+- A recorded file that is renamed counts as new. Its write is removed first, by the issue it names.
+- A listed file can add a further write without a change of the list. The check does not
+  read calls of writers and contracts. A further use of a member of `MEMBERS` is seen.
+- A client or a module that a listed file hands to another file is not followed.
+- A job put on the queue directly, not through a function of `WRITERS`, is seen at the worker, not
+  where it is queued.
+- Of the capabilities asked for by a written-out id, only the two of the project tools are read (core
+  has none today). Neither is a
+  service of the host taken by an id of `HOST_CONNECTOR_SERVICE_CAPABILITIES` without its type.
+- `import("...").catch(...)`, `await Promise.all([import("...")] as const)` and an assignment
+  `[{ a }] = await Promise.all([import("...")])` count as the whole module, also when a name is taken
+  from the result.
+- A module path that is put together at run time is not read, and neither is a `require` under
+  another name, made with `createRequire`.
+- A member of `MEMBERS` is not seen when the check does not know the type of the object: a client that is
+  `any`, that is cast to a type written out in the file, that is given to a function whose parameter has a
+  type of its own, or that comes back from a function of an outside package. Neither is one taken by an assignment to a
+  pattern (`({ register } = a)`), by a rest element, or by a name that is held in a constant or put together at run time.
+- In the listed file the check counts the uses of a member. It does not judge whether that one call still
+  carries what the connector gave.
+- A new member that changes the site has to be added to `MEMBERS` by hand.
+- Agent-to-agent calls, installs from the marketplace and the traffic to a model provider are not
+  read. The skill upload to a model provider is cinatra#5117.
