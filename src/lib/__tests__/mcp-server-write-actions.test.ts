@@ -418,7 +418,8 @@ describe("createServerHandler API key persistence (cinatra#1407 defect 1)", () =
     servers.set("k1", stored);
     const moved = { id: "k1", label: "New name", serverUrl: "https://k2", scope: "user" };
     for (const apiKey of [undefined, "", "  "]) {
-      await expect(createServerHandler({ ...moved, apiKey })).rejects.toThrow(
+      const answer = await createServerHandler({ ...moved, apiKey }).catch((err: Error) => err.message);
+      expect(answer).toBe(
         "The URL of Stored name changed, and the saved API key belongs to the old one. Enter the key again, or delete this server and add it with the new URL.",
       );
     }

@@ -365,7 +365,9 @@ describe("the host MCP-server actions reconcile the keyless connection identity 
       nangoConnectionId: "external-mcp-stored",
     };
     servers.set("srv-keyed", stored);
-    const refusal = await saveExpectingRefusal({ id: "srv-keyed", label: "New name", serverUrl: "https://moved.example", scope: "user" });
+    const refusal = await saveExpectingRefusal({ id: "srv-keyed", label: "New name", serverUrl: "https://moved.example", scope: "user" }).catch(
+      (err: Error) => err.message,
+    );
     expect(refusal).toBe(
       "The URL of Keyed changed, and the saved API key belongs to the old one. Enter the key again, or delete this server and add it with the new URL.",
     );
