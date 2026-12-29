@@ -80,7 +80,6 @@ beforeEach(() => {
 });
 
 describe("the connector list follows the sharing setting of a connection", () => {
-  // red-first-pin: the connector list follows the sharing setting of a connection lists one shared with a team of the person
   it("lists one shared with a team of the person", async () => {
     shareWith("team:team-1");
     expect(await listedFor("user-other")).toEqual(["connection-1"]);
