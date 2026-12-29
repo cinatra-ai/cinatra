@@ -1,16 +1,19 @@
 /**
- * cinatra#7964: the migration for the server-owned answer, driven through the
+ * cinatra#7964: the migrations for the server-owned answer, driven through the
  * REAL core migration runner over this repository's migrations folder.
  *
- * Both tables start in the shape they have before the migration, WITH ROWS:
+ * Both tables start in the shape they have before the first one, WITH ROWS:
  * conversations, messages that a page saved, finished answers, and answers that
  * an ended server left on `running`, three of them in one conversation. The
- * migration goes up, down and up again, and no row may change. A conversation can be
+ * migrations go up, down and up again, and no row may change. A conversation can be
  * saved with the statements of the application at each step.
  *
- * The runner finds the migration in its folder: on a tree without it there is
+ * The runner finds the migrations in their folder: on a tree without them there is
  * nothing to run, and the assertions fail on what is missing. Only the test of a run
  * that gave up in between reads the statements, to do the first ones by itself.
+ *
+ * A LATER MIGRATION of these tables adds its line to `MIGRATIONS` and raises `COMPLETE`; one
+ * with a table of its own names it in `TABLES` too. Every test here then takes it along.
  *
  *   SUPABASE_DB_URL=<scratch DSN> pnpm test:server-owned-answer
  */
@@ -31,42 +34,55 @@ const ROOT = path.resolve(__dirname, "../../..");
 const TAG = `${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 const SCHEMA = `t7964m_${TAG}`;
 const FRESH = `t7964f_${TAG}`;
-/** The migration is found by its name, so that its number can change alone. */
-const SLUG = /^core__\d{4}_server-owned-answers\.mjs$/;
-
-const NEW_TURN_COLUMNS = [
-  "answer_slot", "end_reason", "lease_expires_at", "message_id",
-  "prompt_message_id", "stop_requested_at",
+/**
+ * The migrations in their order, by name, so that a number can change alone. With each, how
+ * much a run of it leaves that gave up before the first statement, the second one, and so
+ * on: columns, constraints and indexes, together with what the ones before it added.
+ */
+const MIGRATIONS: Array<{ name: string; leaves: Array<[number, number, number]> }> = [
+  // The six columns come together, then the check, then one index after the other.
+  { name: "server-owned-answers", leaves: [[0, 0, 0], [6, 0, 0], [6, 1, 0], [6, 1, 1], [6, 1, 2]] },
+  { name: "answer-readers", leaves: [[6, 1, 3]] },
 ];
+const ALL = MIGRATIONS.length;
+const OURS = new RegExp(`^core__\\d{4}_(${MIGRATIONS.map(({ name }) => name).join("|")})\\.mjs$`);
+
+/** The same count when all of them are through. */
+const COMPLETE = [7, 1, 3];
+/** The tables that they change. */
+const TABLES = ["assistant_threads", "assistant_turns"];
 const ONE_RUNNING = "assistant_turns_one_running_answer_uniq";
 const ONE_PER_MESSAGE = "assistant_turns_answer_message_uniq";
 const BY_MESSAGE = "assistant_turns_message_idx";
 
 let db: Client;
+/** The shape before the first migration. */
+let old: Shape;
 const threads = (schema = SCHEMA) => `"${schema}"."assistant_threads"`;
 const turns = (schema = SCHEMA) => `"${schema}"."assistant_turns"`;
 
-const migrate = (direction: "up" | "down" = "up") =>
+/** All of them, or the next `count`. */
+const migrate = (direction: "up" | "down" = "up", count = ALL) =>
   runCoreMigrations({
     connectionString: DB_URL,
     schemaName: SCHEMA,
     rootDir: ROOT,
     direction,
-    ...(direction === "down" ? { count: 1 } : {}),
+    count,
     log: () => {},
   });
 
-/** The statements of the migration, in their order. */
-async function statementsOfTheMigration(): Promise<string[]> {
+/** The statements of a migration, in their order. */
+async function statementsOf(name: string): Promise<string[]> {
   const folder = path.join(ROOT, "migrations/core");
-  const file = readdirSync(folder).find((name) => SLUG.test(name));
+  const file = readdirSync(folder).find((found) => found.endsWith(`_${name}.mjs`));
   expect(file, "the migration is not in its folder").toBeDefined();
   const migration = await import(/* @vite-ignore */ pathToFileURL(path.join(folder, file!)).href);
-  return migration.serverOwnedAnswersUpSql;
+  return Object.entries(migration).find(([found]) => found.endsWith("UpSql"))![1] as string[];
 }
 
 /**
- * Both tables as they are on a database that has not run the migration: complete, with
+ * Both tables as they are on a database that has run none of the migrations: complete, with
  * each index and constraint, and written down here. So a change of the table of the
  * conversations shows, also one that only a new installation gets.
  */
@@ -97,7 +113,7 @@ async function buildTheShapeBefore(): Promise<void> {
   await db.query(`CREATE INDEX assistant_turns_run_id_idx ON ${turns()} (run_id) WHERE run_id IS NOT NULL`);
   await db.query(`CREATE TABLE "${SCHEMA}"."pgmigrations" (id serial PRIMARY KEY, name varchar(255) NOT NULL, run_on timestamp NOT NULL)`);
   for (const file of readdirSync(path.join(ROOT, "migrations/core")).sort()) {
-    if (!file.endsWith(".mjs") || SLUG.test(file)) continue;
+    if (!file.endsWith(".mjs") || OURS.test(file)) continue;
     await db.query(`INSERT INTO "${SCHEMA}"."pgmigrations" (name, run_on) VALUES ($1, now())`, [file.slice(0, -4)]);
   }
 }
@@ -122,20 +138,20 @@ async function addRows(): Promise<void> {
     ('legacy:5:t-old:m2', 't-old', 'assistant', 'completed', '{"id":"m2","role":"assistant","content":"four"}', 1)`);
 }
 
-/** Every column, index and constraint of the two tables. */
+/** Every column, index and constraint of the tables. */
 async function shape(schema = SCHEMA) {
-  const rows = async (text: string) => (await db.query(text, [schema])).rows.map((r) => Object.values(r).join(" "));
+  const rows = async (text: string) => (await db.query(text, [schema, TABLES])).rows.map((r) => Object.values(r).join(" "));
   const clean = (lines: string[]) => lines.map((l) => l.replaceAll(`"${schema}".`, "").replaceAll(`${schema}.`, ""));
   return {
     columns: await rows(`SELECT table_name, column_name, data_type, is_nullable, COALESCE(column_default, '-') AS d
-      FROM information_schema.columns WHERE table_schema = $1 AND table_name IN ('assistant_threads', 'assistant_turns') ORDER BY 1, 2`),
+      FROM information_schema.columns WHERE table_schema = $1 AND table_name = ANY($2) ORDER BY 1, 2`),
     indexes: clean(await rows(`SELECT indexdef FROM pg_indexes
-      WHERE schemaname = $1 AND tablename IN ('assistant_threads', 'assistant_turns') ORDER BY 1`)),
+      WHERE schemaname = $1 AND tablename = ANY($2) ORDER BY 1`)),
     // Each kind of constraint: checks, primary keys and foreign keys. One kind is left out:
     // Postgres 18 lists NOT NULL here too, and the columns above already say it.
     constraints: clean(await rows(`SELECT t.relname, c.conname, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c
       JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = c.connamespace
-      WHERE n.nspname = $1 AND t.relname IN ('assistant_threads', 'assistant_turns') AND c.contype <> 'n' ORDER BY 1, 2`)),
+      WHERE n.nspname = $1 AND t.relname = ANY($2) AND c.contype <> 'n' ORDER BY 1, 2`)),
   };
 }
 type Shape = Awaited<ReturnType<typeof shape>>;
@@ -147,17 +163,15 @@ const conversationsOf = (s: Shape) => ({
   constraints: s.constraints.filter((line) => line.startsWith("assistant_threads ")),
 });
 
-/** What the migration adds, as far as a shape has it. */
-const addedIn = (s: Shape) => {
-  const isNew = (line: string) =>
-    [...NEW_TURN_COLUMNS, ONE_RUNNING, ONE_PER_MESSAGE, BY_MESSAGE].some((name) => line.includes(name));
-  return { columns: s.columns.filter(isNew), indexes: s.indexes.filter(isNew), constraints: s.constraints.filter(isNew) };
-};
+/** How many columns, constraints and indexes a shape has that the old one has not. */
+const addedIn = (s: Shape) =>
+  [[s.columns, old.columns], [s.constraints, old.constraints], [s.indexes, old.indexes]]
+    .map(([now, before]) => now!.filter((line) => !before!.includes(line)).length);
 
-/** The rows, without the columns that the migration adds. */
+/** The rows, without the columns that the migrations add. */
 async function rowsAsBefore() {
   const strip = (r: Record<string, unknown>) =>
-    Object.fromEntries(Object.entries(r).filter(([k]) => !NEW_TURN_COLUMNS.includes(k)));
+    Object.fromEntries(Object.entries(r).filter(([name]) => old.columns.some((line) => line.startsWith(`assistant_turns ${name} `))));
   return {
     threads: (await db.query(`SELECT * FROM ${threads()} ORDER BY id`)).rows,
     turns: (await db.query(`SELECT * FROM ${turns()} ORDER BY id`)).rows.map(strip),
@@ -178,15 +192,11 @@ async function save(id: string, texts: string[]): Promise<string[]> {
     .rows.map((r) => r.text);
 }
 
-const newColumns = async () =>
-  (await shape()).columns.filter((c) => c.startsWith("assistant_turns ")).map((c) => c.split(" ")[1]!)
-    .filter((c) => NEW_TURN_COLUMNS.includes(c)).sort();
-
 const ledger = async () =>
   (await db.query(`SELECT name FROM "${SCHEMA}"."pgmigrations" ORDER BY id`)).rows
-    .map((r) => r.name as string).filter((name) => SLUG.test(`${name}.mjs`));
+    .map((r) => r.name as string).filter((name) => OURS.test(`${name}.mjs`));
 
-describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
+describe.skipIf(!RUN)("the migrations for the server-owned answer", () => {
   beforeAll(async () => {
     db = new Client({ connectionString: DB_URL });
     await db.connect();
@@ -198,13 +208,14 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
   });
   beforeEach(async () => {
     await buildTheShapeBefore();
+    old = await shape();
     await addRows();
   });
 
   it("goes up on a database with rows, and changes none of them", async () => {
     const before = await rowsAsBefore();
     await migrate();
-    expect(await newColumns()).toEqual(NEW_TURN_COLUMNS);
+    expect(addedIn(await shape())).toEqual(COMPLETE);
     expect(await rowsAsBefore()).toEqual(before);
   });
 
@@ -233,20 +244,25 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     await expect(add("new-2")).rejects.toThrow(ONE_RUNNING);
   });
 
-  it("goes down to exactly the shape before, keeps every row, and goes up again", async () => {
-    const shapeBefore = await shape();
+  it("goes down step by step to exactly the shape before each, keeps every row, and goes up again", async () => {
+    const shapes = [await shape()];
     const rowsBefore = await rowsAsBefore();
-    await migrate();
-    const shapeUp = await shape();
-    expect(shapeUp).not.toEqual(shapeBefore);
-    expect(await ledger()).toHaveLength(1);
+    for (const { name } of MIGRATIONS) {
+      await migrate("up", 1);
+      expect((await ledger()).at(-1)).toMatch(new RegExp(`_${name}$`));
+      shapes.push(await shape());
+      expect(shapes.at(-1)).not.toEqual(shapes.at(-2));
+    }
+    const shapeUp = shapes.pop()!;
 
     // What the new code wrote in between must not stop the way back.
     await db.query(`INSERT INTO ${turns()} (id, thread_id, run_id, status, message_id, prompt_message_id, answer_slot, lease_expires_at)
       VALUES ('new-1', 't-new', 'r-9', 'running', 'm-9', 'm-8', 'conversation', now())`);
-    await migrate("down");
-    expect(await shape()).toEqual(shapeBefore);
-    expect(await ledger()).toEqual([]);
+    while (shapes.length > 0) {
+      await migrate("down", 1);
+      expect(await shape()).toEqual(shapes.pop());
+      expect(await ledger()).toHaveLength(shapes.length);
+    }
     const rowsDown = await rowsAsBefore();
     expect(rowsDown.threads).toEqual(rowsBefore.threads);
     expect(rowsDown.turns.filter((r) => r.id !== "new-1")).toEqual(rowsBefore.turns);
@@ -263,27 +279,24 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     expect(await save("t-after", ["three", "four"])).toEqual(["three", "four"]);
   });
 
-  it("gives an old database the same two tables as a new installation, complete", async () => {
+  it("gives an old database the same tables as a new installation, complete", async () => {
     await migrate();
     await buildANewInstallation();
     const upgraded = await shape();
-    const added = addedIn(upgraded);
-    expect(added.columns).toHaveLength(NEW_TURN_COLUMNS.length);
-    expect(added.indexes).toHaveLength(3);
-    expect(added.constraints).toHaveLength(1);
-    expect(added.constraints[0]).not.toContain("NOT VALID");
+    expect(addedIn(upgraded)).toEqual(COMPLETE);
+    expect(upgraded.constraints.join("\n")).not.toContain("NOT VALID");
     expect(await shape(FRESH)).toEqual(upgraded);
   });
 
-  it.each(["done", "stopped", "error", "left"])(
-    "takes one answer for each message when the first one is %s, and a new one when it was lost", async (reason) => {
+  it.each([["still running", null], ["done", "done"], ["stopped", "stopped"], ["error", "error"], ["left", "left"]])(
+    "takes one answer for each message when the first one is %s, and a new one when it was lost", async (_state, reason) => {
       await migrate();
       const answer = (id: string) =>
         db.query(`INSERT INTO ${turns()} (id, thread_id, run_id, status, message_id, end_reason)
-          VALUES ($1, 't-new', $1, 'completed', 'm-9', $2)`, [id, reason]);
+          VALUES ($1, 't-new', $1, $3, 'm-9', $2)`, [id, reason, reason === null ? "running" : "completed"]);
       await answer("first");
       await expect(answer("second")).rejects.toThrow(ONE_PER_MESSAGE);
-      await db.query(`UPDATE ${turns()} SET end_reason = 'lost' WHERE id = 'first'`);
+      await db.query(`UPDATE ${turns()} SET status = 'error', end_reason = 'lost' WHERE id = 'first'`);
       await answer("second");
       // Only a lost answer makes room: the new one holds the message again.
       await expect(answer("third")).rejects.toThrow(ONE_PER_MESSAGE);
@@ -293,10 +306,10 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     // The application adds the columns at its start, before or after the migration.
     for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
     const booted = await shape();
-    expect(await newColumns()).toEqual(NEW_TURN_COLUMNS);
+    expect(addedIn(booted)).toEqual(COMPLETE);
     await migrate();
     expect(await shape()).toEqual(booted);
-    expect(await ledger()).toHaveLength(1);
+    expect(await ledger()).toHaveLength(ALL);
   });
 
   it.each(["up", "down"] as const)("goes %s while a server saves, and neither of them fails", async (direction) => {
@@ -319,27 +332,22 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     } finally {
       await saving.end();
     }
-    expect(await ledger()).toHaveLength(direction === "up" ? 1 : 0);
+    expect(await ledger()).toHaveLength(direction === "up" ? ALL : 0);
     expect((await db.query(`SELECT title FROM ${threads()} WHERE id = 't-old'`)).rows).toEqual([{ title: "Saved" }]);
   });
 
   // Each statement ends by itself. So a run that gives up at a later one leaves the first
-  // ones done: the six columns come together, then the check, then one index after the other.
-  it.each([
-    [0, { columns: 0, constraints: 0, indexes: 0 }],
-    [1, { columns: 6, constraints: 0, indexes: 0 }],
-    [2, { columns: 6, constraints: 1, indexes: 0 }],
-    [3, { columns: 6, constraints: 1, indexes: 1 }],
-    [4, { columns: 6, constraints: 1, indexes: 2 }],
-  ])("gives up in time behind a long transaction, changes nothing, and goes through when it runs again: with %i statements done", async (done, there) => {
-    const statements = await statementsOfTheMigration();
-    expect(statements).toHaveLength(5);
+  // ones done, and the migrations before it.
+  it.each(MIGRATIONS.flatMap(({ name, leaves }, before) => leaves.map((there, done) => ({ name, done, before, there }))))(
+  "gives up in time behind a long transaction, changes nothing, and goes through when it runs again: $name with $done statements done", async ({ name, done, before: earlier, there }) => {
+    if (earlier > 0) await migrate("up", earlier);
+    const statements = await statementsOf(name);
+    expect(statements).toHaveLength(MIGRATIONS[earlier]!.leaves.length);
     await db.query(`SET search_path TO "${SCHEMA}"`);
     for (const statement of statements.slice(0, done)) await db.query(statement);
     await db.query("RESET search_path");
     const before = await shape();
-    const added = addedIn(before);
-    expect({ columns: added.columns.length, constraints: added.constraints.length, indexes: added.indexes.length }).toEqual(there);
+    expect(addedIn(before)).toEqual(there);
     const long = new Client({ connectionString: DB_URL });
     await long.connect();
     // A migration without a limit gets the table after this time, and the test fails.
@@ -351,7 +359,7 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
       await expect(migrate()).rejects.toMatchObject({ code: "55P03" });
       expect(Date.now() - from).toBeLessThan(10_000);
       expect(await shape()).toEqual(before);
-      expect(await ledger()).toEqual([]);
+      expect(await ledger()).toHaveLength(earlier);
       // The long transaction is still open, and the application saves.
       expect(await save("t-new", ["one", "two"])).toEqual(["one", "two"]);
     } finally {
@@ -361,7 +369,7 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     }
     const rows = await rowsAsBefore();
     await migrate();
-    expect(await ledger()).toHaveLength(1);
+    expect(await ledger()).toHaveLength(ALL);
     expect(await rowsAsBefore()).toEqual(rows);
     const upgraded = await shape();
     // The same as on a database where it went through at once.
