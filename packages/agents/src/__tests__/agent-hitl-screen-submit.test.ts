@@ -63,6 +63,7 @@ function call(over?: Record<string, unknown>) {
     values: { approved: true },
     actorId: "user-a",
     who: WHO,
+    answeredBy: "person",
     ...(over ?? {}),
   } as Parameters<typeof submitAgentHitlScreenForActor>[0]);
 }
@@ -87,6 +88,7 @@ describe("the answer reaches the shipped core, as this actor", () => {
     // `run.execute` + `run.approveHitl` enforcement is a documented no-op.
     expect(args[5], "no actorContext ⇒ the run-access gate does not run").toBe(WHO.actor);
     expect(args[6]).toBe(WHO.roleHints);
+    expect(args[7], "who answers through this entry").toBe("person");
   });
 
   it("forwards the single-field setup shape exactly as the panel submits it", async () => {

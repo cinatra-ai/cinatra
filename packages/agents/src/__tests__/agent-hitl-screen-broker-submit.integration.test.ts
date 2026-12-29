@@ -177,6 +177,7 @@ describe.skipIf(!hasDb)("the broker answer, against a real store", () => {
       values: { destination: "Berlin" },
       actorId: READER,
       who: WHO,
+      answeredBy: "person",
       bindRun: (run) => run.runBy === READER && run.orgId === ORG,
     });
     expect(outcome).toEqual({ ok: true });
@@ -201,6 +202,7 @@ describe.skipIf(!hasDb)("the broker answer, against a real store", () => {
       values: { destination: "Lisbon" },
       actorId: READER,
       who: WHO,
+      answeredBy: "person",
     });
     expect(outcome.ok).toBe(false);
     for (const runId of [mine, other]) {
@@ -225,6 +227,7 @@ describe.skipIf(!hasDb)("the broker answer, against a real store", () => {
       fieldName: "destination",
       actorId: READER,
       who: WHO,
+      answeredBy: "person",
       bindRun: (run) => run.runBy === READER && run.orgId === ORG,
     });
     expect(outcome.ok).toBe(false);
@@ -245,6 +248,7 @@ describe.skipIf(!hasDb)("the broker answer, against a real store", () => {
       values: { destination: "Oslo" },
       actorId: READER,
       who: WHO,
+      answeredBy: "person",
       // The widget branch's binding: this person's own run, in the token's org.
       bindRun: (run) => run.runBy === READER && run.orgId === ORG,
     });

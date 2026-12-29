@@ -1,7 +1,7 @@
 /**
  * Every answer to a paused step is stored with who gave it: a person in Cinatra, or a service (cinatra#6472). The entry
  * the answer comes in through says it. One case per entry, each through its real functions down to the inserted row.
- * Doubles: the database, the run store, the sign-in and token checks, the flow service. Made-up run and step.
+ * Doubles: the database, Redis, the run store, the sign-in and token checks, the flow service. Made-up run and step.
  */
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 
@@ -214,6 +214,13 @@ vi.mock("../publish-decision-store", async (orig) => ({
 
 const { widgetActor, a2aToken } = vi.hoisted(() => ({ widgetActor: vi.fn(), a2aToken: vi.fn() }));
 vi.mock("server-only", () => ({}));
+vi.mock("ioredis", () => {
+  // The run's event log and pause records are not looked at here: every command answers that nothing is stored.
+  class NoRedis {
+    constructor() { return new Proxy(this, { get: (_, name) => (name === "then" ? undefined : name === "on" ? () => undefined : async () => null) }); }
+  }
+  return { Redis: NoRedis, default: NoRedis };
+});
 vi.mock("@/lib/lifecycle/widget-lifecycle-actor", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   resolveWidgetLifecycleActorContext: widgetActor,
