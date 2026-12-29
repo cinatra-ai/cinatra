@@ -993,35 +993,46 @@ export function isSettled({ inventory, checks, changedPaths, previousPaths, runs
   return applicable.every((e) => byName.get(e.context)?.status === "completed");
 }
 
+/**
+ * The latest attempt of an expected check in each check suite, among the check
+ * runs from its own source: the app and, once resolveLatestRuns has named it,
+ * the workflow that the inventory records. Those of superseded workflow runs
+ * are left out. A check run of the same name from elsewhere is never among them.
+ */
+function latestFromSource(e, checks) {
+  const latestBySuite = new Map();
+  for (const c of checks) {
+    if (c.name !== e.context || c.app !== e.app || c.superseded === true) continue;
+    if (c.workflowResolved === true && c.workflow !== e.workflow) continue;
+    const seen = latestBySuite.get(c.checkSuiteId);
+    latestBySuite.set(c.checkSuiteId, seen === undefined ? c : latestRun([seen, c]));
+  }
+  return [...latestBySuite.values()];
+}
+
+/** The queue's wait is over: every applicable check has finished in its own source, whatever else reports its name. */
+function allFinished({ inventory, checks, changedPaths, runs }) {
+  return applicableTo({ inventory, changedPaths, runs }).every((e) => {
+    const own = latestFromSource(e, checks);
+    return own.length > 0 && own.every((c) => c.status === "completed");
+  });
+}
+
 /** The conclusions that end the queue's wait. A cancelled run is not among them: another run can replace it. */
 const ENDS_THE_WAIT = ["failure", "timed_out"];
 
 /**
  * The applicable contexts that have failed for good: what the evaluation would
  * call failed whatever the other checks still report. The check run has to come
- * from the app and, once resolveLatestRuns has named it, from the latest run of
- * the workflow that the inventory records; the latest attempt is chosen only
- * among those, so a check run of the same name from elsewhere hides nothing. A
- * job killed with its run can end as `failure`, so a check of a cancelled run
- * does not count.
- * Before that resolution the attempts of each check suite are read apart, and
- * the answer is only a reason to read the workflow runs.
+ * from the check's own source (latestFromSource). A job killed with its run can
+ * end as `failure`, so a check of a cancelled run does not count.
+ * Before resolveLatestRuns the answer is only a reason to read the workflow runs.
  */
 function failedContexts({ inventory, checks, changedPaths, runs }) {
-  const isFailed = (c) =>
-    c.status === "completed" && ENDS_THE_WAIT.includes(c.conclusion) && c.latestRun?.conclusion !== "cancelled";
+  const isFailed = (c) => c.status === "completed" && ENDS_THE_WAIT.includes(c.conclusion)
+    && c.workflowResolved !== false && c.latestRun?.conclusion !== "cancelled";
   return applicableTo({ inventory, changedPaths, runs })
-    .filter((e) => {
-      const latestBySuite = new Map();
-      for (const c of checks) {
-        const fromSource = c.name === e.context && c.app === e.app && c.superseded !== true
-          && (c.workflowResolved === undefined || (c.workflowResolved && c.workflow === e.workflow));
-        if (!fromSource) continue;
-        const seen = latestBySuite.get(c.checkSuiteId);
-        latestBySuite.set(c.checkSuiteId, seen === undefined ? c : latestRun([seen, c]));
-      }
-      return [...latestBySuite.values()].some(isFailed);
-    })
+    .filter((e) => latestFromSource(e, checks).some(isFailed))
     .map((e) => e.context);
 }
 
@@ -1320,7 +1331,7 @@ async function main() {
       if (read !== null) {
         runs = read;
         checks = resolveLatestRuns(listed, runs);
-        if (expired || isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef })) break;
+        if (expired || allFinished({ inventory, checks, changedPaths, runs })) break;
         endedOn = failedIn({ checks, runs });
         if (endedOn.length > 0) break;
       }

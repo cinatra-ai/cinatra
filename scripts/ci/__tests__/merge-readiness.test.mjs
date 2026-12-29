@@ -1603,6 +1603,38 @@ esac
       expect(status).toBe(0);
     });
 
+    // The same with every other check green: only the expected `build` decides when the wait is over.
+    const elseGreen = (id, checkRuns, status, conclusion) => {
+      const p = besideOther(id, checkRuns, status, conclusion);
+      return { ...p, checkRuns: p.checkRuns.map((c) => (c.name === "Create GitHub Release" ? release() : c)) };
+    };
+    const ids = [901, 9001];
+
+    it.each(ids.flatMap((id) => ["failure", "success"].map((conclusion) => [id, conclusion])))(
+      "waits for the expected check, everything else green, when another workflow's check of that name (id %i) ended with %s", (id, conclusion) => {
+        const waiting = elseGreen(id, [build("in_progress")], "completed", conclusion);
+        const { status, stderr, sleeps } = inQueue(waiting, waiting, elseGreen(id, [build("completed")], "completed", conclusion));
+        expect(sleeps).toEqual([30_000, 30_000]);
+        expect(stderr).toContain("::error::merge-readiness: duplicate-source: 'build'");
+        expect(status).toBe(1);
+      });
+
+    it.each(ids.flatMap((id) => ["failure", "success"].flatMap((own) => ["completed", "in_progress"].map((other) => [own, id, other]))))(
+      "ends at once, everything else green, when the expected check ended with %s and another workflow's (id %i) is %s", (own, id, other) => {
+        const { status, stderr, sleeps } = inQueue(elseGreen(id, [build("completed", own)], other));
+        expect(sleeps).toEqual([]);
+        expect(stderr).toContain("::error::merge-readiness: duplicate-source: 'build'");
+        expect(status).toBe(1);
+      });
+
+    it.each(ids)("waits for the expected check until the deadline when only another workflow reports the name (id %i)", (id) => {
+      const only = elseGreen(id, [], "completed");
+      const { status, stderr, sleeps } = inQueue(only, { ...only, lastBeforeDeadline: true }, only);
+      expect(sleeps).toEqual([30_000, 30_000]);
+      expect(stderr).toContain("::error::merge-readiness: untrusted-source: 'build'");
+      expect(status).toBe(1);
+    });
+
     // Every name has a finished check run here, but the newer one of `build` still runs.
     const rerun = () => [build("completed", "failure"), checkRun(1003, 1000, 100, "build", "in_progress")];
     const newerRun = () => [killedBuild(), checkRun(2001, 2000, 200, "build", "in_progress")];
