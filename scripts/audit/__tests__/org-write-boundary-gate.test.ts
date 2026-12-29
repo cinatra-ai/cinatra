@@ -232,12 +232,14 @@ describe("R2/R5: the agent-run mint file and its NAMED consumers (#1939 wave 2)"
         `import { mintAgentRunExecutionAuthority } from "${MINT}";`,
       ),
     ).toEqual([]);
-    expect(
-      check(
-        "src/lib/host-content-editor-dispatch.ts",
-        `import { mintContentEditorDispatchAuthority } from "${MINT}";`,
-      ),
-    ).toEqual([]);
+  });
+
+  it("a content-edit dispatch is no sanctioned job context (cinatra#7789)", () => {
+    const v = check(
+      "src/lib/host-content-editor-dispatch.ts",
+      `import { mintAgentRunExecutionAuthority } from "${MINT}";`,
+    );
+    expect(v.map((x) => x.rule)).toContain("R5-run-dispatch-mint");
   });
 
   it("shape=alias: a non-consumer aliasing a wrapper is red (R5)", () => {
@@ -259,7 +261,7 @@ describe("R2/R5: the agent-run mint file and its NAMED consumers (#1939 wave 2)"
   it("shape=path-variant: a relative import resolving into the mint file is red (R5)", () => {
     const v = check(
       "src/lib/rogue-path.ts",
-      'import { mintContentEditorDispatchAuthority } from "../org-write/agent-run-authority-mint";',
+      'import { mintTriggerReleaseAuthority } from "../org-write/agent-run-authority-mint";',
       RESOLVE_TO_MINT,
     );
     expect(v.map((x) => x.rule)).toContain("R5-run-dispatch-mint");
