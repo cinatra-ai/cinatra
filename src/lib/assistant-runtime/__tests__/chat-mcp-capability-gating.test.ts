@@ -256,10 +256,10 @@ describe("a connector that consumes another connector's connection — REAL cata
     const entry = REAL_CATALOG.find((c) => c.connectorKey === SCHEDULES_KEY);
     expect(entry, "the real catalog still ships the appointment-schedules connector").toBeDefined();
     expect(entry!.mcpPrimitivePrefixes).toContain("appointment_schedule_");
-    expect(entry!.consumesConnectionFrom).toBe("google-calendar-connector");
+    expect(entry!.consumesConnectionFrom).toBe(CALENDAR_PACKAGE_ID);
     // The declaration names a connector the catalog actually has, or the
     // reading below would fail closed for the wrong reason.
-    expect(REAL_CATALOG.map((c) => c.connectorKey)).toContain(entry!.consumesConnectionFrom);
+    expect(REAL_CATALOG.map((c) => c.packageId)).toContain(entry!.consumesConnectionFrom);
   });
 
   it("KEEPS its primitives in the turn once the CONSUMED connection is authorized", async () => {

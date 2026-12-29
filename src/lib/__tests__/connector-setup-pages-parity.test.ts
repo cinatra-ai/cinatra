@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CONNECTOR_DESCRIPTORS,
+  listConnectorDescriptors,
   packageIdForSlug,
 } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import {
@@ -13,6 +14,7 @@ import {
   hasConnectorSetupPage,
   listConnectorSetupPageSlugs,
 } from "@/lib/connector-setup-pages";
+import { STATIC_EXTENSION_RECORDS } from "@/lib/generated/extensions.server";
 import { slugRequiresSetupPageLoader } from "@/lib/connectors-registry.server";
 
 describe("connector setup-page loader map parity", () => {
@@ -31,8 +33,15 @@ describe("connector setup-page loader map parity", () => {
     }
   });
 
+  it("has one loader per setup page", () => {
+    const pages = STATIC_EXTENSION_RECORDS
+      .filter((r) => r.kind === "connector" && r.hasSetupPage)
+      .map((r) => r.packageName.slice(r.packageName.lastIndexOf("/") + 1));
+    expect(listConnectorSetupPageSlugs().sort()).toEqual(pages.sort());
+  });
+
   it("the loader map has no entries that are not in the catalog", () => {
-    const catalogSlugs = new Set(CONNECTOR_DESCRIPTORS.map((d) => d.slug));
+    const catalogSlugs = new Set(listConnectorDescriptors().map((d) => d.slug));
     for (const loaderSlug of listConnectorSetupPageSlugs()) {
       expect(catalogSlugs.has(loaderSlug), `orphan loader ${loaderSlug}`).toBe(
         true,

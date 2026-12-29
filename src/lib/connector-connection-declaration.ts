@@ -12,9 +12,9 @@
 //     `connectorConnectionDeclaration`, read from the materialized manifest at
 //     discovery (src/lib/extension-store-io.ts).
 //
-// NOT READ BY THE PRODUCT YET: the connector list and the connection checks use
-// the hand catalog (packages/connectors-catalog) until the connectors declare the
-// fields. A field that is not declared is `null` here, which is not the same as an
+// The catalog uses the generated declarations for built-in connectors without
+// a hand entry. It does not yet read the installed version through this helper.
+// A field that is not declared is `null` here, which is not the same as an
 // empty prefix list, so a later reader can tell "no tools" from "nothing said".
 
 import { connectorConnectionProblems } from "../../scripts/extensions/lib/connector-connection-fields.mjs";
