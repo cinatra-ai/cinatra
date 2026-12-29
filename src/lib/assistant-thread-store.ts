@@ -3100,7 +3100,7 @@ export type MentionAnswer = {
 };
 
 /**
- * The only writer of that answer. Takes the waiting mark of the mention and stores the
+ * The only place that stores that answer first. Takes the waiting mark of the mention and stores the
  * answer in ONE statement. False when no mark waits: another call has answered, or the
  * message is gone. Who said the message is read from the message itself, as where a
  * mention is offered (`scanPendingMentionsForAssistant`): a save can write another message

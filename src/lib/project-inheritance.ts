@@ -647,7 +647,8 @@ export function extractRemovedRunIdsFromThread(
  *      (edit/regenerate truncation). Scoped by `id LIKE 'legacy:%'` so a
  *      legacy write can NEVER delete a runtime-minted turn row. THE ANSWER OF AN
  *      OUTSIDE ASSISTANT STAYS (cinatra#7877): it is stored while the page may be
- *      writing a reply, so a page's copy can lack it. It is known by its author, who is
+ *      writing a reply, so a page's copy can lack it. It is known by the question it
+ *      names (`answerTo`) and by its author, who is
  *      marked on the message it answers, and stays while the save keeps that message of a
  *      user. A save that names it as removed removes it. Role and author are read from the
  *      message itself: the columns keep what was first stored under an id.
