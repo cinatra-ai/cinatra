@@ -25,6 +25,15 @@ const endlessPattern = () => ({
   rules: { ...builtInRules(), llmProviderIdPattern: "^(a+)+$" },
 });
 
+/** The entry point with a parser of its own, loaded by `load`: the loaded parser is kept per module. */
+async function withParser(load) {
+  vi.resetModules();
+  const rules = await import("../../../packages/extensions/check/src/conformance-rules.mjs");
+  const run = await import("../../../packages/extensions/check/src/run-check.mjs");
+  rules.setTypeScriptParserLoader(load);
+  return run.runExtensionCheck;
+}
+
 describe("a run that was able to check", () => {
   it("answers every finding with rule, severity, file and message, in the order of the rules", async () => {
     const files = connector();
@@ -114,15 +123,6 @@ describe("a file nested too deeply to be walked is a fault of the package", () =
 });
 
 describe("a fault of the check is could-not-run, never an empty list", () => {
-  /** The entry point with a parser of its own, loaded by `load`: the loaded parser is kept per module. */
-  async function withParser(load) {
-    vi.resetModules();
-    const rules = await import("../../../packages/extensions/check/src/conformance-rules.mjs");
-    const run = await import("../../../packages/extensions/check/src/run-check.mjs");
-    rules.setTypeScriptParserLoader(load);
-    return run.runExtensionCheck;
-  }
-
   it.each([
     ["is missing", () => { throw Object.assign(new Error("made-up"), { code: "MODULE_NOT_FOUND" }); }],
     ["is not a parser", () => ({})],
@@ -181,7 +181,6 @@ describe("an outcome that arrives after the time is stopped, whatever it is", ()
   });
   afterEach(() => {
     vi.restoreAllMocks();
-    vi.doUnmock("../../../packages/extensions/check/src/submission-rules.mjs");
     vi.resetModules();
   });
 
@@ -231,38 +230,35 @@ describe("an outcome that arrives after the time is stopped, whatever it is", ()
     expect(await runExtensionCheck(connector({ requestedHostPorts: ["db"] }), { rules, timeoutMs: limit })).toEqual(stopped);
   });
 
-  /** The entry point in a module graph of its own, so that a part of it can be replaced. */
-  async function freshRun(prepare = async () => {}) {
-    vi.resetModules();
-    await prepare();
-    return (await import("../../../packages/extensions/check/src/run-check.mjs")).runExtensionCheck;
-  }
-
+  // Only the rules for a submission read a deeper package.json, so the read of it
+  // is the moment inside them at which the clock is moved.
   it.each([
-    ["ends", () => ({ findings: [] })],
+    ["ends", () => {}],
     ["fails", () => { throw new Error("made-up"); }],
   ])("the rules for a submission: one that %s just after the time", async (_label, outcome) => {
-    const run = await freshRun(async () => {
-      vi.doMock("../../../packages/extensions/check/src/submission-rules.mjs", () => ({
-        checkSubmissionFiles: () => {
-          late();
-          return outcome();
-        },
-      }));
+    const marker = '{"name":"read-by-the-submission-rules"}';
+    const parse = JSON.parse;
+    let reached = false;
+    vi.spyOn(JSON, "parse").mockImplementation((text, ...rest) => {
+      if (text === marker) {
+        reached = true;
+        late();
+        outcome();
+      }
+      return parse(text, ...rest);
     });
-    expect(await run(connector(), { submission: true, timeoutMs: limit })).toEqual(stopped);
+    const files = [...connector(), ...fileList({ "vendor/package.json": marker })];
+    expect(await runExtensionCheck(files, { submission: true, timeoutMs: limit })).toEqual(stopped);
+    expect(reached).toBe(true);
   });
 
   it.each([
     ["loads", () => ts],
     ["fails to load", () => { throw new Error("made-up"); }],
   ])("a parser that %s after the time, and the files are not read", async (_label, outcome) => {
-    const run = await freshRun(async () => {
-      const rules = await import("../../../packages/extensions/check/src/conformance-rules.mjs");
-      rules.setTypeScriptParserLoader(() => {
-        late();
-        return outcome();
-      });
+    const run = await withParser(() => {
+      late();
+      return outcome();
     });
     const reader = vi.fn(async () => connector());
     expect(await run(reader, { timeoutMs: limit })).toEqual(stopped);
