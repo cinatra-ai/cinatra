@@ -474,8 +474,8 @@ export type HostWordPressMcpService = {
   // the host provider (`register-host-connector-services.ts`, typed with
   // `satisfies HostWordPressMcpService`) implements them only once the hook is
   // wired, and the hook probes each with `?.` / a `typeof … === "function"`
-  // guard and soft-skips when absent (older host). Dev-only; never a
-  // production affordance.
+  // guard and soft-skips when absent (older host). Only the writers below
+  // are development-only.
   /** WRITER (dev) — network-validated instance persist + best-effort Nango
    * import (the dev mint/rotate path). Returns the persisted id + the Nango
    * connection id. */
@@ -493,7 +493,8 @@ export type HostWordPressMcpService = {
     username: string;
     applicationPassword: string;
   }): Promise<{ id: string; connectionId?: string }>;
-  /** Evict the URL-keyed MCP probe cache after a credential rotate. */
+  /** Evict site probe verdicts and matching instance catalogs after a credential rotation.
+   * The connector calls this after every shared save in every mode, as well as during development reconcile. */
   devInvalidateProbeCache?(siteUrl: string): void;
 };
 
@@ -1259,12 +1260,10 @@ export type NangoConnectionSavedHook = {
  * A BLOCKING materializer for the Nango connection-save flow — distinct from
  * the best-effort `nango-connection-saved` hooks above. The nango gateway's
  * save path awaits every registered materializer for the saved `connectorKey`
- * and FOLDS FAILURES INTO ITS RESULT (a materializer failure fails the save —
- * the inline semantics of the wordpress/linkedin account materialization that
- * historically ran inside the save body). The connector that owns a key registers
- * its own provider, which reports `handled` for that key only; the host registers
- * none (cinatra#7378). The save path FAILS LOUD when a connector key that requires
- * materialization finds no handler (never a silent skip).
+ * and fails the save if a materializer fails. Each connector that requires
+ * materialization registers its own provider and reports `handled` for its
+ * own `connectorKey`. Core registers none. The save fails if no provider
+ * handles a key that requires materialization.
  */
 export const NANGO_CONNECTION_MATERIALIZER_CAPABILITY = "nango-connection-materializer";
 export type NangoConnectionMaterializerInput = {

@@ -310,7 +310,7 @@ describe("deleteAssignedSkillsForSkillIds — the SKILL-side sweep", () => {
       calls.push({ text, values: values ? [...values] : [] });
       return [
         { agent_package_name: "@example/page-scrape-agent", skill_id: "@x/y:a" },
-        { agent_package_name: "@cinatra-ai/blog-pipeline-agent", skill_id: "@x/y:b" },
+        { agent_package_name: "@example/story-pipeline-agent", skill_id: "@x/y:b" },
       ] as never;
     };
     const out = await deleteAssignedSkillsForSkillIds(["@x/y:a", "@x/y:b"], { query });
@@ -324,7 +324,7 @@ describe("deleteAssignedSkillsForSkillIds — the SKILL-side sweep", () => {
     expect(calls[0]!.values).toEqual([["@x/y:a", "@x/y:b"]]);
     expect(out.removed).toEqual([
       { agentPackageName: "@example/page-scrape-agent", skillId: "@x/y:a" },
-      { agentPackageName: "@cinatra-ai/blog-pipeline-agent", skillId: "@x/y:b" },
+      { agentPackageName: "@example/story-pipeline-agent", skillId: "@x/y:b" },
     ]);
   });
 

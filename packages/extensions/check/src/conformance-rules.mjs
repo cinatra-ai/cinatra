@@ -38,6 +38,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
+import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -328,6 +329,11 @@ export const RULE_DAYS = Object.freeze({
     "manifest.logo-not-shown",
     "manifest.logo-too-large",
   ],
+  "2026-12-29": [
+    "connector.undeclared-skill",
+    "flow.catch-node-or-reserved-name",
+    "flow.environment-placeholder",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -342,7 +348,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner", "signInMethods"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -422,6 +428,15 @@ export function connectorConnectionProblems(declaration, ownName) {
       : typeof owner === "string" && owners.includes(owner);
     if (!valid) {
       problems.push(`cinatra.settingsOwner must be "person", "organization" or "installation", or a list of at least two distinct values from these three, but the declared value is ${JSON.stringify(owner)}.`);
+    }
+  }
+  // Only install asks whether the sign-in library knows each id.
+  if (has("signInMethods")) {
+    const methods = declaration.signInMethods;
+    if (!Array.isArray(methods) || methods.length === 0 || !Array.from(methods).every((id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]*$/.test(id))) {
+      problems.push(`cinatra.signInMethods must be a non-empty list of sign-in method ids in lower-case letters, digits and hyphens, starting with a letter or digit, such as ["example"], but it is ${JSON.stringify(methods)}.`);
+    } else if (new Set(methods).size !== methods.length) {
+      problems.push(`cinatra.signInMethods must name each id once, but it is ${JSON.stringify(methods)}.`);
     }
   }
   return problems;
@@ -1714,6 +1729,43 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
+/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs). */
+export const AGENT_FLOW_RULES = Object.freeze({
+  "OAS-RUNTIME-017": "flow.environment-placeholder",
+  "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
+});
+
+/**
+ * What the app refuses in the flow document of an agent package (cinatra#7020),
+ * as warnings: the installation still refuses it by the same functions. A
+ * package of another kind, one without the document (an assistant) and a
+ * document that is no JSON object give nothing here; the manifest rules judge
+ * those. A finding of one component names its place as `item`.
+ * @param {any} pkg
+ * @param {readonly string[]} files
+ * @param {(rel: string) => string} readText
+ */
+export function agentFlowFindings(pkg, files, readText) {
+  if (kindOf(pkg) !== "agent") return [];
+  return AGENT_DEFINITION_PATHS.filter((rel) => files.includes(rel)).flatMap((rel) => {
+    const text = readText(rel);
+    let document;
+    try {
+      document = JSON.parse(text);
+    } catch (err) {
+      if (err instanceof SyntaxError) return [];
+      throw err;
+    }
+    if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
+    // The placeholders of the file's text and of the parsed document, as the compile reads both: a
+    // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
+    return [...environmentPlaceholderFindings([text, document], String(pkg.name)), ...authoredCatchFindings(document)].map((f) => ({
+      ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
+      severity: "advisory",
+    }));
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Five more role rules (cinatra#3828), which only core's own check read before.
 // Each has this one copy: core runs it over the pinned packs, and an extension's
@@ -1751,6 +1803,7 @@ export const MORE_ROLE_RULES = Object.freeze({
   hitlDeclaration: "roles.hitl-declaration-outside-agent",
   primitiveCopy: "roles.primitive-copy-in-agent-skill-or-workflow",
   screenFile: "roles.screen-file-in-skill-or-workflow",
+  connectorSkill: "connector.undeclared-skill",
 });
 
 // ---------------------------------------------------------------------------
@@ -2137,6 +2190,36 @@ export function hitlDeclarationFindings(pkg, files) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// cinatra#7999: a connector ships no skill it does not declare. Work that needs
+// judgement or writing is done by an agent with a skill; a connector carries a
+// call to its outside system.
+//
+// WHAT IT READS: file paths only, no file content. Every path the road gives
+// whose file name is exactly `SKILL.md`, outside `node_modules`, `__tests__` and
+// `__fixtures__`.
+// WHAT PASSES: `skills/<name>/SKILL.md` at the package root where <name> is a
+// value of `cinatra.capabilities`, the field by which core finds a skill of a
+// connector. Every other such path is refused.
+// NOT READ: whether a connector asks a model; instruction text in code or in a
+// file of another name; a `SKILL.md` inside a bundled package or a test folder.
+// ---------------------------------------------------------------------------
+
+const SKILL_NOT_READ_DIRS = new Set(["node_modules", "__tests__", "__fixtures__"]);
+
+export function connectorSkillFindings(pkg, files) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const declared = isPlainObject(pkg.cinatra.capabilities) ? Object.values(pkg.cinatra.capabilities) : [];
+  return files
+    .filter((rel) => {
+      const parts = rel.split("/");
+      if (parts.at(-1) !== "SKILL.md" || parts.some((part) => SKILL_NOT_READ_DIRS.has(part))) return false;
+      return !(parts.length === 3 && parts[0] === "skills" && declared.includes(parts[1]));
+    })
+    .sort()
+    .map((rel) => finding(MORE_ROLE_RULES.connectorSkill, rel, `this connector ships the skill ${rel}, which its manifest does not declare. A skill of a connector stands at skills/<name>/SKILL.md, and a value of cinatra.capabilities is that <name>.`));
+}
+
 /** The folder a pack keeps its own copies of the product's design primitives in. */
 export const PRIMITIVE_COPY_DIR = "src/components/ui/";
 
@@ -2164,7 +2247,7 @@ export function screenFileFindings(pkg, files) {
 
 /** The five rules and the assistant rule over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+  return [...connectorSkillFindings(pkg, files), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
 }
 
 // ---------------------------------------------------------------------------
@@ -3162,7 +3245,9 @@ const DISPOSITION_KEYS = new Set([
   "sensitivity",
   "mutability",
 ]);
-const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "dispositions", "schema"]);
+const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "coreRecord", "dispositions", "schema"]);
+// Mirrors CORE_RECORD_KINDS (claims.ts, cinatra#8061).
+export const CORE_RECORD_KINDS = Object.freeze(["dashboard"]);
 
 // The published fields of a type (cinatra#6401). Mirrors, value-identical,
 // CLAIM_PUBLISHED_FIELDS_KEYWORD, PUBLISHED_FIELD_KINDS, PUBLISHED_FIELDS_MAX,
@@ -3316,6 +3401,14 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
       errors.push(
         p(`objectTypes claim '${entry.type}': 'claim' must be 'dedicated' or 'default'`),
       );
+    }
+    if (entry.coreRecord !== undefined) {
+      if (!CORE_RECORD_KINDS.includes(entry.coreRecord)) {
+        errors.push(p(`objectTypes claim '${entry.type}': coreRecord names ${JSON.stringify(entry.coreRecord)}, which is no record kind of this Cinatra version (known: ${CORE_RECORD_KINDS.join(", ")})`));
+      }
+      if (claimedTypeRegisteringPackage(entry.type) !== packageName) {
+        errors.push(p(`objectTypes claim '${entry.type}': coreRecord may only be declared on a type this package owns`));
+      }
     }
     if (entry.dispositions !== undefined) {
       const d = entry.dispositions;

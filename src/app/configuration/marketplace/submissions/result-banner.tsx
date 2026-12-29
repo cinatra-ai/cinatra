@@ -9,7 +9,8 @@
  * error is logged server-side, not reflected into a toast).
  */
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import type { SearchParamToastConfig } from "@/components/search-param-toast";
 
 // `?ok=<op>` success codes. Kept in lockstep with the redirects in ./actions.ts.
@@ -57,9 +58,9 @@ export const SUBMISSION_FLASH_TOASTS: SearchParamToastConfig[] = [
 export function FetchErrorBanner({ error }: { error: string | null }) {
   if (!error) return null;
   return (
-    <Alert variant="destructive">
+    <StatusAlert tone="destructive">
       <AlertTitle>Couldn&apos;t load submissions</AlertTitle>
       <AlertDescription className="break-words">{error}</AlertDescription>
-    </Alert>
+    </StatusAlert>
   );
 }

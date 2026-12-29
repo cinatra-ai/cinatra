@@ -18,7 +18,7 @@ import type { PrimitiveActorContext, PrimitiveInvocationRequest } from "@cinatra
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { projects, projectsDb } from "@/lib/projects-store";
 import { readProjectById, updateProject } from "@/lib/projects-store-dao";
-import { readProjectCoOwners } from "@/lib/project-co-owners-store";
+import { readCoOwnerIdsForCall } from "@/lib/project-co-ownership";
 import {
   enforceResourceAccess,
   type ResourceForAccessCheck,
@@ -247,11 +247,10 @@ export function createProjectsPrimitiveHandlers() {
     "projects_get": async (request: PrimitiveInvocationRequest<unknown>) => {
       const input = schemas.projectsGetSchema.parse(request.input);
       assertAuthenticatedActor(request.actor);
-      const { orgId } = getActorExt(request.actor);
+      const caller = getActorExt(request.actor);
       const row = await readProjectById(input.projectId);
-      const coOwners = row ? await readProjectCoOwners(row.id) : [];
       await enforceResourceAccess(
-        row ? buildProjectResourceCheck(row, orgId, coOwners.map((c) => c.userId)) : null,
+        row ? buildProjectResourceCheck(row, caller.orgId, await readCoOwnerIdsForCall(row, caller)) : null,
         request.actor,
         "project.read",
       );
@@ -532,14 +531,13 @@ export function createProjectsPrimitiveHandlers() {
     "projects_update": async (request: PrimitiveInvocationRequest<unknown>) => {
       const input = schemas.projectsUpdateSchema.parse(request.input);
       assertAuthenticatedActor(request.actor);
-      const { orgId } = getActorExt(request.actor);
+      const caller = getActorExt(request.actor);
 
       const existing = await readProjectById(input.projectId);
-      const coOwners = existing ? await readProjectCoOwners(existing.id) : [];
 
       await enforceResourceAccess(
         existing
-          ? buildProjectResourceCheck(existing, orgId, coOwners.map((c) => c.userId))
+          ? buildProjectResourceCheck(existing, caller.orgId, await readCoOwnerIdsForCall(existing, caller))
           : null,
         request.actor,
         "project.update",

@@ -6,12 +6,13 @@ import * as path from "node:path";
 import * as auditModule from "@/lib/authz/audit";
 import * as actorModule from "@/lib/extension-host-actor";
 import * as authorityModule from "@/lib/connector-authority";
+import { CATALOG_DEFAULT_SERVER_ID } from "@/lib/connector-instance-catalog-cache";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
 
 // Host per-concern service publication (register-host-connector-services):
 // pins (a) the `@cinatra-ai/host:connector-config` PHYSICAL `delete` member
 // (the nango legacy-key purge must remove the dead, untrusted row — never
-// blank it), (b) the absence of a host connection materializer, and
+// blank it), (b) connector ownership of Nango connection materialization,
 // (c) the transport-DI inversion surface (cinatra#151 Stage 3): the
 // per-concern services the openai/anthropic/drupal-mcp/wordpress-mcp
 // serverEntry transports adapt into their own deps slots, the binder naming
@@ -146,6 +147,7 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
 vi.mock("@/lib/host-content-editor-dispatch", () => ({ dispatchContentEditorViaA2A: async () => "" }));
 
 const wordpressApiCalls: Record<string, unknown[][]> = {
+  invalidateProbe: [],
   webhookList: [],
   webhookRegister: [],
   webhookRemove: [],
@@ -174,13 +176,14 @@ const WP_SUB = {
 // DELEGATES its client-backed members here (owner-pinned, fail-loud).
 // cinatra#4720: further rows the connector would hold (empty unless a case adds one).
 const wordpressRows: Array<Record<string, unknown> & { id: string }> = [];
+const wordpressSettingsInstances: Array<typeof WP_ROW> = [];
 const wordpressConnectorClient = {
   listInstances: () => [] as unknown[],
   getAPIStatus: () => ({
     status: "connected",
     detail: "1 WordPress instance is configured.",
   }),
-  getAPISettings: () => ({ instances: [], loggingEnabled: true }),
+  getAPISettings: () => ({ instances: wordpressSettingsInstances, loggingEnabled: true }),
   readInstanceById: (id: string) =>
     id === WP_ROW.id ? WP_ROW : (wordpressRows.find((row) => row.id === id) ?? null),
   deleteInstance: async (...args: unknown[]) => {
@@ -205,7 +208,6 @@ const wordpressConnectorClient = {
     wordpressApiCalls.save.push(args);
     return { id: WP_ROW.id, connectionId: "nango-wp-1" };
   },
-  saveWordPressInstanceFromNangoConnection: async () => {},
   persistLocalDevWordPressInstanceUnvalidated: async (...args: unknown[]) => {
     wordpressApiCalls.devPersist.push(args);
     return { id: WP_ROW.id, connectionId: "nango-wp-1" };
@@ -215,6 +217,14 @@ const wordpressConnectorClient = {
   getWordPressLoggingSettings: () => ({ enabled: true, directory: "/data/logs/x" }),
   listWordPressInstances: async () => [],
   readLatestPublishedWordPressPost: async () => null,
+};
+const linkedinConnectorClient = {
+  getStatus: async () => ({ status: "connected", detail: "1 LinkedIn account is connected." }),
+  getSettings: async () => ({ accounts: [] }),
+  listAccounts: async () => [],
+  listDestinations: async () => [],
+  publishPost: async () => ({ postUrn: "urn:li:share:1", postUrl: "https://l.example" }),
+  getLoggingSettings: () => ({ enabled: true, directory: "/data/logs/li" }),
 };
 const youtubeApiCalls: Record<string, number> = { getConfiguredAccessToken: 0 };
 // The relocated youtube client the youtube-connector registers under
@@ -231,7 +241,9 @@ const youtubeConnectorClient = {
 };
 vi.mock("@/lib/wordpress-mcp-connection", () => ({
   probeWordPressInstanceMcpAdapter: async () => ({}),
-  invalidateWordPressMcpProbeCache: () => {},
+  invalidateWordPressMcpProbeCache: (...args: unknown[]) => {
+    wordpressApiCalls.invalidateProbe.push(args);
+  },
   resolveWordPressMcpFallbackEndpoint: (siteUrl: string) =>
     `${siteUrl}/index.php?rest_route=/mcp/mcp-adapter-default-server`,
   resolveWordPressMcpEndpoint: (siteUrl: string) => `${siteUrl}/wp-json/mcp/mcp-adapter-default-server`,
@@ -328,6 +340,7 @@ vi.mock("@/lib/instance-connection-actor", async (importOriginal) => {
 import {
   type HostConnectorConfigService,
   type HostMcpPaginationService,
+  type HostContentEditorDispatchService,
   type HostDrupalMcpService,
   type HostWordPressMcpService,
   type HostInstanceWriteAuthorityService,
@@ -360,6 +373,7 @@ import {
 // (see @/lib/connector-client-providers).
 const WORDPRESS_CONNECTOR_PKG = "@cinatra-ai/wordpress-mcp-connector";
 const DRUPAL_CONNECTOR_PKG = "@cinatra-ai/drupal-mcp-connector";
+const LINKEDIN_CONNECTOR_PKG = "@cinatra-ai/linkedin-connector";
 const YOUTUBE_CONNECTOR_PKG = "@cinatra-ai/youtube-connector";
 
 /** Register the fake CONNECTOR-owned relocated clients the host publication
@@ -372,6 +386,10 @@ function registerConnectorClients() {
   registerCapabilityProvider("@cinatra-ai/host:drupal-mcp", {
     packageName: DRUPAL_CONNECTOR_PKG,
     impl: drupalConnectorClient,
+  });
+  registerCapabilityProvider("@cinatra-ai/host:linkedin-connection", {
+    packageName: LINKEDIN_CONNECTOR_PKG,
+    impl: linkedinConnectorClient,
   });
   registerCapabilityProvider("@cinatra-ai/host:youtube-connection", {
     packageName: YOUTUBE_CONNECTOR_PKG,
@@ -429,9 +447,9 @@ describe("anthropic-skill-config capability (cinatra#1104 — connector-owned Sk
   });
 });
 
-it("publishes no host provider for nango-connection-materializer", () => {
+it("core connector services publish no nango-connection-materializer provider", () => {
   const providers = resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY);
-  expect(providers.filter((p) => p.packageName === "@cinatra-ai/host")).toEqual([]);
+  expect(providers.filter((p) => p.packageName === "@cinatra-ai/host")).toHaveLength(0);
 });
 
 describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
@@ -483,11 +501,21 @@ describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
     const anthropic = resolveSingle<HostAnthropicConnectionService>(svc.anthropicConnection);
     expect(typeof anthropic.readRowFromDatabase).toBe("function");
 
-    expect(typeof resolveSingle<{ dispatch: unknown }>(svc.contentEditorDispatch).dispatch).toBe(
-      "function",
-    );
     expect(typeof resolveSingle<{ create: unknown }>(svc.notifications).create).toBe("function");
     expect(typeof resolveSingle<{ read: unknown }>(svc.skillsCatalog).read).toBe("function");
+  });
+
+  // red-first-expect: instead of rejecting
+  it("no connector can start a content edit: the published service refuses every call (cinatra#7789)", async () => {
+    const service = resolveSingle<HostContentEditorDispatchService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.contentEditorDispatch);
+    const call = { agentUrl: "http://localhost/agents/example", payload: {}, timeoutMs: 1 };
+    const actorOverride = { runBy: "user-1", orgId: "org-1", instanceId: "inst-1", sourceType: "public_site_widget" as const };
+    const preCreateAuthorize = vi.fn(async () => true);
+    for (const input of [call, { ...call, packageName: "@example/editor-agent" }, { ...call, actorOverride, preCreateAuthorize }]) {
+      await expect(service.dispatch(input)).rejects.toThrow("A connector cannot start a content edit.");
+    }
+    expect(preCreateAuthorize).not.toHaveBeenCalled();
+    expect(service.resolveWidgetActor).toBeUndefined();
   });
 
   it("the old nango-connection-storage id is FULLY retired — out of the SDK contract AND no longer published (cinatra#151 Stage 7)", () => {
@@ -550,6 +578,39 @@ describe("drupal instance-admin + widget-auth services (cinatra#172 Stage H2)", 
 });
 
 describe("wordpress connection-admin + content + widget-auth services (cinatra#172 Stage H3)", () => {
+  it("devInvalidateProbeCache evicts the site's probe and only its instances' tool catalogs", async () => {
+    const { buildConnectorInstanceInvokerDeps } = await import("@/lib/register-host-connector-services");
+    const { cache } = buildConnectorInstanceInvokerDeps("wordpress");
+    const wordpress = resolveSingle<HostWordPressMcpService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.wordpressMcp);
+    const sibling = { ...WP_ROW, id: "wp-2" };
+    const other = { ...WP_ROW, id: "wp-3", siteUrl: `${WP_ROW.siteUrl}/blog` };
+    const siteUrl = `${WP_ROW.siteUrl}/`;
+    wordpressSettingsInstances.push(WP_ROW, sibling, other);
+    try {
+      for (const { id } of wordpressSettingsInstances) {
+        cache.set(id, {
+          serverId: CATALOG_DEFAULT_SERVER_ID,
+          exposureMode: "triad-only",
+          tools: [],
+          catalogRevision: id,
+          fetchedAtMs: Date.now(),
+        });
+        expect(cache.listForInstance(id)).toHaveLength(1);
+      }
+
+      const before = wordpressApiCalls.invalidateProbe.length;
+      wordpress.devInvalidateProbeCache!(siteUrl);
+
+      expect(wordpressApiCalls.invalidateProbe.slice(before)).toEqual([[siteUrl]]);
+      expect(cache.listForInstance(WP_ROW.id)).toEqual([]);
+      expect(cache.listForInstance(sibling.id)).toEqual([]);
+      expect(cache.get(other.id, CATALOG_DEFAULT_SERVER_ID)?.catalogRevision).toBe(other.id);
+    } finally {
+      for (const { id } of wordpressSettingsInstances) cache.invalidate(id);
+      wordpressSettingsInstances.length = 0;
+    }
+  });
+
   // Grant-drift coverage: one assertion row per NEW/EXTENDED service MEMBER —
   // the publication test pins the full member set, not just the service id.
   it("extends @cinatra-ai/host:wordpress-mcp with the connection/instance-admin surface (every member bound)", async () => {
@@ -810,6 +871,10 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
       );
       expect(hostProviders).toEqual([]);
     }
+    const linkedinProviders = resolveCapabilityProviders(
+      HOST_CONNECTOR_SERVICE_CAPABILITIES.linkedinConnection,
+    );
+    expect(linkedinProviders.map((p) => p.packageName)).toEqual([LINKEDIN_CONNECTOR_PKG]);
   });
 
   it("youtube-connection KEEPS a host-published NULL-DEGRADING delegation (its consumer is another extension — codex Wave-3 round-1 finding 1)", async () => {
@@ -1831,10 +1896,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.21.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.24.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.21.0");
+    expect(seen.abiVersion).toBe("2.24.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });

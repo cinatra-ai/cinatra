@@ -21,7 +21,7 @@ import { getEffectiveViewerScope, hasConsumerOrVendorMarketplaceToken } from "@/
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { buildTabs, resolveEnvTab } from "./environment-tabs";
 import { loadVerdaccioConfigForReads } from "@/lib/verdaccio-config";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert } from "@/components/status-alert";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { InstanceSetupRequiredCard } from "@/components/instance-setup-required-card";
@@ -124,7 +124,7 @@ function ModeTabContent({
         // The Connections tab is retired (cinatra#35): the connection
         // service is configured on /setup/secrets (or via env vars), and
         // credentials live on the per-connector setup pages.
-        <Alert variant="default" className="rounded-panel">
+        <StatusAlert className="rounded-panel">
           <AlertTitle>The Connections tab moved</AlertTitle>
           <AlertDescription>
             You followed a link to <code className="font-mono text-xs">?tab={connectionsRedirectFromTab}</code>,
@@ -139,7 +139,7 @@ function ModeTabContent({
             (or set the corresponding environment variables). Per-connector
             credentials live on each connector&apos;s setup page.
           </AlertDescription>
-        </Alert>
+        </StatusAlert>
       ) : null}
       <StatusAlert tone={appRuntimeMode === "production" ? "default" : "success"} className="rounded-panel">
         <AlertTitle className="flex items-center gap-2">

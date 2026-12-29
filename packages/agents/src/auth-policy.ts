@@ -27,7 +27,7 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   readTeamsForUser,
-  readProjectGrantsForUser,
+  readProjectGrantsForUserInOrg,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
 import { isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
@@ -548,8 +548,9 @@ function skillResourceToCeilingFacets(
  *
  * A person's own call takes them from the one place the pages use
  * (`resolveActorGrantsForUserInOrg`). A call from a run, from another agent or
- * with a bounded token gets the memberships without team roles. A failed read of
- * the memberships is never read as "none": it stops the call.
+ * with a bounded token gets the memberships without team roles. Both have the
+ * project grants of `orgId`, and of projects that belong to no organization. A
+ * failed read of the memberships is never read as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
@@ -568,10 +569,10 @@ export async function actorContextFromMcpRequest(
 
   if (actor.userId && orgId) {
     if (ownRolesCountIn(orgId, actor)) {
-      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId));
+      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId, undefined, readProjectGrantsForUserInOrg));
     } else {
       teamIds = (await readTeamsForUser(actor.userId, orgId)).map((team) => team.id);
-      projectGrants = await readProjectGrantsForUser(actor.userId, orgId, { teamIds });
+      projectGrants = await readProjectGrantsForUserInOrg(actor.userId, orgId, { teamIds });
     }
   }
 
@@ -1778,6 +1779,40 @@ export function evaluateActorWithinAgentTemplateScope(
         : { allowed: true, level, via: "org_member" };
     }
   }
+}
+
+/**
+ * Whether the person may change the agent by role: `agent.update` on it (held
+ * by organization owners and administrators, and by the developer role where a
+ * grant of it covers the agent: a grant for the whole organization, or for the
+ * team or project the agent's access setting names), and the person is inside
+ * the agent's place and its access setting (who may use it). Without a setting
+ * the setting is owner only. `grants` are the person's role grants in `orgId`.
+ */
+export function roleAllowsAgentUpdate(
+  person: ActorContext, orgId: string, agent: AgentTemplateScopeRef, setting: AgentAuthPolicy | null,
+  grants: readonly { role: string; scopeLevel: string; scopeRecordId: string }[],
+): boolean {
+  const policy = resolveEffectivePolicy(null, { agentAuthPolicy: setting });
+  const named = new Set<string>([
+    ...policy.runListVisibility, ...policy.runDataVisibility, ...policy.runExecuteVisibility,
+  ].map(String));
+  // A role grant names its scope; the developer role counts only where its scope covers this agent.
+  const developerHere = grants.some((grant) =>
+    grant.role === "developer"
+    && ((grant.scopeLevel === "organization" && grant.scopeRecordId === orgId)
+      || named.has(`${grant.scopeLevel}:${grant.scopeRecordId}`)));
+  const actor = { ...person, roles: developerHere ? ["developer"] : [] };
+  const ref: ResourceRef = {
+    resourceType: "agent",
+    resourceId: agent.id,
+    organizationId: agent.orgId ?? undefined,
+    ownerType: agent.ownerLevel === "team" ? "team" : agent.ownerLevel === "user" ? "user" : "organization",
+    ownerId: agent.ownerId ?? agent.orgId ?? undefined,
+  };
+  return can(actor, "agent.update", ref)
+    && evaluateActorWithinAgentTemplateScope(agent, actor).allowed
+    && policyAllows(policy, "execute", actor);
 }
 
 /**
