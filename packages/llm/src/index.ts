@@ -297,7 +297,6 @@ export {
   hasLlmMcpAccess,
   getLlmMcpAccessStatus,
   getPublicMcpServerUrl,
-  buildA2aBearerToken,
   buildLlmMcpServerTool,
   buildLlmMcpServerToolForChat,
   buildLlmMcpServerToolForAgentRun,
@@ -499,6 +498,7 @@ export {
 } from "./usage-metering";
 export type { UsageAttribution } from "./usage-metering";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import type { ConnectionCall } from "@/lib/connection-use-gate";
 import { declaredSkillDeliveryTransport } from "@/lib/llm-provider-surfaces";
 import { withActorContext, getActorContext } from "./actor-context";
 import {
@@ -683,6 +683,13 @@ export type DeterministicLlmExecutionInput = StepToolPolicyInput & {
    * `resolveChatExternalMcpTools` in the host runtime instead).
    */
   toolboxBuildContext?: ExtensionToolboxBuildContext;
+  /**
+   * For whom a registered outside server that the agent names is used
+   * (cinatra#7169): the person, the organization and the run, as the host read
+   * them. Given by a caller whose actor frame does not name them. Absent ⇒ the
+   * person and the organization of the actor frame.
+   */
+  connectionCall?: ConnectionCall;
 };
 
 export type SkillAwareDeterministicLlmExecutionInput = DeterministicLlmExecutionInput & {
@@ -909,6 +916,8 @@ export async function injectMcpTools(params: {
    * already present (dedup passthrough above).
    */
   toolboxBuildContext?: ExtensionToolboxBuildContext;
+  /** See `DeterministicLlmExecutionInput.connectionCall`. */
+  connectionCall?: ConnectionCall;
 }): Promise<LlmTool[] | undefined> {
   // Gemini has no native MCP — pass through.
   if (params.provider === "gemini") return params.tools;
@@ -928,6 +937,7 @@ export async function injectMcpTools(params: {
     skipExternalMcpRegistry: params.skipExternalMcpRegistry,
     cinatraMcpToolOverride: params.cinatraMcpToolOverride,
     context: params.toolboxBuildContext,
+    connectionCall: params.connectionCall,
   });
   if (mcpTools.length === 0) return params.tools;
   // Stream-only function-tool stripping.
@@ -984,6 +994,7 @@ function applyExecutionInjection(params: {
   streaming: boolean;
   requestedMaxSteps: number | undefined;
   outputSchema: unknown;
+  stepToolPolicy: StepToolOfferPolicy | undefined;
 }): {
   injected: boolean;
   tools: LlmTool[] | undefined;
@@ -993,7 +1004,8 @@ function applyExecutionInjection(params: {
   const result = injectExecutionCapability({
     tools: params.tools,
     session: params.session,
-    availability: params.availability,
+    // cinatra#6457: a step whose tool list leaves the sandbox out is not told that it has one.
+    availability: stepOffersBuiltinTool(params.stepToolPolicy, "sandbox_execution") ? params.availability : "disabled",
     executor: params.executor,
     ...(params.environment ? { environment: params.environment } : {}),
     task: {
@@ -1052,6 +1064,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     // the exported injectMcpTools) so direct helper callers keep the
     // absent-context fail-closed semantics (cinatra#2019 S4).
     toolboxBuildContext: input.toolboxBuildContext ?? { surface: "agent_run" },
+    connectionCall: input.connectionCall,
   });
   // Execution-capability injection — exactly once, alongside (independent of)
   // MCP injection. Passthrough + byte-identical while the rollout flag is off.
@@ -1065,6 +1078,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     streaming: false,
     requestedMaxSteps: input.maxSteps,
     outputSchema: input.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Resolve attachments AFTER MCP injection, BEFORE the adapter call. No-op +
   // byte-identical when no attachments / no ports.
@@ -1264,6 +1278,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     // Agent-plane entry point: default the build context HERE (not inside
     // the exported injectMcpTools) — see runDeterministicLlmTaskImpl.
     toolboxBuildContext: input.toolboxBuildContext ?? { surface: "agent_run" },
+    connectionCall: input.connectionCall,
   })) ?? baseTools;
 
   // Resolve attachments AFTER MCP/skill injection, BEFORE the adapter call.
@@ -1295,6 +1310,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     streaming: false,
     requestedMaxSteps: input.maxSteps,
     outputSchema: input.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   const offeredTools = exec.tools ?? allTools;
   const execTools = restrictStepToolOffers(offeredTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
@@ -1535,6 +1551,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput & StepToo
     streaming: false,
     requestedMaxSteps: adapterInput.maxSteps,
     outputSchema: adapterInput.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Resolve attachments AFTER MCP injection, BEFORE the adapter call. No-op +
   // byte-identical when no attachments / no ports.
@@ -1626,6 +1643,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput & StepToolPol
     streaming: true,
     requestedMaxSteps: undefined,
     outputSchema: undefined,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Strip the resolver inputs so they never reach the adapter; ALSO
   // runtime-strip `resolvedAttachments` (the public type already Omits it, but

@@ -314,6 +314,7 @@ describe("organizations cube — accessibleOrgIds predicate", () => {
       },
     );
     expect(sql).toMatch(/left\s+join/i);
+    expect(sql).toMatch(/\bwhere\b[\s\S]*"member"\."userId"\s+is\s+not\s+null/i);
     expect(params ?? []).toEqual(expect.arrayContaining(["org_acme", "org_b", "u1"]));
   });
 

@@ -92,6 +92,7 @@ import {
   connectorWorkFindings,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
+  agentFlowFindings,
   AGENT_DEFINITION_PATHS,
   checkMoreRoleRules,
   sharingPanelsImportFindings,
@@ -99,6 +100,7 @@ import {
   checkManifestShape,
   hostPeerValueImportFindings,
   readmeFindings,
+  sdkCopyFindings,
   ScannerError,
   SOURCE_EXTENSIONS,
   candidateFile,
@@ -108,6 +110,7 @@ import {
   checkManifest,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
+import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
@@ -1150,6 +1153,13 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   }
 
   const findings = [
+    // cinatra#7010: a file whose path differs from an expected one only in capitals,
+    // among the regular files of the tree and among the published ones. Where npm
+    // gives no list, every file counts as published, as at install.
+    ...fileNameCaseFindings(pkg, regularFiles, {
+      published: resolvePacklist(packageDir).files ?? regularFiles,
+      readme: true,
+    }),
     ...checkImports(packageDir, pkg, rules, inScopeSource),
     ...checkManifest(packageDir, pkg, rules),
     ...checkCtxPorts(packageDir, rules, pkg),
@@ -1204,12 +1214,15 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
+    findings.push(...sdkCopyFindings(pkg, published));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
     findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
+    // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
+    findings.push(...agentFlowFindings(pkg, regularFiles, readText));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;

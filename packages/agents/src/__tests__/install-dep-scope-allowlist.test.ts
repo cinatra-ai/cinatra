@@ -104,7 +104,7 @@ beforeEach(() => {
 
 describe("installAgentPackageWithDependencies — unified-planner routing", () => {
   it("plans through the unified planner; the instance namespace never reaches the planner input", async () => {
-    const ROOT = "@cinatra-ai/blog-idea-generator-agent";
+    const ROOT = "@example/topic-finder-agent";
     mockPlan(ROOT, [member(ROOT)]);
     await installAgentPackageWithDependencies({ packageName: ROOT }, INSTANCE_SCOPED_CONFIG);
 

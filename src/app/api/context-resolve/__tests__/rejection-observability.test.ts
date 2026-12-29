@@ -125,7 +125,7 @@ describe("/api/context-resolve — #1197 rejection observability", () => {
     });
     loadTrustedSlot.mockResolvedValue({
       slotId: "draftContext",
-      acceptedArtifactExtensions: ["@cinatra-ai/blog-idea-artifact"],
+      acceptedArtifactExtensions: ["@example/topic-idea-artifact"],
       selectionMode: "autonomous",
       resolutionMode: "accumulate",
       minItems: 0,

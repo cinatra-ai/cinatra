@@ -38,6 +38,13 @@ export type DelegatedMcpActor =
       userId: string;
       orgId: string | null;
       platformRole: "platform_admin" | "member";
+      /**
+       * The assistant that answers the turn (cinatra#7915): the signed `asst`
+       * claim of the token, never a tool argument. The transport is the only
+       * writer. A frame without it names no assistant, and a start of an agent
+       * in it is refused.
+       */
+      assistant?: string;
     }
   | {
       delegation: "agent_run";
@@ -108,6 +115,8 @@ export type DelegatedMcpActor =
        * that binding, and reading it as one is the defect #2687 closed.
        */
       jti: string;
+      /** The assistant that answers the turn (the token's `asst` claim); see the chat branch. */
+      assistant?: string;
       /**
        * The end user's REAL platform tier (cinatra#2674, epic #2564 S8e).
        *
