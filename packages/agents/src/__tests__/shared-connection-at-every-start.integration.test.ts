@@ -72,6 +72,7 @@ const LINKEDIN = "@cinatra-ai/linkedin-connector";
 
 const orgs: string[] = [];
 const people: string[] = [];
+const installed: string[] = [];
 
 async function sql(text: string, values: unknown[] = []) {
   const client = new Client({ connectionString: dbUrl });
@@ -98,12 +99,17 @@ async function makePerson(org: string): Promise<string> {
 }
 
 async function install(org: string, packageName: string, kind: "agent" | "connector"): Promise<string> {
+  const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
   const id = randomUUID();
-  await sql(
-    `INSERT INTO "${SCHEMA}"."installed_extension" (id, organization_id, owner_level, owner_id, package_name, version, kind, source)
-     VALUES ($1, $2, 'organization', $2, $3, '1.0.0', $4, '{"type":"local"}'::jsonb)`,
-    [id, org, packageName, kind],
+  await installExtensionManifest(
+    {
+      id, packageName, kind, organizationId: org, ownerLevel: "organization", ownerId: org,
+      source: { type: "verdaccio", registryUrl: "http://localhost:4873", packageName, version: "1.0.0", integrity: "sha512-example" },
+      requiredInProd: false, dependencies: [], manifestHash: null,
+    } as never,
+    { actor: { source: "dispatcher", userId: "u-7883" }, reason: "fixture of this test" },
   );
+  installed.push(id);
   return id;
 }
 
@@ -230,8 +236,9 @@ afterAll(async () => {
   await sql(`DELETE FROM "${SCHEMA}"."agent_run_triggers" WHERE run_id IN (SELECT id FROM "${SCHEMA}"."agent_runs" WHERE org_id = ANY($1))`, [orgs]);
   await sql(`DELETE FROM "${SCHEMA}"."agent_runs" WHERE org_id = ANY($1)`, [orgs]);
   await sql(`DELETE FROM "${SCHEMA}"."agent_templates" WHERE org_id = ANY($1)`, [orgs]);
-  await sql(`DELETE FROM "${SCHEMA}"."extension_dependency_edge" WHERE dependent_install_id IN (SELECT id FROM "${SCHEMA}"."installed_extension" WHERE organization_id = ANY($1))`, [orgs]);
-  await sql(`DELETE FROM "${SCHEMA}"."installed_extension" WHERE organization_id = ANY($1)`, [orgs]);
+  await sql(`DELETE FROM "${SCHEMA}"."extension_dependency_edge" WHERE dependent_install_id = ANY($1)`, [installed]);
+  const { deleteScopedCanonicalRow } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+  for (const id of installed) await deleteScopedCanonicalRow(id);
   for (const table of ["extension_access_policy", "extension_co_owners"]) {
     await sql(`DELETE FROM "${SCHEMA}"."${table}" WHERE resource_kind = 'connection' AND resource_id IN (SELECT id::text FROM "${SCHEMA}"."nango_connection" WHERE organization_id = ANY($1))`, [orgs]);
   }
