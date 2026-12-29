@@ -557,7 +557,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // messages. A passive open must NOT advance updatedAt or reorder the sidebar
     // (#283); only real activity (user submit, LLM response, edit, externally
     // added message) changes the fingerprint and falls through here.
-    if (!isRealActivity(loadedFingerprintRef.current, messages)) return;
+    if (!isRealActivity(loadedFingerprintRef.current, messages)) return noteMentionSave(messages, Promise.resolve());
 
     const existing = threads.find((t) => t.id === activeThreadId);
     const updatedAt = new Date().toISOString();

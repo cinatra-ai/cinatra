@@ -34,8 +34,10 @@ const waits = new Map<string | null, OpenWait>();
 const takenBack = new Set<string>();
 /** Message → the outside assistants that it asks. The service finds the message by
  *  them, so they must reach the list that is saved: a page that was rebuilt before
- *  they were known loads the message without them. */
-const mentionsOf = new Map<string, { threadId: string | null; mentions: Mention[]; save: "due" | "sent" | "ended" }>();
+ *  they were known loads the message without them. `before`: what stood in the list
+ *  when it was saved with them, so none of it is their answer. */
+type Kept = { threadId: string | null; mentions: Mention[]; save: "due" | "sent" | "ended"; before?: ReadonlySet<string> };
+const mentionsOf = new Map<string, Kept>();
 /** The message of each edit, and the messages that the edit removes. */
 const edits = new Map<string, ReadonlySet<string>>();
 
@@ -72,7 +74,7 @@ export function takeBack(removed: ReadonlySet<string>, editedMessageId: string) 
 }
 
 /**
- * The page saves this list. The service finds a message by its mentions, so the
+ * The page saves this list, or finds it stored already. The service finds a message by its mentions, so the
  * wait counts from the moment when they are stored. When that save fails, it
  * counts from its start.
  */
@@ -81,6 +83,7 @@ export function noteMentionSave(messages: Message[], saved: Promise<void>) {
     const kept = mentionsOf.get(id);
     if (!mentions?.length || kept?.save !== "due") continue;
     kept.save = "sent";
+    kept.before = new Set(messages.map((m) => m.id));
     const ended = (landed: boolean) => {
       kept.save = "ended";
       const open = [...waits.values()].find(({ wait }) => wait.promptId === id);
@@ -167,10 +170,14 @@ export function useExternalReplyWait(
   }, [activeThreadId, messages, looked, setMessages]);
 
   // It ends as well when its answer arrives, from the assistant through the poll
-  // or from Cinatra. A page that still loads the conversation says nothing yet.
+  // or from Cinatra. A page that still loads the conversation says nothing yet. An
+  // answer to another message that ends before the assistant is asked does not end it.
   useEffect(() => {
     const promptId = waits.get(activeThreadId)?.wait.promptId;
-    if (messages.at(-1)?.role === "assistant" && messages.some((m) => m.id === promptId)) endWait(activeThreadId);
+    const last = messages.at(-1);
+    if (!promptId || last?.role !== "assistant" || !messages.some((m) => m.id === promptId)) return;
+    const kept = mentionsOf.get(promptId);
+    if (kept?.save !== "due" && !kept?.before?.has(last.id)) endWait(activeThreadId);
   }, [activeThreadId, messages, pendingExternalHandle]);
 
   return { pendingExternalHandle, startExternalWait };

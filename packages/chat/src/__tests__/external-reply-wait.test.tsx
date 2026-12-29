@@ -67,11 +67,13 @@ vi.mock("../inline-agent-run-card", () => ({
   ),
 }));
 
-type Turn = { threadId: string; messages: unknown };
+type Turn = { threadId: string; messages: unknown; ui: { updateMessages: (update: (prev: unknown[]) => unknown[]) => void } };
 /** What the server has stored of the conversation. */
 let stored: unknown[] = [];
 /** Set: a save stays open until this ends. */
 let saving: Promise<void> | undefined;
+/** Set: a read of the conversation is answered after this, with what was stored before. */
+let reading: Promise<void> | undefined;
 /** Set: runs before a save is stored, and can refuse it. */
 let beforeSave: ((sent: string) => Promise<void>) | undefined;
 /** The turns that Cinatra was asked to answer. */
@@ -85,8 +87,9 @@ vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
   ensureAssistantChatWireNegotiated: vi.fn(async () => true),
   driveAssistantChatTurn: vi.fn(async (turn: Turn) => {
-    turns.push(turn);
+    const id = `a-cinatra-${turns.push(turn)}`;
     await answering;
+    turn.ui.updateMessages((prev) => [...prev, { id, role: "assistant", content: "an answer of Cinatra" }]);
   }),
 }));
 
@@ -141,7 +144,11 @@ async function mount(together = false) {
       return json({});
     }
     if (path === "/api/assistants/threads") return json([thread(THREAD, []), thread(OTHER, [])]);
-    if (path === `/api/assistants/threads/${THREAD}`) return json({ ...thread(THREAD, stored), slackMode: together });
+    if (path === `/api/assistants/threads/${THREAD}`) {
+      const answer = json({ ...thread(THREAD, stored), slackMode: together });
+      await reading;
+      return answer;
+    }
     if (path === `/api/assistants/threads/${OTHER}`) return json(thread(OTHER, [{ id: "u9", role: "user", content: "another question" }]));
     if (path.startsWith("/api/assistants/threads/")) return json(null);
     if (path === "/api/assistants/list") return json({ assistants: [] });
@@ -206,6 +213,7 @@ beforeEach(() => {
   turns.length = 0;
   saves.length = 0;
   answering = undefined;
+  reading = undefined;
   stored = [];
   saving = undefined;
   beforeSave = undefined;
@@ -495,6 +503,7 @@ describe("the wait for an assistant behind an outside service", () => {
     end();
     await pass(500);
     expect(askedIn("@acme what is new?").at(-1)).toEqual(ASKS);
+    await rebuild(view); // the answer to the other message is the last one there too, and does not end the wait
     await pass(EXTERNAL_TAKEOVER_MS - 1_500);
     expect(turns).toHaveLength(1);
     await pass(2_000);
@@ -514,7 +523,7 @@ describe("the wait for an assistant behind an outside service", () => {
     await pass(3_500); // the regular read brings it
     expect(view.getByText("the news")).toBeTruthy();
     await passTheWait();
-    expect(saves.at(-1)!.messages.map((m) => m.content)).toEqual(["a question for Cinatra", "@acme what is new?", "the news"]);
+    expect(saves.at(-1)!.messages.map((m) => m.content)).toEqual(["a question for Cinatra", "@acme what is new?", "an answer of Cinatra", "the news"]);
     expect(turns).toHaveLength(1);
   });
 
@@ -538,16 +547,41 @@ describe("the wait for an assistant behind an outside service", () => {
       // red-first-pin: the wait counts from its start when that save fails during the wait
       // red-first-expect: to have a length of +0 but got 1
       const view = await mount(true);
-      beforeSave = async (sent) => {
-        if (!sent.includes("pending")) return;
-        await new Promise((done) => setTimeout(done, failsAfter));
-        throw new Error("offline");
-      };
+      const ended = Promise.withResolvers<void>();
+      beforeSave = async (sent) => { if (sent.includes("pending")) await ended.promise; };
+      setTimeout(() => ended.reject(new Error("offline")), failsAfter);
       await send(view, "@acme what is new?");
       await pass(answeredAfter - 1_000);
       expect(turns).toHaveLength(0);
       await pass(2_000);
       expect(turns).toHaveLength(1);
+    });
+
+  it.each([["its load before its save", false], ["its save before its load", true]] as const)(
+    "the wait of a page that was built anew ends when it gets %s, and draws after both", async (_order, saveFirst) => {
+      // red-first-pin: the wait of a page that was built anew ends when it gets its load before its save
+      // red-first-pin: the wait of a page that was built anew ends when it gets its save before its load
+      const asked = Promise.withResolvers<unknown>();
+      const load = Promise.withResolvers<void>();
+      const save = Promise.withResolvers<void>();
+      const view = await mount();
+      resolveMessageRouting.mockReturnValueOnce(asked.promise);
+      await send(view, "@acme what is new?");
+      reading = load.promise;
+      beforeSave = async (sent) => { if (sent.includes("pending")) await save.promise; };
+      await rebuild(view);
+      asked.resolve(OUTSIDE);
+      await pass(200);
+      expect(askedIn("@acme what is new?").at(-1)).toEqual(ASKS); // that save is still open
+      await act(async () => {
+        for (const answer of saveFirst ? [save, load] : [load, save]) {
+          answer.resolve();
+          await vi.advanceTimersByTimeAsync(20);
+        }
+      });
+      await passTheWait();
+      expect(turns).toHaveLength(1);
+      expect(askedIn("@acme what is new?").at(-1)).toEqual(ASKS);
     });
 
   it("an edit that waits is not saved behind a later one of a message below it", async () => {
