@@ -58,7 +58,7 @@ import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as Threa
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
 import { editAndResend as runEditAndResend } from "./message-edit-flow";
-import { isTakenBack, mentionsToSave, noteMentionSave, rememberMentions, takeBack, useExternalReplyWait } from "./use-external-reply-wait";
+import { isTakenBack, noteMentionSave, rememberMentions, takeBack, useExternalReplyWait } from "./use-external-reply-wait";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
   saveChatThreadInOrder,
@@ -549,9 +549,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // Persist thread on real conversational activity (debounced via hasActiveStream).
   useEffect(() => {
     if (!activeThreadId || messages.length === 0) return;
-    // Wait until streaming finishes, except for the outside assistants that a message asks: they find it by what is stored.
-    const asking = mentionsToSave(messages);
-    if (hasActiveStream && asking.length === 0) return;
+    if (hasActiveStream) return; // Wait until streaming finishes.
     // Only this thread's own messages, and only after its load.
     if (onPage.of !== activeThreadId || loadedThreadIdRef.current !== activeThreadId) return;
     // Bail out if the messages are identical to what was loaded for this thread
@@ -584,7 +582,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // ISSUING one releases nothing (convergence round 4, finding 1) — a failed one wrote
     // no mirror row. Fenced on its OWN thread, like every resumed await here.
     const saved = saveChatThreadInOrder(thread);
-    noteMentionSave(asking, saved);
+    noteMentionSave(messages, saved);
     saved.then(() => { if (activeThreadIdRef.current !== thread.id) return; streams.noteSavedTranscript(messages); loadedFingerprintRef.current = fingerprintMessages(messages); }, () => {});
     // Real activity: advance this thread's updatedAt in-place. The sidebar's
     // default "Activity" mode sorts by updatedAt desc, so this re-positions the

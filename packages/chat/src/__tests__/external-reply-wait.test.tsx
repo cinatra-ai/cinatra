@@ -469,32 +469,54 @@ describe("the wait for an assistant behind an outside service", () => {
   const askedIn = (text: string) => saves.flatMap(({ messages }) => messages.filter((m) => m.content === text).map((m) => m.mentionState ?? null));
   const ASKS = { "id-acme": "pending" };
   async function answerThatRuns(view: View) {
-    answering = new Promise(() => {});
+    const answer = Promise.withResolvers<void>();
+    answering = answer.promise;
     resolveMessageRouting.mockResolvedValueOnce({ shouldCallLlm: true, activeHandle: "cinatra" });
     await send(view, "a question for Cinatra");
     expect(turns).toHaveLength(1);
+    return () => { answering = undefined; answer.resolve(); };
   }
 
-  it.each([["sent", false, OUTSIDE], ["edited", true, OUTSIDE], ["sent while Cinatra is paused", false, PAUSED]] as const)(
-    "a message that is %s while another answer runs is stored at once with the assistant that it asks", async (_what, edited, routed) => {
-      // red-first-expect: to deeply equal { 'id-acme': 'pending' }
-      const view = await mount(true);
-      if (edited) {
-        resolveMessageRouting.mockResolvedValue(PAUSED);
-        await send(view, "@acme an old text");
-        await submitEdit(view, "@acme what is new?", 0, async () => {
-          await answerThatRuns(view);
-          resolveMessageRouting.mockResolvedValue(routed);
-        });
-        await pass(RUN_ID_SETTLE_TIMEOUT_MS); // the edit removes the question whose answer runs
-      } else {
-        await answerThatRuns(view);
-        resolveMessageRouting.mockResolvedValue(routed);
-        await send(view, "@acme what is new?");
-      }
-      expect(askedIn("@acme what is new?").at(-1)).toEqual(ASKS);
-      expect(turns).toHaveLength(1);
-    });
+  it.each([["sent", false], ["edited", true]] as const)("the wait of a message that is %s while another answer runs starts when that answer has ended and the assistant is asked", async (_what, edited) => {
+    // red-first-expect: to have a length of 1 but got 2
+    const view = await mount(true);
+    let end = () => {};
+    if (edited) {
+      await send(view, "@acme an old text");
+      await submitEdit(view, "@acme what is new?", 0, async () => { end = await answerThatRuns(view); });
+      await pass(RUN_ID_SETTLE_TIMEOUT_MS); // the edit removes the question whose answer runs
+    } else {
+      end = await answerThatRuns(view);
+      await send(view, "@acme what is new?");
+    }
+    await pass(EXTERNAL_TAKEOVER_MS + 5_000);
+    expect(turns).toHaveLength(1);
+    expect(new Set(askedIn("@acme what is new?"))).toEqual(new Set([null])); // not asked: its answer would be saved over
+    end();
+    await pass(500);
+    expect(askedIn("@acme what is new?").at(-1)).toEqual(ASKS);
+    await pass(EXTERNAL_TAKEOVER_MS - 1_500);
+    expect(turns).toHaveLength(1);
+    await pass(2_000);
+    expect(turns).toHaveLength(2);
+  });
+
+  it("an assistant that is asked after another answer has ended can still answer", async () => {
+    // red-first-expect: to have a length of 1 but got 2
+    const view = await mount(true);
+    const end = await answerThatRuns(view);
+    await send(view, "@acme what is new?");
+    await pass(EXTERNAL_TAKEOVER_MS + 5_000);
+    end();
+    await pass(500);
+    expect(askedIn("@acme what is new?").at(-1)).toEqual(ASKS);
+    stored = [...stored, { id: "a-acme", role: "assistant", content: "the news" }];
+    await pass(3_500); // the regular read brings it
+    expect(view.getByText("the news")).toBeTruthy();
+    await passTheWait();
+    expect(saves.at(-1)!.messages.map((m) => m.content)).toEqual(["a question for Cinatra", "@acme what is new?", "the news"]);
+    expect(turns).toHaveLength(1);
+  });
 
   it.each([["sent", false], ["edited", true]] as const)("the wait of a message that is %s counts from the moment when it is stored with the assistant that it asks", async (_what, edited) => {
     // red-first-expect: to have a length of +0 but got 1
@@ -511,36 +533,51 @@ describe("the wait for an assistant behind an outside service", () => {
     expect(turns).toHaveLength(1);
   });
 
-  it("the wait counts from its start when that save fails", async () => {
-    // red-first-pin: the wait counts from its start when that save fails
-    const view = await mount(true);
-    beforeSave = async (sent) => { if (sent.includes("pending")) throw new Error("offline"); };
-    await send(view, "@acme what is new?");
-    await passTheWait();
-    expect(turns).toHaveLength(1);
-  });
+  it.each([["during the wait", 10_000, EXTERNAL_TAKEOVER_MS], ["after it", EXTERNAL_TAKEOVER_MS + 2_000, EXTERNAL_TAKEOVER_MS + 2_000]] as const)(
+    "the wait counts from its start when that save fails %s", async (_when, failsAfter, answeredAfter) => {
+      // red-first-pin: the wait counts from its start when that save fails during the wait
+      // red-first-expect: to have a length of +0 but got 1
+      const view = await mount(true);
+      beforeSave = async (sent) => {
+        if (!sent.includes("pending")) return;
+        await new Promise((done) => setTimeout(done, failsAfter));
+        throw new Error("offline");
+      };
+      await send(view, "@acme what is new?");
+      await pass(answeredAfter - 1_000);
+      expect(turns).toHaveLength(0);
+      await pass(2_000);
+      expect(turns).toHaveLength(1);
+    });
 
-  it("no save brings back a message that an edit removes while it is found out who answers one above it", async () => {
-    // red-first-expect: to deeply equal []
+  it("an edit that waits is not saved behind a later one of a message below it", async () => {
+    // red-first-expect: not to contain 'edited first'
     const asked = Promise.withResolvers<unknown>();
     const view = await mount(true);
     resolveMessageRouting.mockReturnValueOnce(asked.promise);
-    await send(view, "@acme the first");
+    await send(view, "the upper question");
     resolveMessageRouting.mockResolvedValue(PAUSED);
-    await send(view, "@acme the second");
-    const save = Promise.withResolvers<void>();
-    beforeSave = async (sent) => { if (sent.includes("another second")) await save.promise; };
-    await submitEdit(view, "@acme another second", 1, () => answerThatRuns(view));
-    await pass(RUN_ID_SETTLE_TIMEOUT_MS);
-    expect(saves.at(-1)!.messages.map((m) => m.content)).toEqual(["@acme the first", "@acme another second"]); // still open
-    asked.resolve(OUTSIDE);
-    await pass(300);
-    save.resolve();
-    await pass(300);
-    const edited = saves.findIndex(({ messages }) => messages.some((m) => m.content === "@acme another second"));
-    const after = saves.slice(edited);
-    expect(after.filter(({ messages }) => messages.some((m) => m.content === "@acme the second"))).toEqual([]);
-    expect(askedIn("@acme the first").at(-1)).toEqual(ASKS);
+    await send(view, "@acme the lower one");
+    // Both fields are opened before the answer to the upper one starts.
+    fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[0]!);
+    await pass(50);
+    fireEvent.click([...view.container.querySelectorAll('[title="Edit message"]')].at(-1)!);
+    await pass(50);
+    const fields = [...view.container.querySelectorAll("textarea")];
+    expect(fields).toHaveLength(2);
+    answering = new Promise(() => {});
+    asked.resolve({ shouldCallLlm: true, activeHandle: "cinatra" });
+    await pass(200);
+    expect(turns).toHaveLength(1); // it has no run id, so the edit of its question waits
+    fireEvent.change(fields[0], { target: { value: "edited first" } });
+    fireEvent.keyDown(fields[0], { key: "Enter" });
+    await pass(200);
+    fireEvent.change(fields[1], { target: { value: "edited later" } });
+    fireEvent.keyDown(fields[1], { key: "Enter" });
+    await pass(RUN_ID_SETTLE_TIMEOUT_MS + 500);
+    expect(JSON.stringify(saves)).toContain("edited later");
+    expect(JSON.stringify(saves)).not.toContain("edited first");
+    expect(JSON.stringify(stored)).toContain("the upper question");
   });
 
   it.each([["is found", false], ["cannot be found", true]] as const)("a text that was edited again while it %s who answers changes nothing", async (_what, fails) => {

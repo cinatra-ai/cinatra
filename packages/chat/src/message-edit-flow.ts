@@ -164,6 +164,8 @@ export async function editAndResend(
   // for every edit that caught no handshake, and the registry bounds it so a
   // hung stream cannot hold the edit open.
   await deps.settleRemovableRunIds(removedIdSet);
+  // The reader edited again while this edit waited: its save would land behind that one.
+  if (deps.isTakenBack(editedMessage.id)) return;
   // ...and the SERVER'S name for the ones the transcript could not name. Naming
   // them by bubble id alone asserts something the server has never seen: those
   // turns have no mirror row, and the mirror row is what every other key is read

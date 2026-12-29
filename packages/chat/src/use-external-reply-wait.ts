@@ -15,6 +15,8 @@ type Wait = {
   boundCard?: { refs: string[]; focused: string | null };
   settled?: () => void;
 };
+/** `over`: its time has passed, and the save that asks the assistant has not ended. */
+type OpenWait = { wait: Wait; timer: number; over: boolean };
 type Page = {
   threadId: string | null;
   show: (handle: string | null) => void;
@@ -28,12 +30,12 @@ type Page = {
 // "who answers?" also renews the session cookie, the router rebuilds the page.
 // The rebuilt page then shows the wait, can end it, and gives the answer.
 const pages = new Set<Page>();
-const waits = new Map<string | null, { wait: Wait; timer: number }>();
+const waits = new Map<string | null, OpenWait>();
 const takenBack = new Set<string>();
 /** Message → the outside assistants that it asks. The service finds the message by
  *  them, so they must reach the list that is saved: a page that was rebuilt before
  *  they were known loads the message without them. */
-const mentionsOf = new Map<string, { threadId: string | null; mentions: Mention[]; saved: boolean }>();
+const mentionsOf = new Map<string, { threadId: string | null; mentions: Mention[]; save: "due" | "sent" | "ended" }>();
 /** The message of each edit, and the messages that the edit removes. */
 const edits = new Map<string, ReadonlySet<string>>();
 
@@ -53,7 +55,7 @@ export const isTakenBack = (messageId: string) => takenBack.has(messageId);
 /** Keep the outside mentions of a message while a page shows its conversation. */
 export function rememberMentions(threadId: string | null, messageId: string, mentions: Mention[] | undefined) {
   if (!mentions?.length || pagesOf(threadId).length === 0) return;
-  mentionsOf.set(messageId, { threadId, mentions, saved: false });
+  mentionsOf.set(messageId, { threadId, mentions, save: "due" });
   pagesOf(threadId).forEach((page) => page.refresh());
 }
 
@@ -70,26 +72,23 @@ export function takeBack(removed: ReadonlySet<string>, editedMessageId: string) 
 }
 
 /**
- * The messages whose outside mentions no save has carried yet. None while the
- * list still holds a message that an edit removes: that save would land behind
- * the one of the edit and bring the message back.
+ * The page saves this list. The service finds a message by its mentions, so the
+ * wait counts from the moment when they are stored. When that save fails, it
+ * counts from its start.
  */
-export function mentionsToSave(messages: Message[]): string[] {
-  if (messages.some(({ id }) => isTakenBack(id))) return [];
-  return messages.filter(({ id, mentions }) => mentions?.length && mentionsOf.get(id)?.saved === false).map(({ id }) => id);
-}
-
-/** A save carries them now. The wait counts from the moment it has landed; when it fails, from its start. */
-export function noteMentionSave(messageIds: string[], saved: Promise<void>) {
-  for (const id of messageIds) mentionsOf.get(id)!.saved = true;
-  if (messageIds.length === 0) return;
-  saved.then(() => {
-    for (const { wait, timer } of [...waits.values()]) {
-      if (!messageIds.includes(wait.promptId)) continue;
-      clearTimeout(timer);
-      runWait(wait);
-    }
-  }, () => {});
+export function noteMentionSave(messages: Message[], saved: Promise<void>) {
+  for (const { id, mentions } of messages) {
+    const kept = mentionsOf.get(id);
+    if (!mentions?.length || kept?.save !== "due") continue;
+    kept.save = "sent";
+    const ended = (landed: boolean) => {
+      kept.save = "ended";
+      const open = [...waits.values()].find(({ wait }) => wait.promptId === id);
+      if (open && landed) runWait(open.wait);
+      else if (open?.over) giveTheAnswer(open.wait);
+    };
+    saved.then(() => ended(true), () => ended(false));
+  }
 }
 
 function startExternalWait(wait: Wait) {
@@ -101,15 +100,25 @@ function startExternalWait(wait: Wait) {
 }
 
 function runWait(wait: Wait) {
-  const { threadId } = wait;
-  const timer = window.setTimeout(() => {
-    waits.delete(threadId);
-    // Launch the stream FIRST: beginStream() registers the abort controller in the
-    // render batch that clears the handle (no visible gap before the indicator).
-    pagesOf(threadId)[0]?.takeOver(wait);
-    pagesOf(threadId).forEach((page) => page.show(null));
-  }, EXTERNAL_TAKEOVER_MS);
-  waits.set(threadId, { wait, timer });
+  clearTimeout(waits.get(wait.threadId)?.timer);
+  const open: OpenWait = {
+    wait,
+    over: false,
+    timer: window.setTimeout(() => {
+      // Not asked yet: another answer still runs, and the page saves after it.
+      open.over = (mentionsOf.get(wait.promptId)?.save ?? "ended") !== "ended";
+      if (!open.over) giveTheAnswer(wait);
+    }, EXTERNAL_TAKEOVER_MS),
+  };
+  waits.set(wait.threadId, open);
+}
+
+function giveTheAnswer(wait: Wait) {
+  waits.delete(wait.threadId);
+  // Launch the stream FIRST: beginStream() registers the abort controller in the
+  // render batch that clears the handle (no visible gap before the indicator).
+  pagesOf(wait.threadId)[0]?.takeOver(wait);
+  pagesOf(wait.threadId).forEach((page) => page.show(null));
 }
 
 /** `takeOver` lets Cinatra answer the message that was waited for. */
@@ -152,7 +161,7 @@ export function useExternalReplyWait(
     for (const { id, mentions } of messages) {
       const kept = mentionsOf.get(id);
       if (!kept || mentions?.length || isTakenBack(id)) continue;
-      kept.saved = false;
+      kept.save = "due";
       setMessages(activeThreadId, (prev) => applyExternalMentionsToMessages(prev, id, kept.mentions));
     }
   }, [activeThreadId, messages, looked, setMessages]);
