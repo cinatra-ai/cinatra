@@ -237,7 +237,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, posix, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { PERMANENT_EXEMPT_FILES } from "./lib/extension-reference-classification.mjs";
 import { OBJECT_TYPE_ID_RE } from "./lib/artifact-presentation-identity.mjs";
 import { namespaceOf } from "./lib/claimed-type-vocabulary.mjs";
@@ -1598,24 +1598,15 @@ export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase = () => fa
  * `baseRefProblem`). A floor file this change does not touch is compared with
  * the merge base when the base moved (floorComparisonBase, cinatra#5743).
  * Returns `{ ref, grown, packagesChanged }`; a base without a floor (the
- * introducing change) imposes nothing.
+ * introducing change) imposes nothing. A floor that cannot be read on the base
+ * is the answer's `problem`.
  */
 export function checkBaseFloor(repoRoot, baseRef, committed) {
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
-  let baseText;
-  try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  } catch {
-    baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
-  }
-  if (!baseText) return { ref, grown: [], packagesChanged: false };
+  const read = readFileAtBase(repoRoot, ref, BASELINE_REL);
+  if (!read.ok) return { ref, grown: [], packagesChanged: false, ...(isNotOnBase(read) ? {} : { problem: read.reason }) };
   const { packagesChanged, isUnchangedAtBase } = baseAdmission(repoRoot, ref);
-  return { ref, grown: baseGrowth(JSON.parse(baseText), committed, { isUnchangedAtBase }), packagesChanged };
+  return { ref, grown: baseGrowth(JSON.parse(read.text), committed, { isUnchangedAtBase }), packagesChanged };
 }
 
 /** Why a base reference cannot be used (flag-like, unresolvable), or null. */
@@ -1754,6 +1745,10 @@ function main() {
 
   if (baseRef) {
     const guard = checkBaseFloor(REPO_ROOT, baseRef, committed);
+    if (guard.problem) {
+      console.error(`${TAG} FAIL — ${guard.problem}.`);
+      process.exit(1);
+    }
     if (guard.grown.length) {
       console.error(`${TAG} FAIL — the committed floor GREW vs ${guard.ref} (shrink-only; no regenerate can raise it):`);
       guard.grown.forEach((g) => console.error(`  + ${g}`));
