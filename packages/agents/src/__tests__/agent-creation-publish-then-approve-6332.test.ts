@@ -684,7 +684,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(registry.puts).toEqual([]);
   });
 
-  // red-first-expect: Cannot read properties of null
   it("an unapproved and a rejected proposal are not listed, swept or resolved; an approved one is", async () => {
     await propose(proposal("pending-notes-agent", "0.1.0"), author);
     const rejected = await propose(proposal("rejected-notes-agent", "0.1.0"), author);
@@ -711,7 +710,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "*" }, registryConfig())).toBe("0.1.0");
   });
 
-  // red-first-expect: Cannot read properties of null
   it("a package with a newer proposed version lists, resolves and stores its approved version only", async () => {
     const first = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
     await decide(rowOf(first), "approve", admin);
@@ -732,7 +730,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect((await store.read(["@fixture-ns/lantern-notes-agent"])).get("@fixture-ns/lantern-notes-agent")?.latestVersion).toBe("0.1.0");
   });
 
-  // red-first-expect: Cannot read properties of null
   it("the hourly run stores the private package of this instance's approved vendor, and no other private one", async () => {
     // The own package takes the real road to its approval and is then marked private.
     const own = "@fixture-ns/lantern-notes-agent";
