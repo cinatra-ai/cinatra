@@ -2306,11 +2306,11 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //     whose value is the text written whole; as such a `const` of another file of
 //     the package, declared there with `export const` and imported by its name
 //     (also under another name) over a relative path that names exactly one file of
-//     the package (`onlyFileNamed`); or as the SDK's constant imported the same way
-//     from `@cinatra-ai/sdk-extensions` or a subpath of it. Which declaration a name
-//     stands for is the parser's own scope reading of that one file. The id, the
-//     name and the call are read through parentheses, type assertions, `satisfies`
-//     and `!`. Any other form passes.
+//     the package (`onlyFileNamed`), read as Node reads it; or as the SDK's constant
+//     imported the same way from `@cinatra-ai/sdk-extensions` or a subpath of it.
+//     Which declaration a name stands for is the parser's own scope reading of that
+//     one file. The id, the name and the call are read through parentheses, type
+//     assertions, `satisfies` and `!`. Any other form passes.
 // WHICH FILES: every code file of the package, whoever loads it, but declaration
 // files, `node_modules`, and what its name or folder marks as a test:
 // `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
@@ -2326,11 +2326,13 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // value or got by `require`, a `const` whose value is another name; a `const` of
 // another file that is exported apart from its declaration, passed on by a file in
 // between, taken as the default or imported from the folder itself (`"."`, `".."`,
-// and `"../"` where that is the package's own folder); an import over the package's
-// own name or its `imports`, and one that can name two files (`ids.ts` beside
-// `ids.tsx`, beside `ids.json` or beside `ids/index.ts`), or a folder with a
-// `package.json` of its own; an id put together from texts; arguments spread from a
-// list, `registerProvider(...args)`; `registerProvider` in brackets or under another name;
+// and `"./"` or `"../"` where that is the package's own folder); an import over the
+// package's own name or its `imports`; one that names no file exactly and can name
+// two (`./ids` for `ids.ts` beside `ids.tsx`, `ids.json` or `ids/index.ts`), or a
+// folder with a `package.json` of its own; a path that leaves the package and comes
+// back by the name of its folder; an id put together from texts; arguments spread
+// from a list, `registerProvider(...args)`; `registerProvider` in brackets or under
+// another name;
 // a test the package publishes; reading the capability instead of registering it.
 // ---------------------------------------------------------------------------
 
@@ -2401,19 +2403,40 @@ function declarationReader(ts, sf) {
 }
 
 /**
- * The file of the package a relative import of the file `from` names, or null when
- * it names none or can name more than one. It does not choose between two files, so
- * the endings here are every one a bundler looks for, `.css` and `.json` too.
+ * The path in the package under which Node loads a relative import of the file `from`, or null. Node
+ * reads it as an address: without a query and a fragment, with `%20` as a space, with a backslash as a
+ * slash, and never with an encoded slash.
+ */
+function addressedPath(from, spec) {
+  const written = spec.trimEnd().replace(/[\t\n\r]/g, "").replace(/[?#].*$/, "").replaceAll("\\", "/");
+  if (/%2f|%5c/i.test(written)) return null;
+  try {
+    return normalizePackagePath(`${from}/../${decodeURIComponent(written)}`);
+  } catch {
+    return null; // a broken code such as `%zz`: Node loads nothing
+  }
+}
+
+/**
+ * The file of the package a relative import of the file `from` names, or null when it names none or can
+ * name more than one. A file named with its ending is that file, also beside its source. Between two
+ * others the rule does not choose, so the endings here are every one a bundler looks for, `.css` and
+ * `.json` too.
  */
 function onlyFileNamed(files, from, spec) {
-  const path = /^\.\.?\//.test(spec) ? normalizePackagePath(`${from}/../${spec}`) : null;
-  if (path === null) return null;
-  // `./x.js` names the source `./x.ts` or `./x.tsx` before the build.
-  const built = /^(.*\.[mc]?)jsx?$/.exec(path);
-  const sources = built ? [`${built[1]}ts`, `${built[1]}tsx`] : [];
+  if (!/^\.\.?\//.test(spec)) return null;
+  // The path as it is written, which a bundler takes first, and as Node reads it.
+  const paths = [normalizePackagePath(`${from}/../${spec}`), addressedPath(from, spec)].filter((p) => p !== null);
   const endings = [...RUNTIME_EXTENSIONS, ".css", ".json"];
-  const named = [path, ...sources, ...endings.map((ext) => path + ext), ...endings.map((ext) => `${path}/index${ext}`), `${path}/package.json`].filter((p) => files.has(p));
-  return named.length === 1 ? named[0] : null;
+  const others = (path) => {
+    // `./x.js` names the source `./x.ts` or `./x.tsx` before the build.
+    const built = /^(.*\.[mc]?)jsx?$/.exec(path);
+    const sources = built ? [`${built[1]}ts`, `${built[1]}tsx`] : [];
+    return [...sources, ...endings.map((ext) => path + ext), ...endings.map((ext) => `${path}/index${ext}`), `${path}/package.json`];
+  };
+  const exact = new Set(paths.filter((p) => files.has(p)));
+  const named = exact.size ? exact : new Set(paths.flatMap(others).filter((p) => files.has(p)));
+  return named.size === 1 ? [...named][0] : null;
 }
 
 /** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. `readImported(spec)` gives another file of the package, `{ rel, text }`, or null. */
