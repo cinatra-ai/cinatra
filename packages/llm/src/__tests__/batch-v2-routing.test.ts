@@ -309,6 +309,14 @@ describe("a provider with NEITHER surface keeps raising BatchNotSupportedError",
     await expect(
       orchestrateRetrieveBatchV2({ provider, batchId: "b" }),
     ).resolves.toMatchObject({ status: "ended" });
+    h.v2.submit.mockResolvedValue({ batchId: "b", status: "in_progress" });
+    await expect(
+      orchestrateSubmitBatchV2({ provider, requests: REQUESTS }),
+    ).resolves.toEqual({ batchId: "b", status: "in_progress" });
+    h.v2.download.mockResolvedValue([]);
+    await expect(
+      orchestrateDownloadBatchOutcomesV2({ provider, batchId: "b" }),
+    ).resolves.toEqual([]);
     await expect(
       orchestrateCancelBatchV2({ provider, batchId: "b" }),
     ).rejects.toMatchObject({ code: "batch_not_supported", provider });

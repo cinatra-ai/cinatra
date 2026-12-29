@@ -13,6 +13,8 @@
  * asserting `instanceof` fails while the predicate matches), and reject
  * unrelated errors.
  */
+import { runInNewContext } from "node:vm";
+
 import { describe, it, expect } from "vitest";
 
 import {
@@ -202,12 +204,18 @@ describe("isMcpApprovalUnsupportedError — cross-realm structural discriminator
   });
 });
 
+// Both checks are as they were before; these tests pin them.
+// red-first-pin: the two errors of a batch without results are told apart, also from another realm batch_results_not_ready
+// red-first-pin: the two errors of a batch without results are told apart, also from another realm batch_failed
 describe("the two errors of a batch without results are told apart, also from another realm", () => {
-  const foreign = (code: string) => Object.assign(new Error("foreign realm"), { code });
+  /** An error of another JavaScript realm: it has that realm's Error, not this one's. */
+  const foreign = (code: string): unknown =>
+    runInNewContext('Object.assign(new Error("foreign realm"), { code })', { code });
   it.each([
     ["batch_results_not_ready", isBatchResultsNotReadyError, isBatchFailedError],
     ["batch_failed", isBatchFailedError, isBatchResultsNotReadyError],
   ] as const)("%s", (code, own, other) => {
+    expect(foreign(code) instanceof Error).toBe(false);
     expect(own(foreign(code))).toBe(true);
     expect(other(foreign(code))).toBe(false);
     expect(own(new Error(code))).toBe(false);

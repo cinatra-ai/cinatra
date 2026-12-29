@@ -146,6 +146,7 @@ describe("batch outcomes reach the usage ledger", () => {
     expect(rows()[1]?.idempotencyKey).toBe("batch:openai:batch_1:row-2");
   });
 
+  // red-first-expect: to match object { code: 'batch_not_supported'
   it("reads no result and records nothing for an adapter that declares no neutral surface", async () => {
     h.adaptersByProvider.openai = { provider: "openai", defaultModel: "m", ...h.v1 };
 
