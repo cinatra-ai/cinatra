@@ -174,8 +174,6 @@ vi.mock("../run-wait-notifier", async (orig) => ({
   dispatchAutoGateOpen: (input: unknown) => notify(input),
   dispatchAutoGateResolved: vi.fn(),
 }));
-const suggest = vi.fn<(input: unknown) => Promise<undefined>>(async () => undefined);
-vi.mock("../lifecycle-suggestion-producer-lane", () => ({ produceSuggestionsForGateTargets: (input: unknown) => suggest(input) }));
 const seal = vi.fn(async (input: { candidateMembers: Target[] }) => {
   const reused = state.epoch !== null;
   state.epoch ??= { id: "epoch", membership: input.candidateMembers };
@@ -264,7 +262,6 @@ describe("a declared gate that pins the revision is reused (cinatra#4225)", () =
     expect(emit).not.toHaveBeenCalled();
     expect(autoGates()).toHaveLength(0);
     expect(notify).not.toHaveBeenCalled();
-    expect(suggest).not.toHaveBeenCalled();
     // The automatic road's order, on the declared gate: park -> link -> mark.
     const p = state.phase;
     expect(p.indexOf(`park:${declared.gateId}:${e.eventId}`)).toBeGreaterThanOrEqual(0);
@@ -281,7 +278,6 @@ describe("a declared gate that pins the revision is reused (cinatra#4225)", () =
     expect(emit).not.toHaveBeenCalled();
     expect(autoGates()).toHaveLength(0);
     expect(notify).not.toHaveBeenCalled();
-    expect(suggest).not.toHaveBeenCalled();
     // The automatic road's order, on the per-artifact leg: park -> link -> mark.
     const p = state.phase;
     expect(p.indexOf(`park:${declared.gateId}:${e.eventId}`)).toBeGreaterThanOrEqual(0);

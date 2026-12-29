@@ -62,9 +62,7 @@ describe("computeSnapshotHash / computeInputDigest", () => {
 describe("writeProposalSnapshot — RETIRED (cinatra#2570, epic #2564 S6a)", () => {
   // The run-scoped writer no longer writes. `/api/auditor/apply` — this store's
   // only reader — was deleted with the receipt path (#2047 row 8), so the
-  // snapshot was being persisted for nobody; suggestions are now minted
-  // GATE-BOUND against the pinned revision by
-  // `lifecycle-suggestion-producer-lane`.
+  // snapshot was being persisted for nobody.
   //
   // These are the RUNTIME half of the "zero writes to
   // `auditor_proposal_snapshots` after cutover" acceptance criterion (the grep

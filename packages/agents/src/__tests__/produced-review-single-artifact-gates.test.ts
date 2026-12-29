@@ -126,8 +126,6 @@ vi.mock("../lifecycle-continuation-park-store", () => ({
 }));
 const notify = vi.fn<(input: unknown) => Promise<undefined>>(async () => undefined);
 vi.mock("../run-wait-notifier", () => ({ dispatchAutoGateOpen: (input: unknown) => notify(input), dispatchAutoGateResolved: vi.fn() }));
-const suggest = vi.fn<(input: unknown) => Promise<undefined>>(async () => undefined);
-vi.mock("../lifecycle-suggestion-producer-lane", () => ({ produceSuggestionsForGateTargets: (input: unknown) => suggest(input) }));
 const closeEpoch = vi.fn(async () => { state.phase.push("close"); state.epoch = null; });
 vi.mock("../lifecycle-repair-store", () => ({
   readRepair: vi.fn(async () => null),
@@ -179,13 +177,8 @@ describe("a sealed production opens one gate per artifact revision", () => {
       expect(phases.indexOf(`park:${gate!.gateId}:${e.eventId}`)).toBeLessThan(phases.indexOf(`link:${gate!.gateId}`));
       expect(phases.indexOf(`link:${gate!.gateId}`)).toBeLessThan(phases.indexOf(`mark:${e.eventId}`));
       expect(notify).toHaveBeenCalledWith({ runId: "run", reviewTaskId: autoReviewTaskId(e.eventId) });
-      expect(suggest).toHaveBeenCalledWith({
-        gateId: gate!.gateId, orgId: "org",
-        targets: [{ target: gate!.targets[0], kind: "artifact-blog-post-body" }],
-      });
     }
     expect(notify).toHaveBeenCalledTimes(count);
-    expect(suggest).toHaveBeenCalledTimes(count);
     expect(closeEpoch).toHaveBeenCalledTimes(1);
   });
 
@@ -207,7 +200,6 @@ describe("a sealed production opens one gate per artifact revision", () => {
     expect(state.gates.size).toBe(2);
     expect(new Set(state.events.map(e => e.continuationAddress)).size).toBe(2);
     expect(notify).toHaveBeenCalledTimes(2);
-    expect(suggest).toHaveBeenCalledTimes(2);
   });
 
   it("a frozen epoch resumes its remaining member and leaves a newly arrived revision for a successor", async () => {
@@ -287,7 +279,6 @@ describe("a sealed production opens one gate per artifact revision", () => {
       expect(gate?.targets).toEqual([target]);
       expect(e.continuationAddress).toBe(gate?.gateId);
       expect(e.status).toBe("processed");
-      expect(suggest).toHaveBeenCalledWith({ gateId: gate!.gateId, orgId: "org", targets: [{ target, kind: state.kinds[e.artifactId] }] });
     }
     expect(closeEpoch).toHaveBeenCalledTimes(2);
   });
@@ -311,7 +302,7 @@ describe("a sealed production opens one gate per artifact revision", () => {
     expect(state.gates.get(`run/${reviewTaskId}`)).toBe(historical);
     expect(state.events.every(e => e.status === "processed" && e.continuationAddress === "old-combined")).toBe(true);
     expect(park).toHaveBeenCalledTimes(2);
-    expect(notify).not.toHaveBeenCalled(); expect(suggest).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
     expect(closeEpoch).toHaveBeenCalledTimes(1);
   });
 

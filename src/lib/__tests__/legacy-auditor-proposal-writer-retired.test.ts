@@ -196,24 +196,11 @@ describe("the run-scoped auditor proposal writer is retired", () => {
     expect(route).toContain("Persistence: NONE");
   });
 
-  it("the gate-bound successor DOES have a production writer", () => {
-    const lane = files.find(
-      (f) => f.path === "packages/agents/src/lifecycle-suggestion-producer-lane.ts",
-    );
-    expect(lane).toBeDefined();
-    const store = readFileSync(
-      join(REPO_ROOT, "packages/agents/src/gate-suggestion-snapshot-store.ts"),
-      "utf8",
-    );
-    expect(store).toContain("export async function writeGateSuggestionSnapshot");
-    expect(store).toMatch(/\.insert\(gateSuggestionSnapshots\)/);
-  });
-
-  it("nothing UPDATES a frozen suggestion snapshot — the row is immutable", () => {
-    const updaters = files
-      .filter((f) => /\.(update|delete)\(\s*gateSuggestionSnapshots/.test(f.source))
+  it("nothing WRITES a gate suggestion snapshot either (cinatra#7512)", () => {
+    const writers = files
+      .filter((f) => /\.(insert|update|delete)\(\s*gateSuggestionSnapshots/.test(f.source))
       .map((f) => f.path);
-    expect(updaters).toEqual([]);
+    expect(writers).toEqual([]);
   });
 
   it("`/api/auditor/apply` — the deleted reader — is still gone", () => {

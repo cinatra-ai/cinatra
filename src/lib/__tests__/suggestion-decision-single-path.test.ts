@@ -58,10 +58,6 @@ const DECISION_RECORD_NAMES = [
   "suggestionDecisionLedger",
   "suggestion_application_outbox",
   "suggestionApplicationOutbox",
-  "markSuggestionApplied",
-  "markApplicationIntentDone",
-  "claimPendingApplicationIntents",
-  "deadLetterExhaustedApplicationIntents",
 ];
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -662,18 +658,12 @@ describe("the suggestion decision has exactly ONE path", () => {
     expect(inserters).toEqual(["packages/agents/src/artifact-review-gate-store.ts"]);
   });
 
-  it("no module UPDATEs a recorded decision — the only ledger mutation is `applied_at`", () => {
-    const updaters = files.filter((f) => /\.update\(\s*suggestionDecisionLedger/.test(f.source));
-    expect(updaters.map((f) => f.path)).toEqual([
-      "packages/agents/src/suggestion-decision-store.ts",
-    ]);
-    // ...and that one update sets exactly one column.
-    const source = updaters[0].source;
-    const sets = [...source.matchAll(/\.update\(\s*suggestionDecisionLedger\s*\)\s*\.set\(([^)]*)\)/g)];
-    expect(sets).toHaveLength(1);
-    expect(sets[0][1]).toContain("appliedAt");
-    for (const forbidden of ["decision:", "decidedBy", "decisionFingerprint", "suggestionId"]) {
-      expect(sets[0][1]).not.toContain(forbidden);
-    }
+  it("no module UPDATEs a recorded decision or an intent — nothing applies one (cinatra#7512)", () => {
+    const updaters = files
+      .filter((f) =>
+        /\.update\(\s*(suggestionDecisionLedger|suggestionApplicationOutbox)/.test(f.source),
+      )
+      .map((f) => f.path);
+    expect(updaters).toEqual([]);
   });
 });

@@ -61,8 +61,10 @@
 // applied result legitimately surfaces the remainder — convergent, not
 // oscillating.
 //
-// PURE (no DB, no LLM, no I/O, no server-only import) — the store-writing half
-// is `packages/agents/src/lifecycle-suggestion-producer-lane.ts`.
+// PURE (no DB, no LLM, no I/O, no server-only import). NOTHING STORES ITS RESULT
+// (cinatra#7512): the one caller is the automatic check of a waived review
+// (`packages/agents/src/review-waiver-store.ts`), which asks only whether the
+// rules find anything.
 // ---------------------------------------------------------------------------
 
 import { createHash } from "node:crypto";
@@ -229,42 +231,16 @@ export function snapshotSuggestions(
     : payload.suggestions;
 }
 
-/**
- * The snapshot's per-target halves, single-target rows included (as a
- * one-element list) so a caller drawing chips per target has one shape to read.
- * A v1 row names no kind and no projector, because neither was recorded when it
- * was written — reported as the empty string and null rather than guessed.
- */
-export function snapshotTargetPayloads(
-  payload: GateSuggestionSnapshotPayload,
-): GateSuggestionTargetPayload[] {
-  if (isMultiTargetSnapshotPayload(payload)) return payload.targets;
-  return [
-    {
-      target: payload.target,
-      kind: "",
-      projectorId: null,
-      provenance: payload.provenance,
-      suggestions: payload.suggestions,
-    },
-  ];
-}
-
 export interface BuildGateSuggestionsInput {
   target: CoreAnalysisTarget;
   projection: CoreAnalysisProjection;
   authzDecision: CoreAnalysisAuthzDecision;
   laneId?: string;
-  /** Folded into every derived suggestion id. Empty (the default) derives ids
-   *  exactly as they were derived before the multi-target build existed. */
-  idScope?: string;
 }
 
 export interface BuildGateSuggestionsResult {
   suggestions: ProducedSuggestion[];
   provenance: CoreAnalysisProvenance;
-  /** ALWAYS the single-target shape. The multi-target build is
-   *  `buildMultiTargetGateSuggestions`, which composes this one per target. */
   payload: GateSuggestionSnapshotPayloadV1;
 }
 
@@ -364,20 +340,8 @@ function suggestionId(
   digest: string,
   op: ProducedSuggestion["op"],
   pointer: string,
-  /** An extra scope folded into the material. The multi-target build passes the
-   *  target's own (artifact, revision) so two targets whose projections happen
-   *  to be IDENTICAL do not mint one id twice — a duplicate id makes "which one
-   *  was accepted" unanswerable, which is exactly what the reader refuses. */
-  scope = "",
 ): string {
-  // AN EMPTY SCOPE CHANGES NOTHING. A single-target derivation must hash exactly
-  // as it did before this parameter existed, or every snapshot already stored
-  // stops matching a re-derivation and an idempotent re-write turns into
-  // `already-bound` on a gate a reviewer is holding.
-  const material =
-    scope === ""
-      ? [laneId, digest, op, pointer].join("\u0000")
-      : [laneId, digest, op, pointer, scope].join("\u0000");
+  const material = [laneId, digest, op, pointer].join("\u0000");
   return `sug_${createHash("sha256").update(material).digest("hex").slice(0, 24)}`;
 }
 
@@ -459,7 +423,6 @@ export function buildGateSuggestions(
           laneId,
           digest,
           fullyDisclosed,
-          input.idScope ?? "",
         );
 
   const truncated = suggestions.length > MAX_GATE_SUGGESTIONS;
@@ -484,97 +447,12 @@ export function buildGateSuggestions(
   };
 }
 
-/** ONE pinned target, with the kind that resolved its projector and the
- *  disclosure that projector produced. */
-export interface MultiTargetSuggestionInput {
-  target: CoreAnalysisTarget;
-  /** The artifact's own object type — the kind the host resolved by. */
-  kind: string;
-  /** The projector the kind declared, or null when it declares none. */
-  projectorId: string | null;
-  projection: CoreAnalysisProjection;
-  authzDecision: CoreAnalysisAuthzDecision;
-}
-
-export interface BuildMultiTargetGateSuggestionsResult {
-  payload: GateSuggestionSnapshotPayloadV2;
-  /** Every suggestion across every target, in the payload's own order. */
-  suggestions: ProducedSuggestion[];
-}
-
-/**
- * Build the MULTI-TARGET snapshot payload — one payload per pinned target,
- * produced by each target's own kind projector (enabler 0.15).
- *
- * A target whose kind declares no projector still gets an entry: its
- * `projectorId` is null and its `suggestions` are empty, which is the plan's
- * "a kind without one yields no suggestions, recorded as such". Recording the
- * absence is the point — a gate with no chips for one of its targets must be
- * readable as "that kind has no projector" and never as "the producer never
- * ran".
- *
- * THE BOUND IS ON THE SNAPSHOT, not per target: `MAX_GATE_SUGGESTIONS` counts
- * what the reviewer is handed, and the truncation is recorded once. Targets are
- * filled in order, so a truncated snapshot is a prefix of the same list a
- * reviewer would otherwise have seen, never a reshuffle.
- */
-export function buildMultiTargetGateSuggestions(input: {
-  targets: readonly MultiTargetSuggestionInput[];
-  laneId?: string;
-}): BuildMultiTargetGateSuggestionsResult {
-  const laneId = input.laneId ?? SUGGESTION_PRODUCER_LANE_ID;
-  const targets: GateSuggestionTargetPayload[] = [];
-  let budget = MAX_GATE_SUGGESTIONS;
-  let truncated = false;
-
-  for (const entry of input.targets) {
-    const built = buildGateSuggestions({
-      target: entry.target,
-      projection: entry.projection,
-      authzDecision: entry.authzDecision,
-      laneId,
-      // Two targets whose disclosed projections are identical would otherwise
-      // derive one id twice, and a duplicated id makes "which one was accepted"
-      // unanswerable — the reader refuses such a payload outright.
-      idScope: `${entry.target.artifactId}\u0000${entry.target.representationRevisionId}`,
-    });
-    // A kind with NO projector proposes nothing, whatever it was disclosed.
-    const produced = entry.projectorId === null ? [] : built.suggestions;
-    const kept = produced.slice(0, Math.max(0, budget));
-    if (kept.length < produced.length) truncated = true;
-    budget -= kept.length;
-    targets.push({
-      target: {
-        artifactId: entry.target.artifactId,
-        representationRevisionId: entry.target.representationRevisionId,
-      },
-      kind: entry.kind,
-      projectorId: entry.projectorId,
-      provenance: built.provenance,
-      suggestions: kept,
-    });
-  }
-
-  const unhashed: Omit<GateSuggestionSnapshotPayloadV2, "snapshotHash"> = {
-    schemaVersion: GATE_SUGGESTION_SNAPSHOT_SCHEMA_VERSION_MULTI_TARGET,
-    laneId,
-    targets,
-    truncated,
-  };
-  const payload: GateSuggestionSnapshotPayloadV2 = {
-    ...unhashed,
-    snapshotHash: gateSuggestionSnapshotHash(unhashed),
-  };
-  return { payload, suggestions: targets.flatMap((t) => t.suggestions) };
-}
-
 function deriveSuggestions(
   included: Readonly<Record<string, string>>,
   includedFields: readonly string[],
   laneId: string,
   digest: string,
   fullyDisclosed: boolean,
-  scope = "",
 ): ProducedSuggestion[] {
   // 1. Parse every disclosed path once, dropping the ones no patch may address.
   const fields: DisclosedField[] = [];
@@ -633,7 +511,7 @@ function deriveSuggestions(
     const member = group[0]!.member!;
     const pointer = toPointer([...member.prefixSegments, String(member.index)]);
     removes.push({
-      id: suggestionId(laneId, digest, "remove", pointer, scope),
+      id: suggestionId(laneId, digest, "remove", pointer),
       fieldPath: pointer,
       op: "remove",
       message: MESSAGE_REMOVE,
@@ -664,7 +542,7 @@ function deriveSuggestions(
         if (restSegments.some((s) => s === "" || FORBIDDEN_SEGMENT.test(s))) continue;
         const pointer = toPointer([...prefix.segments, String(index), ...restSegments]);
         adds.push({
-          id: suggestionId(laneId, digest, "add", pointer, scope),
+          id: suggestionId(laneId, digest, "add", pointer),
           fieldPath: pointer,
           op: "add",
           value: "",
@@ -682,7 +560,7 @@ function deriveSuggestions(
     if (canonical === f.value) continue;
     if (canonical.length > MAX_SUGGESTION_VALUE_CHARS) continue;
     replaces.push({
-      id: suggestionId(laneId, digest, "replace", f.pointer, scope),
+      id: suggestionId(laneId, digest, "replace", f.pointer),
       fieldPath: f.pointer,
       op: "replace",
       value: canonical,
