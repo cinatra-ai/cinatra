@@ -33,6 +33,7 @@ async function edit(text: string, over: Partial<EditAndResendDeps> = {}, message
   ] as Message[];
   const streamResponse = vi.fn(async () => {});
   const tagAssistants = vi.fn();
+  const showWaitingFor = vi.fn();
   await editAndResend(
     {
       messages: transcript,
@@ -57,12 +58,13 @@ async function edit(text: string, over: Partial<EditAndResendDeps> = {}, message
       streamResponse,
       chatTurnContainer: () => CONTAINER,
       tagAssistants,
+      showWaitingFor,
       ...over,
     } as EditAndResendDeps,
     messageId,
     text,
   );
-  return { streamResponse, tagAssistants, transcript };
+  return { streamResponse, tagAssistants, showWaitingFor, transcript };
 }
 
 beforeEach(() => {
@@ -105,16 +107,18 @@ describe.each([false, true])("an edited message (Slack layout: %s)", (isSlackMod
     resolveMessageRouting.mockResolvedValue({
       shouldCallLlm: false, activeHandle: "acme", externalMentions: [mention("acme")],
     });
-    const { streamResponse, tagAssistants, transcript } = await edit("again", { isSlackMode });
+    const { streamResponse, tagAssistants, showWaitingFor, transcript } = await edit("again", { isSlackMode });
     expect(streamResponse).not.toHaveBeenCalled();
     expect(tagAssistants).toHaveBeenCalledWith(["id-acme"]);
+    expect(showWaitingFor).toHaveBeenCalledWith("acme");
     expect(transcript.at(-1)?.mentionState).toEqual({ "id-acme": "pending" });
   });
 
   it("gets no answer while the assistant of the chat is paused", async () => {
     resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
-    const { streamResponse } = await edit("again", { isSlackMode });
+    const { streamResponse, showWaitingFor } = await edit("again", { isSlackMode });
     expect(streamResponse).not.toHaveBeenCalled();
+    expect(showWaitingFor).not.toHaveBeenCalled();
   });
 
   it("gets no answer and says so when the question fails while somebody is paused", async () => {

@@ -78,6 +78,7 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     assistantHandleMap: new Map(),
     chatTurnContainer: () => ({ assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null }),
     tagAssistants: () => {},
+    showWaitingFor: () => {},
     streamResponse: async () => {},
     ...over,
   };

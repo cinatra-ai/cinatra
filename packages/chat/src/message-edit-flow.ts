@@ -97,6 +97,8 @@ export type EditAndResendDeps = {
   chatTurnContainer: (threadId: string | null) => ChatTurnContainer;
   /** Record assistants that take part from now on, as a sent message does. */
   tagAssistants: (assistantUserIds: string[]) => void;
+  /** Show that an outside assistant is waited for, as after a sent message. */
+  showWaitingFor: (handle: string) => void;
   userId?: string;
   /** `contextMessages` is what the MODEL is asked to answer, which for this
    *  flow is NOT the transcript it persists: the payload carries what arrived
@@ -390,7 +392,8 @@ export async function editAndResend(
     deps.tagAssistants(collectNewlyTaggedIds(routed.externalMentions));
     setMessages((prev) => attachRoutingMentionsToMessage(prev, editedMessage.id, routed));
     const plan = resolveDispatchPlan(routed, handle);
-    // Nobody is asked, or an outside assistant, which reads the message by itself.
+    // An outside assistant reads the message by itself.
+    if (plan.kind === "wait-external") deps.showWaitingFor(plan.handle);
     if (plan.kind !== "stream") return;
     endpoint = plan.endpoint;
     authorUserId = plan.authorUserId;

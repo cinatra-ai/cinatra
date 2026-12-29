@@ -22,7 +22,7 @@ import type { WidgetPrincipal } from "@/lib/assistant-runtime/widget-principal";
 import { WIDGET_BROKER_ROUTE_PATH } from "@/lib/widget-broker-route";
 import { WIDGET_LIFECYCLE_READ_SCOPE } from "@/lib/widget-lifecycle-scope";
 import { resolveAssistantWidgetBinding, listAssistantWidgetBindings } from "@/lib/assistant-widget-handles";
-import { assistantForTurn } from "@/lib/assistant-for-turn";
+import { assistantForTurn, homeOfStoredChat } from "@/lib/assistant-for-turn";
 import {
   isSelectedAssistantVisible,
   sessionSelectorCaller,
@@ -778,6 +778,10 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // default — the same container an unbound row already lives in for the
   // client's own URL builder and for #2649's alias, so behaviour is unchanged
   // for every caller that does not assert one.
+  //
+  // A chat that is STORED with an assistant keeps that home, whatever this caller
+  // may use today. There the assertion binds nothing, so it does not refuse a turn
+  // that names who answers (cinatra#7877): the named one is checked below.
   const resolvedContainer = await resolveChatContainerForCurrentActor(
     parsed.data.chatContainer
       ? {
@@ -786,10 +790,14 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         }
       : null,
   );
-  if (!resolvedContainer.ok) {
+  const container = resolvedContainer.ok
+    ? resolvedContainer.container
+    : parsed.data.assistant !== undefined
+      ? homeOfStoredChat(threadId)
+      : null;
+  if (!container) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
-  const container = resolvedContainer.container;
 
   // cinatra#2094 F10 — THE EXACT-BINDING FAILURE HAS TO NAME THE PROVIDER HERE.
   //

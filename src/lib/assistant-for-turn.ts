@@ -3,7 +3,7 @@ import "server-only";
 // answer for everything on the server that starts such a turn.
 
 import { findVisibleAssistantByPackage, sessionSelectorCaller } from "@/lib/assistant-selector-audience";
-import { getAssistantThread } from "@/lib/assistant-thread-store";
+import { getAssistantThread, type ThreadContainer } from "@/lib/assistant-thread-store";
 import { CINATRA_SELECTOR, ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
 
 /**
@@ -32,4 +32,12 @@ export async function assistantForTurn(input: {
   if (ownPackage === null) return { handle: undefined };
   const own = await findVisibleAssistantByPackage(ownPackage, sessionSelectorCaller(userId, sessionOrgId, platformRole));
   return own && { handle: own.handle };
+}
+
+/** The assistant that a chat is stored with, or null while it has none. */
+export function homeOfStoredChat(threadId: string): ThreadContainer | null {
+  const thread = getAssistantThread(threadId);
+  return thread?.assistantPackage
+    ? { assistantPackage: thread.assistantPackage, instanceId: thread.instanceId }
+    : null;
 }

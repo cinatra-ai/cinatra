@@ -217,6 +217,26 @@ describe("the page in the chat of another assistant", () => {
     expect(drives).toHaveLength(1);
     expect(drives[0]).toMatchObject({ assistant: "cinatra" });
   });
+
+  it("shows after an edit that it waits for an outside assistant, and stops when the time is over", async () => {
+    // red-first-expect: to be null
+    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, activeHandle: "acme", externalMentions: [mention("acme")] });
+    const view = await mount(THREAD, [{ id: "u1", role: "user", content: "what is new?" }]);
+    fireEvent.click(await waitFor(() => view.getByTitle("Edit message")));
+    const draft = await waitFor(() => view.container.querySelector("textarea") ?? Promise.reject(new Error("no field")));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.change(draft, { target: { value: "what is new today?" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(view.queryByText("Waiting for @acme...")).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
+    });
+    expect(view.queryByText("Waiting for @acme...")).toBeNull();
+    expect(drives).toHaveLength(0);
+  });
 });
 
 describe("the page goes on by itself after a form was saved", () => {

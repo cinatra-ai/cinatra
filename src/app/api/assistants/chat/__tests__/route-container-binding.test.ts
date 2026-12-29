@@ -417,6 +417,33 @@ describe("the assistant that answers a turn", () => {
     expect(answeredBy()).toBe("au-helper");
   });
 
+  // The page sends the home of the chat with every turn, also when this person
+  // cannot use that assistant any more.
+  it("is Cinatra when it is named in a stored chat whose own assistant is not available any more", async () => {
+    // red-first-expect: expected 404 to be 200
+    stored({ assistantPackage: LOCAL });
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);
+    const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL }, assistant: "cinatra" });
+    expect(res.status).toBe(200);
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["nobody is named in that chat", { assistantPackage: LOCAL }, {}],
+    ["the stored chat has no assistant yet", {}, { assistant: "cinatra" }],
+    ["the chat is new", null, { assistant: "cinatra" }],
+  ])("is nobody when the chat asserts an assistant that is not available and %s", async (_when, over, named) => {
+    if (over) stored(over);
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);
+    const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL }, ...named });
+    expect(res.status).toBe(404);
+    expect(runChatTurn).not.toHaveBeenCalled();
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(createAssistantThread).not.toHaveBeenCalled();
+  });
+
   it("is nobody when the assistant of the chat is not available: the turn is refused", async () => {
     stored({ assistantPackage: LOCAL });
     readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);

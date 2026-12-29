@@ -790,13 +790,19 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         activeAssistantHandle,
         setActiveAssistantHandle,
         taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
-        chatTurnContainer, tagAssistants,
+        chatTurnContainer, tagAssistants, showWaitingFor,
       },
       messageId,
       newContent,
     );
   }
 
+  /** The sign that an outside assistant is waited for: until an answer arrives, or for the time after which `onSilence` runs. */
+  function showWaitingFor(handle: string, onSilence?: () => void) {
+    setPendingExternalHandle(handle);
+    if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
+    externalReplyTimerRef.current = window.setTimeout(() => { externalReplyTimerRef.current = null; onSilence?.(); setPendingExternalHandle(null); }, EXTERNAL_TAKEOVER_MS);
+  }
   const tagAssistants = (ids: string[]) => { if (ids.length > 0) setTaggedAssistantUserIds((prev) => Array.from(new Set([...prev, ...ids]))); };
 
   async function sendMessage(text: string) {
@@ -997,23 +1003,16 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     const plan = resolveDispatchPlan(routing, nextActiveHandle);
 
-    if (plan.kind === "none") {
-      // Broadcast fired to external assistants but Cinatra is paused — nothing more to do locally.
-      return;
-    }
+    if (plan.kind === "none") return; // Broadcast fired to external assistants but Cinatra is paused — nothing more to do locally.
 
     if (plan.kind === "wait-external") {
       // Only external assistants are active — show waiting indicator.
-      setPendingExternalHandle(plan.handle);
-      if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
-      externalReplyTimerRef.current = window.setTimeout(() => {
-        externalReplyTimerRef.current = null;
+      showWaitingFor(plan.handle, () => {
         // Cinatra takeover — launch the stream FIRST so beginStream() registers the
         // abort controller in the same render batch that clears pendingExternalHandle
         // (removes the visible gap before the cinatra thinking indicator).
         if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, "cinatra", undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
-        setPendingExternalHandle(null);
-      }, EXTERNAL_TAKEOVER_MS);
+      });
       return;
     }
 
