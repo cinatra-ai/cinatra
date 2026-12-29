@@ -31,14 +31,6 @@ export type ExtensionCoOwnerRow = {
   grantedAt: Date;
 };
 
-export type ExtensionAccessPolicyRow = {
-  resourceKind: ExtensionKind;
-  resourceId: string;
-  policy: AgentAuthPolicy;
-  installedByUserId: string | null;
-  updatedAt: Date;
-};
-
 // ---------------------------------------------------------------------------
 // Reads
 // ---------------------------------------------------------------------------
