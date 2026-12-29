@@ -231,6 +231,10 @@ export type RunChatTurnArgs = {
    *  provider: no further model step and no further tool that core runs. A tool
    *  that already runs is finished first. */
   stopSignal?: AbortSignal;
+  /** Called after the model was asked, once no further step and no further tool
+   *  can start, before the record of the turn is stored. An `error` frame does not
+   *  say that: an adapter may read on after it. */
+  onAnswerEnded?: () => void;
   /**
    * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
    * `assistant` injection intent's subject. Absent ⇒ the runtime uses the
@@ -1957,6 +1961,7 @@ export async function runAssistantTurn(
     const classified = classifyAssistantRuntimeError(error);
     send("error", { message: classified.message, code: classified.code });
   } finally {
+    args.onAnswerEnded?.();
     // Commit ONLY when a provider request demonstrably carried these skills: a
     // step began AND the provider PRODUCED something. Anything that failed
     // before egress — adapter resolution, MCP/execution injection, attachment

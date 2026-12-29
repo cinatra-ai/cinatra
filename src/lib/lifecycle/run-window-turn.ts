@@ -611,7 +611,9 @@ async function answerInWindow(
         turnId: messageId,
         runId: `run-window:${input.runId}`,
       },
-      ...(stop ? { stopSignal: stop.signal } : {}),
+      // A stop that comes after the end finds no answer, also while the runtime
+      // still stores its record.
+      ...(stop ? { stopSignal: stop.signal, onAnswerEnded: stop.close } : {}),
       // W5a's claim, bounded and then passed through. The runtime re-resolves
       // it under this person's access and mints the single-use grant, or does
       // not; nothing here concludes anything from it.
@@ -656,9 +658,8 @@ async function answerInWindow(
     // The raw fault stays server-side; the window shows the platform's own line.
     runtimeError = runtimeError ?? "the assistant turn failed";
   }
-  const stopped = stop?.signal.aborted ?? false;
-  // The answer is what it is from here; a later stop finds none.
   stop?.close();
+  const stopped = stop?.signal.aborted ?? false;
 
   const answer = composeWindowAnswer({
     text, toolLess, platformToolsUnavailable, runtimeError, platformSentence, stopped,
