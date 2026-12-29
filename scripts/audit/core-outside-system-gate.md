@@ -119,7 +119,6 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 | File | Name | Issue |
 |---|---|---|
 | `packages/llm/src/tools/anthropic-custom-skills-client.ts` | `ANTHROPIC_API_BASE` (five calls) | cinatra#5117 |
-| `packages/metric-cost-api/src/litellm-sync.ts` | `LITELLM_PRICES_URL` | cinatra#5066 |
 | `src/app/configuration/mcp/llm-access/test/route.ts` | `endpoint` (the key check of one LLM vendor; stage 3) | cinatra#5114 |
 
 ### Next stage / stated limits of the host rule
@@ -371,8 +370,7 @@ for a direct literal or template. An unlisted finding fails. Each entry in
 `project-tooling-calls` needs a reason. Both allowed and recorded entries
 must match a finding. Duplicate and overlapping keys fail.
 
-The recorded call is `fetch(url, …)` in `scripts/vendor-anthropic-skills.mjs`
-(cinatra#5320). Its template head starts with `https://codeload.github.com/`.
+No call is recorded.
 
 ### What the script rule skips
 

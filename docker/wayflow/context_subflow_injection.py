@@ -25,9 +25,10 @@ that already carries the token is untouched.
 Fail posture (converged with Codex, 2026-07-10):
   - absent / null / empty ``contextSlots`` → no-op;
   - PRESENT-but-malformed declaration → ``ContextInjectionError`` → the
-    agent's mount fails loudly (recorded in /.health failed_agents). The
-    declaration is executable loader input here, not a read-only discovery
-    hint, so the TS reader's fail-quiet [] posture does NOT apply;
+    agent's mount fails loudly (recorded in /.health failed_agents). Core's
+    reader and the package check refuse the same lists, except: how a slotId
+    is spelled (an empty one included), and one declared twice, are judged
+    here alone; a count beyond JavaScript's safe whole numbers there alone;
   - any error injecting a VALID declaration (id collision anywhere in the
     document, missing/ambiguous owner package, unsupported definition shape,
     no start successors, consumer ambiguity, zero consumers) → mount error.
@@ -54,8 +55,9 @@ LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-"
 _SLOT_TOKEN = "__SLOT__"
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "context_subflow_template.json"
 
-_SELECTION_MODES = {"interactive", "autonomous"}
-_RESOLUTION_MODES = {"override", "accumulate"}
+# Tuples: a mode that is a list or an object is no member, where a set would raise.
+_SELECTION_MODES = ("interactive", "autonomous")
+_RESOLUTION_MODES = ("override", "accumulate")
 _ALLOWED_SLOT_KEYS = {
     "slotId",
     "acceptedArtifactExtensions",
@@ -198,7 +200,7 @@ def _injected_component_ids(slot_id: str) -> List[str]:
 
 # ---------------------------------------------------------------------------
 # Declaration reading (STRICT — executable loader input, mirrors the TS
-# reader's schema but fails LOUD instead of quiet).
+# reader's rules; both refuse a wrong list).
 # ---------------------------------------------------------------------------
 
 
@@ -235,9 +237,9 @@ def _is_integral_number(value: Any) -> bool:
 def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
     """Strictly validate a PRESENT contextSlots value.
 
-    Mirrors packages/extensions/src/agent-context-slots-reader.ts
-    (strict keys, enum modes, minItems<=maxItems) plus loader-level
-    duplicate-slotId rejection. Raises ContextInjectionError on ANY
+    The same rules as packages/extensions/check/src/context-slots.mjs (tested
+    on one table), and two that only the loader has: how a slotId is spelled,
+    and none twice. Raises ContextInjectionError on ANY
     malformation — a present declaration is executable input.
     """
     if not isinstance(raw, list):
@@ -266,7 +268,7 @@ def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
             or not all(isinstance(e, str) and e for e in exts)
         ):
             raise ContextInjectionError(
-                f"{loc}: acceptedArtifactExtensions must be a non-empty "
+                f"{loc} ({slot_id!r}): acceptedArtifactExtensions must be a non-empty "
                 "array of non-empty strings"
             )
         if entry.get("selectionMode") not in _SELECTION_MODES:
@@ -293,6 +295,14 @@ def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
             and min_items > max_items
         ):
             raise ContextInjectionError(f"{loc}: minItems must be <= maxItems")
+        if (
+            entry["resolutionMode"] == "override"
+            and _is_integral_number(min_items)
+            and min_items > 1
+        ):
+            raise ContextInjectionError(
+                f"{loc}: minItems must be 0 or 1 when resolutionMode is override"
+            )
         if "readableOnly" in entry and not isinstance(
             entry["readableOnly"], bool
         ):

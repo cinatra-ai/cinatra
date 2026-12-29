@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.mjs",
     "./rules": "./src/conformance-rules.mjs",
+    "./submission": "./src/submission-rules.mjs",
     "./tarball": "./src/read-tarball.mjs",
     "./assistant-declaration": "./src/assistant-declaration.mjs"
   },

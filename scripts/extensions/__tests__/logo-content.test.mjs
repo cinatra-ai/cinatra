@@ -102,7 +102,6 @@ This package lets a workspace store a short report and open it again later. Each
 const OF_KIND = {
   agent: { files: { "cinatra/oas.json": '{ "component_type": "Flow" }' } },
   connector: {
-    cinatra: { sdkAbiRange: "^2" },
     files: { "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }), "src/index.ts": "export const made = 1;\n" },
   },
   artifact: { cinatra: { artifact: { accepts: { dashboard: true } } }, files: {} },
@@ -113,7 +112,7 @@ const packageOf = (logo, { kind = "connector", declared = `./${FILE}` } = {}) =>
   "README.md": README,
   "package.json": JSON.stringify({
     name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "assets", "skills"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind, ...OF_KIND[kind].cinatra, ...(declared ? { logo: declared } : {}) },
+    cinatra: { apiVersion: "cinatra.ai/v1", kind, ...(kind === "artifact" ? {} : { sdkAbiRange: "^2" }), ...OF_KIND[kind].cinatra, ...(declared ? { logo: declared } : {}) },
   }),
   ...OF_KIND[kind].files,
   [FILE]: logo,

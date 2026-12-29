@@ -185,4 +185,10 @@ describe("the frame's verified step", () => {
       'delegatedPublishDecisionId: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedPublishDecisionId : undefined,');
     expect(frameLiteral()).toContain("verifiedPublishDecisionId: runContext.publishDecisionId,");
   });
+
+  it("the transport hands the actor's step call id to the resolver and puts the resolved one on the frame", () => {
+    expect(resolverCall()).toContain(
+      'delegatedStepCallId: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedStepCallId : undefined,');
+    expect(frameLiteral()).toContain("verifiedStepCallId: runContext.stepCallId,");
+  });
 });
