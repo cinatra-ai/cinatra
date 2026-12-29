@@ -31,7 +31,7 @@ import {
   recordAndAutoApproveOwnershipGrants,
 } from "@/lib/extension-capability-ownership-grants";
 
-const PKG = "@cinatra-ai/wordpress-mcp-connector";
+const PKG = "@example/wordpress-mcp-connector";
 const OTHER = "@cinatra-ai/squatter-connector";
 const SLUG = "wordpress-runtime-editor";
 const TOKEN_KEY = "wordpress_widget_auth";
@@ -48,7 +48,7 @@ function makeCanon(overrides?: Partial<WidgetStreamMetadataCanonV2>): WidgetStre
     packageName: PKG,
     moduleExportKey: "./widget-chat-tool",
     factory: "createWordPressWidgetChatTool",
-    relayAgentPackage: "@cinatra-ai/wordpress-agent",
+    relayAgentPackage: "@example/wordpress-agent",
     skillCapability: `widget-chat.${SLUG}`,
     contextFields: [
       { key: "href", maxLength: 500 },
@@ -366,7 +366,7 @@ describe("canonical JSON + bindingHashV2", () => {
       ),
     ).not.toBe(base);
     expect(
-      computeWidgetStreamBindingHashV2(makeCanon({ relayAgentPackage: "@cinatra-ai/wordpress-agent-2" })),
+      computeWidgetStreamBindingHashV2(makeCanon({ relayAgentPackage: "@example/wordpress-agent-2" })),
     ).not.toBe(base);
     expect(computeWidgetStreamBindingHashV2(makeCanon({ factory: "createOtherFactory" }))).not.toBe(base);
   });
@@ -483,7 +483,7 @@ describe("readWidgetStreamMetadataClaimsFromStore", () => {
       label: "WordPress",
       subjectNoun: "post",
       skillCapability: `widget-chat.${SLUG}`,
-      relayAgentPackage: "@cinatra-ai/wordpress-agent",
+      relayAgentPackage: "@example/wordpress-agent",
       factory: "createWordPressWidgetChatTool",
       contextFields: [
         { key: "instanceId", maxLength: 64 },

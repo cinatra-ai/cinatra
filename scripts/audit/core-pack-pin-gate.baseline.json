@@ -15,8 +15,11 @@
       "src/app/artifacts/[id]/__tests__/markdown-display-tabs-at-the-pin.test.tsx",
       "src/app/lifecycle/review-island/__tests__/json-value-tree-scroll.test.tsx",
       "src/lib/__tests__/connection-identity-seam.test.ts",
+      "src/lib/__tests__/connection-use-gate.test.ts",
       "src/lib/__tests__/connector-client-providers.test.ts",
       "src/lib/__tests__/connector-dispatch-route.test.ts",
+      "src/lib/__tests__/connector-instance-invoker-chat-actor.test.ts",
+      "src/lib/__tests__/connectors-registry-installed.test.ts",
       "src/lib/__tests__/extension-capability-surfaces-ops.test.ts",
       "src/lib/__tests__/extension-host-context-reserved-system-capabilities.test.ts",
       "src/lib/__tests__/extension-roles.test.ts",
@@ -28,9 +31,14 @@
       "src/lib/__tests__/widget-auth-provider.test.ts",
       "src/lib/artifacts/__tests__/activated-artifact-renderer-binding.test.ts",
       "src/lib/artifacts/__tests__/artifact-kind-label.test.ts",
+      "src/lib/artifacts/__tests__/artifact-pack-label-surfaces-3527.test.tsx",
       "src/lib/artifacts/__tests__/artifact-review-preparation.test.ts",
+      "src/lib/artifacts/__tests__/installed-type-picker.test.ts",
+      "src/lib/artifacts/__tests__/system-artifact-renderer-registrar.test.ts",
       "src/lib/artifacts/__tests__/text-display-claims-plain-text.test.ts",
-      "src/lib/assistant-runtime/__tests__/chat-mcp-capability-gating.test.ts"
+      "src/lib/artifacts/__tests__/type-definitions-inventory.test.ts",
+      "src/lib/assistant-runtime/__tests__/chat-mcp-capability-gating.test.ts",
+      "src/lib/lifecycle/__tests__/lifecycle-target-headers.test.ts"
     ],
     "It reads the files of the pinned pack.": [
       "packages/agents/src/__tests__/context-restoration-oas.test.ts",
@@ -91,7 +99,12 @@
       "packages/extensions/src/__tests__/connector-pins-4248.test.ts",
       "packages/extensions/src/__tests__/dev-extensions-lock.test.ts",
       "packages/extensions/src/__tests__/naming-conformance.test.ts",
-      "packages/extensions/src/__tests__/registry.test.ts"
+      "packages/extensions/src/__tests__/registry.test.ts",
+      "src/lib/__tests__/dev-screenshot-fixture.test.ts",
+      "src/lib/__tests__/dev-screenshot-producer.test.ts",
+      "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts",
+      "src/lib/__tests__/integration/seed-v64-canonical-adopt.test.ts",
+      "src/lib/dashboards/__tests__/dashboard-artifact-surface.test.ts"
     ]
   },
   "files": {
@@ -602,11 +615,6 @@
       "@cinatra-ai/google-calendar-connector": 2,
       "@cinatra-ai/google-oauth-connector": 3
     },
-    "src/lib/__tests__/connector-access-config-host.test.ts": {
-      "@cinatra-ai/anthropic-connector": 1,
-      "@cinatra-ai/github-connector": 4,
-      "@cinatra-ai/openai-connector": 1
-    },
     "src/lib/__tests__/connector-client-providers.test.ts": {
       "@cinatra-ai/drupal-mcp-connector": 1,
       "@cinatra-ai/github-connector": 1,
@@ -619,9 +627,6 @@
     },
     "src/lib/__tests__/connector-instance-invoker-chat-actor.test.ts": {
       "@cinatra-ai/drupal-mcp-connector": 1,
-      "@cinatra-ai/wordpress-mcp-connector": 1
-    },
-    "src/lib/__tests__/connector-instance-write-authority.test.ts": {
       "@cinatra-ai/wordpress-mcp-connector": 1
     },
     "src/lib/__tests__/connector-inventory-list.test.ts": {
@@ -671,10 +676,6 @@
       "@cinatra-ai/blog-draft-writer-agent": 1,
       "@cinatra-ai/blog-image-generator-agent": 1,
       "@cinatra-ai/blog-pipeline-agent": 1
-    },
-    "src/lib/__tests__/extension-widget-stream-metadata-grants.test.ts": {
-      "@cinatra-ai/wordpress-agent": 2,
-      "@cinatra-ai/wordpress-mcp-connector": 1
     },
     "src/lib/__tests__/external-mcp-managed-endpoint-containment-2015.test.ts": {
       "@cinatra-ai/wordpress-mcp-connector": 1
@@ -754,25 +755,11 @@
     "src/lib/artifacts/__tests__/artifact-review-preparation.test.ts": {
       "@cinatra-ai/email-artifacts": 4
     },
-    "src/lib/artifacts/__tests__/artifact-template.test.ts": {
-      "@cinatra-ai/contract-artifact": 2,
-      "@cinatra-ai/screenshot-artifact": 2,
-      "@cinatra-ai/slide-deck-artifact": 2
-    },
     "src/lib/artifacts/__tests__/context-attestation.test.ts": {
       "@cinatra-ai/blog-pipeline-agent": 1
     },
-    "src/lib/artifacts/__tests__/context-resolver-dashboard-exclusion.integration.test.ts": {
-      "@cinatra-ai/dashboard-artifact": 2
-    },
     "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts": {
       "@cinatra-ai/brand-voice-artifact": 1
-    },
-    "src/lib/artifacts/__tests__/context-route-run-token.test.ts": {
-      "@cinatra-ai/blog-draft-writer-agent": 1
-    },
-    "src/lib/artifacts/__tests__/enabler-0-10-non-file-revision-reader.test.ts": {
-      "@cinatra-ai/dashboard-artifact": 4
     },
     "src/lib/artifacts/__tests__/installed-type-picker.test.ts": {
       "@cinatra-ai/linkedin-artifacts": 6
@@ -827,9 +814,6 @@
       "@cinatra-ai/pdf-artifact": 1,
       "@cinatra-ai/text-artifact": 1
     },
-    "src/lib/artifacts/__tests__/w3-props-byte-reference.test.ts": {
-      "@cinatra-ai/screenshot-artifact": 2
-    },
     "src/lib/assistant-runtime/__tests__/chat-mcp-capability-gating.test.ts": {
       "@cinatra-ai/gmail-connector": 1,
       "@cinatra-ai/google-calendar-connector": 1
@@ -859,9 +843,6 @@
     },
     "src/lib/lifecycle/__tests__/named-agent-start-mcp.test.ts": {
       "@cinatra-ai/contact-discovery-agent": 5
-    },
-    "src/lib/objects/__tests__/objects-outbox-cte.test.ts": {
-      "@cinatra-ai/dashboard-artifact": 2
     }
   }
 }

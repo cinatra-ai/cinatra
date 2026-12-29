@@ -3,7 +3,7 @@
  * DASHBOARD-FORM rows are excluded from attachment-hydrated context candidates.
  *
  * A dashboards-artifact twin (§D7) writes an `objects` row of the base type
- * `@cinatra-ai/dashboard-artifact:dashboard` (a registered artifact type, so the
+ * `@example/chart-board-artifact:dashboard` (a registered artifact type, so the
  * resolver's type predicate admits it) whose substance is the published
  * dashboard envelope — a `representation.form = 'dashboard'` row, NOT ingestible
  * file bytes. Such a row can never be hydrated as an LLM attachment. This suite
@@ -47,7 +47,7 @@ const TEST_SCHEMA = "cinatra_test_ctx_dashboard_excl_1896";
 const ORG = "org-1896";
 const EXT = "@example/buyer-profile-artifact";
 const DOC_TYPE = "@cinatra-ai/doc-artifact:document";
-const DASH_TYPE = "@cinatra-ai/dashboard-artifact:dashboard";
+const DASH_TYPE = "@example/chart-board-artifact:dashboard";
 
 let uniq = 0;
 const nextId = (p: string) => `${p}-${Date.now()}-${uniq++}`;
@@ -182,7 +182,7 @@ beforeAll(async () => {
       isArtifact: { accepts: { dashboard: {} } },
       dispositions: { projection: "artifact-safe" },
     } as never,
-    "@cinatra-ai/dashboard-artifact",
+    "@example/chart-board-artifact",
   );
 });
 
