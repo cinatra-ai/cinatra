@@ -78,11 +78,12 @@ const composeProfiles = (text) =>
 // prints: its words in any quotes, and where they go if that is not the screen.
 const PRINTED_BLOCK = /^[ \t]*cat(?:[ \t]*>&2)?[ \t]*<<-?[ \t]*(["']?)(\w+)\1(?:[ \t]*>&2)?[ \t]*\n[\s\S]*?^[ \t]*\2[ \t]*$/gm;
 const MESSAGE =
-  /(?<=(?:^|[;&|(){]|\b(?:then|do|else))\s*)(?:info|warn|error|prompt|echo|printf)\b((?:[ \t]+|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\.|[^\s"'\\;&|<>()])*)([ \t]*1?>>?[ \t]*(?![&>]|"?\/dev\/)\S+|\|(?!\|))?/gm;
+  /(?<=(?:^|[;&|(){]|\b(?:then|do|else))(?:\s|>&2)*)(?<!\$\([^)\n]*)(?:info|warn|error|prompt|echo|printf)\b((?:[ \t]+|>&2|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\.|[^\s"'\\;&|<>()])*)([ \t]*1?>>?[ \t]*(?![&>]|"?\/dev\/)\S+|\|(?!\|))?/gm;
 
 // What the lines of a shell script do: without its comments, with continued
 // lines joined, and without the messages it prints. A command inside a message
-// runs, so it stays; so does text that goes to a file or to another command.
+// runs, so it stays; so does text that `$( )` hands back, or that goes to a file
+// or to another command.
 const shellCommands = (text) =>
   text
     .replace(PRINTED_BLOCK, "")
@@ -97,10 +98,18 @@ const startedAndAwaited = (text) => {
   const commands = shellCommands(text);
   return [
     ...[...commands.matchAll(/--profile[=\s]+["']?([\w.-]+)/g)].map((m) => m[1]),
-    ...[...commands.matchAll(/\bCOMPOSE_PROFILES=["']?([\w.,-]+)/g)].flatMap((m) => m[1].split(",")),
+    ...[...commands.matchAll(/\bCOMPOSE_PROFILES=["']?([\w.,:${}-]+)/g)].flatMap((m) => m[1].split(",")),
     ...[...commands.matchAll(/\bwait_for_app\s+["']?([\w.-]+)/g)].map((m) => m[1].toLowerCase()),
   ];
 };
+
+// The names and the images of a compose file, however they are written.
+const composeNames = (text) => {
+  const { services, volumes } = parse(text);
+  return [...Object.keys(services ?? {}), ...Object.keys(volumes ?? {})];
+};
+const composeImages = (text) => Object.values(parse(text)?.services ?? {}).map((service) => service?.image ?? "");
+const demoImages = (images) => images.filter((image) => /(^|\/)(makeplane|twentycrm)\//.test(image));
 
 // The names Plane and Twenty had among core's services and volumes: they begin
 // with the app's name. A name that only holds the word ("control-plane") is not theirs.
@@ -108,15 +117,15 @@ const demoNames = (names) => names.filter((name) => /^(cinatra-)?(plane|twenty)(
 
 describe("Plane and Twenty are not among the services core brings up (cinatra#5374)", () => {
   it("no service of the compose file and no pin of the matrix runs one of their images", () => {
-    const services = Object.values(parseCompose(composeText).services);
     const pins = loadUpgradeMatrix().services.flatMap((s) => [s.baselinePin, ...(s.coupledAppImages ?? [])]);
-    const demo = [...services, ...pins].filter((entry) => /(^|\/)(makeplane|twentycrm)\//.test(entry?.image ?? ""));
-    expect(demo).toEqual([]);
+    const images = [...composeImages(composeText), ...pins.map((pin) => pin?.image ?? "")];
+    expect(images).toEqual(expect.arrayContaining([expect.stringContaining("neo4j")]));
+    expect(demoImages(images)).toEqual([]);
   });
 
   it("core names no service, volume or profile of theirs", () => {
-    const { services, topVolumes } = parseCompose(composeText);
-    const names = [...Object.keys(services), ...topVolumes];
+    const names = composeNames(composeText);
+    expect(names).toEqual(expect.arrayContaining(["postgres", "cinatra-postgres"]));
     expect(demoNames(names)).toEqual([]);
 
     const files = ["docker-compose.yml", "docker-compose.dev.yml", "docker-compose.exec.yml"];
@@ -124,6 +133,12 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     expect(profiles).toEqual(expect.arrayContaining(["a2a-peers", "wayflow"]));
     const named = [...profiles, ...loadUpgradeMatrix().services.map((s) => s.profile)];
     expect(named.filter((name) => ["plane", "twenty"].includes(name))).toEqual([]);
+  });
+
+  it("the names and the images are read in every way a compose file writes them", () => {
+    const text = 'services:\n  twenty-db: # demo\n    image: "twentycrm/twenty:v2"\n  api: { image: makeplane/x }\nvolumes:\n  cinatra-twenty-db: {}\n  plane: # data\n';
+    expect(composeNames(text)).toEqual(["twenty-db", "api", "cinatra-twenty-db", "plane"]);
+    expect(demoImages(composeImages(text))).toEqual(["twentycrm/twenty:v2", "makeplane/x"]);
   });
 
   it("the setup starts and awaits neither of them itself", () => {
@@ -145,6 +160,7 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
   it.each([
     ["in single quotes", "echo 'Removed --profile twenty'\n"],
     ["in several parts", "printf '%s\\n' \"up --profile twenty\" 'or --profile plane' >&2\n"],
+    ["behind its target", 'echo >&2 "Removed --profile twenty"\n>&2 echo "or --profile plane"\n'],
     ["without quotes", "echo removed --profile twenty\n"],
     ["after a condition", "if true; then warn 'no --profile twenty'; fi\n"],
     ["as a block of text", "cat <<'EOF'\nIt's up --profile twenty no more\nEOF\n"],
@@ -155,11 +171,13 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
   it.each([
     ["behind a message", "echo 'Up' && docker compose --profile twenty up\n"],
     ["inside a message", 'info "Started: $(docker compose --profile twenty up -d)"\n'],
+    ["in text handed back", 'docker compose $([ "$DEMO" = 1 ] && echo "--profile twenty") up -d\n'],
+    ["added to a list", 'COMPOSE_PROFILES="${COMPOSE_PROFILES:-},twenty" docker compose up\n'],
     ["in a line written to a file", "printf 'COMPOSE_PROFILES=twenty\\n' >> .env\n"],
     ["in a line given to another command", "echo 'COMPOSE_PROFILES=twenty' | tee -a .env\n"],
     ["in a block written to a file", "cat > .env <<'EOF'\nCOMPOSE_PROFILES=twenty\nEOF\n"],
   ])("a start next to a message is still read: %s", (_form, line) => {
-    expect(startedAndAwaited(line)).toEqual(["twenty"]);
+    expect(startedAndAwaited(line).filter((name) => /^\w+$/.test(name))).toEqual(["twenty"]);
   });
 
   it("their own names are refused, and a name that only holds the word is not", () => {
