@@ -142,6 +142,8 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
 type Attempt = {
   status: number;
   body: { success?: unknown };
+  /** How often the connection service was asked. */
+  asked: number;
   calls: Call[];
   changes: Change[];
   /** The connection service's records of the key. */
@@ -184,7 +186,7 @@ function manifestOf({ name, sha }: { name: string; sha: string }): Manifest | un
 
 /** What a request was answered, without the key it named. */
 const answerTo = (key: string, { status, body }: Pick<Attempt, "status" | "body">) =>
-  JSON.stringify([status, body]).replaceAll(key, "");
+  JSON.stringify([status, body]).replace(/[\w-]+/g, (word) => (word === key ? "" : word));
 
 async function register(manifests: Array<{ name: string; cinatra?: Manifest }>) {
   // Core's own registrations, as the server's start imports them.
@@ -208,8 +210,10 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   /** The owners of every connection key that a connector lists, whether its connection is made in the connect flow or not. */
   const ownersOf = new Map<string, string[]>();
   let kind = "";
+  let asked = 0;
   // Stands in for the connection service: a real client asks it over HTTP.
   const service = createServer((_request, response) => {
+    asked += 1;
     const credentials = { type: kind, access_token: "probe", username: "probe", password: "probe", apiKey: "probe" };
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({ credentials, email: "probe@example.org" }));
@@ -244,7 +248,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     // A connector that has no row yet would write a log file.
     const read = host.read!;
     vi.spyOn(host, "read").mockImplementation((id, fallback) =>
-      read(id, fallback && typeof fallback === "object" ? { ...fallback, loggingEnabled: false } : fallback));
+      read(id, fallback && typeof fallback === "object" && !Array.isArray(fallback) ? { ...fallback, loggingEnabled: false } : fallback));
     // Every read takes the row of its own request, never one that an earlier request left in the cache.
     globalThis.__cinatraConnectorConfigCache = Object.assign(new Map(), { get: () => undefined });
 
@@ -260,12 +264,14 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
         method: "POST",
         body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl }),
       });
+      const before = asked;
       return current.running.run({ work }, async () => {
         const result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
         return {
           // The route answers with this status, and with 200 where there is none.
           status: result.status ?? 200,
           body: result.body as Attempt["body"],
+          asked: asked - before,
           // A copy: what is written from here on is not seen, and is not booked on another request.
           ...structuredClone({ calls: work.calls, changes: work.changes }),
           records: system.listSavedNangoConnections(key as Parameters<typeof system.listSavedNangoConnections>[0]),
@@ -313,10 +319,11 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     }
   });
 
-  it("calls no handler before it refuses a key that the save request does not take", () => {
+  it("asks neither the connection service nor a handler before it refuses a key that the save request does not take", () => {
     const refused = each(saves.filter((save) => !save.taken));
     for (const { attempt, name } of refused) {
       expect.soft(succeeded(attempt), name).toBe(false);
+      expect.soft(attempt.asked, name).toBe(0);
       expect.soft(attempt.calls, name).toEqual([]);
     }
   });
