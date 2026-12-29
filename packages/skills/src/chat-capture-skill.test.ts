@@ -63,6 +63,7 @@ vi.mock("./skill-packages", async (orig) => ({
   ...(await orig<typeof import("./skill-packages")>()),
   readSkillsCatalogSnapshot: readSnapshotMock,
   runSkillGuard: runSkillGuardMock,
+  readSkillCatalogUnmovedGuard: async () => [{ text: "the catalog has not moved", values: [] }],
   readSkillCoOwners: async () => coOwners,
 }));
 vi.mock("server-only", () => ({}));
@@ -141,8 +142,8 @@ beforeEach(() => {
       expect(values[0]).toBe(input.skillId);
       const changed = values.length === 1
         ? !!row
-        : !row || row.name !== values[3] || row.content !== values[4] || row.description !== values[5] ||
-          row.accessPolicy?.runListVisibility.some((grant) => grant !== "owner");
+        // The last value is the guard's own answer to who can read the skill.
+        : !row || row.name !== values[3] || row.content !== values[4] || row.description !== values[5] || values[7] !== true;
       if (changed) throw new Error("cinatra.private_skill_changed");
     }
     const access = input.ownerOnly ? { accessPolicy: { runListVisibility: ["owner"] } } : {};
@@ -271,6 +272,29 @@ describe("createOrUpdateChatCaptureSkill", () => {
     expect(readSnapshotMock).toHaveBeenCalledTimes(1);
     expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
     expect(upsertSkillMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips the write when its package is shared during distillation", async () => {
+    row = { ...original };
+    runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
+      packages = [sharedPackage];
+      return { text: JSON.stringify({ content: "Stale draft", description: "Stale description" }), rawBody: null };
+    });
+    expect(await outcome()).toBeNull();
+    expect(row).toEqual(original);
+    expect(upsertSkillMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the skill again before distillation when the catalog moved after the first read", async () => {
+    row = { ...original };
+    runSkillGuardMock.mockImplementationOnce(async () => {
+      packages = [sharedPackage];
+      throw new Error("Guard refused: cinatra.skill_catalog_moved");
+    });
+    expect(await outcome()).toBeNull();
+    expect(readSnapshotMock).toHaveBeenCalledTimes(2);
+    expect(runResolvedDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    expect(upsertSkillMock).not.toHaveBeenCalled();
   });
 
   it("stops even if the skill becomes private again immediately after refusal", async () => {

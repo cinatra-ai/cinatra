@@ -636,28 +636,38 @@ export async function createOrUpdateChatCaptureSkill(input: {
     throw new Error("createOrUpdateChatCaptureSkill: instruction is required.");
   }
 
-  const { readSkillsCatalogSnapshot, buildSkillAbsentGuard, runSkillGuard, PRIVATE_SKILL_CHANGED, retryWhileSkillCatalogMoves } =
-    await import("./skill-packages");
+  const {
+    readSkillsCatalogSnapshot, readSkillCatalogUnmovedGuard, buildSkillAbsentGuard, runSkillGuard, PRIVATE_SKILL_CHANGED,
+    retryWhileSkillCatalogMoves,
+  } = await import("./skill-packages");
   const skillId = buildChatCaptureSkillId(ownerUserId);
-  const snapshot = await readSkillsCatalogSnapshot();
-  const { skills, skillPackages } = snapshot;
-  const existing = skills.find((skill) => skill.id === skillId);
-  const shared = !!existing && (
-    existing.ownerUserId !== ownerUserId ||
-    !(await isReadByItsOwnerOnly(existing, ownerUserId, skillPackages))
-  );
-  if (shared) return null;
+  const readPrivateSkill = async () => {
+    const unmoved = await readSkillCatalogUnmovedGuard();
+    const snapshot = await readSkillsCatalogSnapshot();
+    const existing = snapshot.skills.find((skill) => skill.id === skillId);
+    const shared = !!existing && (
+      existing.ownerUserId !== ownerUserId ||
+      !(await isReadByItsOwnerOnly(existing, ownerUserId, snapshot.skillPackages))
+    );
+    if (shared) return null;
 
-  const guardWrite = async (catalog: typeof snapshot) => existing
-    ? guardPrivateSkillWrite(ownerUserId, existing, catalog)
-    : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, skillId);
+    const guardWrite = async (catalog: typeof snapshot) => existing
+      ? guardPrivateSkillWrite(ownerUserId, existing, catalog)
+      : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, skillId);
+    // Sharing the package leaves the skill's row as it is but moves the catalog: then all of it is read again.
+    await runSkillGuard([...(await guardWrite(snapshot)), ...unmoved]);
+    return { existing, guardWrite };
+  };
   const guardRefused = (err: unknown) => err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED);
+  let read: Awaited<ReturnType<typeof readPrivateSkill>>;
   try {
-    await runSkillGuard(await guardWrite(snapshot));
+    read = await retryWhileSkillCatalogMoves(readPrivateSkill);
   } catch (err) {
     if (guardRefused(err)) return null;
     throw err;
   }
+  if (!read) return null;
+  const { existing, guardWrite } = read;
 
   const { content, description } = await distillChatCaptureSkill(instruction, input.provenance, existing);
   const name = existing?.name ?? CHAT_CAPTURE_SKILL_NAME;

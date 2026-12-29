@@ -1020,6 +1020,41 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(distill).toHaveBeenCalledTimes(2);
   }, 120_000);
 
+  it.each([
+    ["is shared: the model never sees it", true],
+    ["stays private and another skill changes: it is saved", false],
+  ])("the package of a chat skill is read again when, after the first read, it %s", async (_, share) => {
+    const { first, save, readCatalog } = await createChatSkill(`chat-package-owner-${share}`);
+    const packageId = String((await clearOverride(first.id)).packageId);
+    const { writeSkillPackageAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+    const grant = (visibility: "workspace" | "owner") => writeSkillPackageAccessPolicy(packageId, {
+      runListVisibility: [visibility], runDataVisibility: [visibility], runExecuteVisibility: [visibility], allowRunSharing: false,
+    });
+    expect(await grant("owner")).toEqual({ ok: true });
+    const before = stored(first.id);
+    const readSnapshot = skillPackages.readSkillsCatalogSnapshot;
+    const snapshot = vi.spyOn(skillPackages, "readSkillsCatalogSnapshot").mockImplementationOnce(async () => {
+      const read = await readSnapshot();
+      if (share) expect(await grant("workspace")).toEqual({ ok: true });
+      else {
+        const catalog = readCatalog();
+        const other = { ...before, id: "custom:personal-skills:other", slug: "other", name: "Other" };
+        db.replaceSkillCatalogInDatabase({ ...catalog, skills: [...catalog.skills, other] });
+      }
+      return read;
+    });
+    distill.mockClear();
+    try {
+      const result = await save("Use metric units.", "two");
+      expect(distill).toHaveBeenCalledTimes(share ? 0 : 1);
+      expect(result?.id).toBe(share ? undefined : first.id);
+      if (share) expect(stored(first.id)).toEqual(before);
+    } finally {
+      snapshot.mockRestore();
+      expect(await grant("owner")).toEqual({ ok: true });
+    }
+  }, 120_000);
+
   const agentId = "draft-agent";
   const content = "Use numbered headings.";
   const refused = { error: "This skill can be read by other people, so it was not changed." };

@@ -1042,7 +1042,8 @@ export async function runSkillGuard(queries: Array<{ text: string; values: unkno
  *
  * The access policy is read off `catalog`, the snapshot the write is built from,
  * by the application's own rule. A catalog write is aborted once that snapshot is
- * no longer the current one (readSkillCatalogUnmovedGuard).
+ * no longer the current one (readSkillCatalogUnmovedGuard); a check outside a
+ * catalog write runs that guard with this one.
  */
 export function buildPrivateSkillUnchangedGuard(
   schema: string,
