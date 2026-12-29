@@ -11,8 +11,8 @@ vi.mock("@cinatra-ai/mcp-server/credentials", () => ({
   getLocalMcpServerUrl: (route: string) => `http://localhost:3000${route}`,
   getPublicMcpServerUrl: () => MCP_URL,
 }));
-const order = vi.fn<(runId: string, how: object) => Promise<"go-on" | "stop" | "ended">>();
-vi.mock("@/lib/assistant-answer-store", () => ({ checkAnswer: (runId: string, how: object) => order(runId, how) }));
+const runs = vi.fn<(runId: string) => Promise<boolean>>();
+vi.mock("@/lib/assistant-answer-store", () => ({ answerRuns: (runId: string) => runs(runId) }));
 
 import { issueChatMcpActorToken, verifyChatMcpActorToken, type ChatMcpActor } from "../chat-mcp-actor-token";
 // Loaded here, so a missing module is a failed test and not a file that does not load.
@@ -46,55 +46,52 @@ afterAll(() => {
   else process.env.BETTER_AUTH_SECRET = before;
 });
 beforeEach(() => {
-  order.mockReset().mockResolvedValue("go-on");
+  runs.mockReset().mockResolvedValue(true);
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
 describe("the token of the signed-in chat", () => {
   it("names the person, and hands the run on to nobody", async () => {
     expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-1" }))).toStrictEqual(PERSON);
-    // It only asks: the renewal belongs to the run.
-    expect(order.mock.calls).toEqual([["run-1", { renew: false }]]);
+    expect(runs.mock.calls).toEqual([["run-1"]]);
   });
 
-  it("is refused when its answer has ended or has to stop, and when nobody can say so", async () => {
+  it("is refused when its answer does not run any more, and when nobody can say so", async () => {
     const token = issueChatMcpActorToken(PERSON, { turnRunId: "run-1" });
-    for (const state of ["ended", "stop"] as const) {
-      order.mockResolvedValue(state);
-      expect(await admitted(token), state).toBeNull();
-    }
-    order.mockRejectedValue(new Error("no database"));
+    runs.mockResolvedValue(false);
+    expect(await admitted(token)).toBeNull();
+    runs.mockRejectedValue(new Error("no database"));
     expect(await admitted(token)).toBeNull();
     // The signature is not the reason.
     expect(verifyChatMcpActorToken(present(token))).toMatchObject(PERSON);
   });
 
   it("asks about its own answer, also while another one of the same person runs", async () => {
-    order.mockImplementation(async (runId) => (runId === "run-2" ? "go-on" : "ended"));
+    runs.mockImplementation(async (runId) => runId === "run-2");
     expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-1" }))).toBeNull();
     expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-2" }))).toStrictEqual(PERSON);
   });
 
   it("cannot be made to name another run, or none", async () => {
-    order.mockImplementation(async (runId) => (runId === "run-2" ? "go-on" : "ended"));
+    runs.mockImplementation(async (runId) => runId === "run-2");
     const token = issueChatMcpActorToken(PERSON, { turnRunId: "run-1" });
     expect(await admitted(withClaims(token, { run: "run-2" }))).toBeNull();
     expect(await admitted(withClaims(token, { run: undefined }))).toBeNull();
   });
 
   it("stays valid without a run: the answers of the box under a run have no row", async () => {
-    order.mockResolvedValue("ended");
+    runs.mockResolvedValue(false);
     const token = issueChatMcpActorToken(PERSON);
     expect(claimsOf(token)).not.toHaveProperty("run");
     expect(await admitted(token)).toStrictEqual(PERSON);
-    expect(order).not.toHaveBeenCalled();
+    expect(runs).not.toHaveBeenCalled();
   });
 
   it("is refused when its run is there and names nothing", async () => {
     for (const run of ["", null, 7]) {
       expect(await admitted(withClaims(issueChatMcpActorToken(PERSON), { run }, SECRET)), String(run)).toBeNull();
     }
-    expect(order).not.toHaveBeenCalled();
+    expect(runs).not.toHaveBeenCalled();
   });
 
   it("is checked at one place only: nobody else calls the check of the signature", () => {

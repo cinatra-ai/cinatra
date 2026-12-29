@@ -159,6 +159,30 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     expect(await callTool(token)).toBe("401");
   });
 
+  it.each([
+    ["its page is there", false, "20 seconds"],
+    ["its page went away", true, "20 seconds"],
+    ["its page went away, and its long lease is nearly over", true, "590 seconds"],
+  ])("does not start for an answer that no server renews any more, also without a stored end: %s", async (_name, left, since) => {
+    const { readAssistantTurnActivityByRunId } = await import("@/lib/assistant-thread-store");
+    const { runId, token } = await answer();
+    await store.checkAnswer(runId, { renew: true, left });
+    expect([await callTool(token), readAssistantTurnActivityByRunId(runId)]).toEqual(["the tool ran", "active"]);
+    // The last renewal was so long ago.
+    await db.query(`UPDATE "${SCHEMA}"."assistant_turns" SET lease_expires_at = lease_expires_at - $2::interval WHERE run_id = $1`, [runId, since]);
+    expect([await callTool(token), readAssistantTurnActivityByRunId(runId)]).toEqual(["401", "ended"]);
+    // Its server only stood still, and nobody closed the answer meanwhile.
+    await store.checkAnswer(runId, { renew: true, left });
+    expect([await callTool(token), readAssistantTurnActivityByRunId(runId)]).toEqual(["the tool ran", "active"]);
+  });
+
+  it("runs for an answer whose page went away, also when a renewal from before comes after that", async () => {
+    const { runId, token } = await answer();
+    await store.checkAnswer(runId, { renew: true, left: true });
+    await store.checkAnswer(runId, { renew: true });
+    expect(await callTool(token)).toBe("the tool ran");
+  });
+
   it("does not stop the whole process while the database does not reply", async () => {
     const { token } = await answer();
     await db.query("BEGIN");

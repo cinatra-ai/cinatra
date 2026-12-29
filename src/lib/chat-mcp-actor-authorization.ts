@@ -1,7 +1,7 @@
 import "server-only";
 
 import { type ChatMcpActor, verifyChatMcpActorToken } from "@/lib/chat-mcp-actor-token";
-import { checkAnswer } from "@/lib/assistant-answer-store";
+import { answerRuns } from "@/lib/assistant-answer-store";
 
 /**
  * The actor that the MCP transport gets from the token of the signed-in chat
@@ -10,9 +10,9 @@ import { checkAnswer } from "@/lib/assistant-answer-store";
  * The provider calls most tools of a chat answer by itself, with this token. It
  * goes on for a moment after the answer was stopped or closed, and nobody waits for
  * those calls. So the token names the run of its answer, and it is refused as soon
- * as that answer has ended or was asked to stop. It asks the question that the run
- * itself asks before a tool. The token of the public window has the same rule
- * (`widget-mcp-actor-authorization.ts`).
+ * as that answer has ended or was asked to stop, and also when no server renews it any
+ * more, because the end of an answer can fail to be stored (`answerRuns`). The token of
+ * the public window has the same rule (`widget-mcp-actor-authorization.ts`).
  *
  * An answer whose page went away has not ended. Its token works until its end.
  *
@@ -32,9 +32,9 @@ export async function resolveChatDelegatedActorForTransport(
   if (!verified) return null;
   const { turnRunId, ...actor } = verified;
   if (turnRunId === undefined) return actor;
-  const order = await checkAnswer(turnRunId, { renew: false }).catch((err) => {
+  const runs = await answerRuns(turnRunId).catch((err) => {
     console.error(`[chat-mcp] the answer of run ${turnRunId} could not be checked:`, err instanceof Error ? err.message : err);
-    return "ended" as const;
+    return false;
   });
-  return order === "go-on" ? actor : null;
+  return runs ? actor : null;
 }

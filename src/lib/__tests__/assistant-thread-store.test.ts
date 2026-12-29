@@ -1886,6 +1886,14 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
     expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
   });
 
+  it("`ended` once no server renews the turn any more, also without a stored end (cinatra#7964)", () => {
+    runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: null, lease_over: true }] }]);
+    expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
+    // A turn that never had a lease ends with its status only.
+    runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: null, lease_over: null }] }]);
+    expect(readAssistantTurnActivityByRunId("run-1")).toBe("active");
+  });
+
   it("`ended` for a run id no row carries, and for an unusable one — without a query", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [] }]);
     expect(readAssistantTurnActivityByRunId("run-nobody-has")).toBe("ended");
