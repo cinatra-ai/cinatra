@@ -9,10 +9,10 @@ import { PageHeader } from "@/components/page-header";
 import { PageContent } from "@/components/page-content";
 import { Main } from "@/components/layout/main";
 import { saveOpenAIConnectionAction } from "@/app/campaigns/actions";
-import { defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
-// S3 (cinatra#2388): the Administration selector offers the FULL default-capable
-// set (derived from the ABI v2 declarations), serialized for the client card.
-import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+// S3 (cinatra#2388): the Administration selector offers every provider that may
+// be the default, serialized for the client card. The list holds only providers
+// whose connector is active and declares it (cinatra#5115).
+import { defaultCapableProviders, defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
 import { Label } from "@/components/ui/label";
 import { readDefaultLlmProviderFromDatabase, readDefaultImageProviderFromDatabase, readAgentCreationLlmProviderFromDatabase, readAgentCreationModelFromDatabase, isAgentCreationPinActive } from "@/lib/database";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
@@ -364,7 +364,7 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
               <CardContent className="p-6">
                 <DefaultProvidersCard
                   defaultLlmProvider={currentDefaultProvider}
-                  defaultCapableProviders={[...buildKnownDefaultCapableProviders()]}
+                  defaultCapableProviders={defaultCapableProviders()}
                   defaultImageProvider={currentImageProvider}
                   openaiConnected={openaiConnected}
                   anthropicConnected={anthropicConnected}
@@ -429,6 +429,12 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
                   value: "provider-change-conflict",
                   message:
                     "The provider was not changed: an AI-setup run (or another provider change) is completing right now. Retry once it finishes.",
+                  variant: "error" as const,
+                },
+                {
+                  param: "error",
+                  value: "provider-not-active",
+                  message: "The provider was not changed: its connector is not installed or active.",
                   variant: "error" as const,
                 },
               ]}

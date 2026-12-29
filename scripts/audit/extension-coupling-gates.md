@@ -102,7 +102,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      that starts with two or more words of a pinned package name),
      `pack-named-core-tool-table` (the same name rule for a key, in any quote
      style, of a table that a core registration loop looks its tool names up
-     in) and `pack-flow-shape-in-core` (a string in core that equals a shape
+     in), `pack-named-value-in-core` (a longer name in core, for example of a job,
+     that starts with the complete short name, of two or more words, of an agent,
+     artifact or skill package)
+     and `pack-flow-shape-in-core` (a string in core that equals a shape
      value, `_shape` or `result_shape` of a passthrough step, that only the flow
      files of one extension family name). For a core page (cinatra#5361),
      `core-page-imports-vendor-named-module` reads a route entry file's
@@ -131,7 +134,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      calculation) is computed. A
      plain write and a delete are no read; `+=` and `++` are. Host port names stay
      exempt on this path. `vendor-connection-key-name-in-core` reuses this
-     reading for connection keys with its own tag handling.
+     reading for connection keys with its own tag handling, and
+     `vendor-outside-system-name-in-core` for the outside system a connector
+     declares (cinatra#7560).
      Next stage (cinatra#7325): a declared type or a wrapper on either object,
      deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
      literal keys in type arguments, computed destructuring
@@ -206,7 +211,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
      job names from `BACKGROUND_JOB_NAMES`. It checks model ids as whole
-     words in source text without substitutions, JSON keys and JSON string values. Ids made
+     words in source text, the fixed parts of templates included, JSON keys and JSON string values. Ids made
      of letters and digits alone must fill the trimmed text. Skill names
      must fill a whole source string. The inventory supplies tool names. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
@@ -216,12 +221,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 3.
+     also be absent from the base jobs. The list requires stage 4.
      A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
      string literals, template pieces and regular expressions in core's product
-     code that are core's own package scope or an open name in it. It runs as a unit test in the job
+     code that are core's own package scope or an open name in it, and the uses
+     of a constant that holds one. It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
      `scripts/audit/core-own-scope-gate.recorded.json`, with a reason for each
@@ -523,6 +529,27 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
      that holds no agent definition keeps no `.tsx` or `.jsx` file
      (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
+   - The connector skill rule (`connector.undeclared-skill`, cinatra#7999,
+     `connectorSkillFindings`, run by `checkMoreRoleRules`): a connector ships no
+     `SKILL.md` unless it is `skills/<name>/SKILL.md` and a value of
+     `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
+     `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
+     installation; no pinned package breaks it.
+   - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
+     `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
+     `checkMoreRoleRules`): what is the same for every assistant is built once, in
+     core's chat. A package with `cinatra.llmProvider`, `cinatra.widgetStream` or an
+     `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
+     and `objects`, declares no `cinatra.views` and no renderer component, and
+     makes no call `x.registerProvider("chat-user-context", ...)` with the id
+     written whole. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
+     in CI and at the installation; no pinned package breaks it.
+   - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
+     installation refuses in `cinatra/oas.json` of a package of kind `agent`,
+     as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
+     text and the parsed document; `flow.catch-node-or-reserved-name`
+     (OAS-RUNTIME-018) reads every component. The install roads call the same
+     functions (`packages/extensions/check/src/agent-flow.mjs`) and refuse.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1062,8 +1089,7 @@ with the TypeScript compiler API and refuses a new occurrence of:
    second ordinary use raises the count; the file of the use holds the
    crossing, not the file of the SDK element). For a surface id: one for each
    element.
-   The floor holds the status card the setup route puts into one connector's
-   status column (cinatra#5637) and the generic schema setup form
+   The floor holds the generic schema setup form
    (cinatra#5468): its page shell, its columns, its custom tab, the route that
    gives the page shell its content, and the two design fixtures that give the
    form a status card. A design fixture is
@@ -1328,7 +1354,8 @@ authority. Or by a content-type display (cinatra#3092): the extension's
 `cinatra.artifact.accepts` declares at least one form, names no key the SDK's
 contract does not name (`file`, `connectorRef`, `dashboard`), and every
 declared form is served — the form is in the application's preview-inline MIME
-allowlist (`src/lib/artifacts/artifact-read.ts`) and a build-map entry of
+allowlist (`src/lib/artifacts/artifact-read.ts`), in a transport class with a
+byte cap (`preview-transport-class-caps-mb.json` beside it) and not able to run script, and a build-map entry of
 `resolution: "required"` in the `detail` slot declares a representation that
 matches it exactly or by type wildcard, which is what the runtime binds as a
 system representation provider for every organization. The report prints each
@@ -1650,6 +1677,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind) | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -1666,6 +1694,10 @@ is removed. Against the base branch the list only shrinks. Two additions are
 admitted, both only while the two lock files are unchanged: the entries of a
 rule the base does not know, once, and the split of one recorded entry into the
 same crossings (`checkBaselineAgainstBase`).
+
+An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRange`)
+gets a warning that says what to write and refuses nothing
+(`manifest.sdk-abi-range-missing`, cinatra#7023).
 
 **Stated limits.**
 
@@ -2626,6 +2658,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 | `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
+| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, or a name moved from `leaving` to `stays` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
 
 The rules the helper holds for every gate:
 
@@ -2945,7 +2978,7 @@ SANCTIONED inversion-of-control paths, each with its own guard:
   regime-aware emission (system-only universe ⇒ zero guarded loaders).
 - **The capability registry**: connectors/agents self-register surfaces from
   their `serverEntry` `register(ctx)` (nango-system, llm-provider-surface,
-  crm-list-reader, email-sender-identities, appointment-schedules, transport
+  email-sender-identities, appointment-schedules, transport
   deps, …); the host publishes per-concern `@cinatra-ai/host:*` services
   (`register-host-connector-services.ts` — names NO extension package) and
   resolves extension surfaces at call time with established fail-loud or

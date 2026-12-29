@@ -18,8 +18,8 @@
  */
 import "server-only";
 
-import { can, AuthzError, POLICY_VERSION, logAuditEvent } from "@/lib/authz";
-import type { ActorContext, Permission, ResourceRef, AuditEventInput } from "@/lib/authz";
+import { can, AuthzError, POLICY_VERSION } from "@/lib/authz";
+import type { ActorContext, Permission, ResourceRef } from "@/lib/authz";
 import {
   enforceResourceAccess,
   type ResourceForAccessCheck,
@@ -27,7 +27,7 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   readTeamsForUser,
-  readProjectGrantsForUser,
+  readProjectGrantsForUserInOrg,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
 import { isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
@@ -494,12 +494,15 @@ function matchSkillAccessToken(
  * (system/team/organization/workspace/project/personal/agent) collapses onto the
  * ceiling's owner axis (user/team/organization/workspace) + project refinement:
  *
- *   - system                 → no tenant/owner/project ⇒ outside EVERY org-floored
+ *   - system                 → unless the policy names the actor's organization:
+ *                              no tenant/owner/project ⇒ outside EVERY org-floored
  *                              ceiling (a platform-global skill is never within an
  *                              agent's org/user/team/project anchor → denied).
  *   - organization           → owner {organization, org}, orgId = the skill's REAL
  *                              owning org (`resource.organizationId`), so a
  *                              cross-org org-skill fails the ceiling's org floor.
+ *   - policy names the
+ *     actor's organization   → orgId = that organization, whatever the label says.
  *   - team | workspace       → owner {tier, ownerId}.
  *   - project                → projectId = ownerId (the project id); no owner element.
  *   - personal | agent | ⊥   → owner {user, ownerId} (personal clamps to user tier).
@@ -516,10 +519,14 @@ function skillResourceToCeilingFacets(
   actor: ActorContext,
 ): CeilingResource {
   const level = resource.level;
-  if (level === "system") {
+  // A policy that names the run's organization shares the skill there. The
+  // label holds no organization id for such a skill, and it can still read
+  // "system", so the policy in effect decides before the label (cinatra#8305).
+  const namesOwn = Boolean(actor.organizationId) && resource.policy?.includes(`org:${actor.organizationId}`);
+  if (level === "system" && !namesOwn) {
     return { orgId: null, owner: null, projectId: null };
   }
-  const orgId = resource.organizationId ?? actor.organizationId ?? null;
+  const orgId = (namesOwn ? actor.organizationId : resource.organizationId) ?? actor.organizationId ?? null;
   if (level === "project") {
     return { orgId, owner: null, projectId: resource.ownerId ?? null };
   }
@@ -528,7 +535,7 @@ function skillResourceToCeilingFacets(
       ? { orgId, owner: { tier: level, id: resource.ownerId }, projectId: null }
       : { orgId, owner: null, projectId: null };
   }
-  if (level === "organization") {
+  if (level === "organization" || level === "system") {
     return {
       orgId,
       owner: orgId ? { tier: "organization", id: orgId } : null,
@@ -548,8 +555,9 @@ function skillResourceToCeilingFacets(
  *
  * A person's own call takes them from the one place the pages use
  * (`resolveActorGrantsForUserInOrg`). A call from a run, from another agent or
- * with a bounded token gets the memberships without team roles. A failed read of
- * the memberships is never read as "none": it stops the call.
+ * with a bounded token gets the memberships without team roles. Both have the
+ * project grants of `orgId`, and of projects that belong to no organization. A
+ * failed read of the memberships is never read as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
@@ -568,10 +576,10 @@ export async function actorContextFromMcpRequest(
 
   if (actor.userId && orgId) {
     if (ownRolesCountIn(orgId, actor)) {
-      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId));
+      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId, undefined, readProjectGrantsForUserInOrg));
     } else {
       teamIds = (await readTeamsForUser(actor.userId, orgId)).map((team) => team.id);
-      projectGrants = await readProjectGrantsForUser(actor.userId, orgId, { teamIds });
+      projectGrants = await readProjectGrantsForUserInOrg(actor.userId, orgId, { teamIds });
     }
   }
 
@@ -1381,31 +1389,9 @@ export async function checkConnectorAccess(
   }
 }
 
-// ---------------------------------------------------------------------------
-// agent_get read authorization
-// ---------------------------------------------------------------------------
-/**
- * Cross-org read gate for the `agent_get` MCP handler. `agent_get` returns a
- * FULL agent template (including its agentAuthPolicy + input schemas); without
- * this gate any authenticated MCP caller who knows (or guesses) a template id
- * could read any template across orgs. Mirrors the org-scoped sibling read
- * paths (agent_list / agent_run_get):
- *   - a non-admin with no active org is denied BEFORE any store read;
- *   - a non-admin may only read a template in their active org — a cross-org row
- *     is 404-hidden (returns the same "Template not found" as a genuine miss, so
- *     a cross-org template's existence is not disclosed) and the denied read is
- *     audited;
- *   - a platform admin may read across orgs (consistent with agent_list's admin
- *     path); a legacy null-org template is denied to non-admins (fail-closed).
- *
- * `organizationId` / `isAdmin` are resolved by the caller from the server-only,
- * unforgeable actor envelope (falling back to the Better Auth session) — never
- * caller-supplied tool input. Returns the template on success, or an `{ error }`
- * envelope on denial/miss (the handler forwards either verbatim).
- */
 /**
  * Facet-based agent-run OBO scope-ceiling test for an agent-template row
- * (W2/#1051) — shared by `agent_get` (authorizeAgentTemplateRead) and the
+ * (W2/#1051) — shared by `agent_get`, the version tools and the
  * `agent_list` per-row filter. Returns `true` when no ceiling applies (a
  * non-OBO caller: `oboCeiling` undefined). Agent templates carry no project
  * refinement, so a project-anchored ceiling (a `{project,P}` element under
@@ -1432,65 +1418,6 @@ export function agentTemplateWithinOboCeiling(
     },
     oboCeiling,
   );
-}
-
-export async function authorizeAgentTemplateRead(
-  actor:
-    | { userId?: string; actorType?: string; source?: string; oboCeiling?: OboCeilingChain }
-    | undefined,
-  templateId: string,
-  organizationId: string | undefined,
-  isAdmin: boolean,
-): Promise<unknown> {
-  if (!organizationId && !isAdmin) {
-    return { error: "Active organization required." };
-  }
-  // Dynamic import avoids a static cycle with ../store (which type-imports this
-  // module); ../store is already reachable via the handlers hub, so gating here
-  // adds no new module to any route's reachable first-party graph.
-  const { readAgentTemplateById } = await import("./store");
-  const template = await readAgentTemplateById(templateId);
-  if (!template) return { error: `Template not found: ${templateId}` };
-  if (!isAdmin && (template as { orgId?: string | null }).orgId !== organizationId) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: templateId,
-      operation: "read",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-    });
-    return { error: `Template not found: ${templateId}` };
-  }
-  // Agent-run OBO scope-ceiling (W2/#1051): confine a delegated agent to
-  // agent-template rows within its anchored scope, checked before the row is
-  // returned (and after the org-tenant guard above). Fires only for
-  // agent-run-OBO actors (`actor.oboCeiling` present); a null anchor normalizes
-  // to the organization tier (deny narrower agents, per the derive convention).
-  // Denials are surfaced as the same 404-equivalent "not found" as the
-  // cross-org guard so a confined agent cannot enumerate template ids.
-  if (
-    actor?.oboCeiling &&
-    !agentTemplateWithinOboCeiling(
-      actor.oboCeiling,
-      template as { orgId?: string | null; ownerLevel?: string | null; ownerId?: string | null },
-    )
-  ) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: templateId,
-      operation: "read",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-    });
-    return { error: `Template not found: ${templateId}` };
-  }
-  return template;
 }
 
 // ---------------------------------------------------------------------------
@@ -1859,6 +1786,40 @@ export function evaluateActorWithinAgentTemplateScope(
         : { allowed: true, level, via: "org_member" };
     }
   }
+}
+
+/**
+ * Whether the person may change the agent by role: `agent.update` on it (held
+ * by organization owners and administrators, and by the developer role where a
+ * grant of it covers the agent: a grant for the whole organization, or for the
+ * team or project the agent's access setting names), and the person is inside
+ * the agent's place and its access setting (who may use it). Without a setting
+ * the setting is owner only. `grants` are the person's role grants in `orgId`.
+ */
+export function roleAllowsAgentUpdate(
+  person: ActorContext, orgId: string, agent: AgentTemplateScopeRef, setting: AgentAuthPolicy | null,
+  grants: readonly { role: string; scopeLevel: string; scopeRecordId: string }[],
+): boolean {
+  const policy = resolveEffectivePolicy(null, { agentAuthPolicy: setting });
+  const named = new Set<string>([
+    ...policy.runListVisibility, ...policy.runDataVisibility, ...policy.runExecuteVisibility,
+  ].map(String));
+  // A role grant names its scope; the developer role counts only where its scope covers this agent.
+  const developerHere = grants.some((grant) =>
+    grant.role === "developer"
+    && ((grant.scopeLevel === "organization" && grant.scopeRecordId === orgId)
+      || named.has(`${grant.scopeLevel}:${grant.scopeRecordId}`)));
+  const actor = { ...person, roles: developerHere ? ["developer"] : [] };
+  const ref: ResourceRef = {
+    resourceType: "agent",
+    resourceId: agent.id,
+    organizationId: agent.orgId ?? undefined,
+    ownerType: agent.ownerLevel === "team" ? "team" : agent.ownerLevel === "user" ? "user" : "organization",
+    ownerId: agent.ownerId ?? agent.orgId ?? undefined,
+  };
+  return can(actor, "agent.update", ref)
+    && evaluateActorWithinAgentTemplateScope(agent, actor).allowed
+    && policyAllows(policy, "execute", actor);
 }
 
 /**

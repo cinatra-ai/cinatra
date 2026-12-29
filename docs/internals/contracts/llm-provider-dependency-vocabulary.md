@@ -180,7 +180,9 @@ the readers in `packages/agents/src/llm-provider-policy.ts`
 `defaultCapableProviders`, `wizardEligibleProviders`) answer from those
 ACTIVATED declarations. Core keeps no hand-written copy: a provider whose
 connector is not active satisfies nothing, and agent JSON validation skips its
-model check (OAS-LLM-002) for such a provider. The model:
+model check (OAS-LLM-002) for such a provider. An administrator can make a
+provider the stored default only when `defaultCapableProviders()` holds it. The
+model:
 
 - Leaf schema (the single shared authority for connectors + the publish gate):
   `packages/sdk-extensions/src/llm-provider-contract.ts`. Host-side byte-mirror

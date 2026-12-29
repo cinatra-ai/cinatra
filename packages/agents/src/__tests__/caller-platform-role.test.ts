@@ -7,15 +7,29 @@
  * red-first-pin: a caller without a user id and without a session has no role
  * red-first-pin: a stated administrator passes every administrator-only tool
  * red-first-pin: a stated organization wins over the caller's own session
+ * red-first-pin: the organization of a caller an administrator who calls as themselves keeps their rights
+ * red-first-pin: the organization of a caller the lists of runs hold the organization of the session, or every one for an administrator without one
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   session: null as null | { user: { id: string; role: string }; session: { activeOrganizationId: string | null } },
   sessionThrows: false,
+  /** `person@organization` pairs whose membership has ended. */
+  left: new Set<string>(),
+  membershipThrows: false,
   admins: new Set<string>(),
   storeThrows: false,
   listQueries: [] as Array<{ organizationId?: string }>,
+  audit: vi.fn(async (_event: Record<string, unknown>) => undefined),
+  /** Reads the stored runs, which are never none, so that a list that is opened by mistake is seen. */
+  readRuns: vi.fn(async (_filter: { organizationId?: string; skipOrgFilter?: boolean }) => ({ items: [] as object[], total: 0, hidden: [] })),
+  readRun: vi.fn(async (_runId: string): Promise<object | null> => null),
+}));
+/** One run in the organization of the session and one in another, each waiting for an approval. */
+const RUNS = [["run-1", "org-session"], ["run-2", "org-other"]].map(([id, orgId]) => ({
+  id, orgId, templateId: "template-1", runBy: "user-member", status: "pending_approval", title: null, authPolicy: null,
+  createdAt: new Date("2026-05-15T05:12:13.000Z"),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -25,8 +39,16 @@ vi.mock("@/lib/auth-session", () => ({
     return state.session;
   }),
   isPlatformAdmin: (session: { user?: { role?: string } } | null) => session?.user?.role === "admin",
-  resolveOrgRoleForUser: vi.fn(async () => "member"),
+  resolveOrgRoleForUser: vi.fn(async (orgId: string, userId: string) => {
+    if (state.membershipThrows) throw new Error("membership read failed");
+    return state.left.has(`${userId}@${orgId}`) ? undefined : "member";
+  }),
 }));
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
+  logAuditEvent: state.audit,
+}));
+vi.mock("../readable-run-ids", () => ({ readReadableRuns: state.readRuns }));
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectGrantsForUser: vi.fn(async () => []),
@@ -46,17 +68,24 @@ vi.mock("../store", async (importOriginal) => ({
     return { items: [], total: 0 };
   }),
   readAgentTemplateByPackageName: vi.fn(async () => null),
+  readAgentTemplateById: vi.fn(async () => null),
+  readAgentRunById: state.readRun,
   resolveDefaultOrgId: vi.fn(async () => "org-oldest"),
 }));
 
+vi.mock("../run-co-owners-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../run-co-owners-store")>()),
+  readRunCoOwners: vi.fn(async () => []),
+}));
 vi.mock("../mcp/agent-tools-registry", () => ({ registerPublishedAgentTools: vi.fn(async () => undefined) }));
 vi.mock("../mcp/discovery", () => ({ registerAgentBuilderDiscovery: vi.fn(async () => undefined) }));
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import { actorContextFromMcpRequest } from "../auth-policy";
-import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
+import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "../mcp/handlers";
 import { registerAgentBuilderPrimitives } from "../mcp/registry";
 
 const ADMIN = "user-admin";
@@ -75,8 +104,16 @@ beforeEach(() => {
   state.session = null;
   state.sessionThrows = false;
   state.storeThrows = false;
+  state.left = new Set();
+  state.membershipThrows = false;
   state.admins = new Set([ADMIN]);
   state.listQueries = [];
+  state.audit.mockClear();
+  state.readRun.mockReset().mockResolvedValue(null);
+  state.readRuns.mockReset().mockImplementation(async ({ organizationId, skipOrgFilter }) => {
+    const items = RUNS.filter((run) => skipOrgFilter || run.orgId === organizationId);
+    return { items, total: items.length, hidden: [] };
+  });
   vi.stubEnv("A2A_DEV_BYPASS", "");
 });
 
@@ -306,6 +343,72 @@ describe("the organization of a caller", () => {
     expect(await listedOrg(model())).toEqual({ refused: NO_ORGANIZATION });
   });
 
+  // Catches: reading in an organization the caller's session still names after they left it.
+  it("a person who has left the organization does not read in it, one who is a member does", async () => {
+    state.left.add(`${MEMBER}@org-session`);
+    signIn(MEMBER, "org-session");
+    expect(await listedOrg(model({ userId: MEMBER }))).toEqual({ refused: NO_ORGANIZATION });
+    signIn("user-colleague", "org-session");
+    expect(await listedOrg(model({ userId: "user-colleague" }))).toBe("org-session");
+    signIn(MEMBER, "org-other");
+    expect(await listedOrg(model({ userId: MEMBER }))).toBe("org-other");
+  });
+
+  // Catches: the membership check taking an administrator's own rights away.
+  it("an administrator who calls as themselves keeps their rights", async () => {
+    signIn(ADMIN, "org-session");
+    expect(await listedOrg(model({ userId: ADMIN }))).toBe("org-session");
+    expect(state.listQueries[0]).toMatchObject({ skipOrgFilter: false });
+    // An administrator whose session names no organization reads those of every organization.
+    signIn(ADMIN, null);
+    expect(await listedOrg(model({ userId: ADMIN }))).toBeUndefined();
+    expect(state.listQueries[0]).toMatchObject({ skipOrgFilter: true });
+  });
+
+  // Catches: taking a refused organization for "none", which gives an administrator the
+  // lists of every organization.
+  it.each([
+    ["after they left it", () => state.left.add(`${ADMIN}@org-session`)],
+    ["while the membership cannot be read", () => { state.membershipThrows = true; }],
+  ])("an administrator gets no list, no run and no publish from the organization of their session %s", async (_when, arrange) => {
+    signIn(ADMIN, "org-session");
+    arrange();
+    const actor = model({ userId: ADMIN });
+    expect(await listedOrg(actor)).toEqual({ refused: NO_ORGANIZATION });
+    const handlers = createAgentBuilderPrimitiveHandlers() as Record<string, (req: unknown) => Promise<unknown>>;
+    const ask = (primitiveName: string, input: object) => handlers[primitiveName]!({ primitiveName, input, actor, mode: "deterministic" });
+    expect(await ask("agent_run_list", {})).toEqual({ error: "Run access denied." });
+    expect(await ask("agent_run_get", { runId: "run-1" })).toMatchObject({ error: expect.stringMatching(/denied/) });
+    for (const [tool, input] of [
+      ["agent_run", { packageName: "@sample/agent" }],
+      ["agent_registry_publish", { templateId: "template-1", semver: "1.0.0" }],
+      ["agent_source_publish", { packageSlug: "sample" }],
+    ] as const) {
+      expect(await ask(tool, input), tool).toEqual({ error: "Active organization required." });
+    }
+    const all = createAgentsPrimitiveHandlers() as Record<string, (req: unknown) => Promise<unknown>>;
+    expect(await all.agents_list!({ primitiveName: "agents_list", input: {}, actor, mode: "deterministic" })).toEqual([]);
+    expect(state.readRuns).not.toHaveBeenCalled();
+    expect(state.readRun).not.toHaveBeenCalled();
+  });
+
+  // The stand-in for the stored runs answers by organization, so the refusals above are none of its making.
+  it("the lists of runs hold the organization of the session, or every one for an administrator without one", async () => {
+    const handlers = { ...createAgentBuilderPrimitiveHandlers(), ...createAgentsPrimitiveHandlers() } as unknown as Record<string, (req: unknown) => Promise<unknown>>;
+    const listed = async (tool: string, userId: string) => {
+      const out = await handlers[tool]!({ primitiveName: tool, input: {}, actor: model({ userId }), mode: "deterministic" });
+      return (Array.isArray(out) ? out : (out as { items: unknown[] }).items).map((run: { id: string }) => run.id);
+    };
+    for (const tool of ["agent_run_list", "agents_list"]) {
+      for (const person of [MEMBER, ADMIN]) {
+        signIn(person, "org-session");
+        expect(await listed(tool, person), `${tool} ${person}`).toEqual(["run-1"]);
+      }
+      signIn(ADMIN, null);
+      expect(await listed(tool, ADMIN), tool).toEqual(["run-1", "run-2"]);
+    }
+  });
+
   // Catches: the bypass giving the oldest organization to a caller beside the session of another
   // person, and the bypass or the check of the caller changing any other answer.
   it.each([
@@ -323,6 +426,8 @@ describe("the organization of a caller", () => {
       ["session of another person without an organization", () => signIn(ADMIN, null), caller, "refused"],
       ["a session, no user id", () => signIn(ADMIN, "org-session"), {}, "refused"],
       ["a session without an organization, no user id", () => signIn(ADMIN, null), {}, "refused"],
+      ["own session, membership ended", () => { signIn(MEMBER, "org-session"); state.left.add(`${MEMBER}@org-session`); }, caller, "refused"],
+      ["own session, failed membership read", () => { signIn(MEMBER, "org-session"); state.membershipThrows = true; }, caller, "refused"],
       ["failed session read", () => { state.sessionThrows = true; }, caller, "refused"],
     ];
     const answers: Record<string, unknown> = {};
@@ -331,6 +436,8 @@ describe("the organization of a caller", () => {
       for (const stated of [undefined, "org-stated"]) {
         state.session = null;
         state.sessionThrows = false;
+        state.left = new Set();
+        state.membershipThrows = false;
         arrange();
         const key = `${name}, ${stated ? "organization stated" : "no organization stated"}`;
         const answer = await listedOrg(model({ ...who, platformRole: "member", ...(stated ? { orgId: stated } : {}) }));
@@ -339,5 +446,74 @@ describe("the organization of a caller", () => {
       }
     }
     expect(answers).toEqual(expected);
+  });
+});
+
+describe("every road that reads the caller's standing", () => {
+  const DENIED = { error: "Run access denied." };
+  const NOT_FOUND = { error: "Run not found: run-1" };
+  const read = { operation: "read", decision: "denied" };
+  /** The tool, its input, the answer to a member, the answer to a refused organization and its audit record. */
+  const ROADS: Array<[string, object, unknown, unknown, Record<string, unknown> | null]> = [
+    ["agent_run_get", { runId: "run-1" }, NOT_FOUND, DENIED, read],
+    ["agent_run_update", { runId: "run-1", projectId: null }, NOT_FOUND, DENIED, null],
+    ["agent_run_move_with_outputs", { runId: "run-1", newProjectId: null }, NOT_FOUND, DENIED, null],
+    ["agent_run_list", {}, { items: [{ id: "run-1" }] }, DENIED, null],
+    ["agent_run_messages_list", { runId: "run-1" }, NOT_FOUND, DENIED, read],
+    ["agent_run_resume", { runId: "run-1" }, NOT_FOUND, DENIED, null],
+    ["agent_run_stop", { runId: "run-1" }, NOT_FOUND, DENIED, { operation: "stop", decision: "denied" }],
+    ["agent_runs_stop", { runIds: ["run-1"] }, { stopped: 0 }, DENIED, { operation: "bulk_stop", decision: "denied" }],
+    ["agent_run_hitl_prompts_list", {}, NOT_FOUND, DENIED, read],
+    ["agent_run_hitl_prompts_exclude", { ids: ["prompt-1"] }, NOT_FOUND, DENIED, { operation: "respondToHitl", decision: "denied" }],
+    ["agents_list", {}, [{ id: "run-1" }], [], null],
+  ];
+  const ask = async (primitiveName: string, input: object): Promise<unknown> => {
+    const handlers = { ...createAgentBuilderPrimitiveHandlers(), ...createAgentsPrimitiveHandlers() } as unknown as Record<string, (req: unknown) => Promise<unknown>>;
+    const request = { primitiveName, input, actor: model({ userId: MEMBER }), mode: "deterministic" };
+    return mcpRequestContextStorage.run({ verifiedRunScopeId: "run-1" } as never, () => handlers[primitiveName]!(request))
+      .catch((error: unknown) => ({ rejected: String(error) }));
+  };
+
+  // Catches: a second membership read, whose failure refuses a caller the first one admitted.
+  it.each(ROADS)("%s decides the organization of the session once", async (tool, input, answer) => {
+    signIn(MEMBER, "org-session");
+    const membership = vi.mocked(resolveOrgRoleForUser);
+    membership.mockClear();
+    membership.mockImplementationOnce(async () => {
+      state.membershipThrows = true;
+      return "member";
+    });
+    const got = await ask(tool, input);
+    expect(got).toMatchObject(answer as object);
+    expect(membership).toHaveBeenCalledTimes(1);
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+
+  // Catches: a read of the standing outside the block that answers and records a refusal.
+  it.each(ROADS)("%s answers a refused organization", async (tool, input, _answer, refusal, record) => {
+    signIn(MEMBER, "org-session");
+    state.left.add(`${MEMBER}@org-session`);
+    expect(await ask(tool, input)).toEqual(refusal);
+    expect(state.readRuns).not.toHaveBeenCalled();
+    expect(state.readRun).not.toHaveBeenCalled();
+    expect(state.audit.mock.calls.map(([event]) => event)).toEqual(record ? [expect.objectContaining({ ...record, actorPrincipalId: MEMBER })] : []);
+  });
+
+  // A resume reads the membership twice: for the organization of the session, as every tool above,
+  // and later for the person who resumes, in the organization of the run that waits.
+  it.each([
+    ["the session's organization is refused", RUNS[0]!, ["left"]],
+    ["the person has left the run's organization since", RUNS[0]!, ["member", "left"]],
+    ["the person is in the session's organization, not in the run's", RUNS[1]!, ["member", "left"]],
+  ])("a resume of a run that waits for an approval tells its two checks apart: %s", async (_label, run, memberships) => {
+    signIn(MEMBER, "org-session");
+    state.readRun.mockResolvedValue(run);
+    const membership = vi.mocked(resolveOrgRoleForUser);
+    membership.mockClear();
+    for (const answer of memberships) membership.mockResolvedValueOnce(answer === "left" ? undefined : "member");
+    expect(await ask("agent_run_resume", { runId: run.id, userResponse: "go" })).toEqual({ error: "Run access denied." });
+    expect(membership.mock.calls).toEqual([["org-session", MEMBER], [run.orgId, MEMBER]].slice(0, memberships.length));
+    // The run is read only once the organization of the session stands.
+    expect(state.readRun).toHaveBeenCalledTimes(memberships.length - 1);
   });
 });

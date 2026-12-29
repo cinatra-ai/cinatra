@@ -71,6 +71,7 @@ function forbiddenLoads(rel, code) {
   expect(sf.parseDiagnostics, rel).toEqual([]);
   // `node:module` stays: the parser is loaded through it, on demand.
   const allowed = new Set(["node:module", "node:path"]);
+  if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
@@ -83,6 +84,7 @@ function forbiddenLoads(rel, code) {
     }
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const from = node.moduleSpecifier;
+      if (from && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, "src", "read-tarball.mjs")) refuse(node);
       if (from && !inside(from.text) && !allowed.has(from.text)) refuse(node);
       // Of `node:module` only `createRequire`, under its own name.
       if (from?.text === "node:module" && !/^import \{ createRequire \} from "node:module";$/.test(node.getText(sf))) refuse(node);
@@ -117,7 +119,7 @@ function forbiddenLoads(rel, code) {
 }
 
 describe("the extension check package stands alone", () => {
-  it("imports no Node module for files, processes or network, and nothing from outside its folder but the parser", () => {
+  it("imports no Node module for files, processes or network and keeps the tarball reader separate", () => {
     const modules = readdirSync(PACKAGE_DIR, { recursive: true })
       .map(String)
       .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
@@ -137,6 +139,9 @@ describe("the extension check package stands alone", () => {
     ['import "node:child_process";'],
     ['import {\n  b,\n} from "@scope/w";'],
     ['import a from "../../x.mjs";'],
+    ['export * from "./read-tarball.mjs";'],
+    ['import "tar";'],
+    ['import "node:zlib";'],
     ['export * from "node:fs";'],
     ['  export { readFile } from "fs/promises";'],
     ["export * as y from '../../y.mjs';"],
@@ -171,11 +176,13 @@ describe("the extension check package stands alone", () => {
     expect(forbiddenLoads("src/x.mjs", code)).toEqual([]);
   });
 
-  it("names no other package of this repository, and the parser at one exact version, the one core installs", () => {
+  it("pins both parsers to the exact versions core installs", () => {
     const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies });
-    expect(names).toEqual(["typescript"]);
-    const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;
-    expect(manifest.dependencies.typescript).toBe(installed);
+    expect(names.sort()).toEqual(["tar", "typescript"]);
+    for (const name of names) {
+      const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", name, "package.json"), "utf8")).version;
+      expect(manifest.dependencies[name]).toBe(installed);
+    }
   });
 
   it("writes in the values of the SDK sources", () => {
@@ -237,7 +244,7 @@ describe("license declarations", () => {
     [{ license: "MIT OR UNLICENSED" }, {}, []],
     [{ license: "SEE LICENSE INSIDE" }, {}, []],
     [{ license: "SEE LICENSE IN " }, {}, noFile],
-    [{ license: "SEE LICENSE IN terms" }, { Terms: "ok" }, noFile],
+    [{ license: "SEE LICENSE IN terms" }, { Terms: "ok" }, ["manifest.file-name-case", ...noFile]],
     [{ license: "SEE LICENSE IN dir/terms" }, { "dir/terms": "ok" }, noFile],
     [{ license: "SEE LICENSE IN terms" }, { terms: " \n" }, noFile],
     [{ license: { type: " See\tLicence  IN\n./My Terms " } }, { "My Terms": "ok" }, []],
@@ -597,7 +604,7 @@ describe("a rule that reads a JSON file passes a failed read on", () => {
   const codes = ["EACCES", "ENOENT", "EISDIR"];
   const agent = {
     ...connector,
-    "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent" } }),
+    "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent", sdkAbiRange: "^2" } }),
     "cinatra/oas.json": "{}",
   };
   const unpublished = { ...agent, "package.json": JSON.stringify({ ...JSON.parse(agent["package.json"]), files: ["logo.svg"] }) };
