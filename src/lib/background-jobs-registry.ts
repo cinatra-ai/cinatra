@@ -427,7 +427,7 @@ function resolveLeaseExpiryFinalizerRunner(): LeaseExpiryFinalizerRunner | null 
 export type JobOrgBinding =
   /** Org id is a top-level validated payload field (all current payload-bound
    *  jobs are flat: "orgId"). A runtime null/non-string means the payload
-   *  cannot bind an org (e.g. TWENTY_POINTER_REPAIR's nullable orgId) — day-1
+   *  cannot bind an org (e.g. CRM_POINTER_REPAIR's nullable orgId) — day-1
    *  advisory (the write path already fails closed downstream); the mint seam
    *  treats it as "no org" and refuses. */
   | { readonly source: "payload"; readonly field: string }
@@ -1017,57 +1017,8 @@ const looseObject = () => z.object({}).passthrough();
 export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
   // `BLOG_POST_IDEA_GENERATION` and `BLOG_POST_DRAFT_GENERATION` handlers are
   // retired; replacements live in `blog-pipeline-agent`.
-  [BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION]: {
-    // Writes org-tagged `objects` rows via writeStore (store.ts:903,:1291) +
-    // notification; external WordPress REST. Org from the enqueuer actor
-    // context (store.ts:785).
-    authority: {
-      authorityKind: "originating-actor",
-      actorSource: "enqueuer-actor-context",
-      orgExtractor: { source: "actor-context" },
-      capabilities: ["content.write"],
-    },
-    payloadSchema: z
-      .object({
-        projectId: z.string(),
-        postId: z.string(),
-        wordpressInstanceId: z.string(),
-      })
-      .passthrough(),
-    async handle(job, jobId) {
-      const { runWordPressDraftCreationJob } = await import("@/lib/blog");
-      await runWordPressDraftCreationJob(
-        job.data as { projectId: string; postId: string; wordpressInstanceId: string },
-        jobId,
-      );
-    },
-  },
   // `BLOG_POST_LINKEDIN_DRAFT_CREATION` handler is retired; the replacement is
   // `blog-linkedin-writer-agent` `linkedin_flow`.
-  [BACKGROUND_JOB_NAMES.BLOG_POST_LINKEDIN_DRAFT_PUBLISH]: {
-    // Same writeStore path (store.ts:968,:1540); external LinkedIn publish.
-    // Org from the enqueuer actor context (store.ts:785).
-    authority: {
-      authorityKind: "originating-actor",
-      actorSource: "enqueuer-actor-context",
-      orgExtractor: { source: "actor-context" },
-      capabilities: ["content.write"],
-    },
-    payloadSchema: z
-      .object({
-        projectId: z.string(),
-        postId: z.string(),
-        draftId: z.string(),
-      })
-      .passthrough(),
-    async handle(job, jobId) {
-      const { runLinkedInDraftPublishJob } = await import("@/lib/blog");
-      await runLinkedInDraftPublishJob(
-        job.data as { projectId: string; postId: string; draftId: string },
-        jobId,
-      );
-    },
-  },
   [BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC]: {
     // Upserts platform `model_pricing` only (no org column). External GitHub fetch.
     authority: { authorityKind: "no-org-write", actorSource: "none" },
@@ -1257,7 +1208,7 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       });
     },
   },
-  [BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR]: {
+  [BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR]: {
     // Payload {orgId,userId} IS the actor material: the connector synthesizes
     // the actor from payload ids and `objects_save` refuses orgId=null on entry
     // (already fail-closed downstream). Writes org-scoped `objects` pointer rows.
@@ -1310,7 +1261,7 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
         // Degraded mode: connector absent/inactive. Complete the job (a
         // structurally-absent connector must not become a retry storm).
         console.warn(
-          "[twenty-pointer-repair] no crm-pointer-writer capability registered " +
+          "[crm-pointer-repair] no crm-pointer-writer capability registered " +
             "(crm-connector absent or not activated) — skipping pointer write.",
         );
         return;
@@ -1326,9 +1277,6 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       };
       await writer.writePointer(payload);
     },
-  },
-  get [BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR](): JobHandler {
-    return this[BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR];
   },
   [BACKGROUND_JOB_NAMES.REGISTRY_POLL]: {
     // CAS-updates the singleton `metadata` row's registries slot
@@ -2379,86 +2327,11 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
     },
   },
   [BACKGROUND_JOB_NAMES.MARKETPLACE_CATALOG_SYNC]: {
-    // Primary effect is external HTTP (marketplace POST + Verdaccio reads); the
-    // ONLY local write is `extension_update_read_model` upsert — package_name-
-    // keyed, NO org_id. Single-package admin-Approve enqueue carries HumanUser
-    // attribution.
-    authority: {
-      authorityKind: "no-org-write",
-      actorSource: "enqueuer-attribution-only",
-    },
-    payloadSchema: z
-      .object({
-        packageName: z.string().optional(),
-        packageVersion: z.string().optional(),
-      })
-      .passthrough(),
+    // Reads the registry; the only write is the `extension_update_read_model`
+    // upsert — package_name-keyed, NO org_id.
+    authority: { authorityKind: "no-org-write", actorSource: "none" },
+    payloadSchema: looseObject(),
     async handle(job) {
-      // Reconciles the Verdaccio registry → marketplace catalog. Two modes
-      // determined by the job payload shape:
-      //   - Full sweep (no `packageName`): walks every package the registry
-      //     exposes and syncs each one's metadata + README into the
-      //     marketplace catalog. Logs per-package failures but does NOT throw
-      //     on individual rejections — the next periodic sweep retries
-      //     naturally. Self-reschedules at 1h. Top-level errors (Verdaccio
-      //     unavailable, marketplace token missing) are caught and logged so
-      //     the canonical loop ALWAYS re-delays (matching
-      //     audit-retention-enforce + the BullMQ perpetual-loop doctrine).
-      //   - Single-package (`{ packageName, packageVersion }`): fast freshness
-      //     path enqueued from the admin Approve action. Throws on failure so
-      //     BullMQ's retry/backoff kicks in.
-      const payload = (job.data ?? {}) as {
-        packageName?: string;
-        packageVersion?: string;
-      };
-      const singlePackageMode =
-        typeof payload.packageName === "string" && payload.packageName !== "";
-
-      // Single-package mode: run the work, throw on any failure so BullMQ
-      // retries the one-shot via attempts/backoff. Does NOT wrap in try/catch
-      // and does NOT self-reschedule.
-      if (singlePackageMode) {
-        const { buildMarketplaceSyncDeps } = await import("@/lib/marketplace-sync-deps");
-        const deps = await buildMarketplaceSyncDeps({
-          packageName: payload.packageName,
-          packageVersion: payload.packageVersion,
-        });
-        if (deps === null) {
-          throw new Error(
-            "MARKETPLACE_CATALOG_SYNC: marketplace credential unavailable; single-package reconcile cannot run.",
-          );
-        }
-        const { runMarketplaceSync } = await import("@cinatra-ai/marketplace-sync");
-        const summary = await runMarketplaceSync(deps);
-        console.log(
-          `[marketplace-catalog-sync] mode=single synced=${summary.syncedCount} scope-rejected=${summary.scopeRejectedCount} fetch-failed=${summary.fetchFailedCount} map-failed=${summary.mapFailedCount} sync-failed=${summary.syncFailedCount} total=${summary.totalPackages}`,
-        );
-        if (
-          summary.fetchFailedCount > 0 ||
-          summary.mapFailedCount > 0 ||
-          summary.syncFailedCount > 0
-        ) {
-          const reasons = summary.perPackage
-            .filter(
-              (p) =>
-                p.status === "fetch-failed" ||
-                p.status === "map-failed" ||
-                p.status === "sync-failed",
-            )
-            .map((p) => `${p.packageName}: ${p.rejectionReason ?? "unknown"}`)
-            .join("; ");
-          throw new Error(
-            `MARKETPLACE_CATALOG_SYNC single-package reconcile failed: ${reasons || "no detail"}`,
-          );
-        }
-        // scope-rejected is a terminal policy decision (not retried).
-        return;
-      }
-
-      // Full-sweep mode. Transient failures (Verdaccio unreachable, marketplace
-      // 500s) propagate to runRecurringLoop, which reports them to the error
-      // reporter and always re-delays for the next tick (cinatra#849) — the
-      // re-delay-on-throw guarantee lives in the helper now, not in a per-arm wrap.
       const ONE_HOUR_MS = 60 * 60 * 1000;
       await runRecurringLoop({
         job,
@@ -2466,22 +2339,23 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
         delayMs: ONE_HOUR_MS,
         label: "marketplace-catalog-sync",
         run: async () => {
-          // Cycle errors propagate to runRecurringLoop (report + always re-delay,
-          // cinatra#849). The credential-unavailable branch returns normally
-          // (warn, no throw) so it is NOT reported as a failure.
+          // A registry that cannot be reached throws: runRecurringLoop reports it
+          // and always re-delays (cinatra#849). Missing registry settings are no
+          // failure.
           const { buildMarketplaceSyncDeps } = await import("@/lib/marketplace-sync-deps");
-          const deps = await buildMarketplaceSyncDeps({});
+          const deps = await buildMarketplaceSyncDeps();
           if (deps === null) {
-            console.warn(
-              "[marketplace-catalog-sync] full sweep skipped: marketplace credential unavailable.",
-            );
-          } else {
-            const { runMarketplaceSync } = await import("@cinatra-ai/marketplace-sync");
-            const summary = await runMarketplaceSync(deps);
-            console.log(
-              `[marketplace-catalog-sync] mode=full synced=${summary.syncedCount} scope-rejected=${summary.scopeRejectedCount} fetch-failed=${summary.fetchFailedCount} map-failed=${summary.mapFailedCount} sync-failed=${summary.syncFailedCount} total=${summary.totalPackages}`,
-            );
+            console.warn("[marketplace-catalog-sync] skipped: this instance has no usable registry settings.");
+            return;
           }
+          const { runMarketplaceSync } = await import("@cinatra-ai/marketplace-sync");
+          const { total, stored, failures } = await runMarketplaceSync(deps);
+          console.log(
+            `[marketplace-catalog-sync] stored=${stored} total=${total}` +
+              (failures.length > 0
+                ? ` failed=${failures.length} first="${failures[0].packageName}: ${failures[0].reason}"`
+                : ""),
+          );
         },
       });
     },

@@ -32,8 +32,6 @@ import {
  * HOST-NEUTRAL vocabulary (a role is not a package name). */
 export type OptionalExtensionRole =
   | "artifact-blog-post-body"
-  | "artifact-blog-idea-summary"
-  | "artifact-blog-image"
   | "blog-operator-dashboard"
   // The artifact type that twins a core dashboard record (cinatra#4849).
   | "artifact-dashboard-twin";

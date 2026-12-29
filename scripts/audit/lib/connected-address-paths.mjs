@@ -47,6 +47,9 @@ function pathname(text, joined) {
 
 const fields = new Set(["instanceUrl", "serverUrl", "siteUrl"]);
 
+// The parts of a URL that are no address.
+const otherParts = new Set(["hash", "host", "hostname", "password", "port", "protocol", "search", "searchParams", "username"]);
+
 const helper = /^(?:trim|strip|normali[sz]e|canonicali[sz]e|parse|resolve|String$)/;
 
 function fileChecker(sf) {
@@ -65,46 +68,149 @@ function fileChecker(sf) {
   return ts.createProgram([sf.fileName], options, host).getTypeChecker();
 }
 
+const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.PlusToken;
+// A template that holds values only, no text.
+const valuesOnly = (e) => ts.isTemplateExpression(e) && !e.head.text && e.templateSpans.every((s) => !s.literal.text);
+
+const isConst = (decl) => ts.isVariableDeclarationList(decl.parent) &&
+  (decl.parent.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const;
+
+const ADDRESS = Symbol("address");
+
+/** What a name stands for that `{ key: name } = value` takes out of a value. */
+function partOf(key, value) {
+  const name = key && (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) ? key.text : undefined;
+  if (fields.has(name)) return ADDRESS;
+  return otherParts.has(name) ? undefined : value;
+}
+
 function addressReader(sf, unwrap) {
   let checker;
-  const values = new WeakMap();
-  function constant(id) {
-    checker ??= fileChecker(sf);
-    const decl = checker.getSymbolAtLocation(id)?.valueDeclaration;
-    if (!decl || !ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name) ||
-        !ts.isVariableDeclarationList(decl.parent) || (decl.flags & ts.NodeFlags.Ambient) ||
-        (decl.parent.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const || !decl.initializer) return false;
-    const init = unwrap(decl.initializer);
-    if (values.has(init)) return values.get(init);
-    values.set(init, false); // Stop cycles.
-    const result = savedAddress(init);
-    values.set(init, result);
-    return result;
+  let given;
+  const known = new Set();
+  let seen = new Set();
+  const symbolOf = (id) => checker.getSymbolAtLocation(id);
+
+  /** The names that `({ a, b: c, d = e } = value)` sets, each with a value. */
+  function* taken(pattern, value) {
+    for (const p of pattern.properties) {
+      if (ts.isShorthandPropertyAssignment(p)) {
+        const symbol = checker.getShorthandAssignmentValueSymbol(p);
+        yield [symbol, partOf(p.name, value)];
+        yield [symbol, p.objectAssignmentInitializer];
+      } else if (ts.isPropertyAssignment(p)) {
+        // The walk visits the default in `b: c = e` as an assignment of its own.
+        const target = unwrap(p.initializer);
+        const name = ts.isBinaryExpression(target) ? unwrap(target.left) : target;
+        if (ts.isIdentifier(name)) yield [symbolOf(name), partOf(p.name, value)];
+      }
+    }
   }
-  function savedAddress(expr) {
+
+  /** For each name of the file: the values assigned to it, and the calls of it. */
+  function collect() {
+    checker = fileChecker(sf);
+    given = { assigned: new Map(), calls: new Map() };
+    const add = (map, symbol, value) => {
+      if (symbol) map.set(symbol, [...(map.get(symbol) ?? []), value]);
+    };
+    walk(sf, (n) => {
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) {
+        const left = unwrap(n.left);
+        if (ts.isIdentifier(left)) add(given.assigned, symbolOf(left), n.right);
+        if (ts.isObjectLiteralExpression(left)) for (const [symbol, value] of taken(left, n.right)) add(given.assigned, symbol, value);
+      } else if (ts.isCallExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
+        add(given.calls, symbolOf(unwrap(n.expression)), n);
+      }
+    });
+  }
+
+  /** The arguments that calls in this file pass to a parameter. */
+  function passed(param) {
+    const fn = param.parent;
+    const calls = [];
+    const names = [fn.name];
+    if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
+      let outer = fn.parent;
+      while (unwrap(outer) === fn) outer = outer.parent;
+      if (ts.isVariableDeclaration(outer)) names.push(outer.name);
+      // (function open(base) { ... })(address)
+      if (ts.isCallExpression(outer) && unwrap(outer.expression) === fn) calls.push(outer);
+    } else if (!ts.isFunctionDeclaration(fn)) return [];
+    if (param.dotDotDotToken) return [];
+    for (const name of names) if (name && ts.isIdentifier(name)) calls.push(...(given.calls.get(symbolOf(name)) ?? []));
+    const at = fn.parameters.filter((p) => p.name.getText() !== "this").indexOf(param);
+    return calls.map((call) => call.arguments[at]);
+  }
+
+  /** Every value that this file gives to a name. */
+  function valuesOf(symbol, decl) {
+    const assigned = given.assigned.get(symbol) ?? [];
+    if (ts.isParameter(decl) && ts.isIdentifier(decl.name)) return [decl.initializer, ...passed(decl), ...assigned];
+    if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) return [decl.initializer, ...assigned];
+    // const { base } = parseAddress(address)
+    if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && !decl.dotDotDotToken &&
+        ts.isVariableDeclaration(decl.parent.parent)) {
+      return [partOf(decl.propertyName ?? decl.name, decl.parent.parent.initializer), decl.initializer, ...assigned];
+    }
+    return assigned;
+  }
+
+  function followed(id) {
+    if (!checker) collect();
+    const symbol = symbolOf(id);
+    const decl = symbol?.valueDeclaration;
+    if (!decl) return false;
+    if (known.has(decl)) return true;
+    if (seen.has(decl)) return false; // Stop cycles.
+    seen.add(decl);
+    if (!valuesOf(symbol, decl).some(isAddress)) return false;
+    known.add(decl);
+    return true;
+  }
+
+  function isAddress(expr) {
+    if (expr === ADDRESS) return true;
     const e = unwrap(expr);
     if (!e) return false;
-    if (ts.isIdentifier(e)) return fields.has(e.text) || constant(e);
+    if (ts.isIdentifier(e)) return fields.has(e.text) || followed(e);
     if (ts.isBinaryExpression(e)) {
-      if ([K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) return savedAddress(e.left);
-      return false;
+      if ([K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) return isAddress(e.left);
+      if (e.operatorToken.kind === K.EqualsToken) return isAddress(e.right); // a = b = address
+      return addition(e) && isAddress(e.left) && isAddress(e.right);
+    }
+    if (valuesOnly(e)) return e.templateSpans.every((s) => isAddress(s.expression));
+    if (ts.isNewExpression(e)) {
+      const made = unwrap(e.expression);
+      return ts.isIdentifier(made) && made.text === "URL" && e.arguments?.length === 1 && isAddress(e.arguments[0]);
     }
     if (ts.isCallExpression(e)) {
       const callee = unwrap(e.expression);
       const method = nameOf(callee, unwrap);
       const name = ts.isIdentifier(callee) ? callee.text : method;
-      if (name && helper.test(name) && savedAddress(e.arguments[0])) return true;
-      return ["replace", "replaceAll", "trim", "trimEnd"].includes(method) &&
-        savedAddress(callee.expression);
+      if (name && helper.test(name) && isAddress(e.arguments[0])) return true;
+      return ["replace", "replaceAll", "trim", "trimEnd", "slice"].includes(method) && isAddress(callee.expression);
     }
     const property = nameOf(e, unwrap);
-    if (property === "origin" || property === "pathname") return savedAddress(e.expression);
+    if (property === "origin" || property === "pathname") return isAddress(e.expression);
     return fields.has(property);
   }
-  return savedAddress;
-}
 
-const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.PlusToken;
+  return {
+    savedAddress(expr) {
+      seen = new Set();
+      return isAddress(expr);
+    },
+    /** The text that a `const` of this file gives to a plain name. */
+    constantText(expr) {
+      const e = unwrap(expr);
+      if (!ts.isIdentifier(e)) return;
+      if (!checker) collect();
+      const decl = symbolOf(e)?.valueDeclaration;
+      if (decl && ts.isVariableDeclaration(decl) && isConst(decl)) return literal(unwrap(decl.initializer));
+    },
+  };
+}
 
 // Only descend the left spine. A right-hand addition is a separate join.
 function operands(e, unwrap, leftSpine) {
@@ -115,15 +221,15 @@ function operands(e, unwrap, leftSpine) {
     if (addition(e)) leftSpine.add(e);
   }
   // A standalone template still belongs to the URL reader and gets its own visit.
-  if (parts.length && ts.isTemplateExpression(e)) return [];
+  if (parts.length && ts.isTemplateExpression(e) && !valuesOnly(e)) return [];
   parts.push(e);
   return parts.reverse();
 }
 
-function pieces(e) {
-  if (!ts.isTemplateExpression(e)) return [literal(e) ?? e];
+function pieces(e, constantText) {
+  if (!ts.isTemplateExpression(e)) return [literal(e) ?? constantText(e) ?? e];
   const parts = [e.head.text];
-  for (const span of e.templateSpans) parts.push(span.expression, span.literal.text);
+  for (const span of e.templateSpans) parts.push(constantText(span.expression) ?? span.expression, span.literal.text);
   return parts;
 }
 
@@ -156,8 +262,7 @@ export const FILE_FOLDERS = new Set([
 
 /** The path tables of one file: `[node, name, path]` for each path text in the object of a const. */
 function tablePaths(n, unwrap) {
-  if (!ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || !ts.isVariableDeclarationList(n.parent) ||
-      (n.parent.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const) return [];
+  if (!ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || !isConst(n)) return [];
   const found = [];
   const read = (expr) => {
     const e = unwrap(expr);
@@ -179,7 +284,13 @@ function tablePaths(n, unwrap) {
 }
 
 export function readPaths(sf, serves, unwrap, enclosingName) {
-  const savedAddress = addressReader(sf, unwrap);
+  const { savedAddress, constantText } = addressReader(sf, unwrap);
+  const read = (e) => pieces(e, constantText);
+  /** What follows the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`. */
+  function afterAddress(parts) {
+    const at = parts.findIndex((part) => part !== "" && (typeof part === "string" || !savedAddress(part)));
+    return at < 0 ? [] : parts.slice(at);
+  }
   const findings = [];
   const leftSpine = new WeakSet();
   function report(n, path, name = enclosingName(n)) {
@@ -191,14 +302,16 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     for (const [text, name, path] of tablePaths(n, unwrap)) if (!serves(path, true)) report(text, path, name);
     if (ts.isTemplateExpression(n) && !n.head.text && n.parent.template !== n &&
         savedAddress(n.templateSpans[0].expression)) {
-      report(n, readPath(pieces(n).slice(2), true));
+      // Find the end of the address first: the name of an address can be a constant with a text.
+      const parts = afterAddress(pieces(n, () => undefined));
+      report(n, readPath(parts.map((part) => (typeof part === "string" ? part : constantText(part) ?? part)), true));
     } else if (addition(n) && !leftSpine.has(n)) {
-      const [first, ...rest] = operands(n, unwrap, leftSpine);
-      if (savedAddress(first)) report(n, readPath(rest.flatMap(pieces), true));
+      const parts = operands(n, unwrap, leftSpine);
+      if (savedAddress(parts[0])) report(n, readPath(afterAddress(parts).flatMap(read), true));
     } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1])) {
       const arg = unwrap(n.arguments[0]);
-      report(n, readPath(operands(arg, unwrap, leftSpine).flatMap(pieces), false));
+      report(n, readPath(operands(arg, unwrap, leftSpine).flatMap(read), false));
     }
   });
   return findings;
