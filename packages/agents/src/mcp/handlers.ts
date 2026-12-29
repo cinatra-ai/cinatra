@@ -409,6 +409,8 @@ async function resolveOrgIdFromSession(
    * The envelope is server-only and unforgeable.
    */
   actor: { orgId?: string | null } | null | undefined,
+  /** Whether a development installation fills one in where the call names none. */
+  fillIn = true,
 ): Promise<string | undefined> {
   try {
     const actorOrgId = actor?.orgId;
@@ -437,7 +439,7 @@ async function resolveOrgIdFromSession(
     // — resolve to the first org in DB so handler-level org guards don't fire on
     // sessionless localhost requests. Admin status is intentionally NOT elevated here;
     // only resolveIsPlatformAdminFromSession() can grant admin.
-    if (process.env.A2A_DEV_BYPASS === "true") {
+    if (fillIn && process.env.A2A_DEV_BYPASS === "true") {
       return (await resolveDefaultOrgId()) ?? undefined;
     }
     return undefined;
@@ -445,6 +447,18 @@ async function resolveOrgIdFromSession(
     if (err instanceof AuthzError) throw err;
     return undefined;
   }
+}
+
+/**
+ * The organization that the call itself names, or null. On a development installation
+ * the transport and the resolver above fill one in where the call names none; here that
+ * is no organization. A refused one is none either.
+ */
+async function organizationNamedByCall(actor: PrimitiveRequest["actor"] | undefined): Promise<string | null> {
+  const frame = mcpRequestContextStorage.getStore();
+  const mayBeFilledIn = frame !== undefined && process.env.A2A_DEV_BYPASS === "true";
+  const orgId = mayBeFilledIn ? frame.delegatedActor?.orgId : (actor as { orgId?: string | null } | undefined)?.orgId;
+  return (await resolveOrgIdFromSession({ ...actor, orgId }, false).catch(() => null)) ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -506,12 +520,11 @@ async function handleAgentBuilderCompile(
     // Best-effort: append external MCP tool names. Failures are logged and skipped
     // inside fetchExternalMcpToolNames — they never block compilation.
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    // They are read for the person who calls. A caller that is no person, or whose
-    // organization is refused, gets none of them.
+    // They are read for the person who calls. A caller that is no person, that names no
+    // organization or whose organization is refused, gets none of them.
     const externalToolNames = await fetchExternalMcpToolNames({
       userId: hasBorrowedUserId(request.actor) ? null : request.actor?.userId ?? null,
-      organizationId:
-        (await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined).catch(() => null)) ?? null,
+      organizationId: await organizationNamedByCall(request.actor),
       authSource: "mcp",
     });
     const toolNames = [...primitiveToolNames, ...externalToolNames];

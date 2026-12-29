@@ -2,7 +2,7 @@
  * The outside tools that `agent_compile` tells the compiler about are the ones
  * of the servers that the caller may use (cinatra#7169).
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 
 const authSessionMock = vi.hoisted(() => ({
@@ -16,7 +16,7 @@ const authSessionMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 
-const storeMock = vi.hoisted(() => ({ readAgentRunById: vi.fn() }));
+const storeMock = vi.hoisted(() => ({ readAgentRunById: vi.fn(), resolveDefaultOrgId: vi.fn(async () => "org-oldest") }));
 vi.mock("../store", () => storeMock);
 
 const authzMock = vi.hoisted(() => ({
@@ -93,6 +93,8 @@ beforeEach(async () => {
   // The first import of the handlers is slow on a loaded machine.
 }, 60_000);
 
+afterEach(() => void vi.unstubAllEnvs());
+
 describe("agent_compile reads the outside tools for its caller", () => {
   it.each([
     ["the organization that the call states", { userId: "person-1", orgId: "org-2" }, { userId: "person-1", organizationId: "org-2" }],
@@ -118,6 +120,38 @@ describe("agent_compile reads the outside tools for its caller", () => {
     });
     expect(fetchExternalMcpToolNames.mock.calls).toEqual([[{ userId: "person-1", organizationId: null, authSource: "mcp" }]]);
     expect(compileWorkflow).toHaveBeenCalledOnce();
+  });
+
+  it("for no organization when the call names none, also where a development installation fills one in", async () => {
+    vi.stubEnv("A2A_DEV_BYPASS", "true");
+    const compile = (actor: Record<string, unknown>) => agentCompile({
+      primitiveName: "agent_compile", input: { sourceNl: "Say hello." }, mode: "deterministic",
+      actor: { actorType: "human", source: "mcp", userId: "person-1", ...actor },
+    });
+    const asked = () => fetchExternalMcpToolNames.mock.calls.splice(0).map(([call]) => (call as { organizationId: unknown }).organizationId);
+
+    // No session, and nothing stated.
+    authSessionMock.getAuthSession.mockResolvedValueOnce(null);
+    await compile({});
+    // red-first-expect: to deeply equal
+    expect(asked()).toEqual([null]);
+
+    // The transport filled one in: for a chat without one, and for a session without one.
+    const filled = { userId: "person-1", orgId: "org-oldest", userIsCaller: true };
+    const over = (frame: object) => mcpRequestContextStorage.run({ ...filled, ...frame } as McpRequestContext, () => compile({ orgId: "org-oldest" }));
+    const chat = { delegation: "chat", userId: "person-1", platformRole: "member" };
+    authSessionMock.getAuthSession.mockResolvedValueOnce(null);
+    await over({ delegatedActor: { ...chat, orgId: null } });
+    authSessionMock.getAuthSession.mockResolvedValueOnce({ user: { id: "person-1" }, session: {} });
+    await over({});
+    expect(asked()).toEqual([null, null]);
+
+    // One that the call names stays.
+    await compile({ orgId: "org-2" });
+    await over({ delegatedActor: { ...chat, orgId: "org-2" } });
+    await over({});
+    expect(asked()).toEqual(["org-2", "org-2", "org-1"]);
+    expect(storeMock.resolveDefaultOrgId).not.toHaveBeenCalled();
   });
 
   const own = { userId: "person-1", orgId: "org-1" };

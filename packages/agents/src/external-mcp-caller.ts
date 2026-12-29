@@ -185,6 +185,7 @@ async function listToolNamesFromServer(serverId: string, call: ConnectionCall): 
 
   try {
     await client.connect(transport, { timeout: EXTERNAL_MCP_TIMEOUT_MS });
+    // Asked without a position, the client reads every page of the list, all within the deadline.
     const { tools } = await client.listTools(undefined, { timeout: EXTERNAL_MCP_TIMEOUT_MS });
     // `tool.name` is schema-required, but the pre-migration code filtered
     // falsy names and the dedup below depends on that; keep it.

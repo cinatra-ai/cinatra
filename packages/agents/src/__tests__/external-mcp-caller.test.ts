@@ -255,6 +255,7 @@ describe("credential wiring", () => {
   ])("does not contact a server when %s, and goes on with the next", async (_when, refuse, keys) => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A"), row("b", "Peer B")]);
     readKey.mockResolvedValue("tok-b");
+    undiciFetchArgs.length = 0;
     refuse();
     script = [{ tools: [{ name: "beta" }] }];
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -263,6 +264,9 @@ describe("credential wiring", () => {
     await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual(["beta"]);
 
     expect(transportCtorCalls.map(([url]) => url.href)).toEqual(["https://peer-b.example/mcp"]);
+    expect(connectCalls).toHaveLength(1);
+    expect(listToolsCalls).toHaveLength(1);
+    expect(undiciFetchArgs).toEqual([]);
     expect(readKey).toHaveBeenCalledTimes(keys + 1);
     expect(log.mock.calls).toEqual([["[external-mcp-caller] skipping Peer A: refused"]]);
   });
@@ -286,7 +290,8 @@ describe("per-server timeout budget", () => {
     const { fetchExternalMcpToolNames } = await load();
     await fetchExternalMcpToolNames(CALL);
 
-    expect(timeoutSpy).toHaveBeenCalledWith(5_000);
+    // One limit for the whole server, not one for each step.
+    expect(timeoutSpy.mock.calls).toEqual([[5_000]]);
 
     const options = transportCtorCalls[0][1] as {
       fetch?: (url: string | URL, init?: RequestInit) => Promise<Response>;
