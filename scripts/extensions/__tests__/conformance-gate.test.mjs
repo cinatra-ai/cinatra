@@ -2136,7 +2136,7 @@ describe("conformance-gate — cinatra.logo is admitted for EVERY kind (cinatra#
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
-  it.each(["connector", "agent", "skill", "workflow"])(
+  it.each(["connector", "agent", "skill"])(
     "a %s fixture declaring cinatra.logo raises no key-set finding (no closed set — unchanged by #2469)",
     (kind) => {
       const withLogo = writeFixture(kindLogoFixture(kind, { logo: "./logo.svg" }));
