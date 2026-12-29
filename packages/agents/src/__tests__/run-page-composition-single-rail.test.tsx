@@ -584,7 +584,7 @@ describe("the rail title read uses the gate's frozen target and existing artifac
   });
 
   it.each([null, "", "   "])("does not invent a name from target ID or type when title is %s", async (title) => {
-    artifactReads.historical.mockReturnValue({ kind: "ok", artifact: { title, artifactId: target.artifactId, objectType: "@cinatra-ai/blog-post-artifact:post" } });
+    artifactReads.historical.mockReturnValue({ kind: "ok", artifact: { title, artifactId: target.artifactId, objectType: "@example/field-note-artifact:post" } });
     expect((await readRunReviewRailGates([namedGate()], ctx))[0].artifactName).toBeUndefined();
   });
 

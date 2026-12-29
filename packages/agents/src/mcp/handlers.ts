@@ -26,8 +26,6 @@ import {
   type AgentRunStatus,
   updateAgentTemplate,
   resolveDefaultOrgId,
-  readAgentTemplateVersions,
-  readAgentTemplateVersionById,
   diffSnapshots,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
@@ -238,7 +236,7 @@ import {
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
-import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
+import { enforceRunAccess, actorContextFromMcpRequest, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
@@ -860,6 +858,14 @@ async function handleAgentBuilderRun(
     auditStart("denied");
     return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
   }
+  // A start in a chat asks for the assistant of the turn too (cinatra#7915): the
+  // one the turn's token names, beside the person above. Nothing is written yet.
+  const { refuseAssistantAgentStart } = await import("@/lib/assistant-runtime/assistant-agent-start");
+  const assistantRefusal = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
+  if (assistantRefusal) {
+    auditStart("denied", { via: "assistant", code: assistantRefusal.code });
+    return assistantRefusal;
+  }
   if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
   // Full project binding via the canonical `requireAccess` primitive: the
@@ -1155,9 +1161,8 @@ async function handleAgentBuilderGet(
   const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
-    const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
-    const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
-    return await authorizeAgentTemplateRead(request.actor, templateId, organizationId, isAdmin);
+    const { readAgent } = await import("../agent-version-access");
+    return await readAgent(request.actor as PrimitiveActorContext, templateId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };
@@ -2393,11 +2398,18 @@ async function handleAgentBuilderImport(
 // agent_version_list
 // ---------------------------------------------------------------------------
 
+async function readRequestedVersions(
+  actor: PrimitiveRequest["actor"], query: import("../store-template-versions").VersionQuery,
+) {
+  const { readVersions } = await import("../agent-version-access");
+  return readVersions(actor as import("@cinatra-ai/mcp-client").PrimitiveActorContext, query);
+}
+
 async function handleAgentBuilderVersionList(
   req: PrimitiveRequest<{ templateId: string; limit?: number; cursor?: string }>,
 ): Promise<unknown> {
-  const { templateId, limit, cursor } = req.input;
-  const page = await readAgentTemplateVersions(templateId, { limit, cursor });
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "list" });
+  if ("error" in page) return page;
   return {
     items: page.items.map(summarizeVersion),
     total: page.total,
@@ -2427,10 +2439,9 @@ function summarizeVersion(v: AgentTemplateVersionRecord) {
 async function handleAgentBuilderVersionGet(
   req: PrimitiveRequest<{ versionId: string }>,
 ): Promise<unknown> {
-  const version = await readAgentTemplateVersionById(req.input.versionId);
-  if (!version) {
-    throw new Error(`agent_version_get: version ${req.input.versionId} not found`);
-  }
+  const page = await readRequestedVersions(req.actor, { kind: "get", versionId: req.input.versionId });
+  if ("error" in page) throw new Error(page.error);
+  const [version] = page.items;
   return {
     ...summarizeVersion(version),
     snapshot: version.snapshot, // full parsed snapshot
@@ -2473,16 +2484,9 @@ async function handleAgentBuilderVersionRollback(
 async function handleAgentBuilderVersionDiff(
   req: PrimitiveRequest<{ templateId: string; fromVersionId: string; toVersionId: string }>,
 ): Promise<unknown> {
-  const [from, to] = await Promise.all([
-    readAgentTemplateVersionById(req.input.fromVersionId),
-    readAgentTemplateVersionById(req.input.toVersionId),
-  ]);
-  if (!from || from.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: from version not found for template ${req.input.templateId}`);
-  }
-  if (!to || to.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: to version not found for template ${req.input.templateId}`);
-  }
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "diff" });
+  if ("error" in page) return page;
+  const [from, to] = page.items;
   const diff = diffSnapshots(from.snapshot, to.snapshot);
   return {
     from: summarizeVersion(from),
@@ -4288,8 +4292,8 @@ export async function handleAgentRunTriggerSet(
   request: PrimitiveRequest<{
     runId: string;
     triggerType: "immediate" | "scheduled" | "recurring";
-    scheduledAt?: string;
-    cronExpression?: string;
+    scheduledAt?: string | null;
+    cronExpression?: string | null;
     timezone?: string;
     enabled?: boolean;
   }>,
@@ -4299,8 +4303,8 @@ export async function handleAgentRunTriggerSet(
   const args: SetTriggerForActorArgs = {
     runId: request.input.runId,
     triggerType: request.input.triggerType,
-    scheduledAt: request.input.scheduledAt,
-    cronExpression: request.input.cronExpression,
+    scheduledAt: request.input.scheduledAt ?? undefined,
+    cronExpression: request.input.cronExpression ?? undefined,
     timezone: request.input.timezone,
     enabled: request.input.enabled,
   };

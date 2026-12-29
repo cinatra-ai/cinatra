@@ -48,8 +48,8 @@ vi.mock("@/lib/artifacts/materialization-ledger", async (importOriginal) => {
 
 import { generateArtifactImage, type ArtifactImageToolDeps } from "@/lib/artifact-image-tool";
 
-const EXTENSION = "@cinatra-ai/blog-image-artifact";
-const OBJECT_TYPE = "@cinatra-ai/blog-image-artifact:blog-image";
+const EXTENSION = "@example/cover-picture-artifact";
+const OBJECT_TYPE = "@example/cover-picture-artifact:blog-image";
 
 function deps(over: Partial<ArtifactImageToolDeps> = {}): ArtifactImageToolDeps {
   return {

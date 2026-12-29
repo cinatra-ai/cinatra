@@ -2112,7 +2112,7 @@ function walkPropertyDescriptors(
 // SEPARATE from `scanOasForRuntimeInvariantFindings`: this export is wired ONLY
 // into `/api/oas-lint/scan-all` and emits WARNING-severity findings only, so it
 // can never hard-gate a publish (scan-all re-stamps findings to the
-// blocker-authorized `agent-lint-policy` source — a blocker here WOULD block, so
+// blocker-authorized `rule-check` source — a blocker here WOULD block, so
 // warnings-only is a hard invariant of this surface). It reuses the #923 binding
 // grammar as the SINGLE recognition source (no duplicate parser).
 // ===========================================================================

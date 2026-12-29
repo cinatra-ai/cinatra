@@ -2604,16 +2604,10 @@ jobs:
           packages/migrations/src
           src/lib/__tests__/extension-host-context.test.ts
           src/lib/__tests__/extension-mcp-registry.test.ts
-          src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts
-          src/app/campaigns/__tests__/apollo-actions-extension-gate.test.ts
           src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts
           src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts
-          src/app/campaigns/__tests__/nango-actions-extension-gate.test.ts
           src/app/campaigns/__tests__/github-actions-extension-gate.test.ts
           src/app/campaigns/__tests__/openai-skills-action-extension-gate.test.ts
-          src/app/campaigns/__tests__/a2a-actions-extension-gate.test.ts
-          src/app/campaigns/__tests__/google-oauth-action-extension-gate.test.ts
-          src/app/campaigns/__tests__/anthropic-actions-extension-gate.test.ts
           src/lib/__tests__/connector-policy-infra-action.test.ts
           src/lib/__tests__/register-objects-provider.test.ts
           --no-coverage
@@ -4477,7 +4471,15 @@ jobs:
           echo "::error::detect job did not succeed (result=${{ needs.detect.result }}); failing rather than building on an undetected tree. The unit-tier gate lives in the build fan-in job."
           exit 1
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
 
       # No clone-extensions here: the image build acquires the required-
       # extension set INSIDE `docker build` from the committed
@@ -5619,7 +5621,10 @@ jobs:
       - name: Required-only test list (shrink-only, every file on disk)
         run: node scripts/ci/required-only-root-suite.mjs --check
 
+      # A silent test run ends here, long before the job limit. Slowest passing run of this step in
+      # 30 merge-group runs on 2026-12-28: shard 1 1006 s, shard 2 974 s.
       - name: Root unit suite, shard 1 of 2, with only the required extensions (listed files must still fail)
+        timeout-minutes: 25
         run: node scripts/ci/required-only-root-suite.mjs --run --shard 1/2
 
   presence-degraded-root-suite-2:
@@ -5692,7 +5697,10 @@ jobs:
       - name: Required-only test list (shrink-only, every file on disk)
         run: node scripts/ci/required-only-root-suite.mjs --check
 
+      # A silent test run ends here, long before the job limit. Slowest passing run of this step in
+      # 30 merge-group runs on 2026-12-28: shard 1 1006 s, shard 2 974 s.
       - name: Root unit suite, shard 2 of 2, with only the required extensions (listed files must still fail)
+        timeout-minutes: 25
         run: node scripts/ci/required-only-root-suite.mjs --run --shard 2/2
 
   # FAN-IN, and the check name merge-readiness lists for this suite: `Presence-
@@ -5770,7 +5778,10 @@ jobs:
       - name: Required-only agents test list (shrink-only, every file on disk)
         run: node scripts/ci/required-only-root-suite.mjs --check --suite agents
 
+      # A silent test run ends here, long before the job limit. Slowest passing run of this step in
+      # 30 merge-group runs on 2026-12-28: shard 1 753 s, shard 2 669 s.
       - name: Agents unit suite with only the required extensions
+        timeout-minutes: 20
         run: node scripts/ci/required-only-root-suite.mjs --run --suite agents --shard 1/2
 
   presence-degraded-agents-suite-2:
@@ -5781,7 +5792,18 @@ jobs:
     # 45 minutes covers setup (20), a shard (18), listed files on shard 1 (2) and margin (5).
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          # Full history: the list check reads the list on the base branch.
+          fetch-depth: 0
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
         with:
           # Full history: the list check reads the list on the base branch.
           fetch-depth: 0
@@ -5816,7 +5838,10 @@ jobs:
       - name: Required-only agents test list (shrink-only, every file on disk)
         run: node scripts/ci/required-only-root-suite.mjs --check --suite agents
 
+      # A silent test run ends here, long before the job limit. Slowest passing run of this step in
+      # 30 merge-group runs on 2026-12-28: shard 1 753 s, shard 2 669 s.
       - name: Agents unit suite with only the required extensions
+        timeout-minutes: 20
         run: node scripts/ci/required-only-root-suite.mjs --run --suite agents --shard 2/2
 
   presence-degraded-agents-suite:

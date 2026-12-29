@@ -596,6 +596,56 @@ export async function isBuiltinAssistantByPackage(
   return rows.length > 0;
 }
 
+/** What an assistant principal declares: its name, its raw `assistant_config`
+ *  and its delivery channel. */
+export type AssistantDeclarationByPrincipal = {
+  name: string | null;
+  assistantConfig: string | null;
+  delivery: AssistantDeliveryKind;
+};
+
+/**
+ * Read what ONE assistant principal declares (cinatra#7915), by the 1:1
+ * `assistant_user_id` link. `null` when no assistant template is linked. A
+ * built-in assistant has no installed row, so its delivery is the default. No
+ * audience is applied: the caller already has the assistant.
+ */
+export async function readAssistantDeclarationByPrincipalId(
+  assistantUserId: string,
+  db: ReaderDb = betterAuthDb,
+): Promise<AssistantDeclarationByPrincipal | null> {
+  const rows = await db
+    .select({
+      name: agentTemplates.name,
+      assistantConfig: agentTemplates.assistantConfig,
+      declaration: installedExtension.assistantDeclaration,
+    })
+    .from(agentTemplates)
+    .leftJoin(
+      installedExtension,
+      and(
+        eq(installedExtension.packageName, agentTemplates.packageName),
+        eq(installedExtension.kind, "agent"),
+        inArray(installedExtension.status, [...VISIBLE_INSTALL_STATUSES]),
+        isNotNull(installedExtension.assistantDeclaration),
+      ),
+    )
+    .where(
+      and(
+        eq(agentTemplates.assistantUserId, assistantUserId),
+        eq(agentTemplates.agentKind, "assistant"),
+      ),
+    )
+    .limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    name: row.name,
+    assistantConfig: row.assistantConfig,
+    delivery: projectAssistantDelivery(row.declaration),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Bare-name fallback resolution (EXCLUDES origin='extension').
 // ---------------------------------------------------------------------------
