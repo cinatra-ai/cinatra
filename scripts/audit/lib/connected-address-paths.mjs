@@ -212,7 +212,7 @@ function addressReader(sf, unwrap, keeping = joined) {
   const writtenHere = (symbol, decl) => ts.isParameter(decl) ? given.assigned.get(symbol) ?? [] : valuesOf(symbol, decl, []);
   /** The one value a name holds, `null` and an empty text aside. A name with several holds none of them for sure. */
   const onlyValue = (symbol, decl) => {
-    const values = writtenHere(symbol, decl).filter((value) => value && value.kind !== K.NullKeyword &&
+    const values = writtenHere(symbol, decl).map(unwrap).filter((value) => value && value.kind !== K.NullKeyword &&
       !(ts.isIdentifier(value) && value.text === "undefined") && literal(value) !== "");
     return values.length === 1 ? values : [];
   };

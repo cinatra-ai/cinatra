@@ -149,6 +149,7 @@ describe("a URL with the origin of a saved address", () => {
     "const { origin: incoming } = pasted; if (site.origin !== incoming) return null;",
     "const first = pasted.origin; const incoming = first.toLowerCase(); if (incoming !== site.origin) return null;",
     "let incoming; try { incoming = pasted.origin; } catch { return null; } if (incoming !== site.origin) return null;",
+    "let incoming = null as string | null; try { incoming = pasted.origin; } catch { return null; } if (incoming !== site.origin) return null;",
     'let incoming = ""; ({ origin: incoming } = pasted); if (incoming !== site.origin) return null;',
     "const incoming = String(pasted.origin); if (incoming !== site.origin) return null;",
     'if ((pasted.origin ?? "") !== site.origin) return null;',
