@@ -540,8 +540,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      core's chat. A package with `cinatra.llmProvider`, `cinatra.widgetStream` or an
      `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
      and `objects`, declares no `cinatra.views` and no renderer component, and
-     makes no call `x.registerProvider("chat-user-context", ...)` with the id
-     written whole. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
+     makes no call `x.registerProvider("chat-user-context", ...)`, with the id
+     written whole, as a `const` of the file whose value is the text written whole, or as
+     the SDK's constant imported by name. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
      in CI and at the installation; no pinned package breaks it.
    - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
      installation refuses in `cinatra/oas.json` of a package of kind `agent`,
