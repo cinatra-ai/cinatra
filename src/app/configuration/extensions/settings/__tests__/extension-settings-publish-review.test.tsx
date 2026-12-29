@@ -178,8 +178,9 @@ function privateRow(kind: InstalledCardRow["kind"]): InstalledCardRow {
 async function loadPage(
   kind: InstalledCardRow["kind"] = "agent",
   rawVersion = VERSION,
+  canonical: object | null = null,
 ): Promise<ReactElement> {
-  mocks.loadInstalledCardRows.mockResolvedValue({ active: [{ ...privateRow(kind), rawVersion }], archived: [] });
+  mocks.loadInstalledCardRows.mockResolvedValue({ active: [{ ...privateRow(kind), rawVersion, canonical }], archived: [] });
   mocks.readMarketplaceVendorStatus.mockResolvedValue({ state: "approved" });
   return ExtensionSettingsScreen({ kind, packageName: PACKAGE });
 }
@@ -253,8 +254,13 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
 
   // red-first-pin: enables an imported agent without a checksum
   it("enables an imported agent without a checksum", async () => {
-    const imported = { kind: "agent", status: "active", version: VERSION, source: { type: "local" } };
-    expect(await live("agent", [imported])).toBe(true);
+    // The page reads an agent's install record from the card's canonical row.
+    const imported = {
+      id: "imported-agent-row", packageName: PACKAGE, kind: "agent", status: "active",
+      organizationId: "org", version: VERSION, source: { type: "local" },
+    };
+    render(await loadPage("agent", VERSION, imported));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Publish on marketplace/ }).disabled).toBe(false);
     expect(mocks.resolveIntegrity).not.toHaveBeenCalled();
   });
 
@@ -283,9 +289,10 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
   // red-first-pin: artifact without an active digest while an older install is finalized
   // red-first-pin: skill without an active digest while an older install is finalized
   it.each(["artifact", "skill"] as const)("%s without an active digest while an older install is finalized", async (kind) => {
-    // Default installs share 0.0.0: the finalized entry belongs to an older install.
+    // Default installs share 0.0.0: the finalized entry belongs to an older install
+    // of the same archive, so the journal alone would accept it.
     query.mockResolvedValue({ rows: [
-      { phase: "finalized", digest: "older" },
+      { phase: "finalized", digest: CURRENT },
       { phase: "writing", digest: CURRENT },
     ] });
     const pending = record(kind, MATCH, null);
@@ -351,11 +358,12 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
   // red-first-pin: artifact with invalid version
   // red-first-pin: skill with invalid version
   it.each(["artifact", "skill"] as const)("%s with invalid version", async (kind) => {
+    // The record names the same text, so only the version rule can mute.
     const matching = record(kind, MATCH);
+    matching.source.version = "=1.2.3";
     expect(await live(kind, [matching], "=1.2.3")).toBe(false);
   });
 
-  // red-first-pin: mutes publish on a version without a matching install record
   it.each(["artifact", "skill"] as const)("mutes publish on a %s version without a matching install record", async (kind) => {
     // Updated or removed between loading the row and the check.
     const moved = { ...record(kind, MATCH), source: { type: "verdaccio", version: "9.9.9", integrity: MATCH, activeDigest: CURRENT } };
@@ -367,7 +375,7 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
   // red-first-pin: mutes publish on a failed install store read
   it("mutes publish on a failed install store read", async () => {
     mocks.readRows.mockRejectedValueOnce(new Error("offline"));
-    expect(await live("artifact", [])).toBe(false);
+    expect(await live("artifact", [record("artifact", MATCH)])).toBe(false);
   });
 
   // red-first-pin: mutes publish on a failed registry read
