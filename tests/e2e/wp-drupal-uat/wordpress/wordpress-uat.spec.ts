@@ -7,7 +7,7 @@ import {
   openWidget,
   readSeed,
   sendPrompt,
-  trackContentEditRun,
+  trackTextOnlyEditRequest,
   trackFrameAuthPath,
   trackNoDirectCmsEgress,
   waitForEditTurnFinished,
@@ -19,10 +19,8 @@ import {
 // the admin post-edit screen, not a public page.
 //
 // Uses the deterministic scripted provider (CINATRA_TEST_LLM_PROVIDER=scripted),
-// so the assistant reply carries the CINATRA_UAT_OK sentinel and an edit prompt
-// streams a wordpress_content_editor_run tool call — post-#87 (design#87) the
-// unified /api/assistants/chat stream carries no `changes` diff card — no live
-// LLM keys.
+// so the assistant reply carries the CINATRA_UAT_OK sentinel and an edit request
+// is answered in text with no tool call — no live LLM keys.
 
 test.describe("WordPress assistant UAT", () => {
   test.beforeEach(async ({ page }) => {
@@ -74,25 +72,25 @@ test.describe("WordPress assistant UAT", () => {
     auth.verify();
   });
 
-  test("5. an edit prompt streams a *_content_editor_run round-trip against the seeded page — with NO direct-egress (cinatra#1214)", async ({ page }) => {
+  test("5. an edit request on the seeded page is answered in text with no tool call — and NO direct-egress (cinatra#1214)", async ({ page }) => {
     const seed = readSeed();
     await page.goto(`${WP_BASE}${seed.wordpress.editUrl}`);
     const frame = await openWidget(page);
     // cinatra#1214: the in-admin assistant edit routes server-side over MCP; the
     // client must issue no direct /wp/v2 content-mutation on the agent timeline.
     const egress = trackNoDirectCmsEgress(page, "wordpress");
-    // Post-#87 (design#87): the unified /api/assistants/chat AG-UI stream carries
-    // no field-level `changes` diff payload — the live diff card was retired — so
-    // the content-edit signal is the wordpress_content_editor_run TOOL_CALL on the
-    // wire (route TEE, unaffected by the iframe's own consumption timing).
-    const edit = await trackContentEditRun(page, "wordpress");
+    // The widget is offered no tool that edits a page, so the turn is a text reply
+    // with no tool call (read at the route TEE, unaffected by the iframe's own
+    // consumption timing).
+    const edit = await trackTextOnlyEditRequest(page);
     await sendPrompt(page, "Please rewrite the title to be punchier.");
-    // Scope (held from #1924): assert the edit ROUND-TRIP streamed + no direct
+    // Scope (held from #1924): assert the turn streamed to its end + no direct
     // egress. The frame sends the parent no apply signal, so no async parent
     // handler runs. The iframe applies nothing to the page (no reload); the
     // client-consumed RUN_FINISHED terminal is therefore the complete end of the
     // round-trip's client window. Fence on it before inspecting egress.
     await waitForEditTurnFinished(frame);
+    await expect(frame.locator(SEL.embedAssistant).last()).toContainText("CINATRA_UAT_OK", { timeout: 30_000 });
     await edit.verify();
     await egress.verify();
   });

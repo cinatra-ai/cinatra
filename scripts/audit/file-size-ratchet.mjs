@@ -55,6 +55,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const REPO_ROOT = process.cwd();
 const BASELINE_FILE = join(REPO_ROOT, "scripts/audit/file-size-ratchet.baseline.json");
@@ -235,14 +236,14 @@ function main() {
       console.error(`[file-size-ratchet] FAIL — WORKSPACE_FILE_SIZE_RATCHET_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/file-size-ratchet.baseline.json`], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    const read = readFileAtBase(REPO_ROOT, baseRef, "scripts/audit/file-size-ratchet.baseline.json");
+    // Not on the base: the introducing change, nothing to compare.
+    if (!read.ok && !isNotOnBase(read)) {
+      console.error(`[file-size-ratchet] FAIL — ${read.reason}.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const grew = baselineGrowth(JSON.parse(baseText), baseline);
+    if (read.ok) {
+      const grew = baselineGrowth(JSON.parse(read.text), baseline);
       if (grew.length) {
         console.error(`[file-size-ratchet] FAIL — committed baseline RAISED a ceiling vs ${baseRef} (regenerate-to-pass bypass):`);
         grew.forEach((g) => console.error(`  + ${g.path}: ${g.base} -> ${g.committed}`));

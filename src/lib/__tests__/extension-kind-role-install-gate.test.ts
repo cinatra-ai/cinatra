@@ -10,15 +10,36 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { manifestRuleValues } from "@/lib/extension-kind-role-install-gate";
+import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS } from "@/lib/generated/extensions.server";
+import * as installGate from "@/lib/extension-kind-role-install-gate";
 import {
   installExtensionFromRegistry,
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
-import { AGENT_ROLE_RULES, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS, loadLiveRules } from "../../../scripts/extensions/lib/conformance-rules.mjs";
+import { AGENT_ROLE_RULES, connectorConnectionProblems, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS, loadLiveRules } from "../../../scripts/extensions/lib/conformance-rules.mjs";
 import { runConformanceGate } from "../../../scripts/extensions/conformance-gate.mjs";
+
+// red-first-pin: every sign-in method declared by a bundled connector is known
+it("every sign-in method declared by a bundled connector is known", () => {
+  const declarations = Object.entries(GENERATED_CONNECTOR_CONNECTION_DECLARATIONS);
+  expect(declarations.length).toBeGreaterThan(0);
+  for (const [name, declaration] of declarations) {
+    if (!Object.hasOwn(declaration, "signInMethods")) continue;
+    expect(connectorConnectionProblems({ signInMethods: declaration.signInMethods }, name), name).toEqual([]);
+    expect(installGate.unknownSignInMethodFindings(declaration.signInMethods), name).toEqual([]);
+  }
+});
+
+it("reports each unknown sign-in method including inherited names", () => {
+  const { unknownSignInMethodFindings } = installGate;
+  expect(typeof unknownSignInMethodFindings).toBe("function");
+  expect(unknownSignInMethodFindings(["probe-unknown", "constructor"]).map((finding) => finding.detail)).toEqual([
+    '"probe-unknown" is not a sign-in method this Cinatra knows.',
+    '"constructor" is not a sign-in method this Cinatra knows.',
+  ]);
+});
 
 const REGISTRY = "https://registry.cinatra.ai";
 const INTEGRITY = sriForBytes(Buffer.from("made-up-tarball"));
@@ -190,6 +211,8 @@ describe("install road × kind role rules (cinatra#5304)", () => {
 // cinatra#3828: the agent role rules at install. Each crossing the rules read, in a made-up agent.
 const AGENT_CASES: { what: string; rule: string; cinatra: Record<string, unknown> }[] = [
   { what: "a server entry", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { serverEntry: "./register" } },
+  { what: "a tool module", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { tools: [{ name: "made_up", module: "./tools/made-up.mjs" }] } },
+  { what: "a renderer component", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./src/pick", propsApiVersion: 1 } }] } },
   { what: "chat views", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { views: { abiVersion: 1, entries: [] } } },
   { what: "a migrations directory", rule: AGENT_ROLE_RULES.migrationsDir, cinatra: { migrationsDir: "./migrations" } },
 ];
@@ -210,16 +233,6 @@ describe("install road × agent role rules (cinatra#3828)", () => {
       expect(r.gced).toEqual([dir]);
     });
   }
-
-  it("not yet at install: an agent's tool module and its renderer component install, as the product still runs both (cinatra#5571, cinatra#5290)", async () => {
-    const cinatra = {
-      tools: [{ name: "made_up", module: "./tools/made-up.mjs" }],
-      fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./src/pick", propsApiVersion: 1 } }],
-    };
-    const r = await install(madeUpPackage(base(NAME, "agent", cinatra)), NAME);
-    expect(r.error).toBeNull();
-    expect(r.begun).toBe(1);
-  });
 
   it("installs the made-up agent with its definition and no host-run code", async () => {
     const r = await install(madeUpPackage(base(NAME, "agent", { fieldRenderers: [{ id: "made-up:pick", kind: "made-up" }] }), { "cinatra/oas.json": "{}\n" }), NAME);
@@ -318,18 +331,17 @@ describe("install road × the UI imports rule and the program file rule (cinatra
     expect(r.begun).toBe(0);
   });
 
-  it("the files a declared tool module and renderer component name install with them; another program file beside them is refused", async () => {
+  it("refuses the files a declared tool module and renderer component name, like any other program file", async () => {
     const cinatra = {
       tools: [{ name: "made_up", module: "./tools/tally.mjs" }],
       fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./renderers/pick", propsApiVersion: 1 } }],
     };
     const files = { "cinatra/oas.json": "{}\n", "tools/tally.mjs": "export const t = 1;\n", "renderers/pick.ts": "export default function P() { return null; }\n" };
-    const ok = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, files), NAME);
-    expect(ok.error).toBeNull();
-    expect(ok.begun).toBe(1);
-    const extra = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, { ...files, "tools/other.mjs": "export {};\n" }), NAME);
-    expect((extra.error as Error)?.message).toContain("[roles.program-file-in-agent] tools/other.mjs");
-    expect(extra.begun).toBe(0);
+    const r = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, files), NAME);
+    const message = (r.error as Error)?.message;
+    expect(message).toContain("[roles.program-file-in-agent] tools/tally.mjs");
+    expect(message).toContain("[roles.program-file-in-agent] renderers/pick.ts");
+    expect(r.begun).toBe(0);
   });
 
   it("a code file that does not parse refuses the install, never passes it", async () => {
@@ -340,8 +352,20 @@ describe("install road × the UI imports rule and the program file rule (cinatra
   });
 });
 
+const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+const flowWithRequest = (url: string, data: unknown) => JSON.stringify({ component_type: "Flow", nodes: [{ component_type: "ApiNode", id: "run", url, data }] });
+const STEP_CALLS_A_MODULE = flowWithRequest(PASSTHROUGH, { tool: "extension_tool", input: { name: "made_up" } });
+
 // cinatra#5421: the sharing panels rule and the other role rules at install, one made-up package per kind.
 const REST_CASES: { kind: string; what: string; rule: string; file: string; faulty: () => string; clean: () => string }[] = [
+  {
+    kind: "agent",
+    what: "has a flow step that calls extension_tool",
+    rule: MORE_ROLE_RULES.extensionToolStep,
+    file: "cinatra/oas.json",
+    faulty: () => madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": STEP_CALLS_A_MODULE }),
+    clean: () => madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": "{}\n" }),
+  },
   ...["agent", "artifact", "connector", "skill", "workflow"].map((kind) => ({
     kind,
     what: "imports the sharing panels",
@@ -378,11 +402,35 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
   })),
 ];
 
-describe("install road × the sharing panels rule and the other role rules (cinatra#5421)", () => {
-  // The two rules not refused at install yet: the pinned agents of cinatra#5107 still break them.
-  const NOT_YET: string[] = [MORE_ROLE_RULES.extensionToolStep, MORE_ROLE_RULES.uiDependency];
+// cinatra#8000: an extension of one assistant brings no chat function of its own.
+describe("install road × an assistant's chat functions (cinatra#8000)", () => {
+  const assistant = (id: string, more: Record<string, unknown> = {}) =>
+    madeUpPackage(base(NAME, "connector", { widgetStream: { agentSlug: "made-up" }, requestedHostPorts: ["capabilities"], ...more }), {
+      "src/register.mjs": `export function register(ctx) {\n  ctx.capabilities.registerProvider("${id}", { impl: {} });\n}\n`,
+    });
+  const CASES: [string, string, () => string][] = [
+    ["requests the jobs port", "[assistant.chat-port] package.json", () => assistant("email-send", { requestedHostPorts: ["capabilities", "jobs"] })],
+    ["writes into every conversation", "[assistant.chat-provider] src/register.mjs", () => assistant("chat-user-context")],
+    ["draws a view into the chat", "[assistant.chat-manifest-field] package.json", () => assistant("email-send", { views: { abiVersion: 1, entries: [] } })],
+  ];
+  it.each(CASES)("refuses a made-up assistant that %s, before any durable step", async (_, message, faulty) => {
+    const r = await install(faulty(), NAME);
+    expect(r.error).toBeInstanceOf(Error);
+    expect((r.error as Error).message).toContain(message);
+    expect(r.begun).toBe(0);
+  });
+  it("installs the same assistant without the fault, a mail connector too", async () => {
+    const r = await install(assistant("email-send"), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+});
 
-  it("covers every rule of the two sets, but the two not yet at install", () => {
+describe("install road × the sharing panels rule and the other role rules (cinatra#5421)", () => {
+  // The one rule not refused at install yet (cinatra#5107).
+  const NOT_YET: string[] = [MORE_ROLE_RULES.uiDependency];
+
+  it("covers every rule of the two sets, but the one not yet at install", () => {
     const all = [...Object.values(SHARING_PANELS_RULES), ...Object.values(MORE_ROLE_RULES)].filter((r) => !NOT_YET.includes(r));
     expect([...new Set(REST_CASES.map((c) => c.rule))].sort()).toEqual(all.sort());
   });
@@ -414,14 +462,44 @@ describe("install road × the sharing panels rule and the other role rules (cina
     }
   });
 
-  it("not yet at install: an agent with a step that calls extension_tool and a UI dependency installs (cinatra#5107)", async () => {
-    const dir = madeUpPackage(
-      { ...base(NAME, "agent", { tools: [{ name: "made_up", module: "./cinatra/tools/made-up.mjs" }] }), peerDependencies: { react: "*" } },
-      {
-        "cinatra/oas.json": JSON.stringify({ steps: [{ id: "run", url: "x", data: { tool: "extension_tool", input: { name: "made_up" } } }] }),
-        "cinatra/tools/made-up.mjs": "export default () => 1;\n",
-      },
-    );
+  it("installs an agent whose flow metadata only quotes a call of extension_tool: no step calls it", async () => {
+    const flow = { component_type: "Flow", nodes: [], metadata: { cinatra: { example: { data: { tool: "extension_tool", input: { name: "made_up" } } } } } };
+    const r = await install(madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": JSON.stringify(flow) }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it.each([
+    ["the same body", { tool: "extension_tool", input: { name: "made_up" } }],
+    ["a text body that is no JSON", "plain text"],
+  ])("installs an agent whose step sends %s to an address that is no passthrough", async (_, data) => {
+    const flow = flowWithRequest("https://api.example.com/v1/jobs", data);
+    const r = await install(madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": flow }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("installs an agent whose other JSON file holds a sample step: only the definition file is a flow", async () => {
+    const r = await install(madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": "{}\n", "cinatra/examples.json": STEP_CALLS_A_MODULE }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it.each(["connector", "artifact", "skill", "workflow"])("installs a %s whose definition path holds a sample of such a step: nothing compiles it", async (kind) => {
+    const r = await install(madeUpPackage(base(NAME, kind), { "cinatra/oas.json": STEP_CALLS_A_MODULE }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("refuses that step in a package installed as an agent, also when the manifest names no kind", async () => {
+    const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: {} }, { "cinatra/oas.json": STEP_CALLS_A_MODULE });
+    const r = await install(dir, NAME, { expectedKind: "agent" });
+    expect((r.error as Error | null)?.message).toContain(`[${MORE_ROLE_RULES.extensionToolStep}] cinatra/oas.json`);
+    expect(r.begun).toBe(0);
+  });
+
+  it("not yet at install: an agent with a UI dependency installs (cinatra#5107)", async () => {
+    const dir = madeUpPackage({ ...base(NAME, "agent"), peerDependencies: { react: "*" } }, { "cinatra/oas.json": "{}\n" });
     const r = await install(dir, NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
@@ -451,6 +529,18 @@ const ASSISTANT_DECLARATION = JSON.stringify({
   },
 });
 
+function connectorWithProvider(provider: string): string {
+  const llmProvider = {
+    abiVersion: 2,
+    provider,
+    capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+    models: { default: "made-up-model", allowed: ["made-up-model"] },
+    defaultCapable: false,
+    wizardEligible: false,
+  };
+  return madeUpPackage(base(NAME, "connector", { llmProvider }));
+}
+
 // cinatra#5421: the manifest rules of the shared conformance check run at
 // install, by the check's own code. One made-up package of each kind breaks one
 // manifest rule: the install refuses it with the rule's id, the check reports
@@ -471,6 +561,14 @@ const MANIFEST_CASES: { kind: string; what: string; rule: string; file: string; 
     file: "cinatra/oas.json",
     faulty: () => withDefinitionFolder(),
     clean: () => withDefinitionFolder({ "cinatra/config.json": ASSISTANT_DECLARATION }),
+  },
+  {
+    kind: "connector",
+    what: "declares a malformed LLM provider id",
+    rule: "manifest.llm-provider-provider",
+    file: "package.json",
+    faulty: () => connectorWithProvider("made_up"),
+    clean: () => connectorWithProvider("made-up-provider"),
   },
   {
     kind: "connector",
@@ -534,7 +632,7 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
   it("the values the rules compare with are those the check reads from the SDK sources", () => {
     const live = loadLiveRules(process.cwd());
     expect(live.ok).toBe(true);
-    const own = manifestRuleValues() as Record<string, unknown>;
+    const own = installGate.manifestRuleValues() as Record<string, unknown>;
     const plain = (v: unknown) => (v instanceof Set ? [...v].sort() : Array.isArray(v) ? [...v].sort() : v);
     for (const key of Object.keys(own)) {
       expect(plain(own[key]), key).toEqual(plain((live as Record<string, unknown>)[key]));
@@ -548,7 +646,7 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
   });
 
   it("a package installed while the app runs is judged by what it holds: a display outside its files list and without exports installs", async () => {
-    const ui = { abiVersion: manifestRuleValues().artifactUiAbiVersion, sdkAbiRange: "^2", renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1 } } };
+    const ui = { abiVersion: installGate.manifestRuleValues().artifactUiAbiVersion, sdkAbiRange: "^2", renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1 } } };
     const dir = madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, ui } }), { "bundle.js": "export default 1;\n" });
     const r = await install(dir, NAME);
     expect(r.error).toBeNull();

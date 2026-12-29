@@ -104,13 +104,13 @@ import {
   resolveSurfaceExecutionBinding,
 } from "@/lib/execution/surface-execution-session";
 import { evaluateExecutionProvenance } from "@cinatra-ai/llm/execution-plane";
-import { issueChatMcpActorToken } from "@/lib/chat-mcp-actor-token";
+import { issueChatMcpActorToken, type ChatMcpActor } from "@/lib/chat-mcp-actor-token";
 // cinatra#2771 lever 2 — the stable-head-first system-string composer.
 import {
   composeChatSystemPrompt,
   type ChatSystemPromptFragments,
 } from "./chat-system-prefix";
-import { issueWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
+import { issueWidgetMcpActorToken, type WidgetMcpActorTokenInput } from "@/lib/widget-mcp-actor-token";
 // The scripted widget turn's REAL self-MCP dispatcher (cinatra#2683). Imported
 // unconditionally (a module, not a side effect); CONSTRUCTED only inside the
 // scripted branch, which is fenced to an explicit development runtime.
@@ -863,6 +863,38 @@ function mintTurnActorToken(issue: () => string): TurnActorToken {
   }
 }
 
+/**
+ * The adapter of a turn with these model preferences: the pinned provider, else
+ * the installation's default model, read now. `null` when a pinned provider is
+ * not set up; throws `BoundDefaultProviderUnavailableError` when the default is
+ * not.
+ */
+async function resolveAssistantTurnAdapter(modelPrefs: AssistantRuntimeConfig["modelPrefs"]) {
+  const pinnedProvider = selectAdapterProvider(modelPrefs);
+  return pinnedProvider
+    ? resolveProviderAdapter(pinnedProvider as Parameters<typeof resolveProviderAdapter>[0])
+    : resolveBoundDefaultAdapter();
+}
+
+/**
+ * Does a turn with these model preferences have tools now (cinatra#7915)? Read
+ * from the same adapter the turn resolves. No model set up is `false`; the
+ * scripted development provider runs without an adapter and has tools.
+ */
+export async function assistantTurnHasTools(
+  modelPrefs: AssistantRuntimeConfig["modelPrefs"],
+): Promise<boolean> {
+  assertScriptedProviderNotProduction();
+  if (isScriptedTestProviderEnabled()) return true;
+  try {
+    const adapter = await resolveAssistantTurnAdapter(modelPrefs);
+    return adapter !== null && !isConversationOnlyProvider(adapter.provider);
+  } catch (err) {
+    if (err instanceof BoundDefaultProviderUnavailableError) return false;
+    throw err;
+  }
+}
+
 export async function runAssistantTurn(
   runtimeConfig: AssistantRuntimeConfig,
   args: RunChatTurnArgs,
@@ -884,11 +916,11 @@ export async function runAssistantTurn(
   // can answer (the endpoint's pre-stream availability gate — today
   // `describeLlmRuntimeUnavailability` — shares the blind spot; fixed in
   // registry.ts). When the deterministic provider is enabled, stream
-  // the deterministic content-editor reply directly through the SAME `send` sink
-  // the real turn uses — text → sentinel; an edit intent → a
-  // `*_content_editor_run` tool_call + tool_result — then finish.
+  // the deterministic reply directly through the SAME `send` sink the real turn
+  // uses — text → sentinel; a tool call only where the reply's own branches make
+  // one, never for an edit request — then finish.
   //
-  // SCOPE. The CMS stand-in above stays gated to the widget path
+  // SCOPE. The widget stand-in above stays gated to the widget path
   // (`widgetPrincipal` present); the cookie-session `@cinatra` chat-mcp e2e —
   // which DOES configure a provider and relies on the host `stream()`'s own
   // scripted seam for tool orchestration — keeps resolving its adapter. The ONE
@@ -930,8 +962,8 @@ export async function runAssistantTurn(
     // the sink's recognizer, so it may only ride a result this frame KNOWS came
     // back from the cinatra self-MCP. `dispatchedResults` is that knowledge:
     // every string the dispatcher actually returned, recorded by the dispatcher
-    // itself. A result the provider composed — the content-editor stand-in, or a
-    // hypothetical invented envelope — is not in that set and is emitted with NO
+    // itself. A result the provider composed, or a
+    // hypothetical invented envelope, is not in that set and is emitted with NO
     // label, so `recognizeLifecycleViewEnvelope` refuses it and no card mints.
     // The anti-fabrication property is therefore structural: the provider cannot
     // put a lifecycle card on screen, only the producer can.
@@ -944,6 +976,7 @@ export async function runAssistantTurn(
       // layer refuses an unsealed token, so an omission here would 401 every
       // call and photograph an empty panel.
       turnRunId: args.turnIdentity.runId,
+      assistant: runtimeConfig.assistant,
       onDispatched: (resultText) => dispatchedResults.add(resultText),
     });
     await runScriptedWidgetAssistantTurn({
@@ -1020,6 +1053,7 @@ export async function runAssistantTurn(
       userId,
       orgId: sessionOrgId,
       platformRole,
+      assistant: runtimeConfig.assistant,
       onDispatched: (resultText) => dispatchedResults.add(resultText),
     });
     await runScriptedChatAssistantTurn({
@@ -1086,21 +1120,15 @@ export async function runAssistantTurn(
   // WHICH provider is down rather than the useless "No LLM provider configured".
   const { modelPrefs } = runtimeConfig;
   const pinnedProvider = selectAdapterProvider(modelPrefs);
-  let adapter: Awaited<ReturnType<typeof resolveProviderAdapter>> = null;
-  if (pinnedProvider) {
-    adapter = await resolveProviderAdapter(
-      pinnedProvider as Parameters<typeof resolveProviderAdapter>[0],
-    );
-  } else {
-    try {
-      adapter = await resolveBoundDefaultAdapter();
-    } catch (err) {
-      if (err instanceof BoundDefaultProviderUnavailableError) {
-        send("error", { message: err.message });
-        return;
-      }
-      throw err;
+  let adapter: Awaited<ReturnType<typeof resolveAssistantTurnAdapter>>;
+  try {
+    adapter = await resolveAssistantTurnAdapter(modelPrefs);
+  } catch (err) {
+    if (err instanceof BoundDefaultProviderUnavailableError) {
+      send("error", { message: err.message });
+      return;
     }
+    throw err;
   }
   if (!adapter) {
     send("error", {
@@ -1290,7 +1318,7 @@ export async function runAssistantTurn(
       // builder logs before it answers null, as when it minted itself.
       let admission: TurnSelfMcpAdmission;
       if (widgetPrincipal) {
-        const widgetActor: Extract<TurnSelfMcpAdmission, { kind: "widget" }>["actor"] = {
+        const widgetActor: WidgetMcpActorTokenInput & Extract<TurnSelfMcpAdmission, { kind: "widget" }>["actor"] = {
           userId: widgetPrincipal.userId,
           orgId: widgetPrincipal.orgId,
           instanceId: widgetPrincipal.instanceId,
@@ -1302,6 +1330,7 @@ export async function runAssistantTurn(
           // widen them.
           parentJti: widgetPrincipal.parentTokenJti,
           turnRunId: args.turnIdentity.runId,
+          assistant: runtimeConfig.assistant,
           // cinatra#2577 (S8d) — the route's own reading of the consumed
           // `cwu_`. The runtime never re-derives it: one observation,
           // carried.
@@ -1318,11 +1347,12 @@ export async function runAssistantTurn(
           actorToken: mintTurnActorToken(() => issueWidgetMcpActorToken(widgetActor)),
         };
       } else {
-        const chatActor: Extract<TurnSelfMcpAdmission, { kind: "chat" }>["actor"] = {
+        const chatActor: ChatMcpActor = {
           delegation: "chat",
           userId,
           orgId: sessionOrgId,
           platformRole,
+          assistant: runtimeConfig.assistant,
         };
         const catalog = await resolveChatMcpCatalog({
           actorContext,

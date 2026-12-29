@@ -18,7 +18,7 @@ import {
   requireLlmProviderSurface,
 } from "@/lib/llm-provider-surfaces";
 import { requireAuthSession, requireAdminSession, isPlatformAdmin, resolveOrgRoleForSession, getActorContext } from "@/lib/auth-session";
-import { updateDefaultLlmProvider } from "@/lib/admin/default-llm-provider-mutation";
+import { DefaultLlmProviderNotActiveError, updateDefaultLlmProvider } from "@/lib/admin/default-llm-provider-mutation";
 // S3 (cinatra#2388): every global default-provider writer routes through the
 // provider-commit machine's Administration transition.
 import {
@@ -56,11 +56,6 @@ import {
   ensureNangoIntegration,
   saveNangoConnectionAction as _saveNangoConnectionAction,
 } from "@/lib/nango-system";
-// The WordPress instance save resolves the CONNECTOR-owned relocated client
-// lazily (cinatra#975 Wave 3 — the vendor client is gone from core).
-// FAIL-LOUD: an admin save with the connector absent throws a descriptive
-// error (surfaced by the form wrapper) instead of silently dropping the row.
-import { requireWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 import {
   writeDefaultImageProviderToDatabase,
   writeAgentCreationLlmProviderToDatabase,
@@ -149,6 +144,9 @@ export async function setDefaultLlmProviderAction(formData: FormData) {
       // CLASSIFIED conflict, surfaced as a flash code — never an unclassified
       // 500 error page.
       redirect("/configuration/llm?error=provider-change-conflict");
+    }
+    if (err instanceof DefaultLlmProviderNotActiveError) {
+      redirect("/configuration/llm?error=provider-not-active");
     }
     throw err;
   }
@@ -258,45 +256,6 @@ export async function setDefaultProvidersAction(formData: FormData) {
 // ---------------------------------------------------------------------------
 // WordPress
 // ---------------------------------------------------------------------------
-
-const wordpressSchema = z.object({
-  id: z.string().optional(),
-  siteUrl: z.string().min(1),
-  username: z.string().min(1),
-  applicationPassword: z.string().min(1),
-  // Optional vendor-scoped blog-connector binding. When the form field is absent
-  // or empty, the save path inherits the existing instance's value (see
-  // `saveWordPressInstance`); pass an explicit value ("default" / a named site
-  // connector id) to switch the binding.
-  blogConnectorId: z.string().optional(),
-});
-
-export async function saveWordPressInstanceAction(formData: FormData) {
-  // Admin gate + identity capture in one step. The configuring admin's
-  // {orgId, runBy} is persisted as the install→org binding (cinatra#274) so a
-  // host-initiated content-editor write for THIS install executes as the
-  // admin's org/user instead of the single-tenant default.
-  const session = await requireAdminSession();
-  const orgId = session.session?.activeOrganizationId?.trim() || undefined;
-  const runBy = session.user.id?.trim() || undefined;
-  const parsed = wordpressSchema.parse({
-    id: (formData.get("id") as string | null) ?? undefined,
-    siteUrl: formData.get("siteUrl"),
-    username: formData.get("username"),
-    applicationPassword: formData.get("applicationPassword"),
-    blogConnectorId: (formData.get("blogConnectorId") as string | null) ?? undefined,
-  });
-  await requireWordPressInstanceAdmin().saveWordPressInstance({
-    id: parsed.id?.trim() || randomUUID(),
-    siteUrl: parsed.siteUrl,
-    username: parsed.username,
-    applicationPassword: parsed.applicationPassword,
-    blogConnectorId: parsed.blogConnectorId,
-    orgId,
-    runBy,
-  });
-  redirect("/configuration/llm");
-}
 
 // `deleteWordPressInstanceAction` lives in the wordpress connector
 // (manage-gated) — the dispatch-route settings page imports it from

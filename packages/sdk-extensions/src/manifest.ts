@@ -89,6 +89,30 @@ export type ConnectorVendorIdentity = {
   name: string;
 };
 
+export type ConnectorSettingsOwner = "person" | "organization" | "installation";
+
+/**
+ * The category a connector belongs to (`cinatra.category`, cinatra#7137): it is
+ * the category connector (`is`), a provider for one or more categories
+ * (`provides`), or both for different categories. The host reads the names as
+ * opaque keys; it has no list of them.
+ */
+export type ConnectorCategoryDeclaration =
+  | {
+      /** The category this connector is the category connector of. */
+      is: string;
+      /** The name of the category that people read. */
+      label: string;
+      /** `false`: the category connector works without a provider. Default `true`. */
+      needsProvider?: boolean;
+      /** The other categories this connector is a provider for. */
+      provides?: string[];
+    }
+  | {
+      /** The categories this connector is a provider for. */
+      provides: string[];
+    };
+
 /** The `cinatra` manifest block (additive fields marked). */
 export type CinatraManifest = {
   apiVersion: string;
@@ -236,7 +260,7 @@ export type CinatraManifest = {
   providesExternalMcpToolbox?: boolean;
 
   /**
-   * CONNECTOR ONLY, with the three fields below (cinatra#5317): what the host needs
+   * CONNECTOR ONLY, with the four fields below (cinatra#5317): what the host needs
    * to know about this connector's tools and its connection. A value of the wrong
    * form is refused at install; a package of another kind is not read for them.
    *
@@ -260,10 +284,29 @@ export type CinatraManifest = {
    */
   connectionKeys?: string[];
   /**
+   * CONNECTOR ONLY (cinatra#7137). The category this connector belongs to; leaving
+   * the field out means none. The host knows a connector's category from this field
+   * and from nothing else, and refuses a value of the wrong form at install.
+   */
+  category?: ConnectorCategoryDeclaration;
+  /**
    * The non-blank name of the outside system this connector connects to (ABI 2.18.0).
    * Set `ordinaryWord` if the name is also an ordinary word. It defaults to false.
    */
   outsideSystem?: { name: string; ordinaryWord?: boolean };
+  /**
+   * Connector only (cinatra#7175). Who owns the settings, keys and connections.
+   * List distinct owners only when each stored row states its own owner.
+   * A connector that saves nothing leaves this out. There is no default.
+   */
+  settingsOwner?: ConnectorSettingsOwner | [ConnectorSettingsOwner, ConnectorSettingsOwner, ConnectorSettingsOwner?];
+  /**
+   * Connector only. The ids of the sign-in methods whose OAuth client this
+   * connector supplies by registering a provider under the `sign-in-client`
+   * capability. Checked at install and stored on the installation row.
+   * Core does not read them yet (ABI 2.22.0, cinatra#4526).
+   */
+  signInMethods?: string[];
 
   /**
    * Manifest-declared env-override layer (cinatra#982): a map from a

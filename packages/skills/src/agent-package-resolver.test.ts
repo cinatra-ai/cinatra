@@ -25,14 +25,14 @@ function installed(packageId: string) {
 
 describe("resolveCanonicalAgentPackageFrom — identifier shapes", () => {
   const population = [
-    installed("@cinatra-ai/web-scrape-agent"),
-    installed("@cinatra-ai/security-reviewer-agent"),
+    installed("@example/page-scrape-agent"),
+    installed("@example/flow-safety-check-agent"),
   ];
 
   it("resolves the SCOPED package name exactly (the settings-page shape)", () => {
-    expect(resolveCanonicalAgentPackageFrom("@cinatra-ai/web-scrape-agent", population)).toEqual({
+    expect(resolveCanonicalAgentPackageFrom("@example/page-scrape-agent", population)).toEqual({
       ok: true,
-      packageName: "@cinatra-ai/web-scrape-agent",
+      packageName: "@example/page-scrape-agent",
       via: "exact",
     });
   });
@@ -41,12 +41,12 @@ describe("resolveCanonicalAgentPackageFrom — identifier shapes", () => {
     // Codex round-1 finding: falling back to the suffix for a scoped needle
     // would silently land an admin's assignment on a DIFFERENT vendor's agent.
     // A qualified name that does not match exactly is UNKNOWN, never a guess.
-    const out = resolveCanonicalAgentPackageFrom("@vendor-a/web-scrape-agent", population);
+    const out = resolveCanonicalAgentPackageFrom("@vendor-a/page-scrape-agent", population);
     expect(out).toEqual({ ok: false, reason: "unknown" });
   });
 
   it("REFUSES an unscoped-but-qualified needle whose suffix twin is installed", () => {
-    expect(resolveCanonicalAgentPackageFrom("vendor-a/web-scrape-agent", population)).toEqual({
+    expect(resolveCanonicalAgentPackageFrom("vendor-a/page-scrape-agent", population)).toEqual({
       ok: false,
       reason: "unknown",
     });
@@ -84,9 +84,9 @@ describe("resolveCanonicalAgentPackageFrom — identifier shapes", () => {
   it("resolves a RAW BRIDGE SLUG through the npm-suffix fallback", () => {
     // `getAssignedSkillIdsForAgent` receives this shape; it must land on the
     // same rows the settings page wrote under the scoped name.
-    expect(resolveCanonicalAgentPackageFrom("web-scrape-agent", population)).toEqual({
+    expect(resolveCanonicalAgentPackageFrom("page-scrape-agent", population)).toEqual({
       ok: true,
-      packageName: "@cinatra-ai/web-scrape-agent",
+      packageName: "@example/page-scrape-agent",
       via: "exact", // id/identifier/packageSlug carry the slug — exact wins first
     });
   });
@@ -106,7 +106,7 @@ describe("resolveCanonicalAgentPackageFrom — identifier shapes", () => {
     // DB-template lookup: this agent has no template row at all, only an
     // on-disk manifest, and the installed-agents reader unions it in.
     const population2 = [
-      installed("@cinatra-ai/web-scrape-agent"),
+      installed("@example/page-scrape-agent"),
       { packageId: "@partner/on-disk-only-agent", packageSlug: "on-disk-only-agent" },
     ];
     expect(resolveCanonicalAgentPackageFrom("on-disk-only-agent", population2)).toEqual({
@@ -179,8 +179,8 @@ describe("resolveCanonicalAgentPackageFrom — identifier shapes", () => {
   });
 
   it("npmSuffix handles scoped, unscoped and nested forms", () => {
-    expect(npmSuffix("@cinatra-ai/web-scrape-agent")).toBe("web-scrape-agent");
-    expect(npmSuffix("web-scrape-agent")).toBe("web-scrape-agent");
+    expect(npmSuffix("@example/page-scrape-agent")).toBe("page-scrape-agent");
+    expect(npmSuffix("page-scrape-agent")).toBe("page-scrape-agent");
     expect(npmSuffix("a/b/c")).toBe("c");
   });
 });
@@ -188,7 +188,7 @@ describe("resolveCanonicalAgentPackageFrom — identifier shapes", () => {
 describe("resolveCanonicalAgentPackage — I/O composition", () => {
   it("fails CLOSED when the installed-agent population cannot be read", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const out = await resolveCanonicalAgentPackage("@cinatra-ai/web-scrape-agent", {
+    const out = await resolveCanonicalAgentPackage("@example/page-scrape-agent", {
       readAgents: async () => {
         throw new Error("db down");
       },
@@ -198,12 +198,12 @@ describe("resolveCanonicalAgentPackage — I/O composition", () => {
   });
 
   it("resolves through the injected population", async () => {
-    const out = await resolveCanonicalAgentPackage("web-scrape-agent", {
-      readAgents: async () => [installed("@cinatra-ai/web-scrape-agent")],
+    const out = await resolveCanonicalAgentPackage("page-scrape-agent", {
+      readAgents: async () => [installed("@example/page-scrape-agent")],
     });
     expect(out).toEqual({
       ok: true,
-      packageName: "@cinatra-ai/web-scrape-agent",
+      packageName: "@example/page-scrape-agent",
       via: "exact",
     });
   });
@@ -257,7 +257,7 @@ describe("write-target eligibility — assistants ADMITTED, everything else fail
 
   it("assertAgentWriteTarget refuses when an eligibility source throws", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const out = await assertAgentWriteTarget("@cinatra-ai/web-scrape-agent", {
+    const out = await assertAgentWriteTarget("@example/page-scrape-agent", {
       readPackageKind: async () => {
         throw new Error("canonical store unreachable");
       },
@@ -283,7 +283,7 @@ describe("write-target eligibility — assistants ADMITTED, everything else fail
       }),
     ).resolves.toEqual({ ok: false, reason: "not-an-agent" });
     await expect(
-      assertAgentWriteTarget("@cinatra-ai/web-scrape-agent", {
+      assertAgentWriteTarget("@example/page-scrape-agent", {
         readPackageKind: async () => "agent",
         isAssistantPackage: async () => false,
       }),
