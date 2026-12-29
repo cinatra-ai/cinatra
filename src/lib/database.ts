@@ -1186,9 +1186,11 @@ export function upsertChatThreadInDatabase(
     // P2b). Distinct from `orgId` and NEVER falling back to it — option PRESENCE
     // distinguishes explicit null from "unspecified"; set-once SQL keeps it.
     assistantMirrorOrgId?: string | null;
+    checked?: import("@/lib/project-inheritance").StoredThreadOwnership | null; // what the caller's check read, null for "no such chat": the save is a "conflict" and changes nothing when the stored chat is another by then (cinatra#7807)
+    memberOf?: import("@/lib/project-inheritance").ThreadWriteMembership | null; // the team membership that check rests on; the save is a "conflict" as well when it is gone by then
     actorUserId?: string | null; creatorTeamIds?: readonly string[] | null; // TRANSPORT-VERIFIED acting writer, never a payload field — read by ONE statement: the self-harm-only truncation tombstone (src/lib/assistant-turn-supersede.ts). Null authorizes none. cinatra#2815 S3: creatorTeamIds is the team membership the calling route resolved for this person under this thread's organization; it reaches the mirror's creation-time scope freeze and nothing else, and it rides this line because this module is at its file-size ceiling.
   },
-) {
+): "saved" | "conflict" {
   ensurePostgresSchema();
   // Combine pin-sync + the structured-mirror thread upsert into ONE transaction
   // (BOTH commit or NEITHER) — a split would let a later thread-upsert failure
@@ -1229,7 +1231,7 @@ export function upsertChatThreadInDatabase(
   // mirror idempotent + self-backfilling.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const inheritance = require("@/lib/project-inheritance") as typeof import("@/lib/project-inheritance");
-  runPostgresQueriesSync({
+  try { runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
     queries: [
@@ -1241,10 +1243,10 @@ export function upsertChatThreadInDatabase(
           options && "assistantMirrorOrgId" in options
             ? (options.assistantMirrorOrgId ?? null)
             : null,
-        actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null,
+        actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null, checked: options?.checked, memberOf: options?.memberOf,
       }),
     ],
-  });
+  }); } catch (error) { if ((options?.checked !== undefined || options?.memberOf) && inheritance.isThreadGuardAbort(error)) return "conflict"; throw error; }
 
   // Chat-capture detection enqueue (cinatra#1367): fire-and-forget AFTER the
   // commit (a user turn is enqueued once persisted). The dynamic import keeps
@@ -1253,6 +1255,7 @@ export function upsertChatThreadInDatabase(
   void import("@/lib/chat-capture/enqueue")
     .then((mod) => mod.maybeEnqueueChatCaptureForThread(thread))
     .catch((err) => console.warn("[chat-capture] enqueue hook failed:", err));
+  return "saved";
 }
 
 // Attachment refs are extracted from every message (see artifact-refs-store.ts's
