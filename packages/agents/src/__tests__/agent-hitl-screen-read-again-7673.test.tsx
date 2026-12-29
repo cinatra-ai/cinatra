@@ -326,8 +326,6 @@ it("gives a run and a signal that were cleared together their full round when th
   expect(read).toHaveBeenCalledTimes(12);
 });
 
-// True before the change too, when no read waited for another.
-// red-first-pin: ends a request of the widget that hangs, so a focus reads at once
 it("ends a request of the widget that hangs, so a focus reads at once", async () => {
   const order: string[] = [];
   const sent = vi
