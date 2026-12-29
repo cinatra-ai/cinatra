@@ -226,6 +226,89 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     }
   });
 
+  describe("the order that is stored", () => {
+    const THREE = { [OTHER]: "pending", second: "pending", third: "pending" };
+    const marked: Message = { ...question("pending"), mentionState: THREE };
+    const texts = (id: string) => stored(id).messages.map((m) => m.content);
+    const next: Message = { id: "u2", role: "user", content: "and then?" };
+    /** Two assistants answered, and the chat got another name. */
+    const twoAnswers = async (id: string) => {
+      await save(chat(id, [marked]));
+      expect(await answerNow(id, "one")).toBe(true);
+      expect(await answerNow(id, "two", "second")).toBe(true);
+      await rename(id);
+    };
+
+    it("puts a third answer behind two answers that a rename has saved", async () => {
+      await twoAnswers("third");
+      expect(await answerNow("third", "three", "third")).toBe(true);
+      const order = [marked.content, "one", "two", "three"];
+      expect(texts("third")).toEqual(order);
+      for (const step of [() => rename("third"), () => save(chat("third", [marked]))]) {
+        await step();
+        expect(texts("third")).toEqual(order);
+      }
+      await save(chat("third", [marked, next, reply]));
+      expect(texts("third")).toEqual([...order, next.content, reply.content]);
+    });
+
+    it("puts a new message behind the answers when the page that sends it has read none, one or both", async () => {
+      for (const read of [0, 1, 2]) {
+        const id = `new-${read}`;
+        await twoAnswers(id);
+        const known = stored(id).messages.slice(1, 1 + read);
+        for (const added of [[next], [next, reply]]) {
+          await save(chat(id, [marked, ...known, ...added]));
+          expect(texts(id)).toEqual([marked.content, "one", "two", ...added.map((m) => m.content)]);
+        }
+        expect(await answerNow(id, "three", "third")).toBe(true);
+        await save(chat(id, [marked, ...known, next, reply]));
+        expect(texts(id)).toEqual([marked.content, "one", "two", next.content, reply.content, "three"]);
+      }
+    });
+
+    it("keeps an answer between two messages that are stored, whatever their times say", async () => {
+      await twoAnswers("times");
+      const early = { createdAt: "2026-01-01T00:00:00.000Z" };
+      const late = { createdAt: "2099-01-01T00:00:00.000Z" };
+      await save(chat("times", [marked, { ...next, ...late }]));
+      const order = [marked.content, "one", "two", next.content];
+      expect(texts("times")).toEqual(order);
+      await save(chat("times", [marked, { ...next, ...early }, { ...reply, ...early }]));
+      expect(texts("times")).toEqual([...order, reply.content]);
+    });
+
+    it("puts messages that are older than the answers before them when they are stored after them", async () => {
+      await twoAnswers("older");
+      const older = ["1", "2"].map((n) => ({ ...reply, id: `a${n}`, content: `reply ${n}`, createdAt: `2026-01-01T00:00:0${n}.000Z` }));
+      await save(chat("older", [marked, ...older, next]));
+      expect(texts("older")).toEqual([marked.content, "reply 1", "reply 2", "one", "two", next.content]);
+    });
+
+    it("keeps the order of two answers whose times are the other way round", async () => {
+      await twoAnswers("reversed");
+      for (const [text, time] of [["one", "2026-01-01T00:00:09.000Z"], ["two", "2026-01-01T00:00:05.000Z"]]) {
+        await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET created_at = $2 WHERE thread_id = 'reversed' AND content->>'content' = $1`, [text, time]);
+      }
+      await save(chat("reversed", [marked, { ...next, createdAt: "2026-01-01T00:00:07.000Z" }]));
+      expect(texts("reversed").filter((text) => text === "one" || text === "two")).toEqual(["one", "two"]);
+    });
+
+    it("puts a new message without a time behind the answers, also when their clock runs ahead", async () => {
+      await twoAnswers("ahead");
+      await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET created_at = now() + interval '1 hour' WHERE thread_id = 'ahead' AND role = 'assistant'`);
+      await save(chat("ahead", [marked, next]));
+      expect(texts("ahead")).toEqual([marked.content, "one", "two", next.content]);
+    });
+
+    it("numbers the messages and the answers without a gap", async () => {
+      await twoAnswers("numbers");
+      await save(chat("numbers", [marked, next]));
+      const { rows } = await admin.query(`SELECT ordinal FROM "${SCHEMA}"."assistant_turns" WHERE thread_id = 'numbers' ORDER BY ordinal`);
+      expect(rows.map((row) => row.ordinal)).toEqual([0, 1, 2, 3]);
+    });
+  });
+
   it("puts the answer after a reply with a card that only the server has stored", async () => {
     await save(chat("late", [{ ...question("pending"), createdAt: "2026-01-01T00:00:00.000Z" }]));
     await admin.query(

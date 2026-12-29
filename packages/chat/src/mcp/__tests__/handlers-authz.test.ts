@@ -138,21 +138,18 @@ describe("chat_mention_reply authz — the mention's audience", () => {
     expect(h.answers).toHaveLength(0);
   });
 
-  it("ALLOWS the mentioned assistant, marks handled, and persists the reply", async () => {
+  // The writer is supplied here. What it stores is proven in outside-answer-save.integration.test.ts.
+  it.each([undefined, "org-1"])("ALLOWS the mentioned assistant and hands its reply over once, for the organization %s", async (orgId) => {
     h.actorUserId = ASSISTANT;
     h.actorUserType = "assistant";
     seedThreadWithPendingMentionFor(ASSISTANT);
-    const res = (await handlers.chat_mention_reply(
-      req({ threadId: "t1", messageId: "m1", message: "here you go" }),
-    )) as { handled?: boolean; assistantMessage?: string };
+    const call = req({ threadId: "t1", messageId: "m1", message: "here you go" });
+    const res = (await handlers.chat_mention_reply({ ...call, actor: { ...call.actor, orgId } })) as { handled?: boolean; assistantMessage?: string };
     expect(res.handled).toBe(true);
     expect(res.assistantMessage).toBe("here you go");
-    // The mark and the answer are stored together: whose answer it is, and to which message (cinatra#7877).
-    const answer = { threadId: "t1", messageId: "m1", assistantUserId: ASSISTANT, text: "here you go" };
-    expect(h.answers).toEqual([{ ...answer, orgId: null }]);
-    const call = req({ threadId: "t1", messageId: "m1", message: "here you go" });
-    await handlers.chat_mention_reply({ ...call, actor: { ...call.actor, orgId: "org-1" } });
-    expect(h.answers[1]).toEqual({ ...answer, orgId: "org-1" });
+    expect(h.answers).toEqual([
+      { threadId: "t1", messageId: "m1", assistantUserId: ASSISTANT, text: "here you go", orgId: orgId ?? null },
+    ]);
   });
 
   const mark = (mentionState?: Record<string, string>) => {

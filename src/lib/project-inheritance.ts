@@ -658,6 +658,9 @@ export function extractRemovedRunIdsFromThread(
  *      durable content — but a mark that says "handled" never goes back to
  *      "pending", or the outside assistant would be asked again; the identity metadata (role/created_at/attribution) is
  *      immutable and left as first inserted.
+ *      An outside answer that the save does not name keeps its place: behind the
+ *      saved messages that were stored before it, and before those stored after it.
+ *      A message that is new with this save goes behind it, unless it is older by its time.
  * Returns [delete] / [delete, insert], with the supersede PREPENDED when — and
  * only when — the save carried an explicit truncation intent.
  */
@@ -720,10 +723,31 @@ WHERE thread_id = $1
   ];
   if (args.turns.length > 0) {
     queries.push({
-      text: `INSERT INTO "${schema}"."assistant_turns" (id, thread_id, run_id, assistant_user_id, role, status, content, ordinal, created_at, updated_at)
-SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int,
+      text: `WITH saved AS (
+  SELECT t.*, held.id IS NOT NULL AS is_held, held.ordinal AS held_ordinal
+  FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[]) AS t(id, assistant_user_id, role, created_at, content, ordinal)
+  LEFT JOIN "${schema}"."assistant_turns" AS held ON held.thread_id = $1 AND held.id = t.id
+), kept AS (
+  SELECT answer.*, row_number() OVER stored AS place, max(following.ordinal) OVER stored AS following
+  FROM "${schema}"."assistant_turns" AS answer
+  CROSS JOIN LATERAL (
+    SELECT COALESCE(max(ordinal), -1) AS ordinal FROM saved WHERE held_ordinal < answer.ordinal
+  ) AS before
+  CROSS JOIN LATERAL (
+    SELECT COALESCE(min(saved.ordinal), cardinality($2::text[])) AS ordinal FROM saved
+    WHERE saved.ordinal > before.ordinal
+      AND (saved.is_held OR saved.created_at IS NULL OR saved.created_at::timestamptz >= answer.created_at)
+  ) AS following
+  WHERE answer.thread_id = $1 AND answer.id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%' AND NOT (answer.id = ANY($2::text[]))
+  WINDOW stored AS (ORDER BY answer.ordinal, answer.created_at, answer.id)
+)
+INSERT INTO "${schema}"."assistant_turns" (id, thread_id, run_id, assistant_user_id, role, status, content, ordinal, created_at, updated_at)
+SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int
+         + (SELECT count(*)::int FROM kept WHERE kept.following <= t.ordinal),
        COALESCE(t.created_at::timestamptz, now()), COALESCE(t.created_at::timestamptz, now())
-FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[]) AS t(id, assistant_user_id, role, created_at, content, ordinal)
+FROM saved AS t
+UNION ALL
+SELECT id, thread_id, run_id, assistant_user_id, role, status, content, following + place - 1, created_at, updated_at FROM kept
 ON CONFLICT (id) DO UPDATE SET content = COALESCE((
          SELECT jsonb_set(EXCLUDED.content, '{mentionState}', CASE
            WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END

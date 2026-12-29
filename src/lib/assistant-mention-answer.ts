@@ -21,9 +21,8 @@ export type MentionAnswer = {
  *
  * The conversation is locked first, as a save of the page does, in a statement of its
  * own: what follows then reads what the calls and saves before it have stored. The
- * answer gets the number after the last message that is no such answer. A message that
- * a save without the answer stores later gets the same number and stands behind it, by
- * its time.
+ * answer gets the number after the last message. A save that does not name the answer
+ * keeps its place (`buildAssistantTurnMirrorReconcileQueries`).
  */
 export async function answerWaitingMention(answer: MentionAnswer): Promise<boolean> {
   const schema = postgresSchema.replaceAll('"', '""');
@@ -63,7 +62,7 @@ export async function answerWaitingMention(answer: MentionAnswer): Promise<boole
 INSERT INTO "${schema}"."assistant_turns" (id, thread_id, run_id, assistant_user_id, role, status, content, ordinal, created_at, updated_at)
 SELECT $4, asked.thread_id, NULL, $3::text, 'assistant', 'completed', $5::jsonb,
        (SELECT max(turn.ordinal) + 1 FROM "${schema}"."assistant_turns" AS turn
-         WHERE turn.thread_id = $1 AND turn.run_id IS NULL AND turn.content->'answerTo' IS NULL),
+         WHERE turn.thread_id = $1 AND turn.run_id IS NULL),
        $7::timestamptz, $7::timestamptz FROM asked
 RETURNING id`,
         values: [
