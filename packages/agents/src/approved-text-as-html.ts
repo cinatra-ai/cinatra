@@ -76,6 +76,7 @@ function partsOf(html: string): Part[] | null {
   const open: string[] = [];
   let preformatted = 0;
   let paragraph = false;
+  let link = false;
   TOKEN.lastIndex = 0;
   while (TOKEN.lastIndex < html.length) {
     const match = TOKEN.exec(html);
@@ -94,6 +95,7 @@ function partsOf(html: string): Part[] | null {
     if (slash) {
       if (written || open.pop() !== tag) return null;
       if (tag === "p") paragraph = false;
+      if (tag === "a") link = false;
       parts.push({ close: tag });
       continue;
     }
@@ -101,6 +103,11 @@ function partsOf(html: string): Part[] | null {
     // No paragraph stands inside another, so one flag says whether one is open, however deep the elements go.
     if (BLOCKS.has(tag) && tag !== "br" && paragraph) return null;
     if (tag === "p") paragraph = true;
+    // A browser ends a link where the next one starts. Markdown here can nest them too, so both sides are held to this.
+    if (tag === "a") {
+      if (link) return null;
+      link = true;
+    }
     if (!VOID.has(tag)) open.push(tag);
     const attributes: Record<string, string> = Object.create(null);
     for (const [, name, value] of written!.matchAll(ATTRIBUTE)) {
@@ -191,7 +198,9 @@ function withoutLayout(parts: Part[]): Part[] {
       if (before && "open" in before && before.open === "li") {
         let end = i + 1;
         while (tagOf(parts[end]) !== "p") end += 1;
-        if (endsTheWords(parts, end)) { dropped.add(end); return; }
+        // A paragraph with no words is one that was added: it is kept, so that it counts.
+        const words = parts.slice(i + 1, end).some((inner) => !isText(inner) || !/^[ \t\n]*$/.test(inner.text));
+        if (words && endsTheWords(parts, end)) { dropped.add(end); return; }
       }
     }
     if (!dropped.has(i)) out.push(part);
