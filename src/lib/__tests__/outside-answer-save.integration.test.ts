@@ -15,9 +15,24 @@ const SCHEMA = `t7877_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 type Message = { id: string; role: string; content: string } & Record<string, unknown>;
 type Thread = { id: string; messages: Message[] } & Record<string, unknown>;
 
+/** While set: the statements are taken down here and not run. */
+const h = vi.hoisted(() => ({ taken: null as Array<{ transaction?: boolean; queries: Array<{ text: string; values?: unknown[] }> }> | null }));
+vi.mock("@/lib/postgres-sync", async (original) => {
+  const real = await original<typeof import("@/lib/postgres-sync")>();
+  return {
+    ...real,
+    runPostgresQueriesSync: (input: Parameters<typeof real.runPostgresQueriesSync>[0]) => {
+      if (!h.taken) return real.runPostgresQueriesSync(input);
+      h.taken.push(input);
+      return input.queries.map(() => ({ rows: [], rowCount: 0 }));
+    },
+  };
+});
+
 let admin: Client;
 let store: typeof import("@/lib/assistant-thread-store");
 let inheritance: typeof import("@/lib/project-inheritance");
+let sync: typeof import("@/lib/postgres-sync");
 let other: Client;
 
 beforeAll(async () => {
@@ -33,6 +48,7 @@ beforeAll(async () => {
   (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
   store = await import("@/lib/assistant-thread-store");
   inheritance = await import("@/lib/project-inheritance");
+  sync = await import("@/lib/postgres-sync");
 }, 60_000);
 
 afterAll(async () => {
@@ -61,8 +77,29 @@ function chat(id: string, messages: Message[], over: Record<string, unknown> = {
   return { id, title: "T", ownerUserId: "u", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", messages, ...over };
 }
 
-const answerNow = (threadId: string, text: string, assistantUserId = OTHER) =>
+const answerNow = async (threadId: string, text: string, assistantUserId = OTHER) =>
   store.answerWaitingMention({ threadId, messageId: "u1", assistantUserId, text, orgId: null });
+
+/** The same call in another process: its statements, on a connection of their own. */
+async function answerElsewhere(threadId: string, text: string, assistantUserId = OTHER): Promise<boolean> {
+  h.taken = [];
+  void answerNow(threadId, text, assistantUserId);
+  const [call, ...more] = h.taken;
+  h.taken = null;
+  expect(more).toEqual([]);
+  expect(call.transaction).toBe(true);
+  const client = new Client({ connectionString: CONNECTION, connectionTimeoutMillis: 5_000 });
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    let stored: number | null = 0;
+    for (const q of call.queries) stored = (await client.query(q.text, q.values)).rowCount;
+    await client.query("COMMIT");
+    return stored === 1;
+  } finally {
+    await client.end();
+  }
+}
 
 /** Waits until this many calls wait for a lock in the schema of the suite. */
 async function untilWaiting(count: number): Promise<void> {
@@ -151,7 +188,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     await save(chat(id, [question("pending")]));
     await other.query("BEGIN");
     await other.query(`SELECT 1 FROM "${SCHEMA}"."${table}" WHERE ${table === "assistant_turns" ? "thread_id" : "id"} = $1 FOR UPDATE`, [id]);
-    const calls = Promise.all([answerNow(id, "one"), answerNow(id, "two")]);
+    const calls = Promise.all([answerElsewhere(id, "one"), answerElsewhere(id, "two")]);
     await untilWaiting(2);
     await other.query("COMMIT");
     expect((await calls).sort()).toEqual([false, true]);
@@ -167,7 +204,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     await save(chat("pair", [{ ...question("pending"), mentionState: { [OTHER]: "pending", second: "pending" } }], { taggedAssistantUserIds: ["first"] }));
     await other.query("BEGIN");
     await other.query(`SELECT 1 FROM "${SCHEMA}"."assistant_threads" WHERE id = 'pair' FOR UPDATE`);
-    const calls = Promise.all([answerNow("pair", "one"), answerNow("pair", "two", "second")]);
+    const calls = Promise.all([answerElsewhere("pair", "one"), answerElsewhere("pair", "two", "second")]);
     await untilWaiting(2);
     await other.query("COMMIT");
     expect(await calls).toEqual([true, true]);
@@ -183,7 +220,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     for (const q of inheritance.buildAssistantThreadMirrorQueries({
       schemaName: SCHEMA, thread: chat("taken", [{ id: "u2", role: "user", content: "edited" }], { removedMessageIds: ["u1"] }), explicitMirrorOrgId: null,
     })) await other.query(q.text, q.values);
-    const call = answerNow("taken", "late");
+    const call = answerElsewhere("taken", "late");
     await untilWaiting(1);
     await other.query("COMMIT");
     expect(await call).toBe(false);
@@ -296,14 +333,46 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     });
   });
 
-  it("puts the answer after a reply with a card that only the server has stored", async () => {
-    await save(chat("late", [{ ...question("pending"), createdAt: "2026-01-01T00:00:00.000Z" }]));
+  it("lets a save of the page in the same process through while it is stored", async () => {
+    await save(chat("same", [question("pending")]));
+    const inThisProcess = (queries: Array<{ text: string; values?: unknown[] }>, transaction: boolean) =>
+      sync.runPostgresQueriesSync({ connectionString: CONNECTION, queries, transaction, timeoutMs: 5_000 });
+    const isInTransaction = () => inThisProcess([{
+      text: "SELECT 1 FROM pg_stat_activity WHERE state = 'idle in transaction' AND query LIKE '%' || $1 || '%'", values: [SCHEMA],
+    }], false)[0].rowCount > 0;
+    let settled = false;
+    const call = answerNow("same", "one").finally(() => { settled = true; });
+    // The page saves in the moment in which the call holds the conversation, if there is one.
+    while (!settled && !isInTransaction()) await new Promise((resolve) => setImmediate(resolve));
+    inThisProcess(inheritance.buildAssistantThreadMirrorQueries({
+      schemaName: SCHEMA, thread: chat("same", [question("pending"), reply]), explicitMirrorOrgId: null,
+    }), true);
+    expect(await call).toBe(true);
+    expect(stored("same").messages.map((m) => m.content)).toEqual(["what is new?", reply.content, "one"]);
+  });
+
+  it.each([
+    ["a second older than the answer", "2026-01-01T00:00:02.000Z"],
+    ["as old as the answer", "2026-01-01T00:00:01.000Z"],
+    ["a second younger than the answer", "2026-01-01T00:00:00.000Z"],
+    ["younger by less than the time shows", "2026-01-01T00:00:01.000Z", "2026-01-01T00:00:01.000900Z"],
+  ])("puts the answer after a reply with a card that only the server has stored: %s", async (_age, now, cardAt = "2026-01-01T00:00:01.000Z") => {
+    const id = `late-${now}-${cardAt}`;
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+    onTestFinished(() => void vi.useRealTimers());
+    const asked = { ...question("pending"), mentionState: { [OTHER]: "pending", second: "pending" }, createdAt: "2026-01-01T00:00:00.000Z" };
+    await save(chat(id, [asked]));
     await admin.query(
-      `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, status, content, created_at) VALUES ('turn-2', 'late', 'run-2', 'assistant', 'completed', $1::jsonb, '2026-01-01T00:00:01.000Z')`,
-      [JSON.stringify({ format: "assistant-turn-v1", role: "assistant", content: "reply", parts: [], dataParts: [{ viewType: "artifact_review_gate", schemaVersion: 1, ref: "gate-ref-2" }] })],
+      `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, status, content, created_at) VALUES ($2, $3, 'run-2', 'assistant', 'completed', $1::jsonb, $4)`,
+      [JSON.stringify({ format: "assistant-turn-v1", role: "assistant", content: "reply", parts: [], dataParts: [{ viewType: "artifact_review_gate", schemaVersion: 1, ref: "gate-ref-2" }] }), `turn-${id}`, id, cardAt],
     );
-    expect(await answerNow("late", "one")).toBe(true);
-    expect(stored("late").messages.map((m) => m.content)).toEqual(["what is new?", "reply", "one"]);
+    const texts = () => stored(id).messages.map((m) => m.content);
+    expect(await answerNow(id, "one")).toBe(true);
+    expect(texts()).toEqual(["what is new?", "reply", "one"]);
+    expect(await answerNow(id, "two", "second")).toBe(true);
+    expect(texts()).toEqual(["what is new?", "reply", "one", "two"]);
+    await save(chat(id, [asked]));
+    expect(texts()).toEqual(["what is new?", "reply", "one", "two"]);
   });
 
   it("counts a message that was stored while the answer waited", async () => {
@@ -312,7 +381,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     for (const q of inheritance.buildAssistantThreadMirrorQueries({
       schemaName: SCHEMA, thread: chat("order", [question("pending"), reply]), explicitMirrorOrgId: null,
     })) await other.query(q.text, q.values);
-    const call = answerNow("order", "one");
+    const call = answerElsewhere("order", "one");
     await untilWaiting(1);
     await other.query("COMMIT");
     expect(await call).toBe(true);

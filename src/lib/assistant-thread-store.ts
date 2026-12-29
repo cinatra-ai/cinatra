@@ -21,7 +21,6 @@
 // now the store exists and is covered, and the legacy chat_threads path is
 // untouched (no double-write).
 import { randomUUID } from "node:crypto";
-import { runPostgresQueriesAsync } from "@/lib/postgres-async";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
@@ -3106,13 +3105,17 @@ export type MentionAnswer = {
  * message is gone.
  *
  * The conversation is locked first, as a save of the page does, in a statement of its
- * own: what follows then reads what the calls and saves before it have stored. Messages
- * from before the numbers get theirs first, in the order they are shown in, and the
- * answer gets the number after the last message. A save that does not contain the
+ * own: what follows then reads what the calls and saves before it have stored. The
+ * statements run without this process, as those of a save do: a save here stops the
+ * process while it waits for the lock, so the lock must not need the process to end.
+ *
+ * Messages from before the numbers get theirs first, in the order they are shown in, and
+ * the answer gets the number after the last message. A reply of a run that only the
+ * server has stored is shown by its time, so the answer is later than each of those. A save that does not contain the
  * answer puts it behind its own messages (`buildAssistantTurnMirrorReconcileQueries`).
  */
-export async function answerWaitingMention(answer: MentionAnswer): Promise<boolean> {
-  const schema = postgresSchema.replaceAll('"', '""');
+export function answerWaitingMention(answer: MentionAnswer): boolean {
+  const schema = schemaIdent();
   const message = {
     id: randomUUID(),
     role: "assistant",
@@ -3121,7 +3124,7 @@ export async function answerWaitingMention(answer: MentionAnswer): Promise<boole
     authorUserId: answer.assistantUserId,
     answerTo: answer.messageId,
   };
-  const results = await runPostgresQueriesAsync({
+  const results = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
     queries: [
@@ -3157,7 +3160,9 @@ INSERT INTO "${schema}"."assistant_turns" (id, thread_id, run_id, assistant_user
 SELECT $4, asked.thread_id, NULL, $3::text, 'assistant', 'completed', $5::jsonb,
        (SELECT max(turn.ordinal) + 1 FROM "${schema}"."assistant_turns" AS turn
          WHERE turn.thread_id = $1 AND turn.run_id IS NULL),
-       $7::timestamptz, $7::timestamptz FROM asked
+       shown.at, shown.at
+FROM asked, (SELECT GREATEST($7::timestamptz, date_trunc('milliseconds', max(turn.created_at)) + interval '1 millisecond') AS at
+             FROM "${schema}"."assistant_turns" AS turn WHERE turn.thread_id = $1 AND turn.run_id IS NOT NULL) AS shown
 RETURNING id`,
         values: [
           answer.threadId,

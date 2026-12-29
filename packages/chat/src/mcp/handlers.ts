@@ -114,7 +114,7 @@ async function handleChatMentionReply(
   if (refused) return { error: refused };
 
   const transportOrgId = (request.actor as Record<string, unknown>)?.orgId;
-  const stored = await answerWaitingMention({
+  const stored = answerWaitingMention({
     threadId,
     messageId,
     assistantUserId,

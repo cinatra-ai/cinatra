@@ -35,7 +35,7 @@ vi.mock("../actor-context", () => ({
 vi.mock("@/lib/assistant-thread-store", () => ({
   reconstructThreadPayload: () => h.thread,
   scanPendingMentionsForAssistant: () => h.pending,
-  answerWaitingMention: async (answer: Record<string, unknown>) => {
+  answerWaitingMention: (answer: Record<string, unknown>) => {
     h.meanwhile?.();
     if (h.meanwhile) return false;
     h.answers.push(answer);
