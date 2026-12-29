@@ -1141,13 +1141,15 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   const inScope = scopedFiles(allFiles, pkg);
   const inScopeSource = inScope.filter(isSourceFile);
   // cinatra#7012: the private name and internal host rules read the regular files
-  // npm publishes, whatever their ending; a link is not followed. A file with a
-  // zero byte is not read as text. Without npm's list they read nothing, and
+  // npm publishes, whatever their ending; a link is not followed, also one to a
+  // folder on the way to the file. A file with a zero byte is not read as text. Without npm's list they read nothing, and
   // `checkPacklist` fails the package.
   const publishedTexts = new Map();
   for (const rel of resolvePacklist(packageDir).files ?? []) {
     try {
-      if (!lstatSync(join(packageDir, rel)).isFile()) continue;
+      const parts = rel.split("/");
+      const isLink = parts.some((_, i) => lstatSync(join(packageDir, ...parts.slice(0, i + 1))).isSymbolicLink());
+      if (isLink || !lstatSync(join(packageDir, rel)).isFile()) continue;
       const bytes = readFileSync(join(packageDir, rel));
       if (!bytes.includes(0)) publishedTexts.set(rel, bytes.toString("utf8"));
     } catch (err) {

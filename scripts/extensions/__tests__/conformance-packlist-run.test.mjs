@@ -146,6 +146,7 @@ describe("a run that ends well and gives no list of files (cinatra#7012)", () =>
     ["a report without a list", "[{}]"],
     ["a report that is no list", "{}"],
     ["an empty list", '[{"files":[]}]'],
+    ["a list without package.json", '[{"files":[{"path":"README.md"}]}]'],
     ["a list that is none", '[{"files":"package.json"}]'],
     ["a file without a path", '[{"files":[{"path":"package.json"},{}]}]'],
     ["a file with an empty path", '[{"files":[{"path":"package.json"},{"path":""}]}]'],
@@ -190,6 +191,16 @@ describe("the published files that the name rules read (cinatra#7012)", () => {
     const link = (dir) => symlinkSync("LEGAL", join(dir, "NOTICE"));
     expect(run(["NOTICE"], link)).toEqual([]);
     expect(run(["NOTICE", "LEGAL"], link)).toEqual(["LEGAL"]);
+  });
+
+  it("a listed file below a linked folder is not followed", () => {
+    const below = (dir) => {
+      mkdirSync(join(dir, "texts"));
+      writeFileSync(join(dir, "texts/NOTICE"), `${PRIVATE_ORG_REPO_SLUGS[0]}\n`);
+      symlinkSync("texts", join(dir, "assets"));
+    };
+    expect(run(["assets/NOTICE"], below)).toEqual([]);
+    expect(run(["assets/NOTICE", "texts/NOTICE"], below)).toEqual(["texts/NOTICE"]);
   });
 
   it("a link in the list that leads nowhere is not read and no failure", () => {
