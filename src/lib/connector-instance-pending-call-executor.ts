@@ -1,5 +1,7 @@
 import "server-only";
 
+import { isDeepStrictEqual } from "node:util";
+
 // The S5 pending-call RESUME EXECUTOR (cinatra#2020 design §4.2, PR-4) — the
 // ONLY component that ever executes a parked destructive call. The chat server
 // action (`packages/chat/src/pending-call-actions.ts`) authenticates the live
@@ -48,6 +50,7 @@ import {
   CONFIRMATION_POLICY_VERSION,
   computeOutwardTargetFingerprint,
   computeOutwardToolFingerprint,
+  computeRunToolFingerprint,
   computeTargetFingerprint,
   computeToolFingerprint,
   consumePendingCall,
@@ -55,6 +58,7 @@ import {
   readPendingCall,
   recordOutcome,
   redactArgsPreview,
+  RUN_HOLD_SURFACE,
   type ConnectorInstancePendingCallRecord,
   type PendingCallStatus,
   type PendingCallStoreDeps,
@@ -62,7 +66,7 @@ import {
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
-import type { callHostPrimitive, readCallerBoundToolPlan } from "@/lib/extension-self-mcp";
+import type { callHeldRunPrimitive, callHostPrimitive, readCallerBoundToolPlan, RunToolRegistration } from "@/lib/extension-self-mcp";
 import {
   verifyPendingCallDecisionToken,
   type PendingCallDecisionAction,
@@ -152,6 +156,10 @@ export type PendingCallExecutorDeps = {
     callHostPrimitive: typeof callHostPrimitive;
     readCallerBoundToolPlan: typeof readCallerBoundToolPlan;
   };
+  /** cinatra#6470: the door of a held call of an agent run (`callHeldRunPrimitive`), passed in like `hostPrimitives`,
+   * and the reader of the frame it runs under (default `buildHeldRunCallFrame`). */
+  callHeldRunPrimitive?: typeof callHeldRunPrimitive;
+  buildRunFrame?: (row: ConnectorInstancePendingCallRecord) => Promise<McpRequestContext | null>;
   /** cinatra#6324 — a parked plain tool call: the tool's CURRENT planned owner
    * and outward declaration for this caller, and the run of the confirmed call.
    * Default: built from `hostPrimitives` under the rebuilt frame. */
@@ -787,4 +795,124 @@ async function invokeHeldToolCall(
   input: HeldToolCallFrameInput & { toolName: string; args: Record<string, unknown> },
 ): Promise<unknown> {
   return inFrame(input, async () => host.callHostPrimitive(input.toolName, input.args, { actor: input.actor }));
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6470: the release of ONE held call of an agent run.
+// ---------------------------------------------------------------------------
+
+export type RunToolCallRelease =
+  /** The tool ran once with the held arguments; this is its whole answer. */
+  | { outcome: "executed"; result: unknown }
+  /** The call is used up. `refused`: the tool was not reached. Otherwise the tool failed, or no answer came in time. */
+  | { outcome: "failed"; failureCode: string; refused: boolean; error?: unknown }
+  /** Somebody decided this call before; nothing ran now. */
+  | { outcome: "already_decided"; status: PendingCallStatus; failureCode: string | null }
+  /** Nothing was decided and nothing ran: no such held call of this run, or the run is not running under the attempt
+   * that made it. A call that waits goes on waiting. */
+  | { outcome: "not_released"; reason: "not_found" | "run_not_running" | "tool_executor_unavailable" };
+
+/**
+ * Let one held call of an agent run through to its tool (cinatra#6470): once, with the arguments that were held. The
+ * run must be running again under the attempt that made the call. The caller has checked that `decidedBy` may decide.
+ *
+ * The call is taken with one conditional write before anything else can happen, so of two releases at the same time
+ * one runs. A call that was taken is never put back: when the run or the person's rights changed since, when the
+ * tool's registration changed since the hold, when the boundary refuses, or when the process ends in the middle, it
+ * ends as failed. The time limit counts from the moment the call is asked for: past it, the tool does not start.
+ * An end that cannot be written is thrown, except after the tool answered; the call stays used up.
+ */
+export async function releaseRunToolCall(
+  input: { pendingCallId: string; runId: string; orgId: string; decidedBy: string },
+  deps: PendingCallExecutorDeps = {},
+): Promise<RunToolCallRelease> {
+  const d = resolveExecutorDeps(deps);
+  const call = deps.callHeldRunPrimitive;
+  if (!call) return { outcome: "not_released", reason: "tool_executor_unavailable" };
+  const of = { runId: input.runId };
+  const session = { userId: input.decidedBy, orgId: input.orgId, sessionId: "" };
+  const audited = (row: ConnectorInstancePendingCallRecord, operation: string, decision: "allowed" | "denied", more: Record<string, unknown>) =>
+    writeAudit(d, { operation, decision, resourceId: row.instanceId, userId: input.decidedBy, orgId: input.orgId,
+      metadata: { ...rowMetadata(row), runId: input.runId, ...more } });
+
+  const row = await d.readRow(input.pendingCallId, d.storeDeps, of);
+  if (!row || row.orgId !== input.orgId || row.callKind !== "tool" || row.surface !== RUN_HOLD_SURFACE) {
+    return { outcome: "not_released", reason: "not_found" };
+  }
+  const decidedBefore = async (now: ConnectorInstancePendingCallRecord): Promise<RunToolCallRelease> => {
+    await audited(row, "pending_call_confirm_replayed", "denied", { alreadyDecidedStatus: now.status });
+    return { outcome: "already_decided", status: now.status, failureCode: now.failureCode };
+  };
+  if (row.status !== "pending") return decidedBefore(row);
+  const buildFrame = deps.buildRunFrame ?? (await import("@/lib/run-held-call-frame")).buildHeldRunCallFrame;
+  const frame = await buildFrame(row);
+  if (!frame) return { outcome: "not_released", reason: "run_not_running" };
+
+  const askedAt = performance.now();
+  const startedAt = Date.now();
+  const taken = await d.consume(row.id, { decidedBy: input.decidedBy, runId: input.runId }, d.storeDeps);
+  if (!taken) {
+    const now = await d.readRow(row.id, d.storeDeps, of);
+    return now ? decidedBefore(now) : { outcome: "not_released", reason: "not_found" };
+  }
+  const record = (status: "executed" | "failed", extra: { failureCode?: string; resultSummary?: unknown; toctou?: boolean }) =>
+    recordAndAuditOutcome(d, taken, session, { status, ...extra, durationMs: Date.now() - startedAt });
+  const failed = async (failureCode: string, refused: boolean, error?: unknown): Promise<RunToolCallRelease> => {
+    await record("failed", { failureCode, toctou: refused });
+    return { outcome: "failed", failureCode, refused, ...(error === undefined ? {} : { error }) };
+  };
+  try {
+    await audited(taken, "pending_call_confirmed", "allowed", { decidedBy: input.decidedBy });
+  } catch (err) {
+    return failed("error", true, err); // an audit log that reports a failure stops the release
+  }
+  const args = taken.args;
+  if (!args) return failed("args_missing", true);
+
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  // What the frame holds can end while the call is taken and checked, so it is read once more after all that: the tool
+  // runs in this one, and only when nothing in it changed. The write authority is made new each time and not compared.
+  const frameNow = async (): Promise<McpRequestContext | null> => {
+    const now = await buildFrame(taken);
+    return now && isDeepStrictEqual({ ...now, orgWriteAuthority: null }, { ...frame, orgWriteAuthority: null }) ? now : null;
+  };
+  const changedSinceHold = (now: RunToolRegistration) => {
+    const { kind, packageName, version, name } = now.owner;
+    if (computeOutwardTargetFingerprint({ kind, packageName, version, name }) !== taken.targetFingerprint) return "target_changed";
+    return computeRunToolFingerprint({ name: taken.toolName, inputSchema: now.inputSchema, markings: now.markings,
+      declaredOutward: now.declaredOutward }) === taken.toolFingerprint ? null : "tool_changed";
+  };
+  let told = false;
+  const inTime = () => !told && performance.now() - askedAt < d.executeTimeoutMs;
+  type Ended = { ok: true; answer: Awaited<ReturnType<typeof call>> } | { ok: false; err: unknown };
+  const ended = runWithOutwardHoldRelease({ pendingCallId: taken.id, toolName: taken.toolName, args, runId: input.runId }, () =>
+    mcpRequestContextStorage.run(frame, () => call(taken.toolName, args, { changedSinceHold, frameNow, inTime })),
+  ).then((answer): Ended => ({ ok: true, answer }), (err: unknown): Ended => ({ ok: false, err }));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const first = await Promise.race([ended, new Promise<null>((resolve) => {
+    timer = setTimeout(() => { told = true; resolve(null); }, Math.max(0, d.executeTimeoutMs - (performance.now() - askedAt)));
+  })]);
+  clearTimeout(timer);
+  if (first === null) {
+    try {
+      await record("failed", { failureCode: "execution_interrupted" });
+    } finally {
+      // Also when that could not be written: the call may still end, and its row then says how.
+      void ended.then((late) => !late.ok ? record("failed", { failureCode: "error" })
+        : late.answer.outcome === "refused" ? record("failed", { failureCode: late.answer.code, toctou: true })
+        : record("executed", { resultSummary: buildResultSummary(late.answer.result) }),
+      ).catch((err) => console.error("[pending-call-executor] late outcome of a released run call was not recorded", err));
+    }
+    return { outcome: "failed", failureCode: "execution_interrupted", refused: false };
+  }
+  if (!first.ok) return failed("error", false, first.err);
+  if (first.answer.outcome === "refused") return failed(first.answer.code, true);
+  const { result } = first.answer;
+  try {
+    await record("executed", { resultSummary: buildResultSummary(result) });
+  } catch (err) {
+    // The tool has run: its answer is the caller's also when it could not be written. The call stays used up.
+    console.error("[pending-call-executor] outcome of a released run call was not recorded", err);
+  }
+  return { outcome: "executed", result };
 }
