@@ -757,8 +757,8 @@ export type RunForAccessCheck =
       // branch to fire must populate it. Used by enforceRunAccess to grant
       // the full COOWNER_OPS set defined at the bottom of this file —
       // currently `list, read, execute, approveHitl, respondToHitl,
-      // editOutput, cancel, share`. `run.managePermissions` stays
-      // owner+admin only.
+      // editOutput, cancel, share`. Who may change the list of co-owners is
+      // decided in permissions-actions.ts: whoever may edit the run.
       coOwnerUserIds?: string[];
       /**
        * The run's PERSISTED OBO scope-ceiling chain (`agent_runs.obo_ceiling`,
@@ -1157,10 +1157,11 @@ export async function enforceRunAccess(
   }
 
   // ---------------------------------------------------------------------------
-  // Co-owner short-circuit. A row in run_co_owners for this
+  // Co-owner short-circuit. An agent_run grant in extension_co_owners for this
   // run grants the actor the full COOWNER_OPS set (see the bottom of this
   // file): list, read, execute, approveHitl, respondToHitl, editOutput,
-  // cancel, share. `run.managePermissions` stays owner+admin only.
+  // cancel, share. Whoever may edit the run may change the list too; that is
+  // decided in permissions-actions.ts.
   //
   // The check fires BEFORE the kernel `can()` call because `can()` only
   // grants user-owned resources to the owner (and a co-owner is, by
@@ -1183,8 +1184,6 @@ export async function enforceRunAccess(
   //   "editOutput"    → run.editOutput                             → IN
   //   "cancel"        → run.cancel                                 → IN
   //   "share"         → run.share                                  → IN
-  // `run.managePermissions` is the only owner-only op and is NOT in
-  // COOWNER_OPS.
   // ---------------------------------------------------------------------------
   // No `actor.actorType === "human"` guard here:
   // A2A callback actors and MCP OAuth clients carry a userId and can be

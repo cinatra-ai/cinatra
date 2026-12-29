@@ -21,6 +21,7 @@ import { and, eq, ilike, isNull, notInArray, or } from "drizzle-orm";
 import { getActorContext, requireAuthSession } from "@/lib/auth-session";
 import type { ActorContext } from "@/lib/authz";
 import { betterAuthDb, betterAuthUsers } from "@/lib/better-auth-db";
+import type { PostgresQueryError } from "@/lib/postgres-sync";
 
 import {
   canExtensionAccess,
@@ -259,6 +260,36 @@ async function assertAgentRunPolicyContainedByTemplate(
 
   const { lookups } = await buildContainmentLookupsForRun(runId);
   return policyContainedBy(policy, parentPolicy, lookups);
+}
+
+/**
+ * What to answer when a write of the co-owner list failed. The list decides when
+ * it shows the change. When it does not, the change is only surely not saved if
+ * nothing of the write can be stored any more; otherwise it may still arrive.
+ */
+async function coOwnerWriteFailed(
+  action: string,
+  kind: ExtensionKind,
+  id: string,
+  cause: unknown,
+  matches: () => Promise<boolean>,
+): Promise<ExtensionPermissionsResult> {
+  if (kind !== "agent_run" && kind !== "agent_template") throw cause;
+  console.error(
+    "[extensions/permissions-actions] %s failed for kind=%s id=%s",
+    action, kind, id, cause instanceof Error ? cause.message : String(cause),
+  );
+  try {
+    if (await matches()) return { ok: true };
+    const nothingStored = (cause as PostgresQueryError | undefined)?.nothingStored === true;
+    return { ok: false, error: nothingStored ? "access_not_saved" : "access_outcome_unknown" };
+  } catch (error) {
+    console.error(
+      "[extensions/permissions-actions] %s read-back failed for kind=%s id=%s",
+      action, kind, id, error instanceof Error ? error.message : String(error),
+    );
+    return { ok: false, error: "access_outcome_unknown" };
+  }
 }
 
 function revalidateForKind(kind: ExtensionKind): void {
@@ -701,7 +732,7 @@ export async function addExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  // Per-kind sharing gate (e.g. agent_run.allowRunSharing).
+  // Per-kind sharing gate (e.g. of a connection).
   const sharingError = await hooks.allowSharing?.(resourceId);
   if (sharingError) return { ok: false, error: sharingError };
 
@@ -738,7 +769,16 @@ export async function addExtensionCoOwner(
     }
   }
 
-  await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  try {
+    if ((await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId)) === false) {
+      return { ok: false, error: "not_found" };
+    }
+  } catch (err) {
+    const result = await coOwnerWriteFailed("addExtensionCoOwner", kind, resourceId, err, async () =>
+      (await readExtensionCoOwners(kind, resourceId, true)).some((row) => row.userId === targetUserId),
+    );
+    if (!result.ok) return result;
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {
@@ -775,7 +815,14 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  try {
+    await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  } catch (err) {
+    const result = await coOwnerWriteFailed("removeExtensionCoOwner", kind, resourceId, err, async () =>
+      !(await readExtensionCoOwners(kind, resourceId, true)).some((row) => row.userId === targetUserId),
+    );
+    if (!result.ok) return result;
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {

@@ -1764,30 +1764,26 @@ export const agentRunPmLinks = cinatraSchema.table("agent_run_pm_links", {
 }));
 
 // ---------------------------------------------------------------------------
-// run_co_owners — per-run sharing join table.
-// Composite PK (run_id, user_id) is the natural uniqueness AND lookup index.
-// FK on run_id with ON DELETE CASCADE ensures rows are removed when the
-// underlying agent_run is deleted.
+// extension_co_owners holds run grants under resource_kind 'agent_run'.
 //
 // Cross-schema FKs to Better Auth public."user"
-// (run_co_owners_user_id_fkey, run_co_owners_granted_by_fkey) are added by
+// (extension_co_owners_user_id_fkey, extension_co_owners_granted_by_fkey) are added by
 // the runtime migration in src/lib/drizzle-store.ts. The Drizzle schema
 // here intentionally does NOT declare references() for those columns:
-// importing the betterAuthUsers symbol from src/lib/better-auth-db.ts into
-// this package crosses the cinatra-app -> agent-builder package boundary
-// and trips the AGENTS.md "no cross-package internal imports" rule. The
-// runtime migration is the source of truth for those constraints; the
-// in-app drizzle layer treats user_id / granted_by as plain text.
+// importing betterAuthUsers from src/lib/better-auth-db.ts would make this
+// package depend on app internals. Drizzle treats both columns as text.
 // ---------------------------------------------------------------------------
 
-export const runCoOwners = cinatraSchema.table("run_co_owners", {
-  runId:     text("run_id").notNull().references(() => agentRuns.id, { onDelete: "cascade" }),
+export const extensionCoOwners = cinatraSchema.table("extension_co_owners", {
+  resourceKind: text("resource_kind").notNull(),
+  resourceId: text("resource_id").notNull(),
   userId:    text("user_id").notNull(),
   grantedBy: text("granted_by").notNull(),
   grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
-  pk:        primaryKey({ columns: [t.runId, t.userId] }),
-  userIdIdx: index("run_co_owners_user_id_idx").on(t.userId),
+  pk: primaryKey({ columns: [t.resourceKind, t.resourceId, t.userId] }),
+  resourceIdx: index("extension_co_owners_resource_idx").on(t.resourceKind, t.resourceId),
+  userIdIdx: index("extension_co_owners_user_id_idx").on(t.userId),
 }));
 
 // ---------------------------------------------------------------------------

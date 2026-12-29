@@ -258,11 +258,9 @@ END $$` },
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."skill_packages" (id text PRIMARY KEY, payload text NOT NULL)` },
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."skills" (id text PRIMARY KEY, payload text NOT NULL)` },
     // skill_package_co_owners: per-skill-package sharing join
-    // table. Mirrors run_co_owners exactly: composite PK on (package_id,
+    // table. Composite PK on (package_id,
     // user_id), granted_by + granted_at for audit, FKs to skill_packages.id
-    // and Better Auth public.user (CASCADE on user delete). Generic
-    // PermissionsForm reads/writes through this table the same way it
-    // reads/writes run_co_owners for agent runs.
+    // and Better Auth public.user (CASCADE on user delete).
 
     // package_id FK uses ON DELETE RESTRICT. The
     // earlier CASCADE was unsafe because `replaceSkillCatalogInDatabase()`
@@ -364,8 +362,7 @@ END $$` },
     // -----------------------------------------------------------------------
     // Generic extension permissions consolidation.
 
-    // Replaces the parallel tables (run_co_owners,
-    // skill_package_co_owners, skill_co_owners) and the four scattered
+    // Replaces the parallel tables (skill_package_co_owners, skill_co_owners) and the four scattered
     // policy storage locations with two polymorphic tables keyed on
     // (resource_kind, resource_id). Any future extension kind (connector,
     // mcp_server, …) lands as a CHECK enum value plus a kind-hook entry —
@@ -678,11 +675,6 @@ END $$` },
     // Idempotent via ON CONFLICT DO NOTHING. Re-runs are no-ops on already-
     // migrated deployments. The legacy tables are NOT dropped here — Wave F
     // does that after the generic API has switched all readers.
-    { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."extension_co_owners"
-               (resource_kind, resource_id, user_id, granted_by, granted_at)
-             SELECT 'agent_run', run_id, user_id, granted_by, granted_at
-             FROM "${schemaName.replaceAll('"', '""')}"."run_co_owners"
-             ON CONFLICT DO NOTHING` },
     { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."extension_co_owners"
                (resource_kind, resource_id, user_id, granted_by, granted_at)
              SELECT 'skill_package', package_id, user_id, granted_by, granted_at
@@ -1428,49 +1420,6 @@ END $$`,
         END IF;
       END $$;` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_skills_used_run_skill_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_skills_used" (run_id, skill_id)` },
-    // run_co_owners: per-run sharing join table.
-    // Composite PK (run_id, user_id) is the natural uniqueness AND lookup
-    // index for "is this user a co-owner of this run?". Secondary index on
-    // user_id accelerates the future "list runs shared with me" query.
-    { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."run_co_owners" (
-      run_id text NOT NULL REFERENCES "${schemaName.replaceAll('"', '""')}"."agent_runs"(id) ON DELETE CASCADE,
-      user_id text NOT NULL,
-      granted_by text NOT NULL,
-      granted_at timestamptz NOT NULL DEFAULT now(),
-      PRIMARY KEY (run_id, user_id)
-    )` },
-    { text: `CREATE INDEX IF NOT EXISTS run_co_owners_user_id_idx ON "${schemaName.replaceAll('"', '""')}"."run_co_owners" (user_id)` },
-    // Defense-in-depth FK on run_co_owners.user_id
-    // and run_co_owners.granted_by referencing the Better Auth public."user"
-    // table. PostgreSQL supports cross-schema FKs; this catches non-existent
-    // ids that the runtime org-membership check in addRunCoOwner missed
-    // (e.g. a user deleted from Better Auth between session resolution and
-    // the INSERT). Defensive DO blocks make the add idempotent across
-    // re-runs (CREATE TABLE IF NOT EXISTS does not reapply constraints to
-    // pre-existing tables).
-    { text: `DO $$
-      BEGIN
-        IF NOT EXISTS (
-          SELECT 1 FROM information_schema.table_constraints
-          WHERE table_schema = '${schemaName.replaceAll("'", "''")}'
-            AND table_name = 'run_co_owners'
-            AND constraint_name = 'run_co_owners_user_id_fkey'
-        ) THEN
-          ALTER TABLE "${schemaName.replaceAll('"', '""')}"."run_co_owners"
-            ADD CONSTRAINT run_co_owners_user_id_fkey
-            FOREIGN KEY (user_id) REFERENCES public."user"(id) ON DELETE CASCADE;
-        END IF;
-        IF NOT EXISTS (
-          SELECT 1 FROM information_schema.table_constraints
-          WHERE table_schema = '${schemaName.replaceAll("'", "''")}'
-            AND table_name = 'run_co_owners'
-            AND constraint_name = 'run_co_owners_granted_by_fkey'
-        ) THEN
-          ALTER TABLE "${schemaName.replaceAll('"', '""')}"."run_co_owners"
-            ADD CONSTRAINT run_co_owners_granted_by_fkey
-            FOREIGN KEY (granted_by) REFERENCES public."user"(id);
-        END IF;
-      END $$;` },
     // agent_templates run-gate + artifact-binding columns (trigger_mode,
     // gated_steps, has_artifact_bindings, artifact_bindings) — their own
     // bootstrap-DDL leaf, spread in at the position they have always held.
@@ -2246,7 +2195,7 @@ $body$` },
     { text: `CREATE INDEX IF NOT EXISTS objects_owner_project_idx ON "${schemaName.replaceAll('"', '""')}"."objects" (owner_level, owner_id, project_id, created_at DESC)` },
     { text: `CREATE INDEX IF NOT EXISTS objects_project_idx ON "${schemaName.replaceAll('"', '""')}"."objects" (project_id, created_at DESC) WHERE project_id IS NOT NULL` },
     // project_co_owners: per-project sharing join table.
-    // Mirrors run_co_owners including the cross-schema
+    // Uses cross-schema
     // DO-block FKs to public."user". Composite PK (project_id, user_id) is
     // both the natural uniqueness constraint and the lookup index for
     // "is this user a co-owner of this project?". Secondary index on user_id

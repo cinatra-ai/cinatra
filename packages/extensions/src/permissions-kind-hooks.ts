@@ -7,8 +7,7 @@ import "server-only";
 // handles the storage + most of the auth model identically across kinds. A
 // small number of behaviours legitimately differ by kind:
 //
-//   • Cross-resource auth (skill consults parent-package co-owners; agent_run
-//     enforces allowRunSharing on the policy).
+//   • Cross-resource auth (skill consults parent-package co-owners).
 //   • Per-kind side effects on save (skills project the policy back into
 //     legacy `(level, scope)` tuple for matching/visibility readers that
 //     have not yet migrated off the old schema).
@@ -153,8 +152,12 @@ export type ExtensionKindHooks = {
 
   /**
    * Per-kind gate that runs BEFORE adding a co-owner. Returning a string
-   * error code rejects with that code (e.g. "sharing_disabled" when an
-   * agent_run's allowRunSharing is false). Return null/undefined to allow.
+   * error code rejects with that code (e.g. "sharing_disabled" for a
+   * connection that its connector does not let people share). Return
+   * null/undefined to allow. A run has no gate of its own: whoever may edit it
+   * may add a person, whatever its allowRunSharing says. `enforceRunAccess` in
+   * auth-policy.ts also lets the owner and the co-owners share before it reads
+   * the policy.
    */
   allowSharing?: (resourceId: string) => Promise<string | null | undefined>;
 
@@ -204,7 +207,7 @@ export type ExtensionKindHooks = {
    * Compatibility dual-write hooks. Fires AFTER a successful polymorphic
    * co-owner insert / delete. Mirrors the change into the kind's legacy
    * co-owner table so existing readers that still query the legacy table per
-   * kind stay in sync.
+   * kind stay in sync. Runs use only the shared table.
    *
    * Must not throw — the polymorphic write has already succeeded; failures
    * here are logged via console.warn. Edit-flow actions
@@ -249,7 +252,6 @@ export type ExtensionKindHooks = {
 
 async function agentRunHooks(): Promise<ExtensionKindHooks> {
   const { readAgentRunById, updateAgentRunAuthPolicy } = await import("@cinatra-ai/agents/store");
-  const { syncLegacyCoOwnersFromCanonical } = await import("./permissions-store");
   return {
     resourceExists: async (id) => {
       const run = await readAgentRunById(id);
@@ -261,37 +263,11 @@ async function agentRunHooks(): Promise<ExtensionKindHooks> {
       if (run?.runBy) out.push(run.runBy);
       return out;
     },
-    allowSharing: async (id) => {
-      const run = await readAgentRunById(id);
-      const effectivePolicy = (run as { effectivePolicy?: AgentAuthPolicy | null } | null)?.effectivePolicy;
-      if (effectivePolicy && effectivePolicy.allowRunSharing !== true) {
-        return "sharing_disabled";
-      }
-      return null;
-    },
     // Dual-write so the legacy run-side readers (orchestrator-screens,
     // store enforce-access, MCP handlers — many callers) keep working
     // until they migrate to the polymorphic table.
     afterPolicyWrite: async (id, policy) => {
       await updateAgentRunAuthPolicy(id, policy);
-    },
-    // Snapshot-sync from canonical instead of mirroring per event.
-    // This eliminates the add/remove reorder race.
-    afterCoOwnerAdd: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
-    },
-    afterCoOwnerRemove: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
     },
     selfRemoveRedirect: "/agents",
   };

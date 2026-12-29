@@ -10,7 +10,7 @@ const store = vi.hoisted(() => ({
   readAgentTemplateById: vi.fn(),
   readStoppableRunIdsByTemplate: vi.fn(),
   readAgentRunById: vi.fn(),
-  readRunCoOwners: vi.fn(async (): Promise<{ userId: string }[]> => []),
+  readRunCoOwners: vi.fn(async (_runId: string): Promise<{ userId: string }[]> => []),
   bulkStopAgentRuns: vi.fn(async (ids: string[], _authority: unknown): Promise<BulkStopResult> => ({
     stopped: ids.length, alreadyTerminal: 0, resuming: 0, total: ids.length,
   })),
@@ -77,6 +77,7 @@ const zero = { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
 const one = { ...zero, stopped: 1, total: 1 };
 
 function seed(...runs: (typeof own | typeof team)[]) {
+  store.readRunCoOwners.mockImplementation(async () => []);
   store.readStoppableRunIdsByTemplate.mockResolvedValue(runs.map(run => run.id));
   store.readAgentRunById.mockImplementation(async (id: string) => {
     const run = runs.find(row => row.id === id);
@@ -148,8 +149,8 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
   });
 
   it("by template, execute access alone cannot stop a run the caller cannot read", async () => {
-    const { readAgentRunById } = await vi.importActual<typeof import("../store")>("../store");
-    const { runCoOwners } = await import("../schema");
+    const { readAgentRunById, readRunCoOwners } = await vi.importActual<typeof import("../store")>("../store");
+    const { extensionCoOwners } = await import("../schema");
     const runs = ["owner", "org"].map((visibility) => ({
       id: `read-${visibility}`, templateId, orgId, runBy: "u2", status: "running", inputParams: "{}",
       authPolicy: JSON.stringify({
@@ -157,10 +158,12 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
         runExecuteVisibility: ["org"], allowRunSharing: false,
       }),
     }));
+    const read = new Set<unknown>();
     select.mockImplementation(() => ({
       from: (table: unknown) => ({
         where: (condition: SQL) => {
-          if (table === runCoOwners) return { orderBy: async () => [] };
+          read.add(table);
+          if (table === extensionCoOwners) return { orderBy: async () => [] };
           const [id] = new PgDialect().sqlToQuery(condition).params;
           return runs.filter(run => run.id === id);
         },
@@ -168,11 +171,14 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
     }));
     store.readStoppableRunIdsByTemplate.mockResolvedValue(runs.map(run => run.id));
     store.readAgentRunById.mockImplementation(readAgentRunById);
+    store.readRunCoOwners.mockImplementation(readRunCoOwners);
 
     expect(await stop()).toEqual(one);
     expect(store.readStoppableRunIdsByTemplate).toHaveBeenCalledWith(templateId);
     expect(store.bulkStopAgentRuns).toHaveBeenCalledTimes(1);
     expect(store.bulkStopAgentRuns).toHaveBeenCalledWith(["read-org"], authority);
+    // The co-owners of a run are asked of the one list that holds them (cinatra#6973).
+    expect([...read].some((table) => table === extensionCoOwners)).toBe(true);
     const denied = audit.mock.calls.filter(([event]) => event.decision === "denied");
     expect(denied.map(([event]) => event)).toMatchObject([
       { operation: "stop", resourceId: "read-owner", deniedCooldown: "record_every" },

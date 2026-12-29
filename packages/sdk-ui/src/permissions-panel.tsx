@@ -385,6 +385,8 @@ export function PermissionsPanel({
       const result = await actions.addCoOwner(candidate.id);
       if (!result.ok) {
         setCoOwners((prev) => prev.filter((c) => c.userId !== candidate.id));
+        // The addition may be stored although its answer is lost.
+        if (result.error === "access_outcome_unknown") router.refresh();
         toast.error("Could not add owner. Try again.");
         return;
       }

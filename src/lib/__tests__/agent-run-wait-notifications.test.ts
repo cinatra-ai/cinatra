@@ -901,7 +901,9 @@ describe("cinatra#6437 — every owner of a waiting run is told once", () => {
       expect(fence.values).toEqual(["R1", userId]);
       expect(fence.precondition).toContain("run.status = 'pending_approval'");
       expect(fence.precondition).toContain('public."member"');
-      expect(fence.precondition.includes("run_co_owners")).toBe(userId !== "starter");
+      expect(fence.precondition.match(/"\w+_co_owners"/g) ?? []).toEqual(
+        userId === "starter" ? [] : ['"extension_co_owners"'],
+      );
       expect(fence.precondition.includes("run.run_by = $2")).toBe(userId === "starter");
     }
   });

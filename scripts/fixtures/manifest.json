@@ -79,7 +79,6 @@
     { "name": "review_tasks", "category": "retired", "reason": "Table DROPped in drizzle-store.ts:189; do not seed." },
     { "name": "planned_actions", "category": "retired", "reason": "Table DROPped in drizzle-store.ts:190; do not seed." },
     { "name": "role_grant", "category": "fixture-driven", "minRows": 6, "seededBy": "seedRbacGrants", "surface": "/projects/<id>/permissions, /teams/<id>" },
-    { "name": "run_co_owners", "category": "runtime-dependent", "reason": "Per-run co-owner grants written by the share UI." },
     { "name": "run_context_selections", "category": "runtime-dependent", "reason": "Per-run context selections; runtime-emitted." },
     { "name": "semantic_assertion", "category": "runtime-dependent", "reason": "Append-only artifact semantic assertion ledger." },
     { "name": "service_accounts", "category": "credential-sensitive", "reason": "Service-account credentials; provisioned via the real install/admin flow." },

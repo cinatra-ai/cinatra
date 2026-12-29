@@ -558,9 +558,7 @@ export function buildAutoGateNotificationFence(input: {
  *     already happened, a failed run);
  *   - the person is a member of the run's organization;
  *   - the person is the run's recorded starter (`asStarter`), or stands on its list
- *     of co-owners. That list is the one every run surface asks whether a co-owner
- *     may open the run (`enforceRunAccess`); the shared table it is copied from
- *     must name the person too, since a removal is written there first.
+ *     of co-owners in the shared table used by `enforceRunAccess`.
  *
  * THE LOCKS. The run's row is locked first (`FOR SHARE`): a status change that is
  * under way is waited for and the condition is asked again of the new status, and a
@@ -592,14 +590,13 @@ export function buildRunOwnerNotificationFence(input: {
       `AND org_member."userId" = $2 AND org_member.role IN ('owner', 'admin', 'member') ` +
       (input.asStarter
         ? ""
-        : `JOIN ${schema}."run_co_owners" own ON own.run_id = run.id AND own.user_id = $2 ` +
-          `JOIN ${schema}."extension_co_owners" shared ON shared.resource_kind = 'agent_run' ` +
+        : `JOIN ${schema}."extension_co_owners" shared ON shared.resource_kind = 'agent_run' ` +
           `AND shared.resource_id = run.id AND shared.user_id = $2 `) +
       `WHERE run.id = $1 ` +
       (input.asStarter ? `AND run.run_by = $2 ` : "") +
       (input.status ? `AND run.status = '${input.status}' ` : "") +
       `LIMIT 1 FOR SHARE OF run ` +
-      `FOR KEY SHARE OF org_member${input.asStarter ? "" : ", own, shared"} SKIP LOCKED`,
+      `FOR KEY SHARE OF org_member${input.asStarter ? "" : ", shared"} SKIP LOCKED`,
   };
 }
 

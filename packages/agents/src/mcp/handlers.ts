@@ -1793,7 +1793,7 @@ async function handleAgentBuilderRunResume(
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
 
-    // Load run_co_owners once and thread the userId
+    // Load run co-owners once and thread the userId
     // list into every subsequent enforceRunAccess call below. Without this,
     // the bare AgentRunRecord has no coOwnerUserIds field and the co-owner
     // branch of enforceRunAccess silently misses, so a user shared into a
