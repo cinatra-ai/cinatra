@@ -59,6 +59,7 @@
     "connector-short-name-in-core-address",
     "vendor-provider-name-in-core",
     "vendor-connection-key-name-in-core",
+    "vendor-outside-system-name-in-core",
     "vendor-name-in-sdk-member",
     "vendor-name-in-host-service-id",
     "vendor-name-in-package-folder",
@@ -611,16 +612,6 @@
     },
     {
       "rule": "pack-named-value-in-core",
-      "key": "packages/notifications/src/recipient-policy.ts::blog-post-linkedin-draft-publish",
-      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "packages/notifications/src/recipient-policy.ts::blog-post-wordpress-draft-creation",
-      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
       "key": "packages/skills/src/skills-store.ts::skill-prefill-generation-${}",
       "reason": "It stays: the job is core's own, core queues and runs it, and no extension brings it. It stood in core when this rule landed (cinatra#4866)."
     },
@@ -628,16 +619,6 @@
       "rule": "pack-named-value-in-core",
       "key": "src/lib/authz/inventory-augment.ts::blog_post_update",
       "reason": "A row for one tool in core's access table. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/background-jobs-names.ts::blog-post-linkedin-draft-publish",
-      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/background-jobs-names.ts::blog-post-wordpress-draft-creation",
-      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
     },
     {
       "rule": "pack-named-value-in-core",
@@ -664,21 +645,21 @@
       "key": "src/lib/blog",
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
-        "src/lib/blog/application/use-cases.ts": 173,
-        "src/lib/blog/generation.ts": 626,
+        "src/lib/blog/application/use-cases.ts": 163,
+        "src/lib/blog/generation.ts": 233,
         "src/lib/blog/index.ts": 11,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
-        "src/lib/blog/integration/blog-content-adapters.ts": 120,
+        "src/lib/blog/integration/blog-content-adapters.ts": 115,
         "src/lib/blog/integration/module.ts": 19,
         "src/lib/blog/integration/register-object-types.ts": 200,
         "src/lib/blog/mcp/client/deterministic-client.ts": 46,
         "src/lib/blog/mcp/handlers.ts": 37,
         "src/lib/blog/mcp/registry.ts": 58,
         "src/lib/blog/mcp/schemas.ts": 47,
-        "src/lib/blog/ports/blog-content.ts": 126,
-        "src/lib/blog/store.ts": 1360,
-        "src/lib/blog/wordpress.ts": 465
+        "src/lib/blog/ports/blog-content.ts": 118,
+        "src/lib/blog/store.ts": 1287,
+        "src/lib/blog/wordpress.ts": 458
       }
     },
     {
@@ -2213,32 +2194,12 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/background-jobs-names.ts::job blog-post-wordpress-draft-creation carries wordpress [vendor-short-name-in-core-job]",
-      "reason": "The draft job of one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/generation.ts::export deleteWordPressDraft carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/generation.ts::export refreshWordPressDraftStatus carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export runWordPressDraftCreationJob carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export startWordPressDraftCreation carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export stopWordPressDraftCreation carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
     },
     {
@@ -2254,16 +2215,6 @@
     {
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/store.ts::export getDefaultBlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export saveWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export updateBlogPostWordPressDraftGenerationState carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
     },
     {
@@ -2438,11 +2389,6 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/dashboards/portlet-actions.ts::export loadWordpressInstanceOptions carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "A dashboard picker written for the instances of one site connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/drupal-mcp-connection.ts::export DrupalMcpInstanceStatus carries drupal [vendor-short-name-in-core-export]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
@@ -2580,6 +2526,181 @@
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/wp-drupal-token-exchange-request.v2.schema.json::file wp-drupal-token-exchange-request.v2.schema carries drupal [vendor-short-name-in-core-name]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-postgres] carries twenty [vendor-name-in-docker-and-config-file]",
+      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-redis] carries twenty [vendor-name-in-docker-and-config-file]",
+      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-server-files] carries twenty [vendor-name-in-docker-and-config-file]",
+      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "docker-compose.yml::entry services.twenty-db carries twenty [vendor-name-in-stack-file]",
+      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "docker-compose.yml::entry services.twenty-redis carries twenty [vendor-name-in-stack-file]",
+      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "docker-compose.yml::entry services.twenty-server carries twenty [vendor-name-in-stack-file]",
+      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "docker-compose.yml::entry services.twenty-worker carries twenty [vendor-name-in-stack-file]",
+      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "docker-compose.yml::entry volumes.cinatra-twenty-db carries twenty [vendor-name-in-stack-file]",
+      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "docker-compose.yml::entry volumes.cinatra-twenty-redis carries twenty [vendor-name-in-stack-file]",
+      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "docker-compose.yml::entry volumes.cinatra-twenty-server carries twenty [vendor-name-in-stack-file]",
+      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/app/campaigns/actions.ts::argument twenty-connector of getConnectorSetupHref carries twenty [vendor-name-in-call-argument]",
+      "reason": "A call for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/app/campaigns/actions.ts::export disconnectTwentyConnectionAction carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A core action that saves or removes the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/app/campaigns/actions.ts::export saveTwentyConnectionAction carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A core action that saves or removes the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/app/campaigns/actions.ts::function requireTwentyConnectManager carries twenty [vendor-name-in-local-function]",
+      "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/app/campaigns/actions.ts::function twentyConnectorSetupHref carries twenty [vendor-name-in-local-function]",
+      "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/app/campaigns/connector-setup-actions.ts::export disconnectTwentyConnectionAction carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A core action that saves or removes the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/app/campaigns/connector-setup-actions.ts::export saveTwentyConnectionAction carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A core action that saves or removes the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/components/connector-brand-icons.tsx::function TwentyIcon carries twenty [vendor-name-in-local-function]",
+      "reason": "The brand mark of one CRM drawn by core. It stood in core when this rule landed (cinatra#7560). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::constant TWENTY_LAYER_B_CATALOG_TOOLS carries twenty [vendor-name-in-module-constant]",
+      "reason": "A constant for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::constant TWENTY_ROW_LABEL carries twenty [vendor-name-in-module-constant]",
+      "reason": "A constant for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::constant TWENTY_WORKSPACE_ROW_ID carries twenty [vendor-name-in-module-constant]",
+      "reason": "A constant for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export DevAttachTwentyFailure carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export TWENTY_LAYER_B_CATALOG_TOOLS carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export TWENTY_ROW_LABEL carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export TWENTY_WORKSPACE_ROW_ID carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export TwentyConnectionError carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export TwentySaveStage carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export devAttachTwentyBearerFromMintedKey carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export disconnectTwentyConnection carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export normalizeTwentyInstanceUrl carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::export saveTwentyConnection carries twenty [vendor-short-name-in-core-export]",
+      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::function probeTwentyKey carries twenty [vendor-name-in-local-function]",
+      "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::function twentyConnectionIdFor carries twenty [vendor-name-in-local-function]",
+      "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/external-mcp-registry.ts::value of constant TWENTY_WORKSPACE_ROW_ID carries twenty [vendor-name-in-module-constant]",
+      "reason": "A constant for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/register-host-connector-services.ts::argument external-mcp-registry.devAttachTwentyBearer of assertDevSetupHostOnly carries twenty [vendor-name-in-call-argument]",
+      "reason": "A call for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
     },
     {
       "rule": "vendor-name-in-host-service-id",
@@ -2945,11 +3066,6 @@
       "rule": "vendor-named-module-import",
       "key": "src/lib/a2a-dev-auto-connect.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-named-module-import",
-      "key": "src/lib/blog/generation.ts::imports src/lib/blog/wordpress.ts (file wordpress carries wordpress)",
-      "reason": "Core's blog domain imports the publishing to one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -4170,16 +4286,6 @@
       "rule": "vendor-name-in-permitted-value",
       "key": "packages/notifications/src/recipient-policy.ts::list SYSTEM_JOBS value anthropic-skill-upload-reconcile-sweep carries anthropic",
       "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-permitted-value",
-      "key": "packages/notifications/src/recipient-policy.ts::list USER_INITIATED_JOBS value blog-post-linkedin-draft-publish carries linkedin",
-      "reason": "A job of core's blog domain for one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-name-in-permitted-value",
-      "key": "packages/notifications/src/recipient-policy.ts::list USER_INITIATED_JOBS value blog-post-wordpress-draft-creation carries wordpress",
-      "reason": "A job of core's blog domain for one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-name-in-permitted-value",
@@ -6653,11 +6759,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export runLinkedInDraftPublishJob carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/generation.ts::export startLinkedInDraftCreation carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
@@ -7160,11 +7261,6 @@
       "rule": "vendor-short-name-in-core-job",
       "key": "src/lib/background-jobs-names.ts::job anthropic-skill-upload-reconcile-sweep carries anthropic",
       "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the skill upload reconcile of one LLM vendor. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-job",
-      "key": "src/lib/background-jobs-names.ts::job blog-post-linkedin-draft-publish carries linkedin",
-      "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the LinkedIn draft publish of the host-side blog domain (src/lib/blog). cinatra#4522 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-job",

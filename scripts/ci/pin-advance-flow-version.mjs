@@ -39,6 +39,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { isNotOnBase, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
 import { SAFE_SCOPED_PKG_RE, SHA_RE, git, readPinMoves } from "./pin-advance-host-tools.mjs";
 
 export const FLOW_FILE = "cinatra/oas.json";
@@ -131,14 +132,15 @@ function ensureCommit(dir, sha) {
   if (!hasCommit(dir, sha)) throw new Error(`the commit ${sha} is not in the checkout after the fetch`);
 }
 
-/** The text of `file` at `sha` in the checkout `dir`, or null when the commit has no such file. */
+/**
+ * The text of `file` at `sha` in the checkout `dir`, or null when the commit has
+ * no such file. Throws when the commit has the file and it cannot be read.
+ */
 function fileAt(dir, sha, file) {
-  try {
-    git(["-C", dir, "cat-file", "-e", `${sha}:${file}`], dir);
-  } catch {
-    return null;
-  }
-  return git(["-C", dir, "show", `${sha}:${file}`], dir);
+  const read = readFileAtBase(dir, sha, file);
+  if (read.ok) return read.text;
+  if (isNotOnBase(read)) return null;
+  throw new Error(`${file} cannot be read at the commit ${sha}`);
 }
 
 function sideAt(dir, sha) {
