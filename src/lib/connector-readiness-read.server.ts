@@ -8,22 +8,28 @@ import "server-only";
 // version installed for the person answers. A connector without one keeps its
 // built-in probe where there is one, else it reads "not connected". Where the
 // person has no installation it can use, only a bundled connector is read
-// further: another scope's installation never answers.
+// further: another scope's installation never answers. The installations are
+// read once, and that one reading decides all of this.
 //
 // A provider fails closed: whatever goes wrong reads "not connected" with
 // `unknown` (the check failed). The log names the package and the error name or
 // refusal code only, because a provider may put a secret into a message.
 
+import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
 import type { ConnectorReadinessProvider } from "@cinatra-ai/sdk-extensions";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import {
   getConnectorReadinessProbe,
   isConnectorInstalled,
-  isConnectorInstalledForActor,
   type ConnectorReadiness,
 } from "@/lib/connectors-registry.server";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
-import { resolveActiveInstallForActor } from "@/lib/extension-install-resolution";
+import { pickSingleLiveRowAcrossOrgs } from "@/lib/extension-install-anchor";
+import {
+  buildActorScopeForPick,
+  isInstallRowAddressableByActor,
+  pickActiveInstall,
+} from "@/lib/extension-install-resolution";
 import { resolveVersionKeyedCapabilityProviders } from "@/lib/extension-version-keyed-serving";
 
 export const CONNECTOR_READINESS_CAPABILITY_ID = "connector-readiness";
@@ -36,6 +42,13 @@ function errorName(err: unknown): string {
   } catch {
     return "unknown";
   }
+}
+
+type InstallRow = Awaited<ReturnType<typeof readInstalledExtensionsByPackageName>>[number];
+
+/** Whether this row's version can be the one registered under the package name. */
+function mayBeRegistered(row: InstallRow): boolean {
+  return row.isDefault !== false && (row.status === "active" || row.status === "locked");
 }
 
 function warn(packageId: string, what: string, detail = ""): void {
@@ -78,26 +91,35 @@ export async function readConnectorReadiness(
 ): Promise<ConnectorReadiness> {
   const builtIn = () => getConnectorReadinessProbe(packageId)({ userId: ctx.userId });
   try {
-    let install: Awaited<ReturnType<typeof resolveActiveInstallForActor>> = null;
+    let rows: InstallRow[];
     try {
-      install = await resolveActiveInstallForActor(packageId, ctx.actor);
+      rows = await readInstalledExtensionsByPackageName(packageId);
     } catch (err) {
-      // The store cannot say which version answers, or whether the person has
-      // the connector at all. Only one bundled in the image is known to be
-      // there, and only its built-in answer does not depend on the store.
-      if (isConnectorInstalled(packageId) && !registeredForEveryone(packageId)) return await builtIn();
-      warn(packageId, "its installation could not be read", errorName(err));
-      return FAILED_CHECK;
+      // Which version answers cannot be said, nor whether the person has the
+      // connector at all. Only one bundled in the image is known to be there,
+      // and only its built-in answer does not depend on the installations.
+      if (!isConnectorInstalled(packageId)) {
+        warn(packageId, "its installation could not be read", errorName(err));
+        return FAILED_CHECK;
+      }
+      console.warn("[connector-readiness] \"%s\": %s", packageId, "its installation could not be read", errorName(err));
+      return await builtIn();
     }
-    if (!install && !(await isConnectorInstalledForActor(packageId, ctx.actor))) {
-      return { connected: false };
+    const scope = ctx.actor ? buildActorScopeForPick(ctx.actor) : null;
+    const install = scope && pickActiveInstall(rows, scope);
+    if (!install) {
+      // A row of the person's own that is not in force turns the connector off.
+      const turnedOff = rows.some(
+        (row) => row.isDefault !== false && scope !== null && isInstallRowAddressableByActor(row, scope),
+      );
+      if (turnedOff || !isConnectorInstalled(packageId)) return { connected: false };
     }
 
     let provider: unknown;
-    if (install && !install.isDefault) {
+    if (install?.isDefault === false) {
       const served = resolveVersionKeyedCapabilityProviders(
         packageId,
-        install.version,
+        install.version ?? null,
         CONNECTOR_READINESS_CAPABILITY_ID,
       );
       if (served.kind === "refuse" && served.code !== "NO_SUCH_HANDLER") {
@@ -106,7 +128,13 @@ export async function readConnectorReadiness(
       }
       provider = served.kind === "serve" ? served.value[0] : undefined;
     } else {
-      provider = registeredForEveryone(packageId);
+      // One version is registered under the package name, and the loader's pick
+      // says of which installation. It answers only for that installation. With
+      // no installation, it is the bundled copy's while no other can hold it.
+      const isTheirs = install
+        ? pickSingleLiveRowAcrossOrgs(rows)?.id === install.id
+        : !rows.some(mayBeRegistered);
+      provider = isTheirs ? registeredForEveryone(packageId) : undefined;
     }
     return provider ? await readProvider(packageId, provider, ctx.userId) : await builtIn();
   } catch (err) {

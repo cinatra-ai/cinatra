@@ -9,6 +9,8 @@
  * red-first-pin: a connector without an answer of its own keeps its built-in probe
  * red-first-pin: another organization's installation does not answer
  * red-first-pin: keeps a bundled connector's built-in answer when the installations cannot be read
+ * red-first-pin: a bundled connector reads its built-in answer where the person has no installation of their own
+ * red-first-pin: the bundled installation reads its built-in answer beside an installation of another organization
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
@@ -97,6 +99,7 @@ import {
   __resetVersionKeyedServingForTests,
   beginVersionKeyedRegistration,
 } from "@/lib/extension-version-keyed-serving";
+import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
 import { registerConnectorReadinessProbe } from "@/lib/connectors-registry.server";
 import { ConnectorsPage } from "../pages";
 import { ConnectorsClient } from "../connectors-client";
@@ -139,6 +142,18 @@ function install(packageName: string, over: Record<string, unknown> = {}): void 
       ...over,
     },
   ]);
+}
+
+/** The row every bundled connector gets when the instance starts. */
+const BUNDLED_ROW = { ownerLevel: "platform", ownerId: null, organizationId: null, source: { type: "bundled" } };
+const FROM_MARKETPLACE = { type: "verdaccio" };
+
+/** Two installations of one package, one after the other. */
+function installBoth(packageName: string, first: Record<string, unknown>, second: Record<string, unknown>): void {
+  install(packageName, first);
+  const [row] = state.rows.get(packageName)!;
+  install(packageName, { id: `${packageName}-second-row`, ...second });
+  state.rows.get(packageName)!.unshift(row!);
 }
 
 const answers = (connected: boolean, connectedLabel?: string) => ({
@@ -245,6 +260,82 @@ describe("the Connectors card shows the connector's own answer", () => {
     addCatalog(name, true);
     state.bundled[name] = { packageName: name };
     state.unreadable.add(name);
+    expect(await card(name)).toMatchObject({ connected: true });
+  });
+
+  it("a bundled connector reads its built-in answer where the person has no installation of their own", async () => {
+    for (const builtIn of [true, false]) {
+      const name = `@example-vendor/bundled-elsewhere-${builtIn}-connector`;
+      addCatalog(name, builtIn);
+      state.bundled[name] = { packageName: name };
+      install(name, { organizationId: "org-2", ownerId: "org-2" });
+      const provider = answers(!builtIn);
+      registerAnswer(name, provider);
+      expect(await card(name)).toMatchObject({ connected: builtIn });
+      expect(provider.read).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a bundled connector answers itself after the other installation is archived", async () => {
+    const name = "@example-vendor/bundled-archived-elsewhere-connector";
+    addCatalog(name, false);
+    state.bundled[name] = { packageName: name };
+    install(name, { organizationId: "org-2", ownerId: "org-2", status: "archived" });
+    registerAnswer(name, answers(true));
+    expect(await card(name)).toMatchObject({ connected: true });
+  });
+
+  it("a bundled connector with an answer of its own reads the built-in one when its installations are not readable", async () => {
+    const name = "@example-vendor/unread-answering-connector";
+    addCatalog(name, true);
+    state.bundled[name] = { packageName: name };
+    state.unreadable.add(name);
+    const provider = answers(false);
+    registerAnswer(name, provider);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await card(name)).toMatchObject({ connected: true });
+    expect(provider.read).not.toHaveBeenCalled();
+    // Exactly these words are logged: the package and the error's name.
+    expect(warn.mock.calls).toEqual([
+      ['[connector-readiness] "%s": %s', name, "its installation could not be read", "Error"],
+    ]);
+  });
+
+  it("reads the installation once per card", async () => {
+    const name = "@example-vendor/read-once-connector";
+    addCatalog(name, true);
+    state.bundled[name] = { packageName: name };
+    vi.mocked(readInstalledExtensionsByPackageName).mockClear();
+    await card(name);
+    expect(readInstalledExtensionsByPackageName).toHaveBeenCalledTimes(1);
+  });
+
+  it("a bundled connector with only its own installation answers itself", async () => {
+    const name = "@example-vendor/bundled-row-connector";
+    addCatalog(name, false);
+    state.bundled[name] = { packageName: name };
+    install(name, BUNDLED_ROW);
+    registerAnswer(name, answers(true));
+    expect(await card(name)).toMatchObject({ connected: true });
+  });
+
+  it("the bundled installation reads its built-in answer beside an installation of another organization", async () => {
+    const name = "@example-vendor/bundled-beside-elsewhere-connector";
+    addCatalog(name, true);
+    state.bundled[name] = { packageName: name };
+    installBoth(name, BUNDLED_ROW, { organizationId: "org-2", ownerId: "org-2", version: "2.0.0", source: FROM_MARKETPLACE });
+    const provider = answers(false);
+    registerAnswer(name, provider);
+    expect(await card(name)).toMatchObject({ connected: true });
+    expect(provider.read).not.toHaveBeenCalled();
+  });
+
+  it("the organization's own installation answers beside the bundled one", async () => {
+    const name = "@example-vendor/own-beside-bundled-connector";
+    addCatalog(name, false);
+    state.bundled[name] = { packageName: name };
+    installBoth(name, BUNDLED_ROW, { version: "2.0.0", source: FROM_MARKETPLACE });
+    registerAnswer(name, answers(true));
     expect(await card(name)).toMatchObject({ connected: true });
   });
 });
