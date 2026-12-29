@@ -10,16 +10,23 @@ const seams = {
   frames: [] as unknown[],
   plan: null as null | { dispatchTarget: Record<string, string>; declaredOutward: unknown },
   calls: [] as Array<{ name: string; input: unknown; frame: unknown }>,
+  errorAnswer: undefined as unknown,
 };
 const hostPrimitives = {
   readCallerBoundToolPlan: async () => {
     seams.frames.push(mcpRequestContextStorage.getStore());
     return seams.plan;
   },
-  callHostPrimitive: async (name: string, input: unknown) => {
+  callHostPrimitive: async (name: string, input: unknown, options?: { onErrorAnswer?: () => void }) => {
     const frame = mcpRequestContextStorage.getStore();
     seams.frames.push(frame);
     seams.calls.push({ name, input, frame });
+    if (seams.errorAnswer !== undefined) {
+      options?.onErrorAnswer?.();
+      // An answer in words only arrives as a thrown error with those words.
+      if (seams.errorAnswer instanceof Error) throw seams.errorAnswer;
+      return seams.errorAnswer;
+    }
     return { sent: true };
   },
 } as never;
@@ -31,13 +38,17 @@ import {
   computeOutwardTargetFingerprint,
   computeOutwardToolFingerprint,
   parkPendingToolCall,
+  denyPendingCall,
+  recordOutcome,
+  pendingToolCallOwner,
   readPendingCall,
   runWithOutwardHoldRelease,
   takeOutwardHoldRelease,
+  wasOutwardHoldReleaseRefused,
   type ConnectorInstancePendingCallRecord,
   type PendingCallStoreQuery,
 } from "@/lib/connector-instance-pending-call-store";
-import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { decidePendingCall, readToolAnswer, REFUSAL_TEXT_MAX_BYTES, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
 
 // cinatra#6324 step 2 — the chat's pending-call record holds a plain tool call
 // (a tool whose registration declares an outward effect), not only a
@@ -59,6 +70,13 @@ describe("the hold record schema", () => {
       `ALTER TABLE "cinatra"."connector_instance_pending_call" ADD COLUMN IF NOT EXISTS call_kind text`,
     );
     expect(ddl.join("\n")).not.toMatch(/call_kind[^,)]*(NOT NULL|CHECK|DEFAULT)/);
+  });
+
+  it("adds the mark of a held call's registry entry as a nullable column", () => {
+    const ddl = connectorInstancePendingCallSchemaQueries("cinatra").map((q) => q.text.replace(/\s+/g, " ").trim());
+    expect(ddl).toContain(
+      `ALTER TABLE "cinatra"."connector_instance_pending_call" ADD COLUMN IF NOT EXISTS registration_mark text`,
+    );
   });
 
   it("adds the five run columns as nullable columns with no database check (cinatra#6468)", () => {
@@ -144,18 +162,122 @@ describe("parkPendingToolCall", () => {
   });
 });
 
+// A load with no verified install: the row of a held chat call keeps the mark
+// of the registry entry it was held against, so nothing can be thrown away.
+describe("the mark of an unverified load's registry entry", () => {
+  /** The mark one park writes into its row. */
+  async function parkedMark(owner: Record<string, unknown>): Promise<unknown> {
+    let written: readonly unknown[] = [];
+    const query = (async (text: string, values?: readonly unknown[]) => {
+      if (text.includes("count(*)")) return [{ n: 0 }];
+      if (!text.trimStart().startsWith("INSERT")) return [];
+      expect(text).toContain("registration_mark");
+      written = values ?? [];
+      return [{ id: values?.[0], expires_at: "2026-12-18T12:15:00.000Z" }];
+    }) as unknown as PendingCallStoreQuery;
+    const parked = await parkPendingToolCall(
+      { toolName: "mail_send", args: ARGS, owner: owner as never, declaredOutward: OUTWARD, surface: "chat", userId: "u1", orgId: "org1" },
+      { query, audit: vi.fn() },
+    );
+    expect(parked.outcome).toBe("parked");
+    return written.at(-1);
+  }
+
+  it("is the same for one entry, another for another, and stays after many parks", async () => {
+    const entry = {};
+    const first = await parkedMark({ ...OWNER, registration: entry });
+    expect(typeof first).toBe("string");
+    for (let i = 0; i < 1001; i++) await parkedMark({ ...OWNER, registration: {} });
+    expect(await parkedMark({ ...OWNER, registration: entry })).toBe(first);
+    expect(await parkedMark({ ...OWNER, registration: {} })).not.toBe(first);
+  });
+
+  it("does not reuse a pending row that another registration made", async () => {
+    // One dedup key's rows, answered as the database answers the park's statements.
+    const rows: Array<{ id: unknown; made: unknown[]; status: string }> = [];
+    const query = (async (text: string, values: readonly unknown[] = []) => {
+      const live = rows.filter((r) => r.status === "pending");
+      if (text.includes("count(*)")) return [{ n: live.length }];
+      if (text.includes("IS DISTINCT FROM")) {
+        const stale = live.filter((r) => r.made.some((value, i) => value !== values[8 + i]));
+        for (const r of stale) r.status = "expired";
+        return stale.map((r) => ({ id: r.id, connector_key: "k", instance_id: "i", status: "expired", failure_code: null }));
+      }
+      if (text.trimStart().startsWith("SELECT id, expires_at")) {
+        return live.map((r) => ({ id: r.id, expires_at: "2026-12-18T12:15:00.000Z" }));
+      }
+      if (!text.trimStart().startsWith("INSERT")) return [];
+      rows.push({ id: values[0], made: [values[9], values[10], values[21]], status: "pending" });
+      return [{ id: values[0], expires_at: "2026-12-18T12:15:00.000Z" }];
+    }) as unknown as PendingCallStoreQuery;
+    const park = async (owner: Record<string, unknown>) => {
+      const parked = await parkPendingToolCall(
+        { toolName: "mail_send", args: ARGS, owner: owner as never, declaredOutward: OUTWARD, surface: "chat", userId: "u1", orgId: "org1" },
+        { query, audit: vi.fn() },
+      );
+      if (parked.outcome !== "parked") throw new Error(parked.outcome);
+      return parked;
+    };
+
+    const entry = {};
+    const first = await park({ ...OWNER, registration: entry });
+    expect(await park({ ...OWNER, registration: entry })).toMatchObject({ id: first.id, reused: true });
+    // A replaced handler, or the same entry after a restart: a new record.
+    const replaced = await park({ ...OWNER, registration: {} });
+    expect(replaced).toMatchObject({ reused: false });
+    expect(replaced.id).not.toBe(first.id);
+    // Another install of the same version: a new record.
+    const installed = await park({ ...OWNER, installId: "i1", digest: "d1", registration: {} });
+    expect(installed).toMatchObject({ reused: false });
+    expect(await park({ ...OWNER, installId: "i2", digest: "d1", registration: {} })).toMatchObject({ reused: false });
+    expect(rows.filter((r) => r.status === "pending")).toHaveLength(1);
+  });
+
+  it("is none for a tool of the host and for a verified install", async () => {
+    expect(await parkedMark(OWNER)).toBeNull();
+    expect(await parkedMark({ ...OWNER, installId: "i1", digest: "d1", registration: {} })).toBeNull();
+  });
+});
+
 describe("the single-use release", () => {
+  const REGISTRATION = { owner: OWNER, declaredOutward: OUTWARD, generation: 3 };
+  const RELEASE = {
+    pendingCallId: "cipc_1",
+    toolName: "mail_send",
+    args: ARGS,
+    toolFingerprint: computeOutwardToolFingerprint({ name: "mail_send", declaredOutward: OUTWARD }),
+    targetFingerprint: computeOutwardTargetFingerprint(OWNER),
+    generation: 3,
+  };
+
   it("lets exactly the released call through, once", async () => {
-    await runWithOutwardHoldRelease({ pendingCallId: "cipc_1", toolName: "mail_send", args: ARGS }, async () => {
-      expect(takeOutwardHoldRelease("mail_send", { to: "b@example.com", body: "hi" })).toBeNull();
-      expect(takeOutwardHoldRelease("other_tool", ARGS)).toBeNull();
-      expect(takeOutwardHoldRelease("mail_send", { body: "hi", to: "a@example.com" })).toBe("cipc_1");
-      expect(takeOutwardHoldRelease("mail_send", ARGS)).toBeNull();
+    await runWithOutwardHoldRelease(RELEASE, async () => {
+      expect(takeOutwardHoldRelease("mail_send", { to: "b@example.com", body: "hi" }, REGISTRATION)).toEqual({ kind: "none" });
+      expect(takeOutwardHoldRelease("other_tool", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+      expect(takeOutwardHoldRelease("mail_send", { body: "hi", to: "a@example.com" }, REGISTRATION))
+        .toEqual({ kind: "released", pendingCallId: "cipc_1" });
+      expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
     });
   });
 
   it("releases nothing outside its scope", () => {
-    expect(takeOutwardHoldRelease("mail_send", ARGS)).toBeNull();
+    expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+  });
+
+  // cinatra#6324 review finding 1: the release is bound to the registration.
+  it.each([
+    ["another owner version", { ...REGISTRATION, owner: { ...OWNER, version: "2.0.0" } }],
+    ["another declaration", { ...REGISTRATION, declaredOutward: { subject: "recipient" } }],
+    ["no declaration", { ...REGISTRATION, declaredOutward: null }],
+    ["no owner", { ...REGISTRATION, owner: null }],
+    ["another generation", { ...REGISTRATION, generation: 4 }],
+  ])("refuses the released call on %s and uses the release up", async (_label, registration) => {
+    const release = { ...RELEASE };
+    await runWithOutwardHoldRelease(release, async () => {
+      expect(takeOutwardHoldRelease("mail_send", ARGS, registration)).toEqual({ kind: "registration_changed", pendingCallId: "cipc_1" });
+      expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+    });
+    expect(wasOutwardHoldReleaseRefused(release)).toBe(true);
   });
 });
 
@@ -175,9 +297,13 @@ describe("decidePendingCall on a parked tool call", () => {
 
   function makeDeps(overrides: Partial<PendingCallExecutorDeps> = {}) {
     const taken: Array<string | null> = [];
+    const take = (input: { toolName: string; args: Record<string, unknown> }) => {
+      const result = takeOutwardHoldRelease(input.toolName, input.args, { owner: OWNER, declaredOutward: OUTWARD });
+      return result.kind === "released" ? result.pendingCallId : null;
+    };
     const invokeTool = vi.fn<NonNullable<PendingCallExecutorDeps["invokeTool"]>>(async (input) => {
-      taken.push(takeOutwardHoldRelease(input.toolName, input.args));
-      taken.push(takeOutwardHoldRelease(input.toolName, input.args));
+      taken.push(take(input));
+      taken.push(take(input));
       return { sent: true };
     });
     const deps: PendingCallExecutorDeps = {
@@ -201,6 +327,59 @@ describe("decidePendingCall on a parked tool call", () => {
 
   const decide = (action: "confirm" | "deny" | "cancel", deps: PendingCallExecutorDeps) =>
     decidePendingCall({ pendingCallId: "cipc_t1", action, token: "t", session: SESSION, actor: ACTOR }, deps);
+
+  // A dev or legacy load has no verified install to store: the row keeps the
+  // mark of the registry entry it was held against.
+  it("runs a call only on the registry entry whose mark the row keeps", async () => {
+    const parkedAgainst = {};
+    const replacement = {};
+    let mark: string | null = null;
+    const query = vi.fn(async (text: string, values?: readonly unknown[]) => {
+      if (text.includes("count(*)")) return [{ n: 0 }];
+      if (!text.trimStart().startsWith("INSERT")) return [];
+      mark = values!.at(-1) as string;
+      return [{ id: "cipc_t9", expires_at: "2026-12-18T12:15:00.000Z" }];
+    }) as unknown as PendingCallStoreQuery;
+    await parkPendingToolCall(
+      {
+        toolName: "mail_send", args: ARGS, owner: { ...OWNER, registration: parkedAgainst },
+        declaredOutward: OUTWARD, surface: "chat", userId: "u1", orgId: "org1",
+      },
+      { query, audit: vi.fn() },
+    );
+    const confirmOn = async (registration: object, registrationMark: string | null = mark) => {
+      const { deps, invokeTool } = makeDeps({
+        verifyToken: vi.fn(() => ({ pendingCallId: "cipc_t9", userId: "u1", orgId: "org1", sessionId: "s1", act: "confirm", jti: "j" })) as never,
+        readPendingCall: vi.fn(async () => toolRow({ id: "cipc_t9", registrationMark })),
+        consumePendingCall: vi.fn(async () => toolRow({ id: "cipc_t9", status: "executing", decidedBy: "u1", registrationMark })),
+        readToolIdentity: vi.fn(async () => ({ owner: { ...OWNER, registration }, declaredOutward: OUTWARD })),
+      });
+      await decidePendingCall({ pendingCallId: "cipc_t9", action: "confirm", token: "t", session: SESSION, actor: ACTOR }, deps);
+      return { invokeTool, recorded: deps.recordOutcome };
+    };
+
+    const replaced = await confirmOn(replacement);
+    expect(replaced.invokeTool).not.toHaveBeenCalled();
+    expect(replaced.recorded).toHaveBeenCalledWith(
+      "cipc_t9", expect.objectContaining({ status: "failed", failureCode: "target_changed" }), undefined,
+    );
+    // A row without the mark binds no entry of this load.
+    const unbound = await confirmOn(parkedAgainst, null);
+    expect(unbound.invokeTool).not.toHaveBeenCalled();
+    expect(unbound.recorded).toHaveBeenCalledWith(
+      "cipc_t9", expect.objectContaining({ failureCode: "target_changed" }), undefined,
+    );
+    expect((await confirmOn(parkedAgainst)).invokeTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("builds the owner from a dispatch target with the verified install and the registry entry", () => {
+    const registration = {};
+    const target = { kind: "extension-default", packageName: "@acme/mail-agent", version: "1.2.0" };
+    expect(
+      pendingToolCallOwner({ ...target, loadedIdentity: { installId: "i1", digest: "d1", generation: 3 }, registration }, "mail_send"),
+    ).toEqual({ ...target, name: "mail_send", installId: "i1", digest: "d1", registration });
+    expect(pendingToolCallOwner(target, "mail_send")).toEqual({ ...target, name: "mail_send" });
+  });
 
   it("runs the parked arguments once, under a release that is used up by the first call", async () => {
     const { deps, invokeTool, taken } = makeDeps();
@@ -235,9 +414,94 @@ describe("decidePendingCall on a parked tool call", () => {
     expect(invokeTool).not.toHaveBeenCalled();
   });
 
-  it("records a failure when the tool throws", async () => {
+  // The tool may have acted before it threw: nothing says it did not run.
+  it("records an unknown outcome when the tool throws", async () => {
     const { deps } = makeDeps({ invokeTool: vi.fn(async () => { throw new Error("smtp down"); }) });
-    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "error" });
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });
+  });
+
+  // Every way a confirmed call can end without having done what was confirmed.
+  it.each([
+    ["a returned refusal", { code: "review_blocked", error: "Two problems: a; b." }, "review_blocked", "Two problems: a; b."],
+    ["a returned refusal without a code", { error: "not the author" }, "tool_refused", "not the author"],
+    ["a refusal object", { error: { code: "LIMIT", message: "too many" } }, "LIMIT", "too many"],
+    ["an Error object", { error: new Error("no quota") }, "tool_refused", "no quota"],
+    ["ok: false", { ok: false, code: "TURN_FAILED", message: "no turn" }, "TURN_FAILED", "no turn"],
+    ["a refusal inside a whole tool result", { content: [], structuredContent: { code: "x_y", error: "no" } }, "x_y", "no"],
+    ["a code that is no code", { code: "two words", error: "no" }, "tool_refused", "no"],
+    ["a code that has a meaning of its own here", { code: "execution_interrupted", error: "no" }, "tool_refused", "no"],
+    ["saved, not published", { content: [], structuredContent: { request: { id: "acr_1" }, buildError: { code: "proposal_build_failed", error: "no license" } } }, "saved_not_published", "no license"],
+  ])("records %s as failed and keeps the tool's own words", async (_label, answer, failureCode, refusal) => {
+    const { deps } = makeDeps({ invokeTool: vi.fn(async () => answer) });
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode });
+    expect(deps.recordOutcome).toHaveBeenCalledTimes(1);
+    expect(deps.recordOutcome).toHaveBeenCalledWith(
+      "cipc_t1", expect.objectContaining({ status: "failed", failureCode, resultSummary: expect.objectContaining({ ok: false, refusal }) }), undefined,
+    );
+    const audits = JSON.stringify(vi.mocked(deps.audit!).mock.calls);
+    expect(audits).toContain("pending_call_execution_failed");
+    expect(audits).not.toContain("pending_call_executed");
+    expect(audits).not.toContain(refusal);
+  });
+
+  it.each([
+    ["words only", "mailbox closed", "tool_refused", "mailbox closed"],
+    ["a coded answer", { code: "quota", message: "limit reached" }, "quota", "limit reached"],
+    ["a refusal that is only text", new Error('{"code":"invalid_input","reason":"Choose a recipient"}'), "invalid_input", '{"code":"invalid_input","reason":"Choose a recipient"}'],
+    ["text that is no object", new Error("mailbox is full"), "tool_refused", "mailbox is full"],
+    ["nothing to read", { content: [] }, "tool_refused", undefined],
+  ])("records an answer marked isError as failed on the default road: %s", async (_label, answer, failureCode, refusal) => {
+    seams.plan = { dispatchTarget: { ...OWNER }, declaredOutward: OUTWARD };
+    seams.errorAnswer = answer;
+    try {
+      const { deps } = makeDeps({ hostPrimitives });
+      delete deps.readToolIdentity;
+      delete deps.invokeTool;
+      expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode });
+      const recorded = vi.mocked(deps.recordOutcome!).mock.calls[0]![1];
+      expect((recorded.resultSummary as { refusal?: string }).refusal).toBe(refusal);
+    } finally {
+      seams.errorAnswer = undefined;
+    }
+  });
+
+  it("keeps the words of a thrown error in the server log and out of the record", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const thrown = new Error("connect refused at db.internal:5432");
+    const { deps } = makeDeps({ invokeTool: vi.fn(async () => { throw thrown; }) });
+    await decide("confirm", deps);
+    expect(deps.recordOutcome).toHaveBeenCalledWith(
+      "cipc_t1",
+      expect.objectContaining({ failureCode: "execution_interrupted", resultSummary: { ok: false, refusal: "The tool stopped with an error and gave no answer." } }),
+      undefined,
+    );
+    expect(JSON.stringify(vi.mocked(deps.recordOutcome!).mock.calls)).not.toContain("db.internal");
+    expect(log).toHaveBeenCalledWith(expect.any(String), "cipc_t1", thrown);
+    log.mockRestore();
+  });
+
+  it("records a refusal that arrives after the deadline as that refusal", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const { deps } = makeDeps({ executeTimeoutMs: 5, invokeTool: vi.fn(() => new Promise((resolve) => { finish = resolve; })) });
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });
+    finish({ code: "review_blocked", error: "b" });
+    await vi.waitFor(() => expect(deps.recordOutcome).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(deps.recordOutcome!).mock.calls[1]![1]).toMatchObject({ status: "failed", failureCode: "review_blocked" });
+  });
+
+  it("reads an answer that reports no failure, an empty one included, as executed", () => {
+    for (const answer of [null, undefined, "", "done", {}, { content: [] }, { error: null, ok: true }, { error: {} }, { error: [] }, { buildError: {} }, { code: "sent" }, [{ error: "row" }]]) {
+      expect(readToolAnswer(answer)).toMatchObject({ status: "executed", resultSummary: { ok: true } });
+    }
+  });
+
+  it("bounds the refusal text and keeps it on one line", () => {
+    const { resultSummary } = readToolAnswer({ error: `a\n\u2028b ${"é".repeat(5000)}` });
+    const refusal = (resultSummary as { refusal: string }).refusal;
+    expect(refusal.startsWith("a b é")).toBe(true);
+    expect(refusal).not.toContain("\uFFFD");
+    expect(refusal.endsWith("…")).toBe(true);
+    expect(Buffer.byteLength(refusal)).toBeLessThanOrEqual(REFUSAL_TEXT_MAX_BYTES);
   });
 
   it("never runs a denied or cancelled call", async () => {

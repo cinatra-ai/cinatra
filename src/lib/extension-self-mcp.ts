@@ -87,6 +87,13 @@ let cached: { generation: number; promise: Promise<Map<string, CapturedHostPrimi
   null;
 
 async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
+  return (await getHandlersAt()).handlers;
+}
+
+/** The map together with the activation generation it was built at
+ * (cinatra#6324: a confirmed held call runs only on the registration its
+ * release is bound to, so the caller names the generation it read). */
+async function getHandlersAt(): Promise<{ handlers: Map<string, CapturedHostPrimitive>; generation: number }> {
   const generation = getActivationGeneration();
   if (!cached || cached.generation !== generation) {
     cached = {
@@ -103,16 +110,16 @@ async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
     // Only this build is dropped, never a newer one that another caller started.
     if (cached === build) cached = null;
     // It read an older generation: its failure says nothing about the current one.
-    if (getActivationGeneration() !== startedAt) return getHandlers();
+    if (getActivationGeneration() !== startedAt) return getHandlersAt();
     throw error;
   }
   // Re-check after the await: a transition during the build may have bumped the
   // generation, so the resolved map is stale. Rebuild against the current
   // generation rather than returning the stale map (closes the in-flight window).
   if (getActivationGeneration() !== startedAt) {
-    return getHandlers();
+    return getHandlersAt();
   }
-  return handlers;
+  return { handlers, generation: startedAt };
 }
 
 /**
@@ -185,12 +192,15 @@ async function resolveCallerBoundIdentity(
 export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
   dispatchTarget: NonNullable<PlannedPrimitive["dispatchTarget"]>;
   declaredOutward: PlannedPrimitive["declaredOutward"];
+  /** The activation generation of the map this plan was read from. */
+  generation: number;
 } | null> {
-  const captured = (await getHandlers()).get(primitiveName);
+  const { handlers, generation } = await getHandlersAt();
+  const captured = handlers.get(primitiveName);
   if (!captured) return null;
   const identity = await resolveCallerBoundIdentity(captured.planned);
   if (!identity?.dispatchTarget) return null;
-  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward };
+  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward, generation };
 }
 
 /**
@@ -228,6 +238,9 @@ export function __resetHostSelfPrimitiveHandlers(): void {
 export type CallHostPrimitiveOptions = {
   /** Trusted actor resolved from the request/run context (NOT caller input). */
   actor?: ActorContext | null;
+  /** cinatra#6324: told when the tool marked its answer `isError`, before the
+   * unwrapped answer (which carries no such mark) is returned. */
+  onErrorAnswer?: () => void;
 };
 
 /**
@@ -241,7 +254,9 @@ export async function callHostPrimitive(
   options: CallHostPrimitiveOptions = {},
 ): Promise<unknown> {
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
-  const handlers = await getHandlers();
+  // cinatra#6324: the generation is the registration the boundary binds a
+  // confirmed held call to; the handler below comes from this same map.
+  const { handlers, generation: registrationGeneration } = await getHandlersAt();
   const captured = handlers.get(primitiveName);
   if (!captured) {
     throw new Error(
@@ -259,6 +274,10 @@ export async function callHostPrimitive(
 
   const invoke = async () => {
     const ctx = mcpRequestContextStorage.getStore();
+    // cinatra#6324: the owner a held chat call parks with — the planned one,
+    // re-pinned to this caller below when the request is delegated.
+    let heldCallOwner: PlannedPrimitive["dispatchTarget"] =
+      captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
     // cinatra#5365: where the call goes and, on the delegated perimeter, the
     // snapshot it was admitted under, both handed to the boundary below.
     let chatTarget: PlannedPrimitive["dispatchTarget"] =
@@ -309,6 +328,7 @@ export async function callHostPrimitive(
             "requests: identity_unresolved (the caller's serving version could not be resolved).",
         );
       }
+      heldCallOwner = identity.dispatchTarget;
       const decision = evaluateDelegatedChatAdmission(identity, admissionSnapshot);
       chatTarget = identity.dispatchTarget;
       chatSnapshot = admissionSnapshot;
@@ -337,7 +357,7 @@ export async function callHostPrimitive(
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
     // Fail CLOSED on a deny OR any boundary error.
-    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string };
+    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string; message?: string };
     try {
       const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
       // cinatra#3745: a run frame's call first proves the run's verified executing
@@ -389,6 +409,15 @@ export async function callHostPrimitive(
         dispatchTarget: chatTarget,
         delegatedChatAdmissionSnapshot: chatSnapshot,
         ...outward,
+        // cinatra#6324: a call in a delegated chat request of a tool that
+        // declares an outward effect is held at the boundary; these are what
+        // it parks with. Off a chat request nothing reads them.
+        ...(ctx?.runId ? {} : {
+          toolArguments: input,
+          outwardDeclaration: captured.planned.declaredOutward,
+          heldCallOwner,
+          registrationGeneration,
+        }),
       });
     } catch (err) {
       // cinatra#3745: a refused run call keeps its refusal class and code (its
@@ -405,9 +434,17 @@ export async function callHostPrimitive(
       );
     }
     if (!decision.allowed && decision.shouldBlock) {
-      throw new Error(
-        `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
+      // cinatra#6324: a held call carries its pending-confirmation text, and a
+      // mark by which the tool server answers it as a held call when the handler
+      // that made it passes it on.
+      const denial = new Error(
+        decision.message ??
+          `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
       );
+      if (decision.reason === "pending_confirmation") {
+        Object.defineProperty(denial, Symbol.for("@cinatra-ai/host:held-call/v1"), { value: true });
+      }
+      throw denial;
     }
     // (c) RE-ENTER the ALS frame around the handler — the awaits above (boundary
     // import + enforcement) can drop the mcpRequestContextStorage frame on some
@@ -417,6 +454,7 @@ export async function callHostPrimitive(
     const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
       | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
+    if (result?.isError === true) options.onErrorAnswer?.();
     // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool
     // of the host may answer with an error and data; its callers read the data.
     if (result?.isError === true && result.structuredContent === undefined) {

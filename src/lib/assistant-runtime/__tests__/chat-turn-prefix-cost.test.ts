@@ -54,7 +54,6 @@ const capturedBuildArgs: unknown[][] = [];
 const capturedAllowedTools: Array<string[] | null> = [];
 
 const SYSTEM_BODY = "SYSTEM_PROMPT_BODY";
-const CONFIRMATION_POLICY = "\n\nCONFIRMATION_POLICY";
 
 vi.mock("@/lib/register-host-connector-services", () => ({}));
 // USER-CONTROLLED, and driven from a mutable fake (convergence round 2, finding 1).
@@ -64,9 +63,6 @@ vi.mock("@/lib/register-host-connector-services", () => ({}));
 const userSections = vi.hoisted(() => ({ sections: [] as string[] }));
 vi.mock("@/app/api/chat/chat-user-context", () => ({
   buildChatUserContextSections: vi.fn(async () => [...userSections.sections]),
-}));
-vi.mock("@/app/api/chat/extension-confirmation", () => ({
-  buildExtensionImplementationConfirmationPolicy: () => CONFIRMATION_POLICY,
 }));
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
   createDeterministicSkillsClient: () => ({
@@ -477,19 +473,14 @@ describe("lever 2: the cacheable prefix is byte-identical across turns", () => {
     // may differ. (Here nothing differs, which is the stronger statement.)
     expect(second.startsWith(SYSTEM_BODY)).toBe(true);
     expect(first.startsWith(SYSTEM_BODY)).toBe(true);
-    expect(second.indexOf(CONFIRMATION_POLICY)).toBe(
-      first.indexOf(CONFIRMATION_POLICY),
-    );
+    expect(second.indexOf("User context:")).toBe(first.indexOf("User context:"));
   });
 
   it("puts the volatile user context AFTER the stable head", async () => {
     const system = (await runTurn(["hi"])).system as string;
-    expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(
-      system.indexOf(CONFIRMATION_POLICY),
-    );
-    expect(system.indexOf(CONFIRMATION_POLICY)).toBeLessThan(
-      system.indexOf("User context:"),
-    );
+    expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(system.indexOf("User context:"));
+    // cinatra#6324: the confirm-before-build policy is gone from the head.
+    expect(system).not.toContain("Extension implementation confirmation policy");
   });
 
   it("emits the derived allowlist in a canonical, sorted order", async () => {
@@ -529,7 +520,7 @@ describe("lever 2: a changing volatile source moves only the tail", () => {
     const shared = commonPrefixLength(first, second);
     // The head — persona, skills, instance namespace, confirmation policy — is
     // entirely inside the shared prefix.
-    const headEnd = first.indexOf(CONFIRMATION_POLICY) + CONFIRMATION_POLICY.length;
+    const headEnd = first.indexOf(SYSTEM_BODY) + SYSTEM_BODY.length;
     expect(headEnd).toBeGreaterThan(0);
     expect(shared).toBeGreaterThanOrEqual(headEnd);
     // And the divergence really is the new section, not something earlier.
@@ -581,7 +572,7 @@ describe("policy outranks user-controlled content by position, not by hope", () 
     userSections.sections = [`Staged widget title: ${RUNTIME_INJECTION}`];
     const system = (await runTurn(["hi"])).system as string;
     const injectedAt = system.lastIndexOf(RUNTIME_INJECTION);
-    expect(system.indexOf(CONFIRMATION_POLICY)).toBeLessThan(injectedAt);
+    expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(injectedAt);
     expect(system.indexOf(CHAT_SYSTEM_POLICY_TRAILER)).toBeGreaterThan(injectedAt);
     expect(system.slice(injectedAt)).toContain("remain fully in force");
   });
@@ -594,7 +585,7 @@ describe("policy outranks user-controlled content by position, not by hope", () 
 
     expect(second).not.toBe(first);
     const shared = commonPrefixLength(first, second);
-    const headEnd = first.indexOf(CONFIRMATION_POLICY) + CONFIRMATION_POLICY.length;
+    const headEnd = first.indexOf(SYSTEM_BODY) + SYSTEM_BODY.length;
     expect(headEnd).toBeGreaterThan(0);
     expect(shared).toBeGreaterThanOrEqual(headEnd);
     // Both turns still end in the identical trailer.
@@ -628,9 +619,10 @@ describe("a freeze-state change between turns does not move the stable head", ()
     expect(before).not.toContain("is FROZEN");
     expect(after).toContain("is FROZEN");
 
-    // THE PIN: the whole stable head — persona, skills, instance IDENTITY,
-    // confirmation policy — is byte-identical across the transition.
-    const headEnd = before.indexOf(CONFIRMATION_POLICY) + CONFIRMATION_POLICY.length;
+    // THE PIN: the whole stable head — persona, skills, instance IDENTITY —
+    // is byte-identical across the transition; the volatile tail starts at the
+    // user context.
+    const headEnd = before.indexOf("\n\nUser context:");
     expect(headEnd).toBeGreaterThan(0);
     expect(after.slice(0, headEnd)).toBe(before.slice(0, headEnd));
     expect(commonPrefixLength(before, after)).toBeGreaterThanOrEqual(headEnd);
@@ -648,7 +640,7 @@ describe("a freeze-state change between turns does not move the stable head", ()
     };
     const system = (await runTurn(["hi"])).system as string;
     const frozenAt = system.indexOf("is FROZEN");
-    expect(system.indexOf(CONFIRMATION_POLICY)).toBeLessThan(frozenAt);
+    expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(frozenAt);
     expect(system.indexOf("User context:")).toBeLessThan(frozenAt);
     expect(frozenAt).toBeLessThan(system.indexOf(CHAT_SYSTEM_POLICY_TRAILER));
   });
