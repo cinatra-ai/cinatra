@@ -170,33 +170,52 @@ function trailingBase64UrlRun(text: string): string {
   return text.slice(start);
 }
 
+/** Whether a whole part between two dots can be the payload of a token. */
+function isJwtPayload(part: string | undefined): boolean {
+  return part !== undefined && part.length >= 4 && part.startsWith("eyJ") && JWT_FULL_SEGMENT_RE.test(part);
+}
+
 /**
  * Whether `value` contains a JWT-shaped substring
  * (`eyJ<b64url>.eyJ<b64url>.<b64url>`) that is no sample. A sample excuses only
- * itself, so the search goes on behind it.
+ * itself: it is read as its three parts, and the search goes on behind them.
+ *
+ * Two tokens can be written together without a border. Then the part between
+ * them is the signature of the first and the header of the second. The first is
+ * judged by what stands before the next `eyJ` in it, the second from the last
+ * `eyJ` on, so that neither is excused by a word of the other.
  */
 function holdsJwt(value: string): boolean {
   if (value.indexOf("eyJ") === -1) return false;
   const parts = value.split(".");
+  const sampleEnds = new Set<number>(); // the parts that hold the signature of a sample
   for (let i = 0; i + 2 < parts.length; i++) {
-    // First segment: the base64url run that ends at the dot, from its last `eyJ`
-    // with >=1 char behind it. What stands before that is other text, for example
-    // the end of a sample, and must not decide.
+    // Header: the base64url run that ends at the dot, from an `eyJ` with >=1 char
+    // behind it.
     const run = trailingBase64UrlRun(parts[i]);
     if (run.length < 4) continue;
-    const headerIdx = run.lastIndexOf("eyJ", run.length - 4);
+    const shared = sampleEnds.has(i) && run.length === parts[i].length;
+    const headerIdx = shared ? run.lastIndexOf("eyJ", run.length - 4) : run.indexOf("eyJ");
     if (headerIdx === -1) continue;
-    const seg0 = run.slice(headerIdx);
-    // Second segment must also start `eyJ` and be entirely base64url.
-    const seg1 = parts[i + 1];
-    if (seg1.length < 4 || !seg1.startsWith("eyJ") || !JWT_FULL_SEGMENT_RE.test(seg1)) {
-      continue;
+    const header = run.slice(headerIdx);
+    if (header.length < 4 || !isJwtPayload(parts[i + 1])) continue;
+    // Signature: the base64url run behind the dot (>=1 char).
+    let signature = parts[i + 2].match(JWT_LEADING_SEGMENT_RE)?.[0];
+    if (signature === undefined) continue;
+    const next = signature.indexOf("eyJ", 1);
+    if (
+      next !== -1 &&
+      signature.length === parts[i + 2].length &&
+      isJwtPayload(parts[i + 3]) &&
+      JWT_LEADING_SEGMENT_RE.test(parts[i + 4] ?? "")
+    ) {
+      signature = signature.slice(0, next);
     }
-    // Third segment only needs a leading base64url run (regex stops at first
-    // non-base64url char, matching the old `[A-Za-z0-9_-]+`).
-    const tail = parts[i + 2].match(JWT_LEADING_SEGMENT_RE);
-    if (tail === null) continue;
-    if (!isPlaceholderToken(`${seg0}.${seg1}.${tail[0]}`)) return true;
+    if (!isPlaceholderToken(`${header}.${parts[i + 1]}.${signature}`)) return true;
+    sampleEnds.add(i + 2);
+    // The payload of a sample is no header. It can be one behind a shared part, which
+    // may be only the signature of the sample before it, and where a sample ends in it.
+    if (!shared && !sampleEnds.has(i + 1)) i += 1;
   }
   return false;
 }

@@ -357,11 +357,67 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
   // short, so nothing but the search for a token finds it.
   const short = ["ey" + "Jh", "ey" + "Jz", "x"].join(".");
   const mark = "ey" + "J";
-  it.each([" ", "\n", ", ", '","', ") (", "/", "-", "_", ""])("finds a JSON web token behind a sample whose signature holds the header mark, with %j between them", (between) => {
+  it("finds a JSON web token in every row of up to three samples and tokens, whatever stands between them, and reports no row of samples with a border between them", () => {
+    const samples = [`${mark}h.${mark}z.redacted`, `${mark}h.${mark}z.${mark}redacted`, `${mark}h.${mark}z.redacted${mark}`, `${mark}redacted.${mark}z.x`, `${mark}h.${mark}redacted.x`];
+    const tokens = [short, `${mark}h.${mark}z.${mark}q`];
+    const wrong: string[] = [];
+    let rows = 0;
+    const add = (text: string, length: number, token: boolean, bordered: boolean) => {
+      rows += 1;
+      const found = detectCredentialPattern(text);
+      if (token ? found !== "jwt" : bordered && found !== null) wrong.push(text);
+      if (length === 3) return;
+      for (const between of ["", "-", "_", ".", " ", "/"]) {
+        for (const next of [...samples, ...tokens]) {
+          add(text + between + next, length + 1, token || tokens.includes(next), bordered && (between === " " || between === "/"));
+        }
+      }
+    };
+    for (const first of [...samples, ...tokens]) add(first, 1, tokens.includes(first), true);
+    expect(wrong).toEqual([]);
+    expect(rows).toBe(7 + 7 * 42 + 7 * 42 * 42);
+  });
+
+  it.each([" ", "\n", ", ", '","', ") (", "/", "-", "_", "", "."])("finds a JSON web token behind a sample whose signature holds the header mark, with %j between them", (between) => {
     for (const signature of [`${mark}redacted`, `${mark}example${mark}`, `redacted${mark}`, mark]) {
       expect([signature, detectCredentialPattern(jwt(signature === mark ? `redacted ${mark}` : signature) + between + short)]).toEqual([signature, "jwt"]);
     }
     expect(detectCredentialPattern(jwt(`${mark}redacted`) + between + "lantern")).toBeNull();
+    // The header of the second token ends with a mark that has nothing behind it.
+    expect(detectCredentialPattern(jwt("redacted") + between + `${mark}h${mark}.${mark}z.x`)).toBe("jwt");
+  });
+
+  // One sample, with its word and further header marks in any of its parts.
+  it.each([
+    `${mark}redacted${mark}h.${mark}z.x`,
+    `${mark}hredacted-${mark}h${mark}h.${mark}z.x`,
+    `${mark}${mark}example${mark}${mark}h.${mark}z.x`,
+    `${mark}h.${mark}redacted${mark}z.x`,
+    `${mark}h${mark}h.${mark}z${mark}z.${mark}redacted${mark}x`,
+    `${mark}redacted.${mark}z.${mark}s`,
+    `${mark}h.${mark}example.${mark}s`,
+    `${mark}example${mark}.${mark}z.x`,
+    `${mark}h.${mark}z.x${mark}redacted`,
+  ])("accepts the sample %s, alone and beside other text, and not a token beside it", (sample) => {
+    for (const text of [sample, `Bearer ${sample}`, `see ${sample} here`, `v1/${sample}`, `${sample}.txt`, `See ${sample}.Then go on.`, `${sample} ${sample}`, `{"token":"${sample}"}`]) {
+      expect([text, detectCredentialPattern(text)]).toEqual([text, null]);
+    }
+    for (const text of [`${sample} ${short}`, `${sample}/${short}`, ...["", "-", "_", " ", "/", "\n"].map((between) => short + between + sample), `${mark}h.${mark}z.${mark}q${sample}`]) {
+      expect([text, detectCredentialPattern(text)]).toEqual([text, "jwt"]);
+    }
+  });
+
+  it("accepts a sample whose signature is the header of a second one", () => {
+    expect(detectCredentialPattern(`${mark}h.${mark}z.${mark}redacted.${mark}z.x`)).toBeNull();
+  });
+
+  it("accepts two samples written together, and finds a token on either side of them", () => {
+    const sample = jwt("redacted");
+    for (const between of ["", "-", "_"]) {
+      expect(detectCredentialPattern(sample + between + sample)).toBeNull();
+      expect(detectCredentialPattern(short + between + sample + between + sample)).toBe("jwt");
+      expect(detectCredentialPattern(sample + between + sample + between + short)).toBe("jwt");
+    }
   });
 
   it("finds a token behind a header mark that stands alone, and none where a part is missing", () => {
@@ -425,6 +481,10 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     }
   });
   it("reads a long run of opened placeholders at once", () => {
-    for (const open of ["${A", "<A", "{{a", "{{"]) expect(detectCredentialPattern(open.repeat(200_000))).toBeNull();
+    for (const open of ["${A", "<A", "{{a", "{{"]) {
+      const started = performance.now();
+      expect(detectCredentialPattern(open.repeat(200_000))).toBeNull();
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
   });
 });
