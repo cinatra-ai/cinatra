@@ -65,8 +65,12 @@ template or a `+` of fixed texts, or another such constant. Its uses are read in
 - a file that takes it from another file of core: `import { X }` (also under
   another name), `import * as m` with `m.X`, `const { X } = await import("...")`,
   `const m = await import("...")` with `m.X`, `(await import("...")).X`, and both
-  forms in `const [a, b] = await Promise.all([import("..."), ...])`, and through files that pass it on
-  with `export { X }`, `export { X } from` or `export * from`.
+  forms in `const [a, b] = await Promise.all([import("..."), ...])`, and through
+  files that pass it on with `export { X }`, `export { X } from` or
+  `export * from`.
+
+A name that is imported or exported as a type (`import type`, `export type`,
+`{ type X }`) is no value and is not followed, also when its file holds types only.
 
 An import is resolved by TypeScript with the project's own `tsconfig.json`: a
 relative path, `@/...`, a workspace package and its inner paths, whether its
@@ -124,15 +128,18 @@ The check reads core only, no extension.
   an object, an item of an array, a member of a class or an enum, a value chosen
   by a condition, a parameter's default, what a function returns, a constant that
   holds a regular expression, a default export, `export * as`, `require`, a
-  `.then` on an import, `m["X"]`, a list of modules that is not written as
-  `Promise.all([...])`, names exported out of an import
+  `.then` or a `.catch` on an import, an import that is chosen by a condition or
+  kept for later (`module ??= import("...")`), `m["X"]`, a list of modules that is
+  not written as `Promise.all([...])` (also `Promise.all([...] as const)`), names exported out of an import
   (`export const { X } = await import("...")`), and a constant that is written
   outside the files the check reads.
 - A piece that takes the place of an equal one in the same file keeps the count
   and is not seen.
 - A regular expression that is written as a string is read as a string.
 - Comments and the text between JSX tags are no string pieces.
-- A spelling with escapes or in parts (`"cinatra" + "-ai"`) is not read.
+- A spelling with escapes or in parts (`"cinatra" + "-ai"`) is not read. A file is
+  opened for its uses when it writes `cinatra-ai` or the name of a constant that
+  was found so far.
 - A look ahead that completes a name in full (`/^@cinatra-ai\/(?=host$)/`) is
   reported all the same.
 - Other languages (SQL, shell, Python) are not read, also SQL inside a string or

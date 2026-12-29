@@ -196,7 +196,8 @@ function constantReader(repoRoot) {
         getSourceFile: (name) => (name === rel ? source : undefined),
         getDefaultLibFileName: () => "",
         writeFile() {},
-        getCurrentDirectory: () => "",
+        // Not empty: TypeScript builds the paths of its messages on it.
+        getCurrentDirectory: () => "/",
         getCanonicalFileName: (name) => name,
         useCaseSensitiveFileNames: () => true,
         getNewLine: () => "\n",
@@ -233,7 +234,7 @@ function constantReader(repoRoot) {
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) return node.arguments[0].text;
     const declared = ts.isIdentifier(node) ? declaredAs(symbolOf(rel, node)) : undefined;
     if (!declared) return undefined;
-    if (ts.isNamespaceImport(declared)) return declared.parent.parent.moduleSpecifier.text;
+    if (ts.isNamespaceImport(declared) && !ts.isTypeOnlyImportOrExportDeclaration(declared)) return declared.parent.parent.moduleSpecifier.text;
     return moduleBehind(rel, declared);
   };
 
@@ -256,7 +257,7 @@ function constantReader(repoRoot) {
     return null;
   };
 
-  /** The fixed text that a module exports under a name. */
+  /** The fixed text that a module exports under a name. What is imported or exported as a type is no value and is not followed. */
   const exported = (from, specifier, name, seen) => {
     const rel = specifier === undefined ? null : fileOf(from, specifier);
     return rel ? exportedBy(rel, name, seen) : undefined;
@@ -269,11 +270,11 @@ function constantReader(repoRoot) {
     for (const statement of context.sf(rel).statements) {
       if (ts.isVariableStatement(statement) && statement.modifiers?.some((one) => one.kind === ts.SyntaxKind.ExportKeyword)) {
         for (const one of statement.declarationList.declarations) if (ts.isIdentifier(one.name) && one.name.text === name) return declaredText(rel, one, seen);
-      } else if (ts.isExportDeclaration(statement)) {
+      } else if (ts.isExportDeclaration(statement) && !statement.isTypeOnly) {
         const specifier = statement.moduleSpecifier?.text;
         if (!statement.exportClause) stars.push(specifier);
         else if (ts.isNamedExports(statement.exportClause)) {
-          const one = statement.exportClause.elements.find((element) => element.name.text === name);
+          const one = statement.exportClause.elements.find((element) => !element.isTypeOnly && element.name.text === name);
           if (one && specifier !== undefined) return exported(rel, specifier, (one.propertyName ?? one.name).text, seen);
           if (one) return declaredText(rel, declaredAs(checkerOf(rel).getExportSpecifierLocalTargetSymbol(one)), seen);
         }
@@ -290,7 +291,7 @@ function constantReader(repoRoot) {
   const declaredText = (rel, declared, seen) => {
     if (!declared) return undefined;
     if (isConst(declared)) return fixedText(rel, declared.initializer, seen);
-    if (ts.isImportSpecifier(declared)) return exported(rel, declared.parent.parent.parent.moduleSpecifier.text, (declared.propertyName ?? declared.name).text, seen);
+    if (ts.isImportSpecifier(declared) && !ts.isTypeOnlyImportOrExportDeclaration(declared)) return exported(rel, declared.parent.parent.parent.moduleSpecifier.text, (declared.propertyName ?? declared.name).text, seen);
     if (ts.isBindingElement(declared) && ts.isObjectBindingPattern(declared.parent)) {
       const name = declared.propertyName ?? declared.name;
       return ts.isIdentifier(name) ? exported(rel, moduleBehind(rel, declared.parent.parent), name.text, seen) : undefined;
@@ -373,7 +374,7 @@ function constantReader(repoRoot) {
       const names = [];
       for (const statement of context.sf(rel).statements) {
         if (ts.isVariableStatement(statement)) names.push(...statement.declarationList.declarations.filter((one) => ts.isIdentifier(one.name)).map((one) => one.name.text));
-        else if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)) names.push(...statement.exportClause.elements.map((one) => one.name.text));
+        else if (ts.isExportDeclaration(statement) && !statement.isTypeOnly && statement.exportClause && ts.isNamedExports(statement.exportClause)) names.push(...statement.exportClause.elements.filter((one) => !one.isTypeOnly).map((one) => one.name.text));
       }
       return names.filter((name) => ENDS_IN_SCOPE.test(exportedBy(rel, name, new Set()) ?? ""));
     },

@@ -274,6 +274,52 @@ describe("the uses of a constant that holds the scope", () => {
       expect(got.code, got.text).toBe(0);
     });
 
+    // A file with types only has no source, and none of these forms leaves an import behind in the built code.
+    it.each([
+      ["a list of types", 'export type { Shape } from "./shape";'],
+      ["a list of types under another name", 'export type { Shape as Form } from "./shape";'],
+      ["a list whose names are all types", 'export { type Shape } from "./shape";'],
+      ["every type of the file", 'export type * from "./shape";'],
+      ["every type of the file under one name", 'export type * as shapes from "./shape";'],
+      ["a type that was imported", 'import type { Shape } from "./shape";\nexport { Shape };'],
+      ["a type that was imported in a list", 'import { type Shape } from "./shape";\nexport { Shape };'],
+      ["a type that was imported, in a list of types", 'import type { Shape } from "./shape";\nexport type { Shape };'],
+      ["every type that was imported under one name", 'import type * as shapes from "./shape";\nexport { shapes };\nexport type Form = shapes.Shape;'],
+      ["a type that was imported, as the default", 'import type { Shape } from "./shape";\nexport default Shape;'],
+    ])("passes %s, passed on from a file that writes types only", async (_what, code) => {
+      const m = await gate();
+      const got = run(m, project({ "src/lib/scope.ts": SCOPE, "src/lib/shape.d.ts": "export interface Shape { a: string }\n", "src/lib/a.ts": `${code}\n// cinatra-ai\n`, [LIST]: listOf(["src/lib/scope.ts", '"@cinatra-ai"']) }));
+      expect(got.code, got.text).toBe(0);
+    });
+
+    it("reads the constant in a list that passes on types beside it, and no type for it", async () => {
+      const files = {
+        "src/lib/scope.ts": `${SCOPE}export type Shape = string;\n`,
+        "src/lib/b.ts": 'export { SCOPE as OWN, type SCOPE as Kind, type Shape } from "./scope";\n',
+        "src/lib/a.ts": 'import { OWN, type Shape } from "./b";\nimport { type SCOPE as Own } from "./scope";\nuse(OWN);\nexport { type OWN as Kind, Own };\n',
+        "src/lib/c.ts": 'import { Kind } from "./b";\nuse(Kind);\n',
+      };
+      expect(await usesOf(files)).toEqual(["src/lib/a.ts: OWN"]);
+    });
+
+    it("reads through a file that passes on all of a file and all types of another", async () => {
+      const files = {
+        "src/lib/scope.ts": SCOPE,
+        "src/lib/shape.d.ts": "export interface Shape { a: string }\n",
+        "src/lib/b.ts": 'export type * from "./shape";\nexport * from "./scope";\n',
+        "src/lib/a.ts": 'import { SCOPE } from "./b";\nuse(SCOPE);\n',
+      };
+      expect(await usesOf(files)).toEqual(["src/lib/a.ts: SCOPE"]);
+    });
+
+    it("reads a folder's own file that imports the file beside the folder", async () => {
+      const files = {
+        "src/lib/scope.ts": SCOPE,
+        "src/lib/scope/index.ts": 'import { SCOPE } from "../scope";\nexport * from "../scope";\nexport const own = (one: string) => SCOPE === one;\n',
+      };
+      expect(await usesOf(files)).toEqual(["src/lib/scope/index.ts: SCOPE"]);
+    });
+
     it("passes an outside package and a style sheet, which no file of core stands for", async () => {
       const code = 'import { SCOPE } from "elsewhere";\nimport * as styles from "./a.css";\nimport { OTHER } from "@example-org/made-up-extension";\nuse(SCOPE, styles.SCOPE, OTHER);\n';
       expect(await usesOf({ "src/lib/scope.ts": SCOPE, "src/lib/a.css": "", "src/lib/a.ts": code })).toEqual([]);
