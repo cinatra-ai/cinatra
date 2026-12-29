@@ -64,7 +64,7 @@ function answer(sql: string, values: string[]): Array<Record<string, unknown>> {
     named("projects");
     db.projectReads += 1;
     // The project tools read a second time, for the organization of the call alone.
-    if (db.projectReads === 2) named("projects of the organization");
+    if (db.projectReads === 2) named("the organization's projects");
     return PROJECTS.filter((p) => has(p.owner)).map((p) => ({ projectId: p.id, ownerLevel: p.level, ownerId: p.owner }));
   }
   if (text.includes("teammember") && text.includes("join")) {
@@ -300,9 +300,9 @@ describe("a read that fails", () => {
     await expect(throughTool("eve", { frame: { orgRole: "org_admin" } })).rejects.toThrow();
   });
 
-  it.each(["organization role", "teams", "projects", "projects of the organization"])("leaves the project tools without any role: %s", async (failing) => {
+  it.each(["organization role", "teams", "projects", "the organization's projects"])("leaves the project tools without any role: %s", async (failing) => {
     db.failing = failing;
-    if (failing === "projects of the organization") {
+    if (failing === "the organization's projects") {
       // The first of the two reads answers.
       await expect(throughTool("eve")).resolves.toMatchObject({ orgRole: "org_admin" });
       db.projectReads = 0;
