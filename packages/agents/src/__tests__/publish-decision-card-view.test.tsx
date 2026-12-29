@@ -226,7 +226,7 @@ describe("the drawn card", () => {
   // Before the list and items rows were read, the card drew nothing for them:
   it("the table scrolls in its own frame and the items panel keeps to the card's content box", async () => {
     const list = { kind: "list", label: "Recipients", columns: ["Name", "Email"], items: [["Ada", "ada@example.test"]], total: 1 };
-    const items = { kind: "artifacts", label: "Pages", ref: "Abc_123-xyz", islandSrc: null };
+    const items = { kind: "artifacts", label: "Pages", ref: "Abc_123-xyz", islandSrc: null, headers: null };
     stateMock.mockImplementation(async () => ({ ...PENDING, rows: [ROWS[0], list, items] }));
     const root = await rootOf(mountOn("run_card", okDoor()));
     await settle();
@@ -910,11 +910,29 @@ describe("the decide door", () => {
 // could not be shown. Red at C1's head 2ea9dbd1, where the transport refuses the kind (the card draws nothing).
 describe("the artifacts row (C1b)", () => {
   const REF = "Abc_123-xyz";
-  const ARTIFACTS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ARTIFACTS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null };
   const frameSrc = async (root: HTMLElement) => {
     await waitFor(() => expect(root.querySelector("iframe")).not.toBeNull());
     return new URL(root.querySelector("iframe")!.getAttribute("src")!, "https://app.example");
   };
+
+  it("names several items above their one preview inside one panel, under the row's label", async () => {
+    const header = (title: string, revisionId: string) => ({ title, typeLabel: "Email", objectType: "email", revisionId, facts: [] });
+    const row = { ...ARTIFACTS, headers: [header("First item", "rev-1"), header("Second item", "rev-2")] };
+    stateMock.mockImplementation(async () => ({ ...PENDING, rows: [row] }));
+    const root = await rootOf(mountOn("chat_thread", okDoor()));
+    await settle();
+    await frameSrc(root);
+    const panel = root.querySelector('[data-publish-row-kind="artifacts"] > div')!;
+    // red-first-expect: one panel holds both headers
+    expect(panel.className, "one panel holds both headers").toContain("border");
+    const names = panel.querySelectorAll('[data-conformance-id="review-target-header"]');
+    expect(names).toHaveLength(2);
+    expect(names[0]!.className).toContain("border-b");
+    expect(root.querySelectorAll("iframe")).toHaveLength(1);
+    expect(panel.querySelector("iframe")).not.toBeNull();
+    expect(names[1]!.compareDocumentPosition(panel.querySelector("iframe")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 
   it("draws the island for the row's ref under its label, read only, beside the card's controls", async () => {
     stateMock.mockImplementation(async () => ({ ...PENDING, rows: [ROWS[0], ARTIFACTS] }));
@@ -1031,7 +1049,7 @@ describe("the XV.1 row anchors", () => {
   const REF = "Abc_123-xyz";
   const TEXT = ROWS[0];
   const LIST = { kind: "list", label: "Recipients", columns: ["Name"], items: [["Ada"]], total: 1 };
-  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null };
   const anchors = (root: HTMLElement) =>
     [root, ...Array.from(root.querySelectorAll("[data-conformance-id]"))]
       .filter((el) => el.hasAttribute("data-conformance-id"))
@@ -1089,7 +1107,7 @@ describe("the XV.1 row anchors", () => {
 // load, and drew "The preview did not load" with Try again under publish-row-items.
 describe("the XV.1 empty items panel", () => {
   const REF = "Abc_123-xyz";
-  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null };
   const frameOf = async (root: HTMLElement) => {
     await waitFor(() => expect(root.querySelector("iframe")).not.toBeNull());
     return root.querySelector("iframe") as HTMLIFrameElement;
@@ -1172,7 +1190,7 @@ describe("the XV.1 empty items panel", () => {
 // On main the card cannot read an items row at all, so it draws no card:
 describe("an empty widget items frame and a fresh broker address", () => {
   const REF = "Abc_123-xyz";
-  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null };
   const credentialOf = (frame: Element | null) =>
     frame === null ? null : new URL(frame.getAttribute("src")!, "https://app.example").searchParams.get("ic");
   const serveEmpty = (frame: HTMLIFrameElement) =>

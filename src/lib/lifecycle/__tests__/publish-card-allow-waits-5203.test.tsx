@@ -34,7 +34,7 @@ import {
 const RUN_ID = "run-5203";
 const REF = "Abc_123-xyz";
 const TEXT_ROW = { label: "Title", value: "Spring launch" };
-const ITEMS_ROW = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+const ITEMS_ROW = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null };
 const pending = (rows: unknown[]) => ({
   state: "pending",
   runId: RUN_ID,
