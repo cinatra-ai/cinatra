@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   actorUserType: undefined as "human" | "assistant" | undefined,
   thread: null as Record<string, unknown> | null,
   pending: [] as Array<Record<string, unknown>>,
+  save: vi.fn(),
   upserts: [] as Array<Record<string, unknown>>,
 }));
 
@@ -31,13 +32,14 @@ vi.mock("../actor-context", () => ({
 }));
 
 vi.mock("@/lib/database", () => ({
-  upsertChatThreadInDatabase: (t: Record<string, unknown>) => {
-    h.upserts.push(t);
-  },
+  upsertChatThreadInDatabase: h.save,
 }));
 
 vi.mock("@/lib/assistant-thread-store", () => ({
-  reconstructThreadPayload: () => h.thread,
+  readThreadSnapshot: () => h.thread && ({
+    payload: h.thread,
+    ownership: { ownerUserId: "owner", teamId: null, orgId: "org" },
+  }),
   scanPendingMentionsForAssistant: () => h.pending,
 }));
 
@@ -60,6 +62,10 @@ beforeEach(() => {
   h.thread = null;
   h.pending = [];
   h.upserts = [];
+  h.save.mockReset().mockImplementation((thread) => {
+    h.upserts.push(thread);
+    return "saved";
+  });
 });
 
 describe("chat_mentions_poll authz", () => {
@@ -130,6 +136,19 @@ describe("chat_mention_reply authz — the mention's audience", () => {
     )) as { error?: string };
     expect(res.error).toContain("Thread not found");
     expect(h.upserts).toHaveLength(0);
+  });
+
+  it("checks the stored ownership and pending mention before replying", async () => {
+    h.actorUserId = ASSISTANT;
+    h.actorUserType = "assistant";
+    seedThreadWithPendingMentionFor(ASSISTANT);
+    h.save.mockReturnValueOnce("conflict");
+    const result = await handlers.chat_mention_reply(req({ threadId: "t1", messageId: "m1", message: "reply" }));
+    expect(h.save.mock.calls[0][1]).toMatchObject({
+      checked: { ownerUserId: "owner", teamId: null, orgId: "org" },
+      pendingMention: { messageId: "m1", assistantUserId: ASSISTANT },
+    });
+    expect(result).toHaveProperty("error");
   });
 
   it("ALLOWS the mentioned assistant, marks handled, and persists the reply", async () => {

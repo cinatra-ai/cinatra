@@ -61,6 +61,8 @@ import { Worker } from "node:worker_threads";
 type QueryInput = {
   text: string;
   values?: unknown[];
+  /** Roll back the transaction when this statement affects no rows. */
+  requireRow?: boolean;
 };
 
 type QueryResult = {
@@ -173,20 +175,22 @@ export function describeWorkerError(payload: PostgresWorkerErrorPayload): string
  * its message.
  */
 export function resultsOrThrow(payload: {
+  missingRequiredRow?: boolean;
   results?: QueryResult[];
   error?: PostgresWorkerErrorPayload;
 }): QueryResult[] {
   if (payload.error) {
-    const error: Error & { code?: string } = new Error(describeWorkerError(payload.error));
-    // The SQLSTATE goes with it, so that a caller need not read the message.
-    if (payload.error.code) error.code = payload.error.code;
+    const error = new Error(describeWorkerError(payload.error));
     if (payload.error.stack) {
       error.stack = payload.error.stack;
     }
     throw error;
   }
+  if (payload.missingRequiredRow) throw new MissingRequiredRowError("Required row missing");
   return payload.results ?? [];
 }
+
+export class MissingRequiredRowError extends Error {}
 
 const workerSource = `
 const { workerData } = require("node:worker_threads");
@@ -210,6 +214,11 @@ async function main() {
 
     for (const query of workerData.queries) {
       const result = await client.query(query.text, query.values || []);
+      if (query.requireRow && !result.rowCount) {
+        await client.query("ROLLBACK");
+        fs.writeFileSync(workerData.responsePath, JSON.stringify({ missingRequiredRow: true }));
+        return;
+      }
       results.push({
         rows: result.rows,
         rowCount: typeof result.rowCount === "number" ? result.rowCount : 0,
@@ -288,6 +297,7 @@ function runWorkerSync(input: {
 
   const payload = existsSync(responsePath)
     ? JSON.parse(readFileSync(responsePath, "utf8")) as {
+        missingRequiredRow?: boolean;
         results?: QueryResult[];
         error?: PostgresWorkerErrorPayload;
       }
@@ -322,7 +332,7 @@ function quoteIdentifier(value: string) {
 // dedups within a worker_thread set but not across worker processes, so the
 // only safe path is to no-op all sync DB queries during build, since
 // page-data collection doesn't actually need live data.
-function isNextBuildPhase(_connectionString: string): boolean {
+function isNextBuildPhase(): boolean {
   return process.env.NEXT_PHASE === "phase-production-build";
 }
 
@@ -332,7 +342,10 @@ export function runPostgresQueriesSync(input: {
   transaction?: boolean;
   timeoutMs?: number;
 }) {
-  if (isNextBuildPhase(input.connectionString)) {
+  if (!input.transaction && input.queries.some((query) => query.requireRow)) {
+    throw new Error("Required rows need a transaction");
+  }
+  if (isNextBuildPhase()) {
     // Return one empty result per requested query — callers expect a list of
     // { rows, rowCount } shaped the same as a real query response.
     return input.queries.map(() => ({ rows: [] as Array<Record<string, unknown>>, rowCount: 0 }));

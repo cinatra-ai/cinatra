@@ -15,10 +15,10 @@ import "server-only";
 // Only the TWO narrow external-assistant reply primitives survive, both reading
 // the AUTHORITATIVE structured store (never the legacy chat_threads table):
 //   - chat_mentions_poll  → scanPendingMentionsForAssistant
-//   - chat_mention_reply  → reconstructThreadPayload (+ structured write-through)
+//   - chat_mention_reply  → readThreadSnapshot (+ structured write-through)
 import { upsertChatThreadInDatabase } from "@/lib/database";
 import {
-  reconstructThreadPayload,
+  readThreadSnapshot,
   scanPendingMentionsForAssistant,
 } from "@/lib/assistant-thread-store";
 import { randomUUID } from "node:crypto";
@@ -75,19 +75,13 @@ async function handleChatMentionsPoll(
 // unauthenticated caller is rejected.
 //
 // The thread is read from the AUTHORITATIVE structured store
-// (reconstructThreadPayload) and the reply is persisted THROUGH the structured
+// (readThreadSnapshot) and the reply is persisted THROUGH the structured
 // write-through (upsertChatThreadInDatabase mints a reconstruction-visible
 // `legacy:` content turn via the mirror). No LLM call — the assistant supplied
 // the text.
 //
-// CONCURRENCY (codex convergence): the pending-mention check + whole-thread
-// upsert here are the SAME non-atomic read-modify-write model as the reply path
-// this primitive replaced (the retired chat_thread_send assistant branch). It is
-// NOT a regression this teardown introduces — the shape is unchanged. Now that
-// this stage makes the structured store the SOLE writer, an ATOMIC per-turn
-// consume-pending + append (a CAS/locked-transaction store op, no full-payload
-// overwrite) is newly UNBLOCKED and is the tracked follow-up hardening; it is a
-// deliberate scope boundary of this destructive teardown, not part of it.
+// The write checks the same ownership and locks the pending mention before
+// replacing turns. Other edits to the same transcript can still overlap.
 // ---------------------------------------------------------------------------
 
 async function handleChatMentionReply(
@@ -106,17 +100,17 @@ async function handleChatMentionReply(
     };
   }
 
-  const thread = reconstructThreadPayload(threadId) as unknown as ChatThread | null;
-  if (!thread) return { error: `Thread not found: ${threadId}` };
+  const snapshot = readThreadSnapshot(threadId);
+  if (!snapshot) return { error: `Thread not found: ${threadId}` };
+  const thread = snapshot.payload as unknown as ChatThread;
 
   // Audience authz: a PENDING mention for THIS assistant on THIS exact message.
   const messages = [...(thread.messages ?? [])];
   const idx = messages.findIndex((m) => m.id === messageId);
   const target = idx >= 0 ? messages[idx] : undefined;
+  const noMention = { error: `No pending mention for this assistant on message ${messageId} in thread ${threadId}.` };
   if (!target || target.role !== "user" || target.mentionState?.[actor.userId] !== "pending") {
-    return {
-      error: `No pending mention for this assistant on message ${messageId} in thread ${threadId}.`,
-    };
+    return noMention;
   }
 
   // Mark the exact mention handled (idempotent flip on this one message only).
@@ -147,10 +141,15 @@ async function handleChatMentionReply(
     typeof (request.actor as Record<string, unknown>)?.orgId === "string"
       ? ((request.actor as Record<string, unknown>).orgId as string)
       : undefined;
-  upsertChatThreadInDatabase(
+  const saved = upsertChatThreadInDatabase(
     updatedThread as unknown as { id: string } & Record<string, unknown>,
-    { assistantMirrorOrgId: transportOrgId ?? null },
+    {
+      assistantMirrorOrgId: transportOrgId ?? null,
+      checked: snapshot.ownership,
+      pendingMention: { messageId, assistantUserId: actor.userId },
+    },
   );
+  if (saved === "conflict") return noMention;
 
   return { threadId, messageId, handled: true, assistantMessage: message };
 }

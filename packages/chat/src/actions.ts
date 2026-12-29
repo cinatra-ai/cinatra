@@ -6,7 +6,6 @@ import {
   deleteAllChatThreadsFromDatabase,
 } from "@/lib/database";
 import {
-  requireActorContext,
   requireAuthSession,
   resolveOrgRoleForSession,
   resolveOrgRoleForUser,
@@ -164,7 +163,13 @@ export async function ensureTeamThread(teamId: string, teamName: string): Promis
     updatedAt: now,
     teamId,
   };
-  upsertChatThreadInDatabase(newThread);
+  const saved = upsertChatThreadInDatabase(newThread, {
+    checked: null,
+    memberOf: { teamId, userId: callerId, orgId: activeOrgId },
+  });
+  if (saved === "conflict") {
+    throw new Error("Forbidden: not an active-org member of this team.");
+  }
   return id;
 }
 

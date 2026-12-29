@@ -1,5 +1,6 @@
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import {
+  MissingRequiredRowError,
   runPostgresQueriesSync,
 } from "@/lib/postgres-sync";
 import {
@@ -28,7 +29,6 @@ import type {
   StartupOverride,
   StartupOverrideStore,
 } from "@/lib/types";
-import { shadowUpsertObject } from "./objects-dual-write";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { buildSkillLifecycleRevisionQueries, buildSkillRollbackQuery, deriveSkillPackageIdentity, buildSkillUploadConsentLockQuery, buildSkillUploadProjectionQuery, buildInsertReconcileOutboxQuery, buildInsertUploadGcOutboxQuery, buildGrantSkillUploadConsentQuery, buildRevokeSkillUploadConsentQuery, buildBulkSkillUploadConsentQuery, buildSelectSkillUploadConsentQuery, type SkillLifecycleRevisionWrite, type SkillRollbackWrite, type SkillUploadConsentScopeKind, type SkillUploadConsentSourceEvent } from "@/lib/skill-lifecycle-store";
@@ -1186,9 +1186,11 @@ export function upsertChatThreadInDatabase(
     // P2b). Distinct from `orgId` and NEVER falling back to it — option PRESENCE
     // distinguishes explicit null from "unspecified"; set-once SQL keeps it.
     assistantMirrorOrgId?: string | null;
-    checked?: import("@/lib/project-inheritance").StoredThreadOwnership | null; // what the caller's check read, null for "no such chat": the save is a "conflict" and changes nothing when the stored chat is another by then (cinatra#7807)
-    memberOf?: import("@/lib/project-inheritance").ThreadWriteMembership | null; // the team membership that check rests on; the save is a "conflict" as well when it is gone by then
-    actorUserId?: string | null; creatorTeamIds?: readonly string[] | null; // TRANSPORT-VERIFIED acting writer, never a payload field — read by ONE statement: the self-harm-only truncation tombstone (src/lib/assistant-turn-supersede.ts). Null authorizes none. cinatra#2815 S3: creatorTeamIds is the team membership the calling route resolved for this person under this thread's organization; it reaches the mirror's creation-time scope freeze and nothing else, and it rides this line because this module is at its file-size ceiling.
+    checked?: import("@/lib/project-inheritance").StoredThreadOwnership | null;
+    memberOf?: import("@/lib/project-inheritance").ThreadWriteMembership | null;
+    pendingMention?: { messageId: string; assistantUserId: string };
+    actorUserId?: string | null;
+    creatorTeamIds?: readonly string[] | null;
   },
 ): "saved" | "conflict" {
   ensurePostgresSchema();
@@ -1212,41 +1214,29 @@ export function upsertChatThreadInDatabase(
       refs: mod.extractAttachmentRefsFromThreadPayload(thread),
     });
   }
-  // Same-transaction projection of the payload write (builders live in
-  // src/lib/project-inheritance.ts, unit-tested in isolation): the cinatra#1037
-  // P5.6 drop-history structured mirror — assistant_threads identity +
-  // assistant_turns rows carrying METADATA + attribution AND the durable per-turn
-  // `content` jsonb (run_id stays NULL on the bespoke wire) + assistant_thread_
-  // pause_state rows.
-  //
-  // SOLE WRITER (cinatra#1037 P5.6 PR2 CUTOVER, final teardown): the legacy
-  // chat_threads INSERT is DROPPED — the structured mirror is now the ONE
-  // authoritative write. The prior dual-write projected an indexable chat_threads
-  // payload-to-column twin; every reader is now re-pointed onto the structured
-  // store, and the marker/fence rejects any stray legacy write, so the legacy row
-  // would be write-only dead weight. `buildChatThreadUpsertQuery` stays EXPORTED
-  // for its SQL-shape unit test but has NO remaining product call site (the
-  // chat_thread_update project-move that once used it is retired); it is removed
-  // with chat_threads in PR3. Deterministic `legacy:`-namespaced turn ids keep the
-  // mirror idempotent + self-backfilling.
+  // Keep the mirror and attachment pins in the same transaction.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const inheritance = require("@/lib/project-inheritance") as typeof import("@/lib/project-inheritance");
-  try { runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    transaction: true,
-    queries: [
-      ...pinQueries,
-      ...inheritance.buildAssistantThreadMirrorQueries({
-        schemaName: postgresSchema,
-        thread,
-        explicitMirrorOrgId:
-          options && "assistantMirrorOrgId" in options
-            ? (options.assistantMirrorOrgId ?? null)
-            : null,
-        actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null, checked: options?.checked, memberOf: options?.memberOf,
-      }),
-    ],
-  }); } catch (error) { if ((options?.checked !== undefined || options?.memberOf) && inheritance.isThreadGuardAbort(error)) return "conflict"; throw error; }
+  const mirror = inheritance.buildAssistantThreadMirrorQueries({
+    schemaName: postgresSchema,
+    thread,
+    explicitMirrorOrgId: options?.assistantMirrorOrgId ?? null,
+    actorUserId: options?.actorUserId ?? null,
+    creatorTeamIds: options?.creatorTeamIds ?? null,
+    checked: options?.checked,
+    memberOf: options?.memberOf,
+    pendingMention: options?.pendingMention,
+  });
+  try {
+    runPostgresQueriesSync({
+      connectionString: getPostgresConnectionString(),
+      transaction: true,
+      queries: [...pinQueries, ...mirror],
+    });
+  } catch (error) {
+    if (error instanceof MissingRequiredRowError) return "conflict";
+    throw error;
+  }
 
   // Chat-capture detection enqueue (cinatra#1367): fire-and-forget AFTER the
   // commit (a user turn is enqueued once persisted). The dynamic import keeps

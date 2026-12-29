@@ -307,7 +307,15 @@ describe("the actions without the id of a chat", () => {
     const { sql, params } = rendered(execute.mock.calls[0]?.[0]);
     expect(oneLine(sql)).toBe(MEMBER_IN_THE_ORGANIZATION);
     expect(params).toEqual(["team-1", ORG, "user-1"]);
-    expectOneWrite("upsert", { id, title: "#Team", messages: [], createdAt: at, updatedAt: at, teamId: "team-1" });
+    expectOneWrite("upsert", { id, title: "#Team", messages: [], createdAt: at, updatedAt: at, teamId: "team-1" }, {
+      checked: null,
+      memberOf: { teamId: "team-1", userId: "user-1", orgId: ORG },
+    });
+  });
+
+  it("returns no team chat id after a membership conflict", async () => {
+    writes.upsert.mockReturnValueOnce("conflict");
+    await expect(run("ensureTeamThread", ["team-1", "Team"])).rejects.toThrow("Forbidden");
   });
 
   it("opens the chat that the team already has", async () => {

@@ -26,10 +26,12 @@ import {
   appendAssistantTurn,
   updateAssistantTurn,
   listPausedParticipants,
+  getAssistantThreadByTeamId,
   renameAssistantThread,
   setAssistantThreadPauseParticipant,
   listAssistantThreadIdsWithDurableContent,
   assembleThreadPayloadFromParts,
+  readThreadSnapshot,
   reconstructThreadPayload,
   bindAssistantThread,
   readAssistantThreadBinding,
@@ -1473,6 +1475,21 @@ describe("listAssistantThreadIdsWithDurableContent (exclusion predicate)", () =>
 describe("reconstructThreadPayload (single snapshot-consistent read)", () => {
   beforeEach(() => runPostgresQueriesSync.mockReset());
 
+  it("reads ownership and messages in the same snapshot", () => {
+    const message = { id: "m1", role: "user", content: "hi" };
+    runPostgresQueriesSync.mockReturnValue([
+      { rows: [] },
+      { rows: [{ id: "th1", owner_user_id: "u1", org_id: "org1", team_id: "team1" }] },
+      { rows: [{ id: "legacy:3:th1:m1", thread_id: "th1", run_id: null, role: "user", content: message }] },
+      { rows: [] },
+    ]);
+    expect(readThreadSnapshot("th1")).toMatchObject({
+      ownership: { ownerUserId: "u1", teamId: "team1", orgId: "org1" },
+      payload: { messages: [message] },
+    });
+    expect(runPostgresQueriesSync).toHaveBeenCalledOnce();
+  });
+
   it("reads all parts in ONE repeatable-read transaction", () => {
     const msg = { id: "m1", role: "user", content: "hi" };
     runPostgresQueriesSync.mockReturnValue([
@@ -1925,12 +1942,15 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
   });
 });
 
-// cinatra#7807; the statements run against a real database in
-// chat-thread-container-binding.integration.test.ts.
-// cinatra#7807; the statement runs against a real database in personal-chat-writes-7807.integration.test.ts.
-it("a rename asks for the person's right in its own statement", () => {
-  // red-first-expect: Cannot read properties of undefined
-  runPostgresQueriesSync.mockClear();
+it("limits team lookup to chats without a personal owner", () => {
+  runPostgresQueriesSync.mockReset().mockReturnValue([{ rows: [] }]);
+  getAssistantThreadByTeamId("team-1");
+  const [query] = runPostgresQueriesSync.mock.calls[0][0].queries;
+  expect(query.text).toMatch(/WHERE team_id = \$1 AND owner_user_id IS NULL/);
+});
+
+it("checks the actor in the rename statement", () => {
+  runPostgresQueriesSync.mockReset().mockReturnValue([{ rowCount: 1 }]);
   renameAssistantThread({ threadId: "t1", title: "after", actorUserId: "user-1", isPlatformAdmin: false });
   expect(runPostgresQueriesSync).toHaveBeenCalledOnce();
   const { queries } = runPostgresQueriesSync.mock.calls[0][0] as { queries: { text: string; values: unknown[] }[] };

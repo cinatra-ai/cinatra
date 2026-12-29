@@ -1210,7 +1210,7 @@ export function getAssistantThreadByTeamId(teamId: string): AssistantThread | nu
       {
         text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
                FROM "${schema}"."assistant_threads"
-               WHERE team_id = $1
+               WHERE team_id = $1 AND owner_user_id IS NULL
                ORDER BY updated_at DESC, id
                LIMIT 1`,
         values: [teamId],
@@ -2944,6 +2944,14 @@ export function assembleThreadPayloadFromParts(
  * `assembleThreadPayloadFromParts`'s narrow fold-in rule.
  */
 export function reconstructThreadPayload(threadId: string): Record<string, unknown> | null {
+  return readThreadSnapshot(threadId)?.payload ?? null;
+}
+
+/** Read the ownership and the transcript at the same revision. */
+export function readThreadSnapshot(threadId: string): {
+  payload: Record<string, unknown>;
+  ownership: Pick<AssistantThread, "ownerUserId" | "teamId" | "orgId">;
+} | null {
   ensurePostgresSchema();
   const schema = schemaIdent();
   const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
@@ -3045,7 +3053,9 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
   const pausedParticipants = (pauseRes?.rows ?? []).map(
     (r) => String((r as Record<string, unknown>).participant_id),
   );
-  return assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars);
+  const payload = assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars);
+  const { ownerUserId, teamId, orgId } = thread;
+  return payload ? { payload, ownership: { ownerUserId, teamId, orgId } } : null;
 }
 
 /** One pending @mention of an assistant on a user message (cinatra#1037 P5.6 PR2
