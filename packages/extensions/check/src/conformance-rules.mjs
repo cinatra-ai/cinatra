@@ -331,8 +331,8 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-29": [
     "connector.undeclared-skill",
     "flow.catch-node-or-reserved-name",
-    "flow.environment-placeholder",
     "manifest.sdk-abi-range-missing",
+    "flow.environment-placeholder",
   ],
 });
 

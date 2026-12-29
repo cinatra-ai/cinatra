@@ -1687,10 +1687,6 @@ own repository runs them on itself. What each rule reads is written beside it.
 | a copy of a design primitive under `src/components/ui/` in an agent, a skill or a workflow | `roles.primitive-copy-in-agent-skill-or-workflow` |
 | a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
 
-An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRange`)
-gets a warning that says what to write and refuses nothing
-(`manifest.sdk-abi-range-missing`, cinatra#7023).
-
 **What stands today** is recorded per finding, with the issue that removes it,
 in `scripts/audit/extension-conformance-known-findings.json`. A finding the list
 does not hold fails, and a recorded finding that is gone fails until its entry
@@ -1698,6 +1694,10 @@ is removed. Against the base branch the list only shrinks. Two additions are
 admitted, both only while the two lock files are unchanged: the entries of a
 rule the base does not know, once, and the split of one recorded entry into the
 same crossings (`checkBaselineAgainstBase`).
+
+An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRange`)
+gets a warning that says what to write and refuses nothing
+(`manifest.sdk-abi-range-missing`, cinatra#7023).
 
 **Stated limits.**
 
