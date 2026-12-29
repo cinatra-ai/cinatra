@@ -212,13 +212,18 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
     expect(buttons.every((b) => b.querySelector("svg") && !b.disabled)).toBe(true);
   });
 
-  // Catches: a status box that still says "Disconnected" after Connect.
-  it.each([true, false])("shows a new reading of the host in the status box (connected: %s)", async (connected) => {
+  // Catches: a status box or buttons that stay as they were when the host reads anew.
+  it.each([true, false])("shows a new reading of the host in the status box and the buttons (connected: %s)", async (connected) => {
     const surface = surfaceOf(PROBE_LESS_SURFACE);
+    const shown = () => [
+      badge()!.getAttribute("data-status"),
+      ...[...container.querySelectorAll('[data-testid="connection-actions"] button')].map((b) => b.textContent?.trim()),
+    ];
+    const states = { on: ["connected", "Disconnect", "Save"], off: ["disconnected", "Connect"] };
     await renderSetup({ surface, connected: !connected });
-    expect(badge()!.getAttribute("data-status")).toBe(connected ? "disconnected" : "connected");
+    expect(shown()).toEqual(connected ? states.off : states.on);
     await renderSetup({ surface, connected });
-    expect(badge()!.getAttribute("data-status")).toBe(connected ? "connected" : "disconnected");
+    expect(shown()).toEqual(connected ? states.on : states.off);
   });
 
   it("opens the drawn confirmation dialog on Disconnect — never a bare prompt (item 7)", async () => {

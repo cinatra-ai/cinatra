@@ -318,8 +318,14 @@ export function SchemaConfigConnectorForm({
   // re-fetches the client-side record lists, so it cannot carry this.
   const router = useRouter();
   // Live connected state driving the canonical Connect / Disconnect pair.
-  // Seeded from the host readiness signal; a successful role action mutates it.
+  // Seeded from the host readiness signal; a successful role action mutates it,
+  // and a new reading of the host replaces it, as it does in the status card.
   const [connected, setConnected] = useState<boolean>(initialConnected);
+  const [hostReading, setHostReading] = useState<boolean>(initialConnected);
+  if (hostReading !== initialConnected) {
+    setHostReading(initialConnected);
+    setConnected(initialConnected);
+  }
   const bannerVariants = useMemo(() => collectBannerVariants(surface), [surface]);
 
   /** Shows the outcome of an action; false when the action failed or its answer names an error. */
@@ -971,7 +977,8 @@ function DisconnectButton({
         onCloseAutoFocus={(event) => {
           if (triggerRef.current) return;
           event.preventDefault();
-          focusAfter.current?.focus();
+          // The focus went with the dialog; where the person has put it since, it stays.
+          if (!document.activeElement || document.activeElement === document.body) focusAfter.current?.focus();
         }}
       >
         <div>

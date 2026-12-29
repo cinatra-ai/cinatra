@@ -674,6 +674,19 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     expect(document.activeElement).toBe(container.querySelector('[data-testid="connector-connect"]'));
   });
 
+  // Catches: taking the focus from where the person went meanwhile.
+  it("a disconnect leaves the focus where the person has put it", async () => {
+    answerWith({ result: { banner: "cleared" } });
+    await mount(true);
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
+    expect(document.body.querySelector('[role="alertdialog"]')).toBeNull();
+    const field = container.querySelector<HTMLInputElement>('input[name="apiKey"]')!;
+    field.focus();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(document.activeElement).toBe(field);
+  });
+
   // Catches: "Save" where the button adds one more connection.
   it("a connector without a disconnect action keeps its Connect", async () => {
     await mount(true, { fields: [CONN_SURFACE.fields[0], CONN_SURFACE.fields[1]] });

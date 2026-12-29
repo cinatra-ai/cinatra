@@ -327,6 +327,54 @@ describe("SetupPage Connect and Disconnect", () => {
     expect(document.activeElement).toBe(input("User"));
   });
 
+  const roleButton = (role: "connect" | "disconnect", id: string, label: string) => ({
+    component: "action-button",
+    props: { actionId: `${role}-${id}`, label, role },
+  });
+  const cardOf = (status: Status, checkActionId: string) => ({ component: "status-card", props: { status, checkActionId } });
+  const pageWith = (...children: object[]) =>
+    ({ component: "page", props: { title: "Made-up" }, children }) as unknown as SetupPageNode;
+  const actions = () => screen.getAllByRole("button").map((b) => b.textContent).filter((name) => name !== "Check");
+  const disconnect = async () => {
+    await click(button("Disconnect"));
+    await click(within(dialog()).getByRole("button", { name: "Disconnect" }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  };
+
+  // Catches: Save and the focus decided by the list a button stands in, not by its card.
+  it.each([
+    ["Connect outside the columns", (status: Status) => pageWith(
+      roleButton("connect", "a", "Connect"),
+      { component: "columns", children: [roleButton("disconnect", "a", "Disconnect"), cardOf(status, "probe")] },
+    ), ["Save", "Disconnect"]],
+    ["Disconnect outside the columns", (status: Status) => pageWith(
+      { component: "columns", children: [roleButton("connect", "a", "Connect"), cardOf(status, "probe")] },
+      roleButton("disconnect", "a", "Disconnect"),
+    ), ["Save", "Disconnect"]],
+  ] as Array<[string, (status: Status) => SetupPageNode, string[]]>)("counts the two buttons of a card together: %s", async (_where, of, connected) => {
+    const { rerender } = render(<SetupPage page={of("connected")} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(connected);
+    await disconnect();
+    rerender(<SetupPage page={of("disconnected")} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(["Connect"]);
+    expect(document.activeElement).toBe(button("Connect"));
+  });
+
+  // Catches: a focus that goes to the button of another card, and one that is lost when the page drops Disconnect.
+  it("moves the focus to the Connect of the same card, also when the page has no Disconnect any more", async () => {
+    const account = (id: string, status: Status, ...more: object[]) => ({
+      component: "columns",
+      children: [roleButton("connect", id, `Connect ${id}`), ...more, cardOf(status, `probe-${id}`)],
+    });
+    const before = pageWith(account("x", "disconnected"), account("y", "connected", roleButton("disconnect", "y", "Disconnect")));
+    const { rerender } = render(<SetupPage page={before} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(["Connect x", "Disconnect", "Save"]);
+    await disconnect();
+    rerender(<SetupPage page={pageWith(account("x", "disconnected"), account("y", "disconnected"))} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(["Connect x", "Connect y"]);
+    expect(document.activeElement).toBe(button("Connect y"));
+  });
+
   // Catches: "Save" where the button adds one more connection.
   it("keeps Connect on a connected card of a page without a disconnect button", () => {
     const connect = { component: "action-button", props: { actionId: "add", label: "Connect", role: "connect" } };
