@@ -434,7 +434,18 @@ export type CapturedHostPrimitive = {
   planned: PlannedPrimitive;
   /** The registration's input schema as it wrote it: this map checks no call against it itself (cinatra#3745). */
   inputSchema?: unknown;
+  /** The registration's MCP markings as it wrote them (cinatra#6470). */
+  markings?: unknown;
 };
+
+/** A registration's markings as it wrote them; undefined when it states none. */
+function readMarkings(config: unknown): unknown {
+  try {
+    return (config as { annotations?: unknown } | null | undefined)?.annotations;
+  } catch {
+    return { unreadable: true }; // never read as no markings
+  }
+}
 
 /** A registration's input schema as it wrote it; undefined when it states none or cannot be read. */
 function readInputSchema(config: unknown): unknown {
@@ -596,7 +607,7 @@ export function createSelfPrimitiveRecordingServer(
       // which package at which version owns it.
       const planned = recorder.record(name, config);
       recorder.markRegistered(planned);
-      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config) });
+      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config), markings: readMarkings(config) });
       return undefined as never;
     },
     registerResource: () => undefined as never,

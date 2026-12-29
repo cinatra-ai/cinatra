@@ -59,6 +59,7 @@ type CapturedHostPrimitive = {
   handler: CapturedMcpToolHandler;
   planned: PlannedPrimitive;
   inputSchema?: unknown;
+  markings?: unknown;
 };
 
 // GENERATION-KEYED CACHE (#310). The host's `name → handler` map is memoised,
@@ -507,6 +508,104 @@ export async function callDeclaredStepPrimitive(primitiveName: string, input: un
   // A failure told in words only has no outputs for the flow: it fails the step, it is no answer.
   if (result?.isError === true && result.structuredContent === undefined) throw new Error("the tool answered with an error");
   return unwrapCallToolResult(result);
+}
+
+// ---------------------------------------------------------------------------
+// A HELD CALL OF AN AGENT RUN (cinatra#6470). A person confirmed it, and it runs
+// once, with the held arguments, against the registration it was held for.
+// ---------------------------------------------------------------------------
+
+/** What a held call is bound to: who serves the tool, and what its registration says. Plain JSON values. */
+export type RunToolRegistration = {
+  owner: NonNullable<PlannedPrimitive["dispatchTarget"]>;
+  /** The input schema as JSON Schema, as the server advertises it; null when the registration states none. */
+  inputSchema: unknown;
+  markings: unknown;
+  declaredOutward: PlannedPrimitive["declaredOutward"];
+};
+
+/** The current registration of a tool for the run of the current frame; null for no such tool, and for one that
+ * does not resolve for this run or whose schema cannot be read. */
+export async function readRunToolRegistration(primitiveName: string): Promise<RunToolRegistration | null> {
+  const captured = (await getHandlers()).get(primitiveName);
+  return captured ? registrationForRun(captured) : null;
+}
+
+async function registrationForRun(captured: CapturedHostPrimitive): Promise<RunToolRegistration | null> {
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  const runId = mcpRequestContextStorage.getStore()?.runId;
+  if (!runId) return null;
+  const owner = (await resolveCallerBoundIdentity(captured.planned, runId))?.dispatchTarget ?? null;
+  if (!owner) return null;
+  let inputSchema: unknown = null;
+  if (captured.inputSchema !== undefined && captured.inputSchema !== null) {
+    try {
+      inputSchema = (captured.inputSchema as { "~standard": { jsonSchema: { input: (o: { target: string }) => unknown } } })[
+        "~standard"
+      ].jsonSchema.input({ target: "draft-2020-12" });
+    } catch {
+      return null;
+    }
+    if (inputSchema === null || typeof inputSchema !== "object") return null;
+  }
+  return { owner, inputSchema, markings: captured.markings ?? null, declaredOutward: captured.planned.declaredOutward };
+}
+
+/**
+ * Run a confirmed held call for the run of the current frame. Before the tool runs, in this order, and answered with
+ * a code when one fails:
+ *   1. `changedSinceHold` compares the current registration with the held one. It gets the same captured entry that
+ *      runs below, so no other registration can come between;
+ *   2. the call's source is the run's and still current, and its step may call the tool
+ *      (`prepareDeclaredRunToolArguments`);
+ *   3. the MCP boundary, which lets the call through on its single-use release only.
+ * An error after that, of the tool or of its dispatch, is thrown.
+ */
+export async function callHeldRunPrimitive(
+  primitiveName: string,
+  args: Record<string, unknown>,
+  changedSinceHold: (current: RunToolRegistration) => string | null,
+): Promise<{ outcome: "refused"; code: string } | { outcome: "answered"; result: unknown }> {
+  const refused = (code: string) => ({ outcome: "refused" as const, code });
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  const ctx = mcpRequestContextStorage.getStore();
+  if (!ctx?.runId) return refused("run_frame_missing");
+  const captured = (await getHandlers()).get(primitiveName);
+  if (!captured) return refused("tool_not_found");
+  const current = await registrationForRun(captured);
+  if (!current) return refused("tool_not_found");
+  const changed = changedSinceHold(current);
+  if (changed !== null) return refused(changed);
+
+  const { prepareDeclaredRunToolArguments, runActionRefusalClassCode } = await import("@/lib/extension-host-context");
+  const { enforceMcpBoundary, RECORDED_DECISION_REQUIRED_REASON } = await import("@/lib/authz/mcp-boundary");
+  const { owner, declaredOutward } = current;
+  let prepared: unknown;
+  try {
+    prepared = await mcpRequestContextStorage.run(ctx, () =>
+      prepareDeclaredRunToolArguments(primitiveName, args, { outward: declaredOutward }));
+  } catch (err) {
+    return refused(runActionRefusalClassCode(err) ?? "action_admission_unavailable");
+  }
+  const decision = await enforceMcpBoundary({ primitiveName, ctx, delegatedRestricted: false,
+    declaresOutward: declaredOutward !== null, dispatchTarget: owner, outwardOwner: owner,
+    outwardSubject: declaredOutward?.subject ?? null, toolArguments: prepared });
+  if (!decision.allowed) {
+    const guarded = `${RECORDED_DECISION_REQUIRED_REASON}:`;
+    return refused(decision.reason.startsWith(guarded) ? decision.reason.slice(guarded.length) : "tool_not_authorized");
+  }
+  const result = (await mcpRequestContextStorage.run(ctx, async () => owner.kind === "host"
+    ? captured.handler(prepared, makeMinimalExtra())
+    : (await import("@/lib/extension-authorized-dispatch")).dispatchAuthorizedExtensionPrimitive(owner, prepared),
+  )) as Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
+  // An extension's error without a readable text has no mark of its own: `wrapExtensionToolResult` puts the whole answer
+  // into the structured part.
+  const inner = owner.kind === "host" ? null : result?.structuredContent as { isError?: unknown } | null | undefined;
+  if (result?.isError === true || inner?.isError === true) {
+    const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
+    throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
+  }
+  return { outcome: "answered", result: unwrapCallToolResult(result) };
 }
 
 /** The arguments as the registration's input schema (Standard Schema, as the MCP server reads it) accepts them, or null;
