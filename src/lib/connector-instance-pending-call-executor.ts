@@ -1,5 +1,7 @@
 import "server-only";
 
+import { isDeepStrictEqual } from "node:util";
+
 // The S5 pending-call RESUME EXECUTOR (cinatra#2020 design §4.2, PR-4) — the
 // ONLY component that ever executes a parked destructive call. The chat server
 // action (`packages/chat/src/pending-call-actions.ts`) authenticates the live
@@ -828,8 +830,9 @@ export type RunToolCallRelease =
  * run must be running again under the attempt that made the call. The caller has checked that `decidedBy` may decide.
  *
  * The call is taken with one conditional write before anything else can happen, so of two releases at the same time
- * one runs. A call that was taken is never put back: when the tool's registration changed since the hold, when the
- * boundary refuses, or when the process ends in the middle, it ends as failed.
+ * one runs. A call that was taken is never put back: when the run or the person's rights changed while it was taken,
+ * when the tool's registration changed since the hold, when the boundary refuses, or when the process ends in the
+ * middle, it ends as failed.
  */
 export async function releaseRunToolCall(
   input: { pendingCallId: string; runId: string; orgId: string; decidedBy: string },
@@ -878,8 +881,21 @@ export async function releaseRunToolCall(
   if (!args) return failed("args_missing", true);
 
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  // Taking the call can wait for its row, and a right can end meanwhile. So the frame is built once more, after
+  // that wait: the tool runs in this one, and only when nothing in it changed. The write authority is
+  // made new each time, so it is not compared; the new one is used.
+  let current: typeof frame | null;
+  try {
+    current = await buildFrame(taken);
+  } catch (err) {
+    return failed("error", true, err);
+  }
+  if (!current || !isDeepStrictEqual({ ...current, orgWriteAuthority: null }, { ...frame, orgWriteAuthority: null })) {
+    return failed("run_frame_changed", true);
+  }
+  const runFrame = current;
   const ran = await runReleasedOnce(d, { pendingCallId: taken.id, toolName: taken.toolName, args, runId: input.runId },
-    () => mcpRequestContextStorage.run(frame, () => call(taken.toolName, args, (current) => {
+    () => mcpRequestContextStorage.run(runFrame, () => call(taken.toolName, args, (current) => {
       const { kind, packageName, version, name } = current.owner;
       if (computeOutwardTargetFingerprint({ kind, packageName, version, name }) !== taken.targetFingerprint) return "target_changed";
       return computeRunToolFingerprint({ name: taken.toolName, inputSchema: current.inputSchema, markings: current.markings,

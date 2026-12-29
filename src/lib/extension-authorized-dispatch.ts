@@ -82,12 +82,16 @@ export async function dispatchAuthorizedExtensionPrimitive(
   // archive, a failed reload) or a replacement between the authorization and
   // this call removed it from the registry, and its code must not run then.
   // Compared by object, never by name and version, and nothing else is run.
-  if (!listExtensionMcpTools().includes(tool)) {
+  // Asked here and once more right before the handler runs: the lookup of the
+  // edge in between waits, and the registration can go meanwhile.
+  const assertServed = () => {
+    if (listExtensionMcpTools().includes(tool)) return;
     throw new Error(
       `[mcp] "${target.name}" of ${target.packageName}@${target.version} is no longer the registered ` +
         "default; refusing rather than running a registration that was torn down or replaced",
     );
-  }
+  };
+  assertServed();
   // THE DEFAULT CAN MOVE UNDER ITS OWN NAME (codex round-2 #1). The authorized
   // registration's own resolved version must still be the authorized version
   // (a defensive check: the target was stamped from this object).
@@ -100,7 +104,7 @@ export async function dispatchAuthorizedExtensionPrimitive(
         "across versions",
     );
   }
-  const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool }, input);
+  const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool, assertServed }, input);
   return wrapExtensionToolResult(raw);
 }
 

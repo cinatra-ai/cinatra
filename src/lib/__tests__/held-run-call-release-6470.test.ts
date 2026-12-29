@@ -27,6 +27,7 @@ const h = vi.hoisted(() => {
     tools: new Map<string, unknown>(),
     sourceIsCurrent: true,
     onSourceRead: null as null | (() => void),
+    onRunRead: null as null | (() => void),
     limit: { kind: "undeclared" } as { kind: string; tools?: string[] },
     consumeDecision: vi.fn(),
   };
@@ -45,7 +46,10 @@ vi.mock("@cinatra-ai/agents/store", () => ({
 
 // The run is bound to no version of an extension: the default one serves it.
 vi.mock("@cinatra-ai/agents", () => ({
-  readAgentRunById: async (id: string) => ({ id, orgId: "org-1", templateId: "t-1", dependentInstallId: null }),
+  readAgentRunById: async (id: string) => {
+    h.onRunRead?.();
+    return { id, orgId: "org-1", templateId: "t-1", dependentInstallId: null };
+  },
   readAgentTemplateById: async () => null,
 }));
 
@@ -85,14 +89,14 @@ function register(name: string, over: Partial<Registration> = {}) {
 }
 
 /** Register the tool as an extension's: `handler` is the extension's own, which the authorized dispatch runs. */
-function registerExtensionTool(answer: unknown, loaded = true) {
+function registerExtensionTool(answer: unknown, loaded = true, outward: unknown = { subject: null }) {
   const loadedIdentity = loaded
     ? recordLoadedExtensionIdentity({ packageName: "@example-org/mail", version: "1.0.0", installId: "install-1", digest: "d-1" }) : null;
   const tool = { name: SEND, packageName: "@example-org/mail", resolvedVersion: "1.0.0", loadedIdentity, handler: async (input: unknown) => {
     calls.push({ input, frame: mcpRequestContextStorage.getStore() });
     return answer;
   } };
-  register(SEND);
+  register(SEND, { outward });
   const entry = h.tools.get(SEND) as { planned: Record<string, unknown> };
   h.tools.set(SEND, { ...entry, planned: { ...entry.planned, ownerPackage: tool.packageName,
     dispatchTarget: { kind: "extension-default", packageName: tool.packageName, version: "1.0.0", name: SEND, registration: tool, loadedIdentity } } });
@@ -144,6 +148,7 @@ beforeEach(async () => {
   h.tools.clear();
   h.sourceIsCurrent = true;
   h.onSourceRead = null;
+  h.onRunRead = null;
   h.limit = { kind: "undeclared" };
   audit.mockClear();
   h.consumeDecision.mockReset().mockRejectedValue(new h.RunStepToolPolicyRefusal("action_person_decision_missing"));
@@ -232,6 +237,28 @@ describe("a held call of an extension's tool", () => {
     expect(calls).toEqual([]);
   });
 
+  it.each<[string, boolean, object]>([
+    ["is refused without a", false, { outcome: "failed", failureCode: "action_loaded_identity_missing_or_stale", refused: true }],
+    ["runs with the", true, { outcome: "executed", result: { sent: true } }],
+  ])("that does not say it acts outward %s proof of its loaded files", async (_name, loaded, outcome) => {
+    registerExtensionTool({ sent: true }, loaded, null);
+    await hold();
+    expect(await release()).toEqual(outcome);
+    expect(calls).toHaveLength(loaded ? 1 : 0);
+  });
+
+  it("does not run when the extension is taken away during the last lookup before its handler", async () => {
+    const listed = registerExtensionTool({ sent: true });
+    await hold();
+    let looked = 0;
+    // The source is read after the registration was compared, so the next reading of the run is that last lookup.
+    h.onSourceRead = () => { h.onRunRead = () => { looked += 1; listed.length = 0; }; };
+    const buildRunFrame = async () => frame({ delegatedActor: { delegation: "agent_run", runId: "run-1" } as never });
+    expect(await release({ buildRunFrame })).toMatchObject({ outcome: "failed", failureCode: "error" });
+    expect(looked).toBe(1);
+    expect(calls).toEqual([]);
+  });
+
   it("does not run when the extension is taken away right before", async () => {
     const listed = registerExtensionTool({ sent: true });
     await hold();
@@ -290,6 +317,32 @@ describe("a call that may not be released now", () => {
     expect(await release({ buildRunFrame: async () => null })).toEqual({ outcome: "not_released", reason: "run_not_running" });
     expect(row.status).toBe("pending");
     expect((await release()).outcome).toBe("executed");
+  });
+
+  it.each<[string, McpRequestContext | null]>([
+    ["the run or the person's place in the organization ended", null],
+    ["the person has another role in the organization", frame({ orgRole: "member" })],
+    ["the person has another role on the instance", frame({ platformRole: "platform_admin" })],
+    ["the run has another scope", frame({ oboCeiling: [{ level: "project", id: "p-2" }] as never })],
+  ])("is refused when %s while the call was taken", async (_name, second) => {
+    const buildRunFrame = vi.fn().mockResolvedValueOnce(frame()).mockResolvedValueOnce(second);
+    expect(await release({ buildRunFrame })).toEqual({ outcome: "failed", failureCode: "run_frame_changed", refused: true });
+    expect(row).toMatchObject({ status: "failed", failureCode: "run_frame_changed" });
+    expect(calls).toEqual([]);
+  });
+
+  it("is refused when the frame cannot be read again", async () => {
+    const buildRunFrame = vi.fn().mockResolvedValueOnce(frame()).mockRejectedValueOnce(new Error("database down"));
+    expect(await release({ buildRunFrame })).toMatchObject({ outcome: "failed", failureCode: "error", refused: true });
+    expect(row.status).toBe("failed");
+    expect(calls).toEqual([]);
+  });
+
+  it("runs with the write authority made after the call was taken", async () => {
+    const [before, after] = [{ orgId: "org-1", made: 1 }, { orgId: "org-1", made: 2 }] as never[];
+    const buildRunFrame = vi.fn().mockResolvedValueOnce(frame({ orgWriteAuthority: before })).mockResolvedValueOnce(frame({ orgWriteAuthority: after }));
+    expect((await release({ buildRunFrame })).outcome).toBe("executed");
+    expect(calls[0]!.frame!.orgWriteAuthority).toBe(after);
   });
 
   it("goes on waiting when no door to the tools was passed in", async () => {

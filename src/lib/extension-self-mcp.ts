@@ -558,7 +558,9 @@ async function registrationForRun(captured: CapturedHostPrimitive): Promise<RunT
  *      runs below, so no other registration can come between;
  *   2. the call's source is the run's and still current, and its step may call the tool
  *      (`prepareDeclaredRunToolArguments`);
- *   3. the MCP boundary, which lets the call through on its single-use release only.
+ *   3. the MCP boundary, which lets the call through on its single-use release only. A held call is always decided
+ *      there as one that acts outward, also when its registration does not say so: that way the proof of an
+ *      extension's loaded files is asked of every held call.
  * An error after that, of the tool or of its dispatch, is thrown.
  */
 export async function callHeldRunPrimitive(
@@ -588,7 +590,7 @@ export async function callHeldRunPrimitive(
     return refused(runActionRefusalClassCode(err) ?? "action_admission_unavailable");
   }
   const decision = await enforceMcpBoundary({ primitiveName, ctx, delegatedRestricted: false,
-    declaresOutward: declaredOutward !== null, dispatchTarget: owner, outwardOwner: owner,
+    declaresOutward: true, dispatchTarget: owner, outwardOwner: owner,
     outwardSubject: declaredOutward?.subject ?? null, toolArguments: prepared });
   if (!decision.allowed) {
     const guarded = `${RECORDED_DECISION_REQUIRED_REASON}:`;

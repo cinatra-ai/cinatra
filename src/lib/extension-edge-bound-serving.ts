@@ -658,6 +658,8 @@ export async function dispatchPlannedExtensionMcpTool(
     | {
         expected: "default";
         tool: { packageName: string; name: string; handler: (input: unknown) => unknown | Promise<unknown> };
+        /** Asked right before the handler runs, after the lookup of the edge: throws when it may not run any more. */
+        assertServed?: () => void;
       }
     | {
         expected: "versioned";
@@ -692,6 +694,7 @@ export async function dispatchPlannedExtensionMcpTool(
           `versions (retry re-plans against the current edges)`,
       );
     }
+    planned.assertServed?.();
     return globalHandler!(input);
   }
   if (decision.kind !== "versioned" || decision.version !== planned.version) {

@@ -50,9 +50,26 @@ const door = (registration: object = REGISTRATION) => {
   };
   return { reached, call };
 };
-const release = (held: { id: string; runId: string }, call: unknown, over: { runId?: string } = {}) =>
+const release = (held: { id: string; runId: string }, call: unknown, over: { runId?: string } = {}, deps: object = {}) =>
   executor.releaseRunToolCall({ pendingCallId: held.id, runId: held.runId, orgId: ORG, decidedBy: "person-1", ...over },
-    { callHeldRunPrimitive: call, buildRunFrame: async () => ({ runId: held.runId, orgId: ORG, userId: "user-1" }), audit: async () => {} } as never);
+    { callHeldRunPrimitive: call, buildRunFrame: async () => ({ runId: held.runId, orgId: ORG, userId: "user-1" }), audit: async () => {}, ...deps } as never);
+/** Wait until so many releases wait for the row `admin` holds, then let them go. */
+async function whenWaiting(count: number, then: () => void = () => {}) {
+  const watcher = new Client({ connectionString: DB_URL });
+  await watcher.connect();
+  try {
+    await vi.waitFor(async () => {
+      const { rows } = await watcher.query(
+        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%SET status = ''executing''%' AND query LIKE $1`,
+        [`%${TEST_SCHEMA}%`]);
+      expect(rows[0].n).toBe(count);
+    }, { timeout: 20_000, interval: 50 });
+    then();
+  } finally {
+    await admin.query("COMMIT");
+    await watcher.end();
+  }
+}
 const row = async (id: string) => (await admin.query(`SELECT status, args, decided_by, failure_code, executed_at FROM ${HOLDS} WHERE id = $1`, [id])).rows[0];
 
 beforeAll(async () => {
@@ -95,21 +112,23 @@ describe.skipIf(!HAS_DB)("the release of a held call of a run", () => {
     await admin.query("BEGIN");
     await admin.query(`SELECT 1 FROM ${HOLDS} WHERE id = $1 FOR UPDATE`, [held.id]);
     const both = Promise.all([release(held, call), release(held, call)]);
-    const watcher = new Client({ connectionString: DB_URL });
-    await watcher.connect();
-    try {
-      await vi.waitFor(async () => {
-        const { rows } = await watcher.query(
-          `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%SET status = ''executing''%' AND query LIKE $1`,
-          [`%${TEST_SCHEMA}%`]);
-        expect(rows[0].n).toBe(2);
-      }, { timeout: 20_000, interval: 50 });
-    } finally {
-      await admin.query("COMMIT");
-      await watcher.end();
-    }
+    await whenWaiting(2);
     expect((await both).map((r) => r.outcome).sort()).toEqual(["already_decided", "executed"]);
     expect(reached).toHaveBeenCalledTimes(1);
+  }, 40_000);
+
+  it("is refused when the person's place in the organization ends while the release waits for the row", async () => {
+    const held = await hold();
+    const { reached, call } = door();
+    let member = true;
+    const buildRunFrame = async () => (member ? { runId: held.runId, orgId: ORG, userId: "user-1" } : null);
+    await admin.query("BEGIN");
+    await admin.query(`SELECT 1 FROM ${HOLDS} WHERE id = $1 FOR UPDATE`, [held.id]);
+    const waiting = release(held, call, {}, { buildRunFrame });
+    await whenWaiting(1, () => { member = false; });
+    expect(await waiting).toEqual({ outcome: "failed", failureCode: "run_frame_changed", refused: true });
+    expect(await row(held.id)).toMatchObject({ status: "failed", args: null, failure_code: "run_frame_changed", executed_at: null });
+    expect(reached).not.toHaveBeenCalled();
   }, 40_000);
 
   it("is refused for good when the registration changed since the hold", async () => {

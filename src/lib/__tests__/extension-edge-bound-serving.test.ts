@@ -818,6 +818,16 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     expect(out).toEqual({ served: "global" });
   });
 
+  it("planned DEFAULT that may not run any more after the lookup: its handler does not run", async () => {
+    const outcome = await dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool, assertServed: () => { throw new Error("gone"); } },
+      {},
+      depsWith({ edges: false }),
+    ).catch((err: Error) => err.message);
+    expect(outcome).toBe("gone");
+    expect(globalHandler).not.toHaveBeenCalled();
+  });
+
   it("planned DEFAULT + decision flips to versioned → EDGE_BOUND_PLAN_DRIFT (never crosses schemas)", async () => {
     await expect(
       dispatchPlannedExtensionMcpTool({ expected: "default", tool: defaultTool }, {}, depsWith({})),
