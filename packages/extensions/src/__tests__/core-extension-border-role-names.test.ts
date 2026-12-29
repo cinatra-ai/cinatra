@@ -26,12 +26,14 @@ const ROOT = path.join(__dirname, "..", "..", "..", "..");
 const load = (...parts: string[]) => import(/* @vite-ignore */ pathToFileURL(path.join(ROOT, "scripts", "ci", ...parts)).href);
 const gate = (await load("core-extension-border-gate.mjs")) as Gate;
 const RULE = "role-named-after-pack";
+/** The same name written as a value; the cases mark its findings with `[value]`. */
+const VALUE_RULE = "role-value-named-after-pack";
 const FILE = "src/lib/roles.ts";
 const PACKS = ["maple-notes-agent", "reed-agent", "harbor-chart-artifact", "quill-mail-connector", "form-birch-agent", "birch-form-agent", "skill-fern-draft-skill"];
 const NOTES = "agent-maple-notes (@example-org/maple-notes-agent)";
 
 beforeEach(() => {
-  expect(gate.KNOWN_RULES.has(RULE), `the gate has the rule ${RULE}`).toBe(true);
+  for (const rule of [RULE, VALUE_RULE]) expect(gate.KNOWN_RULES.has(rule), `the gate has the rule ${rule}`).toBe(true);
 });
 
 /** What the gate reports over a tree that holds `files`, with `entries` recorded. */
@@ -59,7 +61,7 @@ function scan(files: Record<string, string>, entries: Entry[] = []) {
       declaredTypeIds: new Map(),
       singleFamilyKinds: new Map(),
     });
-    const ours = (list: Finding[]) => list.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`);
+    const ours = (list: Finding[]) => list.filter((f) => [RULE, VALUE_RULE].includes(f.rule)).map((f) => `${f.file}:${f.line} ${f.detail}${f.rule === VALUE_RULE ? " [value]" : ""}`);
     return { findings: ours(findings), violations: ours(violations), stale };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -69,7 +71,7 @@ function scan(files: Record<string, string>, entries: Entry[] = []) {
 const found = (text: string) => scan({ [FILE]: text }).findings.map((f) => f.slice(`${FILE}:`.length));
 
 describe("where a role is read", () => {
-  it.each(["KnownAgentRole", "OptionalExtensionRole", "ReviewFindingSource", "ReviewLaneSource"])("in the type %s", (type) => {
+  it.each(["KnownAgentRole", "OptionalExtensionRole", "CoreFindingSource", "ReviewFindingSource", "ReviewLaneSource"])("in the type %s", (type) => {
     expect(found(`export type ${type} = "agent-maple-notes";`)).toEqual([`1 ${NOTES}`]);
     expect(found(`type ${type} =\n  | "rule-check"\n  | ("agent-maple-notes" | "other")\n  | \`agent-\${string}\`;`)).toEqual([`3 ${NOTES}`]);
   });
@@ -78,6 +80,24 @@ describe("where a role is read", () => {
     for (const call of [`${name}("agent-maple-notes")`, `${name}?.("agent-maple-notes")`, `roles.${name}('agent-maple-notes', more)`, `(roles as Roles).${name}!(\`agent-maple-notes\`)`, `${name}(("agent-maple-notes" as Role)!)`, `${name}(<Role>"agent-maple-notes" satisfies Role)`]) {
       expect(found(`const a =\n  ${call};`), call).toEqual([`2 ${NOTES}`]);
     }
+  });
+
+  it("in the second argument of restampLaneSource", () => {
+    expect(found('restampLaneSource(findings, "agent-maple-notes");\nlanes.restampLaneSource("agent-reed", more);')).toEqual([`1 ${NOTES} [value]`]);
+  });
+
+  it.each(["MADE_UP_ROLES", "MADE_UP_SOURCES", "ROLES", "SOURCES"])("in the list that %s holds", (name) => {
+    for (const list of ['["other",\n"agent-maple-notes"] as const', 'new Set(["other",\n"agent-maple-notes"])', 'new Set<Source>(["other",\n("agent-maple-notes" as Source)])', 'Object.freeze(["other",\n`agent-maple-notes`])', 'Object.freeze(new Set(["other",\n"agent-maple-notes"]))', '(["other",\n"agent-maple-notes"] satisfies Role[])']) {
+      expect(found(`export const ${name}: Roles = ${list};`), list).toEqual([`2 ${NOTES} [value]`]);
+    }
+  });
+
+  it("in the list of a property producedTypes", () => {
+    expect(found('const a = {\n  producedTypes: ["agent-maple-notes"],\n  "producedTypes": new Set(["agent-reed"]),\n};')).toEqual([`2 ${NOTES} [value]`, "3 agent-reed (@example-org/reed-agent) [value]"]);
+  });
+
+  it("in a property source", () => {
+    expect(found('add({ source: "agent-maple-notes" });\nadd({ "source": (`agent-reed` as Source) });')).toEqual([`1 ${NOTES} [value]`, "2 agent-reed (@example-org/reed-agent) [value]"]);
   });
 
   it("each place of a file, and in a workspace package", () => {
@@ -100,6 +120,12 @@ describe("where a role is read", () => {
     ["a joined string", 'requireAgentRole("agent-" + "maple-notes");'],
     ["a template with a substitution", "requireAgentRole(`agent-maple-notes${more}`);"],
     ["a plain value", 'const source = "agent-maple-notes";'],
+    ["a variable with another name", 'const MADE_UP = ["agent-maple-notes"], MY_ROLESET = ["agent-maple-notes"], MY_PAROLES = ["agent-maple-notes"];'],
+    ["a member of such a list that is no plain string", 'const MADE_UP_ROLES = [OTHER, ["agent-maple-notes"], `agent-maple-notes${more}`, "agent-" + "maple-notes"];'],
+    ["such a variable that holds no list", 'let MADE_UP_ROLES; const A_ROLES = new Map(["agent-maple-notes"]), B_ROLES = make(["agent-maple-notes"]), C_ROLES = new Set();'],
+    ["another property", 'const a = { origin: "agent-maple-notes", types: ["agent-maple-notes"] };'],
+    ["a source with a fallback", 'const a = { source: given ?? "agent-maple-notes" };'],
+    ["a source under a name in brackets", 'const a = { [source]: "agent-maple-notes" };'],
     ["a comment", '// requireAgentRole("agent-maple-notes")'],
   ])("not in %s", (_, line) => {
     // The role below shows that the same file is read.
@@ -158,8 +184,8 @@ describe("the recorded places", () => {
       return scanRoleNames(gate.parseSource(file, readFileSync(abs, "utf8")), { packs: pinnedPacks, occurrenceDetail: gate.occurrenceDetail });
     });
     const ledger = JSON.parse(readFileSync(path.join(ROOT, "scripts", "ci", "core-extension-border-baseline.json"), "utf8")) as { entries: Entry[] };
-    const entries = ledger.entries.filter((e) => e.rule === RULE);
-    expect(places.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${RULE}::${e.key}`).sort());
+    const entries = ledger.entries.filter((e) => [RULE, VALUE_RULE].includes(e.rule));
+    expect(places.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${e.rule}::${e.key}`).sort());
     for (const entry of entries) expect(entry.reason, entry.key).toMatch(/cinatra#\d+ /);
   }, 180_000);
 });

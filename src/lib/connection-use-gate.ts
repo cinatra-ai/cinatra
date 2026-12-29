@@ -554,7 +554,7 @@ async function settleConnectionUse(input: {
   // can fetch after a deny that wasn't audited first.
   await logDeniedAuditEventStrictWithCooldown({
     ...auditBase,
-    ...(forCall ? { deniedCooldown: refusalCooldown(identity.id, decision.reason, forCall.organizationId) } : {}),
+    ...(forCall ? { deniedCooldown: refusalCooldown(runId, identity.id, decision.reason, forCall.organizationId) } : {}),
   });
 
   if (decision.reason === "no_actor") {
@@ -610,11 +610,11 @@ export type ConnectionCall = {
 };
 
 /**
- * One process records the same refusal again only after a minute. Refusals at
- * the same moment can each leave a record.
+ * One process records the same refusal again only after a minute, and the refusal
+ * of another run always. Refusals at the same moment can each leave a record.
  */
-function refusalCooldown(...parts: Array<string | null>) {
-  return { discriminator: JSON.stringify(parts) };
+function refusalCooldown(runId: string | undefined, ...parts: Array<string | null>) {
+  return { discriminator: JSON.stringify([runId ?? null, ...parts]) };
 }
 
 /**
@@ -698,7 +698,7 @@ export async function refuseConnectionForCall(input: {
     operation: "use",
     runId: call.runId,
     metadata: { connectorKey, source, registrationId, connectionId, reason },
-    deniedCooldown: refusalCooldown(connectorKey, registrationId, connectionId, reason, call.organizationId),
+    deniedCooldown: refusalCooldown(call.runId, connectorKey, registrationId, connectionId, reason, call.organizationId),
   });
   if (!call.userId || !call.organizationId) throw connectionCallMissing();
   throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message });

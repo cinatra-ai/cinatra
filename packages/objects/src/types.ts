@@ -311,6 +311,13 @@ export type ObjectTypeDefinition<T = unknown> = {
    */
   identityKey?: (data: T) => string | null;
   /**
+   * The identity key is compared exactly as it is: two keys that differ only by
+   * their case or by outer spaces are two records. Set for the identity that a
+   * claim declares, whose values may be ids of an outside system. Absent: the key
+   * is compared trimmed and in lower case.
+   */
+  identityKeyIsExact?: true;
+  /**
    * Per-type CRUD policy consumed by the agent-output dispatcher
    * (`./automap/dispatcher.ts`). Declares what to do when the dispatcher
    * observes an output: on-match (update / merge / skip), on-no-match

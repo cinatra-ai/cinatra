@@ -105,8 +105,10 @@ import type { ExtensionHostContext } from "./host-context";
  *   the text, image and file parts of an answer for a model (cinatra#7742).
  * 2.24.0: added the optional `coreRecord` on an `objectTypes` claim of an
  *   artifact manifest: the kind of core record the rows of the type stand for
- *   (cinatra#8061). Older hosts refuse the field. */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.24.0" as const;
+ *   (cinatra#8061). Older hosts refuse the field.
+ * 2.25.0: added optional `settings` and `secrets` ports to
+ *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.25.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
