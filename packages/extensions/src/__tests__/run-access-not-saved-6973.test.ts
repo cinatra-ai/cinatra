@@ -21,7 +21,8 @@ let failReadBack = false;
 let writeAttempted = false;
 let runGone = false;
 let runPolicy: AgentAuthPolicy | null = null;
-let target: { id: string }[] = [];
+type Account = { id: string; userType: string | null };
+let accounts: Account[] = [];
 const stored = new Map<string, AgentAuthPolicy | true>();
 const membership = "run:friend";
 
@@ -38,11 +39,21 @@ vi.mock("@/lib/auth-session", () => ({
   getActorContext: async () => ({ principalType: "HumanUser", principalId: actor, platformRole: "member" }),
   requireAuthSession: vi.fn(),
 }));
+// The condition of the account query is applied to `accounts`.
+vi.mock("drizzle-orm", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  and: (...all: ((account: Account) => boolean)[]) => (account: Account) => all.every((holds) => holds(account)),
+  or: (...any: ((account: Account) => boolean)[]) => (account: Account) => any.some((holds) => holds(account)),
+  eq: (field: keyof Account, value: string) => (account: Account) => account[field] === value,
+  isNull: (field: keyof Account) => (account: Account) => account[field] === null,
+}));
 vi.mock("@/lib/better-auth-db", () => ({
   betterAuthDb: {
-    select: () => ({ from: () => ({ where: () => ({ limit: async () => target }) }) }),
+    select: () => ({
+      from: () => ({ where: (holds: (account: Account) => boolean) => ({ limit: async () => accounts.filter(holds) }) }),
+    }),
   },
-  betterAuthUsers: {},
+  betterAuthUsers: { id: "id", userType: "userType" },
 }));
 vi.mock("@/lib/database", () => ({
   getPostgresConnectionString: () => "postgres://test",
@@ -98,7 +109,7 @@ beforeEach(() => {
   fail = outcomeOpen = false;
   loseReply = failReadBack = writeAttempted = runGone = false;
   runPolicy = null;
-  target = [{ id: friend }];
+  accounts = [{ id: friend, userType: "human" }, { id: "someone", userType: "human" }];
   stored.clear();
   stored.set("template", policy("workspace"));
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -222,9 +233,17 @@ it("a run of an agent that is open only to its owner takes no one, with sharing 
 
 // red-first-pin: only an existing human account can be added to a run
 it("only an existing human account can be added to a run", async () => {
-  target = [];
-  expect(await add()).toEqual({ ok: false, error: "user_not_found" });
+  const refused = { ok: false, error: "user_not_found" };
+  const someone = { id: "someone", userType: "human" };
+  accounts = [someone, { id: friend, userType: "assistant" }];
+  expect(await add()).toEqual(refused);
+  accounts = [someone];
+  expect(await add()).toEqual(refused);
+  expect(writeAttempted).toBe(false);
   expect(stored.has(membership)).toBe(false);
+  // An account without a type is a human one.
+  accounts = [{ id: friend, userType: null }];
+  expect(await add()).toEqual({ ok: true });
 });
 
 // red-first-pin: refuses missing or owner-only parent access and unauthorized edits
