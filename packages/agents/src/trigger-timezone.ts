@@ -45,8 +45,8 @@ export const COMBOBOX_OPTION_THRESHOLD = 8;
 export const TIMEZONE_PLACEHOLDER = "Select a time zone";
 
 /**
- * What the render says instead of degrading in silence. When the current zone is no zone
- * either, the list below it is empty: nothing that can be picked is left.
+ * What the render says instead of degrading in silence. The list below it has
+ * the current zone, when it is one, and UTC.
  */
 export const TIMEZONE_DEGRADED_NOTE =
   "This browser did not offer its time-zone list. Only the current zone is available.";
@@ -82,8 +82,9 @@ export function resolveTimezoneField(input: {
   supported: readonly string[] | null;
 }): TimezoneFieldResolution {
   const value = firstNonBlank(input.bound, input.browserTimezone, TIMEZONE_FALLBACK);
-  const offered = Array.isArray(input.supported) ? input.supported : [];
-  const degraded = input.supported === null || offered.length === 0;
+  const degraded = !input.supported?.length;
+  // Without a list UTC is still offered, so a word that is no zone can be put right.
+  const offered = degraded ? [TIMEZONE_FALLBACK] : input.supported!;
 
   // The value joins the list rather than the list being trusted to hold it:
   // that is the invariant, stated as construction rather than as a check. A

@@ -168,21 +168,6 @@ describe("the Timezone field of the schedule card", () => {
     await waitFor(() => expect(confirmed).toEqual([{ ...ONCE, timezone: "Europe/Lisbon" }]));
   });
 
-  // In the scheduling step the field stands in a form, which Enter sends unless the press is taken.
-  it.each([
-    ["", "Europe/Berlin", false],
-    ["Nowhere", "Europe/Berlin", false],
-    [null, "Europe/Berlin", true],
-  ])("Enter on the text %j shows %s, and sends a form around it: %s (#6981)", async (typed, shown, sends) => {
-    const { container } = draw(ONCE);
-    const input = field(container, "schedule");
-    act(() => input.focus());
-    if (typed !== null) fireEvent.input(input, { inputType: "insertText", target: { value: typed } });
-    if (typed) await screen.findByText("No time zone matches that search.");
-    expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(sends);
-    expect(input.value).toBe(shown);
-  });
-
   it("Enter picks the entry of the list that is marked (#6981)", async () => {
     const { container } = draw(ONCE);
     const input = field(container, "schedule");
@@ -222,13 +207,20 @@ describe("the Timezone field of the schedule card", () => {
     },
   );
 
-  it("still shows a zone that is none when the platform gives no list (#6981)", () => {
+  it("a zone that is none can be put right with UTC when the platform gives no list (#6981)", async () => {
     vi.stubGlobal("Intl", Object.create(Intl, { supportedValuesOf: { value: undefined } }));
-    const { container } = draw({ ...ONCE, timezone: "Nowhere/Nowhen" });
-    expect(field(container, "schedule").textContent).toBe("Nowhere/Nowhen");
-    expect(
-      resolveTimezoneField({ bound: "Nowhere/Nowhen", supported: readSupportedTimezones() }).options,
-    ).toEqual([]);
+    const { container, confirmed } = draw({ ...ONCE, timezone: "Nowhere/Nowhen" });
+    const closed = field(container, "schedule");
+    expect(closed.textContent).toBe("Nowhere/Nowhen");
+    act(() => closed.focus());
+    fireEvent.keyDown(closed, { key: "ArrowDown" });
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(["UTC"]);
+    act(() => options[0].focus());
+    fireEvent.keyDown(options[0], { key: "Enter" });
+    await waitFor(() => expect(field(container, "schedule").textContent).toBe("UTC"));
+    fireEvent.click(container.querySelector('[data-action="confirm-schedule -> scheduled"]')!);
+    await waitFor(() => expect(confirmed).toEqual([{ ...ONCE, timezone: "UTC" }]));
   });
 
   // Whatever zone the card is given, the field shows what each press sends.

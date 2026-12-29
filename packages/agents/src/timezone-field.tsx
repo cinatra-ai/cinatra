@@ -70,8 +70,6 @@ export function TimezoneField({
   /** The control's name, where no Label points at its id. */
   label?: string;
 }) {
-  const named = { id, "data-field": dataField, "aria-label": label };
-
   // The search text, which follows the zone whenever that changes.
   const [text, setText] = useState(field.value);
   const [textZone, setTextZone] = useState(field.value);
@@ -117,7 +115,9 @@ export function TimezoneField({
           }}
         >
           <ComboboxInput
-            {...named}
+            id={id}
+            data-field={dataField}
+            aria-label={label}
             disabled={disabled}
             onBlur={onBlur}
             onKeyDown={onKeyDown}
@@ -137,7 +137,7 @@ export function TimezoneField({
         </Combobox>
       ) : (
         <Select disabled={disabled} value={field.value} onValueChange={onValueChange}>
-          <SelectTrigger {...named} className={className}>
+          <SelectTrigger id={id} data-field={dataField} aria-label={label} className={className}>
             {/* Its own text, so a value that is not offered is still shown. */}
             <SelectValue placeholder={TIMEZONE_PLACEHOLDER}>{field.value}</SelectValue>
           </SelectTrigger>
