@@ -980,6 +980,8 @@ function writeConnectorConfigForConnector(connectorId: string, value: unknown): 
 /** The answer of a change, taken as plain data. A change that waits for something answers no settings. */
 function settingsAnswer(answer: unknown): Record<string, unknown> {
   const isLater = typeof (answer as { then?: unknown } | null | undefined)?.then === "function";
+  // The caller gets the error below; a promise that fails later must not end the server.
+  if (answer instanceof Promise) answer.catch(() => undefined);
   const text = isLater ? undefined : JSON.stringify(answer);
   const settings: unknown = text === undefined ? null : JSON.parse(text);
   if (typeof settings !== "object" || settings === null || Array.isArray(settings)) {

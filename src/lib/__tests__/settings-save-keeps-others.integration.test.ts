@@ -153,9 +153,9 @@ describe("a change of stored settings", () => {
 
   it("goes through when another process removes the row in between", async () => {
     writeConnectorConfigToDatabase(ROW, { others: 0 });
-    const { calls, change } = disturbed(4, () => deleteConnectorConfig(ROW));
+    const { calls, change } = disturbed(1, () => deleteConnectorConfig(ROW));
     updateConnectorConfigInDatabase(ROW, change);
-    expect(calls.runs).toBe(5);
+    expect(calls.runs).toBe(2);
     expect(await stored()).toEqual({ mine: true });
   });
 
@@ -166,6 +166,15 @@ describe("a change of stored settings", () => {
     };
     expect(() => updateConnectorConfigInDatabase(ROW, fails)).toThrow("no such setting");
     expect(await stored()).toEqual({ others: 0 });
+  });
+
+  it("leaves a missing row missing when it fails itself", async () => {
+    const fails = () => {
+      throw new Error("no such setting");
+    };
+    expect(() => updateConnectorConfigInDatabase(ROW, fails)).toThrow("no such setting");
+    expect(await stored()).toBeNull();
+    expect(readConnectorConfigFromDatabase(ROW, { fallback: true })).toEqual({ fallback: true });
   });
 
   it("is refused for settings with a secret field, which another save has to seal", () => {

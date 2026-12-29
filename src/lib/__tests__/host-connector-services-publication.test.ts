@@ -477,6 +477,24 @@ describe("host connector-config service (update member)", () => {
     expect(dbRows["example"]).toEqual({ model: "a" });
   });
 
+  it("handles a promise that fails later, and saves nothing", async () => {
+    dbRows["example"] = { model: "a" };
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      const fails = async () => {
+        throw new Error("too late");
+      };
+      expect(() => update("example", fails)).toThrow("settings");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off("unhandledRejection", note);
+    }
+    expect(unhandled).toEqual([]);
+    expect(dbRows["example"]).toEqual({ model: "a" });
+  });
+
   it("takes a string as the connector id", () => {
     expect(() => update(["mcp_server"], (stored) => stored)).toThrow("string as the connector id");
   });
