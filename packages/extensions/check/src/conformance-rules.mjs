@@ -38,6 +38,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
+import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -316,13 +317,22 @@ export const RULE_DAYS = Object.freeze({
     "connector.starts-agent",
   ],
   "2026-12-27": [
+    "assistant.chat-manifest-field",
+    "assistant.chat-port",
+    "assistant.chat-provider",
     "manifest.sdk-copy-in-package",
   ],
   "2026-12-28": [
     "manifest.agent-llm-requirements-malformed",
     "manifest.connector-settings-owner-advisory",
+    "manifest.file-name-case",
     "manifest.logo-not-shown",
     "manifest.logo-too-large",
+  ],
+  "2026-12-29": [
+    "connector.undeclared-skill",
+    "flow.catch-node-or-reserved-name",
+    "flow.environment-placeholder",
   ],
 });
 
@@ -338,7 +348,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner", "signInMethods"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -418,6 +428,15 @@ export function connectorConnectionProblems(declaration, ownName) {
       : typeof owner === "string" && owners.includes(owner);
     if (!valid) {
       problems.push(`cinatra.settingsOwner must be "person", "organization" or "installation", or a list of at least two distinct values from these three, but the declared value is ${JSON.stringify(owner)}.`);
+    }
+  }
+  // Only install asks whether the sign-in library knows each id.
+  if (has("signInMethods")) {
+    const methods = declaration.signInMethods;
+    if (!Array.isArray(methods) || methods.length === 0 || !Array.from(methods).every((id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]*$/.test(id))) {
+      problems.push(`cinatra.signInMethods must be a non-empty list of sign-in method ids in lower-case letters, digits and hyphens, starting with a letter or digit, such as ["example"], but it is ${JSON.stringify(methods)}.`);
+    } else if (new Set(methods).size !== methods.length) {
+      problems.push(`cinatra.signInMethods must name each id once, but it is ${JSON.stringify(methods)}.`);
     }
   }
   return problems;
@@ -1138,6 +1157,8 @@ export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
  * `agent.json` and does not load it.
  */
 export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
+/** A name that differs from an expected one only in capitals; the rule stands in ./file-name-case.mjs. */
+export const FILE_NAME_RULES = Object.freeze({ fileNameCase: "manifest.file-name-case" });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
 export function holdsPath(entries, p) {
@@ -1708,6 +1729,43 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
+/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs). */
+export const AGENT_FLOW_RULES = Object.freeze({
+  "OAS-RUNTIME-017": "flow.environment-placeholder",
+  "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
+});
+
+/**
+ * What the app refuses in the flow document of an agent package (cinatra#7020),
+ * as warnings: the installation still refuses it by the same functions. A
+ * package of another kind, one without the document (an assistant) and a
+ * document that is no JSON object give nothing here; the manifest rules judge
+ * those. A finding of one component names its place as `item`.
+ * @param {any} pkg
+ * @param {readonly string[]} files
+ * @param {(rel: string) => string} readText
+ */
+export function agentFlowFindings(pkg, files, readText) {
+  if (kindOf(pkg) !== "agent") return [];
+  return AGENT_DEFINITION_PATHS.filter((rel) => files.includes(rel)).flatMap((rel) => {
+    const text = readText(rel);
+    let document;
+    try {
+      document = JSON.parse(text);
+    } catch (err) {
+      if (err instanceof SyntaxError) return [];
+      throw err;
+    }
+    if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
+    // The placeholders of the file's text and of the parsed document, as the compile reads both: a
+    // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
+    return [...environmentPlaceholderFindings([text, document], String(pkg.name)), ...authoredCatchFindings(document)].map((f) => ({
+      ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
+      severity: "advisory",
+    }));
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Five more role rules (cinatra#3828), which only core's own check read before.
 // Each has this one copy: core runs it over the pinned packs, and an extension's
@@ -1745,6 +1803,7 @@ export const MORE_ROLE_RULES = Object.freeze({
   hitlDeclaration: "roles.hitl-declaration-outside-agent",
   primitiveCopy: "roles.primitive-copy-in-agent-skill-or-workflow",
   screenFile: "roles.screen-file-in-skill-or-workflow",
+  connectorSkill: "connector.undeclared-skill",
 });
 
 // ---------------------------------------------------------------------------
@@ -2131,6 +2190,36 @@ export function hitlDeclarationFindings(pkg, files) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// cinatra#7999: a connector ships no skill it does not declare. Work that needs
+// judgement or writing is done by an agent with a skill; a connector carries a
+// call to its outside system.
+//
+// WHAT IT READS: file paths only, no file content. Every path the road gives
+// whose file name is exactly `SKILL.md`, outside `node_modules`, `__tests__` and
+// `__fixtures__`.
+// WHAT PASSES: `skills/<name>/SKILL.md` at the package root where <name> is a
+// value of `cinatra.capabilities`, the field by which core finds a skill of a
+// connector. Every other such path is refused.
+// NOT READ: whether a connector asks a model; instruction text in code or in a
+// file of another name; a `SKILL.md` inside a bundled package or a test folder.
+// ---------------------------------------------------------------------------
+
+const SKILL_NOT_READ_DIRS = new Set(["node_modules", "__tests__", "__fixtures__"]);
+
+export function connectorSkillFindings(pkg, files) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const declared = isPlainObject(pkg.cinatra.capabilities) ? Object.values(pkg.cinatra.capabilities) : [];
+  return files
+    .filter((rel) => {
+      const parts = rel.split("/");
+      if (parts.at(-1) !== "SKILL.md" || parts.some((part) => SKILL_NOT_READ_DIRS.has(part))) return false;
+      return !(parts.length === 3 && parts[0] === "skills" && declared.includes(parts[1]));
+    })
+    .sort()
+    .map((rel) => finding(MORE_ROLE_RULES.connectorSkill, rel, `this connector ships the skill ${rel}, which its manifest does not declare. A skill of a connector stands at skills/<name>/SKILL.md, and a value of cinatra.capabilities is that <name>.`));
+}
+
 /** The folder a pack keeps its own copies of the product's design primitives in. */
 export const PRIMITIVE_COPY_DIR = "src/components/ui/";
 
@@ -2156,9 +2245,120 @@ export function screenFileFindings(pkg, files) {
     .map((rel) => finding(MORE_ROLE_RULES.screenFile, rel, `a package of kind ${kindLabel(pkg)} keeps the screen file ${rel}. A skill or a workflow has no screen of its own.`));
 }
 
-/** The five rules over one package: its manifest, its regular files and their text. */
+/** The five rules and the assistant rule over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
+  return [...connectorSkillFindings(pkg, files), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#8000: an extension of one assistant brings no chat function of its own.
+//
+// What is the same for every assistant (the waiting messages, the stop, the
+// failure messages, the cards of a run) is built once, in core's chat. The rule
+// was decided without a fault before it: no pinned package breaks it.
+//
+// WHICH PACKAGE: one whose manifest declares `cinatra.llmProvider` or
+// `cinatra.widgetStream`, or whose cinatra/config.json has an `assistant` block.
+// WHAT IT REFUSES: only what can carry a chat function, the three lists below.
+// Everything else passes, so an assistant can be a mail or CRM connector too.
+//   - `cinatra.requestedHostPorts` is the whole truth about ports: the host
+//     throws on a port that is not requested.
+//   - A capability id is read in ONE FORM: the text written whole as the first
+//     argument of a call of `registerProvider` on an object,
+//     `x.registerProvider("...", ...)`, also with `?.`. Any other form passes, so
+//     it is never a wrong finding.
+// WHICH FILES: every code file of the package, whoever loads it, but declaration
+// files, `node_modules`, and what its name or folder marks as a test:
+// `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
+// or `test/`. A code file that does not parse is an error.
+// Limits: a role that needs the jobs or objects port (a CRM, say) is refused
+// too, because no manifest field names such a role yet; another capability id
+// passes, whatever its provider does; the id of a `registerAction` is not
+// judged by its meaning; a package without one of the three marks is not an
+// assistant here.
+// Not read yet: an id behind a name (a `const`, the SDK's constant, a member),
+// put together from texts, in parentheses or with a type beside it;
+// `registerProvider` in brackets or under another name; a test the package
+// publishes; reading the capability instead of registering it.
+// ---------------------------------------------------------------------------
+
+export const ASSISTANT_RULES = Object.freeze({
+  manifestField: "assistant.chat-manifest-field",
+  port: "assistant.chat-port",
+  provider: "assistant.chat-provider",
+});
+
+/** The host ports that can carry a chat function, each with the reason. */
+export const ASSISTANT_REFUSED_PORTS = Object.freeze({
+  db: "it can store a conversation",
+  jobs: "it can queue the waiting messages",
+  notifications: "it can bring failure messages of its own",
+  objects: "it can store a conversation",
+});
+
+/** The capability ids that carry a chat function, each with the reason. */
+export const ASSISTANT_REFUSED_PROVIDERS = Object.freeze({
+  "chat-user-context": "it carries text into every conversation",
+});
+
+const VIEWS_REASON = "it draws a card into the chat";
+const RENDERER_REASON = "it draws a step of a run";
+const CHAT_IS_CORES = "What is the same for every assistant (waiting messages, stop, failure messages, cards of a run) is built once in core's chat; an extension brings none of its own.";
+
+/** What marks the package as an assistant, or null. */
+function assistantMarkOf(pkg, files, readText) {
+  if (!isPlainObject(pkg?.cinatra)) return null;
+  for (const key of ["llmProvider", "widgetStream"]) if (!absent(pkg.cinatra[key])) return `cinatra.${key}`;
+  if (!files.includes("cinatra/config.json")) return null;
+  try {
+    return hasAssistantBlock(JSON.parse(readText("cinatra/config.json"))) ? "the assistant block of cinatra/config.json" : null;
+  } catch (err) {
+    // A config that does not parse is the finding of the config rules.
+    if (err instanceof SyntaxError) return null;
+    throw err;
+  }
+}
+
+/** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. */
+function refusedRegistrations(rel, text) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const found = [];
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerProvider") {
+      const [id] = node.arguments;
+      if (id && ts.isStringLiteralLike(id) && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id.text)) {
+        found.push({ id: id.text, line: sf.getLineAndCharacterOfPosition(node.expression.name.getStart(sf)).line + 1 });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  // A chain of calls is visited from its end.
+  return found.sort((a, b) => a.line - b.line);
+}
+
+/** RULE: an assistant declares and requests nothing of the lists above, and registers no refused id in the one form. */
+export function assistantChatFindings(pkg, files, readText) {
+  const mark = assistantMarkOf(pkg, files, readText);
+  if (mark === null) return [];
+  const refused = (rule, file, what, reason, item) => finding(rule, file, `This package is an assistant (${mark}) and ${what}: ${reason}. ${CHAT_IS_CORES}`, item);
+  const { requestedHostPorts: ports, views } = pkg.cinatra;
+  const found = [];
+  if (!absent(views)) found.push(refused(ASSISTANT_RULES.manifestField, "package.json", "declares cinatra.views", VIEWS_REASON, "cinatra.views"));
+  for (const { entry } of rendererComponentEntries(pkg.cinatra).components ?? []) {
+    found.push(refused(ASSISTANT_RULES.manifestField, "package.json", `brings the component of ${rendererItem(entry)}`, RENDERER_REASON, rendererItem(entry)));
+  }
+  for (const port of new Set(Array.isArray(ports) ? ports : [])) {
+    if (hasOwn(ASSISTANT_REFUSED_PORTS, port)) found.push(refused(ASSISTANT_RULES.port, "package.json", `requests the host port ${port}`, ASSISTANT_REFUSED_PORTS[port], port));
+  }
+  const isTest = (rel) => isTestFile(rel) || /(?:^|\/)(?:tests?|__tests__)\//.test(rel);
+  const read = files.filter((rel) => CODE_FILE_RE.test(rel) && !DECLARATION_FILE_RE.test(rel) && !isTest(rel));
+  for (const rel of [...new Set(read)].sort()) {
+    const uses = new Map(refusedRegistrations(rel, readText(rel)).reverse().map(({ id, line }) => [id, line]));
+    for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `registers the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -2428,7 +2628,7 @@ export function declaredServerEntry(pkg) {
 }
 
 /** A relative path without `.` and empty parts, `..` applied; null when it leaves the package. */
-function normalizePackagePath(path) {
+export function normalizePackagePath(path) {
   const out = [];
   for (const part of path.split("/")) {
     if (part === "" || part === ".") continue;
@@ -3045,7 +3245,9 @@ const DISPOSITION_KEYS = new Set([
   "sensitivity",
   "mutability",
 ]);
-const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "dispositions", "schema"]);
+const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "coreRecord", "dispositions", "schema"]);
+// Mirrors CORE_RECORD_KINDS (claims.ts, cinatra#8061).
+export const CORE_RECORD_KINDS = Object.freeze(["dashboard"]);
 
 // The published fields of a type (cinatra#6401). Mirrors, value-identical,
 // CLAIM_PUBLISHED_FIELDS_KEYWORD, PUBLISHED_FIELD_KINDS, PUBLISHED_FIELDS_MAX,
@@ -3199,6 +3401,14 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
       errors.push(
         p(`objectTypes claim '${entry.type}': 'claim' must be 'dedicated' or 'default'`),
       );
+    }
+    if (entry.coreRecord !== undefined) {
+      if (!CORE_RECORD_KINDS.includes(entry.coreRecord)) {
+        errors.push(p(`objectTypes claim '${entry.type}': coreRecord names ${JSON.stringify(entry.coreRecord)}, which is no record kind of this Cinatra version (known: ${CORE_RECORD_KINDS.join(", ")})`));
+      }
+      if (claimedTypeRegisteringPackage(entry.type) !== packageName) {
+        errors.push(p(`objectTypes claim '${entry.type}': coreRecord may only be declared on a type this package owns`));
+      }
     }
     if (entry.dispositions !== undefined) {
       const d = entry.dispositions;
@@ -4660,7 +4870,7 @@ function checkWebhooksDeclaration(pkg) {
 // Not checked here: the platform-scope rule (an assistant installs only at
 // platform scope) is a property of the install request, not of the package; the
 // install gate (assertAssistantInstallConstraints) enforces it.
-const OLD_AGENT_DEFINITIONS = ["cinatra/agent.json", "agent.json"];
+export const OLD_AGENT_DEFINITIONS = ["cinatra/agent.json", "agent.json"];
 
 // Whether `rel` ships in the published package: npm's packlist, or the `files`
 // heuristic when the dry run is unavailable (the same rule as checkDeclaredLogo).

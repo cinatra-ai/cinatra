@@ -25,11 +25,11 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 
 const OWNER_USER_ID = "user-seal-admin";
 const ORG_ID = "org-lane";
-const CONNECTOR_PACKAGE = "@cinatra-ai/anthropic-connector";
+const CONNECTOR_PACKAGE = "@example/second-model-connector";
 const CONNECTOR_KEY = "claude";
 const CONNECTION_ID = "cinatra-claude";
 // The nango gateway publishes the surface; the ceiling connector resolves it.
-const NANGO_GATEWAY = "@cinatra-ai/nango-connector";
+const NANGO_GATEWAY = "@example/vault-connector";
 
 // --- the identity table, in memory: the seam WRITES it, the Sharing tab READS it
 type IdentityRow = {

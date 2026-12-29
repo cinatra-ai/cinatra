@@ -420,6 +420,9 @@ export const cinatraAgentPackageMetadataSchema = z.object({
   // packages without these fields to continue validating.
   kind: cinatraExtensionKindSchema.optional(),
   apiVersion: z.string().optional(),
+  // The SDK versions the package works with (cinatra#7023). A value that is no
+  // text reads as absent, as the loader reads it.
+  sdkAbiRange: z.string().optional().catch(undefined),
   // The agent's SELF-DECLARED card logo (cinatra#2469 — "every extension kind
   // must be able to self-define `cinatra.logo`"). Optional for back-compat with
   // every already-published package.

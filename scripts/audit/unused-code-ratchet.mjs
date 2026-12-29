@@ -5,36 +5,49 @@
 // Stale entries are printed. They fail only in a pull request that edits the baseline.
 // Until struck, they remain accepted even if the same name goes unused again.
 //
-// A second run in Knip's production mode has a record of its own: exports and
-// types that only tests use (cinatra#7808). It holds what Knip itself reports
-// one by one and the first run does not report. An entry is the file and the
-// name of the declaration, whoever imports it. knip.json marks the production
-// entries; a new program that is started and not imported is an entry there.
+// A second run in Knip's production mode has a record of its own: files, exports
+// and types that only tests use (cinatra#7808). It holds what Knip itself reports
+// and the first run does not report. An entry is the file and the name of the
+// declaration, whoever imports it. knip.json marks the production entries; a new
+// program that is started and not imported is an entry there.
+// A file that only tests use stands in the record as a whole, and Knip names none
+// of its exports. Against the base, such a file may rename or drop exports, but it
+// may not export more names than its copy on the base; the same holds for a file
+// that was unused as a whole and becomes one that only tests use. Read for that: export
+// const, let, var, function, class, type, interface and enum, export default, and
+// export { a, b as c }. A name tagged @internal or @public at its export or at its
+// declaration is not counted; of an overloaded function the signatures decide.
 // A name that stood in one record on the base may stand in the other one: when
-// its test is added or taken away, --write moves it, with the base set.
+// its test is added or taken away, --write moves it, with the base set. It moves
+// the entries of a renamed file too, when git pairs the old and the new file.
 // Old code can fail as new, and it is a true finding: when production starts to
 // use one export of a file that only tests used, Knip names the other exports of
 // that file for the first time. In the first run it is the same for a file that
 // was unused as a whole and gets its first test.
-// Three ways out: remove the export, use it in production code, or tag it
-// @internal if it exists only for tests.
-// Not read (next stage): a new file that only tests use, a new export in such a
-// file, a re-export of everything, members of enums and namespaces. Exports of
-// a package's entry file and extensions are outside both runs.
+// Ways out: remove it, use it in production code, or tag an export @internal if
+// it exists only for tests. A whole file that only helps tests belongs in a
+// __tests__, tests or test-support folder.
+// Next stage, not read: a re-export of everything (export * and export * as),
+// members of enums and namespaces, and, in a file that only tests use, export
+// namespace, export import, export = , a destructuring export, assignments to
+// module.exports and a tag on a declaration that stands in another file. Exports of a package's entry file and extensions are outside
+// both runs.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
+import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 
 const path = "scripts/audit/unused-code-ratchet.baseline.json";
 const testOnlyPath = "scripts/audit/unused-code-ratchet.test-only.baseline.json";
-const testOnlyKinds = ["exports", "types"];
+const testOnlyKinds = ["files", "exports", "types"];
 const testOnlyHint = "Only tests use what follows. Remove it, use it in production code, or tag it @internal if it " +
   "exists only for tests. It can be old code: production just started to use another export of a file that only " +
-  "tests used.";
+  "tests used. A whole file cannot be tagged: a helper of tests belongs in a __tests__, tests or test-support " +
+  "folder, and a file that is started and not imported is an entry in knip.json.";
 const kinds = [
   "files", "dependencies", "devDependencies", "optionalPeerDependencies",
   "exports", "types", "enumMembers", "namespaceMembers",
@@ -87,7 +100,7 @@ export function scan(source = () => runKnip()) {
   return keys;
 }
 
-/** The exports and types of the production run that the first run does not report. */
+/** The files, exports and types of the production run that the first run does not report. */
 export function testOnly(production, all) {
   return new Set([...production.difference(all)].filter((key) => testOnlyKinds.includes(JSON.parse(key)[0])));
 }
@@ -105,6 +118,96 @@ function baselineKeys(doc) {
   }
   if (keys.size !== doc.findings.length) throw new Error("Duplicate baseline entry");
   return keys;
+}
+
+/** Every name that a variable declaration binds. */
+const boundNames = (name) => ts.isIdentifier(name) ? [name.text]
+  : name.elements.flatMap((element) => (ts.isBindingElement(element) ? boundNames(element.name) : []));
+
+/**
+ * Whether a local name of these statements is exported without a tag: whether a caller can reach a declaration
+ * of that name that has none. A name that the file declares nowhere (an import, say) has none to read.
+ */
+function reachedUntagged(statements, tagged) {
+  const local = new Map();
+  const add = (name, declaration) => local.set(name, [...(local.get(name) ?? []), declaration]);
+  for (const node of statements) {
+    if (ts.isVariableStatement(node)) {
+      const marked = tagged(node);
+      for (const { name } of node.declarationList.declarations) for (const bound of boundNames(name)) add(bound, { marked });
+    } else if (node.name && ts.isIdentifier(node.name)) {
+      const isFunction = ts.isFunctionDeclaration(node);
+      add(node.name.text, { marked: tagged(node), isFunction, isSignature: isFunction && !node.body });
+    }
+  }
+  return (name) => {
+    const found = local.get(name);
+    if (found === undefined) return true;
+    // A caller of an overloaded function uses its signatures, never the implementation.
+    const overloaded = found.some((one) => one.isSignature);
+    return found.some((one) => !one.marked && !(overloaded && one.isFunction && !one.isSignature));
+  };
+}
+
+/**
+ * The names a file exports, in the plain forms (see above). Knip names no export of an unused file. A name is
+ * not counted when it is tagged @internal or @public: at its export, or at every declaration of this file that
+ * it leads to, and of overloads at every signature. A tag in another file is not read.
+ */
+export function declared(file, text) {
+  const names = new Set();
+  // Knip's production mode reports no export with one of these tags.
+  const tagged = (node) => ts.getJSDocTags(node).some((tag) => ["internal", "public"].includes(tag.tagName.text));
+  const declaration = [
+    ts.isFunctionDeclaration, ts.isClassDeclaration, ts.isTypeAliasDeclaration, ts.isInterfaceDeclaration,
+    ts.isEnumDeclaration,
+  ];
+  const { statements } = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const untagged = reachedUntagged(statements, tagged);
+  for (const node of statements) {
+    if (tagged(node)) continue;
+    const modifiers = (ts.canHaveModifiers(node) && ts.getModifiers(node)) || [];
+    const has = (kind) => modifiers.some((modifier) => modifier.kind === kind);
+    if (ts.isExportAssignment(node)) {
+      const { expression } = node;
+      if (!node.isExportEquals && (!ts.isIdentifier(expression) || untagged(expression.text))) names.add("default");
+    } else if (ts.isExportDeclaration(node)) {
+      if (!node.exportClause || !ts.isNamedExports(node.exportClause)) continue;
+      for (const item of node.exportClause.elements) {
+        if (tagged(item)) continue;
+        if (node.moduleSpecifier || untagged((item.propertyName ?? item.name).text)) names.add(item.name.text);
+      }
+    } else if (!has(ts.SyntaxKind.ExportKeyword)) {
+      continue;
+    } else if (ts.isVariableStatement(node)) {
+      for (const { name } of node.declarationList.declarations) {
+        if (ts.isIdentifier(name) && untagged(name.text)) names.add(name.text);
+      }
+    } else if (declaration.some((is) => is(node))) {
+      if (node.name && !untagged(node.name.text)) continue;
+      names.add(has(ts.SyntaxKind.DefaultKeyword) ? "default" : node.name.text);
+    }
+  }
+  return names;
+}
+
+/**
+ * Exports added to a file that only tests use and that one of the records held as a whole on the base: the second
+ * one, or the first one (`otherBase`) while nothing used the file at all. No record names the exports, so the file
+ * is compared with its copy on the base: it may not export more names than that copy.
+ */
+export function newExports(current, base, otherBase, read = readLocal) {
+  const held = [base, otherBase].flatMap((record) => (record === null ? [] : [...baselineKeys(record)]));
+  const recorded = [...current.intersection(new Set(held))].map((key) => JSON.parse(key));
+  return recorded.filter(([kind]) => kind === "files").flatMap(([, file]) => {
+    const copy = base.copy(file);
+    // The extension says how a text parses: the copy is read under the name it has on the base.
+    const before = copy === null ? new Set() : declared(copy.file, copy.text);
+    const now = declared(file, read(file));
+    if (now.size <= before.size) return [];
+    return [...now.difference(before)].map((name) => `New export ${JSON.stringify([file, name])} in a file that only ` +
+      "tests use. Remove it, tag it @internal if it exists only for tests, or use the file in production code.");
+  });
 }
 
 function knipVersion(read) {
@@ -126,6 +229,14 @@ function readLocal(file) {
 
 const runGit = (args) => execFileSync("git", args, options);
 
+/** The files that git reads as renamed since `commit`, the old name of each to the new one. */
+function renamesSince(commit, git) {
+  const parts = git(["diff", "--no-ext-diff", "--name-status", "-z", "-M", "--diff-filter=R", commit, "--"]).split("\0");
+  const renames = new Map();
+  for (let i = 0; i + 2 < parts.length; i += 3) renames.set(parts[i + 1], parts[i + 2]);
+  return renames;
+}
+
 export function changesRecord(event, git = runGit, record = path) {
   if (event !== "pull_request") return false;
   // The merge commit's first parent can be newer than the event's base.
@@ -140,11 +251,28 @@ export function readBase(ref, git = runGit, read = readLocal, record = path) {
   if (!exists(record)) return null;
   const doc = JSON.parse(show(record));
   if (doc === null) throw new Error(`Invalid ${record} at ${ref}`);
+  // A recorded file may be renamed with its entries: they are the base's entries under the new name too. They stay
+  // under the old one, where the record may still hold them as stale.
+  const renames = renamesSince(commit, git);
+  const recorded = new Set(doc.findings?.map((entry) => JSON.stringify(entry)));
+  doc.findings = doc.findings?.flatMap((entry) => {
+    const [kind, file, name] = entry;
+    const to = renames.get(file);
+    if (to === undefined) return [entry];
+    const moved = [kind, to, kind === "files" ? basename(to) : name];
+    return recorded.has(JSON.stringify(moved)) ? [entry] : [entry, moved];
+  });
+  const before = new Map([...renames].map(([from, to]) => [to, from]));
+  /** The base's copy of the file that stands under this name now, with its name there; null when there is none. */
+  const copy = (file) => {
+    const old = before.get(file) ?? file;
+    return exists(old) ? { file: old, text: show(old) } : null;
+  };
   const changes = [];
   if (knipVersion(show) !== knipVersion(read)) changes.push("knip version");
   const config = exists("knip.json") ? JSON.parse(show("knip.json")) : null;
   if (!isDeepStrictEqual(JSON.parse(read("knip.json")), config)) changes.push("knip.json");
-  if (!changes.length) return { ...doc, changes };
+  if (!changes.length) return { ...doc, changes, copy };
 
   const touched = new Set(git(["diff", "--name-only", "--no-renames", "-z", commit, "--"]).split("\0"));
   const manifests = new Map();
@@ -157,7 +285,7 @@ export function readBase(ref, git = runGit, read = readLocal, record = path) {
     return ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
       .some((section) => Object.hasOwn(manifest[section] ?? {}, name));
   }
-  return { ...doc, changes, canAdd };
+  return { ...doc, changes, canAdd, copy };
 }
 
 /** `otherBase` is the other record at the base. */
@@ -186,7 +314,7 @@ export function check(doc, current, base, mode, recordChanged = false, otherBase
   }
   const unlisted = current.difference(findings);
   if (unlisted.intersection(held).size) {
-    errors.push("A record at the base held one of these names. Set UNUSED_CODE_RATCHET_BASE to the base and run " +
+    errors.push("A record at the base held one of these names. Set UNUSED_CODE_RATCHET_BASE to the base, for example origin/main, and run " +
       "node scripts/audit/unused-code-ratchet.mjs --write to move it.");
   }
   for (const key of unlisted) {
@@ -226,13 +354,14 @@ function main() {
   runs.forEach(({ record, label, hint, current, doc, base }, index) => {
     const recordChanged = !mode && changesRecord(process.env.GITHUB_EVENT_NAME, runGit, record);
     const { errors, findings, notice } = check(doc, current, base, mode, recordChanged, runs[1 - index].base);
+    if (record === testOnlyPath && base !== null) errors.push(...newExports(current, base, runs[1 - index].base));
     if (notice) console.log(`[${label}] ${notice}`);
     if (mode === "--write" || (mode === "--init" && !errors.length)) {
       writeFileSync(record, JSON.stringify({ reasons: doc.reasons, findings }, null, 2) + "\n");
     }
     if (errors.length) {
       // A stale entry is no new finding, so the ways out of one do not fit it.
-      const finding = hint && errors.some((error) => /^(New unused|Baseline grew) /.test(error));
+      const finding = hint && errors.some((error) => /^(New unused|New export|Baseline grew) /.test(error));
       console.error([...(finding ? [`[${label}] ${hint}`] : []), ...errors].join("\n"));
       process.exitCode = 1;
       return;

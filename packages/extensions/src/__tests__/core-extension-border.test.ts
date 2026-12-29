@@ -453,6 +453,16 @@ describe("core/extension border — the repository itself", () => {
     const removing = entries.map((x) => [x.key, /\bcinatra#(\d+) removes it\b/.exec(x.reason)?.[1] ?? null]);
     expect(removing.filter(([, n]) => n === null || n === "5354")).toEqual([]);
   });
+
+  // cinatra#4866: this proves only that the places the scan finds are exactly the recorded ones.
+  it("pack-named-value-in-core: every finding is recorded, and nothing else is", () => {
+    const RULE = "pack-named-value-in-core";
+    const found = result.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string }[];
+    expect(doc.rules).toContain(RULE);
+    expect(found, "The scan finds the recorded places").toEqual(entries.map((x) => x.key).sort());
+  });
 });
 
 // THE CONVERGENCE ROUND. Each test below was written RED against the first
@@ -9533,7 +9543,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     const places = new Set<string>();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const { rule, key } of doc.entries as { rule: string; key: string }[]) {
-      const declared = rule === RULE || rule === PROVIDER;
+      const declared = rule === RULE || rule === PROVIDER || rule === "vendor-outside-system-name-in-core";
       const reading = declared ? key.match(/ \[([^\]]+)\]$/)?.[1] : rule;
       if (!reading || !readings.has(reading)) continue;
       const detail = key.replace(/ \[[^\]]+\]$/, "");
@@ -10711,5 +10721,17 @@ describe("vendor names in stack files", () => {
       expect(doc.entries.filter((e) => e.rule === id).map((e) => e.key).sort())
         .toEqual(findings.filter((f) => f.rule === id).map((f) => `${f.file}::${f.detail}`).sort());
     }
+  }, 120_000);
+});
+
+// cinatra#7560. The made-up cases stand in core-extension-border-outside-system.test.ts.
+describe("core/extension border — vendor-outside-system-name-in-core", () => {
+  it("the real tree: every finding is recorded with the issue that removes it, and nothing else is", () => {
+    const rule = "vendor-outside-system-name-in-core";
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc: { entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const recorded = doc.entries.filter((entry) => entry.rule === rule);
+    expect(recorded.map((entry) => entry.key).sort()).toEqual(findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort());
+    for (const entry of recorded) expect(entry.reason, entry.key).toMatch(/cinatra#\d+ removes it\.$/);
   }, 120_000);
 });

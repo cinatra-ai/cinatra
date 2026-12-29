@@ -261,7 +261,7 @@ describe("explicit-purpose intents", () => {
       {
         kind: "explicit-purpose",
         purpose: "agent-authoring",
-        subject: { agentSpecRef: "@cinatra-ai/author-agent" },
+        subject: { agentSpecRef: "@example/flow-author-agent" },
       },
       {
         authorizeAuthoringSurface: async () => ({ ok: true }),
