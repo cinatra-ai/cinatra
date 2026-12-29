@@ -141,8 +141,12 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
-import { SCOPED_PACKAGE_NAME_RE } from "../../check/src/constants.mjs";
+import * as checkConstants from "../../check/src/constants.mjs";
 import { parseManifestDependencyEdges } from "../manifest-dependencies";
+
+/** The check package's rule for a scoped package name; without it no text is one, so the cases below fail. */
+const isPackageName = (text: string): boolean =>
+  (checkConstants as { SCOPED_PACKAGE_NAME_RE?: RegExp }).SCOPED_PACKAGE_NAME_RE?.test(text) === true;
 
 const EXT = join(__dirname, "..", "..", "..", "..", "extensions");
 
@@ -279,7 +283,7 @@ function slotDeclarationProblems(oas: Ref): string[] {
     if (seen.has(slotId)) return refused(`duplicate slotId ${slotId}`);
     seen.add(slotId);
     const exts = entry.acceptedArtifactExtensions;
-    if (!Array.isArray(exts) || exts.length === 0 || !exts.every((e) => typeof e === "string" && SCOPED_PACKAGE_NAME_RE.test(e))) {
+    if (!Array.isArray(exts) || exts.length === 0 || !exts.every((e) => typeof e === "string" && isPackageName(e))) {
       return refused("acceptedArtifactExtensions must be a non-empty array of package names");
     }
     if (!SELECTION_MODES.has(entry.selectionMode as string)) return refused("invalid selectionMode");

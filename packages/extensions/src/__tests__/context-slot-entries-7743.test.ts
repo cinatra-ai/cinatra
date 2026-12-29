@@ -1,11 +1,17 @@
 // What a context slot may say (cinatra#7743): core's reader and the package check, over the same
 // table of entries as the flow loader
 // (docker/wayflow/tests/test_context_subflow_injection.py).
-// red-first-expect: Cannot find module
+// red-first-expect: the package check has no rule for context slots
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { readAgentContextSlotsFromOas } from "../agent-context-slots-reader";
-import { contextSlotProblemsInFlow } from "../../check/src/context-slots.mjs";
+
+/** The rule of the package check. A tree without it fails each case below by an assertion. */
+const rule = await import("../../check/src/context-slots.mjs").catch(() => null);
+function contextSlotProblemsInFlow(flow: unknown): string[] {
+  if (!rule) expect.fail("the package check has no rule for context slots");
+  return rule.contextSlotProblemsInFlow(flow);
+}
 
 const table = JSON.parse(
   readFileSync(new URL("../../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
