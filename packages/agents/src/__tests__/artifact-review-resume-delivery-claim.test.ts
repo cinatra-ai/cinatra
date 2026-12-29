@@ -131,7 +131,7 @@ beforeEach(() => {
     id: "run-1", templateId: "tmpl-1", status: "pending_approval", a2aTaskId: "task-1",
     a2aContextId: "ctx-1", orgId: "org-1", pauseGeneration: 5,
   });
-  storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@cinatra-ai/web-research-agent", sourceType: "internal" });
+  storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@example/desk-research-agent", sourceType: "internal" });
   claims.claimPause.mockResolvedValue(claimed);
   transition.mockImplementation(async (...args: unknown[]) => {
     if (args[1] === "pending_approval" && args[2] === "running") order.push("fence");

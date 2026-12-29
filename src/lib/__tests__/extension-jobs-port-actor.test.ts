@@ -288,7 +288,7 @@ describe("extension jobs port — a package queues only its own job names (cinat
   beforeEach(() => {
     __resetCapabilityRegistry();
     registry[OPTED_IN] = {
-      ...BACKGROUND_JOB_REGISTRY[BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR],
+      ...BACKGROUND_JOB_REGISTRY[BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR],
       queueableByPackage: {
         providerOfCapability: MADE_UP_CAPABILITY,
         payloadPrincipal: { orgField: "orgId", userField: "userId" },
@@ -316,7 +316,6 @@ describe("extension jobs port — a package queues only its own job names (cinat
       BACKGROUND_JOB_NAMES.LEASE_EXPIRY_FINALIZE,
       BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION,
       BACKGROUND_JOB_NAMES.AGENT_RUN_TRIGGER_RELEASE,
-      BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION,
     ]) {
       await expect(jobs().enqueue(name, { runId: "r-1" })).rejects.toThrow(
         new RegExp(`cannot queue the core job "${name}"`),
@@ -404,7 +403,7 @@ describe("extension jobs port — a package queues only its own job names (cinat
 
   it("the pointer-repair job opts in through its capability; the maintenance and run jobs do not", () => {
     const handlers = BACKGROUND_JOB_REGISTRY as unknown as Record<string, { queueableByPackage?: unknown }>;
-    expect(handlers[BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR]?.queueableByPackage).toEqual({
+    expect(handlers[BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR]?.queueableByPackage).toEqual({
       // The registry writes the capability name as a literal; it must stay the SDK's.
       providerOfCapability: CRM_POINTER_WRITER_CAPABILITY,
       payloadPrincipal: { orgField: "orgId", userField: "userId" },
@@ -412,7 +411,6 @@ describe("extension jobs port — a package queues only its own job names (cinat
     const optedIn = Object.entries(handlers)
       .filter(([name, h]) => name !== OPTED_IN && h.queueableByPackage !== undefined)
       .map(([name]) => name);
-    expect(optedIn).toEqual([BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR]);
-    expect(handlers[BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR]).toBe(handlers[BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR]);
+    expect(optedIn).toEqual([BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR]);
   });
 });

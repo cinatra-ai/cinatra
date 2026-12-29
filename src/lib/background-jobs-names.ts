@@ -20,20 +20,15 @@ export const BACKGROUND_JOB_NAMES = {
   //                                    (`draft_flow`)
   // - `BLOG_POST_LINKEDIN_DRAFT_CREATION` → `blog-linkedin-writer-agent`
   //                                    (`linkedin_flow`)
-  BLOG_POST_WORDPRESS_DRAFT_CREATION: "blog-post-wordpress-draft-creation",
-  BLOG_POST_LINKEDIN_DRAFT_PUBLISH: "blog-post-linkedin-draft-publish",
   LITELLM_PRICING_SYNC: "litellm-pricing-sync",
   GRAPHITI_PROJECTION_REPAIR: "graphiti-projection-repair",
-  // Durable repair for Twenty→cinatra pointer writes. When a
+  // Durable repair for CRM→cinatra pointer writes. When a
   // crm_account_*/crm_contact_*_{create,update} handler fails to materialise
-  // the pointer row after Twenty has already accepted the write, the handler
+  // the pointer row after the CRM has already accepted the write, the handler
   // enqueues this job so the projection chain (pointer row → outbox →
-  // Graphiti episode) heals out of band rather than leaving the Twenty record
-  // unreachable from cinatra. Idempotent on Twenty's external_id via the
+  // Graphiti episode) heals out of band rather than leaving the CRM record
+  // unreachable from cinatra. Idempotent on the CRM's external_id via the
   // pointer's identityKey; per-call attempts/backoff configured at enqueue.
-  TWENTY_POINTER_REPAIR: "twenty-pointer-repair",
-  // Neutral name for the same job. Remove the old name once the pinned
-  // CRM connector queues this one.
   CRM_POINTER_REPAIR: "crm-pointer-repair",
   AGENT_BUILDER_EXECUTION: "agent-builder-execution",
   SKILL_PREFILL_GENERATION: "skill-prefill-generation",
@@ -111,12 +106,9 @@ export const BACKGROUND_JOB_NAMES = {
   // LITELLM_PRICING_SYNC pattern. Seeded once at boot in
   // instrumentation.node.ts (jobId "audit-retention-daily" dedups restarts).
   AUDIT_RETENTION_ENFORCE: "audit-retention-enforce",
-  // Periodic Verdaccio → Cinatra Marketplace
-  // catalog reconciliation. Pulls `/-/all` from the configured Verdaccio
-  // registry, normalises each package's metadata + extracts the README
-  // (via `getPackageReadme` from `@cinatra-ai/registries`, size-capped),
-  // and POSTs `marketplace_package_sync_from_registry` per package to the
-  // marketplace MCP endpoint. Idempotent — re-runs converge.
+  // Stores the newest version of each package of the registry with the SDK range
+  // that it needs, for the update notice and the automatic updates. Sends
+  // nothing to the marketplace (cinatra#8007), whatever its name says.
   MARKETPLACE_CATALOG_SYNC: "marketplace-catalog-sync",
   // Vendor-application lifecycle. Periodic recovery
   // sweep for namespace-reservation rows stuck in the `applied` state on the
@@ -223,12 +215,7 @@ export const ARTIFACT_PROVIDER_CACHE_EVICT_LOOP_JOB_ID =
   "artifact-provider-cache-evict-loop";
 export const AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID = "audit-retention-daily";
 export const LITELLM_PRICING_SYNC_LOOP_JOB_ID = "litellm-pricing-sync-weekly";
-/**
- * Canonical loop-job id for the marketplace catalog sync's periodic full
- * sweep. Per-promotion single-package reconciles are queued with their own
- * per-package id (`marketplace-catalog-sync:<package>@<version>`) so they
- * don't collide with the recurring loop's stable id.
- */
+/** Loop-job id of the hourly run that stores the newest version of each package. */
 export const MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID = "marketplace-catalog-sync-loop";
 /**
  * Canonical loop-job id for the vendor-application state reconcile sweep.

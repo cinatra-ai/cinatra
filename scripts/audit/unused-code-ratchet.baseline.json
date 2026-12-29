@@ -128,7 +128,7 @@
     [
       "exports",
       "packages/dashboards/src/twin-writer-seam.ts",
-      "seam.resetDashboardTwinProducerRunLock"
+      "resetDashboardTwinProducerRunLock"
     ],
     [
       "exports",
@@ -668,12 +668,12 @@
     [
       "exports",
       "src/lib/authz/carve-out.ts",
-      "authz.listCarveOuts"
+      "listCarveOuts"
     ],
     [
       "exports",
       "src/lib/authz/registry.ts",
-      "authz.listRegisteredTuples"
+      "listRegisteredTuples"
     ],
     [
       "exports",
@@ -788,27 +788,27 @@
     [
       "exports",
       "src/lib/nango-system.ts",
-      "gateway.CINATRA_NANGO_CONNECTION_IDS"
+      "CINATRA_NANGO_CONNECTION_IDS"
     ],
     [
       "exports",
       "src/lib/nango-system.ts",
-      "gateway.ensureNangoConnectorIntegration"
+      "ensureNangoConnectorIntegration"
     ],
     [
       "exports",
       "src/lib/nango-system.ts",
-      "gateway.getNangoOAuth2IntegrationCredentials"
+      "getNangoOAuth2IntegrationCredentials"
     ],
     [
       "exports",
       "src/lib/nango-system.ts",
-      "gateway.getNangoSettings"
+      "getNangoSettings"
     ],
     [
       "exports",
       "src/lib/nango-system.ts",
-      "gateway.getNangoSettingsEnvManaged"
+      "getNangoSettingsEnvManaged"
     ],
     [
       "exports",
@@ -828,12 +828,12 @@
     [
       "exports",
       "src/lib/objects-store.ts",
-      "objects.readAllObjects"
+      "readAllObjects"
     ],
     [
       "exports",
       "src/lib/objects-store.ts",
-      "objects.readObjectById"
+      "readObjectById"
     ],
     [
       "exports",
@@ -959,6 +959,11 @@
       "exports",
       "src/lib/wizard-staging-store.ts",
       "stageResource"
+    ],
+    [
+      "files",
+      "packages/agent-ui-protocol/src/conformance-entry.ts",
+      "conformance-entry.ts"
     ],
     [
       "files",
@@ -1197,18 +1202,23 @@
     ],
     [
       "types",
-      "packages/agent-ui-protocol/src/contract.ts",
-      "streamEntry.AssistantStreamSurface"
+      "packages/agent-ui-protocol/src/conformance.ts",
+      "EventLogEntry"
     ],
     [
       "types",
       "packages/agent-ui-protocol/src/contract.ts",
-      "streamEntry.TerminalEventType"
+      "AssistantStreamSurface"
+    ],
+    [
+      "types",
+      "packages/agent-ui-protocol/src/contract.ts",
+      "TerminalEventType"
     ],
     [
       "types",
       "packages/agent-ui-protocol/src/renderable-views.ts",
-      "streamEntry.RenderableView"
+      "RenderableView"
     ],
     [
       "types",
@@ -1248,22 +1258,22 @@
     [
       "types",
       "packages/dashboards/src/store/schema.ts",
-      "schemaModule.DashboardEntityLinkRow"
+      "DashboardEntityLinkRow"
     ],
     [
       "types",
       "packages/dashboards/src/store/schema.ts",
-      "schemaModule.DashboardRevisionRow"
+      "DashboardRevisionRow"
     ],
     [
       "types",
       "packages/dashboards/src/store/schema.ts",
-      "schemaModule.NewDashboardEntityLinkRow"
+      "NewDashboardEntityLinkRow"
     ],
     [
       "types",
       "packages/dashboards/src/store/schema.ts",
-      "schemaModule.NewDashboardRevisionRow"
+      "NewDashboardRevisionRow"
     ],
     [
       "types",
@@ -1303,7 +1313,7 @@
     [
       "types",
       "src/lib/authz/actor-context.ts",
-      "authz.PrincipalType"
+      "PrincipalType"
     ],
     [
       "types",
@@ -1318,7 +1328,7 @@
     [
       "types",
       "src/lib/authz/audit.ts",
-      "authz.AuditEvent"
+      "AuditEvent"
     ],
     [
       "types",
@@ -1343,7 +1353,7 @@
     [
       "types",
       "src/lib/lifecycle/widget-lifecycle-actor.ts",
-      "actor.WidgetLifecycleGrant"
+      "WidgetLifecycleGrant"
     ],
     [
       "types",

@@ -32,7 +32,7 @@ const host = (name, file) => ({ name, file, issue: "cinatra#1" });
 function treeFor(recorded, { hosts = true } = {}) {
   recorded = { [SCRIPT_RULE]: [], [SHELL_RULE]: [], ...recorded };
   recorded = hosts ? { [HOST_STAGE]: 3, [HOST_RULE]: [], ...recorded } : recorded;
-  recorded = { "connected-address-path-stage": 3, "connected-address-path": [], ...recorded };
+  recorded = { "connected-address-path-stage": 5, "connected-address-path": [], ...recorded };
   const code = {};
   for (const h of [...(recorded[HOST_RULE] ?? []), ...(recorded[SCRIPT_RULE] ?? [])]) {
     code[h.file] = (code[h.file] ?? "") + `const ${h.name} = "https://api.example.com";\nexport const call${h.name} = () => fetch(${h.name});\n`;

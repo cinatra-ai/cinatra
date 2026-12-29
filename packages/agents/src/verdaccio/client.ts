@@ -26,6 +26,7 @@ import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
 /**
@@ -246,14 +247,10 @@ export function assertDeclaredLogoShips({
         `no other format is read. Point the declaration at an SVG asset, or remove it.`,
     );
   }
-  const abs = path.resolve(packageRoot, logo);
-  const rootWithSep = path.resolve(packageRoot) + path.sep;
-  if (abs.startsWith(rootWithSep)) {
-    // Fold to the walker's POSIX relPath form for the lookup only — the value
-    // PUBLISHED is still the author's verbatim string.
-    const rel = path.relative(packageRoot, abs).split(path.sep).join("/");
-    if (relPaths.includes(rel)) return;
-  }
+  // `rel` has the walker's POSIX relPath form, for the lookup only — the value
+  // PUBLISHED is still the author's verbatim string.
+  const { inside, rel } = placeInFolder(packageRoot, logo);
+  if (inside && relPaths.includes(rel)) return;
   throw new Error(
     `${packageName}: cinatra.logo "${logo}" does not resolve to a file that ships in the published package ` +
       `(the publishable file set excludes generated dirs like dist/build/out, symlinks, and .env* files). ` +
@@ -730,9 +727,8 @@ export async function publishAgentPackageFromGitDir(
   // Carry the source `cinatra.consumes` declarations through the generated
   // distribution manifest (same reasoning as `produces` above: this path
   // BUILDS a fresh cinatra block, so an un-carried field is lost on publish).
-  // Losing it would erase a capability-binding claim the host enforces — the
-  // pm-work-store PM-seat gate (cinatra#1032 deliverable 3) reads
-  // `cinatra.consumes` from the INSTALLED manifest. ONE truth source, FAIL
+  // Losing it would erase a capability-binding claim of the INSTALLED
+  // manifest (cinatra#1032 deliverable 3). ONE truth source, FAIL
   // LOUD: the SDK parser (parseConsumedPrimitives) validates — a malformed
   // block ABORTS the publish (silently dropping or laundering a
   // capability-binding claim is exactly the failure mode the field closes).
