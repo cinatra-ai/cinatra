@@ -7,6 +7,7 @@
 // Kind-neutral: `cinatra.logo` is a cross-kind key. What the file may hold stands in the
 // check package, so a package that passes the check gives a picture here.
 
+import { placeInFolder } from "../../../packages/extensions/check/src/package-files.mjs";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "../../../packages/extensions/check/src/logo-content.mjs";
@@ -54,11 +55,13 @@ export function resolveDeclaredLogoInPackage(packageRoot, logoRel) {
     };
   }
   const pkgRoot = resolve(/* turbopackIgnore: true */ packageRoot);
-  const abs = resolve(/* turbopackIgnore: true */ pkgRoot, rel);
+  const place = placeInFolder(pkgRoot, rel);
   // Lexical containment first (cheap reject of `../` escapes).
-  if (abs !== pkgRoot && !abs.startsWith(pkgRoot + sep)) {
+  if (!place.inside) {
     return { dataUri: null, error: `cinatra.logo "${rel}" escapes the package directory` };
   }
+  // "./": on Windows a name such as "C:logo.svg" would be read as a drive.
+  const abs = resolve(/* turbopackIgnore: true */ pkgRoot, `./${place.rel}`);
   let realRoot;
   let realAbs;
   try {
