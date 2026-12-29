@@ -20,7 +20,10 @@ const storeMock = vi.hoisted(() => ({
 }));
 vi.mock("../store", () => storeMock);
 
-const decisions = vi.hoisted(() => ({ readLatestDecisionForRun: vi.fn() }));
+const decisions = vi.hoisted(() => ({
+  readLatestDecisionForRun: vi.fn(),
+  readAllowedRunEnd: vi.fn(),
+}));
 vi.mock("../publish-decision-store", () => decisions);
 
 const access = vi.hoisted(() => ({
@@ -86,6 +89,7 @@ beforeEach(() => {
   decisions.readLatestDecisionForRun.mockResolvedValue(decision());
   access.enforcePublishDecisionAccess.mockResolvedValue({ run: RUN, deciderId: "user-a", authority: {} });
   access.releasedPublishAwaitsResume.mockResolvedValue(false);
+  decisions.readAllowedRunEnd.mockResolvedValue("other");
   names.readDeciderName.mockResolvedValue("Dana Okafor");
 });
 
@@ -136,6 +140,51 @@ describe("which card a run shows", () => {
     expect(await read()).toMatchObject({ state: "approved", deciderName: "Dana Okafor" });
     expect(names.readDeciderName).toHaveBeenCalledWith("user-b");
     expect(access.enforcePublishDecisionAccess).not.toHaveBeenCalled();
+  });
+
+  const readReleased = (status: string) => {
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ status: "released", decidedBy: "user-b" }));
+    return publishDecisionCardStateForRun({ ...RUN, status } as unknown as Run, WHO);
+  };
+
+  it.each(["stopped", "failed"])("a %s run that ended after Allow with nothing sent marks the approved card runEnded", async (status) => {
+    decisions.readAllowedRunEnd.mockResolvedValue("ended_unchanged");
+    expect(await readReleased(status)).toMatchObject({ state: "approved", runEnded: true });
+    expect(decisions.readAllowedRunEnd).toHaveBeenCalledWith(RUN.id, "d1");
+  });
+
+  // red-first-pin: a run that started a publishing call, or that a retry took up again, keeps the usual approved card
+  it("a run that started a publishing call, or that a retry took up again, keeps the usual approved card", async () => {
+    // The run object still says "failed": it was read before the retry. The one reading of the attempt decides.
+    decisions.readAllowedRunEnd.mockResolvedValue("other");
+    const card = await readReleased("failed");
+    expect(card.state).toBe("approved");
+    expect(card).not.toHaveProperty("runEnded");
+  });
+
+  it.each(["running", "pending_approval", "queued"])("a run read as %s that has failed since says that it ended", async (status) => {
+    // The run was read before it failed: how it stands comes from the one reading, never from the earlier status.
+    decisions.readAllowedRunEnd.mockResolvedValue("ended_unchanged");
+    access.releasedPublishAwaitsResume.mockResolvedValue(status === "pending_approval");
+    expect(await readReleased(status)).toMatchObject({ state: "approved", runEnded: true });
+  });
+
+  it.each(["running", "completed"])("a %s run is read too, and keeps the usual approved card", async (status) => {
+    decisions.readAllowedRunEnd.mockResolvedValue("other");
+    const card = await readReleased(status);
+    expect(card.state).toBe("approved");
+    expect(card).not.toHaveProperty("runEnded");
+    expect(decisions.readAllowedRunEnd).toHaveBeenCalledWith(RUN.id, "d1");
+  });
+
+  it("a decision whose attempt a retry ended draws no card", async () => {
+    decisions.readAllowedRunEnd.mockResolvedValue(null);
+    expect(await readReleased("failed")).toBe(core.PUBLISH_DECISION_CARD_NONE);
+  });
+
+  it("a fault reading how the run ended draws no card", async () => {
+    decisions.readAllowedRunEnd.mockRejectedValue(new Error("read failed"));
+    expect(await readReleased("failed")).toBe(core.PUBLISH_DECISION_CARD_NONE);
   });
 
   // An Allow whose resume did not complete leaves a released decision on a run that still waits at its gate. That run is

@@ -36,6 +36,14 @@ describe("parsePublishDecisionCardState", () => {
     expect(parsePublishDecisionCardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
   });
 
+  it("keeps runEnded on an approved card only for true", () => {
+    const card = { ...COMMON, state: "approved", deciderName: null };
+    expect(parsePublishDecisionCardState({ ...card, runEnded: true })).toEqual({ ...card, runEnded: true });
+    for (const runEnded of [false, "true", 1]) {
+      expect(parsePublishDecisionCardState({ ...card, runEnded })).toStrictEqual(card);
+    }
+  });
+
   it("none is the frozen silence", () => {
     expect(parsePublishDecisionCardState({ state: "none" })).toBe(PUBLISH_DECISION_CARD_NONE);
     expect(Object.isFrozen(PUBLISH_DECISION_CARD_NONE)).toBe(true);

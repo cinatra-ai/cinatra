@@ -618,6 +618,30 @@ export async function readUnusedReleasedDecisionId(runId: string): Promise<strin
   return row?.status === "released" && row.callsInFlight === null && row.firstCallAt === null ? row.id : null;
 }
 
+/**
+ * cinatra#7708 — how the run of an allowed decision stands, in ONE statement, so the run's status, its attempt and its
+ * publishing calls are read at the same moment and a retry in between never mixes two attempts:
+ *  - "ended_unchanged": the run is stopped or failed, and it never started a publishing call, under any decision of any
+ *    of its attempts, so it changed nothing outside Cinatra through its publishing steps;
+ *  - "other": the run has not ended, or it started a publishing call;
+ *  - null: the decision is not of the run's current attempt.
+ * `calls_in_flight` is read too: a row claimed before `first_call_at` existed has it.
+ */
+export async function readAllowedRunEnd(runId: string, decisionId: string): Promise<"ended_unchanged" | "other" | null> {
+  const d = agentRunPublishDecisions;
+  const [row] = await db
+    .select({
+      status: agentRuns.status,
+      callStarted: sql<boolean>`exists (select 1 from ${d} any_decision where any_decision.run_id = ${agentRuns.id} and (any_decision.first_call_at is not null or any_decision.calls_in_flight is not null))`,
+    })
+    .from(d)
+    .innerJoin(agentRuns, eq(agentRuns.id, d.runId))
+    .where(and(eq(d.id, requireText(decisionId, "decisionId")), eq(d.runId, requireText(runId, "runId")), CURRENT_ATTEMPT))
+    .limit(1);
+  if (!row) return null;
+  return (row.status === "stopped" || row.status === "failed") && row.callStarted === false ? "ended_unchanged" : "other";
+}
+
 /** Stops left unmade: the NEWEST decision of each run, when it is declined or expired, of the run's current attempt, and
  *  its run is still held (pending_approval, or running when a hold wrote its row but not its move). One page in id order
  *  after `afterId`. A settled decision of an earlier attempt never stops the attempt a retry started. */

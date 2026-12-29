@@ -43,7 +43,7 @@ import {
   type PublishApproveAnswer,
   type PublishDecisionAnswer,
 } from "./publish-decision-actions";
-import { readLatestDecisionForRun } from "./publish-decision-store";
+import { readAllowedRunEnd, readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
 export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
@@ -167,6 +167,12 @@ async function cardStateForRun(
       return { state: "pending", ...common, decisionId: decision.id, mayDecide };
     }
     case "released": {
+      // How the run stands comes from one reading of its status, the attempt of this decision and its publishing calls,
+      // never from the run read before: that run may have failed, or a retry may have begun, since. A decision whose
+      // attempt is over, or a reading that faults, draws no card.
+      const end = await readAllowedRunEnd(run.id, decision.id).catch(() => null);
+      if (end === null) return PUBLISH_DECISION_CARD_NONE;
+      if (end === "ended_unchanged") return settled((deciderName) => ({ state: "approved", ...common, deciderName, runEnded: true }));
       // Allowed, but the run did not go on: the resume failed (or stopped) between the release and its fence, and the
       // run still waits at this decision's pause (the run is still pending_approval at the pause generation the release
       // recorded; for a decision released by older code, the run row and the latest-task key both name its gate). That

@@ -563,7 +563,7 @@ function settledMarker(state: PublishDecisionCardState): ReactElement | null {
   const ended = "The run ended, and nothing outside Cinatra changed.";
   const line =
     state.state === "approved"
-      ? `${by("Approved", state.deciderName)} The run goes on to the agent's own step that makes the change.`
+      ? `${by("Approved", state.deciderName)} ${state.runEnded ? ended : "The run goes on to the agent's own step that makes the change."}`
       : state.state === "declined"
         ? `${by("Declined", state.deciderName)} ${ended}${state.reason ? ` Reason: \u201c${state.reason}\u201d` : ""}`
         : `No one decided before this request expired. ${ended}`;

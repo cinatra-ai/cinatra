@@ -164,6 +164,17 @@ describe("the drawn card", () => {
     expect(root.textContent).not.toContain("needs approve access");
   });
 
+  it.each([APPROVED.deciderName, null])("an unused release keeps Allowed and says the run ended (decider %s)", async (deciderName) => {
+    stateMock.mockResolvedValue({ ...APPROVED, deciderName, runEnded: true });
+    const root = await rootOf(mountOn("page_gate_region", okDoor()));
+    await settle();
+    const marker = root.querySelector('[data-conformance-id="publish-card-approved"]');
+    expect(marker?.querySelector('[data-slot="status-pill"]')?.textContent).toContain("Allowed");
+    const approval = deciderName ? `Approved by ${deciderName}.` : "Approved.";
+    expect(marker?.textContent).toContain(`${approval} The run ended, and nothing outside Cinatra changed.`);
+    expect(root.textContent).not.toContain("goes on");
+  });
+
   it.each([
     [APPROVED, "publish-card-approved", "Allowed", "Approved by Dana Okafor. The run goes on to the agent's own step that makes the change."],
     [DECLINED, "publish-card-declined", "Not allowed", "Declined by Dana Okafor. The run ended, and nothing outside Cinatra changed. Reason: \u201cNot ready yet.\u201d"],
