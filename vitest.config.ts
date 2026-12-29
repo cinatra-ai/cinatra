@@ -538,6 +538,9 @@ export default defineConfig({
       "src/lib/__tests__/connector-behaviour*.integration.test.ts",
       // So has the use of a server for a call: pnpm test:connection-use-for-call.
       "src/lib/__tests__/external-mcp-server-use.integration.test.ts",
+      // Here "@/lib/database" is a stand-in, and this test needs the real one.
+      // Run it with pnpm test:settings-save-keeps-others.
+      "src/lib/__tests__/settings-save-keeps-others.integration.test.ts",
       // DB-integration file tier (`*.integration.test.ts`): needs a live
       // Postgres, so the default run (and the perpetual-loops-invariants CI
       // job, which has no DB service) excludes it. Lifted by the SAME
