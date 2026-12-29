@@ -54,16 +54,6 @@ const wordpressAdminImpl = {
   listWordPressInstances: fn,
   readLatestPublishedWordPressPost: fn,
 };
-const wordpressContentImpl = {
-  createDraft: fn,
-  readPost: fn,
-  readPostStatus: fn,
-  listPublishedPosts: fn,
-  deletePost: fn,
-  uploadMedia: fn,
-  updateDraftMeta: fn,
-  updatePost: fn,
-};
 const drupalAdminImpl = {
   listInstances: fn,
   getAPIStatus: fn,

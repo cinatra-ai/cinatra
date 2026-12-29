@@ -1,6 +1,6 @@
 /**
- * What is left of the blog's publish side in core: the schemas of the one
- * remaining tool, and what had no caller is gone.
+ * What is left of the blog's publish side in core: no tool and no schema of its
+ * own, and what had no caller is gone.
  *
  *   pnpm exec vitest run src/lib/blog/__tests__/publish-artifact-read-contract.test.ts
  */

@@ -1,7 +1,7 @@
 /**
  * Core's own tools declare the five markings with these values (cinatra#6471, fifth
  * stage: lifecycle cards and gates, assistant threads, chat mentions, triggers, the
- * connector inventory, appointment schedules and the blog post update).
+ * connector inventory and appointment schedules).
  *
  * scripts/audit/tool-markings-gate.mjs checks that a tool declares the markings, not that
  * they are true. This file pins the value each tool was reviewed with, as the
@@ -98,7 +98,7 @@ describe("the markings of core's lifecycle, assistant, mention, trigger and sing
   });
 
   // The blog post update tool is gone (cinatra#4862): the blog registry registers no tool.
-  it("the trigger tools, the connector reads and the blog post update", () => {
+  it("the trigger tools and the connector reads", () => {
     expect(markingsOf(...OTHER)).toStrictEqual({
       trigger_config_get: reads("Read a run's trigger"),
       trigger_config_set: writes("Set a run's trigger", "destructiveHint", "openWorldHint"),

@@ -53,12 +53,9 @@ describe("core-extension-instance-coupling-ban gate", () => {
     // The historic live sentinel — src/lib/blog/generation.ts's
     // retired-stub error strings naming @cinatra-ai/blog-pipeline-agent —
     // was decoupled by the artifact/blog/seed tail (cinatra#151 Stage 6;
-    // the whole baseline is now EMPTY). Pin BOTH facts: the live file
-    // carries no keys, and the string/path-literal shapes themselves stay
-    // counted via a synthetic fixture.
-    const occ = scanInstanceCoupling();
-    const genKeys = Object.keys(occ).filter((k) => k.startsWith("src/lib/blog/generation.ts ::"));
-    expect(genKeys).toEqual([]);
+    // the whole baseline is now EMPTY) and the file is gone (cinatra#4862).
+    // The string/path-literal shapes themselves stay counted via a synthetic
+    // fixture.
 
     const root = mkdtempSync(join(tmpdir(), "instance-gate-literal-shapes-"));
     try {
