@@ -170,7 +170,10 @@ it.each<[string, () => void]>([
   ["there is no stored value", () => { state.stored = () => null; }],
   ["there is no list of this connector's records", () => { state.stored = () => JSON.stringify({ connections: {} }); }],
   ["the list is not a list", () => { state.stored = () => JSON.stringify({ connections: { [KEY]: {} } }); }],
-  ["an entry of the list is unreadable", () => { state.stored = () => JSON.stringify({ connections: { [KEY]: [{}] } }); }],
+  ...[{}, null, ID, { connectionId: null }, { connectionId: 1 }, { connectionId: "" }].map((entry): [string, () => void] => [
+    `an entry of the list names no connection: ${JSON.stringify(entry)}`,
+    () => { state.stored = () => JSON.stringify({ connections: { [KEY]: [{ connectionId: "another" }, entry] } }); },
+  ]),
 ])("never takes an unclear read for a missing record: %s", async (_, given) => {
   await gateway().clearNangoConnectionRecords(KEY);
   state.user = "admin-b";
@@ -179,6 +182,14 @@ it.each<[string, () => void]>([
   expect(state.saved).toEqual([ID]);
   expect(live()).toEqual([["row-1", "admin-a"]]);
   expect(logged).toHaveBeenCalledOnce();
+});
+
+it("needs only the id of each entry to see that the saved record is missing", async () => {
+  await gateway().clearNangoConnectionRecords(KEY);
+  state.user = "admin-b";
+  state.stored = () => JSON.stringify({ connections: { [KEY]: [{ connectionId: "another" }, { connectionId: " " }] } });
+  await connect();
+  expect(live()).toEqual([["row-2", "admin-b"]]);
 });
 
 it("leaves the former registration standing when the new one cannot be written", async () => {

@@ -74,7 +74,7 @@ export {
   requireConnectionKeyOwner,
   type ConnectionChange,
 } from "@/lib/extension-capabilities-registry";
-import { ConnectionIdentityConflictError, requireConnectionKeyOwner } from "@/lib/extension-capabilities-registry";
+import { ConnectionIdentityConflictError, requireConnectionKeyOwner, savedConnectionId } from "@/lib/extension-capabilities-registry";
 import "@/lib/register-connection-ownership-readers";
 
 
@@ -91,8 +91,8 @@ export async function findLeftRegistration(connectorKey: string, connectionId: s
   const stored = await readStoredConnectionRecords();
   const records: unknown = (stored as Record<string, unknown> | null | undefined)?.[connectorKey];
   if (!Array.isArray(records)) return null;
-  const ids = records.map((record: { connectionId?: unknown } | null) => record?.connectionId);
-  return ids.every((id) => typeof id === "string" && id !== connectionId) ? row.id : null;
+  const ids = records.map(savedConnectionId);
+  return ids.every((id) => id !== undefined && id !== connectionId) ? row.id : null;
 }
 
 /**
