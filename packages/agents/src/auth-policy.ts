@@ -494,7 +494,8 @@ function matchSkillAccessToken(
  * (system/team/organization/workspace/project/personal/agent) collapses onto the
  * ceiling's owner axis (user/team/organization/workspace) + project refinement:
  *
- *   - system                 → no tenant/owner/project ⇒ outside EVERY org-floored
+ *   - system                 → unless the policy names the actor's organization:
+ *                              no tenant/owner/project ⇒ outside EVERY org-floored
  *                              ceiling (a platform-global skill is never within an
  *                              agent's org/user/team/project anchor → denied).
  *   - organization           → owner {organization, org}, orgId = the skill's REAL
@@ -518,12 +519,13 @@ function skillResourceToCeilingFacets(
   actor: ActorContext,
 ): CeilingResource {
   const level = resource.level;
-  if (level === "system") {
+  // A policy that names the run's organization shares the skill there. The
+  // label holds no organization id for such a skill, and it can still read
+  // "system", so the policy in effect decides before the label (cinatra#8305).
+  const namesOwn = Boolean(actor.organizationId) && resource.policy?.includes(`org:${actor.organizationId}`);
+  if (level === "system" && !namesOwn) {
     return { orgId: null, owner: null, projectId: null };
   }
-  // A policy that names the run's organization shares the skill there. The
-  // label holds no organization id for such a skill (cinatra#8305).
-  const namesOwn = Boolean(actor.organizationId) && resource.policy?.includes(`org:${actor.organizationId}`);
   const orgId = (namesOwn ? actor.organizationId : resource.organizationId) ?? actor.organizationId ?? null;
   if (level === "project") {
     return { orgId, owner: null, projectId: resource.ownerId ?? null };
@@ -533,7 +535,7 @@ function skillResourceToCeilingFacets(
       ? { orgId, owner: { tier: level, id: resource.ownerId }, projectId: null }
       : { orgId, owner: null, projectId: null };
   }
-  if (level === "organization") {
+  if (level === "organization" || level === "system") {
     return {
       orgId,
       owner: orgId ? { tier: "organization", id: orgId } : null,

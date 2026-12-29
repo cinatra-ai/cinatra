@@ -136,6 +136,33 @@ describe.skipIf(!enabled)("the organization skills of a limited run", () => {
     }
   });
 
+  // A skill whose own policy was cleared can keep the label "system" and take
+  // the organization of its package: the policy in effect decides first.
+  it("reads the policy of the package for a skill that keeps the label system", async () => {
+    catalog.ofPackage = { accessPolicy: access(["org:studio"]) };
+    try {
+      const skill = await shared(["admin"], { accessPolicy: undefined });
+      expect(skill).toMatchObject({ level: "system" });
+      expect(await skillsIn(run("ada", "studio"), skill)).toEqual(["shared"]);
+      expect(await skillsIn(run("ada", "office"), skill)).toEqual([]);
+      // As in the person's own call, only an administrator sees such a skill.
+      expect(await skillsIn(own("bea", "studio"), skill)).toEqual([]);
+      expect(await skillsIn(run("bea", "studio"), skill)).toEqual([]);
+    } finally {
+      catalog.ofPackage = {};
+    }
+  });
+
+  it.each([
+    ["no policy", { accessPolicy: undefined }],
+    ["a policy for administrators only", {}],
+  ])("leaves a system skill with %s outside a limited run", async (_what, more) => {
+    const skill = await shared(["admin"], more);
+    expect(await skillsIn(run("ada", "studio"), skill)).toEqual([]);
+    expect(await skillsIn(own("ada", "studio"), skill)).toEqual(["shared"]);
+    expect(await skillsIn(own("bea", "studio"), skill)).toEqual([]);
+  });
+
   it.each([["a person's own call", own], ["a chat", chat]])("leaves %s as before", async (_what, frame) => {
     expect(await skillsIn(frame("bea", "studio"), await shared(["org:studio"]))).toEqual(["shared"]);
     expect(await skillsIn(frame("bea", "studio"), await shared(["org:office"]))).toEqual([]);
