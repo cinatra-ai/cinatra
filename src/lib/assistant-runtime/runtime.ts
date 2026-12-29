@@ -222,11 +222,11 @@ export type RunChatTurnArgs = {
    * which is every chat turn.
    */
   runFrame?: string;
-  /** Aborted when nothing can take the answer up any more, for example when its
-   *  log cannot be written. It is only handed to the adapter. A page that goes
-   *  away is no reason: its answer goes on and is stored (cinatra#7836). */
+  /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
+   *  promptly instead of running to completion with nobody listening. It is only
+   *  handed to the adapter, and not every adapter passes it on while it streams. */
   signal?: AbortSignal;
-  /** Aborted by a person's Stop, and by nothing else (cinatra#7836, see
+  /** Aborted by a person's Stop of this answer (cinatra#7836, see
    *  `openTurnStop`). The runtime then ends the turn itself, with every
    *  provider: no further model step and no further tool that core runs. A tool
    *  that already runs is finished first. */
@@ -1777,9 +1777,10 @@ export async function runAssistantTurn(
         ? { capabilityRequired: selfMcpCapabilityRequired }
         : {}),
       maxSteps: runtimeConfig.maxToolRounds,
-      // Abort on the 120s ceiling OR the caller's signal OR a person's Stop
-      // (cinatra#7836) OR the no-progress guard (cinatra#2580) so a stopped or
-      // stalled turn stops LLM/MCP work promptly. The guard's controller never
+      // Abort on the 120s ceiling OR the caller's signal (client disconnect,
+      // #503) OR a person's Stop (cinatra#7836) OR the no-progress guard
+      // (cinatra#2580) so a torn-down, stopped or stalled turn stops LLM/MCP
+      // work promptly. The guard's controller never
       // aborts on a progressing turn, so the composed signal behaves exactly as
       // the previous two-source one on every path that used to complete.
       signal: AbortSignal.any([
