@@ -330,12 +330,20 @@ export const RULE_DAYS = Object.freeze({
     "manifest.logo-too-large",
   ],
   "2026-12-29": [
+    "install.lifecycle-script",
+    "install.machine-code",
     "connector.undeclared-skill",
     "manifest.context-slots-invalid",
     "flow.catch-node-or-reserved-name",
     "manifest.sdk-abi-range-missing",
     "flow.environment-placeholder",
   ],
+});
+
+/** The rules for a submitted package; their names stand here, beside their day. */
+export const SUBMISSION_RULES = Object.freeze({
+  installScript: "install.lifecycle-script",
+  machineCode: "install.machine-code",
 });
 
 // ---------------------------------------------------------------------------

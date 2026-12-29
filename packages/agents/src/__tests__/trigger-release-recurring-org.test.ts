@@ -366,7 +366,7 @@ describe("runAgentRunTriggerReleaseJob — pre-execution PM check (#319)", () =>
     expect(enqueue.enqueueAgentRun).not.toHaveBeenCalled();
   });
 
-  it("rescheduled (scheduled, FUTURE instant) → persists the new instant + skips, NO inline BullMQ re-arm (id hazard) and never fires the old tick", async () => {
+  it("rescheduled (scheduled, FUTURE instant) → a job with an id of its own waits for the new instant, the row names it, and the old tick never fires", async () => {
     const newMs = Date.now() + 60 * 60 * 1000;
     const future = new Date(newMs).toISOString();
     // cinatra#2981 — the job now reads this row TWICE: once to choose its branch
@@ -379,19 +379,24 @@ describe("runAgentRunTriggerReleaseJob — pre-execution PM check (#319)", () =>
       scheduledAt: future,
     });
     await run();
-    // No inline re-arm: never self-cancel the active one-shot, never re-add a
-    // BullMQ job (reusing the deterministic id no-ops; a unique id diverges).
+    // Never self-cancel the active one-shot, and never reuse its id: the queue
+    // keeps a finished job and drops a second one of the same id (cinatra#7649).
     expect(schedule.cancelTriggerSchedule).not.toHaveBeenCalled();
-    expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
-    expect(bg.enqueueBackgroundJob).not.toHaveBeenCalled();
-    // Persist the corrected instant + clear releasedAt; keep the prior id (the
-    // in-flight one-shot is completing; reconcile #318 re-arms the delayed job).
+    expect(schedule.scheduleTrigger).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        runId: "run-source",
+        triggerType: "scheduled",
+        scheduledAt: new Date(newMs),
+        jobSchedulerId: expect.stringMatching(/^trigger-release-run-source-./),
+      }),
+    );
+    // Persist the corrected instant + clear releasedAt; the row names the new job.
     expect(trigger.createOrUpdateRunTrigger).toHaveBeenCalledWith(
       expect.objectContaining({
         runId: "run-source",
         triggerType: "scheduled",
         scheduledAt: new Date(newMs),
-        jobSchedulerId: "trigger-release-run-source",
+        jobSchedulerId: "sched_new",
         releasedAt: null,
       }),
     );

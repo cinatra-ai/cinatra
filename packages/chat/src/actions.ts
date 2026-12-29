@@ -13,16 +13,18 @@ import {
   isPlatformAdmin,
 } from "@/lib/auth-session";
 import { canDo } from "@/lib/authz/enforce";
-import { readChatThreadOwnershipById } from "@/lib/chat-thread-store";
+import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
+import { loadChatThreadForActorAccess, readChatThreadOwnershipById } from "@/lib/chat-thread-store";
 import { authorizeThreadForTurn, homeOfChat, ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
 import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 import {
   getAssistantThread,
   getAssistantThreadByTeamId,
   listPausedParticipants,
+  renameAssistantThread,
   setAssistantThreadPauseParticipant,
   listAssistantThreadSummariesForOwnerInOrg,
-  reconstructThreadPayload,
+  type ThreadOwnership,
 } from "@/lib/assistant-thread-store";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { sql } from "drizzle-orm";
@@ -30,7 +32,6 @@ import { classifyMentions, type AudienceScopedAssistantResolver } from "./classi
 import { buildAudienceRoutingContext } from "./server-audience-resolver";
 import { decideMessageRouting, type ChatOwnAssistant } from "./route-decision";
 import type { MessageRoutingResult } from "./chat-routing";
-import type { ChatThread } from "./types";
 
 // THE SIDE EXTRACTION IS GONE (cinatra#2934, lifecycle-b W5c).
 //
@@ -58,19 +59,25 @@ type ThreadSummary = {
   updatedAt: string;
 };
 
-type Thread = {
-  id: string;
-  title: string;
-  messages: unknown[];
-  createdAt: string;
-  updatedAt: string;
-};
-
 export type TeamSummary = { id: string; name: string; orgName: string };
 
-export async function fetchChatThreads(userId?: string): Promise<ThreadSummary[]> {
+/**
+ * The owner and the team of a stored chat that the signed-in person may use, by the
+ * rule of the route that reads a chat; null for every other chat and for one that is
+ * not stored, so both get the same answer. An action on a chat asks this first, and
+ * its write counts only while the chat still has this owner and this team. Deleting
+ * has a rule of its own (cinatra#7807).
+ */
+async function chatOfThisPerson(threadId: string): Promise<ThreadOwnership | null> {
   const session = await requireAuthSession();
-  const effectiveUserId = userId ?? session.user.id;
+  const actor = { actorUserId: session.user.id, isPlatformAdmin: isPlatformAdmin(session) };
+  const chat = loadChatThreadForActorAccess({ threadId, ...actor });
+  if (!chat || !evaluateChatThreadAccess({ ...chat, ...actor })) return null;
+  return { ownerUserId: chat.ownerUserId, teamId: chat.teamId };
+}
+
+export async function fetchChatThreads(): Promise<ThreadSummary[]> {
+  const session = await requireAuthSession();
   const activeOrgId =
     (session.session as { activeOrganizationId?: string | null } | undefined)
       ?.activeOrganizationId ?? null;
@@ -84,7 +91,7 @@ export async function fetchChatThreads(userId?: string): Promise<ThreadSummary[]
   // (the ownerless-quarantine seam). Ordered createdAt DESC by the store op.
   // Fail-closed with an empty list when there is no active org.
   if (!activeOrgId) return [];
-  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, effectiveUserId).map((t) => ({
+  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id).map((t) => ({
     id: t.id,
     title: t.title ?? "",
     createdAt: t.createdAt,
@@ -164,29 +171,6 @@ export async function ensureTeamThread(teamId: string, teamName: string): Promis
   return id;
 }
 
-export async function fetchChatThread(threadId: string): Promise<Thread | null> {
-  // PR2 CUTOVER (cinatra#1037 P5.6): reconstruct from the structured store
-  // (assistant_threads + durable assistant_turns.content), NOT the legacy
-  // chat_threads.payload. A pre-cutover / content-less thread reconstructs to
-  // null → treated as absent (same as the HTTP single-read seam).
-  return (reconstructThreadPayload(threadId) as Thread | null) ?? null;
-}
-
-export async function saveChatThread(thread: Thread): Promise<void> {
-  // Pass the auth-derived orgId so `upsertChatThreadInDatabase` can sync the
-  // artifact_refs pin table for this thread's current attachment set. Without
-  // orgId the ref-sync is skipped for callers that don't have a session
-  // context.
-  const session = await requireAuthSession();
-  const orgId =
-    (session.session as { activeOrganizationId?: string | null } | undefined)
-      ?.activeOrganizationId ?? null;
-  // assistantMirrorOrgId: org tenancy anchor for the structured
-  // assistant_threads mirror (cinatra#1037 P2b) — distinct from the pin-sync
-  // orgId option; team threads resolve to NULL centrally from the payload.
-  upsertChatThreadInDatabase(thread, { orgId, assistantMirrorOrgId: orgId });
-}
-
 export async function deleteChatThread(threadId: string): Promise<void> {
   const session = await requireAuthSession();
   const callerId = session.user.id;
@@ -257,20 +241,10 @@ export async function deleteAllChatThreads(): Promise<void> {
 }
 
 export async function renameChatThread(threadId: string, newTitle: string): Promise<void> {
-  // PR2 CUTOVER (cinatra#1037 P5.6): reconstruct the thread from the structured
-  // store, re-title, and re-persist through the promoted structured writer
-  // (chat_threads is no longer read or written).
-  const thread = reconstructThreadPayload(threadId);
-  if (!thread) return;
-  // A title-only rename is not conversational activity — preserve the existing
-  // updatedAt (carried in the reconstructed payload) so renaming does NOT bump
-  // the thread to the top of the activity-sorted sidebar (#283). createdAt is
-  // likewise preserved.
-  upsertChatThreadInDatabase({
-    ...thread,
-    id: threadId,
-    title: newTitle,
-  });
+  const checked = await chatOfThisPerson(threadId);
+  // The title alone is written. A rename is not conversational activity, so the chat
+  // keeps its place in the activity-sorted sidebar (#283).
+  if (checked) renameAssistantThread(threadId, newTitle, checked);
 }
 
 /**
@@ -323,6 +297,7 @@ export async function resolveMessageRouting(
   /** Whether the message is sent while a card waits in the conversation. */
   cardWaits = false,
 ): Promise<MessageRoutingResult> {
+  await requireAuthSession();
   // ONE audience-scoped read: the classifier resolver, the delivery lookup, and
   // the Cinatra host principal, all built from the W1 registry reader filtered to
   // this actor's audience.
@@ -398,8 +373,8 @@ export async function setAssistantPauseState(
   // PR2 CUTOVER (cinatra#1037 P5.6): write the pause DIRECTLY to the structured
   // assistant_thread_pause_state table (atomic INSERT-or-DELETE) instead of the
   // read-chat_threads + whole-payload re-upsert (which last-writer-wins under
-  // concurrency). Guard on structured existence first (idempotent no-op for an
-  // absent thread). The store op deliberately does not bump updated_at (#283).
-  if (!getAssistantThread(threadId)) return;
-  setAssistantThreadPauseParticipant(threadId, assistantId, paused);
+  // concurrency). An absent thread is an idempotent no-op. The store op
+  // deliberately does not bump updated_at (#283).
+  const checked = await chatOfThisPerson(threadId);
+  if (checked) setAssistantThreadPauseParticipant(threadId, assistantId, paused, checked);
 }
