@@ -61,7 +61,7 @@ const OWNER = "user-owner";
 const identity: NangoConnectionIdentity = {
   id: "conn-uuid-1",
   organizationId: ORG,
-  connectorPackageId: "@cinatra-ai/openai-connector",
+  connectorPackageId: "@example/text-model-connector",
   connectorKey: "openai",
   connectionId: "openai-conn-1",
   ownerUserId: OWNER,
