@@ -23,6 +23,7 @@
     "pack-type-id-in-core",
     "port-shape",
     "role-named-after-pack",
+    "role-value-named-after-pack",
     "single-family-field-name-in-core",
     "single-family-step-kind-in-core",
     "single-package-declaration-reader",
@@ -1736,6 +1737,16 @@
       "rule": "role-named-after-pack",
       "key": "src/lib/extension-roles.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
       "reason": "The list of optional roles holds the role of a blog post. cinatra#4865 removes the uses in core and with them the role."
+    },
+    {
+      "rule": "role-value-named-after-pack",
+      "key": "packages/agents/src/lifecycle-repair-producer-registry.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
+      "reason": "The list of roles that core repairs holds the role of a blog post. cinatra#4865 moves it out of core."
+    },
+    {
+      "rule": "role-value-named-after-pack",
+      "key": "packages/agents/src/lifecycle-repair-producer-registry.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact) (occurrence 2)",
+      "reason": "The repair declaration of the blog pipeline names the role of a blog post. cinatra#4865 moves it out of core."
     },
     {
       "rule": "single-family-field-name-in-core",
