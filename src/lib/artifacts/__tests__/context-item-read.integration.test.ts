@@ -451,6 +451,28 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     ]);
   });
 
+  // red-first-expect: a text shorter or longer than recorded
+  it("gives nothing of a text whose length is not the recorded one, also without a recorded hash", async () => {
+    const recorded = "a".repeat(100);
+    const whole = await seedItem("Whole", recorded);
+    const cut = await seedItem("Cut", recorded);
+    const longer = await seedItem("Longer", recorded);
+    for (const { artifactId } of [whole, cut, longer]) {
+      await admin.query(`UPDATE ${S}."artifact_blobs" SET sha256 = '' WHERE id = $1`, [`blob-${artifactId}-rev-1`]);
+    }
+    const runId = await seedRun();
+    await choose(runId, [whole, cut, longer]);
+    await writeFile(cut.file, "a".repeat(50));
+    await writeFile(longer.file, "a".repeat(150));
+    expect(await read(runId, "c1")).toMatchObject({ status: "text", text: recorded });
+    for (const item of ["c2", "c3"]) {
+      const reading = await read(runId, item);
+      expect(reading, "a text shorter or longer than recorded").toMatchObject({ status: "unavailable", reason: "damaged" });
+      expect(reading).not.toHaveProperty("text");
+    }
+    expect(await recordsOf(runId)).toHaveLength(1);
+  });
+
   it("keeps a given name when a slot that was started earlier is committed later", async () => {
     const early = await seedItem("Early", "started first");
     const late = await seedItem("Late", "committed first");

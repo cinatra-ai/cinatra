@@ -53,6 +53,14 @@ export type ExtensionArtifactContent = {
   totalBytes: number;
 };
 
+/** Whether these bytes are the whole recorded revision: its recorded size and, where one is recorded, its hash. */
+export function isWholeAsRecorded(bytes: Uint8Array, recorded: { sizeBytes: number; sha256?: string }): boolean {
+  return (
+    bytes.length === recorded.sizeBytes &&
+    (!recorded.sha256 || createHash("sha256").update(bytes).digest("hex") === recorded.sha256)
+  );
+}
+
 /** Exactly the text that these bytes hold, a byte order mark included, or null
  *  when they are not valid UTF-8. No byte is ever replaced. */
 export function exactUtf8Text(bytes: Uint8Array): string | null {
@@ -146,10 +154,7 @@ export async function readArtifactRepresentationText(input: {
   const buf = Buffer.concat(chunks);
   let text: string;
   if (request.wholeAsRecorded) {
-    if (
-      buf.length !== resolved.sizeBytes ||
-      (resolved.sha256 && createHash("sha256").update(buf).digest("hex") !== resolved.sha256)
-    ) {
+    if (!isWholeAsRecorded(buf, resolved)) {
       throw new ArtifactContentRefusal(
         "not-as-recorded",
         `artifact_content_read: the bytes read of representation ${revisionId} are not the whole recorded revision`,

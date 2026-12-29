@@ -1,14 +1,12 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
-
 import { readAgentRunById } from "@cinatra-ai/agents";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import { getObjectById } from "@/lib/objects-store";
 import { baseMime } from "./artifact-content-channel";
 import { artifactKindLabelFor } from "./artifact-kind-label";
 import { resolveArtifactVersionForServe } from "./artifact-read";
-import { exactUtf8Text, isExtensionArtifactTextMime } from "./artifact-representation-text";
+import { exactUtf8Text, isExtensionArtifactTextMime, isWholeAsRecorded } from "./artifact-representation-text";
 import { deriveContextPersonForRun } from "./context-route-io";
 import { createLocalDiskBlobStore } from "./local-disk-blob-store";
 import { readRunContextAnswers } from "./run-context-selections-store";
@@ -215,9 +213,7 @@ export async function readPickedContextItem(input: {
   }
   const bytes = await readStoredBytes(orgId, version.storageKey);
   if (!bytes) return gone();
-  const intact =
-    !version.sha256 || createHash("sha256").update(bytes).digest("hex") === version.sha256;
-  const text = intact ? exactUtf8Text(bytes) : null;
+  const text = isWholeAsRecorded(bytes, version) ? exactUtf8Text(bytes) : null;
   if (text === null) {
     return unavailable("damaged", "The stored file of this item is damaged and cannot be read.");
   }

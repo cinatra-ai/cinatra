@@ -58,7 +58,7 @@ const answer = (slotId: string, answerSeq: number, refs: unknown[] | null) => ({
 
 function store(content: string | Buffer, mime = "text/markdown") {
   h.bytes.mockReturnValue(Buffer.from(content as string));
-  h.version.mockReturnValue({ storageKey: "k", mime, sizeBytes: 1 });
+  h.version.mockReturnValue({ storageKey: "k", mime, sizeBytes: Buffer.from(content as string).length });
 }
 
 beforeEach(() => {
