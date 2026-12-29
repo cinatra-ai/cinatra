@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-lifecycle-refs";
 
-const p = vi.hoisted(() => ({ commit: vi.fn(), text: vi.fn(), recorded: "", stored: Buffer.alloc(0), targets: [{ artifactId: "list", representationRevisionId: "rev-2" }] }));
+const p = vi.hoisted(() => ({ commit: vi.fn(), text: vi.fn(), recorded: "" as string | Buffer, stored: Buffer.alloc(0), targets: [{ artifactId: "list", representationRevisionId: "rev-2" }] }));
 vi.mock("@cinatra-ai/agents/artifact-review-gate-store", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   enforceReviewRunAccess: async () => ({ ok: true }),
@@ -108,6 +108,7 @@ describe("the ticked rows of a Continue", () => {
     // red-first-expect: expected 400 to be
     expect(await decide({ disposition: "continue", ...ticks(["a", "z"]) })).toBe("blocked");
     expect(await decide({ disposition: "continue", ...ticks(["a"], "rev-1") })).toBe("blocked");
+    expect(await decide({ disposition: "continue", ...ticks(["a", "a"]) })).toBe("error");
     p.text.mockResolvedValue({ text: LIST, truncated: true });
     expect(await decide({ disposition: "continue", ...ticks(["a"]) })).toBe("error");
     expect(p.commit).not.toHaveBeenCalled();
@@ -130,7 +131,12 @@ describe("the ticked rows of a Continue", () => {
         expect(await decide({ disposition: "continue", ...ticks([row]) })).toBe("error");
       }
     }
+    // Recorded with these very bytes, so only the reading as text can refuse them.
+    p.recorded = notText;
+    p.stored = notText;
+    expect(await decide({ disposition: "continue", ...ticks(["a"]) })).toBe("error");
     expect(p.commit).not.toHaveBeenCalled();
+    p.recorded = LIST;
     p.stored = Buffer.from(LIST);
     expect(await decide({ disposition: "continue", ...ticks(["c"]) })).toBe("decided");
     expect(p.commit.mock.calls[0][0].auditRows).toMatchObject([{ tickedRows: ["c"] }]);

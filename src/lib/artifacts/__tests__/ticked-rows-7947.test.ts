@@ -93,7 +93,7 @@ describe("Continue keeps the ticked rows", () => {
     };
     const first = await sent(["row-1", "row-2"]);
     if (!first.ok) throw new Error("the first decision was refused");
-    expect(await sent(["row-2", "row-1", "row-2"], first.fingerprint)).toMatchObject({ ok: true, idempotent: true });
+    expect(await sent(["row-2", "row-1"], first.fingerprint)).toMatchObject({ ok: true, idempotent: true });
     // red-first-expect: to deeply equal
     expect(await sent(["row-1"], first.fingerprint)).toEqual({ ok: false, error: { kind: "gate-conflict" } });
   });
@@ -146,6 +146,14 @@ describe("ticks that do not fit the reviewed version are refused and nothing is 
     ).toMatchObject(mismatch);
     expect((await refused({ tickedRows: ticks(["row-1"]) }, { readItemRowKeys: async () => null })).error).toMatchObject(mismatch);
     expect((await refused({ tickedRows: ticks(["row-1"]) }, { readItemRowKeys: undefined })).error).toMatchObject(mismatch);
+  });
+
+  it("a row that is named twice, before the review is even read", async () => {
+    const readGateState = vi.fn(async () => ({ status: "pending" as const, targets: [LIST] }));
+    // red-first-expect: to not be called at all
+    const { error } = await refused({ tickedRows: ticks(["row-1", "row-2", "row-1"]) }, { readGateState });
+    expect(error).toEqual({ kind: "invalid-decision", message: "`tickedRows` names the same row twice." });
+    expect(readGateState).not.toHaveBeenCalled();
   });
 
   it("rows that cannot be read", async () => {

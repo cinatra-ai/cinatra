@@ -251,8 +251,8 @@ export interface ReportedTickedRows extends TickedRowsOfRevision {
   reader: string;
 }
 
-/** Deduped and sorted, so the same choice is always the same decision. Null is
- *  "no ticks"; a choice without a row is refused. */
+/** Sorted, so the same choice is always the same decision. Null is "no ticks"; a
+ *  choice without a row, or with the same row twice, is refused. */
 function normalizeTickedRows(
   raw: TickedRowsOfRevision | null | undefined,
 ): { ok: true; ticked: TickedRowsOfRevision | null } | { ok: false; error: string } {
@@ -267,7 +267,10 @@ function normalizeTickedRows(
   if (!rows.every((row) => typeof row === "string" && row !== "" && row.length <= MAX_TICKED_ROW_KEY_CHARS)) {
     return { ok: false, error: "`tickedRows` holds something that is no row key." };
   }
-  return { ok: true, ticked: { representationRevisionId, rows: [...new Set(rows as string[])].sort() } };
+  if (new Set(rows).size !== rows.length) {
+    return { ok: false, error: "`tickedRows` names the same row twice." };
+  }
+  return { ok: true, ticked: { representationRevisionId, rows: [...(rows as string[])].sort() } };
 }
 
 // ---------------------------------------------------------------------------
