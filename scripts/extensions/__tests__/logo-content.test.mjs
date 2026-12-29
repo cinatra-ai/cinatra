@@ -252,7 +252,6 @@ describe.each(ROADS)("%s", (_, run, readsNames = false) => {
   }, TIMEOUT);
 });
 
-// red-first-pin: only the name rules open a picture that no manifest names
 it("only the name rules open a picture that no manifest names", async () => {
   for (const [name, run, readsNames = false] of ROADS) expect(await overRoad(run, "PNG", { declared: null }), name).toEqual({ found: [], opens: readsNames });
 }, TIMEOUT);
