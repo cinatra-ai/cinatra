@@ -1,4 +1,5 @@
 import { eq, sql } from "drizzle-orm";
+import type { AgentInstallPlace } from "./auth-policy-types";
 import { db } from "./db";
 import { agentTemplates } from "./schema";
 import type { AgentAuthPolicy } from "./auth-policy";
@@ -11,6 +12,8 @@ export async function writeAgentTemplateAccessPolicy(
   schema: string,
   installedByUserId?: string | null,
   coOwners: Array<{ userId: string; grantedBy: string }> = [],
+  /** An install writes the place it is made for together with its access (cinatra#7661). */
+  installedFor?: AgentInstallPlace,
 ): Promise<void> {
   const namespace = sql.identifier(schema);
   const serialized = JSON.stringify(policy);
@@ -30,7 +33,7 @@ export async function writeAgentTemplateAccessPolicy(
     if (saved.rowCount !== 1) throw new Error(`Could not save access for ${id}`);
 
     const written = await tx.update(agentTemplates)
-      .set({ agentAuthPolicy: serialized, updatedAt: new Date() })
+      .set({ agentAuthPolicy: serialized, ...(installedFor ? { installedFor } : {}), updatedAt: new Date() })
       .where(eq(agentTemplates.id, id))
       .returning({ id: agentTemplates.id });
     if (!written.length) throw new Error(`Could not update agent template ${id}`);

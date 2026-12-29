@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { pgSchema, text, integer, doublePrecision, bigint, boolean, timestamp, index, uniqueIndex, primaryKey, jsonb, check } from "drizzle-orm/pg-core";
+import type { AgentInstallPlace } from "./auth-policy-types";
 
 // ---------------------------------------------------------------------------
 // Extension registry origin coordinates.
@@ -90,6 +91,10 @@ export const agentTemplates = cinatraSchema.table("agent_templates", {
   // the scope picker. Nullable for rows that have not been backfilled yet.
   ownerLevel:     text("owner_level"),
   ownerId:        text("owner_id"),
+  // The place chosen at the install (cinatra#7661), written with the access or
+  // by the registry install. A later change of the access leaves it.
+  // NULL: no place was chosen, and the owner tier above says whose agent it is.
+  installedFor:   jsonb("installed_for").$type<AgentInstallPlace>(),
   // first_run_at is set by an AFTER-INSERT trigger on agent_runs
   // (drizzle-store.ts migration block). Used by updateAgentTemplate to gate
   // ownership reassignment: once non-null, owner_level/owner_id are locked.
