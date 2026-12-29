@@ -27,26 +27,39 @@ function needOf(/** @type {unknown} */ block, /** @type {string} */ place) {
   return Object.fromEntries(stated.map((key) => [key, block[key]]));
 }
 
-// A place that a template fills in at run time, and a tag that only steers it.
+// A place that a template fills in at run time, with the texts and objects written in it; and a tag that only steers it, or a comment.
+const PLACES = /\{\{(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\{(?:[^{}]|\{[^{}]*\})*\}|[^"'{}])*\}\}|\{%.*?%\}|\{#.*?#\}/gs;
 const [FILLED, STEERED] = ["\ue000", "\ue001"];
 
 /**
- * The value of a text whose templates are not filled in yet. A place that a
- * template fills in reads as a text with a mark, which is no form of any setting.
- * A text whose settings are not certain before the run is refused; one without
- * the key of the settings states none, whatever its other texts say.
+ * The model settings in a text whose templates are not filled in yet. Their key
+ * is looked for at the top of the object, so a text that only speaks of it states
+ * none. The settings have to be certain before the run: written once, whole, and
+ * without a condition in them. Anything else is refused.
  */
-function templatedValue(/** @type {string} */ text, /** @type {string} */ place) {
-  const marked = text.replace(/\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}/gs, (tag) => (tag.startsWith("{{") ? FILLED : STEERED));
+function templatedSettings(/** @type {string} */ text, /** @type {string} */ place) {
+  const marked = text.replace(PLACES, (tag) => (tag.startsWith("{{") ? FILLED : STEERED));
+  /** @type {Array<{ from: number, to?: number }>} */
+  const found = [];
+  let depth = 0;
   let keys = 0;
-  const filled = marked.replace(/("(?:[^"\\]|\\.)*")(\s*:)?|\ue000|\ue001/gs, (part, string, colon) => {
-    if (string === undefined) return part === FILLED ? `"${FILLED}"` : " ";
-    if (string === '"cinatra_llm"' && colon !== undefined) keys += 1;
-    return part;
-  });
-  if (keys === 0) return undefined;
+  for (const { 0: token, 1: string, 2: colon, index } of marked.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}[\]]/gs)) {
+    const last = found.at(-1);
+    if (string !== undefined) {
+      if (string !== '"cinatra_llm"' || colon === undefined) continue;
+      keys += 1;
+      if (depth === 1) found.push({ from: index + token.length });
+    } else if (token === "{" || token === "[") depth += 1;
+    else {
+      depth -= 1;
+      if (depth === 1 && last && last.to === undefined) last.to = index + 1;
+    }
+  }
+  // Without an end that fits, a depth says nothing.
+  if (keys === 0 || (depth === 0 && found.length === 0)) return undefined;
+  const settings = depth === 0 && found.length === 1 ? marked.slice(found[0].from, found[0].to) : STEERED;
   try {
-    if (keys === 1) return JSON.parse(filled);
+    if (!settings.includes(STEERED)) return JSON.parse(settings.replace(/"(?:[^"\\]|\\.)*"|\ue000/gs, (part) => (part === FILLED ? `"${FILLED}"` : part)));
   } catch {
     // Refused below.
   }
@@ -60,7 +73,7 @@ function settingsIn(/** @type {unknown} */ data, /** @type {string} */ place) {
     try {
       value = JSON.parse(data);
     } catch {
-      value = templatedValue(data, place);
+      return templatedSettings(data, place);
     }
   }
   return isPlainObject(value) ? value.cinatra_llm : undefined;

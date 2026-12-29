@@ -26,7 +26,7 @@ import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
-import { llmRequirementsFromFlow } from "../../../extensions/check/src/llm-requirements.mjs";
+import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
@@ -789,7 +789,13 @@ export async function publishAgentPackageFromGitDir(
   const changelog = input.changelog?.trim() || undefined;
 
   // Read from the flow that ships, never from the source manifest (cinatra#7022).
-  const llmRequirements = llmRequirementsFromFlow(gitAgentJson);
+  let llmRequirements: ReturnType<typeof llmRequirementsFromFlow>;
+  try {
+    llmRequirements = llmRequirementsFromFlow(gitAgentJson);
+  } catch (err) {
+    if (!(err instanceof UnreadableNeed)) throw err;
+    throw new Error(`publishAgentPackageFromGitDir: a need in the flow of ${packageName}@${packageVersion} cannot be read: ${err.message}`, { cause: err });
+  }
 
   // Build distribution-format package.json (satisfies AgentPackageManifest schema)
   const distManifest: Record<string, unknown> = {

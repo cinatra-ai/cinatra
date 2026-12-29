@@ -135,6 +135,7 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["a templated text with the key quoted in a prompt", flow({ ask: model('{"prompt":"Write \\"cinatra_llm\\": {}","items":{{ items | tojson }}}') })],
     ["a templated text with the key deeper in it", flow({ ask: model('{"example":{"cinatra_llm":{"preferredProvider":"openai"}},"items":{{ items | tojson }}}') })],
     ["a templated text with a condition and no settings", flow({ ask: model('{"about":"cinatra_llm"{% if items %},"items":{{ items | tojson }}{% endif %}}') })],
+    ["a templated text with a loop and the key deeper in it", flow({ ask: model('{"example":{"cinatra_llm":{"preferredProvider":"openai"}},"items":[{% for i in items %}{{ i }}{% if not loop.last %},{% endif %}{% endfor %}]}') })],
     ["no object", null],
   ])("%s states none", (_, document) => {
     expect(llmRequirementsFromFlow(document)).toEqual([]);
@@ -157,13 +158,28 @@ describe("the need that a flow states (cinatra#7022)", () => {
   });
 
   it.each([
+    ["a loop", '"items": [{% for i in items %}{{ i | tojson }}{% if not loop.last %},{% endif %}{% endfor %}]'],
+    ["a condition that picks another value", '"lang": {% if de %}"de"{% else %}"en"{% endif %}'],
+    ["two places side by side", '"n": {{ a }}{{ b }}'],
+    ["an object in a place", '"n": {{ x | default({"a": {"b": 1}}) }}'],
+    ["a brace in a text in a place", '"n": {{ x | default("}}") }}'],
+    ["a comment", '{# it\'s {{ a }} "note" #}"n": 1'],
+  ])("settings beside %s are read", (_, rest) => {
+    for (const text of [`{"cinatra_llm": ${JSON.stringify(NEED)}, ${rest}}`, `{${rest}, "cinatra_llm": ${JSON.stringify({ ...NEED, preferredModel: "{{ model }}" })}}`]) {
+      expect(llmRequirementsFromFlow(flow({ ask: model(text) })), text).toEqual([NEED]);
+    }
+  });
+
+  it.each([
     ["settings that a template fills in", '{"cinatra_llm": {{ settings }}}'],
     ["a provider that a template fills in", '{"cinatra_llm": {"preferredProvider": "{{ provider }}"}, "items": {{ items }}}'],
     ["a provider that a template ends", '{"cinatra_llm": {"preferredProvider": "gemini{{ suffix }}"}, "items": {{ items }}}'],
     ["a provider that a condition picks in its text", '{"cinatra_llm": {"preferredProvider": "{% if a %}openai{% else %}gemini{% endif %}"}}'],
     ["a provider that a condition picks", '{"cinatra_llm": {"preferredProvider": {% if a %}"openai"{% else %}"gemini"{% endif %}}}'],
     ["settings that a condition picks", '{ {% if a %}"cinatra_llm": {"preferredProvider": "openai"},{% else %}"cinatra_llm": {"preferredProvider": "gemini"},{% endif %} "x": 1}'],
-    ["a template that does not end", '{"cinatra_llm": {"preferredProvider": "openai"}, "items": {{ items'],
+    ["a provider of two that a condition picks", '{"cinatra_llm": { {% if a %}"preferredProvider": "openai",{% else %}"preferredProvider": "gemini",{% endif %}"preferredModel": "m"}, "x": 1}'],
+    ["a capability under a condition", '{"cinatra_llm": {"preferredProvider": "gemini"{% if pdf %}, "capabilityRequired": "media_input"{% endif %}}, "x": {{ x }}}'],
+    ["a text whose objects do not end", '{"items": {% if a %}{ {% endif %}{"cinatra_llm": {"preferredProvider": "openai"}'],
   ])("%s in a templated text are refused", (_, text) => {
     expect(() => llmRequirementsFromFlow(flow({ ask: model(text) }))).toThrow("$.$referenced_components.ask.data");
   });
