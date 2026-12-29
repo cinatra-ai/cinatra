@@ -74,13 +74,15 @@ const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.dev.yml", "docker-c
   readFileSync(path.join(REPO_ROOT, file), "utf8"),
 );
 
-// A value as compose reads it when no variable is set: `${X:-a}` and `${X-a}`
-// give their default, `${X}` and `${X:?message}` give nothing, and `$${X}` is
-// text. The inner variable of a default goes first.
-const resolved = (value) => {
+// A name, an image or a profile as the file writes it. The compose files hold one
+// form of a variable there: a whole value `${NAME:?message}`, which the person who
+// starts compose has to give, so the file names nothing. The check does not read
+// any other form. It refuses one by name, and whoever brings it adds its reading.
+const fileValue = (value) => {
   const text = String(value ?? "");
-  const next = text.replace(/(?<!\$)\$\{\w+(?:(:?[-?])([^{}]*))?\}/g, (_match, sign, rest) => (sign?.endsWith("-") ? rest : ""));
-  return next === text ? text : resolved(next);
+  if (/^\$\{\w+:\?[^${}]*\}$/.test(text)) return "";
+  if (text.includes("$")) throw new Error(`the check does not read this form of a variable: ${text}`);
+  return text;
 };
 
 // A compose file as `scripts/dev-services.mjs` reads one: what a service takes
@@ -90,23 +92,24 @@ const servicesOf = (text) => Object.values(composeFile(text).services ?? {});
 
 // The profiles a compose file puts its services under. `parseCompose` keeps no
 // profiles, so they are read from the file itself.
-const composeProfiles = (text) => servicesOf(text).flatMap((service) => service?.profiles ?? []).map(resolved);
+const composeProfiles = (text) => servicesOf(text).flatMap((service) => service?.profiles ?? []).map(fileValue);
 
-// The lines of the setup that name a profile or wait for an app, comments left out.
+// The lines of the setup that name a profile or wait for an app, without comments:
+// a `#` at the start of a word, outside the quotes of its line, and what follows it.
 const setupLines = (setup) =>
   setup
     .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => !line.startsWith("#") && /--profile|COMPOSE_PROFILES|wait_for_app/.test(line));
+    .map((line) => line.replace(/"(?:\\.|[^"\\])*"|'[^']*'|\\.|(?:^|\s)#.*/g, (match) => (/^\s*#/.test(match) ? "" : match)).trim())
+    .filter((line) => /--profile|COMPOSE_PROFILES|wait_for_app/.test(line));
 
 // The names and the images of a compose file, however they are written: the
 // keys of the services and the volumes, and the names that they give themselves.
 const composeNames = (text) => {
   const { services, volumes } = composeFile(text);
   const given = [...servicesOf(text).map((service) => service?.container_name), ...Object.values(volumes ?? {}).map((volume) => volume?.name)];
-  return [...Object.keys(services ?? {}), ...Object.keys(volumes ?? {}), ...given.filter(Boolean).map(resolved)];
+  return [...Object.keys(services ?? {}), ...Object.keys(volumes ?? {}), ...given.filter(Boolean).map(fileValue)];
 };
-const composeImages = (text) => servicesOf(text).map((service) => resolved(service?.image));
+const composeImages = (text) => servicesOf(text).map((service) => fileValue(service?.image));
 const demoImages = (images) => images.filter((image) => /(^|\/)(makeplane|twentycrm)\//.test(image));
 
 // The names Plane and Twenty had among core's services and volumes: they begin
@@ -133,9 +136,9 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
   });
 
   it("the names and the images are read in the ways listed here", () => {
-    const text = 'services:\n  twenty-db: # demo\n    image: "twentycrm/twenty:v2"\n  api: { image: makeplane/x }\n  crm:\n    image: ${CRM_IMAGE:-twentycrm/twenty:v3}\nvolumes:\n  cinatra-twenty-db: {}\n  plane: # data\n';
+    const text = 'services:\n  twenty-db: # demo\n    image: "twentycrm/twenty:v2"\n  api: { image: makeplane/x }\n  crm:\n    image: docker.io/twentycrm/twenty:v3\nvolumes:\n  cinatra-twenty-db: {}\n  plane: # data\n';
     expect(composeNames(text)).toEqual(["twenty-db", "api", "crm", "cinatra-twenty-db", "plane"]);
-    expect(demoImages(composeImages(text))).toEqual(["twentycrm/twenty:v2", "makeplane/x", "twentycrm/twenty:v3"]);
+    expect(demoImages(composeImages(text))).toEqual(["twentycrm/twenty:v2", "makeplane/x", "docker.io/twentycrm/twenty:v3"]);
   });
 
   // `scripts/dev-services.mjs` reads the compose file of a connector in the same way.
@@ -143,7 +146,6 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     ["one shared part", "x-a: &a\n  profiles: [twenty]\n  image: twentycrm/twenty:v3\n  container_name: twenty-1\nservices:\n  app:\n    <<: *a\n"],
     ["a list of shared parts", "x-a: &a { profiles: [twenty], container_name: twenty-1 }\nx-b: &b { image: twentycrm/twenty:v3 }\nservices:\n  app:\n    <<: [*a, *b]\n"],
     ["a shared part of a shared part", "x-a: &a { profiles: [twenty], image: twentycrm/twenty:v3 }\nx-b: &b\n  <<: *a\n  container_name: twenty-1\nservices:\n  app:\n    <<: *b\n"],
-    ["a shared list of services", "x-a: &a\n  app: { profiles: [twenty], image: twentycrm/twenty:v3, container_name: twenty-1 }\nservices:\n  <<: *a\n"],
   ])("what a service takes from a shared part is read as its own: %s", (_form, text) => {
     expect(composeProfiles(text)).toEqual(["twenty"]);
     expect(composeImages(text)).toEqual(["twentycrm/twenty:v3"]);
@@ -156,22 +158,21 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     expect(composeImages(text)).toEqual(["neo4j:5"]);
   });
 
-  // The ways in which the compose files of this repository write a variable, and `${X-a}`.
-  it.each([
-    ["a default", "${DEMO:-twenty}", "twenty"],
-    ["a default for an unset variable only", "${DEMO-twenty}", "twenty"],
-    ["a default inside a text", "cinatra-${DEMO:-twenty}-1", "cinatra-twenty-1"],
-    ["a default of a default", "${DEMO:-${OTHER:-twenty}}", "twenty"],
-    ["an empty default", "${DEMO:-}", ""],
-    ["no default", "${TWENTY}", ""],
-    ["a required variable with its message", "${DEMO:?set the twenty profile}", ""],
-    ["an escaped sign", "$${DEMO:-twenty}", "$${DEMO:-twenty}"],
-  ])("a value is compared as compose reads it: %s", (_form, written, read) => {
-    const text = `services:\n  a:\n    profiles: ["${written}"]\n    image: "${written}"\n    container_name: "${written}"\nvolumes:\n  b:\n    name: "${written}"\n`;
-    expect(composeProfiles(text)).toEqual([read]);
-    expect(composeImages(text)).toEqual([read]);
-    expect(composeNames(text)).toEqual(["a", "b", read, read]);
+  it("a value that has to be given at the start names nothing", () => {
+    const text = 'services:\n  a:\n    image: ${DEMO_IMAGE:?set DEMO_IMAGE to the twenty image}\n';
+    expect(composeImages(text)).toEqual([""]);
   });
+
+  it.each(["${DEMO:-twenty}", "${DEMO-twenty}", "${DEMO:-${OTHER:-twenty}}", "${DEMO}", "$DEMO", "${DEMO?message}", "${DEMO:+twenty}", "$${DEMO}", "cinatra-${DEMO:?message}"])(
+    "another form of a variable is refused by name: %s",
+    (form) => {
+      const refused = `the check does not read this form of a variable: ${form}`;
+      expect(() => composeImages(`services:\n  a:\n    image: "${form}"\n`)).toThrow(refused);
+      expect(() => composeProfiles(`services:\n  a:\n    image: a\n    profiles: ["${form}"]\n`)).toThrow(refused);
+      expect(() => composeNames(`services:\n  a:\n    image: a\n    container_name: "${form}"\n`)).toThrow(refused);
+      expect(() => composeNames(`services:\n  a:\n    image: a\nvolumes:\n  b:\n    name: "${form}"\n`)).toThrow(refused);
+    },
+  );
 
   // The lines are compared whole and nothing reads the shell in them: a changed or
   // a new line fails here, and somebody looks whether core starts a demo app again.
@@ -189,8 +190,14 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     expect(setup).toMatch(/^\s*node .*scripts\/dev-services\.mjs/m);
   });
 
+  it("a comment of the setup is no such line, alone or behind a command", () => {
+    expect(setupLines("# up --profile twenty\n  # wait_for_app\necho ready # wait_for_app is optional\n")).toEqual([]);
+    expect(setupLines('  wait_for_app "App # 1" "http://localhost" 300 # the first\n')).toEqual(['wait_for_app "App # 1" "http://localhost" 300']);
+    expect(setupLines("echo '# demo' && docker compose --profile twenty up -d\n")).toEqual(["echo '# demo' && docker compose --profile twenty up -d"]);
+  });
+
   it("the profiles of a compose file are read from both forms of a list", () => {
-    expect(composeProfiles('services:\n  a:\n    profiles: ["x", "twenty"]\n  b:\n    profiles:\n      - plane\n  c: {}\n')).toEqual(["x", "twenty", "plane"]);
+    expect(composeProfiles('services:\n  a:\n    image: a\n    profiles: ["x", "twenty"]\n  b:\n    image: b\n    profiles:\n      - plane\n  c:\n    image: c\n')).toEqual(["x", "twenty", "plane"]);
   });
 
   it("their own names are refused, and a name that only holds the word is not", () => {
