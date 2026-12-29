@@ -3,7 +3,8 @@
  *
  * THE RULE. Core treats a package the same whoever made it. So core's product
  * code does not write core's own package scope on its own, and no open name in
- * it. It reads what is written, not what is done with it.
+ * it. It reads what is written, not what is done with it. A use of a constant
+ * that holds such a text is read as if the text stood there.
  *
  * The recorded list only shrinks: it is compared with its copy on the base
  * branch (lib/floor-base-guard.mjs).
@@ -22,6 +23,7 @@ import ts from "typescript";
 
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 import { compareFloorWithBase, raisedCounts } from "./lib/floor-base-guard.mjs";
+import { makeContext, resolveModule } from "./tool-handler-boundary-gate.mjs";
 
 export const GATE = "core-own-scope";
 export const LIST_REL = "scripts/audit/core-own-scope-gate.recorded.json";
@@ -160,37 +162,253 @@ export function scanSource(rel, text) {
   return places;
 }
 
-/** Every place of the tree, as `file: code` -> count. */
-export function scanTree(repoRoot = REPO_ROOT) {
-  const found = {};
-  for (const rel of coreFiles(repoRoot)) {
-    const text = readFileSync(join(repoRoot, rel), "utf8");
-    if (!text.includes("cinatra-ai")) continue;
-    for (const code of scanSource(rel, text)) found[`${rel}: ${code}`] = (found[`${rel}: ${code}`] ?? 0) + 1;
+/** A text that a constant can bring in: it ends in core's scope, so what stands behind the constant decides. */
+const ENDS_IN_SCOPE = /cinatra-ai\/?$/;
+
+/** The expression without its brackets, its type and its `await`. */
+function bare(node) {
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node)) node = node.expression;
+  return node;
+}
+
+/** Is this name where a value is read, and not where a name is declared, passed on or used as a type? */
+function isRead(name) {
+  const { parent } = name;
+  if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isTypeQueryNode(parent) || ts.isQualifiedName(parent)) return false;
+  return !(ts.isVariableDeclaration(parent) && parent.name === name) && !(ts.isBindingElement(parent) && parent.initializer !== name);
+}
+
+/** The reader of the constants of a tree: what a name of a file holds, in the file and through the imports inside core. */
+function constantReader(repoRoot) {
+  const context = makeContext(repoRoot);
+  const checkers = new Map();
+  /** The names of one file by TypeScript's own scoping. The file is looked at alone; the imports are followed here. */
+  const checkerOf = (rel) => {
+    if (!checkers.has(rel)) {
+      const source = context.sf(rel);
+      const host = {
+        getSourceFile: (name) => (name === rel ? source : undefined),
+        getDefaultLibFileName: () => "",
+        writeFile() {},
+        getCurrentDirectory: () => "",
+        getCanonicalFileName: (name) => name,
+        useCaseSensitiveFileNames: () => true,
+        getNewLine: () => "\n",
+        fileExists: (name) => name === rel,
+        readFile: () => undefined,
+      };
+      checkers.set(rel, ts.createProgram([rel], { allowJs: true, noLib: true, noResolve: true, target: ts.ScriptTarget.Latest, types: [] }, host).getTypeChecker());
+    }
+    return checkers.get(rel);
+  };
+  const symbolOf = (rel, name) =>
+    ts.isShorthandPropertyAssignment(name.parent) ? checkerOf(rel).getShorthandAssignmentValueSymbol(name.parent) : checkerOf(rel).getSymbolAtLocation(name);
+  const isConst = (node) => ts.isVariableDeclaration(node) && node.initializer !== undefined && (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const) !== 0;
+
+  /** The module an expression stands for: `await import("...")`, a namespace import, or a constant that holds one. */
+  const moduleOf = (rel, expression) => {
+    const node = bare(expression);
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) return node.arguments[0].text;
+    const declared = ts.isIdentifier(node) ? symbolOf(rel, node)?.declarations?.[0] : undefined;
+    if (!declared) return undefined;
+    if (ts.isNamespaceImport(declared)) return declared.parent.parent.moduleSpecifier.text;
+    return isConst(declared) && ts.isAwaitExpression(declared.initializer) ? moduleOf(rel, declared.initializer) : undefined;
+  };
+
+  /** The fixed text that a module exports under a name. */
+  const exported = (from, specifier, name, seen) => {
+    const rel = specifier === undefined ? null : resolveModule(context, from, specifier);
+    return rel ? exportedBy(rel, name, seen) : undefined;
+  };
+  const exportedBy = (rel, name, seen) => {
+    const key = `${rel}#${name}`;
+    if (seen.has(key)) return undefined;
+    seen = new Set(seen).add(key);
+    const stars = [];
+    for (const statement of context.sf(rel).statements) {
+      if (ts.isVariableStatement(statement) && statement.modifiers?.some((one) => one.kind === ts.SyntaxKind.ExportKeyword)) {
+        for (const one of statement.declarationList.declarations) if (ts.isIdentifier(one.name) && one.name.text === name) return declaredText(rel, one, seen);
+      } else if (ts.isExportDeclaration(statement)) {
+        const specifier = statement.moduleSpecifier?.text;
+        if (!statement.exportClause) stars.push(specifier);
+        else if (ts.isNamedExports(statement.exportClause)) {
+          const one = statement.exportClause.elements.find((element) => element.name.text === name);
+          if (one && specifier !== undefined) return exported(rel, specifier, (one.propertyName ?? one.name).text, seen);
+          if (one) return declaredText(rel, checkerOf(rel).getExportSpecifierLocalTargetSymbol(one)?.declarations?.[0], seen);
+        }
+      }
+    }
+    for (const specifier of stars) {
+      const text = exported(rel, specifier, name, seen);
+      if (text !== undefined) return text;
+    }
+    return undefined;
+  };
+
+  /** The fixed text of what a name was declared as: a constant, an import, or a name taken out of an imported module. */
+  const declaredText = (rel, declared, seen) => {
+    if (!declared) return undefined;
+    if (isConst(declared)) return fixedText(rel, declared.initializer, seen);
+    if (ts.isImportSpecifier(declared)) return exported(rel, declared.parent.parent.parent.moduleSpecifier.text, (declared.propertyName ?? declared.name).text, seen);
+    if (ts.isBindingElement(declared) && ts.isObjectBindingPattern(declared.parent) && isConst(declared.parent.parent)) {
+      const name = declared.propertyName ?? declared.name;
+      return ts.isIdentifier(name) ? exported(rel, moduleOf(rel, declared.parent.parent.initializer), name.text, seen) : undefined;
+    }
+    return undefined;
+  };
+
+  /** The whole of an expression, when all of it is fixed. */
+  const fixedText = (rel, expression, seen) => {
+    const key = `${rel}@${expression.pos}`;
+    if (seen.has(key)) return undefined;
+    const read = runs(rel, expression, new Set(seen).add(key));
+    return read.length === 1 && !read[0].open ? read[0].text : undefined;
+  };
+
+  /**
+   * An expression as its runs of fixed text, a constant read as the text it
+   * holds. `constant`: a constant that ends in the scope is part of the run.
+   * `open`: something that is not fixed stands beside it. `nodes` takes up
+   * every node that was read as a part of the expression.
+   */
+  const runs = (rel, expression, seen, nodes = new Set()) => {
+    const parts = [];
+    const read = (outer) => {
+      const node = bare(outer);
+      nodes.add(node);
+      if (ts.isStringLiteralLike(node)) parts.push({ text: node.text, constant: false });
+      else if (ts.isTemplateExpression(node)) {
+        parts.push({ text: node.head.text, constant: false });
+        for (const span of node.templateSpans) {
+          read(span.expression);
+          parts.push({ text: span.literal.text, constant: false });
+        }
+      } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+        read(node.left);
+        read(node.right);
+      } else {
+        let text;
+        if (ts.isIdentifier(node) && isRead(node)) text = declaredText(rel, symbolOf(rel, node)?.declarations?.[0], seen);
+        else if (ts.isPropertyAccessExpression(node)) text = exported(rel, moduleOf(rel, node.expression), node.name.text, seen);
+        parts.push(text === undefined ? null : { text, constant: ENDS_IN_SCOPE.test(text) });
+      }
+    };
+    read(expression);
+    const joined = [];
+    let current = null;
+    for (const part of parts) {
+      if (part === null) current = null;
+      else if (current) {
+        current.text += part.text;
+        current.constant ||= part.constant;
+      } else joined.push((current = { ...part }));
+    }
+    const open = parts.includes(null);
+    return joined.map((one) => ({ ...one, open }));
+  };
+
+  return {
+    text: context.text,
+    /** The uses in one file: the code of each expression that is the own scope, or an open name in it, through a constant. */
+    usesIn(rel) {
+      const source = context.sf(rel);
+      const uses = [];
+      const done = new Set();
+      const visit = (node) => {
+        const joins = ts.isTemplateExpression(node) || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
+        if (!done.has(node) && (joins || ts.isIdentifier(node) || ts.isPropertyAccessExpression(node))) {
+          if (runs(rel, node, new Set(), done).some((one) => one.constant && OWN_SCOPE.test(one.text))) uses.push(node.getText(source));
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+      return uses;
+    },
+    /** The names under which one file exports a text that ends in the scope. */
+    exportsOf(rel) {
+      const names = [];
+      for (const statement of context.sf(rel).statements) {
+        if (ts.isVariableStatement(statement)) names.push(...statement.declarationList.declarations.filter((one) => ts.isIdentifier(one.name)).map((one) => one.name.text));
+        else if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)) names.push(...statement.exportClause.elements.map((one) => one.name.text));
+      }
+      return names.filter((name) => ENDS_IN_SCOPE.test(exportedBy(rel, name, new Set()) ?? ""));
+    },
+  };
+}
+
+/** Every use of a constant that holds the scope, as `file: code` -> count. */
+function scanUses(repoRoot, files) {
+  const reader = constantReader(repoRoot);
+  // Read the files that write the scope, then those that write a name under
+  // which a file read so far exports it, until no new name comes up.
+  const names = new Set(["cinatra-ai"]);
+  const read = new Set();
+  for (let more = true; more; ) {
+    more = false;
+    for (const rel of files) {
+      if (read.has(rel) || ![...names].some((name) => reader.text(rel).includes(name))) continue;
+      read.add(rel);
+      for (const name of reader.exportsOf(rel)) names.add(name);
+      more = true;
+    }
   }
+  return counted([...read].sort().flatMap((rel) => reader.usesIn(rel).map((code) => `${rel}: ${code}`)));
+}
+
+function counted(keys) {
+  const found = {};
+  for (const key of keys) found[key] = (found[key] ?? 0) + 1;
   return found;
 }
 
-/** The recorded list: `[{ file, code, count, reason }]` -> `file: code` -> count. Throws on a malformed list. */
-export function parseList(text) {
-  const list = JSON.parse(text)?.places;
-  if (!Array.isArray(list)) throw new Error("it holds no list `places`");
-  const found = {};
-  for (const { file, code, count, reason } of list) {
-    const key = `${file}: ${code}`;
-    if (typeof file !== "string" || typeof code !== "string" || !Number.isInteger(count) || count < 1) throw new Error(`a malformed entry: ${key}`);
-    if (typeof reason !== "string" || reason.trim() === "") throw new Error(`an entry without a reason: ${key}`);
-    if (Object.hasOwn(found, key)) throw new Error(`a double entry: ${key}`);
-    found[key] = count;
-  }
-  return found;
+/** What the tree holds: `places`, the written pieces, and `uses`, the uses of a constant, each as `file: code` -> count. */
+export function scanTree(repoRoot = REPO_ROOT) {
+  const files = coreFiles(repoRoot);
+  const places = files.flatMap((rel) => {
+    const text = readFileSync(join(repoRoot, rel), "utf8");
+    return text.includes("cinatra-ai") ? scanSource(rel, text).map((code) => `${rel}: ${code}`) : [];
+  });
+  return { places: counted(places), uses: scanUses(repoRoot, files) };
 }
+
+const SECTIONS = ["places", "uses"];
+
+/** The recorded list: each section `[{ file, code, count, reason }]` -> `file: code` -> count. Throws on a malformed list. */
+export function parseList(text) {
+  const list = JSON.parse(text);
+  const parsed = {};
+  for (const section of SECTIONS) {
+    if (!Array.isArray(list?.[section])) throw new Error(`it holds no list \`${section}\``);
+    const found = (parsed[section] = {});
+    for (const { file, code, count, reason } of list[section]) {
+      const key = `${file}: ${code}`;
+      if (typeof file !== "string" || typeof code !== "string" || !Number.isInteger(count) || count < 1) throw new Error(`a malformed entry: ${key}`);
+      if (typeof reason !== "string" || reason.trim() === "") throw new Error(`an entry without a reason: ${key}`);
+      if (Object.hasOwn(found, key)) throw new Error(`a double entry: ${key}`);
+      found[key] = count;
+    }
+  }
+  return parsed;
+}
+
+/**
+ * The list on the base. One without the section `uses` is from before the check
+ * read the uses: its places are compared, its uses are not known.
+ */
+function parseBaseList(text) {
+  const list = JSON.parse(text);
+  if (list?.uses !== undefined) return parseList(text);
+  return { ...parseList(JSON.stringify({ ...list, uses: [] })), uses: null };
+}
+
+/** What `head` holds more of than `base`. */
+const raised = (base, head) => SECTIONS.flatMap((section) => (base[section] ? raisedCounts(base[section], head[section]) : []));
 
 /** The check. Returns the exit code: 0 clean, 1 findings, 2 a list that cannot be read, here or on the base. */
 export function main(argv = process.argv.slice(2), { repoRoot = REPO_ROOT, out = console, env = process.env } = {}) {
   const found = scanTree(repoRoot);
   if (argv.includes("--census")) {
-    for (const key of Object.keys(found).sort()) out.log(`${found[key]}  ${key}`);
+    for (const section of SECTIONS) for (const key of Object.keys(found[section]).sort()) out.log(`${section}  ${found[section][key]}  ${key}`);
     return 0;
   }
   let list;
@@ -200,15 +418,16 @@ export function main(argv = process.argv.slice(2), { repoRoot = REPO_ROOT, out =
     out.error(`[${GATE}] FAIL: ${LIST_REL} cannot be read: ${err?.message ?? err}`);
     return 2;
   }
-  const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: raisedCounts, repoRoot, env });
+  const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseBaseList, grown: raised, repoRoot, env });
   for (const line of guard.lines) (guard.ok ? out.log : out.error)(line);
   if (guard.status === "unreadable") return 2;
+  if (guard.baseFloor?.uses === null) out.log(`[${GATE}] the list on the base is from before the check read the uses of a constant: only the places are compared.`);
   let ok = guard.ok;
-  const fresh = raisedCounts(list, found);
-  const gone = raisedCounts(found, list);
+  const fresh = raised(list, found);
+  const gone = raised(found, list);
   if (fresh.length > 0) {
     ok = false;
-    out.error(`[${GATE}] FAIL: core writes its own package scope, or an open name in it, in a new place (recorded -> found):`);
+    out.error(`[${GATE}] FAIL: core writes its own package scope, or an open name in it, in a new place, itself or through a constant that holds it (recorded -> found):`);
     for (const line of fresh) out.error(`  + ${line}`);
     out.error(`[${GATE}] Treat every package alike. A name for a person comes from src/lib/artifacts/artifact-kind-label.ts or from what the package declares.`);
   }
@@ -218,7 +437,7 @@ export function main(argv = process.argv.slice(2), { repoRoot = REPO_ROOT, out =
     for (const line of gone) out.error(`  - ${line}`);
   }
   if (!ok) return 1;
-  out.log(`[${GATE}] OK: ${Object.values(found).reduce((sum, count) => sum + count, 0)} recorded place(s), no new one.`);
+  out.log(`[${GATE}] OK: ${SECTIONS.map((section) => `${Object.values(found[section]).reduce((sum, count) => sum + count, 0)} recorded ${section}`).join(", ")}, no new one.`);
   return 0;
 }
 

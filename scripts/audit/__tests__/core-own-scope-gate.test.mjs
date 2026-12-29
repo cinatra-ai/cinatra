@@ -33,7 +33,10 @@ function tree(files) {
   return root;
 }
 
-const listOf = (...places) => JSON.stringify({ places: places.map(([file, code, count = 1, reason = "a made-up reason"]) => ({ file, code, count, reason })) });
+const entries = (places) => places.map(([file, code, count = 1, reason = "a made-up reason"]) => ({ file, code, count, reason }));
+const listOf = (...places) => JSON.stringify({ places: entries(places), uses: [] });
+/** A list with a section `uses`; without one when `uses` is not given, as before the check read them. */
+const listWith = (places, uses) => JSON.stringify({ places: entries(places), uses: uses && entries(uses) });
 const CUT = '"@cinatra-ai/"';
 const CUT_FILE = `export const short = (name) => name.replace(${CUT}, "");\n`;
 
@@ -113,7 +116,118 @@ describe("the pieces the check reads", () => {
       "src/app/test/page.tsx": CUT_FILE,
       "scripts/a.mjs": CUT_FILE,
     });
-    expect(Object.keys(m.scanTree(root))).toEqual([`src/app/test/page.tsx: ${CUT}`, `src/lib/a.ts: ${CUT}`]);
+    expect(Object.keys(m.scanTree(root).places)).toEqual([`src/app/test/page.tsx: ${CUT}`, `src/lib/a.ts: ${CUT}`]);
+  });
+});
+
+describe("the uses of a constant that holds the scope", () => {
+  const T = "`";
+  const SCOPE = 'export const SCOPE = "@cinatra-ai";\n';
+  /** The uses a tree of these files has, each `file: code` as often as it stands. */
+  async function usesOf(files) {
+    const m = await gate();
+    return Object.entries(m.scanTree(tree(files)).uses ?? {}).flatMap(([key, count]) => Array(count).fill(key)).sort();
+  }
+  const inFile = async (code, first = SCOPE) => (await usesOf({ "src/lib/a.ts": `${first}${code}\n` })).map((key) => key.replace("src/lib/a.ts: ", ""));
+
+  it.each([
+    ["a branch on it", "if (scope === SCOPE) go();", ["SCOPE"]],
+    ["a cut by its length", "name.slice(SCOPE.length + 1);", ["SCOPE"]],
+    ["a cut by the text", 'name.replace(SCOPE, "");', ["SCOPE"]],
+    ["a value when there is none", "const own = value ?? SCOPE;", ["SCOPE"]],
+    ["a short property", "use({ SCOPE });", ["SCOPE"]],
+    ["a parameter's default", "const f = (scope = SCOPE) => scope;", ["SCOPE"]],
+    ["a part of a page", "export const x = [...(on ? [SCOPE] : [])];", ["SCOPE"]],
+    ["an open name in a template", `name.startsWith(${T}\${SCOPE}/${T});`, [`${T}\${SCOPE}/${T}`]],
+    ["an open name before another value", `use(${T}\${SCOPE}/\${slug}${T});`, [`${T}\${SCOPE}/\${slug}${T}`]],
+    ["an open name behind another value", `use(${T}\${kind}:\${SCOPE}/\${slug}${T});`, [`${T}\${kind}:\${SCOPE}/\${slug}${T}`]],
+    ["an open name with a plus", 'name.startsWith(SCOPE + "/");', ['SCOPE + "/"']],
+    ["an open name with a plus and another value", 'use(SCOPE + "/" + slug);', ['SCOPE + "/" + slug']],
+    ["an open name before a value and a fixed end", `use(${T}\${SCOPE}\${rest}/host${T});`, [`${T}\${SCOPE}\${rest}/host${T}`]],
+    ["an open name that is stored, once", 'const name = SCOPE + "/" + slug; use(name);', ['SCOPE + "/" + slug']],
+    ["the constant inside another value of a template", `use(${T}a \${on ? SCOPE : ""} b${T});`, ["SCOPE"]],
+  ])("reports %s", async (_what, code, uses) => {
+    expect(await inFile(code)).toEqual(uses);
+  });
+
+  it.each([
+    ["the scope without its sign", 'const OWN = "cinatra-ai";', `use(${T}@\${OWN}/\${slug}${T}, OWN);`, ["OWN", `${T}@\${OWN}/\${slug}${T}`]],
+    ["an open name", 'const OWN = "@cinatra-ai/";', `use(OWN, ${T}\${OWN}\${slug}${T});`, ["OWN", `${T}\${OWN}\${slug}${T}`]],
+    ["a value with its type", 'const OWN = ("@cinatra-ai" as const) satisfies string;', "use(OWN);", ["OWN"]],
+    ["a constant of a function", "", 'function f(scope) { const OWN = "@cinatra-ai"; return scope === OWN; }', ["OWN"]],
+    ["a constant made of another one", `${SCOPE}const OPEN = ${T}\${SCOPE}/${T};`, "name.startsWith(OPEN);", ["OPEN", `${T}\${SCOPE}/${T}`]],
+    ["a text before the scope", `${SCOPE}const NPM = "npm:" + SCOPE;`, `use(${T}\${NPM}/\${slug}${T});`, [`${T}\${NPM}/\${slug}${T}`]],
+  ])("reads a constant that is %s", async (_what, first, code, uses) => {
+    expect(await inFile(code, `${first}\n`)).toEqual(uses);
+  });
+
+  it.each([
+    ["a full package name in a template", `use(${T}\${SCOPE}/host${T}, ${T}\${SCOPE}/host/\${path}${T});`],
+    ["a full package name with a plus", 'use(SCOPE + "/host");'],
+    ["a full package name of two constants", `const HOST = "host"; use(${T}\${SCOPE}/\${HOST}${T});`],
+    ["a constant that is a full package name", `const HOST = ${T}\${SCOPE}/host${T}; use(HOST);`],
+    ["the scope in the middle of a longer text", `use(${T}a package of \${SCOPE} is meant${T});`],
+    ["a parameter that is spelled alike", "const f = (SCOPE) => SCOPE;"],
+    ["an inner constant that is spelled alike", 'function f() { const SCOPE = "@acme"; return SCOPE; }'],
+    ["a property that is spelled alike", "use(row.SCOPE, { SCOPE: 1 });"],
+    ["a type, an export and a name taken out of a value", "type Own = typeof SCOPE; export { SCOPE as OWN }; const { SCOPE: other } = row;"],
+    ["a written scope beside another constant, which is a place", `const KIND = "npm"; use(${T}\${KIND}:@cinatra-ai/\${slug}${T});`],
+    ["a constant with another scope", 'const LABS = "@cinatra-ai-labs"; use(LABS);'],
+    ["two constants that hold each other", "const A = B; const B = A; use(A);"],
+  ])("passes %s", async (_what, code) => {
+    expect(await inFile(code)).toEqual([]);
+  });
+
+  describe("through an import inside core", () => {
+    const PACKAGE = {
+      "packages/made-up/package.json": JSON.stringify({ name: "@example-org/made-up", exports: { ".": "./src/index.ts", "./own": "./src/own.mjs" } }),
+      "packages/made-up/src/index.ts": 'export { SCOPE as OWN_SCOPE } from "./scope";\nexport * from "./more";\n',
+      "packages/made-up/src/scope.ts": SCOPE,
+      "packages/made-up/src/more.ts": 'const inner = "cinatra-ai";\nexport { inner as OWN_FOLDER };\n',
+      "packages/made-up/src/own.mjs": 'export const OWN_OPEN = "@cinatra-ai/";\n',
+    };
+    it.each([
+      ["a relative path", 'import { SCOPE } from "./scope";\nuse(SCOPE);', ["SCOPE"]],
+      ["a relative path with the ending of the built file", 'import { SCOPE } from "./scope.js";\nuse(SCOPE);', ["SCOPE"]],
+      ["the path of the application", 'import { SCOPE } from "@/lib/scope";\nuse(SCOPE);', ["SCOPE"]],
+      ["another name", `import { SCOPE as own } from "./scope";\nuse(${T}\${own}/\${slug}${T});`, [`${T}\${own}/\${slug}${T}`]],
+      ["a package that passes it on under another name", 'import { OWN_SCOPE } from "@example-org/made-up";\nuse(OWN_SCOPE);', ["OWN_SCOPE"]],
+      ["a package that passes on all of a file", 'import { OWN_FOLDER } from "@example-org/made-up";\nuse(OWN_FOLDER);', ["OWN_FOLDER"]],
+      ["a second door of a package", 'import { OWN_OPEN } from "@example-org/made-up/own";\nuse(OWN_OPEN);', ["OWN_OPEN"]],
+      ["the whole module", 'import * as made from "@example-org/made-up";\nuse(made.OWN_SCOPE, made.OTHER);', ["made.OWN_SCOPE"]],
+      ["an import inside a function", 'async function f() { const { OWN_SCOPE, other } = await import("@example-org/made-up"); return `@${x}` === OWN_SCOPE; }', ["OWN_SCOPE"]],
+      ["an import inside a function under another name", 'async function f() { const { OWN_SCOPE: own } = await import("@example-org/made-up"); return own; }', ["own"]],
+      ["the whole module inside a function", 'async function f() { const made = await import("@example-org/made-up"); return made.OWN_SCOPE; }', ["made.OWN_SCOPE"]],
+      ["a full package name", `import { SCOPE } from "./scope";\nuse(${T}\${SCOPE}/host${T});`, []],
+      ["a name of another module", 'import { SCOPE } from "elsewhere";\nimport { OWN_SCOPE } from "./other";\nuse(SCOPE, OWN_SCOPE);', []],
+      ["an import that is not used", 'import { SCOPE } from "./scope";\nexport { SCOPE };', []],
+    ])("reads %s", async (_what, code, uses) => {
+      const files = { ...PACKAGE, "src/lib/scope.ts": SCOPE, "src/lib/other.ts": 'export const OWN_SCOPE = "@acme";\n', "src/lib/a.ts": `${code}\n` };
+      expect(await usesOf(files)).toEqual(uses.map((use) => `src/lib/a.ts: ${use}`));
+    });
+
+    it("reads on through files that write neither the scope nor its first name", async () => {
+      const files = {
+        "src/lib/a.ts": 'import { THIRD } from "./b";\nuse(THIRD);\n',
+        "src/lib/b.ts": 'import { SECOND } from "./c";\nexport { SECOND as THIRD };\n',
+        "src/lib/c.ts": 'export { SCOPE as SECOND } from "./scope";\n',
+        "src/lib/scope.ts": SCOPE,
+      };
+      expect(await usesOf(files)).toEqual(["src/lib/a.ts: THIRD"]);
+    });
+
+    it("comes to an end when files pass on each other", async () => {
+      const files = {
+        "src/lib/a.ts": 'export * from "./b";\nexport * from "./scope";\n',
+        "src/lib/b.ts": 'export * from "./a";\nimport { SCOPE, NONE } from "./a";\nuse(SCOPE, NONE);\n',
+        "src/lib/scope.ts": SCOPE,
+      };
+      expect(await usesOf(files)).toEqual(["src/lib/b.ts: SCOPE"]);
+    });
+  });
+
+  it("does not read a test", async () => {
+    expect(await usesOf({ "src/lib/scope.ts": SCOPE, "src/lib/__tests__/a.test.ts": 'import { SCOPE } from "../scope";\nuse(SCOPE);\n' })).toEqual([]);
   });
 });
 
@@ -148,6 +262,31 @@ describe("the recorded list", () => {
     const got = run(m, tree({ "src/lib/a.ts": "export {};\n", [LIST]: listOf(["src/lib/a.ts", CUT]) }));
     expect(got.code).toBe(1);
     expect(got.text).toContain(`- src/lib/a.ts: ${CUT}`);
+  });
+
+  const OWN_FILE = 'const OWN = "@cinatra-ai";\nexport const own = (scope) => scope === OWN;\n';
+  const OWN_PLACE = ["src/lib/a.ts", '"@cinatra-ai"'];
+
+  it("fails for a new use of a recorded constant, and passes when the use is recorded", async () => {
+    const m = await gate();
+    const open = run(m, tree({ "src/lib/a.ts": OWN_FILE, [LIST]: listWith([OWN_PLACE], []) }));
+    expect(open.code).toBe(1);
+    expect(open.text).toContain("+ src/lib/a.ts: OWN (0 -> 1)");
+    expect(run(m, tree({ "src/lib/a.ts": OWN_FILE, [LIST]: listWith([OWN_PLACE], [["src/lib/a.ts", "OWN"]]) })).code).toBe(0);
+  });
+
+  it("fails for a recorded use that is gone", async () => {
+    const m = await gate();
+    const got = run(m, tree({ "src/lib/a.ts": OWN_FILE.split("\n")[0], [LIST]: listWith([OWN_PLACE], [["src/lib/a.ts", "OWN"]]) }));
+    expect(got.code).toBe(1);
+    expect(got.text).toContain("- src/lib/a.ts: OWN (0 -> 1)");
+  });
+
+  it("fails for a list without its section of uses", async () => {
+    const m = await gate();
+    const got = run(m, tree({ "src/lib/a.ts": CUT_FILE, [LIST]: listWith([["src/lib/a.ts", CUT]]) }));
+    expect(got.code).toBe(2);
+    expect(got.text).toContain("it holds no list `uses`");
   });
 
   it("fails for an entry without a reason", async () => {
@@ -197,6 +336,32 @@ describe("the list against the base branch", () => {
       const got = change(m, files([A, B]), head);
       expect(got.code, got.text).toBe(0);
     }
+  });
+
+  /** One file that writes the scope as a constant and uses it this often, with this list. */
+  const constant = (uses, list) => ({ "src/lib/a.ts": `const OWN = "@cinatra-ai";\nuse(${Array(uses).fill("OWN").join(", ")});\n`, [LIST]: list });
+  const OWN = ["src/lib/a.ts", '"@cinatra-ai"'];
+  const USE = ["src/lib/a.ts", "OWN"];
+
+  it("fails for a use that the change writes and records at once", async () => {
+    const m = await gate();
+    for (const [before, after] of [[[], [USE]], [[USE], [[...USE, 2]]]]) {
+      const got = change(m, constant(before.length, listWith([OWN], before)), constant(before.length + 1, listWith([OWN], after)));
+      expect(got.code, got.text).toBe(1);
+      expect(got.text).toContain("GREW");
+      expect(got.text).toContain(`src/lib/a.ts: OWN (${before.length} -> ${before.length + 1})`);
+    }
+  });
+
+  it("takes the first uses when the base list is from before the check read them, and still compares the places", async () => {
+    const m = await gate();
+    const first = change(m, constant(1, listWith([OWN])), constant(1, listWith([OWN], [USE])));
+    expect(first.code, first.text).toBe(0);
+    expect(first.text).toContain("only the places are compared");
+    const place = { ...constant(1, listWith([OWN, B], [USE])), "src/lib/b.ts": CUT_FILE };
+    const got = change(m, constant(1, listWith([OWN])), place);
+    expect(got.code, got.text).toBe(1);
+    expect(got.text).toContain(`src/lib/b.ts: ${CUT} (0 -> 1)`);
   });
 
   it("ends red when the list on the base cannot be read", async () => {

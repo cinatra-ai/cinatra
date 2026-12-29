@@ -154,7 +154,8 @@ function sourceFiles(root) {
   return out;
 }
 
-function makeContext(root) {
+/** The files of a tree by path: text, parsed form and workspace packages, each read once. */
+export function makeContext(root) {
   const texts = new Map();
   const sfs = new Map();
   const indexes = new Map();
