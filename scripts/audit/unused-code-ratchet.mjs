@@ -142,12 +142,36 @@ export function withoutOtherEntries(found) {
  * loaded. Every other file is an ordinary module.
  */
 export function isLoadedByNext(file) {
-  return !file.includes("/_") && [
+  // `join` writes a backslash on Windows.
+  const path = file.replaceAll("\\", "/");
+  return !path.includes("/_") && [
     /^src\/app\/(.*\/)?(page|route|layout|template|default|loading|error|not-found|forbidden|unauthorized|sitemap)\.tsx?$/,
     /^src\/app\/(.*\/)?((apple-)?icon|opengraph-image|twitter-image)\d?\.tsx?$/,
     /^src\/app\/(global-error|global-not-found|robots|manifest)\.tsx?$/,
     /^src\/(proxy|middleware|instrumentation|instrumentation-client)\.ts$/,
-  ].some((pattern) => pattern.test(file));
+  ].some((pattern) => pattern.test(path));
+}
+
+/**
+ * The names a file exports itself, in every form of declaration and with every tag. Such a name hides the one that
+ * `export *` would bring. An `export default` declaration exports no name of its own.
+ */
+function ownNames(statements) {
+  const names = new Set();
+  for (const node of statements) {
+    if (ts.isExportDeclaration(node)) {
+      if (node.exportClause && ts.isNamespaceExport(node.exportClause)) names.add(node.exportClause.name.text);
+      continue;
+    }
+    const kinds = ((ts.canHaveModifiers(node) && ts.getModifiers(node)) || []).map((modifier) => modifier.kind);
+    if (!kinds.includes(ts.SyntaxKind.ExportKeyword) || kinds.includes(ts.SyntaxKind.DefaultKeyword)) continue;
+    if (ts.isVariableStatement(node)) {
+      for (const { name } of node.declarationList.declarations) for (const bound of boundNames(name)) names.add(bound);
+    } else if (node.name) {
+      names.add(node.name.text);
+    }
+  }
+  return names;
 }
 
 /** Follows the export `name` of a file to its declaration, and adds each file and name on the way to `reached`. */
@@ -170,7 +194,7 @@ function follow(file, name, reached, resolve) {
     return;
   }
   // A name that the file declares itself hides the one that export * would bring; export * never brings a default.
-  if (name === "default" || declared(file, readFileSync(file, "utf8")).has(name)) return;
+  if (name === "default" || ownNames(statements).has(name)) return;
   for (const { moduleSpecifier, exportClause } of passedOn) if (!exportClause) go(moduleSpecifier, name);
 }
 

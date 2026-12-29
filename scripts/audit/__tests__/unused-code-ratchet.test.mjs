@@ -954,6 +954,8 @@ test.each([
   ["src/app/manifest.ts", true], ["src/app/global-error.tsx", true], ["src/proxy.ts", true], ["src/instrumentation.ts", true],
   ["src/app/a/manifest.ts", false], ["src/app/a/robots.ts", false], ["src/app/a/page-parts.tsx", false],
   ["src/app/_parts/page.tsx", false], ["src/app/proxy.ts", false], ["src/lib/page.tsx", false], ["src/instrumentation.node.ts", false],
+  // As `join` writes a path on Windows.
+  ["src\\app\\page.tsx", true], ["src\\proxy.ts", true], ["src\\app\\_parts\\page.tsx", false],
 ])("Next.js loads %s by its name: %s", (file, loaded) => {
   expect(isLoadedByNext(file)).toBe(loaded);
 });
@@ -1022,6 +1024,28 @@ test.each([
     expect(result.stderr).not.toContain(refused("lib.ts", "Screen"));
     expect(result.stderr).not.toContain(refused("index.ts", "Screen"));
     expect(result.stderr).not.toContain('"Farther"');
+    expect(result.status).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+// A name that a file exports itself hides the one that `export *` would bring, however the file declares it.
+test.each([
+  ["by taking a value apart", "const made = { Screen() {} };\nexport const { Screen } = made;\n"],
+  ["by taking a list apart", "const made = [() => {}];\nexport const [Screen] = made;\n"],
+  ["with a tag", "/** @internal */\nexport function Screen() {}\n"],
+  ["as the name of another module", 'export * as Screen from "./other-local.ts";\n'],
+])("a page does not use the export of a package when the file on the way has that name of its own, declared %s", (_, own) => {
+  const project = withPackage("tools", 'export * from "./lib.ts";\n');
+  try {
+    project.write("src/other-local.ts", "export const made = 1;\n");
+    project.asBase();
+    project.write("packages/tools/src/lib.ts", `${lib}export function Screen() {}\n`);
+    project.write("src/mounts.ts", `export * from "@cinatra-ai/tools";\n${own}`);
+    project.write("src/app/tools/page.tsx", 'export { Screen as default } from "../../mounts.ts";\n');
+    const result = project.main();
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(["exports", "packages/tools/src/lib.ts", "Screen"])}`);
     expect(result.status).toBe(1);
   } finally {
     project.remove();
