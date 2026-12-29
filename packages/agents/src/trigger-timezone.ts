@@ -44,7 +44,10 @@ export const COMBOBOX_OPTION_THRESHOLD = 8;
 /** What a trigger falls back to drawing when it holds nothing yet. */
 export const TIMEZONE_PLACEHOLDER = "Select a time zone";
 
-/** What the render says instead of degrading in silence. */
+/**
+ * What the render says instead of degrading in silence. When the current zone is no zone
+ * either, the list below it is empty: nothing that can be picked is left.
+ */
 export const TIMEZONE_DEGRADED_NOTE =
   "This browser did not offer its time-zone list. Only the current zone is available.";
 
@@ -57,6 +60,15 @@ export interface TimezoneFieldResolution {
   degraded: boolean;
   /** The control the drawing's size rule asks for at this option count. */
   control: "combobox" | "select";
+}
+
+/**
+ * The zone a field shows for a bound one. Whoever sends the schedule sends this too, so what
+ * is confirmed is what the person saw (cinatra#6981): a blank zone shows and is sent as UTC,
+ * and a word that is no zone is shown and sent as it stands.
+ */
+export function shownTimezone(bound?: string | null, browserTimezone?: string | null): string {
+  return firstNonBlank(bound, browserTimezone);
 }
 
 function firstNonBlank(...candidates: Array<string | null | undefined>): string {
@@ -78,7 +90,7 @@ export function resolveTimezoneField(input: {
   browserTimezone?: string | null;
   supported: readonly string[] | null;
 }): TimezoneFieldResolution {
-  const value = firstNonBlank(input.bound, input.browserTimezone, TIMEZONE_FALLBACK);
+  const value = shownTimezone(input.bound, input.browserTimezone);
   const offered = Array.isArray(input.supported) ? input.supported : [];
   const degraded = input.supported === null || offered.length === 0;
 

@@ -229,6 +229,7 @@ import {
   readBrowserTimezone,
   readSupportedTimezones,
   resolveTimezoneField,
+  shownTimezone,
 } from "./trigger-timezone";
 
 /**
@@ -896,6 +897,10 @@ export function ScheduleProposalCardBody({
 // THE STATED SCHEDULE — the standard scheduling step, then the Confirm floor
 // ---------------------------------------------------------------------------
 
+/** The schedule with the zone its field shows, so that what is sent is what was on screen (cinatra#6981). */
+const asShown = (schedule: ProposedSchedule): ProposedSchedule =>
+  schedule.kind === "immediate" ? schedule : { ...schedule, timezone: shownTimezone(schedule.timezone) };
+
 function ProposalPhase({
   body,
   state,
@@ -912,7 +917,7 @@ function ProposalPhase({
   // a separate step." There is no `adjusting` flag any more, and no control that
   // would set one: `editable` is simply true, and the reader's edits accumulate
   // in `draft` until they press the one thing on the floor.
-  const [draft, setDraft] = useState<ProposedSchedule>(body.schedule);
+  const [draft, setDraft] = useState<ProposedSchedule>(() => asShown(body.schedule));
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
 
@@ -1024,7 +1029,7 @@ function ExpiredPhase({
   durationCopy: string | null;
   onRepropose: (schedule: ProposedSchedule) => Promise<ScheduleDecisionOutcome>;
 }): ReactElement {
-  const [draft, setDraft] = useState<ProposedSchedule>(body.schedule);
+  const [draft, setDraft] = useState<ProposedSchedule>(() => asShown(body.schedule));
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
 
@@ -1110,10 +1115,10 @@ function SettledPhase({
    *  word (cinatra#3174 fix leg 3; see `durationLineValue`). */
   durationCopy: string | null;
 }): ReactElement {
-  const [draft, setDraft] = useState<ProposedSchedule>(body.schedule);
+  const [draft, setDraft] = useState<ProposedSchedule>(() => asShown(body.schedule));
   // THE CARD'S OWN READING OF WHAT IS ARMED — the schedule `draft` started from
   // and the ONE thing an edit is measured against (cinatra#3053).
-  const [baseline, setBaseline] = useState<ProposedSchedule>(body.schedule);
+  const [baseline, setBaseline] = useState<ProposedSchedule>(() => asShown(body.schedule));
   const [pending, setPending] = useState<null | "save" | "cancel">(null);
   const [confirming, setConfirming] = useState<null | "cancel">(null);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -1172,7 +1177,7 @@ function SettledPhase({
     if (appliedFill.current === armedFill) return;
     appliedFill.current = armedFill;
     setSaved(false);
-    setDraft((prev) => applyArmedScheduleFill(prev, armedFill.values));
+    setDraft((prev) => asShown(applyArmedScheduleFill(prev, armedFill.values)));
   }, [armedFill, body.canSave]);
 
   // WHEN THE SCHEDULER STOPS BEING EDITABLE (plan (A) §7.2 and §7.4 as-designed

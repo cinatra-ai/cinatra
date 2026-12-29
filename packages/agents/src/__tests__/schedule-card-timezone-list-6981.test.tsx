@@ -37,19 +37,25 @@ const WEEKLY: ProposedSchedule = {
   },
 };
 
-function draw(schedule: ProposedSchedule, canConfirm = true) {
+type Body = Parameters<typeof ScheduleProposalCardBody>[0]["body"];
+
+type Fill = Parameters<typeof ScheduleProposalCardBody>[0]["armedFill"];
+
+function draw(schedule: ProposedSchedule, canConfirm = true, over?: object, armedFill: Fill = null) {
   const confirmed: unknown[] = [];
   const decided: unknown[] = [];
+  const reproposed: unknown[] = [];
   const { container } = render(
     <LifecycleCardSurfaceProvider host="chat_thread">
       <ScheduleProposalCardBody
         state={{ state: "pending", canDecide: true, canComment: false }}
-        body={{
+        body={(over ? { version: 1, agentName: "Weekly sweep", schedule, ...over } : {
           phase: "proposal", version: 1, agentName: "Weekly sweep", schedule,
           durationCopy: null, canConfirm, restrictedReason: canConfirm ? null : "Not yours.",
-        }}
+        }) as Body}
         firedOnce={false}
         durationCopy={null}
+        armedFill={armedFill}
         onDecide={async (...args: unknown[]) => {
           decided.push(args);
           return { kind: "error", message: "unused" };
@@ -58,11 +64,14 @@ function draw(schedule: ProposedSchedule, canConfirm = true) {
           confirmed.push(next);
           return { kind: "error", message: "unused" };
         }}
-        onRepropose={async () => ({ kind: "error", message: "unused" })}
+        onRepropose={async (next: unknown) => {
+          reproposed.push(next);
+          return { kind: "error", message: "unused" };
+        }}
       />
     </LifecycleCardSurfaceProvider>,
   );
-  return { container, confirmed, decided };
+  return { container, confirmed, decided, reproposed };
 }
 
 const field = (container: HTMLElement, row: string) =>
@@ -92,8 +101,10 @@ describe("the Timezone field of the schedule card", () => {
   );
 
   it.each(["UTC", "Asia/Kolkata", "Asia/Calcutta", "Europe/Kyiv"])(
-    "offers %s from the platform's real list, and it is what is confirmed (#6981)",
+    "offers %s beside a platform list that has only the old names, and it is what is confirmed (#6981)",
     async (zone) => {
+      const listed = ["Asia/Calcutta", "Asia/Tokyo", "Europe/Berlin", "Europe/Kiev", "Europe/Lisbon", "Europe/Madrid", "Europe/Paris", "Europe/Rome"];
+      vi.stubGlobal("Intl", Object.create(Intl, { supportedValuesOf: { value: () => listed } }));
       const { container, confirmed } = draw(ONCE);
       fireEvent.input(field(container, "schedule"), { inputType: "insertText", target: { value: zone } });
       fireEvent.click(await screen.findByRole("option", { name: zone }));
@@ -145,6 +156,66 @@ describe("the Timezone field of the schedule card", () => {
     expect(
       resolveTimezoneField({ bound: "Nowhere/Nowhen", supported: readSupportedTimezones() }).options,
     ).toEqual([]);
+  });
+
+  // The zone the field shows, and the zone that is sent, for each way the card sends a schedule.
+  const confirm = '[data-action="confirm-schedule -> scheduled"]';
+  const settled = {
+    phase: "settled", runId: "run-1", triggerType: "recurring", scheduleCopy: "Weekly", timezone: "UTC",
+    gatedSteps: [], released: false, arming: false, canSave: true, saveRefusal: null, canCancel: false, stopped: false,
+  };
+  const pending = { phase: "proposal", durationCopy: null, canConfirm: true, restrictedReason: null };
+  describe.each([
+    ["   ", "UTC"],
+    ["", "UTC"],
+    [" Europe/Berlin ", "Europe/Berlin"],
+    ["Nowhere/Nowhen", "Nowhere/Nowhen"],
+  ])("a schedule whose zone is %j", (bound, shown) => {
+    it.each([["schedule", ONCE], ["recurring", WEEKLY]] as const)(
+      "shows on the %s row what a press on Confirm sends (#6981)",
+      async (row, schedule) => {
+        const { container, confirmed, decided } = draw({ ...schedule, timezone: bound });
+        expect(field(container, row).value).toBe(shown);
+        fireEvent.click(container.querySelector(confirm)!);
+        await waitFor(() => expect(confirmed.length + decided.length).toBe(1));
+        // Sent without a schedule, the proposal counts as it was made: then it has to be the one that is shown.
+        if (shown === bound) expect({ confirmed, decided }).toEqual({ confirmed: [], decided: [["confirm"]] });
+        else expect({ confirmed, decided }).toEqual({ confirmed: [{ ...schedule, timezone: shown }], decided: [] });
+      },
+    );
+
+    it("shows what a run that waits for its schedule is given (#6981)", async () => {
+      const { container, confirmed, decided } = draw({ ...WEEKLY, timezone: bound }, true, { ...pending, runPending: true });
+      expect(field(container, "recurring").value).toBe(shown);
+      fireEvent.click(container.querySelector(confirm)!);
+      await waitFor(() => expect(decided).toEqual([["confirm", { ...WEEKLY, timezone: shown }]]));
+      expect(confirmed).toEqual([]);
+    });
+
+    it("shows what an expired proposal is confirmed again with (#6981)", async () => {
+      const { container, reproposed } = draw({ ...WEEKLY, timezone: bound }, true, { phase: "expired" });
+      expect(field(container, "recurring").value).toBe(shown);
+      fireEvent.click(container.querySelector('[data-conformance-id="schedule-proposal-floor"] button')!);
+      await waitFor(() => expect(reproposed).toEqual([{ ...WEEKLY, timezone: shown }]));
+    });
+
+    it("shows what Save changes sends, and is no change by itself (#6981)", async () => {
+      const { container, decided } = draw({ ...ONCE, timezone: bound }, true, { ...settled, triggerType: "scheduled" });
+      expect(field(container, "schedule").value).toBe(shown);
+      const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" });
+      expect(save.disabled).toBe(true);
+      fireEvent.change(container.querySelector('[data-field="schedule-run-at"]')!, { target: { value: "2099-08-01T10:00" } });
+      fireEvent.click(save);
+      await waitFor(() => expect(decided).toEqual([["save", { ...ONCE, runAt: "2099-08-01T10:00", timezone: shown }]]));
+    });
+  });
+
+  it("shows what Save changes sends when a described change names a blank zone (#6981)", async () => {
+    const fill = { values: { timezone: "   " } } as unknown as Fill;
+    const { container, decided } = draw(WEEKLY, true, settled, fill);
+    await waitFor(() => expect(field(container, "recurring").value).toBe("UTC"));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(decided).toEqual([["save", { ...WEEKLY, timezone: "UTC" }]]));
   });
 
   it("is closed for a reader who may not act (#6981)", () => {
