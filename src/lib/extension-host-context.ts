@@ -60,6 +60,7 @@ import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
   registerExtensionJobWorker,
+  savedConnectionId,
   providersForCaller,
   resolveCapabilityProviders,
   isLoadedExtensionIdentityCurrent,
@@ -589,12 +590,13 @@ type CapabilityProviderLike = { packageName: string; impl: unknown };
  */
 async function registerConnectorSavedConnectionIdentity(input: {
   connectorKey: unknown;
-  connectionId: unknown;
+  record: unknown;
   /** The EFFECTIVE scope the gateway persisted the pointer under. */
   scope: "app" | "user";
+  leftRegistrationId: string | null;
 }): Promise<void> {
   const connectorKey = typeof input.connectorKey === "string" ? input.connectorKey : null;
-  const connectionId = typeof input.connectionId === "string" ? input.connectionId : null;
+  const connectionId = savedConnectionId(input.record);
   if (!connectorKey || !connectionId) return;
 
   const { connectorPackageForKey, registerSavedConnectionIdentity } = await import(
@@ -644,7 +646,24 @@ async function registerConnectorSavedConnectionIdentity(input: {
     // never-auto-share OWNER default. (A null-org row is force-narrowed to
     // owner-only inside the seam regardless of what is asked for here.)
     seed: input.scope === "user" ? "owner" : "workspace",
+    leftRegistrationId: input.leftRegistrationId,
   });
+}
+
+/**
+ * The registration this connection left behind when its saved record went
+ * (cinatra#5114), looked up before the save. A lookup that fails finds none: the
+ * save goes on, and a registration of another person refuses it as before.
+ */
+async function leftRegistrationBeforeSave(connectorKey: unknown, record: unknown): Promise<string | null> {
+  const connectionId = savedConnectionId(record);
+  if (typeof connectorKey !== "string" || !connectionId) return null;
+  try {
+    const { findLeftRegistration } = await import("@/lib/connection-identity-seam");
+    return await findLeftRegistration(connectorKey, connectionId);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -669,6 +688,7 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       record: unknown,
       options?: unknown,
     ): Promise<unknown> => {
+      const leftRegistrationId = await leftRegistrationBeforeSave(connectorKey, record);
       const result = await (save as (...a: unknown[]) => unknown).call(
         target,
         connectorKey,
@@ -689,11 +709,9 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       try {
         await registerConnectorSavedConnectionIdentity({
           connectorKey,
-          connectionId:
-            typeof record === "object" && record !== null
-              ? (record as { connectionId?: unknown }).connectionId
-              : undefined,
+          record,
           scope: effectiveSavedScope(record, options),
+          leftRegistrationId,
         });
       } catch (error) {
         console.error(

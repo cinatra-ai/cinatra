@@ -320,6 +320,10 @@ async function jsonBody(request: unknown): Promise<Record<string, unknown>> {
 }
 const text = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
 
+/** The connection a saved record names: a text that is not empty. Anything else names none. */
+export const savedConnectionId = (record: unknown): string | undefined =>
+  text((record as { connectionId?: unknown } | null | undefined)?.connectionId);
+
 const deletesOne: GatewayMemberRule = async ({ args, decide, proceed }) => {
   await decide({ providerConfigKey: text(args[0]), connectionIds: [text(args[1])] });
   return proceed();
