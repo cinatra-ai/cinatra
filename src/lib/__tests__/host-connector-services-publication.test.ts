@@ -471,11 +471,14 @@ describe("host connector-config service (update member)", () => {
     ["an object of a class", new (class { model = "b"; })()],
     ["an object that inherits a field", Object.create({ model: "b" })],
     ["an object with a form of its own for JSON", { toJSON: () => ({ model: "b" }) }],
+    ["an object whose form for JSON is nothing", new (class { toJSON() { return undefined; } })()],
     ["an object with a hidden field", Object.defineProperty({}, "model", { value: "b" })],
     ["an object with a symbol as a name", { [Symbol("model")]: "b" }],
+    ["an object with a getter that throws", { get model() { throw new Error("made-up"); } }],
     ["a list of a class", new (class extends Array<string> {})("b", "c")],
     ["a list with a field", Object.assign(["b"], { model: "b" })],
     ["a list with a gap and a field", Object.assign([, "b"], { model: "b" })],
+    ["a list with a gap at its end", ["b", , ]],
     ["a list with undefined in it", [undefined]],
     ["a function", () => ({})],
     ["a number that is not finite", Number.NaN],
@@ -489,6 +492,17 @@ describe("host connector-config service (update member)", () => {
       expect(() => update("example", () => answer)).toThrow("Nothing was saved");
     }
     expect(dbRows["example"]).toEqual({ model: "a", accounts: ["one"] });
+  });
+
+  it("stores exactly what one JSON round trip gives", () => {
+    const answer = {
+      model: "b",
+      behind: new Proxy({ name: "b" }, {}),
+      list: Object.defineProperty([], 0, { value: "b" }),
+    };
+    update("example", () => answer);
+    expect(dbRows["example"]).toEqual(JSON.parse(JSON.stringify(answer)));
+    expect(dbRows["example"]).toEqual({ model: "b", behind: { name: "b" }, list: ["b"] });
   });
 
   it("takes plain data, and leaves out a field that is undefined", () => {
