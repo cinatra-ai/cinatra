@@ -11,7 +11,7 @@
 import { StatusPill, type StatusPillStatus } from "@/components/ui/status-pill";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert } from "@/components/status-alert";
-import { CircleCheck, TriangleAlert, XCircle } from "lucide-react";
+import { CircleCheck, OctagonXIcon, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   summarizeBatchOutcome,
@@ -56,7 +56,7 @@ function BatchOutcomeAlert({ tone, headline }: { tone: BatchOutcomeTone; headlin
   }
   return (
     <Alert variant="destructive">
-      <XCircle />
+      <OctagonXIcon />
       <AlertTitle>{headline}</AlertTitle>
     </Alert>
   );

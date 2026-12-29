@@ -65,7 +65,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/status-badge";
 import { Spinner } from "@/components/ui/spinner";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert, type StatusAlertTone } from "@/components/status-alert";
 import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
@@ -1288,9 +1288,9 @@ function RecordListRow({
       {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
       <FieldContent className="gap-2">
         {error ? (
-          <Alert variant="destructive" data-testid="record-list-error">
+          <StatusAlert tone="destructive" data-testid="record-list-error">
             <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          </StatusAlert>
         ) : null}
         {rows === null && loading ? (
           <FieldDescription>Loading…</FieldDescription>
