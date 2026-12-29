@@ -119,6 +119,8 @@ export type RunWindowTurnInput = {
   runId: string;
   surface: RunWindowSurface;
   prompt: string;
+  /** A publish prompt can bind only the decision shown when it was sent. */
+  publishDecisionId?: string;
   /**
    * The card this window sits under, as a CLAIM (W5a's shape): the refs the
    * screen had on it and the one the reader picked, if any. Re-resolved by the
@@ -466,7 +468,8 @@ export async function runWindowTurn(
         runId: input.runId, who: { actor: actor.actor, roleHints: actor.roleHints },
       });
       if (!card) return null;
-      const ref = card.state === "pending" && card.runId === input.runId && card.mayDecide && !card.resumeOnly
+      const ref = card.state === "pending" && card.runId === input.runId &&
+        card.decisionId === input.publishDecisionId && card.mayDecide && !card.resumeOnly
         ? publishNoteRef(input.runId, card.decisionId)
         : null;
       return { card, ref };
@@ -480,8 +483,8 @@ export async function runWindowTurn(
 
   // A failed publish read cannot establish which card is current.
   let boundCard;
-  if (publish && screenRunIds.length > 0 && publish.card.state === "pending") {
-    if (publish.ref) {
+  if (input.publishDecisionId !== undefined || (screenRunIds.length > 0 && publish?.card.state === "pending")) {
+    if (publish?.ref && (input.surface === "run-page" || input.surface === "step-by-step")) {
       boundCard = { candidateRefs: [], focusedRef: null, publishNoteRef: publish.ref };
     }
   } else if (publish && (candidateRefs.length > 0 || screenRunIds.length > 0)) {

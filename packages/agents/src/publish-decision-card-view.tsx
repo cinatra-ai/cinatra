@@ -600,7 +600,7 @@ function PublishNoteWindow({ runId, decisionId, surface, noteEdits, onFill }: {
   noteEdits: { readonly current: number };
   onFill: (note: string) => void;
 }) {
-  const runWindow = useRunWindowConversation({ runId, surface });
+  const runWindow = useRunWindowConversation({ runId, surface, publishDecisionId: decisionId });
   const ref = publishNoteRef(runId, decisionId);
   const live = useRef(false);
   useEffect(() => {
@@ -713,6 +713,7 @@ export function PublishDecisionCard({
     if (answer === "approve" && itemsWait) return;
     const decisionId = state.decisionId;
     const phase = shownResumeOnly;
+    noteEdits.current += 1;
     onDecision(decisionId, { sending: true, failed: false }, phase);
     const sentNote = answer === "decline" ? note : "";
     const outcome = await decide({ runId: state.runId, decisionId, answer, note: sentNote }).catch(() => "failed" as const);
@@ -787,7 +788,7 @@ export function PublishDecisionCard({
                 decisionId={state.decisionId}
                 surface={windowSurface}
                 noteEdits={noteEdits}
-                onFill={(note) => onDecision(state.decisionId, { note })}
+                onFill={(note) => { if (!disabled) onDecision(state.decisionId, { note }); }}
               />
             ) : null}
             {restricted || resumeOnly ? null : (

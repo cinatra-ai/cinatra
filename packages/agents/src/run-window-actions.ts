@@ -85,6 +85,7 @@ export async function sendRunWindowTurn(input: {
   runId: string;
   surface: RunWindowSurface;
   prompt: string;
+  publishDecisionId?: string;
   boundCard?: { candidateRefs: string[]; focusedRef: string | null };
   /** Files attached beside the message (cinatra#2934). Opaque refs, recorded
    *  with the person's own row so the waiting agent still gets them. */

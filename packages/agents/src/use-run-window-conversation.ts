@@ -89,9 +89,10 @@ function announceTurnEnd(runId: string, except: (() => void) | null): void {
 export function useRunWindowConversation(args: {
   runId: string | null | undefined;
   surface: RunWindowSurface;
+  publishDecisionId?: string;
   boundCard?: { candidateRefs: string[]; focusedRef: string | null };
 }): UseRunWindowConversation {
-  const { runId, surface } = args;
+  const { runId, surface, publishDecisionId } = args;
   const [entries, setEntries] = useState<RunWindowEntry[]>([]);
   const [pending, setPending] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -185,6 +186,7 @@ export function useRunWindowConversation(args: {
           runId,
           surface,
           prompt: text,
+          ...(publishDecisionId !== undefined ? { publishDecisionId } : {}),
           ...(boundCardRef.current ? { boundCard: boundCardRef.current } : {}),
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
         });
@@ -227,7 +229,7 @@ export function useRunWindowConversation(args: {
         announceTurnEnd(runId, ownListener);
       }
     },
-    [runId, surface],
+    [runId, surface, publishDecisionId],
   );
 
   return { entries, pending, send, loaded };

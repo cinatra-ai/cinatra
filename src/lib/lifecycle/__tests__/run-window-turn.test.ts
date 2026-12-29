@@ -1009,7 +1009,7 @@ it.each(["run-page", "step-by-step"] as const)("binds the open publish card on %
   };
   reviewGatesByRun["run-1"] = [{ ...PENDING_REVIEW_GATE, status: "resolved", disposition: "approved" }];
   const input = {
-    runId: "run-1", surface, prompt: "Allow",
+    runId: "run-1", surface, prompt: "Allow", publishDecisionId: "open",
     boundCard: { candidateRefs: ["publish-note:run-1:claimed"], focusedRef: "publish-note:run-1:claimed" },
   };
   publishRead.mockResolvedValueOnce(card);
@@ -1041,4 +1041,26 @@ it.each(["run-page", "step-by-step"] as const)("binds the open publish card on %
   expect(lastTurnArgs?.runFrame).toContain("Book a demo");
   expect(lastTurnArgs?.runFrame).not.toContain("Waiting on: publish");
   expect(publishDecide).not.toHaveBeenCalled();
+});
+
+it.each(["run-page", "step-by-step"] as const)("keeps a publish prompt off later gates on %s", async (surface) => {
+  const input = {
+    runId: "run-1", surface, prompt: "fill and send", publishDecisionId: "open",
+    boundCard: { candidateRefs: ["gate-ref"], focusedRef: "gate-ref" },
+  };
+  publishRead.mockResolvedValueOnce({ state: "approved", runId: input.runId });
+  await mod.runWindowTurn(input);
+  expect(lastTurnArgs?.runFrame).toContain("Book a demo");
+  expect(lastTurnArgs?.boundCard).toBeUndefined();
+
+  await mod.runWindowTurn(input);
+  expect(lastTurnArgs?.boundCard).toBeUndefined();
+});
+
+it.each(["open", undefined])("requires the current publish decision for a note claim with %s", async (publishDecisionId) => {
+  publishRead.mockResolvedValueOnce({
+    state: "pending", runId: "run-1", decisionId: "next", mayDecide: true, rows: [],
+  });
+  await mod.runWindowTurn({ runId: "run-1", surface: "run-page", prompt: "fill", publishDecisionId });
+  expect(lastTurnArgs?.boundCard).toBeUndefined();
 });

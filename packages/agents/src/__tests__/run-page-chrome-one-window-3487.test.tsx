@@ -729,6 +729,9 @@ describe.each(["run-page", "step-by-step"] as const)("publish on %s", (surface) 
         ok: true, acted: false, entries: [], fills: [{ ref: `publish-note:run-3487:${id}`, values: { note: value } }],
       });
       await act(async () => { await promptField.submit?.("fill my note"); });
+      expect(sendRunWindowTurn).toHaveBeenLastCalledWith({
+        runId: pending.runId, surface, prompt: "fill my note", publishDecisionId: pending.decisionId,
+      });
       expect(note.value).toBe(value === "draft" ? value : "");
     }
     fireEvent.change(note, { target: { value: "edited" } });
@@ -737,6 +740,30 @@ describe.each(["run-page", "step-by-step"] as const)("publish on %s", (surface) 
     expect(publish.decide).toHaveBeenCalledWith({
       runId: pending.runId, decisionId: "open", answer: "decline", note: "edited",
     });
+  });
+
+  it("keeps the submitted note while the decision is in flight", async () => {
+    const { note } = await mount();
+    const reply = Promise.withResolvers<Awaited<ReturnType<typeof sendRunWindowTurn>>>();
+    const decision = Promise.withResolvers<string>();
+    publish.decide.mockReturnValueOnce(decision.promise);
+    vi.mocked(sendRunWindowTurn).mockReturnValueOnce(reply.promise);
+    fireEvent.change(note, { target: { value: "submitted" } });
+    let turn: unknown;
+    act(() => { turn = promptField.submit?.("fill the note"); });
+    fireEvent.click(screen.getByRole("button", { name: "Do not allow" }));
+    await act(async () => {
+      reply.resolve({ ok: true, acted: false, entries: [], fills: [{ ref: "publish-note:run-3487:open", values: { note: "late" } }] });
+      await turn;
+    });
+    expect(note.disabled).toBe(true);
+    expect(note.value).toBe("submitted");
+    vi.mocked(sendRunWindowTurn).mockResolvedValueOnce({
+      ok: true, acted: false, entries: [], fills: [{ ref: "publish-note:run-3487:open", values: { note: "new" } }],
+    });
+    await act(async () => { await promptField.submit?.("fill again"); });
+    expect(note.value).toBe("submitted");
+    await act(async () => { decision.resolve("failed"); });
   });
 
   it.each(["corrected", ""])("keeps a note edited during a turn to %j", async (value) => {
