@@ -19,7 +19,16 @@ const purpose = "knowledge-graph-indexer-key:request";
 const answerFor = (value: string) => `knowledge-graph-indexer-key:answer:${value}`;
 const key = "pretend-connector-password";
 const found = { state: "configured", provider: "first", key };
-const levels = ["log", "warn", "error", "info", "debug", "trace", "dir", "table"] as const;
+/** Every way to the log: each console method and the process's own writers. */
+const writers = () => [
+  ...(Object.keys(console) as (keyof Console)[])
+    .filter((name) => name !== "Console" && typeof console[name] === "function")
+    .map((name) => vi.spyOn(console, name as "log").mockImplementation(() => {})),
+  vi.spyOn(process.stdout, "write").mockImplementation(() => true),
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true),
+  vi.spyOn(process, "emitWarning").mockImplementation(() => {}),
+];
+let spies: ReturnType<typeof writers> = [];
 
 let count = 0;
 const fresh = () => (++count).toString(16).padStart(64, "0");
@@ -47,20 +56,20 @@ const leaky = () =>
     headers: new Headers({ authorization: key }),
     detail: { nested: [{ value: key }] },
   });
-const written = () => levels.flatMap((level) => vi.mocked(console[level]).mock.calls);
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "01".repeat(32));
   vi.stubEnv("CINATRA_BRIDGE_TOKEN", "pretend bridge pass");
   search.mockResolvedValue(found);
-  for (const level of levels) vi.spyOn(console, level).mockImplementation(() => {});
+  spies = writers();
 });
 afterEach(() => {
-  expect(shown(written())).not.toContain(key);
+  const written = spies.flatMap((spy) => spy.mock.calls);
   vi.unstubAllEnvs();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  expect(written).toEqual([]);
 });
 
 it("sees a key inside a cause, a Headers object and a nested field", () => {
@@ -96,7 +105,7 @@ describe("everyone else gets the same plain 404", () => {
     ["no JSON", () => request("{")],
     ["null", () => request("null")],
     ["not sealed", () => request(JSON.stringify({ value: fresh(), at: Date.now() }))],
-    ["an oversized header", () => request(seal().replace("{", `{${" ".repeat(600)}`))],
+    ["an oversized header", () => request(`{${" ".repeat(600)}${seal().slice(1)}`)],
     ["a short value", () => request(seal("ab"))],
     ["a value that is no hex", () => request(seal("g".repeat(64)))],
     ["a value that is no text", () => request(seal([fresh()]))],
@@ -201,7 +210,7 @@ describe("one-time values", () => {
   });
 });
 
-describe("nothing is written when something throws", () => {
+describe("an error reaches neither the response nor the log", () => {
   const thrown = () => {
     throw leaky();
   };

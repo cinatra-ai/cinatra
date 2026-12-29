@@ -20,10 +20,14 @@ const state = vi.hoisted(() => ({
   declared: ((keys: unknown) => keys) as (keys: unknown) => unknown,
   readMetadata: undefined as undefined | (() => never),
   readRecords: undefined as undefined | (() => never),
+  /** Who may be the committed default, and who the setup offers. */
+  capable: ["first", "second"],
+  eligible: ["first", "second"],
 }));
 vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  buildKnownDefaultCapableProviders: () => ["first", "second"],
+  buildKnownDefaultCapableProviders: () => state.capable,
+  buildKnownWizardEligibleProviders: () => state.eligible,
 }));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({
   readInstalledConnector: async () => state.install(),
@@ -38,11 +42,26 @@ vi.mock("@/lib/database-metadata", () => ({
   },
 }));
 
+const real = await vi.importActual<typeof import("@cinatra-ai/sdk-extensions/llm-provider-contract")>(
+  "@cinatra-ai/sdk-extensions/llm-provider-contract",
+);
+/** The providers that can be the default and that the setup refuses. */
+const refusedBySetup: string[] = real.buildKnownDefaultCapableProviders().filter((p) => !real.buildKnownWizardEligibleProviders().includes(p));
+
 const readIndexerKey = async () => (await import("@/lib/knowledge-graph-indexer-key")).readIndexerKey();
 const key = "pretend-connector-password";
 const selection = "connector_config:setup_provider_selection";
 const committed = "connector_config:llm_default_provider";
-const levels = ["log", "warn", "error", "info", "debug", "trace", "dir", "table"] as const;
+/** Every way to the log: each console method and the process's own writers. */
+const writers = () => [
+  ...(Object.keys(console) as (keyof Console)[])
+    .filter((name) => name !== "Console" && typeof console[name] === "function")
+    .map((name) => vi.spyOn(console, name as "log").mockImplementation(() => {})),
+  vi.spyOn(process.stdout, "write").mockImplementation(() => true),
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true),
+  vi.spyOn(process, "emitWarning").mockImplementation(() => {}),
+];
+let spies: ReturnType<typeof writers> = [];
 const read = vi.fn(async (): Promise<string | null> => key);
 
 const declaring = new Set<string>();
@@ -85,16 +104,17 @@ async function fails() {
 
 beforeEach(() => {
   read.mockClear();
-  for (const level of levels) vi.spyOn(console, level).mockImplementation(() => {});
+  spies = writers();
 });
 afterEach(() => {
-  expect(shown(levels.flatMap((level) => vi.mocked(console[level]).mock.calls))).not.toContain(key);
+  const written = spies.flatMap((spy) => spy.mock.calls);
   __resetCapabilityRegistry();
   for (const name of declaring) clearActivatedLlmProviderDeclarationForPackage(name);
   declaring.clear();
   state.metadata.clear();
-  Object.assign(state, { stored: undefined, install: () => [["first"]], declared: (keys: unknown) => keys, readMetadata: undefined, readRecords: undefined });
+  Object.assign(state, { stored: undefined, install: () => [["first"]], declared: (keys: unknown) => keys, readMetadata: undefined, readRecords: undefined, capable: ["first", "second"], eligible: ["first", "second"] });
   vi.restoreAllMocks();
+  expect(written).toEqual([]);
 });
 
 describe("the selection", () => {
@@ -129,6 +149,24 @@ describe("the selection", () => {
       await fails();
     }
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe("each row has its own set of providers", () => {
+  beforeEach(() => {
+    state.capable = real.buildKnownDefaultCapableProviders();
+    state.eligible = real.buildKnownWizardEligibleProviders();
+  });
+
+  it("has a provider that the setup refuses", () => expect(refusedBySetup).not.toEqual([]));
+
+  it.each(refusedBySetup)("asks no connector for %s in the setup row, and asks it as the committed default", async (provider) => {
+    connector(provider);
+    select(provider, selection);
+    await fails();
+    expect(read).not.toHaveBeenCalled();
+    select(provider, committed);
+    expect(await readIndexerKey()).toEqual({ state: "configured", provider, key });
   });
 });
 
@@ -208,7 +246,7 @@ describe("a connector without a key", () => {
   );
 });
 
-describe("nothing is written when something throws", () => {
+describe("an error reaches neither the thrown error nor the log", () => {
   it.each<[string, () => void]>([
     ["the read of the selection", () => (state.readMetadata = thrown)],
     ["a damaged selection that holds a key", () => state.metadata.set(committed, `{${key}`)],

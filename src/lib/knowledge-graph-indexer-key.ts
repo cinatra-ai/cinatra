@@ -1,6 +1,6 @@
 import "server-only";
 
-import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { buildKnownDefaultCapableProviders, buildKnownWizardEligibleProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import { readRawMetadataStringInternal } from "@/lib/database-metadata";
 import { getLlmProviderSurfaceOwner } from "@/lib/llm-provider-surfaces";
 
@@ -12,11 +12,16 @@ type IndexerKeyAnswer =
 
 /** The committed default, else the selection of the setup, else null. Throws on a damaged one. */
 function selectedProvider(): string | null {
-  for (const name of ["llm_default_provider", "setup_provider_selection"]) {
+  // Each row names a provider of its own set: the setup offers fewer than can be the default.
+  const rows = [
+    ["llm_default_provider", buildKnownDefaultCapableProviders],
+    ["setup_provider_selection", buildKnownWizardEligibleProviders],
+  ] as const;
+  for (const [name, allowed] of rows) {
     const raw = readRawMetadataStringInternal(`connector_config:${name}`);
     if (raw === null) continue;
     const value: unknown = JSON.parse(raw);
-    const known: readonly string[] = buildKnownDefaultCapableProviders();
+    const known: readonly string[] = allowed();
     if (typeof value !== "string" || !known.includes(value)) throw new Error();
     return value;
   }
