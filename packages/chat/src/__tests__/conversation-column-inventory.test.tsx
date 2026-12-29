@@ -142,6 +142,8 @@ import {
   WIDGET_DIRECTORY,
   type SurfaceName,
 } from "./conversation-column-harness";
+import type { WidgetManifest } from "@cinatra-ai/sdk-ui";
+import type { UiMessage } from "../types";
 import {
   buildThreadWrite,
   fetchThreadMessages,
@@ -427,6 +429,48 @@ describe.each(SURFACES)("conversation column on %s (#2683)", (surface) => {
       expect(m.chartViews).toBeGreaterThan(0);
       expect(m.extensionWidgets).toBeGreaterThan(0);
     });
+  });
+
+  // cinatra#5375: the widgets are mounted from the whole message, its text is drawn part by part.
+  const NOTE_ADDRESS = "/notes/0f5a3c2e-9d4b-4f6a-8b1c-2d3e4f5a6b7c";
+  async function mountNoteAnswer(before: string) {
+    const { container } = await mountSurface(surface, {
+      withCatalog: true,
+      widgetManifests: [
+        {
+          id: "test",
+          description: "Finds a note's address at the start of a text only.",
+          detectors: [{ pattern: "^/notes/([a-f0-9-]{36})", widgetId: "test.widget", resourceIdGroups: 1 }],
+        } as WidgetManifest,
+      ],
+      messages: [
+        { id: "u1", role: "user", content: "Show the note" },
+        {
+          id: "a1",
+          role: "assistant",
+          content: `${before}${NOTE_ADDRESS}\n\nDone.`,
+          parts: [
+            ...(before ? [{ kind: "text", content: before }] : []),
+            { kind: "text", content: NOTE_ADDRESS },
+            { kind: "text", content: "Done." },
+          ],
+        } as UiMessage,
+      ],
+    });
+    await waitFor(() => expect(root(surface, container).textContent).toContain("Done."));
+    return { text: root(surface, container).textContent, widgets: measureConversationColumn(root(surface, container)).extensionWidgets };
+  }
+
+  it("an address part stays when the whole message mounts no widget for it (#5375)", async () => {
+    const { text, widgets } = await mountNoteAnswer("Here it is.\n\n");
+    expect(widgets).toBe(0);
+    expect(text).toContain(NOTE_ADDRESS);
+  });
+
+  it("an address part gives way to the widget the whole message mounts (#5375)", async () => {
+    const { text, widgets } = await mountNoteAnswer("");
+    expect(widgets).toBe(1);
+    expect(text).not.toContain(NOTE_ADDRESS);
   });
 
   it("cosmetic — the send control is the circular icon button, not a text button", async () => {

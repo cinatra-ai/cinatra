@@ -15,6 +15,22 @@ export type DetectedWidget = {
   href: string;
 };
 
+/**
+ * The detector for the text of ONE message: it answers only with widgets that message
+ * mounts. A message mounts what the detectors find in its whole content, while its text is
+ * drawn part by part, and a pattern may match a part that it does not match in the whole.
+ */
+export function detectorOfMountedWidgets(
+  detectWidgets: (content: string) => DetectedWidget[],
+  mounted: DetectedWidget[],
+): (content: string) => DetectedWidget[] {
+  const keys = new Set(mounted.map((w) => `${w.widgetId} ${w.resourceId}`));
+  return (content) => {
+    const found = detectWidgets(content);
+    return found.every((w) => keys.has(`${w.widgetId} ${w.resourceId}`)) ? found : [];
+  };
+}
+
 // Compiled detector patterns from manifests, as usable RegExp objects.
 type CompiledDetector = {
   pattern: RegExp;

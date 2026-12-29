@@ -48,6 +48,7 @@ import {
 import { useBrokeredComposerInputs } from "../brokered-composer-inputs";
 import type { ConversationServiceTransport } from "../conversation-services";
 import type { UiMessage } from "../types";
+import type { WidgetManifest } from "@cinatra-ai/sdk-ui";
 import type { Mentionable } from "@cinatra-ai/sdk-ui/prompt-field";
 
 export const SURFACES = ["chat", "widget"] as const;
@@ -160,8 +161,9 @@ export const CHAT_AUTOSAVE_PROP = {
 };
 
 /** A widget definition + manifest pair, so the EXTENSION-widget detector has
- *  something to find on both surfaces (item 14's "extension chat widgets"). */
-export function parityWidgetCatalog() {
+ *  something to find on both surfaces (item 14's "extension chat widgets").
+ *  `manifests` adds address detectors for `test.widget` (cinatra#5375). */
+export function parityWidgetCatalog(manifests: WidgetManifest[] = []) {
   return {
     widgets: [
       {
@@ -171,7 +173,7 @@ export function parityWidgetCatalog() {
         },
       },
     ] as never,
-    manifests: [] as never,
+    manifests,
   };
 }
 
@@ -189,6 +191,8 @@ export type SurfaceMountOptions = {
   streamingIds?: string[];
   onEditAndResend?: (messageId: string, newContent: string) => void;
   withCatalog?: boolean;
+  /** Widget manifests of the catalog (read with `withCatalog`); default none. */
+  widgetManifests?: WidgetManifest[];
   /** Supply the composer's attachment handler (items 8/9's prop gate). */
   onAttachmentsSelected?: (files: File[]) => void;
   /** The remote-chat jump-out row, server-resolved on BOTH surfaces. */
@@ -227,7 +231,7 @@ export type SurfaceMountOptions = {
 export function chatSurfaceElement(options: SurfaceMountOptions = {}): ReactElement {
   const messages = options.messages ?? parityFixtureMessages();
   const streaming = new Set(options.streamingIds ?? []);
-  const catalog = options.withCatalog ? parityWidgetCatalog() : null;
+  const catalog = options.withCatalog ? parityWidgetCatalog(options.widgetManifests) : null;
   const runtime = createChatWidgetRuntime(
     catalog?.widgets ?? EMPTY_WIDGETS,
     catalog?.manifests ?? EMPTY_WIDGET_MANIFESTS,
@@ -313,7 +317,7 @@ const WIDGET_SERVICE_TRANSPORT: ConversationServiceTransport = {
 };
 
 function WidgetSurface(options: SurfaceMountOptions) {
-  const catalog = options.withCatalog ? parityWidgetCatalog() : null;
+  const catalog = options.withCatalog ? parityWidgetCatalog(options.widgetManifests) : null;
   const brokered = useBrokeredComposerInputs({
     threadId: FIXTURE_THREAD_ID,
     transport: WIDGET_SERVICE_TRANSPORT,

@@ -7,17 +7,15 @@
 // prompt-injectable, tool output is remote-controlled, and stored/shared
 // threads replay arbitrary past content — so every interpolation here must
 // escape text and scheme-allowlist URLs.
-import { type Tokens } from "marked";
+import type { Token, Tokens } from "marked";
 // THE RENDERER ITSELF MOVED (cinatra#2934, W5c). The per-run prompt window has
 // to draw the same assistant prose /chat draws, and `@cinatra-ai/chat` depends
 // on `@cinatra-ai/agents` — so the shared half lives one package DOWN, where
 // both surfaces may reach it, and /chat supplies the parts only /chat has.
 import {
-  LINK_CLASSES,
   createCoreMarked,
   escapeHtml,
   normalizeCoreMarkdown,
-  safeHref,
   stripEmptyParagraphs,
 } from "@cinatra-ai/agents/markdown-render-core";
 // THE TABLE'S CELL GRAMMAR MOVED WITH THE RENDERER (cinatra#3230, forward merge
@@ -40,26 +38,106 @@ import { preprocessMath, restoreMath } from "./math-render";
 import { validateChart, type ChartSpec } from "@cinatra-ai/agent-ui-protocol/renderable-views/chart";
 import type { DetectedWidget } from "./widget-runtime";
 
-const APP_ROUTES = "campaigns|content|sources|accounts|contacts|transcript-generators";
+// A line that holds nothing but one address in the app ("/things/1", "#/things/1").
+// Which addresses belong to a widget is what the live extensions' manifests declare
+// as detectors; core keeps no list of route names.
+const BARE_APP_ADDRESS_LINE = /^[#"']*\/?[\w-]+\/[^\s"']*["']?$/;
+
+type LineTest = (line: string) => boolean;
+
+/** The inline tokens of one paragraph cut at each line `isGone` names, that line left
+ *  out; null when there is none. A line counts only when it is whole: nothing but text
+ *  between two line ends. */
+function cutAtLines(tokens: Token[], isGone: LineTest, keepFirst: boolean): Token[][] | null {
+  const endsLine = (token: Token | undefined) => token === undefined || token.type === "br";
+  const pieces: Token[][] = [[]];
+  tokens.forEach((token, i) => {
+    if (token.type !== "text") return void pieces[pieces.length - 1].push(token);
+    const lines: string[] = token.text.split("\n");
+    let kept: string[] = [];
+    const keep = () => {
+      const text = kept.join("\n");
+      if (kept.length > 0) pieces[pieces.length - 1].push({ ...token, raw: text, text });
+      kept = [];
+    };
+    lines.forEach((line, n) => {
+      const whole = (n > 0 || endsLine(tokens[i - 1])) && (n < lines.length - 1 || endsLine(tokens[i + 1]));
+      if (!whole || (keepFirst && i === 0 && n === 0) || !isGone(line.trim())) return void kept.push(line);
+      keep();
+      pieces.push([]);
+    });
+    keep();
+  });
+  if (pieces.length === 1) return null;
+  // A hard line break beside a line that left has nothing to break any more.
+  const shows = (token: Token) => token.type !== "br" && !(token.type === "text" && token.text.trim() === "");
+  return pieces.filter((piece) => piece.some(shows)).map((piece) => {
+    const last = piece.length - [...piece].reverse().findIndex(shows);
+    return piece.slice(piece.findIndex(shows), last);
+  });
+}
+
+/** The parsed text without the lines `isGone` names: in paragraphs, also inside a quote or
+ *  a list item, and where markdown takes a line into the table above it or makes it the
+ *  heading of a rule below it. Code and "#" headings stay. What stands before and after
+ *  such a line stays apart. The first line of a list item stays, or its marker would stand
+ *  alone. Tokens without such a line are returned as they are. */
+function withoutLines(tokens: Token[], isGone: LineTest, inListItem = false): Token[] {
+  let keepFirst = inListItem;
+  const out = tokens.flatMap((token): Token[] => {
+    const first = keepFirst;
+    if (token.type !== "space" && token.type !== "checkbox") keepFirst = false;
+    if (token.type === "blockquote") {
+      const quote = token as Tokens.Blockquote;
+      const inner = withoutLines(quote.tokens, isGone, first);
+      if (inner === quote.tokens) return [token];
+      return inner.some((t) => t.type !== "space") ? [{ ...quote, tokens: inner }] : [];
+    }
+    if (token.type === "list") {
+      const list = token as Tokens.List;
+      return [{ ...list, items: list.items.map((item) => ({ ...item, tokens: withoutLines(item.tokens, isGone, true) })) }];
+    }
+    if (token.type === "table") {
+      // The rows stand below the header and the delimiter line, one line each. A line
+      // without a pipe after the one that left is the text below the table, no row.
+      const table = token as Tokens.Table;
+      const lines = table.raw.split("\n").slice(2).map((line) => line.trim());
+      const cut = lines.findIndex(isGone);
+      if (cut < 0) return [token];
+      const isText = (n: number) => n > cut && !lines[n].includes("|");
+      const text = table.rows.flatMap((row, n): Token[] =>
+        isText(n) && !isGone(lines[n]) ? [{ type: "text", raw: "\n", text: "\n" }, ...row[0].tokens] : [],
+      );
+      const rows = table.rows.filter((_, n) => !isText(n) && !isGone(lines[n]));
+      return [{ ...table, rows }, ...(text.length > 0 ? [{ type: "paragraph", raw: "", text: "", tokens: text.slice(1) } as Token] : [])];
+    }
+    const underlined = token.type === "heading" && /\n {0,3}(?:=+|-+)[ \t]*\n*$/.test(token.raw);
+    if ((token.type !== "paragraph" && token.type !== "text" && !underlined) || !token.tokens) return [token];
+    const pieces = cutAtLines(token.tokens, isGone, first);
+    if (pieces === null) return [token];
+    const blocks = pieces.map((piece, n): Token => ({
+      ...token,
+      type: n === 0 && token.type === "text" ? "text" : "paragraph",
+      tokens: piece,
+    }));
+    if (!underlined) return blocks;
+    // The last line above the rule left: the rule is a rule again. Else it stays a heading.
+    if (pieces.length === 0 || isGone(token.text.slice(token.text.lastIndexOf("\n") + 1).trim())) {
+      return token.depth === 2 ? [...blocks, { type: "hr", raw: "---" }] : blocks;
+    }
+    return [...blocks.slice(0, -1), { ...token, tokens: pieces[pieces.length - 1] }];
+  });
+  return out.length === tokens.length && out.every((token, i) => token === tokens[i]) ? tokens : out;
+}
+
+// The start of a rendered link to "#/path", the hash form of an address in the app.
+// The renderer escapes "<" in all text, so this reads rendered links only, and their
+// hrefs have passed safeHref (no control characters). A second slash or backslash is
+// left as it is: without the "#" the browser would read it as another host.
+const HASH_APP_LINK = /<a href="#(?=\/(?![/\\]))/g;
 
 function createMarkedInstance(theme: ThemeName = "github-light") {
-  const appLinks: { html: string; label: string }[] = [];
-
-  function appLinkPlaceholder(href: string, label: string): string {
-    const idx = appLinks.length;
-    // href/label are derived from untrusted markdown captures; scheme-allowlist
-    // the href and escape both before writing into the anchor markup. (#269)
-    const safe = safeHref(href);
-    const safeLabel = escapeHtml(label);
-    const html =
-      safe === null
-        ? `<span class="${LINK_CLASSES}">${safeLabel}</span>`
-        : `<a href="${escapeHtml(safe)}" class="${LINK_CLASSES}">${safeLabel}</a>`;
-    appLinks.push({ html, label });
-    return `%%APPLINK_${idx}%%`;
-  }
-
-  const md = createCoreMarked({
+  return createCoreMarked({
     code({ text, lang }: Tokens.Code) {
       // Escape HTML to prevent XSS — text from LLM is untrusted.
       const escaped = escapeHtml(text);
@@ -87,19 +165,20 @@ function createMarkedInstance(theme: ThemeName = "github-light") {
     // chrome of its own — so nothing is supplied for them any more.
     tablePageSize: 25,
   });
-
-  return { md, appLinks, appLinkPlaceholder };
 }
 
 // `detectWidgets` is REQUIRED (no default): every caller must pass the live
 // runtime's detector so a missing widget catalog is a compile error here, not
-// a silently-dead widget surface.
+// a silently-dead widget surface. It must answer only with widgets that are drawn
+// beside this text: a line that holds only an address leaves the text when the
+// detector finds a widget in it. A caller that draws one message in parts passes
+// `detectorOfMountedWidgets` (widget-runtime.ts).
 export function renderMarkdown(
   text: string,
   theme: ThemeName,
   detectWidgets: (content: string) => DetectedWidget[],
 ) {
-  const { md, appLinks, appLinkPlaceholder } = createMarkedInstance(theme);
+  const md = createMarkedInstance(theme);
 
   // Strip mermaid fenced blocks so marked never sees them — they are rendered
   // separately as MermaidBlock React components beside the markdown HTML.
@@ -111,26 +190,10 @@ export function renderMarkdown(
       .replace(/```chart\n[\s\S]*?```/g, ""),
   );
 
-  // Pre-process: strip widget/confirm markers and extract app link placeholders.
+  // Pre-process: strip widget/confirm markers.
   let cleaned = stripped
     .replace(/\[widget:[a-z0-9.-]+:[a-f0-9-]{36}\]/gi, "")
-    .replace(/\[confirm-[a-z_-]+:[a-f0-9-]{36}\]/gi, "")
-    // Strip bare URL lines only if they match a widget detector (rendered as embed).
-    // Also handles lines inside blockquotes ("> /campaigns/...").
-    .replace(new RegExp(`^(?:>\\s*)*[#"']*\\/?(?:${APP_ROUTES})\\/[^\\s"']*["']?$`, "gm"), (line) => {
-      const trimmed = line.replace(/^[>\s#"']+|["']+$/g, "").trim();
-      const hasWidget = detectWidgets(trimmed).length > 0;
-      if (hasWidget) return "";
-      const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-      return appLinkPlaceholder(path, path);
-    })
-    // Convert markdown links to app routes into placeholders.
-    .replace(new RegExp(`\\[([^\\]]*)\\]\\([#/]*(?:${APP_ROUTES})\\/[^)]+\\)`, "g"), (match, label) => {
-      const hrefMatch = match.match(/\(([^)]+)\)/);
-      if (!hrefMatch) return match;
-      const href = hrefMatch[1].replace(/^#/, "");
-      return appLinkPlaceholder(href, label);
-    });
+    .replace(/\[confirm-[a-z_-]+:[a-f0-9-]{36}\]/gi, "");
 
   // Pre-process math: replace $$...$$ and $...$ with placeholders before marked
   // parses, so marked does not interfere with $ or \ escaping inside LaTeX.
@@ -141,12 +204,14 @@ export function renderMarkdown(
   // stated once beside the renderer.
   cleaned = normalizeCoreMarkdown(cleaned);
 
-  let html = md.parse(cleaned, { async: false }) as string;
+  // A line that holds only an address gives way to the widget that stands for it. The
+  // lines are read from the parsed text, so what markdown reads as code stays.
+  const standsForWidget = (line: string) =>
+    BARE_APP_ADDRESS_LINE.test(line) && detectWidgets(line.replace(/^[\s#"']+|["']+$/g, "")).length > 0;
+  let html = md.parser(withoutLines(md.lexer(cleaned), standsForWidget));
 
-  // Restore app link placeholders.
-  for (let i = 0; i < appLinks.length; i++) {
-    html = html.replaceAll(`%%APPLINK_${i}%%`, appLinks[i].html);
-  }
+  // A link to the hash form of an app address opens the address itself.
+  html = html.replace(HASH_APP_LINK, '<a href="');
 
   // Restore math placeholders (KaTeX HTML) after marked processing.
   html = restoreMath(html, mathPlaceholders);

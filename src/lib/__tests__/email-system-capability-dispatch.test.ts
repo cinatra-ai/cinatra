@@ -40,6 +40,7 @@ import {
 type FakeOpts = {
   connectionScope?: "user" | "instance";
   supportsSystemEmail?: boolean;
+  supportsCustomFrom?: boolean;
   status?: "connected" | "incomplete" | "not_connected";
 };
 
@@ -60,6 +61,9 @@ function fakeProvider(id: string, opts: FakeOpts = {}) {
       ...(opts.connectionScope ? { connectionScope: opts.connectionScope } : {}),
       ...(opts.supportsSystemEmail !== undefined
         ? { supportsSystemEmail: opts.supportsSystemEmail }
+        : {}),
+      ...(opts.supportsCustomFrom !== undefined
+        ? { supportsCustomFrom: opts.supportsCustomFrom }
         : {}),
     },
     send,
@@ -111,6 +115,19 @@ describe("per-user surfaces (connectionScope dispatch)", () => {
     expect(gmailish.findReply).toHaveBeenCalledWith(
       expect.objectContaining({ providerThreadId: "t-1", recipientEmail: "a@b.c" }),
     );
+  });
+
+  it("refuses a custom sender the connector cannot send from, and names no extension family (cinatra#5375)", async () => {
+    const gmailish = fakeProvider("gmailish", { connectionScope: "user", supportsCustomFrom: false });
+    const refusal = await sendEmailThroughSystem(
+      { to: ["a@b.c"], subject: "s", textBody: "t", fromEmail: "sender@example.org" },
+      { userId: "user-1" },
+    ).then(
+      () => "sent",
+      (error: Error) => error.message,
+    );
+    expect(refusal).toBe("gmailish does not support sending from a custom sender email.");
+    expect(gmailish.send).not.toHaveBeenCalled();
   });
 
   it("throws the unchanged no-connector error when nothing per-user is connected", async () => {
