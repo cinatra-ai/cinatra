@@ -2,7 +2,7 @@
 // paths are relative to the package folder, with "/" as the separator. A list
 // holds no links and no empty folders.
 
-import { posix } from "node:path";
+import { parse, posix, relative, resolve, sep } from "node:path";
 
 /** `raw` with each "." and ".." applied, in one pass over its parts, which `separator` divides. The answer has "/"
  * between the parts and none at the end; "" is the folder itself. */
@@ -17,6 +17,22 @@ export function plainPath(raw, separator = "/") {
   }
   if (path.startsWith("/")) return `/${parts.join("/")}`;
   return [...Array(above).fill(".."), ...parts].join("/");
+}
+
+/**
+ * Where `raw` lies for the folder `pkgDir`: the same answer as the `resolve` of `system` gives.
+ * `system` holds the path functions of a system, of this one unless a caller names another.
+ */
+export function placeInFolder(pkgDir, raw, system = { parse, relative, resolve, sep }) {
+  const written = String(raw);
+  const root = system.resolve(pkgDir);
+  // Windows separates folders with a backslash too, and a path there can start with a drive or a share.
+  const start = system.parse(written).root;
+  const rest = plainPath(`./${written.slice(start.length)}`, system.sep === "/" ? "/" : /[\\/]/);
+  const abs = system.resolve(root, start, `./${rest}`);
+  // `sep`, not a hardcoded "/": a hardcoded separator rejects every valid
+  // nested path on Windows.
+  return { inside: abs === root || abs.startsWith(root + system.sep), rel: system.relative(root, abs).split(system.sep).join("/") };
 }
 
 /** `rel` below the package folder, "" for the folder itself, null outside it. */

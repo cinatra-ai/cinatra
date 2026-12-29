@@ -5,8 +5,10 @@
 // (packages/extensions/src/agent-context-slots-reader.ts) and the install gate
 // judge a list with this one function. The flow loader is Python
 // (docker/wayflow/context_subflow_injection.py); both are tested on one table,
-// docker/wayflow/tests/fixtures/context_slot_entries.json. How an id is spelled, and
-// an id declared twice, are judged by the loader alone.
+// docker/wayflow/tests/fixtures/context_slot_entries.json. Of an id, only that it is
+// a text is judged here: how it is spelled (an empty one included), and an id declared
+// twice, are judged by the loader alone. Only here, a count beyond the safe whole
+// numbers is refused.
 
 const SLOT_KEYS = new Set([
   "slotId",
@@ -21,7 +23,7 @@ const SELECTION_MODES = ["interactive", "autonomous"];
 const RESOLUTION_MODES = ["override", "accumulate"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const isText = (value) => typeof value === "string" && value.length > 0;
+const isFilledText = (value) => typeof value === "string" && value.length > 0;
 
 /**
  * Whether a node of a flow file is a flow of its own, as the loader reads it
@@ -43,7 +45,7 @@ export function isFlowDefinition(node) {
 /** @param {any} slot @returns {string | null} what is wrong with one slot */
 function slotProblem(slot) {
   if (!isObject(slot)) return "must be an object";
-  if (!isText(slot.slotId)) return "slotId must be a text";
+  if (typeof slot.slotId !== "string") return "slotId must be a text";
   const unknown = Object.keys(slot).filter((key) => !SLOT_KEYS.has(key));
   if (unknown.length > 0) return `has the unknown key ${unknown.join(", ")}`;
   const accepted = slot.acceptedArtifactExtensions;
@@ -51,7 +53,7 @@ function slotProblem(slot) {
     return "acceptedArtifactExtensions must be a list with at least one entry";
   }
   // The name of a package, or a text that an artifact package has in its `satisfies`.
-  const wrong = accepted.findIndex((entry) => !isText(entry));
+  const wrong = accepted.findIndex((entry) => !isFilledText(entry));
   if (wrong !== -1) return `acceptedArtifactExtensions[${wrong}] must be a text that is not empty`;
   if (!SELECTION_MODES.includes(slot.selectionMode)) return `selectionMode must be ${SELECTION_MODES.join(" or ")}`;
   if (!RESOLUTION_MODES.includes(slot.resolutionMode)) return `resolutionMode must be ${RESOLUTION_MODES.join(" or ")}`;
@@ -78,7 +80,7 @@ export function contextSlotsProblem(slots) {
   if (!Array.isArray(slots)) return "contextSlots must be a list";
   for (const [index, slot] of slots.entries()) {
     const problem = slotProblem(slot);
-    if (problem) return `context slot ${isText(slot?.slotId) ? `"${slot.slotId}"` : `number ${index + 1}`}: ${problem}`;
+    if (problem) return `context slot ${isFilledText(slot?.slotId) ? `"${slot.slotId}"` : `number ${index + 1}`}: ${problem}`;
   }
   return null;
 }

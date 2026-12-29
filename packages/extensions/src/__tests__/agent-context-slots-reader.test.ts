@@ -108,7 +108,7 @@ describe("readAgentContextSlotsFromOas — nothing declared is [], a wrong list 
     ["the list is an object", {}, "contextSlots must be a list"],
     ["the list is a text", "bad", "contextSlots must be a list"],
     ["a slot is no object", [VALID_SLOT, null], "context slot number 2: must be an object"],
-    ["a slot has no id", [{ ...VALID_SLOT, slotId: "" }], "context slot number 1: slotId must be a text"],
+    ["the id of a slot is a number", [{ ...VALID_SLOT, slotId: 7 }], "context slot number 1: slotId must be a text"],
     ["one of two slots is incomplete", [VALID_SLOT, { slotId: "broken" }],
       'context slot "broken": acceptedArtifactExtensions must be a list with at least one entry'],
     ["a key is misspelled", [{ ...VALID_SLOT, selecMode: "interactive" }],

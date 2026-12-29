@@ -57,6 +57,8 @@ export default defineConfig({
       // cinatra#7455 — the auditor names only skills delivered to the run.
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
       "src/lib/dashboards/__tests__/integration/dashboard-run-access.integration.test.ts",
+      // cinatra#7447: the organizations data of dashboards follows the current memberships.
+      "src/lib/dashboards/__tests__/integration/organizations-membership.integration.test.ts",
       // cinatra#7009: a tool reads the caller's rights for the organization of the call.
       "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
     ],
@@ -69,7 +71,7 @@ export default defineConfig({
       // throw. Escape hatch, for a deliberate no-DB smoke of the config itself:
       //   X2928_ALLOW_SKIP=1 pnpm test:lifecycle-moment
       CINATRA_LIFECYCLE_MOMENT_REALDB: "1",
-      // The dashboard run access test skips itself without this flag.
+      // The two dashboard tests skip themselves without this flag.
       CINATRA_DB_INTEGRATION_TESTS: "1",
       SUPABASE_SCHEMA: TEST_SCHEMA,
       // The writer half imports the real store primitive, whose module graph

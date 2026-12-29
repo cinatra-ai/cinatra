@@ -113,6 +113,17 @@ describe("the slots of a flow file, as the package check reads them", () => {
     expect(contextSlotProblemsInFlow(file([slot(id)]))).toEqual(["context slot number 1: slotId must be a text"]);
   });
 
+  // Not in the shared table: how an id is spelled is judged by the loader alone, an empty one included.
+  it.each(["", " ", "Voice of the brand", "__SLOT__"])("takes the slot id %j, which is a text", (id) => {
+    expect(contextSlotProblemsInFlow(file([slot(id)]))).toEqual([]);
+  });
+
+  it("names a slot with an empty id by its number", () => {
+    expect(contextSlotProblemsInFlow(file([slot("voice"), { ...slot(""), readableOnly: 1 }]))).toEqual([
+      "context slot number 2: readableOnly must be true or false",
+    ]);
+  });
+
   it.each(table.flows.map((node) => [JSON.stringify(node), node] as const))("reads the slots of a flow inside the flow: %s", (_text, node) => {
     expect(contextSlotProblemsInFlow(file([], { ...node, metadata: { cinatra: { contextSlots: 7 } } }))).toEqual([
       "contextSlots must be a list",

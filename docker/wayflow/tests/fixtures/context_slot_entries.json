@@ -21,7 +21,7 @@
     ["@example/voice-artifact", 7],
     ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}]
   ],
-  "refusedSlotIds": ["", 7, null],
+  "refusedSlotIds": [7, true, null, ["voice"], {}],
   "acceptedBounds": [
     {"resolutionMode": "override", "minItems": 0},
     {"resolutionMode": "override", "maxItems": 5},
@@ -57,8 +57,12 @@
     ["readableOnly", 1],
     ["selectionMode", null],
     ["selectionMode", "manual"],
+    ["selectionMode", ["interactive"]],
+    ["selectionMode", {}],
     ["resolutionMode", null],
-    ["resolutionMode", "manual"]
+    ["resolutionMode", "manual"],
+    ["resolutionMode", ["override"]],
+    ["resolutionMode", {}]
   ],
   "flows": [
     {"id": "a", "nodes": []},

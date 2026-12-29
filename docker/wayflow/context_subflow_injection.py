@@ -26,8 +26,9 @@ Fail posture (converged with Codex, 2026-07-10):
   - absent / null / empty ``contextSlots`` → no-op;
   - PRESENT-but-malformed declaration → ``ContextInjectionError`` → the
     agent's mount fails loudly (recorded in /.health failed_agents). Core's
-    reader and the package check refuse the same entries; how a slotId is
-    spelled, and one declared twice, are judged here alone;
+    reader and the package check refuse the same lists, except: how a slotId
+    is spelled (an empty one included), and one declared twice, are judged
+    here alone; a count beyond JavaScript's safe whole numbers there alone;
   - any error injecting a VALID declaration (id collision anywhere in the
     document, missing/ambiguous owner package, unsupported definition shape,
     no start successors, consumer ambiguity, zero consumers) → mount error.
@@ -54,8 +55,9 @@ LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-"
 _SLOT_TOKEN = "__SLOT__"
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "context_subflow_template.json"
 
-_SELECTION_MODES = {"interactive", "autonomous"}
-_RESOLUTION_MODES = {"override", "accumulate"}
+# Tuples: a mode that is a list or an object is no member, where a set would raise.
+_SELECTION_MODES = ("interactive", "autonomous")
+_RESOLUTION_MODES = ("override", "accumulate")
 _ALLOWED_SLOT_KEYS = {
     "slotId",
     "acceptedArtifactExtensions",
