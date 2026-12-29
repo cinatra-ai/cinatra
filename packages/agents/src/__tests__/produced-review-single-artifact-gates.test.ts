@@ -116,7 +116,8 @@ vi.mock("../lifecycle-produced-outbox-store", () => ({
     if (e) e.status = "processed";
   }),
 }));
-vi.mock("../lifecycle-policy-store", () => ({ resolveOrgPolicyRule: vi.fn(async () => ({ bound: state.policy })) }));
+const policy = vi.fn<(orgId: string, input: { artifactType: string }) => Promise<{ bound: string }>>(async () => ({ bound: state.policy }));
+vi.mock("../lifecycle-policy-store", () => ({ resolveOrgPolicyRule: (orgId: string, input: { artifactType: string }) => policy(orgId, input) }));
 const park = vi.fn(async (_plan: unknown, bind: { eventId: string; policyDecisionId: string }) => {
   state.phase.push(`park:${bind.policyDecisionId}:${bind.eventId}`);
 });
@@ -271,6 +272,8 @@ describe("a sealed production opens one gate per artifact revision", () => {
     state.events.push(...continued);
     expect((await drain()).gatesCreated).toBe(2);
     expect(state.gates.size).toBe(4);
+    // The policy is asked once per artifact, in the order they were made, with that artifact's own kind.
+    expect(policy.mock.calls.map(([, input]) => input.artifactType)).toEqual([DRAFT, IMAGE, DRAFT, IMAGE]);
     expect(emit).toHaveBeenCalledTimes(4);
     for (const [input] of emit.mock.calls) expect(input.targets).toHaveLength(1);
     for (const e of [...made, ...continued]) {
