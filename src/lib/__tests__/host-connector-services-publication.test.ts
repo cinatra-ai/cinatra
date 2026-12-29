@@ -477,16 +477,36 @@ describe("host connector-config service (update member)", () => {
     expect(dbRows["example"]).toEqual({ model: "a" });
   });
 
+  it.each([
+    ["a Map", new Map([["model", "b"]])],
+    ["a Set", new Set(["b"])],
+    ["an object of a class", new (class { model = "b"; })()],
+  ])("refuses %s, as the answer and inside it", (_what, value) => {
+    dbRows["example"] = { model: "a", accounts: ["one"] };
+    for (const answer of [value, { model: "b", accounts: value }, { model: "b", accounts: [value] }]) {
+      expect(() => update("example", () => answer)).toThrow("Nothing was saved");
+    }
+    expect(dbRows["example"]).toEqual({ model: "a", accounts: ["one"] });
+  });
+
+  it("takes dates, lists and objects without a prototype", () => {
+    const bare = Object.assign(Object.create(null) as Settings, { on: true });
+    update("example", () => ({ at: new Date(0), list: [{ a: 1 }], bare, gone: undefined }));
+    expect(dbRows["example"]).toEqual({ at: "1970-01-01T00:00:00.000Z", list: [{ a: 1 }], bare: { on: true } });
+  });
+
   it("handles a promise that fails later, and saves nothing", async () => {
     dbRows["example"] = { model: "a" };
     const unhandled: unknown[] = [];
     const note = (reason: unknown) => void unhandled.push(reason);
     process.on("unhandledRejection", note);
     try {
-      const fails = async () => {
-        throw new Error("too late");
-      };
-      expect(() => update("example", fails)).toThrow("settings");
+      let fail: (reason: Error) => void = () => undefined;
+      const pending = new Promise((_resolve, reject) => {
+        fail = reject;
+      });
+      expect(() => update("example", () => pending)).toThrow("settings");
+      fail(new Error("too late"));
       await new Promise((resolve) => setTimeout(resolve, 20));
     } finally {
       process.off("unhandledRejection", note);

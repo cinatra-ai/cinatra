@@ -977,15 +977,25 @@ function writeConnectorConfigForConnector(connectorId: string, value: unknown): 
   writeConnectorConfigToDatabase(connectorId, value);
 }
 
+const NO_SETTINGS = "The change of the connector settings has to answer the new settings. Nothing was saved.";
+
+/** JSON has no form for a Map or a Set and stores `{}`. An answer that holds an object of a class is refused, unless it says its own form, as a date does. */
+function onlyPlainData(_key: string, value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) throw new Error(NO_SETTINGS);
+  return value;
+}
+
 /** The answer of a change, taken as plain data. A change that waits for something answers no settings. */
 function settingsAnswer(answer: unknown): Record<string, unknown> {
   const isLater = typeof (answer as { then?: unknown } | null | undefined)?.then === "function";
   // The caller gets the error below; a promise that fails later must not end the server.
   if (answer instanceof Promise) answer.catch(() => undefined);
-  const text = isLater ? undefined : JSON.stringify(answer);
+  const text = isLater ? undefined : JSON.stringify(answer, onlyPlainData);
   const settings: unknown = text === undefined ? null : JSON.parse(text);
   if (typeof settings !== "object" || settings === null || Array.isArray(settings)) {
-    throw new Error("The change of the connector settings has to answer the new settings. Nothing was saved.");
+    throw new Error(NO_SETTINGS);
   }
   return settings as Record<string, unknown>;
 }
