@@ -95,8 +95,9 @@ import {
   createOrUpdateRunTrigger,
   readRunTriggerByRunId,
 } from "./trigger-store";
+import { withTriggerClaim } from "./trigger-claim";
 import { scheduleTrigger } from "./trigger-schedule";
-import { setRunTriggerForActor } from "./trigger-service";
+import { missedItsStart, setRunTriggerForActor } from "./trigger-service";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import {
   ProposalAlreadyConsumedError,
@@ -407,11 +408,13 @@ function refusalForCreateFailure(err: unknown): string {
 
 /**
  * Drain this run's install intent if it is claimable. Swallows everything: the
- * intent is durable, so a failure here is a retry, never a lost schedule.
+ * intent is durable, so a failure here is a retry, never a lost schedule. The intent is
+ * taken under the trigger claim: a pass that is writing holds that claim, so nobody takes
+ * its intent over before it is through (`leaseIsOwn`).
  */
 export async function driveInstall(runId: string): Promise<void> {
   try {
-    const claimed = await claimPendingInstallIntents({ runId, limit: 1 });
+    const claimed = await withTriggerClaim(runId, () => claimPendingInstallIntents({ runId, limit: 1 }));
     for (const intent of claimed) await installScheduleForIntent(intent);
   } catch (err) {
     console.warn(
@@ -422,22 +425,15 @@ export async function driveInstall(runId: string): Promise<void> {
   }
 }
 
-/** Drain a batch. The background pass that finishes what a crash interrupted. */
-export async function drainScheduleInstallIntents(opts?: {
-  limit?: number;
-}): Promise<{ installed: number; retried: number; failed: number }> {
-  const claimed = await claimPendingInstallIntents({ limit: opts?.limit ?? 20 });
-  let installed = 0;
-  let retried = 0;
-  let failed = 0;
-  for (const intent of claimed) {
-    const outcome = await installScheduleForIntent(intent);
-    if (outcome === "installed") installed += 1;
-    else if (outcome === "failed") failed += 1;
-    else retried += 1;
-  }
-  return { installed, retried, failed };
-}
+/**
+ * Is the lease of this pass still its own (cinatra#6981)? A lease ends after a minute and
+ * another pass can take the installation over and finish it. A person can save a new time
+ * then, and a pass that slept meanwhile must not put the old one back. Asked under the trigger
+ * claim, which the takeover, the save and the cancel hold too: none of them comes between
+ * this question and what the pass writes.
+ */
+const leaseIsOwn = async (runId: string, leaseToken: string) =>
+  (await readInstallIntent(runId))?.leaseToken === leaseToken;
 
 /**
  * Install ONE claimed intent, in the pinned order.
@@ -461,7 +457,9 @@ export async function drainScheduleInstallIntents(opts?: {
  *
  * Every step is idempotent, because delivery is at-least-once: the row upsert
  * is an upsert, and `scheduleTrigger` keys the BullMQ job on a per-run id so
- * re-installing replaces rather than duplicates.
+ * re-installing replaces rather than duplicates. All steps happen under one
+ * trigger claim and only while the lease is still this pass's own (`leaseIsOwn`), and a pass
+ * reports `installed` only when it closed the intent itself.
  *
  * The EXPOSE is reached only for a run this pass OBSERVED as `armed` — either
  * because it armed it, or because it read `armed` back after a stale CAS. A run
@@ -484,10 +482,19 @@ export async function installScheduleForIntent(
 
   try {
     if (intent.triggerType === "immediate") {
+      let leaseLost = false;
       const result = await setRunTriggerForActor(
         { userId: intent.requestedBy, source: "ui" },
         { runId: intent.runId, triggerType: "immediate", timezone: intent.timezone },
+        // Asked under the claim that the setter takes, before it writes.
+        {
+          reverify: async () => {
+            leaseLost = !(await leaseIsOwn(intent.runId, leaseToken));
+            return leaseLost ? "the lease of this installation is lost" : null;
+          },
+        },
       );
+      if (leaseLost) return "retry";
       if (!result.ok) {
         // An honest refusal from the reshaped ladder is TERMINAL, not a
         // transient fault: retrying "this run has already finished" twenty
@@ -497,88 +504,12 @@ export async function installScheduleForIntent(
           | "failed";
       }
       await markInstallIntentArmed(intent.runId, leaseToken);
-      await markInstallIntentDone(intent.runId, leaseToken);
-      return "installed";
+      return (await markInstallIntentDone(intent.runId, leaseToken)) ? "installed" : "retry";
     }
 
-    // 1. The durable row. No scheduler id yet — nothing can fire from this.
-    await createOrUpdateRunTrigger({
-      runId: intent.runId,
-      triggerType: intent.triggerType,
-      scheduledAt: intent.scheduledAt,
-      cronExpression: intent.cronExpression,
-      timezone: intent.timezone,
-      enabled: true,
-      jobSchedulerId: null,
-    });
-
-    // 2. ARM — the step that makes a fire impossible to lose.
-    const run = await readAgentRunById(intent.runId);
-    if (!run) return await parkIntent(intent, leaseToken, "run not found");
-    const authority = await verifySessionAuthority(intent.requestedBy, intent.orgId);
-    try {
-      await transitionRunStatus(intent.runId, "pending_input", "armed", undefined, authority, {
-        actingUserId: intent.requestedBy,
-      });
-    } catch (err) {
-      if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) {
-        throw err;
-      }
-      // NOT `pending_input`. A stale CAS is NOT by itself evidence of "already
-      // armed" (codex round-2 finding): a cancelled, stopped, queued, running
-      // or finished run also fails it, and treating any of them as armed would
-      // walk straight past this function's whole reason for existing and expose
-      // a schedule whose run is not armed. So ask what the run actually IS.
-      const current = await readAgentRunById(intent.runId);
-      if (!current) return await parkIntent(intent, leaseToken, "run not found");
-      if (current.status !== "armed") {
-        // The run has MOVED ON. Two honest cases, and neither is "expose it":
-        //
-        //  - we armed it on an earlier pass and its schedule has since fired
-        //    (`armedAt` is stamped) — the install already happened, so close the
-        //    intent instead of re-installing. Re-installing a ONE-SHOT here is
-        //    exactly how a schedule fires twice.
-        //  - we never armed it, and someone else moved it (a cancel, a manual
-        //    start). There is nothing of ours to install; park it with the
-        //    reason on the row rather than retrying nineteen more times.
-        if (intent.armedAt) {
-          await markInstallIntentDone(intent.runId, leaseToken);
-          return "installed";
-        }
-        return await parkIntent(
-          intent,
-          leaseToken,
-          `run is ${current.status} — no longer awaiting a schedule`,
-        );
-      }
-      // Genuinely already armed: the at-least-once redelivery this ordering is
-      // built for. Fall through and (re-)install, which is an upsert.
-    }
-    await markInstallIntentArmed(intent.runId, leaseToken);
-
-    // 3. EXPOSE. Only now can the scheduler see it — and the run it will fire
-    //    is already armed.
-    const scheduled = await scheduleTrigger({
-      runId: intent.runId,
-      triggerType: intent.triggerType,
-      scheduledAt: intent.scheduledAt ?? undefined,
-      cronExpression: intent.cronExpression ?? undefined,
-      timezone: intent.timezone,
-    });
-
-    // 4. Persist the scheduler id so Cancel can find the job.
-    await createOrUpdateRunTrigger({
-      runId: intent.runId,
-      triggerType: intent.triggerType,
-      scheduledAt: intent.scheduledAt,
-      cronExpression: intent.cronExpression,
-      timezone: intent.timezone,
-      enabled: true,
-      jobSchedulerId: scheduled.jobSchedulerId,
-    });
-
-    await markInstallIntentDone(intent.runId, leaseToken);
-    return "installed";
+    return await withTriggerClaim(intent.runId, async () =>
+      (await leaseIsOwn(intent.runId, leaseToken)) ? installUnderClaim(intent, leaseToken) : "retry",
+    );
   } catch (err) {
     const outcome = await releaseInstallIntent(
       intent.runId,
@@ -587,6 +518,97 @@ export async function installScheduleForIntent(
     );
     return outcome === "failed" ? "failed" : "retry";
   }
+}
+
+/** Steps 1 to 4 for a time or a recurring schedule, under the trigger claim. */
+async function installUnderClaim(
+  intent: InstallIntentRow,
+  leaseToken: string,
+): Promise<"installed" | "retry" | "failed"> {
+  // A run that has moved on takes no schedule. Asked before the row is written, so a cancel
+  // that came first leaves no row behind on a stopped run.
+  const run = await readAgentRunById(intent.runId);
+  if (!run) return await parkIntent(intent, leaseToken, "run not found");
+  if (run.status !== "pending_input" && run.status !== "armed") {
+    return closeForMovedOnRun(intent, leaseToken, run.status);
+  }
+
+  // 1. The durable row. No scheduler id yet — nothing can fire from this.
+  await createOrUpdateRunTrigger({
+    runId: intent.runId,
+    triggerType: intent.triggerType,
+    scheduledAt: intent.scheduledAt,
+    cronExpression: intent.cronExpression,
+    timezone: intent.timezone,
+    enabled: true,
+    jobSchedulerId: null,
+  });
+
+  // 2. ARM — the step that makes a fire impossible to lose.
+  const authority = await verifySessionAuthority(intent.requestedBy, intent.orgId);
+  try {
+    await transitionRunStatus(intent.runId, "pending_input", "armed", undefined, authority, {
+      actingUserId: intent.requestedBy,
+    });
+  } catch (err) {
+    if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) {
+      throw err;
+    }
+    // NOT `pending_input`. A stale CAS is NOT by itself evidence of "already
+    // armed" (codex round-2 finding): a cancelled, stopped, queued, running
+    // or finished run also fails it, and treating any of them as armed would
+    // walk straight past this function's whole reason for existing and expose
+    // a schedule whose run is not armed. So ask what the run actually IS.
+    const current = await readAgentRunById(intent.runId);
+    if (!current) return await parkIntent(intent, leaseToken, "run not found");
+    if (current.status !== "armed") return closeForMovedOnRun(intent, leaseToken, current.status);
+    // Genuinely already armed: the at-least-once redelivery this ordering is
+    // built for. Fall through and (re-)install, which is an upsert.
+  }
+  await markInstallIntentArmed(intent.runId, leaseToken);
+
+  // 3. EXPOSE. Only now can the scheduler see it — and the run it will fire
+  //    is already armed.
+  const scheduled = await scheduleTrigger({
+    runId: intent.runId,
+    triggerType: intent.triggerType,
+    scheduledAt: intent.scheduledAt ?? undefined,
+    cronExpression: intent.cronExpression ?? undefined,
+    timezone: intent.timezone,
+  });
+
+  // 4. Persist the scheduler id so Cancel can find the job.
+  await createOrUpdateRunTrigger({
+    runId: intent.runId,
+    triggerType: intent.triggerType,
+    scheduledAt: intent.scheduledAt,
+    cronExpression: intent.cronExpression,
+    timezone: intent.timezone,
+    enabled: true,
+    jobSchedulerId: scheduled.jobSchedulerId,
+  });
+  return (await markInstallIntentDone(intent.runId, leaseToken)) ? "installed" : "retry";
+}
+
+/** The run is neither waiting for its schedule nor armed: nothing is installed any more. */
+async function closeForMovedOnRun(
+  intent: InstallIntentRow,
+  leaseToken: string,
+  status: string,
+): Promise<"installed" | "retry" | "failed"> {
+  // Two honest cases, and neither is "expose it":
+  //
+  //  - we armed it on an earlier pass and its schedule has since fired
+  //    (`armedAt` is stamped) — the install already happened, so close the
+  //    intent instead of re-installing. Re-installing a ONE-SHOT here is
+  //    exactly how a schedule fires twice.
+  //  - we never armed it, and someone else moved it (a cancel, a manual
+  //    start). There is nothing of ours to install; park it with the
+  //    reason on the row rather than retrying nineteen more times.
+  if (intent.armedAt) {
+    return (await markInstallIntentDone(intent.runId, leaseToken)) ? "installed" : "retry";
+  }
+  return await parkIntent(intent, leaseToken, `run is ${status} — no longer awaiting a schedule`);
 }
 
 /** Record a TERMINAL refusal against an intent and stop retrying it. */
@@ -974,7 +996,7 @@ export async function resolveProposalForReader(
         released: !!trigger?.releasedAt,
         arming: !!intent && intent.status !== "done" && intent.status !== "failed",
         stopped: trigger?.stoppedAt != null,
-      }),
+      }) || (!isArming(intent) && (await missedItsStart(trigger))),
       // THIS ROAD IS ALREADY ONE PERSON'S (cinatra#2934, the fourth graded
       // capture). The proposal token is read back under `expectedUserId` /
       // `expectedOrgId`, so a second person cannot resolve this card at all,
@@ -1299,7 +1321,10 @@ export async function resolveProposalForRun(
     // end refused. The person's own right is plan (A) §7.1's — the run's owner
     // or an administrator — read from the one predicate the write itself now
     // reads, so the surface and the write cannot disagree.
-    canSave: scheduleIsSavable && mayAct,
+    //
+    // A one-off that missed its start takes a new time from a person who may act
+    // (cinatra#6981). For everybody else its card stays as it is.
+    canSave: mayAct && (scheduleIsSavable || (!isArming(intent) && (await missedItsStart(trigger)))),
     // ONLY THE READER-SHAPED REASON TRAVELS, AND ONLY WHERE THERE IS A FLOOR TO
     // WRITE IT ON. A schedule that is over draws no floor at all and its window
     // answers instead (plan (A) §7.2), so a state refusal has nowhere on the
@@ -1494,6 +1519,9 @@ function naiveWallClockIn(at: Date, timezone: string): string {
     return at.toISOString().slice(0, 16);
   }
 }
+
+const isArming = (intent: InstallIntentRow | null) =>
+  !!intent && intent.status !== "done" && intent.status !== "failed";
 
 /**
  * May **Save changes** re-arm this installed trigger?

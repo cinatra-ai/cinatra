@@ -78,6 +78,9 @@ const INTENT = {
 async function loadService() {
   vi.resetModules();
   vi.doMock("../trigger-schedule", () => ({ scheduleTrigger, cancelTriggerSchedule: vi.fn() }));
+  vi.doMock("../trigger-claim", () => ({
+    withTriggerClaim: async (_run: string, body: () => Promise<unknown>) => body(),
+  }));
   vi.doMock("../trigger-store", () => ({
     createOrUpdateRunTrigger,
     readRunTriggerByRunId: vi.fn(async () => null),
@@ -98,7 +101,7 @@ async function loadService() {
     claimPendingInstallIntents: vi.fn(async () => []),
     markInstallIntentArmed,
     markInstallIntentDone,
-    readInstallIntent: vi.fn(async () => null),
+    readInstallIntent: vi.fn(async () => ({ leaseToken: INTENT.leaseToken })),
     readProposalConsume: vi.fn(async () => null),
     parkInstallIntent,
     releaseInstallIntent,
@@ -274,6 +277,29 @@ describe("scheduled / recurring: ARM before EXPOSE", () => {
     expect(calls).not.toContain("stamp:done");
   });
 
+  it("writes no row for a run that a cancel stopped before -6981", async () => {
+    const svc = await loadService();
+    readAgentRunById.mockResolvedValueOnce({ id: "run-1", orgId: "org-1", status: "stopped" });
+    expect(await svc.installScheduleForIntent(INTENT)).toBe("failed");
+    expect(calls).toEqual(["park"]);
+  });
+
+  it("does not call it installed when the intent could not be closed -6981", async () => {
+    const svc = await loadService();
+    const kinds = [INTENT, { ...INTENT, triggerType: "immediate" as const, cronExpression: null }];
+    for (const intent of kinds) {
+      markInstallIntentDone.mockResolvedValueOnce(false);
+      expect(await svc.installScheduleForIntent(intent)).toBe("retry");
+    }
+    await staleCas();
+    readAgentRunById
+      .mockResolvedValueOnce({ id: "run-1", orgId: "org-1", status: "pending_input" })
+      .mockResolvedValueOnce({ id: "run-1", orgId: "org-1", status: "running" });
+    markInstallIntentDone.mockResolvedValueOnce(false);
+    expect(await svc.installScheduleForIntent({ ...INTENT, armedAt: new Date("2026-08-10T07:00:00Z") })).toBe("retry");
+    expect(markInstallIntentDone).toHaveBeenCalledTimes(3);
+  });
+
   it("refuses to act at all without a live lease — a stale worker installs nothing", async () => {
     const svc = await loadService();
     const outcome = await svc.installScheduleForIntent({ ...INTENT, leaseToken: null });
@@ -294,6 +320,7 @@ describe("immediate: delegate to the reshaped ladder, do not restate it", () => 
     expect(setRunTriggerForActor).toHaveBeenCalledWith(
       { userId: "user-1", source: "ui" },
       { runId: "run-1", triggerType: "immediate", timezone: "Europe/Berlin" },
+      { reverify: expect.any(Function) },
     );
     // The drain never reaches for the transition ladder or the scheduler on
     // this arm — #2615's `dispatchImmediateNow` owns both.
