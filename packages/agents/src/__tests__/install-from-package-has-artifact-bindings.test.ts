@@ -57,14 +57,14 @@ const FAN_OUT_DECLARATION = {
       nodeId: "endNode",
       outputId: "ideas",
       binding: {
-        extension: "@cinatra-ai/blog-idea-artifact",
+        extension: "@example/topic-idea-artifact",
         contentFrom: "ideas",
         declaredMime: "text/plain",
         fanOut: { mode: "member", titleFrom: "first-line", titlePrefix: "Title:" },
       },
     },
   ],
-  producesRefs: [{ extension: "@cinatra-ai/blog-idea-artifact" }],
+  producesRefs: [{ extension: "@example/topic-idea-artifact" }],
 };
 
 vi.mock("@cinatra-ai/extensions/manifest-dependencies", () => ({
@@ -325,14 +325,14 @@ describe("cinatra#3208 — installAgentFromPackage persists the executed artifac
           nodeId: "endNode",
           outputId: "ideaBatchDocument",
           binding: {
-            extension: "@cinatra-ai/blog-idea-artifact",
+            extension: "@example/topic-idea-artifact",
             contentFrom: "ideaBatchDocument",
             declaredMime: "text/markdown",
             titleFrom: "ideaBatchTitle",
           },
         },
       ],
-      producesRefs: [{ extension: "@cinatra-ai/blog-idea-artifact" }],
+      producesRefs: [{ extension: "@example/topic-idea-artifact" }],
     };
     readTemplate.mockResolvedValue({ id: "tpl-existing", status: "active" });
     await install();

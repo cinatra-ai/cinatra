@@ -121,6 +121,16 @@ vi.hoisted(() => {
   if (process.env.CINATRA_X3052_SCHEMA) globalThis.__cinatraPostgresSchemaInitialized = true;
 });
 
+// The assistant of a turn that offers a schedule needs a model that runs tools
+// (cinatra#7915). This store configures none; the scripted provider answers here.
+beforeAll(() => {
+  vi.stubEnv("CINATRA_TEST_LLM_PROVIDER", "scripted");
+  vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
+
 const TEST_SCHEMA = X3052_SCHEMA;
 const fixture = TEST_SCHEMA.replace("cinatra_x3052_", "x3052-");
 const MEMBER_ID = `mem-${fixture}`;
@@ -311,6 +321,7 @@ async function measureChain(input: {
     jti: randomUUID(),
     parentJti: principal.parentTokenJti,
     turnRunId: turn.runId,
+    assistant: "cinatra",
     lifecycleRead: principal.lifecycleRead,
     platformRole: principal.platformRole,
   });
@@ -669,6 +680,7 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
       jti: randomUUID(),
       parentJti: consumed.claims.jti,
       turnRunId: turn.runId,
+      assistant: "cinatra",
       lifecycleRead: consumed.claims.grantedScopes.includes(WIDGET_LIFECYCLE_READ_SCOPE),
       platformRole: "member",
     });

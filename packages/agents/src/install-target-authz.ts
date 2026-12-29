@@ -233,10 +233,9 @@ export async function assertTargetBelongsToActiveOrg(
  * session. Mirrors what auth-session.requireActorContext / canDo do, but
  * specialised for the install path so the caller has direct access to
  * platformRole / orgRole / teamRoles without going through the kernel
- * conversion. Note: Production today does NOT load teamRoles from any
- * canonical store (Better Auth's teamMember table has no role column); the
- * field is plumbed through for future wiring and is exercised only by the
- * matrix tests that mock this resolver.
+ * conversion. Note: this resolver does not read the stored team roles
+ * (`teamMember.role`); it passes on `teamRoles` only when the session carries
+ * them, as the matrix tests do.
  *
  * The session parameter is typed structurally (user.id + user.role) so this
  * stays a leaf module — any Better Auth session shape satisfies it.
@@ -251,10 +250,8 @@ export function readActorRolesForInstall(
     .map((s) => s.trim())
     .filter(Boolean);
   const isPlatformAdmin = role.includes("admin") || role.includes("platform_admin");
-  // teamRoles cannot be derived from Better Auth's teamMember table (no
-  // role column). The matrix tests inject this via the mocked actor; in
-  // production, teamRoles is undefined and team-target installs deny by
-  // default until the team_admin role bag is wired.
+  // The stored team roles are not read here. A session carries none, so an
+  // install for a team is denied to everyone but a platform administrator.
   const teamRoles = (session.user as unknown as {
     teamRoles?: Record<string, "team_admin" | "member">;
   }).teamRoles;

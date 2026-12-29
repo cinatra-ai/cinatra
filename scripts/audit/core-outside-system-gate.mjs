@@ -4,9 +4,11 @@
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
 // stage 3). Connected systems' paths belong to their connectors.
 //
-// The connected-address-path rule (stage 2) checks untagged templates, + chains and
+// The connected-address-path rule (stage 5) checks untagged templates, + chains and
 // new URL expressions for paths on instanceUrl, serverUrl or siteUrl. It follows
-// selected helpers, the left side of ?? and ||, and local constants.
+// selected helpers, the left side of ?? and ||, and the values a file gives to a name or
+// a parameter. It also reads origin and pathname on any such address, with dots or
+// brackets containing text, a path held in a const, and the paths in the object of a const.
 // See “Connected system addresses” in core-outside-system-gate.md.
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
@@ -123,7 +125,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
 const TAG = "[core-outside-system]";
 const PATH_RULE = "connected-address-path";
-export const PATH_RULE_STAGE = 2;
+export const PATH_RULE_STAGE = 5;
 export const PATH_STAGE_KEY = "connected-address-path-stage";
 const pathKey = ({ name, file, path }) => `${name} @ ${file} ${path}`;
 

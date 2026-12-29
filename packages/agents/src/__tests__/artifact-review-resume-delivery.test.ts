@@ -165,7 +165,7 @@ function pausedRun(overrides: Record<string, unknown> = {}) {
   };
 }
 function internalTemplate() {
-  return { id: "tmpl-1", packageName: "@cinatra-ai/web-research-agent", sourceType: "internal" };
+  return { id: "tmpl-1", packageName: "@example/desk-research-agent", sourceType: "internal" };
 }
 
 function intent(overrides: Partial<ResumeIntentRow> = {}): ResumeIntentRow {
@@ -795,7 +795,7 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
     gateStoreMock.claimPendingResumeIntents.mockResolvedValueOnce([intent()]);
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tmpl-1",
-      packageName: "@cinatra-ai/web-research-agent",
+      packageName: "@example/desk-research-agent",
       sourceType: "external", // violates the internal-template invariant → throws
     });
     const summary = await sweepArtifactReviewResumeIntents();

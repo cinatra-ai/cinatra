@@ -4,8 +4,7 @@
 // must name the resolved extension data root AND every read root that was
 // probed, with its concrete path. Before #2297 a miss produced only the
 // stable-code rejection line, which named neither — so a developer hitting
-// `404 oas_missing` (or, on a composed child, `403
-// attestation_node_unrecognized`) had nothing to look at.
+// `404 oas_missing` had nothing to look at.
 //
 // The counterpart invariant is pinned here too: those filesystem paths stay
 // SERVER-SIDE. The route returns `{ error: code, message: err.message }`, so
@@ -25,11 +24,27 @@ const MOUNT_ROOT = mkdtempSync(join(tmpdir(), "ctx-oas-miss-mount-"));
 const DEV_SOURCE_ROOT = mkdtempSync(join(tmpdir(), "ctx-oas-miss-dev-"));
 const DATA_ROOT = "/data/extensions-under-test";
 
+vi.mock("@cinatra-ai/agents/store", () => {
+  class RunStepToolPolicyRefusal extends Error {}
+  return {
+    RunStepToolPolicyRefusal,
+    readRunStepToolPolicy: async () => { throw new RunStepToolPolicyRefusal("step_tool_binding_missing"); },
+  };
+});
+
+const probe = vi.hoisted(() => vi.fn());
+vi.mock("@cinatra-ai/agents/installed-oas-path", async (original) => {
+  const real = await original<typeof import("@cinatra-ai/agents/installed-oas-path")>();
+  probe.mockImplementation(real.probeInstalledOasPathForRead);
+  return { ...real, probeInstalledOasPathForRead: probe };
+});
+
+const run = { id: "run", runBy: "user", orgId: "org", templateId: "template", oboCeiling: [{ tier: "organization", id: "org" }] };
 vi.mock("@cinatra-ai/agents", () => ({
-  readAgentRunByTokenHash: vi.fn(),
-  readAgentRunById: vi.fn(),
-  readAgentRunByContextId: vi.fn(),
-  readAgentTemplateById: vi.fn(),
+  readAgentRunByTokenHash: async () => run,
+  readAgentRunById: async () => run,
+  readAgentRunByContextId: async () => run,
+  readAgentTemplateById: async () => ({ packageName: "@example/parent" }),
 }));
 vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
   resolveAgentRuntimeMountDir: () => MOUNT_ROOT,
@@ -45,17 +60,13 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
 }));
-vi.mock("@cinatra-ai/mcp-server/obo-ceiling", () => ({
-  deriveOboCeilingChain: () => null,
-  oboCeilingContains: () => false,
-}));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   buildActorContextFromPrimitive: () => ({ sub: "user-1", organizationId: "org-1" }),
 }));
 vi.mock("../context-mcp", () => ({ getInstalledExtensionDescriptors: () => [] }));
 vi.mock("../context-resolver", () => ({ resolveContextSlot: () => [] }));
 
-const { loadTrustedSlot } = await import("../context-route-io");
+const { deriveContextRouteContext, loadTrustedSlot } = await import("../context-route-io");
 const { ContextRouteError } = await import("../context-route-support");
 
 const MISS_PKG = "@cinatra-ai/not-installed-anywhere-agent";
@@ -112,6 +123,23 @@ async function expectOasMissing(promise: Promise<unknown>): Promise<string> {
 }
 
 describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC4)", () => {
+  it("reports a refused run policy without probing the installed parent", async () => {
+    const req = new Request("http://localhost/api/context-resolve", {
+      headers: { "x-cinatra-run-token": "token", "x-cinatra-a2a-context-id": "ctx" },
+    });
+    const error = await deriveContextRouteContext(
+      req,
+      { parentRunId: run.id, parentPackageName: "@example/child", slotId: "detail" },
+      "resolve",
+    ).catch((e: unknown) => e);
+    expect(error).toMatchObject({ status: 403, code: "run_flow_missing" });
+    expect(probe).not.toHaveBeenCalled();
+    expect(missLine()).toBe("");
+
+    await expectOasMissing(loadTrustedSlot(MISS_PKG, "anySlot"));
+    expect(probe).toHaveBeenCalledExactlyOnceWith(MISS_PKG);
+  });
+
   it("names the resolved extension data root and the probed runtime mount", async () => {
     await expectOasMissing(loadTrustedSlot(MISS_PKG, "anySlot"));
     const line = missLine();
