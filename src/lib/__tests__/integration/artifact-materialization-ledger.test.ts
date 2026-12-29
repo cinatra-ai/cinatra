@@ -51,7 +51,7 @@ const HAS_REAL_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 
 const ORG = "org-int-923";
 const RUN = "run-int-923";
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 // Fixture artifact type (namespaced under EXT so the writer's definer/write-
 // eligibility check passes) the REQUIRED-objectType writer validates against
 // (epic #1785 wave A3).

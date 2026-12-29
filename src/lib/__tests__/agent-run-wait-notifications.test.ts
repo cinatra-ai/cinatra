@@ -393,14 +393,14 @@ describe("runWaitNotifier.onEnterHumanWait — emit-on-wait", () => {
     readAgentRunById.mockResolvedValue({ id: "R1", runBy: "U1", title: "Blog draft", status: "pending_approval" });
     deriveRunHitlContext.mockResolvedValue({ reviewTaskId: "setup-R1", fieldName: "idea" });
     findChatConversationPathForAgentRun.mockResolvedValue(
-      "/chat/cinatra-ai/cinatra-assistant/blog-draft",
+      "/chat/acme/assistant/blog-draft",
     );
 
     await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
 
     const input = (createNotificationForRecipient.mock.calls as any[])[0][1];
     expect(findChatConversationPathForAgentRun).toHaveBeenCalledWith("R1");
-    expect(input.href).toBe("/chat/cinatra-ai/cinatra-assistant/blog-draft");
+    expect(input.href).toBe("/chat/acme/assistant/blog-draft");
   });
 
   it("keeps the run page for an input wait with no resolvable conversation", async () => {
@@ -417,13 +417,13 @@ describe("runWaitNotifier.onEnterHumanWait — emit-on-wait", () => {
   it("returns a genuine APPROVAL gate to its conversation without a recorded moment", async () => {
     readAgentRunById.mockResolvedValue({ id: "R1", runBy: "U1", title: "Nightly sync", status: "pending_approval" });
     deriveRunHitlContext.mockResolvedValue({ reviewTaskId: "wayflow-task-7" });
-    findChatConversationPathForAgentRun.mockResolvedValue("/chat/cinatra-ai/cinatra-assistant/t1");
+    findChatConversationPathForAgentRun.mockResolvedValue("/chat/acme/assistant/t1");
 
     await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
 
     const input = (createNotificationForRecipient.mock.calls as any[])[0][1];
     expect(findChatConversationPathForAgentRun).toHaveBeenCalledWith("R1");
-    expect(input.href).toBe("/chat/cinatra-ai/cinatra-assistant/t1");
+    expect(input.href).toBe("/chat/acme/assistant/t1");
   });
 
   // -------------------------------------------------------------------------
@@ -444,7 +444,7 @@ describe("runWaitNotifier.onEnterHumanWait — emit-on-wait", () => {
     // The #1058 stop-run-hitl pause — the flagged `pending_input` wait — must be
     // untouched by this slice.
     readAgentRunById.mockResolvedValue({ id: "R1", runBy: "U1", title: "Blog draft", status: "pending_input" });
-    findChatConversationPathForAgentRun.mockResolvedValue("/chat/cinatra-ai/cinatra-assistant/t1");
+    findChatConversationPathForAgentRun.mockResolvedValue("/chat/acme/assistant/t1");
 
     await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_input" });
 
