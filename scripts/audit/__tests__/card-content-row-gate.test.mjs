@@ -189,7 +189,7 @@ describe("a content read in another form", () => {
     ["an answer to a question that is no review", notice({ nodes: [question], edges: [`question.answer > wrap.${STEP.answer}`, "wrap.output > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     ["a template with another space", notice({ template: `${STEP.template} ` })],
     ["a template that writes the answer in a way of its own", notice({ template: `{"answer": {{ ${STEP.answer} | tojson }}, "artifactId": {{ artifactId | tojson }}}` })],
-    ["a template with a field of its own beside the answer", notice({ template: STEP.template.replace("{", '{"note{% if artifactId == "draft" %}Draft{% endif %}": 1, ') })],
+    ["a template with a field of its own beside the answer", notice({ template: '{"note{% if artifactId == "draft" %}Draft{% endif %}": 1, ' + STEP.template.slice(1) })],
     ["the query of one step of the list and the template of another", notice({ query: STEPS.at(-1).query })],
     ["the answer in another input of the template", notice({ edges: ["review.answer > wrap.artifactId", "wrap.output > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     ["the answer in another input of the extract step", notice({ edges: [...TO_CHECK.slice(0, 2), "wrap.output > check.other", "check.artifactId > read.artifactId", SHOWN] })],
