@@ -14,15 +14,27 @@ const REPO_ROOT = path.resolve(HERE, "..", "..", "..");
 const REPORTER = path.resolve(HERE, "..", "required-only-root-suite.mjs");
 const VITEST = path.join(REPO_ROOT, "node_modules", "vitest", "vitest.mjs");
 
-/** Runs the fixture files until the output holds `wanted`, then ends the run. */
-async function runUntil(files, wanted, limitMs) {
+/**
+ * The second report printed after the runner said that the quick file had
+ * finished, or "". The reports come a second apart here, so by then the quick
+ * file is older than the age at which a file is named.
+ */
+function laterReport(output) {
+  const done = /✓[^\n]*quick\.test\.mjs[^\n]*\n/.exec(output);
+  if (!done) return "";
+  const reports = output.slice(done.index).match(/\[open test files\][^\n]*\n(?: {2}[^\n]*\n)+/g);
+  return reports?.[1] ?? "";
+}
+
+/** Runs the fixture files until there is a later report, then ends the run. */
+async function runUntilLaterReport(files, limitMs) {
   const dir = mkdtempSync(path.join(tmpdir(), "open-files-"));
   for (const [name, source] of Object.entries(files)) writeFileSync(path.join(dir, name), source);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("VITEST")));
   const child = spawn(
     process.execPath,
-    [VITEST, "run", "--root", dir, "--globals", "--reporter=default", `--reporter=${REPORTER}`],
-    { cwd: dir, detached: true, env: { ...env, CINATRA_REQUIRED_ONLY_OPEN_FILES_AFTER_MS: "1000" } },
+    [VITEST, "run", "--root", dir, "--globals", "--maxWorkers=2", "--reporter=default", `--reporter=${REPORTER}`],
+    { cwd: dir, detached: true, env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0", CINATRA_REQUIRED_ONLY_OPEN_FILES_AFTER_MS: "1000" } },
   );
   let output = "";
   try {
@@ -30,7 +42,7 @@ async function runUntil(files, wanted, limitMs) {
       const timer = setTimeout(resolve, limitMs);
       const read = (chunk) => {
         output += chunk;
-        if (!wanted.test(output)) return;
+        if (!laterReport(output)) return;
         clearTimeout(timer);
         resolve();
       };
@@ -57,13 +69,12 @@ describe("a silent test run names the files that are still open (cinatra#8270)",
     ["waits for good while it loads", "await new Promise(() => {});\n"],
     ["holds a test that never yields", 'it("never ends", () => { for (;;) {} });\n'],
   ])("names a file that %s, and no file that finished", async (_how, source) => {
-    const output = await runUntil(
+    const output = await runUntilLaterReport(
       { "never-ends.test.mjs": source, "quick.test.mjs": 'it("passes", () => {});\n' },
-      /\[open test files\][^\n]*\n(?: {2}[^\n]*\n)+/,
       40_000,
     );
-    const block = /\[open test files\][^\n]*\n(?: {2}[^\n]*\n)+/.exec(output)?.[0] ?? "";
-    expect(block, output).toContain("never-ends.test.mjs");
-    expect(block).not.toContain("quick.test.mjs");
+    const report = laterReport(output);
+    expect(report, output).toContain("never-ends.test.mjs");
+    expect(report, output).not.toContain("quick.test.mjs");
   }, 60_000);
 });

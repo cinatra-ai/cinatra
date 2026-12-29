@@ -10,14 +10,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const BUILD_IMAGE = fileURLToPath(new URL("../../../.github/workflows/build-image.yml", import.meta.url));
 
 describe("a checkout fetch that stalls once (cinatra#8270)", () => {
   // red-first-pin: is ended early, and the next try succeeds
   it("is ended early, and the next try succeeds", async () => {
-    const workflow = readFileSync(BUILD_IMAGE, "utf8");
-    const limit = /^ {2}GIT_HTTP_LOW_SPEED_LIMIT: ['"]?(\d+)/m.exec(workflow)?.[1];
+    const limit = String(parse(readFileSync(BUILD_IMAGE, "utf8")).env?.GIT_HTTP_LOW_SPEED_LIMIT);
     expect(limit).toBe("1000");
     const dir = mkdtempSync(path.join(tmpdir(), "stall-"));
     const git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
