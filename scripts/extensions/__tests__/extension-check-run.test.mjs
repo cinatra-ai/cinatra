@@ -2,8 +2,10 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { gzipSync } from "node:zlib";
+import { createRequire } from "node:module";
+import { posix } from "node:path";
 import ts from "typescript";
-import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { builtInRules, checkExtensionFiles, loadTypeScriptParser } from "../../../packages/extensions/check/src/index.mjs";
 import { readPackageTarball } from "../../../packages/extensions/check/src/read-tarball.mjs";
 import { runExtensionCheck, RUN_TIME_LIMIT_MS } from "../../../packages/extensions/check/src/run-check.mjs";
 
@@ -290,5 +292,138 @@ describe("an outcome that arrives after the time is stopped, whatever it is", ()
       return outcome();
     };
     expect((await runExtensionCheck(reader, { timeoutMs: limit })).state).toBe(state);
+  });
+});
+
+describe("a run that was ended inside the parser leaves the next one as it was", () => {
+  const skill = (code) => fileList({ "package.json": manifest({ kind: "skill" }), "src/index.ts": code });
+  // Valid, and refused by a parser that an ended parse has touched: an arrow where
+  // the ended parse had a bracket, and a line that starts with `*`.
+  const good = [skill("(a, b) => 1;\n"), skill("const x = (2\n* 3);\n")];
+  const goodRuns = async () => Promise.all(good.map((files) => runExtensionCheck(files)));
+  const refuses = (parser) => ["(a, b) => 1;\n", "const x = (2\n* 3);\n"].filter((code) => parser.createSourceFile("a.ts", code, parser.ScriptTarget.Latest, true).parseDiagnostics.length > 0);
+  const parsersKept = () => {
+    const require = createRequire(import.meta.url);
+    return Object.keys(require.cache).filter((key) => key.endsWith(`${posix.sep}typescript${posix.sep}lib${posix.sep}typescript.js`)).length;
+  };
+
+  it.each([
+    ["brackets", `(a, b);\n${"(".repeat(100_000)}1${")".repeat(100_000)};\n`],
+    ["a type in a comment", `/** @type {${"(".repeat(100_000)}1${")".repeat(100_000)}} */\nlet a;\n`],
+  ])("by running out of stack in %s", async (_label, code) => {
+    const clean = await goodRuns();
+    for (const result of clean) expect(result.findings.map((f) => f.rule)).not.toContain("check.package-unreadable");
+    const used = loadTypeScriptParser();
+    expect((await runExtensionCheck(skill(code))).findings.at(-1).message).toMatch(/nested too deeply/);
+    // The next runs first: a parse of our own on the old parser would repair a part of it.
+    expect(await goodRuns()).toEqual(clean);
+    // The ended parse did touch the parser of that run.
+    expect(refuses(used)).not.toEqual([]);
+  });
+
+  /** Runs `code` with limits that double until one ends it inside the parser; gives the parser it touched. */
+  async function stopInParser(code) {
+    for (let timeoutMs = 5; timeoutMs <= 10_000; timeoutMs *= 2) {
+      const used = loadTypeScriptParser();
+      const { state } = await runExtensionCheck(skill(code), { timeoutMs });
+      if (state === "checked") break;
+      if (refuses(used).length > 0) return used;
+    }
+    return null;
+  }
+
+  // Nearly all the time of its parse is spent inside the type in the comment.
+  const longType = `/** @type {[${"A, ".repeat(300_000)}A]} */\nlet a;\n`;
+
+  it("by the time limit", { timeout: 60_000 }, async () => {
+    const clean = await goodRuns();
+    const used = await stopInParser(longType);
+    expect(used).not.toBeNull();
+    expect(loadTypeScriptParser()).not.toBe(used);
+    expect(await goodRuns()).toEqual(clean);
+  });
+
+  it("ten times in a row, and one parser is kept", { timeout: 120_000 }, async () => {
+    const clean = await goodRuns();
+    for (let i = 0; i < 10; i += 1) expect(await stopInParser(longType)).not.toBeNull();
+    expect(await goodRuns()).toEqual(clean);
+    expect(parsersKept()).toBe(1);
+  });
+
+  it("a parser dropped while the files are read is loaded again before the rules", async () => {
+    vi.resetModules();
+    const rules = await import("../../../packages/extensions/check/src/conformance-rules.mjs");
+    const run = await import("../../../packages/extensions/check/src/run-check.mjs");
+    let loads = 0;
+    rules.setTypeScriptParserLoader(() => {
+      loads += 1;
+      if (loads > 1) throw new Error("made-up");
+      return ts;
+    });
+    const result = await run.runExtensionCheck(async () => {
+      rules.forgetTypeScriptParser();
+      return good[0];
+    });
+    expect(result).toEqual({ state: "could-not-run", reason: expect.stringMatching(/cannot load the TypeScript parser/) });
+  });
+});
+
+describe("a limit that no timer and no stop can take is could-not-run", () => {
+  it.each([Number.NaN, Infinity, -Infinity, 0, -1, 2_147_483_648, 4_294_967_296, "200", null])("%s", async (timeoutMs) => {
+    const reader = vi.fn(async () => connector());
+    const result = await runExtensionCheck(reader, { timeoutMs });
+    expect(result).toEqual({ state: "could-not-run", reason: expect.stringMatching(/timeoutMs/) });
+    expect(reader).not.toHaveBeenCalled();
+  });
+
+  it("the largest limit a timer takes is a limit", async () => {
+    expect((await runExtensionCheck(async () => connector(), { timeoutMs: 2_147_483_647 })).state).toBe("checked");
+  });
+});
+
+describe("what is not a fault of the package is not called one", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const allocation = () => new RangeError("Array buffer allocation failed");
+
+  it.each([
+    ["a range error of a rule that is not the stack running out", () => [connector({ requestedHostPorts: ["db"] }), { rules: { ...builtInRules(), hostPortNames: { has: () => { throw allocation(); } } } }]],
+    ["a range error from the bytes of the list", () => [[{ path: "package.json", get bytes() { throw allocation(); } }], {}]],
+    ["a range error of the reader", () => [async () => { throw allocation(); }, {}]],
+  ])("%s", async (_label, make) => {
+    expect(await runExtensionCheck(...make())).toEqual({ state: "could-not-run", reason: "Array buffer allocation failed" });
+  });
+
+  const unreadableValue = (key) => Object.defineProperty({}, key, { get: () => { throw new Error("made-up"); } });
+
+  it.each([
+    ["the reader rejects with a value whose name cannot be read", () => [async () => Promise.reject(unreadableValue("name")), {}]],
+    ["a rule throws a value whose code cannot be read", () => [connector({ requestedHostPorts: ["db"] }), { rules: { ...builtInRules(), hostPortNames: { has: () => { throw unreadableValue("code"); } } } }]],
+  ])("%s", async (_label, make) => {
+    expect((await runExtensionCheck(...make())).state).toBe("could-not-run");
+  });
+
+  it("an error that cannot be written as text", async () => {
+    const result = await runExtensionCheck(() => Promise.reject(Object.create(null)));
+    expect(result).toEqual({ state: "could-not-run", reason: expect.stringMatching(/\S/) });
+  });
+
+  it("the stack running out in the rules for a submission keeps the findings of the other rules", async () => {
+    const files = [...connector(), ...fileList({ "vendor/read-by-the-submission-rules": "" })];
+    const own = (await runExtensionCheck(files)).findings;
+    expect(own.length).toBeGreaterThan(0);
+    const basename = posix.basename;
+    vi.spyOn(posix, "basename").mockImplementation((path, ...rest) => {
+      if (path === "vendor/read-by-the-submission-rules") throw new RangeError("Maximum call stack size exceeded");
+      return basename(path, ...rest);
+    });
+    expect((await runExtensionCheck(files, { submission: true })).findings).toEqual([...own, { rule: "check.package-unreadable", severity: "error", file: "", message: "A file is nested too deeply to be checked." }]);
+  });
+
+  it("the timer of a reader that answers is taken down", async () => {
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    await runExtensionCheck(async () => connector());
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalledWith(set.mock.results[0].value);
   });
 });

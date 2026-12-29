@@ -10,14 +10,20 @@
 //
 // A fault of the package (a list or a code file the rules cannot read, a file
 // nested too deeply to be walked, a tarball that is refused) is "checked" with
-// one error, beside the findings made before it was met; a fault of the check
-// itself is "could-not-run".
+// one error. The findings of a set of rules that had finished stay beside it;
+// those of the set that met the fault are not kept. A fault of the check itself,
+// of the function that reads the files or of `timeoutMs` is "could-not-run".
 //
 // The stop: the copy of the files and the rules run synchronously inside
 // `node:vm` with its `timeout`, which ends an endless loop and a regular
-// expression that backtracks without end. It does not catch a process that runs
-// out of memory: that ends the process, with no answer. The rules block the
-// thread while they run.
+// expression that backtracks without end. It does not catch the JavaScript heap
+// running out: that ends the process, with no answer. The rules block the thread
+// while they run.
+//
+// A parse that is ended half way, by the stop or by the stack running out, can
+// leave state in the parser that makes it refuse valid code from then on. After
+// such a run the parser is dropped and the next run loads it anew. Code that
+// had loaded the same parser module before keeps the one that was touched.
 //
 // One deadline holds for the whole run: what a step gives after it (a list, a
 // refusal, an error, findings) does not count, and the answer is the stopped one.
@@ -29,8 +35,9 @@
 // - a single built-in operation that is running when the time is up;
 // - making the answer from the findings, which grows with their number.
 
+import { createRequire } from "node:module";
 import { createContext, Script } from "node:vm";
-import { loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
+import { forgetTypeScriptParser, loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
 import { checkExtensionFiles } from "./index.mjs";
 import { checkSubmissionFiles } from "./submission-rules.mjs";
 
@@ -38,6 +45,35 @@ export const RUN_TIME_LIMIT_MS = 20_000;
 
 const STOPPED = "stopped-after-20-seconds";
 const LATE = Symbol("late");
+// The longest time a timer takes.
+const LONGEST_MS = 2_147_483_647;
+// What V8 says of a stack that has run out; other range errors say other things.
+const STACK_OUT = "Maximum call stack size exceeded";
+
+/** The text of `error`, also for a value that cannot be turned into one. */
+function textOf(error) {
+  try {
+    return String(error?.message ?? error);
+  } catch {
+    return "The error cannot be written as text.";
+  }
+}
+
+/** `error[key]`, or nothing when it cannot be read. */
+function read(error, key) {
+  try {
+    return error?.[key];
+  } catch {
+    return undefined;
+  }
+}
+
+/** The next load reads `parser` anew, from the module cache and from the rules' own. */
+function dropParser(parser) {
+  forgetTypeScriptParser();
+  const cache = createRequire(import.meta.url).cache;
+  for (const key of Object.keys(cache)) if (cache[key]?.exports === parser) delete cache[key];
+}
 
 /**
  * `work` when it settles before `end`, else LATE. What it does goes on; only the
@@ -76,15 +112,18 @@ const answered = ({ rule, severity, file, detail }) => ({
  * - `expectedKind`, `rules`: as for `checkExtensionFiles`.
  * - `version`: what the answer states as the version of the check.
  * - `submission`: also run the rules for a submitted package.
- * - `timeoutMs`: the time of the whole run.
+ * - `timeoutMs`: the time of the whole run, above 0 and at most 2147483647.
  */
 export async function runExtensionCheck(files, { expectedKind, rules, version, submission = false, timeoutMs = RUN_TIME_LIMIT_MS } = {}) {
   const end = performance.now() + timeoutMs;
   const past = () => performance.now() >= end;
   const answer = (state, rest) => ({ state, ...(version === undefined ? {} : { version }), ...rest });
   const stopped = () => answer(STOPPED, { reason: `The check did not finish within ${timeoutMs / 1000} seconds.` });
-  const failed = (error) => answer("could-not-run", { reason: String(error?.message ?? error) });
+  const failed = (error) => answer("could-not-run", { reason: textOf(error) });
   const oneError = (rule, message) => ({ rule, severity: "error", file: "", message });
+  if (!(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= LONGEST_MS)) {
+    return answer("could-not-run", { reason: `timeoutMs must be a number above 0 and at most ${LONGEST_MS}.` });
+  }
 
   const run = async () => {
     // The parser is part of the check: it is loaded first and by itself, so that
@@ -104,7 +143,7 @@ export async function runExtensionCheck(files, { expectedKind, rules, version, s
         list = await within(end, files());
       } catch (error) {
         // The tarball reader's refusal, told by its class name.
-        if (error?.name === "TarballError") return answer("checked", { findings: [oneError(`archive.${error.code}`, error.message)] });
+        if (read(error, "name") === "TarballError") return answer("checked", { findings: [oneError(`archive.${read(error, "code")}`, textOf(error))] });
         return failed(error);
       }
       if (list === LATE) return stopped();
@@ -119,6 +158,14 @@ export async function runExtensionCheck(files, { expectedKind, rules, version, s
       // Its work is done before it gives its promise back, so the time covers it.
       return { own, also: also ? checkSubmissionFiles(data) : { findings: [] } };
     };
+    // Another run may have dropped the parser while the files were read. It is
+    // loaded here, where nothing stops the load half way.
+    let parser;
+    try {
+      parser = loadTypeScriptParser();
+    } catch (error) {
+      return failed(error);
+    }
     // Kept when the rules for a submission meet a fault that the others did not.
     let own = [];
     try {
@@ -131,11 +178,14 @@ export async function runExtensionCheck(files, { expectedKind, rules, version, s
       own = ran.own.map(answered);
       return answer("checked", { findings: [...own, ...(await ran.also).findings.map(answered)] });
     } catch (error) {
-      if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") return stopped();
+      const ended = read(error, "code") === "ERR_SCRIPT_EXECUTION_TIMEOUT";
+      const overflow = error instanceof RangeError && read(error, "message") === STACK_OUT;
+      if (ended || overflow) dropParser(parser);
+      if (ended) return stopped();
       // The parser is loaded, so these two are about the package: an error of the
       // check, and a walk through a file that runs out of stack.
       const unreadable = (message) => answer("checked", { findings: [...own, oneError("check.package-unreadable", message)] });
-      if (error instanceof RangeError) return unreadable("A file is nested too deeply to be checked.");
+      if (overflow) return unreadable("A file is nested too deeply to be checked.");
       if (error instanceof ScannerError) return unreadable(error.message);
       return failed(error);
     }

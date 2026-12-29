@@ -1243,6 +1243,11 @@ export function isUiSpecifier(spec) {
 const PARSER_PACKAGE = "typescript";
 let parserCache = null;
 
+/** Drops the kept parser, so that the next load asks the loader again (cinatra#7011). */
+export function forgetTypeScriptParser() {
+  parserCache = null;
+}
+
 let parserLoader = () => createRequire(import.meta.url)(PARSER_PACKAGE);
 
 /**
