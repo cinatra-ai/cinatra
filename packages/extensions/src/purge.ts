@@ -7,6 +7,11 @@ import {
   writeExtensionLifecycleAuditEntry,
 } from "./audit-log";
 import { quarantineExtensionBeforePurge } from "./quarantine";
+import {
+  assertNobodyOnlySignsInThrough,
+  SignInMethodInUseError,
+  SignInUseCheckError,
+} from "./sign-in-use";
 // TYPE-ONLY (erased at compile) — the hook module keeps its dynamic import.
 import type { ExtensionDataTeardownContext } from "./data-teardown-hook";
 
@@ -17,10 +22,10 @@ import type { ExtensionDataTeardownContext } from "./data-teardown-hook";
 // planExtensionPurge()  — read-only blast radius + digest (the dry-run).
 // purgeExtension()      — the destructive saga, runs under the GLOBAL
 //   extension-lifecycle lock (serialized against ALL install/update/
-//   uninstall/source-write/purge). Ordered: validate → FULL quarantine →
-//   audit purge_started → STRICT disk delete (verified reload, rollbackable
-//   from quarantine) → FINAL dependents/digest re-scan → atomic DB delete →
-//   audit purge_committed.
+//   uninstall/source-write/purge). Ordered: validate → sign-in check →
+//   FULL quarantine → audit purge_started → STRICT disk delete (verified
+//   reload, rollbackable from quarantine) → FINAL dependents/digest re-scan →
+//   atomic DB delete → audit purge_committed.
 //
 //   Purge deliberately does NOT yank/unpublish versions from the
 //   Verdaccio registry. Lifecycle primitives never delete from the registry;
@@ -445,6 +450,16 @@ export async function purgeExtension(
           `it. Use extensions_uninstall for skills. agent + connector + artifact are supported.`,
       );
     }
+    // Last refusal BEFORE the first write: a refused purge leaves no quarantine.
+    try {
+      await assertNobodyOnlySignsInThrough(packageName, "purge");
+    } catch (error) {
+      if (error instanceof SignInMethodInUseError || error instanceof SignInUseCheckError) {
+        throw new ExtensionPurgeRefused(error.message);
+      }
+      throw error;
+    }
+
     const removesDiskDb = plan.typeId === "agent";
     // cinatra#1837 R2 (F6): artifact claim retirement is DEFERRED-with-diagnostic
     // on the purge path (converged deferral). The connector-like artifact purge
