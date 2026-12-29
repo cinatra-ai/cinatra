@@ -410,6 +410,7 @@ function registerDeclaredArtifactTypes(
               },
               dispositions: claim.dispositions ?? { projection: "artifact-safe" },
               identityKey: claimIdentityKey(fields),
+              identityKeyIsExact: true,
             },
             packageName,
           );

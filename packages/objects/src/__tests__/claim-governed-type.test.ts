@@ -19,7 +19,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { resolveIdentity } from "../identity";
+import { hashIdentity, resolveIdentity } from "../identity";
 import { objectTypeRegistry } from "../registry";
 import { registerParsedArtifactManifest } from "../integration/register-artifact-extensions";
 import type { ObjectTypeDefinition, SemanticArtifactManifest } from "../types";
@@ -263,12 +263,41 @@ describe("a pack's own claim governs a type nobody registers", () => {
 
   it("A13 two records whose parts differ have two ids, whatever the parts contain", () => {
     registerParsedArtifactManifest(manifest(RECORD, recordSchema(["runId", "key"])), CLAIMANT);
-    const id = (runId: string, key: string) => resolveIdentity(RECORD, { runId, key });
-    expect(id("a:b", "c")).toEqual(expect.any(String));
+    const id = (runId: string, key: string) => {
+      const answer = resolveIdentity(RECORD, { runId, key });
+      expect(answer, "every record here has an id").toEqual(expect.any(String));
+      return answer;
+    };
     expect(id("a:b", "c")).toBe(id("a:b", "c"));
     expect(id("a:b", "c")).not.toBe(id("a", "b:c"));
     expect(id('a","b', "c")).not.toBe(id("a", 'b","c'));
     expect(id("a\\", "b")).not.toBe(id("a", "\\b"));
+    expect(id("r1", "AbC")).not.toBe(id("r1", "abc"));
+  });
+
+  it.each([
+    ["one field", ["target.id"]],
+    ["two fields", ["runId", "target.id"]],
+  ])("A15 two spellings of an id inside an object are two records (%s)", (_, fields) => {
+    const text = { type: "string" };
+    const schema = {
+      type: "object",
+      properties: { runId: text, target: { type: "object", properties: { id: text } } },
+      "x-cinatra-identity": fields,
+    };
+    registerParsedArtifactManifest(manifest(RECORD, schema), CLAIMANT);
+    const [upper, lower] = ["AbC", "abc"].map((id) => resolveIdentity(RECORD, { runId: "r1", target: { id } }));
+    expect(upper).toEqual(expect.any(String));
+    expect(lower).toEqual(expect.any(String));
+    expect(upper).not.toBe(lower);
+  });
+
+  // red-first-pin: A16 a type registered in code still takes two spellings of its key as one record
+  it("A16 a type registered in code still takes two spellings of its key as one record", () => {
+    objectTypeRegistry.register({ ...definition(RECORD), identityKey: (data: unknown) => (data as { key: string }).key });
+    const id = resolveIdentity(RECORD, { key: "abc" });
+    expect(id).toBe(hashIdentity(RECORD, "abc"));
+    expect(resolveIdentity(RECORD, { key: " AbC " })).toBe(id);
   });
 
   // red-first-pin: A14 an identity of one field is the value of the field
