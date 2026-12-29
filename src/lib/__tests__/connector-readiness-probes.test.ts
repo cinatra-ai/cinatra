@@ -255,13 +255,11 @@ describe("built-in connector readiness probes", () => {
   });
 
   const apollo = (answer: unknown) => ({ getApolloAPIStatus: () => answer });
-  const tailscale = (answer: unknown) => ({ getTailscaleConnectionStatus: () => answer });
   const schedules = (answer: unknown) => ({ getStoredGoogleAppointmentSchedules: () => answer });
   const appointments = "google-appointment-schedules-connector";
 
   // red-first-pin: built-in connector readiness probes module answer: 'status not_connected' -6981
   // red-first-pin: built-in connector readiness probes module answer: 'status incomplete' -6981
-  // red-first-pin: built-in connector readiness probes module answer: 'disconnected boolean' -6981
   // red-first-pin: built-in connector readiness probes module answer: 'empty schedules' -6981
   it.each([
     { name: "missing status", slug: "apollo-connector", mod: apollo({}) },
@@ -271,10 +269,6 @@ describe("built-in connector readiness probes", () => {
     { name: "empty status", slug: "apollo-connector", mod: apollo({ status: "" }) },
     { name: "status not_connected", slug: "apollo-connector", mod: apollo({ status: "not_connected" }), missing: true },
     { name: "status incomplete", slug: "apollo-connector", mod: apollo({ status: "incomplete" }), missing: true },
-    { name: "missing boolean", slug: "tailscale-connector", mod: tailscale({}) },
-    { name: "null boolean result", slug: "tailscale-connector", mod: tailscale(null) },
-    { name: "invalid boolean", slug: "tailscale-connector", mod: tailscale({ connected: 0 }) },
-    { name: "disconnected boolean", slug: "tailscale-connector", mod: tailscale({ connected: false }), missing: true },
     { name: "missing schedules", slug: appointments, mod: schedules({}) },
     { name: "null schedules result", slug: appointments, mod: schedules(null) },
     { name: "invalid count", slug: appointments, mod: schedules({ schedules: { length: "0" } }) },
@@ -294,6 +288,31 @@ describe("built-in connector readiness probes", () => {
     } finally {
       load.mockImplementation(original);
     }
+  });
+
+  it.each([
+    { name: "no field", answer: {} },
+    { name: "null", answer: null },
+    { name: "unreadable fields", answer: { status: 0, connected: 0 } },
+  ])("every connector module of the loader above, answering $name, is unknown -6981", async ({ answer }) => {
+    const { assertAgentRunReadyByPackage } = await separateStartCheck();
+    const load = vi.mocked(loadConnectorModule);
+    const original = load.getMockImplementation()!;
+    let modules = 0;
+    for (const { slug, packageId } of listConnectorRegistryEntries()) {
+      const mod = await original(slug);
+      if (!mod) continue;
+      modules += 1;
+      load.mockResolvedValue(Object.fromEntries(Object.keys(mod).map((name) => [name, () => answer])));
+      try {
+        const read = await getConnectorReadinessProbe(packageId)(CTX);
+        expect([read.connected, read.unknown], slug).toEqual([false, true]);
+        expect(await checkStart(assertAgentRunReadyByPackage, [packageId]), slug).toBeNull();
+      } finally {
+        load.mockImplementation(original);
+      }
+    }
+    expect(modules).toBe(2);
   });
 
   // red-first-pin: built-in connector readiness probes start check: 'not connected' -6981
