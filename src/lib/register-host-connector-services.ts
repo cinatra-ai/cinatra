@@ -1501,9 +1501,7 @@ export function registerHostConnectorServices(): void {
   // the wordpress-mcp-connector registers the full content service from its
   // own `register(ctx)` (cinatra#975 Wave 3 — the relocated client), and its
   // deps slot's non-self preference falls back to its own registration on
-  // this post-eviction host. Core's blog publish/status/delete flows resolve
-  // the connector-owned provider through `@/lib/connector-client-providers`
-  // (fail-loud degradation).
+  // this post-eviction host. Core itself asks for that provider no longer.
 
   // Per-user / per-connector-instance WRITE authority (cinatra#409). The
   // wordpress/drupal content-editor MCP connectors resolve this service and
