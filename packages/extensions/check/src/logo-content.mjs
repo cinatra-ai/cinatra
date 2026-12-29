@@ -8,6 +8,8 @@
 // Elements and attributes come from the two lists below, letter for letter. So a name outside ASCII
 // is refused, although XML allows it. A value may name only a part of the logo itself, `url(#id)`.
 export const MAX_LOGO_BYTES = 16 * 1024;
+const MAX_DEPTH = 32;
+const MAX_REFERENCES = 200;
 const ALLOWED_SVG_TAGS = new Set([
   "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
   "defs", "linearGradient", "radialGradient", "stop", "clipPath", "mask",
@@ -39,6 +41,7 @@ const FREE_ATTRS = new Set(["aria-label", "id", "class"]);
 // Every other value is made of these signs, of references inside the logo and of the functions for a color or a place.
 const VALUE =
   /^(?:[\w \t\r\n.,;%#+-]|(?<![\w-])(?:url\([ \t\r\n]*(?:#[\p{L}\p{N}_.:-]+|'#[\p{L}\p{N}_.:-]+'|"#[\p{L}\p{N}_.:-]+")[ \t\r\n]*\)|(?:rgba?|hsla?|matrix|translate|scale|rotate|skewX|skewY)\([\w \t\r\n.,%/+-]*\)))*$/u;
+const REFERENCES = /url\([ \t\r\n]*["']?#([\p{L}\p{N}_.:-]+)/gu;
 const NO_NAMESPACE = `an xmlns is missing or is not "${SVG_NAMESPACE}"`;
 const NOT_XML = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
 const XML_LINE =
@@ -59,11 +62,26 @@ function attributeProblem(name, value) {
   if (name === "xmlns") return value === SVG_NAMESPACE ? null : NO_NAMESPACE;
   if (name.startsWith("xmlns:")) {
     // A second namespace declares a name for its author only: no element and no attribute may use it.
-    const isKnown = name === "xmlns:xml" ? value === XML_NAMESPACE : name !== "xmlns:xmlns" && /^xmlns:[A-Za-z_][\w.-]*$/.test(name) && OTHER_NAMESPACES.has(value);
+    if (name === "xmlns:xmlns" || !/^xmlns:[A-Za-z_][\w.-]*$/.test(name)) return `"${name}" may not stand in a logo`;
+    const isKnown = name === "xmlns:xml" ? value === XML_NAMESPACE : OTHER_NAMESPACES.has(value);
     return isKnown ? null : `"${name}" may not stand in a logo with this value`;
   }
   if (name !== "xml:space" && !ALLOWED_SVG_ATTRS.has(name)) return `a logo may not hold the attribute "${name}"`;
   return FREE_ATTRS.has(name) || VALUE.test(value) ? null : `the attribute "${name}" holds a value that a logo may not hold`;
+}
+
+/** How many other parts the logo refers to: a part that refers to others counts them again at each place that names it. */
+function countOf(references, byPart) {
+  const counts = new Map();
+  const count = (id) => {
+    if (!counts.has(id)) {
+      counts.set(id, Infinity); // the count of a part that refers to itself
+      counts.set(id, 1 + sum(byPart.get(id) ?? []));
+    }
+    return counts.get(id);
+  };
+  const sum = (ids) => ids.reduce((total, id) => total + count(id), 0);
+  return sum(references);
 }
 
 /** The text of a logo, given as text or as the bytes of its file, or null when it is no text that XML allows. */
@@ -109,6 +127,8 @@ export function logoProblem(logo) {
   if (!take(XML_LINE) && /^<\?xml\s/i.test(s)) return inLine("the XML line is not one for XML 1.0 in UTF-8, or it is not written correctly");
 
   const open = []; // the elements that have no end tag yet, each with its place
+  const references = []; // the parts that the logo names, once for each place
+  const byPart = new Map(); // the same for each part with an id, with what stands inside it
   let hasRoot = false;
   while (at < s.length) {
     from = at;
@@ -136,7 +156,8 @@ export function logoProblem(logo) {
     if (!ALLOWED_SVG_TAGS.has(name)) return inLine(`a logo may not hold the element <${name}>`);
     if (!open.length && hasRoot) return inLine(`<${name}> stands outside of the first element`);
     if (!hasRoot && name !== "svg") return inLine("the first element is not <svg>");
-    const names = new Set();
+    if (open.length >= MAX_DEPTH) return inLine(`a logo may hold at most ${MAX_DEPTH} levels of elements inside each other`);
+    const names = new Map();
     let close;
     while (!(close = take(TAG_CLOSE))) {
       const attribute = take(ATTRIBUTE);
@@ -151,18 +172,26 @@ export function logoProblem(logo) {
         from = problem === REFERENCE ? at - 1 - value.length + value.search(NOT_A_REFERENCE) : attribute.index + attribute[0].search(/\S/);
         return inLine(problem);
       }
-      names.add(attribute[1]);
+      names.set(attribute[1], value);
     }
     if (!hasRoot && !names.has("xmlns")) return inLine(NO_NAMESPACE);
     hasRoot = true;
-    if (!close[1]) open.push({ name, from });
+    const element = { name, from, id: names.get("id") };
+    for (const [attribute, value] of names) {
+      for (const [, id] of FREE_ATTRS.has(attribute) ? [] : value.matchAll(REFERENCES)) {
+        references.push(id);
+        for (const part of [...open, element]) if (part.id !== undefined) byPart.set(part.id, byPart.get(part.id) ?? []).get(part.id).push(id);
+      }
+    }
+    if (!close[1]) open.push(element);
   }
   if (open.length) {
     const last = open.pop();
     from = last.from;
     return inLine(`<${last.name}> has no end tag`);
   }
-  return hasRoot ? null : "The file holds no <svg> element.";
+  if (!hasRoot) return "The file holds no <svg> element.";
+  return countOf(references, byPart) > MAX_REFERENCES ? `A logo may refer to at most ${MAX_REFERENCES} other parts, counted at each place that needs them.` : null;
 }
 
 /** The logo, given as `logoProblem` takes it, as a bounded inline data URI, as it is written without the white space around it, or null when it has a problem. */

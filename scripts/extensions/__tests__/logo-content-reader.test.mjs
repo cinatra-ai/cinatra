@@ -88,7 +88,7 @@ const REFUSED = [
   ["another xmlns", `<svg xmlns="http://made.example/up">${PATH}</svg>`, `Line 1: an xmlns is missing or is not "${SVG}"`],
   ["another xmlns further in", svg('<g xmlns=""/>'), `Line 1: an xmlns is missing or is not "${SVG}"`],
   ["a prefix without an address", svg(PATH, ' xmlns:made=""'), 'Line 1: "xmlns:made" may not stand in a logo'],
-  ["a prefix that XML keeps for itself", svg(PATH, ' xmlns:xml="http://made.example/up"'), 'Line 1: "xmlns:xml" may not stand in a logo'],
+  ["a prefix that XML keeps for itself", svg(PATH, ' xmlns:xml="http://made.example/up"'), 'Line 1: "xmlns:xml" may not stand in a logo with this value.'],
   ...OTHER_ADDRESSES.map((address) => [`a prefix with the address "${address}"`, svg(PATH, ` xmlns:made="${address}"`), '"xmlns:made" may not stand in a logo with this value']),
   ["a stray end tag inside the document", svg(`<g>${PATH}</g></g>${PATH}`), "Line 1: </g> is not the end of the last open element"],
   ["a stray end tag two levels down", svg("<g><g></path></g></g>"), "Line 1: </path> is not the end of the last open element"],
@@ -100,8 +100,8 @@ const REFUSED = [
   ["an end tag with a space at its start", svg(`<g>${PATH}</ g>`), "Line 1: an end tag is not written correctly"],
   ["elements with the prefix svg", `<svg:svg xmlns:svg="${SVG}"><svg:g/></svg:svg>`, "Line 1: a logo may not hold the element <svg:svg>"],
   ["a fault further down in a value", svg('<g\n id="a\nb & c"/>'), 'Line 3: an "&" starts none of &amp;, &lt;, &gt;, &quot; and &apos;'],
-  ["a prefix with two colons", svg(PATH, ' xmlns:a:b="http://www.w3.org/1999/xlink"'), 'Line 1: "xmlns:a:b" may not stand in a logo'],
-  ["the prefix xmlns", svg(PATH, ' xmlns:xmlns="http://www.w3.org/1999/xlink"'), 'Line 1: "xmlns:xmlns" may not stand in a logo'],
+  ["a prefix with two colons", svg(PATH, ' xmlns:a:b="http://www.w3.org/1999/xlink"'), 'Line 1: "xmlns:a:b" may not stand in a logo.'],
+  ["the prefix xmlns", svg(PATH, ' xmlns:xmlns="http://www.w3.org/1999/xlink"'), 'Line 1: "xmlns:xmlns" may not stand in a logo.'],
   ["the address of the prefix xml under another name", svg(PATH, ' xmlns:made="http://www.w3.org/XML/1998/namespace"'), 'Line 1: "xmlns:made" may not stand in a logo'],
   ["an address that XML keeps for itself", svg(PATH, ' xmlns:made="http://www.w3.org/2000/xmlns/"'), 'Line 1: "xmlns:made" may not stand in a logo'],
   ["another encoding", `<?xml version="1.0" encoding="ISO-8859-1"?>${svg()}`, "Line 1: the XML line is not one for XML 1.0 in UTF-8"],
@@ -161,6 +161,48 @@ const HOSTILE = [
   ["a function of one browser", svg('<path fill="-webkit-canvas(made)"/>'), 'the attribute "fill" holds a value that a logo may not hold'],
   ["a backslash", svg('<path fill="u\\72l(#g)"/>'), 'the attribute "fill" holds a value that a logo may not hold'],
 ];
+
+const REFERENCES = "A logo may refer to at most 200 other parts, counted at each place that needs them.";
+const uses = (count, attribute = 'fill="url(#a)"') => `<path ${attribute}/>`.repeat(count);
+/** A part that names `inner` others, named itself at `outer` places: inner + outer * (1 + inner) references. */
+const twoSteps = (inner, outer, part = "mask", attribute = 'mask="url(#a)"') => [`<${part} id="a"><g>${uses(inner, 'stroke="url(#b)"')}</g></${part}>`, uses(outer, attribute)];
+const levels = (count) => svg("<g>".repeat(count - 1) + "</g>".repeat(count - 1));
+
+describe("how much a logo may hold", () => {
+  it.each([
+    ["200 references", svg(uses(200))],
+    ["200 references with those of a named part counted at each place", svg(twoSteps(2, 66).join(""))],
+    ["parts that nothing names more than once", svg(`<g id="a">${uses(150, 'mask="url(#b)"')}</g>`)],
+    ["a reference written in a name, which refers to nothing", svg(uses(201, 'class="url(#a)"'))],
+    ["32 levels of elements", levels(32)],
+    ["many elements beside each other", svg(uses(300, 'd="M0 0"'))],
+  ])("accepts %s", (_, text) => {
+    expect(isSvg(text)).toBe(true);
+    expect(problem(text)).toBeNull();
+  });
+
+  it.each([
+    ...["fill", "stroke", "mask", "clip-path"].flatMap((name) => ["url(#a)", "url('#a')", "url( #a )", "url(#a) none"].map((value) => [`201 references in ${name}, written ${value}`, svg(uses(201, `${name}="${value}"`))])),
+    ["201 references in two attributes", svg(uses(100, 'fill="url(#a)" stroke="url(#b)"') + uses(1))],
+    ["two references in one value", svg(uses(101, 'fill="url(#a) url(#b)"'))],
+    ["a mask that names others, counted at each place", svg(twoSteps(2, 67).join(""))],
+    ["a clip path that names others, counted at each place", svg(twoSteps(2, 67, "clipPath", 'clip-path="url(#a)"').join(""))],
+    ["the same with the part behind its places", svg(twoSteps(2, 67).reverse().join(""))],
+    ["the same over three parts", svg(`${twoSteps(5, 5).join("")}<mask id="c">${uses(5, 'mask="url(#a)"')}</mask>${uses(6, 'mask="url(#c)"')}`)],
+    ["the same with the reference on the part itself", svg(`<mask id="a" mask="url(#b)" fill="url(#c)"/>${uses(67, 'mask="url(#a)"')}`)],
+    ["a part that refers to itself", svg('<mask id="a"><path mask="url(#a)"/></mask>')],
+    ["two parts that refer to each other", svg('<mask id="a"><path mask="url(#b)"/></mask><mask id="b"><path mask="url(#a)"/></mask>')],
+  ])("refuses more than 200 references: %s", (_, text) => {
+    expect(isSvg(text)).toBe(true);
+    expect(shown(text)).toBe(false);
+    expect(problem(text)).toBe(REFERENCES);
+  });
+
+  it.each([["an open element", levels(33)], ["an element that closes itself", levels(32).replace("<g></g>", "<g>\n<path/></g>")]])("refuses the level 33 of elements: %s", (_, text) => {
+    expect(isSvg(text)).toBe(true);
+    expect(problem(text)).toMatch(/^Line [12]: a logo may hold at most 32 levels of elements inside each other\.$/);
+  });
+});
 
 describe("the strict pass", () => {
   it.each(ACCEPTED)("accepts %s and changes nothing but the white space around it", (_, text) => {
