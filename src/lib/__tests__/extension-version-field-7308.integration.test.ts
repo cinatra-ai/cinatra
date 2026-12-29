@@ -372,7 +372,7 @@ describe.skipIf(!HAS_DB)("cinatra#7308 — the source and the version field name
   // Without an organization a default row belongs to the workspace or to the platform;
   // a version beside either of them belongs to the platform.
   // A connector is never the platform's.
-  const NO_ORG_KINDS = ["agent", "skill"] as const;
+  const NO_ORG_KINDS = ["agent", "skill", "artifact"] as const;
   const NO_ORG_ADMIN = { ...PLATFORM_ADMIN, orgId: null } as const;
   const WORKSPACE = () => ({ rowOwnership: contract.WORKSPACE_ANCHOR_ROW_OWNERSHIP });
   const owners = [
@@ -435,6 +435,18 @@ describe.skipIf(!HAS_DB)("cinatra#7308 — the source and the version field name
     },
   );
 
+  it("where the organization has only a version beside one, a platform administrator updates the platform's default row", async () => {
+    const own = await installAt("1.0.0", "agent");
+    await installBeside(own, "2.0.0");
+    await lifecycle.deleteScopedCanonicalRow(own);
+    const [beside] = await rawRows(PKG);
+    const id = await installAtAnchor(anchors.actorDerivedRowAnchor(null), { version: "1.0.0", kind: "agent" });
+    const { extensionRegistry } = await wireDispatcher("agent", [], async () => {});
+    await extensionRegistry.update("agent", refTo("3.0.0"), PLATFORM_ADMIN);
+    expect(await versionsOf(id)).toEqual({ field: "3.0.0", source: "3.0.0" });
+    expect((await rawRows(PKG)).filter((r) => r.id !== id)).toEqual([beside]);
+  });
+
   it.each(NO_ORG_KINDS)("an install without a default row makes one and leaves the version beside it as it is (%s)", async (kind) => {
     const id = await installAtAnchor(anchors.actorDerivedRowAnchor(null), { version: "1.0.0", kind });
     await installBeside(id, "2.0.0", "archived");
@@ -449,11 +461,15 @@ describe.skipIf(!HAS_DB)("cinatra#7308 — the source and the version field name
 
   it.each(["active", "archived"])("the owner of an update is the one of the default row, with a version beside it that is %s", async (status) => {
     const { resolveUpdateScope } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
+    const { makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+    const { updateFindsRow } = await makeDefaultInstallBatchSagaDeps();
     const id = await installAtAnchor(contract.WORKSPACE_ANCHOR_ROW_OWNERSHIP, { version: "1.0.0", kind: "agent" });
     await installBeside(id, "2.0.0", status);
     expect(resolveUpdateScope(await rowsOf(), NO_ORG_ADMIN)).toMatchObject({ ok: true, row: { id } });
+    expect(await updateFindsRow!(PKG, NO_ORG_ADMIN)).toBe(true);
     await lifecycle.deleteScopedCanonicalRow(id);
     expect(resolveUpdateScope(await rowsOf(), NO_ORG_ADMIN)).toMatchObject({ ok: false, code: "no_addressable_row" });
+    expect(await updateFindsRow!(PKG, NO_ORG_ADMIN)).toBe(false);
   });
 
   it("a side installation that starts during a reinstall waits, and the extension stays installed", async () => {

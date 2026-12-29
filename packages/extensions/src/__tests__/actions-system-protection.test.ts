@@ -164,6 +164,19 @@ describe("update / reinstall stay functional for a system extension", () => {
     expect(registry.uninstall).not.toHaveBeenCalled();
   });
 
+  it("an update plans its dependencies for the owner of the default row, also with an archived version beside it", async () => {
+    const { readInstalledExtensionsByPackageName } = await import("../canonical-store");
+    const row = { packageName: NORMAL_PKG, organizationId: null, ownerId: "__platform__", kind: "agent", source: { type: "verdaccio" } };
+    vi.mocked(readInstalledExtensionsByPackageName).mockResolvedValueOnce([
+      { ...row, id: "default", ownerLevel: "workspace", version: "0.1.0", status: "active", isDefault: true },
+      { ...row, id: "beside", ownerLevel: "platform", version: "0.1.5", status: "archived", isDefault: false },
+    ] as never);
+    await updateExtensionPackage(NORMAL_PKG, "0.1.7", { ...actor, orgId: null } as never);
+    expect(installBatchMock).toHaveBeenCalledWith(
+      expect.objectContaining({ rootAction: "update", rowOwnership: expect.objectContaining({ ownerLevel: "workspace" }) }),
+    );
+  });
+
   it("reinstallLatestExtensionPackage re-lays a system extension down via update — NEVER uninstall/install", async () => {
     const res = await reinstallLatestExtensionPackage(SYSTEM_PKG, actor);
     expect(res).toEqual({ success: true });

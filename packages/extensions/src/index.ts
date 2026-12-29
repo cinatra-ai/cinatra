@@ -1801,12 +1801,12 @@ class ExtensionRegistryImpl {
     //    version against an ORG-anchored row, silently forking the app-wide
     //    install into one organization's copy and leaving the workspace row
     //    stranded at the old version. `readRowsAndAnchorForUpdate` is
-    //    NON-THROWING and NON-STANDING-GATED on purpose: it only ever REPLACES
-    //    the anchor when a row this actor may address actually resolves. An
-    //    update of a package with no addressable row keeps the actor-derived
-    //    anchor — exactly today's behaviour (the update installs into the
-    //    actor's scope), and the standing gates on the destructive ops are
-    //    untouched.
+    //    NON-THROWING and NON-STANDING-GATED on purpose: it REPLACES the
+    //    anchor when a default row this actor may address resolves, or when only
+    //    versions beside one are left there (the update is then refused below,
+    //    cinatra#7308). An update of a package with no addressable row keeps the
+    //    actor-derived anchor (the update installs into the actor's scope), and
+    //    the standing gates on the destructive ops are untouched.
     //
     //    `rowOrgId` is therefore the ROW's org, which is the scope every row
     //    read/write below must use; `actor.orgId` stays the ACTOR's scope and

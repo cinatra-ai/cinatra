@@ -541,8 +541,9 @@ export type InstallBatchSagaDeps = {
   /**
    * cinatra#4920: does `extensionRegistry.update` find an existing row for this
    * actor? It asks the same question the dispatcher asks
-   * (`resolveLifecycleScope`). No row means the dispatcher installs the package
-   * fresh at the actor's scope. Used only by `accessTargets: "require"`; when
+   * (`resolveUpdateScope`, default rows only). No row means the dispatcher
+   * installs the package fresh at the actor's scope, or refuses the update where
+   * only versions beside a default row are left. Used only by `accessTargets: "require"`; when
    * absent, every update counts as a fresh install.
    */
   updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
@@ -1136,7 +1137,8 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
     updateFindsRow: async (packageName, actor) => {
       // Mirrors `readRowsAndAnchorForUpdate` in the dispatcher: a resolved row
       // is updated in place; no row (or a failed read, where the dispatcher
-      // falls back to the actor's scope) means a fresh install.
+      // falls back to the actor's scope) means a fresh install. Where only
+      // versions beside a default row are left, the dispatcher refuses.
       try {
         const { readInstalledExtensionsByPackageName } = await import(
           "@cinatra-ai/extensions/canonical-store"
