@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+
+import { RETRO_RULES } from "@/components/ui/__tests__/retro-stylesheet-rules";
 
 import type { FeedWindowResult } from "../feed-window";
 import { NotificationsFeed } from "../notifications-feed";
@@ -124,19 +125,35 @@ it("keeps the loading shapes aligned", () => {
   check(container.querySelector("[data-state=loading] > [data-slot=skeleton]"), "h-[34px] rounded-2xl bg-background");
 });
 
-it("keeps the former controls scoped to retro", () => {
-  const css = readFileSync("packages/design/src/retro.css", "utf8");
-  expect(css).toMatch(/\[data-theme="retro"\] \[data-conformance-id="notifications-filters"\] > \[data-state="on"\] \{[^}]*background-color: var\(--foreground\)[^}]*color: var\(--background\)/);
-  expect(css).toContain('li:hover {\n  box-shadow: 0 2px 6px');
-  for (const [id, declaration] of Object.entries({
-    "notifications-filter-rail": "var(--toolbar)",
-    "notifications-filters": "border-left: 1px solid var(--line)",
-    "notifications-list": "border-radius: 11px",
-    "notifications-list-pager": "border-radius: 5px",
-    "notifications-degraded": "var(--warning)",
-  })) {
-    const rules = css.split("}").filter(rule =>
-      rule.includes('[data-theme="retro"]') && rule.includes('data-conformance-id="' + id + '"'));
-    expect(rules.join(" ")).toContain(declaration);
+/** The rules of the retro stylesheet that select a part of this screen, one entry per selector. */
+const RULES = RETRO_RULES.flatMap(({ selector, declarations }) =>
+  selector.split(/,(?![^(]*\))/).map((part) => ({ selector: part.trim(), declarations })),
+).filter(({ selector }) => /"(?:notifications?-|approval-row|feed-)/.test(selector));
+
+it("applies each retro rule of this screen in the retro theme only", () => {
+  expect(RULES.length).toBeGreaterThan(0);
+  expect(RULES.map(({ selector }) => selector).filter((selector) => !selector.startsWith('[data-theme="retro"] '))).toEqual([]);
+});
+
+it("keeps the former drawing of each part in the retro theme", () => {
+  const filters = '[data-conformance-id="notifications-filters"]';
+  const card = '[data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li';
+  const pager = '[data-conformance-id="notifications-list-pager"]';
+  for (const [part, declaration] of [
+    ['[data-conformance-id="notifications-filter-rail"]', "background-color: var(--toolbar);"],
+    [filters, "border: 1px solid var(--line);"],
+    [`${filters} > [data-slot="toggle-group-item"]:not(:first-child)`, "border-left: 1px solid var(--line);"],
+    [`${filters} > [data-state="on"]`, "background-color: var(--foreground); color: var(--background);"],
+    [card, "border-radius: 11px;"],
+    ['[data-slot="feed-row-skeleton"]', "border-radius: 11px;"],
+    [`${card}:hover`, "box-shadow: 0 2px 6px color-mix(in srgb, var(--brand-navy) 10%, transparent);"],
+    ['[data-slot="feed-title"]', "font-weight: 600;"],
+    ['[data-slot="feed-glyph-info"]', "color: var(--info);"],
+    ['[data-conformance-id="notifications-degraded"]', "color: var(--warning);"],
+    [`${pager} :is(button, [aria-current="page"])`, "border-radius: 5px;"],
+    [`${pager} [aria-current="page"]`, "background-color: var(--foreground);"],
+  ]) {
+    const drawn = RULES.filter(({ selector }) => selector === `[data-theme="retro"] ${part}`).map((rule) => rule.declarations);
+    expect(drawn.join(" "), part).toContain(declaration);
   }
 });

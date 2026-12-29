@@ -8,9 +8,12 @@
  *   pnpm exec vitest run --config vitest.config.ts --no-coverage src/app/notifications/__tests__/notifications-toolbar-segmented-border-4288.test.tsx
  *
  * This test mounts the real <NotificationsFeed>, finds the filter group inside
- * its toolbar, and reads the classes on the rendered group. Tailwind is not
- * compiled under jsdom, so the class list that reaches the DOM is the reading.
+ * its toolbar, compiles the classes of both with Tailwind, and reads the border
+ * widths that jsdom computes on the group and on each pill.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { compile } from "tailwindcss";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
@@ -79,18 +82,67 @@ function renderGroup(): { group: HTMLElement; toolbar: HTMLElement } {
   return { group, toolbar };
 }
 
+/** The compiled rules with each nested rule written out: jsdom does not apply a nested rule. */
+function flat(css: string, parent = ""): string {
+  let own = "";
+  let rest = "";
+  for (let at = 0; ; ) {
+    const end = css.slice(at).search(/[;{]/);
+    if (end < 0) break;
+    const head = css.slice(at, at + end).trim();
+    const start = at + end + 1;
+    at = start;
+    if (css[start - 1] === ";") {
+      own += `${head}; `;
+      continue;
+    }
+    for (let depth = 1; depth > 0; at += 1) depth += css[at] === "{" ? 1 : css[at] === "}" ? -1 : 0;
+    const body = css.slice(start, at - 1);
+    if (head.startsWith("@media")) rest += `${head} { ${flat(body, parent)} }\n`;
+    else if (!head.startsWith("@")) rest += flat(body, parent ? head.replaceAll("&", parent) : head);
+  }
+  return (parent && own ? `${parent} { ${own}}\n` : "") + rest;
+}
+
 describe("cinatra#4288 — /notifications: the filter group has separate pills", () => {
   it("renders the filter group inside the Notifications toolbar", () => {
     const { toolbar } = renderGroup();
     expect(toolbar.getAttribute("aria-label")).toBe("Notifications toolbar");
   });
 
-  it("the rendered group has no border and no hairline between its pills", () => {
+  it("neither the group nor a pill draws a border line, so no line stands between the pills", async () => {
     const { group } = renderGroup();
-    const classes = group.className.split(/\s+/);
-    expect(classes).not.toContain("border");
-    expect(classes).not.toContain("border-line");
-    expect(group.className).not.toContain("border-l");
-    expect(group.dataset.spacing).toBe("1");
+    const pills = [...group.children] as HTMLElement[];
+    expect(pills.map((pill) => pill.textContent)).toEqual(["All", "Needs action", "Unread", "In progress"]);
+    // jsdom does not compute the width that the divide utilities give (a logical side with calc()).
+    expect(group.className).not.toMatch(/\bdivide-/);
+    const read = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
+    // The border reset of preflight.css. jsdom drops that rule, because its selector
+    // list holds pseudo-elements that jsdom does not know.
+    const reset = "* { border: 0 solid; }";
+    const variants = read("packages/design/src/theme.css").match(/@custom-variant [a-z-]+ \{[\s\S]*?\n\}/g)!;
+    const { build } = await compile(
+      [read("node_modules/tailwindcss/theme.css"), reset, ...variants, "@tailwind utilities;"].join("\n"),
+    );
+    const style = document.createElement("style");
+    const probe = document.createElement("button");
+    probe.className = "border-l [&:not(a)]:border-t";
+    const compiled = build([group, ...pills, probe].flatMap((element) => [...element.classList]));
+    style.textContent = flat(compiled.replace(/\/\*[\s\S]*?\*\//g, ""));
+    document.head.append(style);
+    document.body.append(probe);
+    const borders = (element: Element) => {
+      const drawn = getComputedStyle(element);
+      return [drawn.borderTopWidth, drawn.borderRightWidth, drawn.borderBottomWidth, drawn.borderLeftWidth];
+    };
+    try {
+      expect(borders(probe), "the reading sees a plain and a nested border").toEqual(["1px", "0px", "0px", "1px"]);
+      for (const element of [group, ...pills]) {
+        expect(borders(element), element.textContent!).toEqual(["0px", "0px", "0px", "0px"]);
+      }
+    } finally {
+      style.remove();
+      probe.remove();
+    }
   });
 });

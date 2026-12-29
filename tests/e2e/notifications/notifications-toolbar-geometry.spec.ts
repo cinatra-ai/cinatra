@@ -5,7 +5,7 @@
  */
 import { expect, test } from "@playwright/test";
 
-// Stock pills: the 2xl corner on each, 32px high, 4px apart, no outer border.
+// Stock pills: the 2xl corner on each, 32px high, 4px apart, no border on the group or a pill.
 const SPEC_PILL_RADIUS_PX = "18px";
 const SPEC_PILL_HEIGHT_PX = 32;
 const SPEC_PILL_GAP_PX = 4;
@@ -18,11 +18,14 @@ test.describe("§III — toolbar filter geometry", () => {
 
     const group = page.locator('[data-conformance-id="notifications-filters"]');
     await expect(group).toBeVisible({ timeout: 30_000 });
-    await expect(group).toHaveCSS("border-top-width", "0px");
 
     const pills = group.locator('[data-slot="toggle-group-item"]');
     // All, Needs action, Unread, In progress.
     await expect(pills).toHaveCount(4);
+    const sides = ["top", "right", "bottom", "left"];
+    for (const element of [group, ...(await pills.all())]) {
+      for (const side of sides) await expect(element).toHaveCSS(`border-${side}-width`, "0px");
+    }
     const boxes = await pills.evaluateAll((els) =>
       els.map((el) => {
         const { left, right, height } = el.getBoundingClientRect();
