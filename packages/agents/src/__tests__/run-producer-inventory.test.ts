@@ -20,7 +20,7 @@
  * cannot be added by editing this list — it has to survive the fence too.
  */
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -139,7 +139,7 @@ describe("the run-producer inventory", () => {
     for (const [key, place] of Object.entries(START_PLACES)) {
       if (place.open !== undefined) expect(place.open.length, `${key} is open without a reason`).toBeGreaterThan(20);
       if (!("from" in place)) continue;
-      expect(existsSync(join(REPO_ROOT, place.test)), `${place.test} is not there`).toBe(true);
+      // A test that is not there fails the read.
       expect(executable(read(place.test)), `${place.test} is not about the start place`).toMatch(/launch_?scope_?anchor/i);
     }
   });
