@@ -332,6 +332,8 @@ export type CanonicalEdgeTarget = {
 export async function resolveLiveCanonicalEdgeTargets(input: {
   packageName: string;
   organizationId?: string | null;
+  /** Only this installation: the one an install or update writes. */
+  installedRowId?: string;
 }): Promise<CanonicalEdgeTarget[]> {
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   const rows = await readInstalledExtensionsByPackageName(input.packageName);
@@ -339,6 +341,7 @@ export async function resolveLiveCanonicalEdgeTargets(input: {
     .filter(
       (r) =>
         (r.status === "active" || r.status === "locked") &&
+        (input.installedRowId === undefined || r.id === input.installedRowId) &&
         (input.organizationId === undefined ||
           (r.organizationId ?? null) === (input.organizationId ?? null)),
     )

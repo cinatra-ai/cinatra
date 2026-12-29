@@ -390,6 +390,8 @@ export type InstallBatchSagaDeps = {
      * every non-root dedupe-upward member and every manual caller.
      */
     expectedInstalledVersion?: string,
+    /** Not the root: where no installed row can be updated, the version is installed. */
+    dependencyOfBatch?: boolean,
   ) => Promise<void>;
   /**
    * DECLARATION-DRIVEN PROTECTION (cinatra#1927) — does this member's own
@@ -546,6 +548,8 @@ export type InstallBatchSagaDeps = {
    * absent, every update counts as a fresh install.
    */
   updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
+  /** Refuses a root update that has no installed row to rewrite. */
+  checkRootUpdate?: (root: { packageName: string; version: string }, actor: Actor) => Promise<unknown>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
   ledger: {
@@ -1049,7 +1053,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
           : []),
       );
     },
-    updateMemberPackage: async (member, actor, expectedInstalledVersion) => {
+    updateMemberPackage: async (member, actor, expectedInstalledVersion, dependencyOfBatch) => {
       const { extensionRegistry } = await import("@cinatra-ai/extensions");
       await extensionRegistry.update(
         member.typeId,
@@ -1057,7 +1061,9 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
         actor,
         // #1042 slice-1: forward the CAS precondition only when the batch
         // supplied it (root update member). `undefined` = no CAS.
-        ...(expectedInstalledVersion !== undefined ? [{ expectedInstalledVersion }] : []),
+        ...(dependencyOfBatch
+          ? [{ dependencyOfBatch }]
+          : expectedInstalledVersion !== undefined ? [{ expectedInstalledVersion }] : []),
       );
     },
     isMemberProtected: async (packageName) => {
@@ -1133,8 +1139,12 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
       return readInstallOpForVersion(pkg, oid, version);
     },
+    checkRootUpdate: async (root, actor) => {
+      const { findUpdateTarget } = await import("@cinatra-ai/extensions");
+      return findUpdateTarget({ registryUrl: "", ...root }, actor);
+    },
     updateFindsRow: async (packageName, actor) => {
-      // Mirrors `readRowsAndAnchorForUpdate` in the dispatcher: a resolved row
+      // Mirrors `readDependencyAnchor` in the dispatcher: a resolved row
       // is updated in place; no row (or a failed read, where the dispatcher
       // falls back to the actor's scope) means a fresh install.
       try {
@@ -1399,6 +1409,11 @@ export async function installExtensionWithDependencies(
     //    global lock across full installs would serialize every unrelated
     //    lifecycle op behind the batch).
     const planned = await deps.withGlobalLifecycleLock(async () => {
+      // A dependency that was updated stays, so the root is asked for before all of them.
+      // Under a marketplace closure the planner plans the root as an install.
+      if (!resolution && input.rootAction === "update") {
+        await deps.checkRootUpdate?.({ packageName: input.packageName, version: rootVersion }, input.actor);
+      }
       const plan = await deps.plan({
         root: { packageName: input.packageName, version: rootVersion },
         orgId,
@@ -1770,6 +1785,7 @@ export async function installExtensionWithDependencies(
                   member.packageName === input.packageName
                     ? input.expectedRootInstalledVersion
                     : undefined,
+                  member.packageName !== input.packageName,
                 )
               : member.action === "install-side-by-side"
                 ? deps.installMemberSideBySide(

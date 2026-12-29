@@ -18,6 +18,7 @@ type Row = {
   packageName: string;
   status: string;
   organizationId: string | null;
+  isDefault?: boolean;
   source: { type: string; integrity?: string } | null;
 };
 let rows: Row[] = [];
@@ -183,7 +184,7 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     // No NEW row was created (the broken row is retried), and the pipeline fired.
     expect(installExtensionManifest).not.toHaveBeenCalled();
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/c-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/c-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 
   it("an already-finalized NON-connector (agent) row short-circuits install — NO pipeline re-run, NO activate hook", async () => {
@@ -225,7 +226,7 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     await extensionRegistry.install("agent", makeRef("@v/store-agent"), orgActor);
 
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/store-agent", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/store-agent", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
     const pipeIdx = callOrder.indexOf("pipeline.fire");
     const handlerIdx = callOrder.indexOf("handler.install");
     expect(pipeIdx).toBeGreaterThanOrEqual(0);
@@ -285,6 +286,20 @@ describe("dispatcher host-install ordering + rollback", () => {
     );
   });
 
+  it("refuses an artifact the pipeline cannot rewrite before activation", async () => {
+    const handler = makeHandler("artifact");
+    extensionRegistry.register(handler);
+    const target = {
+      id: "local", packageName: "@v/local", kind: "artifact", status: "active", organizationId: "org-1",
+      source: { type: "local", path: "artifact", resolvedCommitOrTreeHash: "in-tree@1.0.0" },
+    };
+    rows = [target];
+    await expect(extensionRegistry.update("artifact", { ...makeRef(target.packageName), version: "2.0.0" }, orgActor))
+      .rejects.toMatchObject({ code: "BUNDLED_UPDATE_TARGET" });
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+    expect(handler.update).not.toHaveBeenCalled();
+  });
+
   it("cinatra#793 COMPENSATION (update): a handler.update throw AFTER a finalized pipeline RE-FIRES the pipeline at the CAPTURED PRIOR version", async () => {
     rows = [
       {
@@ -306,8 +321,8 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     // First fire: the NEW version's pipeline. Second fire: the compensation's
     // forward re-install of the CAPTURED PRIOR version (0.9.0).
-    expect(fireExtensionActivate).toHaveBeenNthCalledWith(1, "@v/upd-skill", "org-1", "2.0.0");
-    expect(fireExtensionActivate).toHaveBeenNthCalledWith(2, "@v/upd-skill", "org-1", "0.9.0");
+    expect(fireExtensionActivate).toHaveBeenNthCalledWith(1, "@v/upd-skill", "org-1", "2.0.0", { installedRowId: "iext_prior" });
+    expect(fireExtensionActivate).toHaveBeenNthCalledWith(2, "@v/upd-skill", "org-1", "0.9.0", { installedRowId: "iext_prior" });
     // The previously-working row is never deleted.
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
     expect(rows.find((r) => r.id === "iext_prior")).toBeDefined();
@@ -356,7 +371,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // The activate hook RE-FIRES (idempotent re-materialize + replace-in-place
     // re-register) so the connector hot-activates without a restart. No new row
     // is created and the healthy finalized row is never deleted.
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/d-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/d-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
   });
@@ -376,7 +391,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // Happy update: pipeline finalizes the new digest.
     fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true });
     await extensionRegistry.update("connector", makeRef("@v/e-connector"), orgActor);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/e-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/e-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
 
     // Failed update: a non-finalizing new digest THROWS but does NOT delete the
     // previously-working install (ownsRollback:false for an update of a healthy row).
@@ -388,8 +403,63 @@ describe("dispatcher host-install ordering + rollback", () => {
     expect(rows.find((r) => r.id === "iext_v1")).toBeDefined();
   });
 
+  it.each([
+    ["artifact", "upload replacing a workspace row without an active organization", null],
+    ["artifact", "upload replacing a workspace row with an active organization", "org-1"],
+    ["agent", "update with a dependent on another organization's row", "org-1"],
+  ] as const)("refuses the %s %s before the pipeline and handler", async (kind, _, orgId) => {
+    const handler = makeHandler(kind);
+    extensionRegistry.register(handler);
+    const upload = kind === "artifact";
+    const target = {
+      id: "target", packageName: "@v/lib", kind, status: "active",
+      organizationId: upload ? null : "org-1",
+      ownerLevel: upload ? "workspace" : "organization",
+      ownerId: upload ? "__platform__" : "org-1",
+      source: { type: "verdaccio", integrity: "sha512-l", version: "1.0.0" },
+      dependencies: [],
+    };
+    const bound = upload ? target : { ...target, id: "other", organizationId: "org-2", ownerId: "org-2" };
+    rows = upload ? [target] : [target, bound];
+    listInstalledExtensions.mockResolvedValue([...rows, {
+      ...bound, id: "consumer", packageName: "@v/consumer",
+      dependencyEdges: [{
+        packageName: target.packageName, resolvedInstallId: bound.id,
+        edgeType: "runtime", requirement: "required",
+        versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+      }],
+    }]);
+    const actor: Actor = { ...orgActor, orgId, platformRole: "platform_admin" };
+    const ref = { ...makeRef(target.packageName), version: "2.0.0" };
+    const error = await (upload
+      ? extensionRegistry.install(kind, {
+          ...ref,
+          provenance: { type: "local", path: "/upload", contentDigest: "a".repeat(64) },
+        }, actor, {
+          rowOwnership: { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null },
+          replaceInstalledRowId: target.id,
+        })
+      : extensionRegistry.update(kind, ref, actor)
+    ).catch((err) => err);
+
+    expect(error).toMatchObject({ code: "UPDATE_BREAKS_DEPENDENTS" });
+    expect(installExtensionManifest).not.toHaveBeenCalled();
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+    expect(handler.install).not.toHaveBeenCalled();
+    expect(handler.update).not.toHaveBeenCalled();
+  });
+
   it("UPDATE GATE (#180 item 6): a breaking-range update is REFUSED pre-mutation, NAMING the dependents (no row ensure, no handler, no pipeline)", async () => {
     extensionRegistry.register(makeHandler("connector"));
+    rows = [
+      {
+        id: "iext_lib",
+        packageName: "@v/lib",
+        status: "active",
+        organizationId: "org-1",
+        source: { type: "verdaccio", integrity: "sha512-l" },
+      },
+    ];
     // A live dependent declares lib@^1.0.0; updating lib to 2.0.0 must refuse.
     listInstalledExtensions.mockResolvedValue([
       {
@@ -427,17 +497,8 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     // The SAME update at a SATISFYING version proceeds (gate passes).
     fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true });
-    rows = [
-      {
-        id: "iext_lib",
-        packageName: "@v/lib",
-        status: "active",
-        organizationId: "org-1",
-        source: { type: "verdaccio", integrity: "sha512-l" },
-      },
-    ];
     await extensionRegistry.update("connector", { ...makeRef("@v/lib"), version: "1.9.0" }, orgActor);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/lib", "org-1", "1.9.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/lib", "org-1", "1.9.0", { installedRowId: expect.any(String) });
   });
 
   it("Design B: a CLEAN durable rollback (rolledBack:true, rollbackComplete:true) → calm 'previous version retained' error; old row NOT deleted", async () => {
@@ -611,6 +672,25 @@ describe("dispatcher host-install ordering + rollback", () => {
     expect(fireExtensionActivate).not.toHaveBeenCalled();
   });
 
+  it("allows a rowless GitHub skill update but refuses a rowless registry update", async () => {
+    const handler = makeHandler("skill");
+    extensionRegistry.register(handler);
+    const ref = { registryUrl: "", packageName: "owner/repo" };
+    await extensionRegistry.install("skill", ref, orgActor);
+    const result = await extensionRegistry.update("skill", ref, orgActor).catch((error) => error);
+    expect(result).toBeUndefined();
+    expect(handler.update).toHaveBeenCalledWith(ref, orgActor);
+    expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
+    expect(installExtensionManifest).not.toHaveBeenCalled();
+    expect(rows).toEqual([]);
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+
+    const missing = await extensionRegistry.update("skill", makeRef("@v/missing"), orgActor).catch((error) => error);
+    expect(missing).toMatchObject({ code: "NO_ADDRESSABLE_ROW" });
+    expect(handler.update).toHaveBeenCalledTimes(1);
+    expect(handler.install).toHaveBeenCalledTimes(1);
+  });
+
   it("Finding 3: a verdaccio skill ref (@scope/pkg with a version) DOES create the canonical row + fires the store pipeline (carve-out is github/local-only)", async () => {
     const handler = makeHandler("skill");
     extensionRegistry.register(handler);
@@ -627,7 +707,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     expect(handler.install).toHaveBeenCalledTimes(1);
     expect(installExtensionManifest).toHaveBeenCalledTimes(1);
     expect(rows.filter((r) => r.packageName === "@acme/cool-skill")).toHaveLength(1);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@acme/cool-skill", "org-1", "2.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@acme/cool-skill", "org-1", "2.0.0", { installedRowId: rows[0]!.id });
   });
 
   // -------------------------------------------------------------------------
@@ -692,7 +772,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // The hook fired again on the retry (so the package hot-activated without a
     // restart), no SECOND row was created (still exactly one create from step 1),
     // and the healthy finalized row was never deleted.
-    expect(fireExtensionActivate).toHaveBeenLastCalledWith("@v/retry-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenLastCalledWith("@v/retry-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
     expect(fireExtensionActivate).toHaveBeenCalledTimes(2);
     expect(installExtensionManifest).toHaveBeenCalledTimes(1);
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
@@ -744,6 +824,28 @@ describe("dispatcher host-install ordering + rollback", () => {
   // Restoring an archived connector RE-REGISTERS in-process via the
   // activate hook (archive tore down its in-memory registrations).
   // -------------------------------------------------------------------------
+  it.each([
+    ["finished", "sha512-real", "active"],
+    ["unfinished", "dispatcher-install", "active"],
+    ["archived", "sha512-real", "archived"],
+  ])("a re-install of a connector works on the default row (%s), not on a version installed beside it", async (_state, integrity, status) => {
+    const source = { type: "verdaccio", integrity: "sha512-real" };
+    const at = { packageName: "@v/two-connector", organizationId: "org-1" };
+    // The version beside it was never finished either, and comes first.
+    rows = [
+      { ...at, id: "iext_beside", status, isDefault: false, source: { ...source, integrity: "dispatcher-install" } },
+      { ...at, id: "iext_default", status, isDefault: true, source: { ...source, integrity } },
+      { ...at, id: "iext_beside_2", status, isDefault: false, source },
+    ];
+    extensionRegistry.register(makeHandler("connector"));
+    fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+
+    await extensionRegistry.install("connector", makeRef("@v/two-connector"), orgActor);
+
+    expect(fireExtensionActivate).toHaveBeenCalledTimes(1);
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/two-connector", "org-1", "1.0.0", { installedRowId: "iext_default" });
+  });
+
   it("Finding 5: explicit restore() of a connector fires the activate hook to RE-REGISTER in-process", async () => {
     rows = [
       {
@@ -760,7 +862,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     await extensionRegistry.restore("connector", makeRef("@v/k-connector"), orgActor);
 
     // The activate hook fired with the actor's org → the package re-registered.
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/k-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/k-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 
   it("Finding 5: restore() of a connector that does NOT re-register THROWS (no silent 'restored but not loaded')", async () => {
@@ -814,7 +916,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // The archived row was re-activated (transition) and the activate hook fired
     // to RE-REGISTER in-process — NOT a status-only flip. No new row was created.
     expect(installExtensionManifest).not.toHaveBeenCalled();
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/n-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/n-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
     // ownsRollback:false for a restore — a successful activation never deletes.
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
   });
@@ -971,7 +1073,7 @@ describe("restore dependency-closure gate", () => {
     await extensionRegistry.restore("connector", makeRef("@v/ok-connector"), orgActor);
 
     // Closure passed → the handler restore + activate re-register proceeded.
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 
   it("MULTI-ROW: refuses restore when ANY archived same-package row across org scopes has a broken required dep (the SECOND broken row is not missed)", async () => {
@@ -1053,7 +1155,7 @@ describe("restore dependency-closure gate", () => {
     await extensionRegistry.restore("connector", makeRef("@v/mixed-scope-connector"), orgActor);
 
     // Closure passed → the restore + activate re-register proceeded.
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/mixed-scope-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/mixed-scope-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 });
 
@@ -1118,6 +1220,6 @@ describe("dispatcher REQUIRED-PIN GATE (versioned cinatra.extensions)", () => {
     await extensionRegistry.install("connector", makeRef("@v/ok-connector"), orgActor);
 
     expect(handler.install).toHaveBeenCalledTimes(1);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/ok-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
   });
 });

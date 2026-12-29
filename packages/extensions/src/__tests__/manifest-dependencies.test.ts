@@ -283,6 +283,14 @@ describe("persistDependencyEdgesOnCanonicalRows", () => {
     expect(record).not.toHaveBeenCalled();
   });
 
+  it("targets only the installation that is named", async () => {
+    readRows.mockResolvedValue([row("r1", "active", null), row("r2", "active", "org-1"), row("r3", "archived", null)]);
+    const named = async (installedRowId: string) =>
+      (await resolveLiveCanonicalEdgeTargets({ packageName: "@cinatra-ai/root", installedRowId })).map((t) => t.id);
+    expect(await named("r2")).toEqual(["r2"]);
+    expect(await named("r3")).toEqual([]);
+  });
+
   it("a FAILED write on an existing row throws (the invariant is not best-effort)", async () => {
     readRows.mockResolvedValue([row("r1", "active", null)]);
     record.mockRejectedValue(new Error("write refused"));

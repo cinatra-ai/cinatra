@@ -505,9 +505,12 @@ export function assertUpdateDoesNotBreakDependents(
   packageName: string,
   newVersion: string,
   allRows: InstalledExtension[],
-  opts?: { organizationId?: string | null },
+  opts?: { installedRow?: Pick<InstalledExtension, "id" | "kind">; organizationId?: string | null },
 ): void {
-  // The TARGET row(s) of this update: at an explicit scope, exactly the live
+  // A named row is the one that changes. The installations of an agent share one template
+  // and one folder, so for an agent every one of them counts.
+  const named = opts?.installedRow;
+  // The TARGET row(s) of an update without one: at an explicit scope, exactly the live
   // row(s) at that (package, org); with NO scope given (the direct agent
   // writer carries none), conservatively every live row of the package.
   const targetIds = new Set(
@@ -516,8 +519,10 @@ export function assertUpdateDoesNotBreakDependents(
         (r) =>
           r.packageName === packageName &&
           PRESENT_STATUSES.has(r.status) &&
-          (opts?.organizationId === undefined ||
-            (r.organizationId ?? null) === (opts.organizationId ?? null)),
+          (named
+            ? named.kind === "agent" || r.id === named.id
+            : opts?.organizationId === undefined ||
+              (r.organizationId ?? null) === (opts.organizationId ?? null)),
       )
       .map((r) => r.id),
   );

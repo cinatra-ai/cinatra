@@ -525,6 +525,34 @@ describe("installExtensionWithDependencies — #1039 Option B committed dedupe-u
 // route the ROOT through the durable UPDATE pipeline as a COMMITTED member while
 // the new version's newly required deps auto-install FRESH dependencies-first.
 describe("installExtensionWithDependencies — #1039 Option B update-time (rootAction:'update')", () => {
+  it("asks for the root's installed row before it plans or changes anything", async () => {
+    const h = makeHarness({ plan: [member("@cinatra-ai/dep-a"), member(ROOT, { action: "update" })], preInstalled: [ROOT] });
+    const refusal = new Error("archived");
+    h.deps.checkRootUpdate = async (root) => {
+      h.events.push(`check:${root.packageName}`);
+      throw refusal;
+    };
+    const run = (rootAction: "install" | "update") =>
+      installExtensionWithDependencies({ packageName: ROOT, rootAction, actor }, h.deps).catch((error: unknown) => error);
+    expect(await run("update")).toBe(refusal);
+    expect(h.events).toEqual(["global-lock", `check:${ROOT}`]);
+    // An installation has no row yet, so it does not ask.
+    h.events.length = 0;
+    await run("install");
+    expect(h.events).not.toContain(`check:${ROOT}`);
+  });
+
+  it("tells the dispatcher which update is a dependency of the batch", async () => {
+    const dep = "@cinatra-ai/shared";
+    const h = makeHarness({
+      plan: [member(dep, { action: "update" }), member(ROOT, { action: "update" })],
+      preInstalled: [dep, ROOT],
+    });
+    await installExtensionWithDependencies({ packageName: ROOT, rootAction: "update", actor }, h.deps);
+    expect(vi.mocked(h.deps.updateMemberPackage).mock.calls.map(([m, , , dependency]) => [m.packageName, dependency]))
+      .toEqual([[dep, true], [ROOT, false]]);
+  });
+
   it("root-only fast path: a committed root update routes through the UPDATE pipeline and surfaces in result.updated", async () => {
     const h = makeHarness({
       preInstalled: [ROOT], // the root is already installed (an in-place update)
