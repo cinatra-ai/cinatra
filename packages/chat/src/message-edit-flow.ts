@@ -17,7 +17,8 @@
  */
 import { saveChatThreadInOrder, generateId, deriveThreadTitle } from "./ag-ui-chat-client";
 import { resolveMessageRouting } from "./actions";
-import { applyExternalMentionsToMessages } from "./chat-routing";
+import type { ChatTurnContainer } from "./chat-client-url";
+import { applyExternalMentionsToMessages, turnSelector } from "./chat-routing";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
 import type { UiMessage as Message, UiThreadSummary as ThreadSummary, Mention } from "./types";
 
@@ -76,6 +77,8 @@ export type EditAndResendDeps = {
   pausedParticipants: string[];
   assistantHandleMap: Map<string, string>;
   userId?: string;
+  /** The assistant whose chat the page is in, for the routing of the edited message. */
+  chatContainer?: ChatTurnContainer;
   /** `contextMessages` is what the MODEL is asked to answer, which for this
    *  flow is NOT the transcript it persists: the payload carries what arrived
    *  during the hold, the dispatch context ends at the edited prompt.
@@ -325,7 +328,8 @@ export async function editAndResend(
 
   // ChatGPT (normal) mode — preserve the single-stream block.
   if (!isSlackMode) {
-    await streamResponse(dispatchContext, undefined, undefined, undefined, undefined, editedMessage.id);
+    // Cinatra answers here in every chat, so the request names it (cinatra#7877).
+    await streamResponse(dispatchContext, undefined, undefined, undefined, "cinatra", editedMessage.id);
     return;
   }
 
@@ -349,6 +353,7 @@ export async function editAndResend(
         pausedParticipants,
         handleMap: Object.fromEntries(assistantHandleMap),
       },
+      deps.chatContainer,
     );
     // THE SECOND SUSPENSION POINT, and the same rule. Routing is an await
     // too, so the switch can land here instead — and everything below it is
@@ -360,9 +365,9 @@ export async function editAndResend(
     if (routing.chatEndpoint) editEndpoint = routing.chatEndpoint;
     const nextHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
     if (routing.activeHandle !== undefined) deps.setActiveAssistantHandle(nextHandle);
-    editHandle = nextHandle ?? activeAssistantHandle;
+    editHandle = routing.hostRuntimeMention?.handle ?? nextHandle ?? activeAssistantHandle;
     editAuthorId = routing.hostRuntimeMention?.assistantUserId;
-    editSelector = routing.hostRuntimeMention?.handle;
+    editSelector = turnSelector(routing);
     // No host reply and no in-band host-runtime target ⇒ nothing streams here.
     editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
     editPending = routing.externalMentions;

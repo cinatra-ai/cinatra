@@ -323,8 +323,8 @@ read the way that road reads them, with the config
 (`src/lib/assistant-runtime/cinatra-assistant-config.ts`) that both roads use
 (cinatra#3487 item 5):
 
-- Composer — the cookie branch of `POST /api/assistants/chat` with no
-  `assistant` selector (`runChatTurn`, `src/app/api/chat/runner.ts`): the
+- Composer — the cookie branch of `POST /api/assistants/chat` when Cinatra
+  answers (`runChatTurn`, `src/app/api/chat/runner.ts`): the
   session's user; `requireActorContext()`; `platformRole` from
   `isPlatformAdmin(session)`; `sessionOrgId` from the session's
   `activeOrganizationId`; `sessionId` = `threadId`, after
