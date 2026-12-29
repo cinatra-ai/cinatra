@@ -26,7 +26,7 @@ events via Redis. This package is server-only.
 
 ### Streaming
 - `publishRunEvent`, `subscribeToRunEvents` — Redis run-event pub/sub
-- `xaddRunEvent`, `readRunEvents`, `readRecentRunEventsReverse`, `expireRunStream` — durable Redis Streams event log
+- `xaddRunEvent`, `readRunEvents`, `readRecentRunEventsReverse`, `expireRunStream`, `keepRunStream` — durable Redis Streams event log
 - `startExternalSseProxyFromStream` — bridge external SSE into Redis
 - `CinatraResubscribeHandler` — replays the event log on resubscribe
 - `toSseResponse`, `toMuxSseResponse` — SSE response adapters

@@ -18,7 +18,7 @@
 // ---------------------------------------------------------------------------
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
-import { expireRunStream } from "@cinatra-ai/a2a";
+import { expireRunStream, keepRunStream } from "@cinatra-ai/a2a";
 import type { OrgWriteAuthority, OrgWriteCapability, OrgWriteDb, OrgWriteTx } from "@cinatra-ai/org-write-kernel";
 // cinatra#1940 P1 (Decision 4): the per-run, epoch-agnostic lease-settle shape,
 // folded into the terminal transaction so status + lease settlement commit as
@@ -937,6 +937,7 @@ async function clearOtherResumeClaimsInTx(
 //       back the tx);
 //   (4) terminal-state side-effects fire exactly once, POST-COMMIT (after the
 //       guarded tx returns): expireRunStream on terminal + dispatchRunWaitTransition.
+//       An ended run that goes on (Retry, Resume) gets keepRunStream instead.
 //
 // The `authority` param is REQUIRED (the compile-time per-writer ratchet): every
 // caller threads a host-minted authority in the SAME commit as this conversion.
@@ -1318,6 +1319,10 @@ export async function transitionRunStatus(
   // single terminal Redis-TTL hook (relocated up from updateAgentRunStatus);
   // `dispatchRunWaitTransition` is the run-wait notify (#1559/E9), best-effort.
   if (isTerminal) void expireRunStream(runId).catch(() => { /* best-effort */ });
+  // cinatra#7854: an ended run that goes on keeps its log. A failure costs the log within the hour, so it is told.
+  else if (TERMINAL_RUN_STATUSES.has(from)) {
+    void keepRunStream(runId).catch((err) => console.error("[run-transition] the log of run %s still expires: %o", runId, err));
+  }
   await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: meta?.humanWaitGate === true });
 }
 
