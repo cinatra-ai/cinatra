@@ -48,6 +48,7 @@ const CONNECTOR_PACKAGE = "@cinatra-ai/knowledge-base-connector";
 
 /** Mutable fixture state the hoisted module factories read. */
 const fixture = vi.hoisted(() => ({
+  readConfig: vi.fn(async () => ({ registryUrl: "http://registry.test" })),
   canonicalRows: [] as Array<Record<string, unknown>>,
   activeByKind: {} as Record<string, unknown[]>,
   archivedByKind: {} as Record<string, unknown[]>,
@@ -60,13 +61,13 @@ vi.mock("@/lib/register-all-object-types", () => ({
   registerAllObjectTypes: vi.fn(),
 }));
 vi.mock("@/lib/verdaccio-config", () => ({
-  loadVerdaccioConfigForReads: vi.fn(async () => ({ registryUrl: "http://registry.test" })),
+  loadVerdaccioConfigForReads: fixture.readConfig,
 }));
 vi.mock("@/lib/generated/extensions.server", () => ({ STATIC_EXTENSION_MANIFEST: fixture.staticManifest }));
 vi.mock("@/lib/instance-identity-store", () => ({
   readInstanceIdentity: vi.fn(() => ({
     instanceNamespace: "acme",
-    registries: { remote: { url: "http://registry.test" }, local: null },
+    registries: { remote: { url: "http://registry.test" }, local: { url: "http://local.test" } },
   })),
 }));
 vi.mock("@/lib/marketplace-credentials", () => ({
@@ -473,7 +474,6 @@ describe("installed list — a marketplace-installed artifact pack (cinatra#3533
 describe("an uploaded extension has the version that was installed (cinatra#5567)", () => {
   // Without a version its own page offers neither Archive nor Force-delete.
   for (const kind of ["artifact", "connector"] as const) {
-    // red-first-expect: to match object
     it(`reads the version of an uploaded ${kind} from its installation`, async () => {
       const packageName = `@quorvane/fennimore-${kind}`;
       setFixture({
@@ -494,6 +494,37 @@ describe("an uploaded extension has the version that was installed (cinatra#5567
       expect(rowsFor(active, packageName)[0]).toMatchObject({ rawVersion: "1.1.0" });
     });
   }
+});
+
+describe("own package visibility (cinatra#6601)", () => {
+  async function visibility(kind: "artifact" | "skill", registryUrl: string, listed: string, origin: { visibility: string } | null = null) {
+    const packageName = `@acme/example-${kind}`;
+    fixture.readConfig.mockResolvedValueOnce({ registryUrl });
+    setFixture({
+      rows: [installRow({
+        packageName, kind,
+        source: { type: "verdaccio", registryUrl, packageName, version: "1.4.0", integrity: "sha512-x" },
+      })],
+      activeByKind: { [kind]: [{ packageName }] },
+      registry: [{ ...registryEntry(packageName, "Example", kind), packageVersion: listed, origin }],
+    });
+    return (await load()).active[0]?.visibility;
+  }
+
+  const marketplace = "http://REGISTRY.test/";
+  it.each(["artifact", "skill"] as const)("keeps a locally listed %s private", async (kind) => {
+    expect(await visibility(kind, "http://local.test", "1.4.0")).toBe("private");
+  });
+  it.each(["artifact", "skill"] as const)("keeps a newer own %s private", async (kind) => {
+    expect(await visibility(kind, marketplace, "1.3.0", { visibility: "public" })).toBe("private");
+  });
+  // red-first-pin: honors marketplace visibility for a listed artifact
+  // red-first-pin: honors marketplace visibility for a listed skill
+  it.each(["artifact", "skill"] as const)("honors marketplace visibility for a listed %s", async (kind) => {
+    expect(await visibility(kind, marketplace, "1.4.0")).toBe("public");
+    expect(await visibility(kind, marketplace, "1.5.0")).toBe("public");
+    expect(await visibility(kind, marketplace, "1.4.0", { visibility: "private" })).toBe("private");
+  });
 });
 
 describe("installed card metadata for every registry kind (cinatra#3571)", () => {

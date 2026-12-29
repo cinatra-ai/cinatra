@@ -400,6 +400,15 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
     faulty: () => madeUpPackage(base(NAME, kind), { [file]: "export const v = 1;\n" }),
     clean: () => madeUpPackage(base(NAME, kind), { "src/view.mjs": "export const v = 1;\n" }),
   })),
+  // cinatra#7999
+  {
+    kind: "connector",
+    what: "ships a skill it does not declare",
+    rule: MORE_ROLE_RULES.connectorSkill,
+    file: "skills/writer/SKILL.md",
+    faulty: () => madeUpPackage(base(NAME, "connector"), { "skills/writer/SKILL.md": "# Writer\n" }),
+    clean: () => madeUpPackage(base(NAME, "connector", { capabilities: { "widget-chat.writer": "writer" } }), { "skills/writer/SKILL.md": "# Writer\n" }),
+  },
 ];
 
 // cinatra#8000: an extension of one assistant brings no chat function of its own.
@@ -452,6 +461,19 @@ describe("install road × the sharing panels rule and the other role rules (cina
       expect(r.begun).toBe(1);
     });
   }
+
+  it("refuses an artifact whose type names a core record kind core does not have (cinatra#8061)", async () => {
+    const probe = (coreRecord: string) =>
+      madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, objectTypes: [{ type: `${NAME}:entry`, claim: "dedicated", coreRecord, schema: { type: "object" } }] } }));
+    const refused = await install(probe("ledger"), NAME);
+    expect(String((refused.error as Error).message)).toContain(
+      `objectTypes claim '${NAME}:entry': coreRecord names "ledger", which is no record kind of this Cinatra version (known: dashboard)`,
+    );
+    expect(refused.begun).toBe(0);
+    const known = await install(probe("dashboard"), NAME);
+    expect(known.error).toBeNull();
+    expect(known.begun).toBe(1);
+  });
 
   it("a connector and an artifact keep their own code: src/components/ui and a UI dependency install", async () => {
     for (const kind of ["connector", "artifact"]) {
