@@ -1256,7 +1256,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       { level: "workspace", scope: null, packageId: "custom:vendor-plain", folder: "vendor-plain/outline" }],
     ["a repository package with a policy", async () =>
       addSkill("github:vendor/plain", "vendor/plain", "vendor-plain", { level: "organization", scope: "org", accessPolicy: policy("org:group") }),
-      { level: "organization", scope: "org", packageId: "custom:vendor-plain", folder: "vendor-plain/outline" }],
+      { level: "organization", scope: "org", packageId: "custom:vendor-plain", folder: "vendor-plain/outline", accessPolicy: policy("org:group") }],
     ["a folder on disk", async () => {
       const id = await onDisk("plain");
       await skillPackages.rebuildSkillsCatalog();
@@ -1300,8 +1300,8 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { userId: "draft-admin", admin: true })).toMatchObject({ content });
     expect(await written()).toEqual(plain);
     const { skill, author: savedBy } = plain;
-    expect({ ...skill, scope: skill.scope ?? null }).toMatchObject({
-      ...expected, content, isCustom: true, sourcePath: join(storePath, "workspace", folder, "SKILL.md"),
+    expect({ ...skill, scope: skill.scope ?? null, accessPolicy: skill.accessPolicy ?? null }).toMatchObject({
+      accessPolicy: null, ...expected, content, isCustom: true, sourcePath: join(storePath, "workspace", folder, "SKILL.md"),
     });
     expect([skill.isCustomSkill ?? false, skill.ownerUserId ?? null, skill.agentId ?? null, savedBy]).toEqual([false, null, null, null]);
     expect(await readFile(String(skill.sourcePath), "utf8")).toBe(content);
@@ -1320,6 +1320,15 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(await readFile(String(stored(id).sourcePath), "utf8")).toBe(content);
     expect(await readFile(file, "utf8")).toBe("Use short headings.");
     expect(stored(team.id)).toMatchObject(before);
+  }, 120_000);
+
+  // Catches: a save that drops the owner of a personal skill because its mark is missing.
+  it("an edit of a personal skill that has its level but no mark keeps the owner and the agent", async () => {
+    const { id, packageId } = await draft("Unmarked draft");
+    replaceSkill(id, { isCustomSkill: undefined });
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toMatchObject({ content });
+    expect(stored(id)).toMatchObject({ content, packageId, level: "personal", scope: skillOwner, isCustomSkill: true, ownerUserId: skillOwner, agentId });
+    expect(await author(id)).toBe(skillOwner);
   }, 120_000);
 
   it.each([["in a run", runContext], ["outside a run", {}]] as [string, McpRequestContext][])(

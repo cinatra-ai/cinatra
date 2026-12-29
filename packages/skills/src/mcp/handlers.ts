@@ -1074,7 +1074,8 @@ export function createSkillsPrimitiveHandlers() {
       let updated;
       try {
         // A personal skill stays one, also when it is shared and its level says so.
-        // Its mark tells it, not its package: a team can name a package like the personal one.
+        // Its mark or its level tells it, never the package alone: a team can name a
+        // package like the personal one.
         const isPersonal =
           existing.isCustomSkill === true ||
           (existing.level === "personal" && existing.packageId === DEFAULT_CUSTOM_SKILL_PACKAGE_ID);
