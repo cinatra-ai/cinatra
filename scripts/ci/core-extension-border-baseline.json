@@ -2277,56 +2277,6 @@
     },
     {
       "rule": "vendor-outside-system-name-in-core",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-postgres] carries twenty [vendor-name-in-docker-and-config-file]",
-      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-redis] carries twenty [vendor-name-in-docker-and-config-file]",
-      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-server-files] carries twenty [vendor-name-in-docker-and-config-file]",
-      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-db carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-redis carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-server carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-worker carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry volumes.cinatra-twenty-db carries twenty [vendor-name-in-stack-file]",
-      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry volumes.cinatra-twenty-redis carries twenty [vendor-name-in-stack-file]",
-      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry volumes.cinatra-twenty-server carries twenty [vendor-name-in-stack-file]",
-      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
       "key": "src/app/campaigns/actions.ts::argument twenty-connector of getConnectorSetupHref carries twenty [vendor-name-in-call-argument]",
       "reason": "A call for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
     },

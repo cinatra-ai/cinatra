@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 import { collectProblems, parseCompose } from "../../check-upgrade-matrix.mjs";
 import {
@@ -68,12 +69,134 @@ describe("upgrade-matrix LIVE gate (the CI completeness/pin-drift check of recor
   });
 });
 
-describe("Plane is not among the services core brings up (cinatra#5374)", () => {
-  it("no service of the compose file and no pin of the matrix runs a Plane image", () => {
-    const services = Object.values(parseCompose(composeText).services);
+// The compose files of the application.
+const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.dev.yml", "docker-compose.exec.yml"].map((file) =>
+  readFileSync(path.join(REPO_ROOT, file), "utf8"),
+);
+
+// A value as compose reads it when no variable is set: `${X:-a}` and `${X-a}`
+// give their default, `${X}` and `${X:?message}` give nothing, and `$${X}` is
+// text. The inner variable of a default goes first.
+const resolved = (value) => {
+  const text = String(value ?? "");
+  const next = text.replace(/(?<!\$)\$\{\w+(?:(:?[-?])([^{}]*))?\}/g, (_match, sign, rest) => (sign?.endsWith("-") ? rest : ""));
+  return next === text ? text : resolved(next);
+};
+
+// A compose file as `scripts/dev-services.mjs` reads one: what a service takes
+// from a shared part (`<<: *shared`) is its own.
+const composeFile = (text) => parse(text, { merge: true }) ?? {};
+const servicesOf = (text) => Object.values(composeFile(text).services ?? {});
+
+// The profiles a compose file puts its services under. `parseCompose` keeps no
+// profiles, so they are read from the file itself.
+const composeProfiles = (text) => servicesOf(text).flatMap((service) => service?.profiles ?? []).map(resolved);
+
+// The lines of the setup that name a profile or wait for an app, comments left out.
+const setupLines = (setup) =>
+  setup
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => !line.startsWith("#") && /--profile|COMPOSE_PROFILES|wait_for_app/.test(line));
+
+// The names and the images of a compose file, however they are written: the
+// keys of the services and the volumes, and the names that they give themselves.
+const composeNames = (text) => {
+  const { services, volumes } = composeFile(text);
+  const given = [...servicesOf(text).map((service) => service?.container_name), ...Object.values(volumes ?? {}).map((volume) => volume?.name)];
+  return [...Object.keys(services ?? {}), ...Object.keys(volumes ?? {}), ...given.filter(Boolean).map(resolved)];
+};
+const composeImages = (text) => servicesOf(text).map((service) => resolved(service?.image));
+const demoImages = (images) => images.filter((image) => /(^|\/)(makeplane|twentycrm)\//.test(image));
+
+// The names Plane and Twenty had among core's services and volumes: they begin
+// with the app's name. A name that only holds the word ("control-plane") is not theirs.
+const demoNames = (names) => names.filter((name) => /^(cinatra-)?(plane|twenty)(-|$)/.test(name));
+
+describe("Plane and Twenty are not among the services core brings up (cinatra#5374)", () => {
+  it("no service of a compose file and no pin of the matrix runs one of their images", () => {
     const pins = loadUpgradeMatrix().services.flatMap((s) => [s.baselinePin, ...(s.coupledAppImages ?? [])]);
-    const plane = [...services, ...pins].filter((entry) => /(^|\/)makeplane\//.test(entry?.image ?? ""));
-    expect(plane).toEqual([]);
+    const images = [...COMPOSE_FILES.flatMap(composeImages), ...pins.map((pin) => pin?.image ?? "")];
+    expect(images).toEqual(expect.arrayContaining([expect.stringContaining("neo4j")]));
+    expect(demoImages(images)).toEqual([]);
+  });
+
+  it("core names no service, volume or profile of theirs", () => {
+    const names = COMPOSE_FILES.flatMap(composeNames);
+    expect(names).toEqual(expect.arrayContaining(["postgres", "cinatra-postgres", "cinatra-wordpress-1", "cinatra-exec-broker"]));
+    expect(demoNames(names)).toEqual([]);
+
+    const profiles = COMPOSE_FILES.flatMap(composeProfiles);
+    expect(profiles).toEqual(expect.arrayContaining(["a2a-peers", "wayflow"]));
+    const named = [...profiles, ...loadUpgradeMatrix().services.map((s) => s.profile)];
+    expect(named.filter((name) => ["plane", "twenty"].includes(name))).toEqual([]);
+  });
+
+  it("the names and the images are read in the ways listed here", () => {
+    const text = 'services:\n  twenty-db: # demo\n    image: "twentycrm/twenty:v2"\n  api: { image: makeplane/x }\n  crm:\n    image: ${CRM_IMAGE:-twentycrm/twenty:v3}\nvolumes:\n  cinatra-twenty-db: {}\n  plane: # data\n';
+    expect(composeNames(text)).toEqual(["twenty-db", "api", "crm", "cinatra-twenty-db", "plane"]);
+    expect(demoImages(composeImages(text))).toEqual(["twentycrm/twenty:v2", "makeplane/x", "twentycrm/twenty:v3"]);
+  });
+
+  // `scripts/dev-services.mjs` reads the compose file of a connector in the same way.
+  it.each([
+    ["one shared part", "x-a: &a\n  profiles: [twenty]\n  image: twentycrm/twenty:v3\n  container_name: twenty-1\nservices:\n  app:\n    <<: *a\n"],
+    ["a list of shared parts", "x-a: &a { profiles: [twenty], container_name: twenty-1 }\nx-b: &b { image: twentycrm/twenty:v3 }\nservices:\n  app:\n    <<: [*a, *b]\n"],
+    ["a shared part of a shared part", "x-a: &a { profiles: [twenty], image: twentycrm/twenty:v3 }\nx-b: &b\n  <<: *a\n  container_name: twenty-1\nservices:\n  app:\n    <<: *b\n"],
+    ["a shared list of services", "x-a: &a\n  app: { profiles: [twenty], image: twentycrm/twenty:v3, container_name: twenty-1 }\nservices:\n  <<: *a\n"],
+  ])("what a service takes from a shared part is read as its own: %s", (_form, text) => {
+    expect(composeProfiles(text)).toEqual(["twenty"]);
+    expect(composeImages(text)).toEqual(["twentycrm/twenty:v3"]);
+    expect(composeNames(text)).toEqual(["app", "twenty-1"]);
+  });
+
+  it("a value of the service itself goes before the shared one", () => {
+    const text = "x-a: &a { profiles: [twenty], image: twentycrm/twenty:v3 }\nservices:\n  app:\n    <<: *a\n    profiles: [x]\n    image: neo4j:5\n";
+    expect(composeProfiles(text)).toEqual(["x"]);
+    expect(composeImages(text)).toEqual(["neo4j:5"]);
+  });
+
+  // The ways in which the compose files of this repository write a variable, and `${X-a}`.
+  it.each([
+    ["a default", "${DEMO:-twenty}", "twenty"],
+    ["a default for an unset variable only", "${DEMO-twenty}", "twenty"],
+    ["a default inside a text", "cinatra-${DEMO:-twenty}-1", "cinatra-twenty-1"],
+    ["a default of a default", "${DEMO:-${OTHER:-twenty}}", "twenty"],
+    ["an empty default", "${DEMO:-}", ""],
+    ["no default", "${TWENTY}", ""],
+    ["a required variable with its message", "${DEMO:?set the twenty profile}", ""],
+    ["an escaped sign", "$${DEMO:-twenty}", "$${DEMO:-twenty}"],
+  ])("a value is compared as compose reads it: %s", (_form, written, read) => {
+    const text = `services:\n  a:\n    profiles: ["${written}"]\n    image: "${written}"\n    container_name: "${written}"\nvolumes:\n  b:\n    name: "${written}"\n`;
+    expect(composeProfiles(text)).toEqual([read]);
+    expect(composeImages(text)).toEqual([read]);
+    expect(composeNames(text)).toEqual(["a", "b", read, read]);
+  });
+
+  // The lines are compared whole and nothing reads the shell in them: a changed or
+  // a new line fails here, and somebody looks whether core starts a demo app again.
+  it("the lines of the setup that name a profile or wait for an app are the ones listed here", () => {
+    const setup = readFileSync(path.join(REPO_ROOT, "scripts", "setup.sh"), "utf8");
+    expect(setupLines(setup)).toEqual([
+      'COMPOSE_PROFILE_ARGS="--profile wayflow"',
+      "docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile wayflow build wayflow \\",
+      "--profile wordpress --profile drupal up -d",
+      "wait_for_app() {",
+      'wait_for_app "WordPress" "http://localhost:8080/wp-json/" 300',
+      'wait_for_app "Drupal"    "http://localhost:8082/"         300',
+    ]);
+    // The services that the connectors declare are started by this script.
+    expect(setup).toMatch(/^\s*node .*scripts\/dev-services\.mjs/m);
+  });
+
+  it("the profiles of a compose file are read from both forms of a list", () => {
+    expect(composeProfiles('services:\n  a:\n    profiles: ["x", "twenty"]\n  b:\n    profiles:\n      - plane\n  c: {}\n')).toEqual(["x", "twenty", "plane"]);
+  });
+
+  it("their own names are refused, and a name that only holds the word is not", () => {
+    const own = ["plane", "plane-db", "cinatra-plane-uploads", "twenty-server", "cinatra-twenty-db"];
+    expect(demoNames(own)).toEqual(own);
+    expect(demoNames(["control-plane", "cinatra-control-plane", "exec-plane-worker", "planet"])).toEqual([]);
   });
 });
 
@@ -101,14 +224,11 @@ describe("injected regressions (proves the gate is not a no-op)", () => {
     expect(errors.join("\n")).toMatch(/floating-tag: service 'a' still on a floating tag/);
   });
 
-  it("twenty-worker drifting off twenty-server's pinned image FAILS (repo-level net)", () => {
-    const drifted = composeText.replace(
-      "  twenty-worker:\n    image: twentycrm/twenty:${TWENTY_TAG:-v2.7.3}", // the pinned release tag
-      "  twenty-worker:\n    image: twentycrm/twenty:v3.0.0", // a drifted release tag
-    );
+  it("a second service of a tracked image on another version FAILS (repo-level net)", () => {
+    const drifted = composeText.replace("\nservices:\n", "\nservices:\n  second-db:\n    image: mariadb:12.3\n");
     expect(drifted).not.toBe(composeText);
     const { errors } = collectProblems({ composeText: drifted, matrix, schema });
-    expect(errors.join("\n")).toMatch(/pin-drift: service 'twenty-worker' image twentycrm\/twenty:v3\.0\.0/);
+    expect(errors.join("\n")).toMatch(/pin-drift: service 'second-db' image mariadb:12\.3/);
   });
 
   it("nango-server (migrates nango-db at boot) drifting FAILS (tracked as a coupled app image)", () => {
@@ -150,15 +270,15 @@ describe("injected regressions (proves the gate is not a no-op)", () => {
   // cinatra#2329: the two checks above compare NAME SETS (top-level volumes vs
   // matrix volumes) and never look at the service body — so dropping a service's
   // `volumes:` mount while leaving the top-level declaration and matrix entry in
-  // place passed the gate clean. That is the exact shape that let `twenty-redis`
+  // place passed the gate clean. That is the exact shape that let a demo Redis
   // run on the image's anonymous volume, which the fail-closed recreate preflight
   // cannot identify, blocking a fresh isolated install.
   it("a matrix-classified volume that its compose service does NOT mount FAILS (cinatra#2329)", () => {
-    const unmounted = composeText.replace("    volumes:\n      - cinatra-twenty-redis:/data\n", "");
+    const unmounted = composeText.replace("    volumes:\n      - cinatra-redis:/data\n", "");
     expect(unmounted).not.toBe(composeText); // the hunk really was removed
     const { errors } = collectProblems({ composeText: unmounted, matrix, schema });
     expect(errors.join("\n")).toMatch(
-      /matrix service 'twenty-redis' claims volume 'cinatra-twenty-redis' but compose service 'twenty-redis' does not mount it/,
+      /matrix service 'platform-redis' claims volume 'cinatra-redis' but compose service 'redis' does not mount it/,
     );
   });
 
@@ -258,7 +378,7 @@ describe("assertMatrixRevision — fail-closed consumer/matrix skew guard", () =
 });
 
 describe("parseCompose", () => {
-  it("resolves ${VAR:-default} image defaults (the TWENTY_TAG knob)", () => {
+  it("resolves ${VAR:-default} image defaults (a tag taken from a variable)", () => {
     const { services } = parseCompose("services:\n  a:\n    image: repo/x:${TAG:-v1.2.3@sha256:aa}\n");
     expect(services.a.image).toBe("repo/x:v1.2.3@sha256:aa"); // the resolved release tag
   });

@@ -7,7 +7,7 @@ set -euo pipefail
 # coordinated pair of that path. It proves, in order:
 #
 #   0. NEGATIVES (matrix, no containers): the downgrade (platform-redis
-#      8 -> 7) and the unlisted hop (twenty-redis 7 -> 8) FAIL CLOSED at
+#      8 -> 7) and the unlisted hop (platform-redis 8 -> 9) FAIL CLOSED at
 #      resolve time; the supported hop resolves. The path itself exits 3 for
 #      the unlisted hop and writes no ledger.
 #   1. FIXTURE: a redis:${REDIS_FROM_TAG} volume seeded with real keys of
@@ -167,16 +167,16 @@ wa_log "works-after upgrade-redis: guarded path ${REDIS_FROM_TAG} -> ${REDIS_TO_
 wa_info "negatives: downgrade + unlisted hops must FAIL CLOSED at resolve time"
 rc=0; node "$RESOLVE" platform-redis 8 7 >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 3 ] || fail "platform-redis 8 -> 7 (downgrade) resolved rc=${rc}, expected fail-closed 3."
-rc=0; node "$RESOLVE" twenty-redis 7 8 >/dev/null 2>&1 || rc=$?
-[ "$rc" -eq 3 ] || fail "twenty-redis 7 -> 8 (unlisted) resolved rc=${rc}, expected fail-closed 3."
+rc=0; node "$RESOLVE" platform-redis 8 9 >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 3 ] || fail "platform-redis 8 -> 9 (unlisted) resolved rc=${rc}, expected fail-closed 3."
 node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >/dev/null \
   || fail "platform-redis ${FROM_MAJOR} -> ${TO_MAJOR} should be a supported matrix transition."
 
 # The path itself refuses an unlisted hop, before any mutation.
 rc=0
 UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
-  --service twenty-redis --volume "does-not-exist-${RUN_ID}" \
-  --from 7 --to 8 --backup-dir "$BACKUPS" >/dev/null 2>&1 || rc=$?
+  --service platform-redis --volume "does-not-exist-${RUN_ID}" \
+  --from 8 --to 9 --backup-dir "$BACKUPS" >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 3 ] || fail "unlisted hop through the path exited ${rc}, expected fail-closed 3."
 [ ! -f "${WORK}/never-written.json" ] || fail "a refused hop must not touch the ledger."
 

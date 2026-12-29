@@ -149,10 +149,8 @@ export function collectProblems({ composeText, matrix, schema }) {
   const volumeless = matrix.services.filter((s) => !s.volume).map((s) => s.id);
   // Exactly one volume-less entry, as the header contract states: the DERIVED
   // graphiti family (its graph lives in Neo4j, so it owns no state of its own).
-  // twenty-redis was allowed here while its compose service declared no volume at
-  // all — the very state that made the fail-closed recreate preflight unable to
-  // identify its data volume and block a fresh isolated install (cinatra#2329).
-  // It now owns `cinatra-twenty-redis`, so the allowance is withdrawn.
+  // A service whose data volume is not declared stays refused: the fail-closed
+  // recreate preflight cannot identify its volume (cinatra#2329).
   const allowedVolumeless = new Set(["graphiti"]);
   for (const id of volumeless) if (!allowedVolumeless.has(id)) fail(`completeness: matrix service '${id}' owns no volume and is not an allowed volume-less family`);
   // 2b. mount completeness — the classified volume must actually be MOUNTED by
@@ -208,8 +206,7 @@ export function collectProblems({ composeText, matrix, schema }) {
   //     by ANY matrix pin (baselinePin or coupledAppImages) must carry one of
   //     the tracked pin strings exactly. Catches drift on services that share a
   //     tracked repo without being a matrix composeService themselves (e.g. a
-  //     twenty-worker bumped while twenty-server stays pinned, nango-server vs
-  //     nango-db).
+  //     nango-server bumped while nango-db stays pinned).
   const repoOf = (img) => img.split("@")[0].replace(/:[^/]*$/, "");
   const allowedByRepo = new Map(); // repo -> Set(exact image strings)
   for (const s of matrix.services) {
