@@ -647,13 +647,6 @@ async function installAtScope(
     orgId: scope.orgId,
   };
 
-  // The package's declared pack dependencies, BEFORE anything of the package
-  // itself is written (cinatra#3204 criterion 24): a dependency the registry
-  // does not carry refuses the upload here, and the missing ones the registry
-  // does carry are installed through the store's own road first.
-  const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
-  if (dependencyRefusal) return dependencyRefusal;
-
   const { installSuppliedCandidate } = await import("@/lib/supplied-package-install");
   const { readInstalledExtensionByIdentity } = await import(
     "@cinatra-ai/extensions/canonical-store"
@@ -675,6 +668,15 @@ async function installAtScope(
     if (now.answer === "refuse") return { ok: false, error: now.error };
     if (now.answer === "ask") return askToReplace(candidate.packageName, now.question);
     const replaced = now.answer === "replace" ? now.row : null;
+
+    // The package's declared pack dependencies, BEFORE anything of the package
+    // itself is written (cinatra#3204 criterion 24): a dependency the registry
+    // does not carry refuses the upload here, and the missing ones the registry
+    // does carry are installed through the store's own road first. They share the
+    // package's turn, so no other install can change one before the package has it.
+    const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
+    if (dependencyRefusal) return dependencyRefusal;
+
     const replacedVersion = replaced ? (replaced.version ?? "0.0.0") : undefined;
 
     // Snapshot BEFORE the install (under the lock): a re-upload over an existing
