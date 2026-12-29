@@ -90,7 +90,14 @@ function expectedFolders(pkg, present) {
  */
 export function fileNameCaseFindings(pkg, files, { published = files, readme = false, license = false } = {}) {
   const found = new Map();
-  for (const names of published === files ? [files] : [files, published]) {
+  const report = (spelled, expected, what) =>
+    found.set(JSON.stringify([spelled, expected]), {
+      rule: FILE_NAME_RULES.fileNameCase,
+      file: spelled,
+      detail: `"${spelled}" differs only in capitals from "${expected}" (${what}). Write the name exactly so; a system that ignores capitals reads one for the other.`,
+      item: expected,
+    });
+  const lists = (published === files ? [files] : [files, published]).map((names) => {
     // Each name is folded once, and an expected path only when a file is as long.
     const present = new Set(names);
     const sameFold = new Map();
@@ -101,21 +108,20 @@ export function fileNameCaseFindings(pkg, files, { published = files, readme = f
       else sameFold.set(folded, [name]);
       longest = Math.max(longest, name.length);
     }
-    const report = (spelled, expected, what) =>
-      found.set(JSON.stringify([spelled, expected]), {
-        rule: FILE_NAME_RULES.fileNameCase,
-        file: spelled,
-        detail: `"${spelled}" differs only in capitals from "${expected}" (${what}). Write the name exactly so; a system that ignores capitals reads one for the other.`,
-        item: expected,
-      });
-    const judged = new Set();
-    for (const [expected, what] of expectedFiles(pkg, present, { isPublished: names === published, readme, license })) {
+    return { present, sameFold, longest, isPublished: names === published };
+  });
+  // The files of both lists come first: a file with a finding of its own counts for its folder in neither.
+  const judged = new Set();
+  for (const { present, sameFold, longest, isPublished } of lists) {
+    for (const [expected, what] of expectedFiles(pkg, present, { isPublished, readme, license })) {
       if (present.has(expected) || expected.length > longest) continue;
       for (const spelled of [...(sameFold.get(lower(expected)) ?? [])].sort()) {
         judged.add(spelled);
         report(spelled, expected, what);
       }
     }
+  }
+  for (const { present, sameFold } of lists) {
     for (const [expected, what, counts] of expectedFolders(pkg, present)) {
       const inside = [...sameFold].filter(([folded]) => folded.startsWith(expected)).flatMap(([, spellings]) => spellings);
       if (inside.some((name) => name.startsWith(expected))) continue;

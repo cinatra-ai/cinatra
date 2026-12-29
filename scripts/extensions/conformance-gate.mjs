@@ -169,9 +169,10 @@ const isSourceFile = (rel) => SOURCE_EXTENSIONS.some((ext) => rel.endsWith(ext))
  * no tree entry) and a folder named `node_modules` (what an install puts into
  * a checkout; a committed `node_modules` folder, which core would read, is a
  * stated limit). A link (file or folder) is not followed, as core reads no
- * link entry.
+ * link entry. With `nested`, only the `node_modules` beside package.json is left
+ * out: the folders of an agent are read with a `node_modules` in them.
  */
-function uiImportFiles(root) {
+function uiImportFiles(root, { nested = false } = {}) {
   const out = [];
   (function recurse(dir, prefix) {
     let entries;
@@ -182,7 +183,7 @@ function uiImportFiles(root) {
     }
     for (const e of entries) {
       if (e.isDirectory()) {
-        if (e.name === ".git" || e.name === "node_modules") continue;
+        if (e.name === ".git" || (e.name === "node_modules" && !(nested && prefix))) continue;
         recurse(join(dir, e.name), `${prefix}${e.name}/`);
       } else if (e.isFile()) {
         out.push(`${prefix}${e.name}`);
@@ -1145,8 +1146,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.
   let regularFiles;
+  let namedFiles;
   try {
     regularFiles = uiImportFiles(packageDir);
+    namedFiles = uiImportFiles(packageDir, { nested: true });
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
@@ -1156,8 +1159,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#7010: a file whose path differs from an expected one only in capitals,
     // among the regular files of the tree and among the published ones. Where npm
     // gives no list, every file counts as published, as at install.
-    ...fileNameCaseFindings(pkg, regularFiles, {
-      published: resolvePacklist(packageDir).files ?? regularFiles,
+    ...fileNameCaseFindings(pkg, namedFiles, {
+      published: resolvePacklist(packageDir).files ?? namedFiles,
       readme: true,
     }),
     ...checkImports(packageDir, pkg, rules, inScopeSource),

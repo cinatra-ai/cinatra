@@ -188,7 +188,9 @@ describe("a folder that differs only in capitals from one a rule reads files by"
     ["the primitive copies of a skill", "skill", "src/Components/ui/button.ts", "src/Components/ui/", "src/components/ui/"],
     ["the primitive copies of a skill, every part", "skill", "Src/Components/UI/button.ts", "Src/Components/UI/", "src/components/ui/"],
   ])("reports %s once, and none beside the exact folder", (_, kind, path, spelled, exact) => {
-    const files = { ...bare, [path]: "{}", [`${spelled}another.md`]: "" };
+    const alone = { ...bare, [path]: "{}" };
+    const files = { ...alone, [`${spelled}another.md`]: "" };
+    expect(named(inFolder(packageOf(kind, { manifest: { files: ["docs"] }, files: alone })))).toEqual([[spelled, exact]]);
     expect(named(inList(packageOf(kind, { files })))).toEqual([[spelled, exact]]);
     expect(named(inFolder(packageOf(kind, { manifest: { files: ["docs"] }, files })))).toEqual([[spelled, exact]]);
     const right = path.replace(spelled, exact);
@@ -206,6 +208,16 @@ describe("a folder that differs only in capitals from one a rule reads files by"
     expect(named(inList(packageOf("agent", { files })))).toEqual([["Cinatra/oas.json", "cinatra/oas.json"]]);
     expect(named(inList(packageOf("agent", { files: { ...files, "Cinatra/flow.json": "{}" } })))).toEqual([["Cinatra/oas.json", "cinatra/oas.json"], ["Cinatra/", "cinatra/"]]);
   });
+
+  it("leaves out what an install puts beside package.json", () => {
+    const files = { ...bare, "node_modules/helper/Skills/a.md": "", "Node_modules/helper/index.js": "" };
+    expect(named(inFolder(packageOf("agent", { files })))).toEqual([]);
+  }, 60_000);
+
+  it("reports a published old agent definition by its own finding only", () => {
+    const files = { ...bare, "Cinatra/Agent.json": "{}" };
+    expect(named(inFolder(packageOf("agent", { files })))).toEqual([["Cinatra/Agent.json", "cinatra/agent.json"]]);
+  }, 60_000);
 
   it("asks a package that holds an agent definition for the folders of an agent", () => {
     const skill = (more) => packageOf("skill", { files: { "Skills/made-up/SKILL.md": "", ...more } });
