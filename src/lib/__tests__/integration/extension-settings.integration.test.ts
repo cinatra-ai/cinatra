@@ -16,7 +16,7 @@ const url = process.env.SUPABASE_DB_URL;
 const pkg = "@fixture/settings";
 const key = (name: string) => `connector_config:ext:${pkg}:orgA:${name}`;
 
-const hasDb = url && !isPlaceholderDbUrl(url) && !url.includes("build:build@127.0.0.1:5432/build");
+const hasDb = url && !isPlaceholderDbUrl(url);
 
 describe.skipIf(!hasDb)("settings.compareAndSet", () => {
   let client: Pg;
