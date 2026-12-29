@@ -34,9 +34,9 @@ describe("reading a package tarball", () => {
   it("strips package/, sorts by code unit and preserves binary and empty files", async () => {
     const input = archive(file("package/a", [0, 255]), good, file("package/Z", "z"));
     expect(await readPackageTarball(input)).toEqual([
-      { path: "Z", bytes: Buffer.of(122) },
-      { path: "a", bytes: Buffer.of(0, 255) },
-      { path: "ok", bytes: Buffer.alloc(0) },
+      { path: "Z", bytes: Uint8Array.of(122) },
+      { path: "a", bytes: Uint8Array.of(0, 255) },
+      { path: "ok", bytes: new Uint8Array() },
     ]);
   });
 
@@ -48,7 +48,7 @@ describe("reading a package tarball", () => {
 
   it("accepts explicit folders before or after their contents and omits them", async () => {
     const input = archive(folder("package/"), header("package/src/a"), folder("package/src"), folder("package/empty/"));
-    expect(await readPackageTarball(input)).toEqual([{ path: "src/a", bytes: Buffer.alloc(0) }]);
+    expect(await readPackageTarball(input)).toEqual([{ path: "src/a", bytes: new Uint8Array() }]);
   });
 
   it("gives the same result twice", async () => {

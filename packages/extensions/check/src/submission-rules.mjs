@@ -18,9 +18,7 @@
 // Not read yet: private keys (key blocks and service account documents), and
 // native build files other than `binding.gyp`.
 // An entry of the list is `{ path, bytes }`: `path` is a string, and `bytes` a
-// Buffer of fixed memory that can be read and that has the length it states, as
-// the tarball reader of this package gives it. No other form is copied or
-// converted: it fails, with the file's name.
+// Uint8Array, as the tarball reader of this package gives it, or a Buffer.
 // Nothing is unpacked, decoded further or run. A finding names the file, the
 // line and the rule, never the value. A list, a path, bytes or a package.json
 // that cannot be read throws. The kinds named here as not read give no finding.
@@ -28,6 +26,7 @@
 // many tokens takes long: the caller sets the time limit.
 
 import { posix } from "node:path";
+import { isUint8Array } from "node:util/types";
 import { lintSource } from "@secretlint/core";
 import { recommendedRules } from "@secretlint/core/builtin";
 import { loadTypeScriptParser, ScannerError, SUBMISSION_RULES, TEST_CODE_FILE_RE, TESTS_FOLDER_RE } from "./conformance-rules.mjs";
@@ -134,10 +133,9 @@ export async function checkSubmissionFiles(files) {
       if (typeof path !== "string") throw new TypeError();
       file = path;
       const given = entry.bytes;
-      if (!Buffer.isBuffer(given) || given.buffer.resizable) throw new TypeError();
-      // A view of the same memory, no copy: it throws where the memory is gone.
-      const bytes = Buffer.from(given.buffer, given.byteOffset, given.byteLength);
-      if (bytes.length !== given.length) throw new TypeError();
+      if (!isUint8Array(given)) throw new TypeError();
+      // Copied once, and only the copy is read from here on.
+      const bytes = Buffer.from(new Uint8Array(given).buffer);
       const name = posix.basename(file);
       if (machineCode(name, bytes)) {
         findings.push({

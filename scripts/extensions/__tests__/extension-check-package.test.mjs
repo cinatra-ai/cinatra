@@ -74,7 +74,7 @@ function forbiddenLoads(rel, code) {
   expect(sf.parseDiagnostics, rel).toEqual([]);
   // `node:module` stays: the parser is loaded through it, on demand.
   const allowed = new Set(["node:module", "node:path"]);
-  if (rel === submission) for (const name of detectorLoads) allowed.add(name);
+  if (rel === submission) for (const name of [...detectorLoads, "node:util/types"]) allowed.add(name);
   if (rel === "src/read-tarball.mjs") allowed.add("tar").add("node:zlib");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
