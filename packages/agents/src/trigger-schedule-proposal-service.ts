@@ -488,6 +488,7 @@ export async function installScheduleForIntent(
         { runId: intent.runId, triggerType: "immediate", timezone: intent.timezone },
         // Asked under the claim that the setter takes, before it writes.
         {
+          installLease: leaseToken,
           reverify: async () => {
             leaseLost = !(await leaseIsOwn(intent.runId, leaseToken));
             return leaseLost ? "the lease of this installation is lost" : null;
@@ -520,7 +521,12 @@ export async function installScheduleForIntent(
   }
 }
 
-/** Steps 1 to 4 for a time or a recurring schedule, under the trigger claim. */
+/**
+ * Steps 1 to 4 for a time or a recurring schedule, under the trigger claim. The claim ends
+ * with its connection, and this pass does not notice: another one can take over then, so
+ * both writes of the row name the lease, and one without it throws. A job that a late pass
+ * still hands to the queue starts nothing, because the row names another one by then.
+ */
 async function installUnderClaim(
   intent: InstallIntentRow,
   leaseToken: string,
@@ -542,6 +548,7 @@ async function installUnderClaim(
     timezone: intent.timezone,
     enabled: true,
     jobSchedulerId: null,
+    installLease: leaseToken,
   });
 
   // 2. ARM — the step that makes a fire impossible to lose.
@@ -586,6 +593,7 @@ async function installUnderClaim(
     timezone: intent.timezone,
     enabled: true,
     jobSchedulerId: scheduled.jobSchedulerId,
+    installLease: leaseToken,
   });
   return (await markInstallIntentDone(intent.runId, leaseToken)) ? "installed" : "retry";
 }

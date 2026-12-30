@@ -213,6 +213,8 @@ export type SetTriggerReplaceStrictness = {
   reverify?: (
     existing: TriggerRecord | null,
   ) => string | null | Promise<string | null>;
+  /** The installation this call works for: the row is written only while its lease is held. */
+  installLease?: string;
 };
 
 export type GetTriggerForActorResult =
@@ -906,6 +908,7 @@ export async function setRunTriggerForActor(
           timezone: tz,
           enabled: args.enabled ?? true,
           jobSchedulerId: null,
+          installLease: strictness?.installLease,
         };
         if (args.triggerType === "immediate") {
           return startNow(next, existing, runNow, actor, authority);
@@ -1204,6 +1207,8 @@ async function startNow(
   try {
     await recordStartNow(next, old);
   } catch (err) {
+    // Another worker took the installation over: a schedule saved since stays.
+    if (err instanceof Error && err.name === "InstallLeaseLostError") throw err;
     console.error("[setRunTriggerForActor] the run was started but its schedule could not be changed, for run", runId, err);
     return { ok: false, error: "The run has started, but its schedule could not be changed. Reload the run to see it." };
   }

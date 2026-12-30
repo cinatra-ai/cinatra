@@ -320,7 +320,7 @@ describe("immediate: delegate to the reshaped ladder, do not restate it", () => 
     expect(setRunTriggerForActor).toHaveBeenCalledWith(
       { userId: "user-1", source: "ui" },
       { runId: "run-1", triggerType: "immediate", timezone: "Europe/Berlin" },
-      { reverify: expect.any(Function) },
+      { installLease: "lease-1", reverify: expect.any(Function) },
     );
     // The drain never reaches for the transition ladder or the scheduler on
     // this arm — #2615's `dispatchImmediateNow` owns both.

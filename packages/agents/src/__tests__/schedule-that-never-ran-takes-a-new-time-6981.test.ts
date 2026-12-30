@@ -29,6 +29,9 @@ const state = vi.hoisted(() => ({
   claim: Promise.resolve() as Promise<unknown>,
   duringEnqueue: null as null | (() => Promise<unknown>),
   duringArm: null as null | (() => Promise<unknown>),
+  duringRunRead: null as null | (() => Promise<unknown>),
+  duringHold: null as null | (() => Promise<unknown>),
+  held: false,
   /** How often a second worker took the installation over. */
   takenOver: 0,
 }));
@@ -37,7 +40,13 @@ vi.mock("../store", async () => {
   const { RunTransitionError } = await import("../run-status");
   return {
     RunTransitionError,
-    readAgentRunById: async () => ({ ...state.run }),
+    readAgentRunById: async () => {
+      const run = { ...state.run };
+      const hook = state.duringRunRead;
+      state.duringRunRead = null;
+      if (hook) await hook();
+      return run;
+    },
     readAgentTemplateById: async () => ({ id: "template-1", orgId: "org-1", name: "Made-up agent", packageName: "@example/made-up-agent" }),
     transitionRunStatus: async (runId: string, from: string, to: string) => {
       if (state.run.status !== from) throw new RunTransitionError({ code: "stale_from_status", runId, from, to } as never);
@@ -50,8 +59,10 @@ vi.mock("../store", async () => {
 });
 vi.mock("../trigger-store", () => ({
   readRunTriggerByRunId: async () => (state.trigger ? { ...state.trigger } : null),
-  // The real upsert: a write that names no release stamp leaves it as it is.
-  createOrUpdateRunTrigger: async (input: Row) => {
+  // The real upsert: a write that names no release stamp leaves it as it is, and one that
+  // names the lease of an installation writes for its holder only.
+  createOrUpdateRunTrigger: async ({ installLease, ...input }: Row) => {
+    if (installLease !== undefined && state.intent?.leaseToken !== installLease) throw Object.assign(new Error("the lease is lost"), { name: "InstallLeaseLostError" });
     state.trigger = { releasedAt: null, stoppedAt: null, lastFiredAt: null, ...state.trigger, ...input };
   },
   deleteRunTriggerByRunId: async () => void (state.trigger = null),
@@ -111,6 +122,15 @@ vi.mock("@/lib/trigger-schedule-proposal-token", async (orig) => ({
     proposal: { templateId: "template-1", nonce: "made-up", schedule: { kind: "scheduled", runAt: "2027-01-12T10:00", timezone: "UTC" } },
   }),
 }));
+// A run waits for the skill choice only where a case says so.
+vi.mock("../recommendation-hold", () => ({
+  maybeHoldRunForRecommendation: async () => {
+    const hook = state.duringHold;
+    state.duringHold = null;
+    if (hook) await hook();
+    return { held: state.held };
+  },
+}));
 vi.mock("../runtime-install-gate", () => ({ assertAgentPackageRunnable: async () => null }));
 vi.mock("@/lib/background-jobs", () => ({
   BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release" },
@@ -123,6 +143,8 @@ vi.mock("@/lib/background-jobs", () => ({
   },
   ensureBackgroundJobRuntime: async () => ({
     queue: {
+      // A recurring schedule: no case here waits for one of its times.
+      upsertJobScheduler: async () => undefined,
       getJob: async (id: string) => {
         const job = state.jobs.find((queued) => queued.id === id);
         if (!job) return null;
@@ -219,7 +241,7 @@ beforeEach(async () => {
   Object.assign(state, {
     run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", runBy: "user-1", orgId: "org-1", inputParams: {} },
     trigger: null, jobs: [], starts: [], missing: [], duringCheck: null, beforeClaim: null, consumed: null, intent: null,
-    claim: Promise.resolve(), duringEnqueue: null, duringArm: null, takenOver: 0,
+    claim: Promise.resolve(), duringEnqueue: null, duringArm: null, duringRunRead: null, duringHold: null, held: false, takenOver: 0,
   });
   expect(await setRunTriggerForActor(OWNER, { runId: RUN, triggerType: "scheduled", scheduledAt: FIRST.slice(0, 16), timezone: "UTC" })).toMatchObject({ ok: true });
 });
@@ -313,6 +335,9 @@ describe("a one-off whose start was refused for a missing connection", () => {
   it("a run at its open setup form takes the new time -6981", async () => {
     state.run.status = "pending_approval";
     for (const shown of await bothCards()) expect(shown).toMatchObject({ canSave: true, saveRefusal: null });
+    expect(await save(SECOND)).toEqual({ ok: true, runId: RUN });
+    expect(state.trigger).toMatchObject({ triggerType: "scheduled", scheduledAt: new Date(SECOND), releasedAt: null });
+    for (const shown of await bothCards()) expect(shown.schedule).toEqual(at(SECOND));
   });
 });
 
@@ -386,6 +411,60 @@ describe("an installation whose worker sleeps past its lease", () => {
     expect(state).toMatchObject({ takenOver: 0, intent: { status: "done", leaseToken: null } });
     expect(await save(SECOND)).toEqual({ ok: true, runId: RUN });
     await theNewTimeStarts();
+  });
+
+  // The claim ends with its connection, and the worker that held it does not notice.
+  describe("and the connection of its claim is cut", () => {
+    /** Runs the first worker up to `step`; meanwhile the others finish. Returns what it reports. */
+    async function cutAt(step: "duringRunRead" | "duringArm" | "duringEnqueue" | "duringHold", kind: object, others: () => Promise<unknown>) {
+      let saved: unknown;
+      const intent = firstWorker(kind);
+      state[step] = async () => {
+        state.claim = Promise.resolve();
+        await others();
+        saved = { ...state.trigger };
+      };
+      const reported = await installScheduleForIntent(intent);
+      expect(state.takenOver).toBe(1);
+      expect(state.trigger).toEqual(saved);
+      return reported;
+    }
+
+    it.each(["duringRunRead", "duringArm", "duringEnqueue"] as const)("%s: the time saved since stays, and only that one starts the run -6981", async (step) => {
+      const reported = await cutAt(step, {}, async () => {
+        await secondWorker();
+        expect(state.intent).toMatchObject({ status: "done" });
+        expect(await save(SECOND)).toEqual({ ok: true, runId: RUN });
+      });
+      expect(reported).toBe("retry");
+      expect(state.trigger).toMatchObject({ scheduledAt: new Date(SECOND) });
+      await theNewTimeStarts();
+    });
+
+    /** A start at once is cut while it asks for the skill choice; the second worker is refused, and the owner saves. */
+    const cutAtOnce = (schedule: object) => {
+      state.missing = [];
+      return cutAt("duringHold", { triggerType: "immediate", scheduledAt: null }, async () => {
+        state.missing = ["Made-up CRM"];
+        await secondWorker();
+        expect(state.intent).toMatchObject({ status: "failed" });
+        expect(await setRunTriggerForActor(OWNER, { runId: RUN, timezone: "UTC", ...schedule } as never)).toMatchObject({ ok: true });
+      });
+    };
+
+    it("a start at once that waits for the skill choice leaves the time saved since -6981", async () => {
+      state.held = true;
+      expect(await cutAtOnce({ triggerType: "scheduled", scheduledAt: SECOND.slice(0, 16) })).toBe("retry");
+      expect(state.trigger).toMatchObject({ scheduledAt: new Date(SECOND) });
+      expect(state.starts).toEqual([]);
+      await theNewTimeStarts();
+    });
+
+    it("a start at once that still starts the run leaves the recurring schedule saved since -6981", async () => {
+      expect(await cutAtOnce({ triggerType: "recurring", cronExpression: "0 9 * * 1" })).toBe("retry");
+      expect(state.trigger).toMatchObject({ triggerType: "recurring", cronExpression: "0 9 * * 1", releasedAt: null });
+      expect(state.starts).toHaveLength(1);
+    });
   });
 });
 
