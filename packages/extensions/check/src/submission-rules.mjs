@@ -79,7 +79,7 @@ const AHEAD = 4 * 1024;
 const MOST = 1000;
 const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
-const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)* )?PRIVATE KEY)-{5}/g;
+const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)*? )?PRIVATE KEY)-{5}/g;
 const COMMENT_MARK = /^(?:#|\/\/|\*)\s*/;
 // The text in a pair of the same quotes, without the line ends written at its end. Behind the quotes stands at most one
 // sign that joins it to the next text: a comma, a plus, a semicolon, a point or a backslash.

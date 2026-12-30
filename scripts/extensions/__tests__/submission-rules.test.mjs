@@ -290,6 +290,27 @@ describe("private keys", () => {
     // The detector for tokens lists the lines of its own part of the text, which is at most 68 KiB and a line long.
     expect(longest).toBeLessThan(70_000);
   });
+  it("are searched one after the other, and no further than to the last one that is reported", async () => {
+    const { matchAll } = String.prototype;
+    let taken = 0;
+    String.prototype.matchAll = function (pattern) {
+      const all = Reflect.apply(matchAll, this, [pattern]);
+      if (!pattern.source.includes("BEGIN")) return all;
+      return { next: () => { taken += 1; return all.next(); }, [Symbol.iterator]() { return this; } };
+    };
+    try {
+      expect(await scan("a.txt", `${SHORT.join("\n")}\n`.repeat(3000))).toHaveLength(1000);
+    } finally {
+      String.prototype.matchAll = matchAll;
+    }
+    // One more is taken to know where the text of the last one ends, and one is asked for in the path of the file.
+    expect(taken).toBe(1002);
+  });
+  it("are searched in a file whose one line goes on for ten million signs behind the opening words", async () => {
+    const opens = FIRST.slice(0, 11);
+    expect(await scan("a.js", `x.startsWith("${opens}")${";y=1".repeat(2_500_000)}`)).toEqual([]);
+    expect(await scan("a.js", `${opens}${"k ".repeat(5_000_000)}\n${keyBlock().join("\n")}`)).toEqual([secret("a.js", 2)]);
+  });
   it("are read no further than to the sign that decides", async () => {
     const blanks = "\n".repeat(200_000);
     const { exec } = RegExp.prototype;
@@ -307,6 +328,11 @@ describe("private keys", () => {
       return count;
     };
     expect(await looks(blanks, signs(40)) - await looks(signs(40), blanks)).toBeGreaterThan(200_000);
+  });
+
+  it("are reported also for short words in quotes between the opening and the closing words: a stated limit", async () => {
+    const words = ["alpha1", "beta22", "gamma3", "delta4", "epsil5", "zeta66", "theta7", "kappa8"];
+    expect(await scan("a.js", [`const A = "${FIRST}";`, ...words.map((word) => `  "${word}",`), `const B = "${LAST}";`].join("\n"))).toEqual([secret("a.js", 1)]);
   });
 
   it.each([
