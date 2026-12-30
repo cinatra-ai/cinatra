@@ -31,7 +31,8 @@ vi.mock("@/lib/widget-conversation-door", () => ({
 // Loaded here, so a missing route is a failed test and not a file that does not load.
 const { POST } = (await import("../route").catch(() => ({}))) as typeof import("../route");
 
-async function stop(options: { body?: unknown; window?: boolean } = {}): Promise<number> {
+/** The whole reply. */
+async function stop(options: { body?: unknown; window?: boolean } = {}): Promise<string> {
   expect(POST, "the route exists").toBeTypeOf("function");
   const response = await POST(
     new Request("https://app.test/api/assistants/threads/t-1/stop", {
@@ -41,8 +42,10 @@ async function stop(options: { body?: unknown; window?: boolean } = {}): Promise
     }),
     { params: Promise.resolve({ threadId: "t-1" }) },
   );
-  return response.status;
+  return `${response.status} ${await response.text()}`;
 }
+const [TOLD, NO_NAME, NOBODY, NOT_FOUND] = ["204 ", '400 {"error":"Missing answer"}', '401 {"error":"Unauthorized"}', '404 {"error":"Not found"}'];
+const ASKED = [{ threadId: "t-1", answer: "m-2" }];
 const signIn = (id: string) => { seen.session = { user: { id } }; };
 
 describe("POST /api/assistants/threads/[threadId]/stop", () => {
@@ -57,54 +60,58 @@ describe("POST /api/assistants/threads/[threadId]/stop", () => {
 
   it("stops for the owner, for a platform administrator and for a member of the team", async () => {
     signIn("u-owner");
-    expect(await stop()).toBe(204);
+    expect(await stop()).toBe(TOLD);
     signIn("u-admin");
     seen.admin = true;
-    expect(await stop()).toBe(204);
+    expect(await stop()).toBe(TOLD);
     seen.admin = false;
     seen.owner = { ownerUserId: null, teamId: "team-1" };
     signIn("u-member");
-    expect(await stop()).toBe(204);
-    expect(seen.stopAnswer.mock.calls).toEqual(Array(3).fill([{ threadId: "t-1", answer: "m-2" }]));
+    expect(await stop()).toBe(TOLD);
+    expect(seen.stopAnswer.mock.calls).toEqual([ASKED, ASKED, ASKED]);
   });
 
   it("gives everybody else the reply for an answer that is not there, and does not look for it", async () => {
     signIn("u-other");
-    expect(await stop()).toBe(404);
+    expect(await stop()).toBe(NOT_FOUND);
     seen.owner = { ownerUserId: null, teamId: "team-1" };
-    expect(await stop()).toBe(404);
+    expect(await stop()).toBe(NOT_FOUND);
     seen.owner = null; // Stored, but not yet by the page.
-    expect(await stop()).toBe(404);
+    expect(await stop()).toBe(NOT_FOUND);
     expect(seen.stopAnswer).not.toHaveBeenCalled();
 
     signIn("u-owner");
     seen.stopAnswer.mockResolvedValue(false);
-    expect(await stop()).toBe(404);
+    expect(await stop()).toBe(NOT_FOUND);
+    expect(seen.stopAnswer.mock.calls).toEqual([ASKED]);
   });
 
   it("asks for a sign-in, and for the name of the answer", async () => {
-    expect(await stop()).toBe(401);
+    expect(await stop()).toBe(NOBODY);
     signIn("u-owner");
     for (const body of [null, {}, { answer: "" }, { answer: 7 }, { answer: "x".repeat(201) }]) {
-      expect(await stop({ body }), JSON.stringify(body)?.slice(0, 20)).toBe(400);
+      expect(await stop({ body }), JSON.stringify(body)?.slice(0, 20)).toBe(NO_NAME);
     }
     expect(seen.stopAnswer).not.toHaveBeenCalled();
   });
 
   it("stops for the person in the window on a public site, in the organization of the token", async () => {
     seen.window = { claims: { userId: "u-owner", orgId: "org-1" } };
-    expect(await stop({ window: true })).toBe(204);
-    expect(seen.door).toHaveBeenCalledWith(expect.objectContaining({ requiredScopes: ["conversation.write"] }));
+    expect(await stop({ window: true })).toBe(TOLD);
+    expect(seen.door.mock.calls).toEqual([[{
+      routePath: "/api/assistants/threads", requiredScopes: ["conversation.write"],
+      auditAuthorized: "widget_conversation_write_authorized", auditRejected: "widget_conversation_write_rejected",
+    }]]);
     seen.window = { claims: { userId: "u-owner", orgId: "org-2" } };
-    expect(await stop({ window: true })).toBe(404);
+    expect(await stop({ window: true })).toBe(NOT_FOUND);
     seen.window = { claims: { userId: "u-other", orgId: "org-1" } };
-    expect(await stop({ window: true })).toBe(404);
-    expect(seen.stopAnswer).toHaveBeenCalledTimes(1);
+    expect(await stop({ window: true })).toBe(NOT_FOUND);
+    expect(seen.stopAnswer.mock.calls).toEqual([ASKED]);
   });
 
   it("never takes the cookie for a window whose token is not valid", async () => {
     signIn("u-owner");
-    expect(await stop({ window: true })).toBe(401);
+    expect(await stop({ window: true })).toBe(NOBODY);
     expect(seen.stopAnswer).not.toHaveBeenCalled();
   });
 });

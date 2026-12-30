@@ -90,7 +90,7 @@ const state = vi.hoisted(() => ({
 const answers = vi.hoisted(() => ({
   claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), storedEnd: vi.fn(), requestAnswerStop: vi.fn(),
 }));
-vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...answers }));
+vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CLAIM_MS: 30_000, CONVERSATION_SLOT: "conversation", ...answers }));
 vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
 vi.mock("@/lib/register-host-connector-services", () => ({}));
 vi.mock("@/app/api/chat/chat-user-context", () => ({

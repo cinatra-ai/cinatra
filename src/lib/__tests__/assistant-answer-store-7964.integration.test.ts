@@ -224,6 +224,8 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     await ending.query("COMMIT");
     await ending.end();
     expect(await asked).toEqual({ runId, running: false });
+    expect((await db.query(`SELECT status, end_reason, stop_requested_at FROM ${TURNS} WHERE run_id = $1`, [runId])).rows)
+      .toEqual([{ status: "completed", end_reason: "done", stop_requested_at: null }]);
   });
 
   it("keeps nothing of a stop that comes before the answer", async () => {

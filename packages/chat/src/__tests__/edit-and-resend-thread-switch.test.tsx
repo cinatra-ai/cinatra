@@ -562,9 +562,9 @@ describe("Stop on the page (cinatra#7964)", () => {
     fireEvent.click(button);
     whileDriving = async () => {};
     const stops = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/stop"));
-    expect(stops.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
-      [`/api/assistants/threads/${THREAD_A}/stop`, "POST", JSON.stringify({ answer: answering })],
-    ]);
+    expect(stops).toEqual([[`/api/assistants/threads/${THREAD_A}/stop`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", keepalive: true, body: JSON.stringify({ answer: answering }),
+    }]]);
     await waitFor(() => expect(view.container.querySelector('button[aria-label="Stop generating"]')).toBeNull());
   });
 });

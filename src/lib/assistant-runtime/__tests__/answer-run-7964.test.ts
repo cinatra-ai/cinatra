@@ -275,8 +275,7 @@ describe("the run of an answer", () => {
     expect(signal?.aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(10);
     await answer.ended;
-    expect(types().at(-1)).toBe("RUN_FINISHED");
-    expect(types()).not.toContain("RUN_ERROR");
+    expect(types()).toEqual(["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]);
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
       runId: "r-1", reason: "stopped", content: expect.objectContaining({ content: "Half an answer" }),
     });
@@ -298,7 +297,7 @@ describe("the run of an answer", () => {
     await stopAnswer({ threadId: "t-1", answer: "m-2" });
     stored();
     await answer.ended;
-    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "done" }));
+    expect(texts()).toEqual([["done", "All of it"]]);
   });
 
   it("ends the same way when the database carries the stop from another server", async () => {
@@ -306,7 +305,7 @@ describe("the run of an answer", () => {
     store.checkAnswer.mockResolvedValue("stop");
     await vi.advanceTimersByTimeAsync(1_100);
     await answer.ended;
-    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "stopped" }));
+    expect(texts()).toEqual([["stopped", "Half an answer"]]);
   });
 
   it("waits for an answer that has not started yet, and stops it then", async () => {
@@ -318,6 +317,7 @@ describe("the run of an answer", () => {
     expect(told).toBeUndefined();
     await vi.advanceTimersByTimeAsync(200);
     expect(told).toBe(true);
+    expect(store.requestAnswerStop.mock.calls).toEqual(Array(3).fill([{ threadId: "t-1", answer: "m-2" }]));
   });
 
   it.each<[string, () => Promise<never>]>([
@@ -356,7 +356,7 @@ describe("the run of an answer", () => {
       send("done", {});
     });
     await answer.ended;
-    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "done" }));
+    expect(texts()).toEqual([["done", "All of it"]]);
   });
 
   it("goes on when one renewal fails", async () => {

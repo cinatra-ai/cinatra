@@ -92,6 +92,11 @@ function held(text: string) {
   return { producer, release, asked: () => asked };
 }
 
+/** The events that a page got, in their order. */
+const typesOf = (body: string) => [...body.matchAll(/"type":"([A-Z_]+)"/g)].map(([, type]) => type);
+/** Those of an answer with one text that came to a good end, or was stopped. */
+const WHOLE = ["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"];
+
 const turns = async (threadId: string) =>
   (await db.query(
     `SELECT run_id, status, end_reason, content->>'content' AS text FROM ${TURNS} WHERE thread_id = $1 ORDER BY created_at, id`,
@@ -419,12 +424,12 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     answer.release();
     const page = (await ask(threadId, answer.producer, "m-1")).text();
     await vi.waitFor(() => expect(told).toHaveBeenCalledWith(expect.stringMatching(/was not written/), "not now"), { timeout: 5_000 });
-    expect(await requestAnswerStop({ threadId, answer: "m-1" })).toMatchObject({ running: true });
+    const [{ run_id: runId }] = await turns(threadId);
+    expect(await requestAnswerStop({ threadId, answer: "m-1" })).toEqual({ runId, running: true });
     await db.query(`DROP TRIGGER refuse ON ${TURNS}`);
     told.mockRestore();
-    const seen = await page;
-    expect([seen.includes("RUN_ERROR"), seen.includes("RUN_FINISHED")]).toEqual([false, true]);
-    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped", text: "All of it" }]);
+    expect(typesOf(await page)).toEqual(WHOLE);
+    expect(await turns(threadId)).toEqual([{ run_id: runId, status: "completed", end_reason: "stopped", text: "All of it" }]);
   });
 
   it("tells a second reader that the answer was closed when its log has no end", async () => {
@@ -446,27 +451,28 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
   it("stops at once, keeps the text so far, and takes the next question, although its assistant does not obey", async () => {
     const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
     const threadId = await conversation();
-    let say: Parameters<Producer>[0] = () => {};
+    let say: Parameters<Producer>[0] | null = null;
     const one = await ask(threadId, async (send) => {
-      say = send;
       send("text", { content: "Half an answer" });
+      say = send;
       await new Promise(() => {});
     }, "m-1");
+    await expect.poll(() => say, { interval: 10 }).not.toBe(null);
     const from = Date.now();
     expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
-    say("text", { content: " and more" });
+    say!("text", { content: " and more" });
     const seen = await one.text();
     expect(Date.now() - from).toBeLessThan(900);
-    expect(seen).toContain("RUN_FINISHED");
+    expect(typesOf(seen)).toEqual(WHOLE);
     expect(seen).not.toContain("and more");
     const second = held("The second answer");
     second.release();
-    expect(await (await ask(threadId, second.producer, "m-2")).text()).toContain("The second answer");
+    expect(typesOf(await (await ask(threadId, second.producer, "m-2")).text())).toEqual(WHOLE);
     // A second "Stop" for the first answer does not reach the second one.
     expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
-    expect(await turns(threadId)).toMatchObject([
-      { status: "completed", end_reason: "stopped", text: "Half an answer" },
-      { status: "completed", end_reason: "done", text: "The second answer" },
+    expect(await turns(threadId)).toEqual([
+      { run_id: expect.any(String), status: "completed", end_reason: "stopped", text: "Half an answer" },
+      { run_id: expect.any(String), status: "completed", end_reason: "done", text: "The second answer" },
     ]);
   });
 
@@ -493,14 +499,17 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
 
   it("stops an answer that runs on another server than the request", async () => {
     const threadId = await conversation();
-    const one = await ask(threadId, held("Half an answer").producer, "m-1");
+    const answer = held("Half an answer");
+    const one = await ask(threadId, answer.producer, "m-1");
+    await expect.poll(answer.asked, { interval: 10 }).toBe(1);
     // What the request does on a server without this answer: it writes the row only.
     const { requestAnswerStop } = await import("@/lib/assistant-answer-store");
     const from = Date.now();
-    await requestAnswerStop({ threadId, answer: "m-1" });
-    expect(await one.text()).toContain("RUN_FINISHED");
+    const [{ run_id: runId }] = await turns(threadId);
+    expect(await requestAnswerStop({ threadId, answer: "m-1" })).toEqual({ runId, running: true });
+    expect(typesOf(await one.text())).toEqual(WHOLE);
     expect(Date.now() - from).toBeLessThan(2_500);
-    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped", text: "Half an answer" }]);
+    expect(await turns(threadId)).toEqual([{ run_id: runId, status: "completed", end_reason: "stopped", text: "Half an answer" }]);
   });
 
   it("lets a running tool end after Stop, and starts no further one", async () => {
@@ -510,11 +519,13 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     let release = (): void => {};
     const working = new Promise<void>((resolve) => { release = resolve; });
     let worked = Promise.resolve();
+    let runs = false;
     const answer = await startAnswer({
       threadId, checked: MINE, askedBy: "u-1", assistantUserId: null, messageId: "m-1", promptMessageId: "p-1",
       produce: (_send, _signal, _identity, beforeTool) => {
         worked = (async () => {
           await beforeTool();
+          runs = true;
           await working;
           did.push("the running tool");
           await beforeTool().then(() => did.push("a further tool"), () => {});
@@ -523,7 +534,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       },
     });
     if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
-    await delay(100);
+    await expect.poll(() => runs, { interval: 10 }).toBe(true);
     await stopAnswer({ threadId, answer: answer.runId });
     await answer.ended;
     expect(did).toEqual([]);
@@ -540,8 +551,8 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     await delay(700);
     const one = await ask(threadId, held("Half an answer").producer, "m-1");
     expect(await stopping).toBe(true);
-    expect(await one.text()).toContain("RUN_FINISHED");
-    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped" }]);
+    expect(typesOf(await one.text())).toEqual(WHOLE);
+    expect(await turns(threadId)).toEqual([{ run_id: expect.any(String), status: "completed", end_reason: "stopped", text: "Half an answer" }]);
   });
 
   it("does not stop another answer because of a request that waits, and forgets the request after its wait", async () => {
@@ -550,14 +561,15 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     const stopping = stopAnswer({ threadId, answer: "m-1", waitMs: 1_500 });
     // The person tried again: that is a message of its own.
     for (const messageId of ["m-2", "m-1"]) {
-      const answer = held("The whole answer");
+      const answer = held(`The whole answer of ${messageId}`);
       const reading = await ask(threadId, answer.producer, messageId);
       if (messageId === "m-2") expect(await stopping).toBe(false);
       else await delay(1_300);
       answer.release();
-      expect(await reading.text()).toContain("The whole answer");
+      expect(typesOf(await reading.text())).toEqual(WHOLE);
     }
-    expect(await turns(threadId)).toMatchObject([{ end_reason: "done" }, { end_reason: "done" }]);
+    expect(await turns(threadId)).toEqual(["m-2", "m-1"].map((messageId) => (
+      { run_id: expect.any(String), status: "completed", end_reason: "done", text: `The whole answer of ${messageId}` })));
   });
 
   it("tells a second reader that the server of the answer is gone, before anybody asks something else", async () => {

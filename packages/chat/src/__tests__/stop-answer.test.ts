@@ -15,6 +15,14 @@ const fetchStub = vi.fn(async (_url: string, _init: RequestInit) => {
 type Messages = Parameters<Parameters<Parameters<typeof stopAnswers>[2]>[0]>[0];
 /** The messages of the page. */
 let page: Messages;
+const UNCHANGED: Messages = [
+  { id: "m-1", role: "assistant", content: "Half of m-1" },
+  { id: "m-2", role: "assistant", content: "Half of m-2" },
+];
+const NOT_STOPPED: Messages = [
+  { id: "m-1", role: "assistant", content: "Half of m-1" },
+  { id: "m-2", role: "assistant", content: "Half of m-2", error: "The answer could not be stopped. Reload the page and try again." },
+];
 
 async function stop(threadId: string | null, messageIds: string[], transport?: Parameters<typeof stopAnswers>[3]): Promise<number> {
   expect(stopAnswers, "the request exists").toBeTypeOf("function");
@@ -29,7 +37,7 @@ describe("the request behind Stop", () => {
     vi.stubGlobal("fetch", fetchStub);
     fetchStub.mockClear();
     replies.length = 0;
-    page = ["m-1", "m-2"].map((id) => ({ id, role: "assistant", content: `Half of ${id}` }));
+    page = UNCHANGED;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -39,18 +47,18 @@ describe("the request behind Stop", () => {
 
   it("names each answer by its message, and outlives the page", async () => {
     expect(await stop("t 1", ["m-2", "m-3"])).toBe(2);
-    const [url, init] = fetchStub.mock.calls[0];
-    expect(url).toBe("/api/assistants/threads/t%201/stop");
-    expect(init).toMatchObject({ method: "POST", credentials: "include", keepalive: true });
-    expect(fetchStub.mock.calls.map(([, { body }]) => JSON.parse(String(body)))).toEqual([{ answer: "m-2" }, { answer: "m-3" }]);
+    expect(fetchStub.mock.calls).toEqual(["m-2", "m-3"].map((answer) => ["/api/assistants/threads/t%201/stop", {
+      method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", keepalive: true, body: JSON.stringify({ answer }),
+    }]));
   });
 
   it("signs the request of a window on a public site, each time anew and without the cookie", async () => {
     let token = 0;
     replies.push(503, 204);
     await stop("t-1", ["m-2"], { authHeaders: () => ({ "X-Proof": `p${(token += 1)}` }), credentialsMode: "omit" });
-    expect(fetchStub.mock.calls.map(([, init]) => [init.credentials, (init.headers as Record<string, string>)["X-Proof"]]))
-      .toEqual([["omit", "p1"], ["omit", "p2"]]);
+    expect(fetchStub.mock.calls).toEqual(["p1", "p2"].map((proof) => ["/api/assistants/threads/t-1/stop", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Proof": proof }, credentials: "omit", keepalive: true, body: JSON.stringify({ answer: "m-2" }),
+    }]));
   });
 
   it("asks again after a failure, but not after a clear no", async () => {
@@ -61,21 +69,18 @@ describe("the request behind Stop", () => {
       replies.push(no);
       expect(await stop("t-1", ["m-2"]), String(no)).toBe(1);
     }
-    expect(page.some(({ error }) => error)).toBe(false);
+    expect(page).toEqual(UNCHANGED);
   });
 
   it("asks again when its keys have just ended, and after the third time the answer says that it goes on", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     replies.push(401, 401, 204);
     expect(await stop("t-1", ["m-2"])).toBe(3);
-    expect(page.some(({ error }) => error)).toBe(false);
+    expect(page).toEqual(UNCHANGED);
     fetchStub.mockClear();
     replies.push(401, 503, 401, 401);
     expect(await stop("t-1", ["m-2"])).toBe(4);
-    expect(page).toEqual([
-      { id: "m-1", role: "assistant", content: "Half of m-1" },
-      { id: "m-2", role: "assistant", content: "Half of m-2", error: "The answer could not be stopped. Reload the page and try again." },
-    ]);
+    expect(page).toEqual(NOT_STOPPED);
   });
 
   it("asks again when a try gets no reply", async () => {
@@ -92,8 +97,8 @@ describe("the request behind Stop", () => {
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     replies.push(...Array<number>(40).fill(503));
     expect(await stop("t-1", ["m-2"])).toBe(30);
-    expect(said).toHaveBeenCalledOnce();
-    expect(page.map(({ error }) => Boolean(error))).toEqual([false, true]);
+    expect(said.mock.calls).toEqual([["[chat] the server could not be told to stop an answer"]]);
+    expect(page).toEqual(NOT_STOPPED);
     fetchStub.mockClear();
     expect(await stop(null, ["m-2"])).toBe(0);
   });

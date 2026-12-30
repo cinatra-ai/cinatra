@@ -263,10 +263,18 @@ describe.each(SURFACES)("conversation column on %s (#2683)", (surface) => {
     vi.stubGlobal("fetch", asked);
     fireEvent.click(running.container.querySelector('button[aria-label="Stop generating"]')!);
     const stops = asked.mock.calls.filter(([url]) => String(url).endsWith("/stop"));
+    // The name that the page gave to the answer when it asked.
+    const question = running.stream!.calls
+      .map(({ init }) => JSON.parse(String(init.body ?? "{}")) as { answer?: { messageId: string } }).find(({ answer }) => answer);
     vi.unstubAllGlobals();
-    expect(stops).toHaveLength(1);
-    expect(String(stops[0][0])).toBe(`/api/assistants/threads/${FIXTURE_THREAD_ID}/stop`);
-    expect(stops[0][1]).toMatchObject({ credentials: "omit", headers: { "X-Cinatra-Widget-User-Token": "cwu_user" } });
+    expect(stops).toEqual([[`/api/assistants/threads/${FIXTURE_THREAD_ID}/stop`, {
+      method: "POST", credentials: "omit", keepalive: true,
+      headers: {
+        Authorization: "Bearer cit_site", "Content-Type": "application/json", "X-Cinatra-Widget-Assistant": "wordpress",
+        "X-Cinatra-Widget-Origin": "https://blog.example.com", "X-Cinatra-Widget-User-Token": "cwu_user",
+      },
+      body: JSON.stringify({ answer: question!.answer!.messageId }),
+    }]]);
   });
 
   it("7 — the composer is the multi-line editor, not a single-line input", async () => {
