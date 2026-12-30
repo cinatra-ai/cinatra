@@ -1,4 +1,4 @@
-// cinatra#7703: the check for a submitted package finds tokens, install scripts and machine code.
+// cinatra#7703: the check for a submitted package finds tokens, keys, install scripts and machine code.
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { RULE_DAYS, ScannerError } from "../../../packages/extensions/check/src/conformance-rules.mjs";
@@ -13,7 +13,7 @@ const file = (path, content) => ({ path, bytes: Buffer.from(content) });
 const scan = async (path, content) => (await checkSubmissionFiles([file(path, content)])).findings;
 const script = (path, name) => ({ rule: "install.lifecycle-script", file: path, severity: "error", detail: `Remove scripts.${name}: a package runs nothing when it is installed.` });
 const machine = (path) => ({ rule: "install.machine-code", file: path, severity: "error", detail: "Remove native build files and compiled programs from the package." });
-const secret = (path, line) => ({ rule: "secrets.key-in-package", file: path, line, severity: "error", detail: "Remove the token from the package and make it invalid where it was issued." });
+const secret = (path, line) => ({ rule: "secrets.key-in-package", file: path, line, severity: "error", detail: "Remove the token or key from the package and make it invalid where it was issued." });
 // Made-up values, put together here so that no file of this repository holds one.
 const token = (mark = "") => ["gh", "p_", (mark + "a8Zq1R".repeat(6)).slice(0, 36)].join("");
 const NPM_LINE = `${["_auth", "Token"].join("")}=`;
@@ -132,7 +132,6 @@ describe("tokens", () => {
   it.each([
     ["a token that is cut short", token().slice(0, 20)],
     // Stated limits.
-    ["a private key block", ["BEGIN", "END"].map((word) => `${"-".repeat(5)}${word} ${["PRIVATE", "KEY"].join(" ")}${"-".repeat(5)}`).join(`\n${"MIIEvAIB".repeat(16)}\n`)],
     ...["https", "postgres"].map((scheme) => [`a password in an address, for ${scheme}`, [scheme, "://", "reader", ":", "q7Bz93Lw", "@", "db.made-up.net/x"].join("")]),
   ])("says nothing of %s", async (_what, text) => {
     expect(await scan("src/a.ts", text)).toEqual([]);
@@ -177,6 +176,81 @@ describe("tokens", () => {
   it.each([["two byte order marks", "\ufeff\ufeff"], ["one where the second part begins", `${"x\n".repeat(32 * 1024 + 1)}\ufeff`]])("reads a marked token whole behind %s, so it is not reported", async (_what, before) => {
     // The mark of the example ends with the last sign of the token.
     expect(await scan("README.md", `${before}${token().slice(0, -4)}fake`)).toEqual([]);
+  });
+});
+
+/** The lines of a private key block of a type: the opening words, header lines, a body of `size` made-up signs, the closing words. */
+const keyBlock = (type = "PRIVATE KEY", headers = [], size = 160) => {
+  const words = (word) => ["-".repeat(5), word, " ", type, "-".repeat(5)].join("");
+  return [words("BEGIN"), ...headers, ...("MIIEb9+/k7Q2".repeat(size).slice(0, size).match(/.{1,64}/g) ?? []), words("END")];
+};
+const ENCRYPTED = keyBlock("RSA PRIVATE KEY", ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0A1B2C3D4E5F60718293A4B5C6D7E8F9", ""]);
+const PGP = keyBlock("PGP PRIVATE KEY BLOCK", ["Version: Made Up 1.0", "Comment: https://example.com", ""]).toSpliced(-1, 0, "=aB3+");
+const [FIRST, ...REST] = keyBlock();
+const LAST = REST.at(-1);
+
+describe("private key blocks", () => {
+  it.each([
+    ...["PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY", "OPENSSH PRIVATE KEY", "RSA-PSS PRIVATE KEY", "X9.42 DH PRIVATE KEY"].map((type) => [`a block of the type ${type}`, keyBlock(type)]),
+    ["an encrypted key with its headers", ENCRYPTED],
+    ["a PGP key with its headers and its check sum", PGP],
+    ["an indented block", ENCRYPTED.map((line) => `    \t${line}  `)],
+    ["a block with blank lines between all its lines", ENCRYPTED.flatMap((line) => [line, "", " "])],
+    ["a block in a text of code", [`const key = \`${FIRST}`, ...REST.slice(0, -1), `${LAST}\`;`]],
+    ["a body of 40 signs on two lines", [FIRST, "k7Q2".repeat(5), `${"k7Q2".repeat(4)}ab==`, LAST]],
+  ])("reports %s, where it begins", async (_what, lines) => {
+    for (const end of ["\n", "\r\n", "\r", "\u2028"]) {
+      expect(await scan("a.txt", ["made up", ...lines, "made up"].join(end))).toEqual([secret("a.txt", 2)]);
+      expect(await scan("a.txt", lines.join(end))).toEqual([secret("a.txt", 1)]);
+    }
+  });
+
+  it.each([
+    ["the opening words alone", [FIRST]],
+    ["a block without a body", [FIRST, LAST]],
+    ["a block with dots in place of the body", [FIRST, "...", LAST]],
+    ["a block with words in place of the body", [FIRST, "PASTE YOUR KEY HERE", LAST]],
+    ["a body of 39 signs", [FIRST, "k7Q2".repeat(5), "k7Q2".repeat(5).slice(1), LAST]],
+    ["a body with a line of other text", [FIRST, REST[0], "made up", ...REST.slice(1)]],
+    ["a header behind the body", [FIRST, REST[0], "Comment: made up", LAST]],
+    ["a block that ends with the words of another type", [...ENCRYPTED.slice(0, -1), LAST]],
+    ["words behind the opening words on their line", [`${FIRST} made up`, ...REST]],
+    ["a public key", keyBlock("PUBLIC KEY")],
+    ["a certificate", keyBlock("CERTIFICATE")],
+    ["encoded text behind an empty block", [FIRST, LAST, REST[0], LAST]],
+  ])("says nothing of %s", async (_what, lines) => {
+    expect(await scan("a.txt", lines.join("\n"))).toEqual([]);
+  });
+
+  it.each([
+    ["without its closing words", keyBlock().slice(0, -1).join("\n")],
+    ["in one text with written line ends", JSON.stringify({ key: keyBlock().join("\n") })],
+    ["in a list of texts", JSON.stringify(keyBlock(), null, 2)],
+    ["in a comment", keyBlock().map((line) => `# ${line}`).join("\n")],
+    ["in a patch", keyBlock().map((line) => `+${line}`).join("\n")],
+  ])("are not read %s: a stated limit", async (_what, text) => {
+    expect(await scan("a.txt", text)).toEqual([]);
+  });
+
+  it("are reported each on its line, beside a token and behind a block that has no end, in a README and in a test file, also when they are marked as an example", async () => {
+    const marked = keyBlock("PRIVATE KEY", ["Comment: example"]);
+    const text = [token(), ...marked, FIRST, ...ENCRYPTED].join("\n");
+    for (const path of ["a.txt", "README.md", "src/a.test.ts"]) {
+      expect(await scan(path, text)).toEqual([secret(path, 1), secret(path, 2), secret(path, marked.length + 3)]);
+    }
+  });
+
+  it("are reported on their line when they are longer than a part of a file, or go over the place where two parts meet", async () => {
+    expect(await scan("a.txt", keyBlock("PRIVATE KEY", [], 200_000).join("\n"))).toEqual([secret("a.txt", 1)]);
+    expect(await scan("a.txt", ["x\n".repeat(32 * 1024 - 50), ...ENCRYPTED].join("\n"))).toEqual([secret("a.txt", 32 * 1024 - 48)]);
+  });
+
+  it("are reported up to 1,000 in all files, the tokens among them", async () => {
+    const lines = keyBlock("PRIVATE KEY", [], 40);
+    const keys = `${lines.join("\n")}\n`.repeat(600);
+    const { findings } = await checkSubmissionFiles([file("a.txt", keys + token()), file("b.txt", `${token()}\n${keys}`)]);
+    const at = (count, from) => Array.from({ length: count }, (_, n) => from + n * lines.length);
+    expect(findings).toEqual([...at(600, 1).concat(600 * lines.length + 1).map((line) => secret("a.txt", line)), ...[1, ...at(398, 2)].map((line) => secret("b.txt", line))]);
   });
 });
 
@@ -266,5 +340,5 @@ it.each([["the content", "a.txt"], ["the path", ".npmrc"]])("ends with an error 
     return { messages: [] };
   };
   expect(await withDetector(fails, () => checkSubmissionFiles([file("a.txt", WORD)]).then(() => null, (reason) => `${reason.stack} ${Reflect.ownKeys(reason).sort()}`)))
-    .toMatch(/^Error: the search for tokens failed in entry 1 of the file list; the check fails closed\.\n(?![^]*kumquat)[^]* message,stack$/);
+    .toMatch(/^Error: the search for tokens and keys failed in entry 1 of the file list; the check fails closed\.\n(?![^]*kumquat)[^]* message,stack$/);
 });
