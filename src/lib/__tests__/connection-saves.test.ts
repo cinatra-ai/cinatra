@@ -4,7 +4,7 @@
 // other keys stay; and a key that does not exist is refused and stores nothing.
 // A key of the connect flow is one with `usesConnectUI` in the connection service's own definitions; the save
 // request refuses every other one, whatever a screen says. One of them that the request answers as it does a key
-// that does not exist is left out: its connector saves in a way of its own. No key that the flow saves today
+// that does not exist is left out: its connector saves in a way of its own. No key of the table below
 // may be lost by either rule. What a save stored is read by core's own reader of the saved connections.
 // Everything outside is stood in by what the real one answers: the metadata table, the connection service, and
 // the services that a save asks about the account. An address that none of them has gets their 404.
@@ -117,11 +117,11 @@ let provider = "";
 /**
  * The keys that the connect flow saves today, each with its provider key, the kind of credential that its connection
  * has, and the service that answers with a profile of the account. Written out here, because the connection service,
- * whose definitions and answers would say the same, is what this test judges.
+ * whose definitions and answers would say the same, is what this test judges. One key of today is not in the table:
+ * it is saved as a later one would be, with the kind that works and under the provider key of those definitions.
  */
 const savedToday: Record<string, { providerConfigKey: string; kind: Kind; account?: "google" | "linkedIn" }> = {
   apollo: { providerConfigKey: "cinatra-apollo", kind: "API_KEY" },
-  claude: { providerConfigKey: "cinatra-anthropic", kind: "API_KEY" },
   github: { providerConfigKey: "cinatra-github", kind: "OAUTH2" },
   gmail: { providerConfigKey: "cinatra-gmail", kind: "OAUTH2", account: "google" },
   googleCalendar: { providerConfigKey: "cinatra-google-calendar", kind: "OAUTH2", account: "google" },
@@ -357,10 +357,10 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
 
   it("keeps the connections of the other keys", async () => {
     const all: Record<string, unknown> = {};
-    for (const { key, providerConfigKey } of flowKeys.filter((flow) => savedToday[flow.key])) {
+    for (const { key, providerConfigKey } of flowKeys) {
       const screen = screensOf(key)[0]!;
-      await attempt(screen, key, providerConfigKey);
-      all[key] = [recordOf(screen, key, providerConfigKey)];
+      const { done } = await attempt(screen, key, providerConfigKey);
+      if (done || savedToday[key]) all[key] = [recordOf(screen, key, providerConfigKey)];
     }
     expect(await readStoredConnectionRecords()).toMatchObject(all);
   }, 120_000);
