@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { changesRecord, check, declared, isLoadedByNext, readBase, scan, testOnly } from "../unused-code-ratchet.mjs";
+import {
+  changesRecord, check, declared, isLoadedByNext, passedOnApart, readBase, scan, testOnly,
+} from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
   new URL("../unused-code-ratchet.baseline.json", import.meta.url), "utf8",
@@ -979,8 +981,8 @@ test("the types beside a JavaScript file are not named, an unused export of the 
   }
 }, 120_000);
 
-// What the check does not read yet: `State` and `helper` have a use inside their own file, and the entry file imports
-// `carried` before it exports it. No other file imports one of them.
+// What the check does not read: `State` and `helper` have a use inside their own file. No other file imports one of
+// them. The entry file imports `carried` before it exports it: knip names that in no run, so the form itself is refused.
 test("a new export that only its own file uses is not named, the one beside it is", () => {
   const project = withPackage("tools", 'export * from "./lib.ts";\n');
   try {
@@ -992,7 +994,8 @@ test("a new export that only its own file uses is not named, the one beside it i
       'import { carried } from "./carried.ts";\nexport * from "./lib.ts";\nexport { carried };\n');
     const result = project.main();
     expect(result.stderr).toContain(`New unused ${JSON.stringify(["exports", "packages/tools/src/lib.ts", "fresh"])}`);
-    expect(result.stderr).not.toMatch(/"(State|helper|carried)"/);
+    expect(result.stderr).not.toMatch(/"(State|helper)"|New unused [^\n]*"carried"/);
+    expect(result.stderr).toContain(`New export ${JSON.stringify(["packages/tools/src/index.ts", "carried"])} apart from its import.`);
     expect(result.status).toBe(1);
   } finally {
     project.remove();
@@ -1058,6 +1061,96 @@ test("an export of an SDK package that core does not use is accepted: an extensi
   try {
     project.asBase();
     project.write("packages/sdk-ui/src/lib.ts", `${lib}export function fresh() {}\n`);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+// cinatra#7808: knip reports no name that an entry file imports and then exports in a statement of its own.
+test.each([
+  ["a name", 'import { a } from "./x.ts";\nexport { a };\n', ["a"]],
+  ["a name under another one, at either end", 'import { a as b } from "./x.ts";\nexport { b as c };\n', ["c"]],
+  ["a default import", 'import a from "./x.ts";\nexport { a };\n', ["a"]],
+  ["a whole module", 'import * as all from "./x.ts";\nexport { all };\n', ["all"]],
+  ["a type", 'import type { T } from "./x.ts";\nexport type { T };\n', ["T"]],
+  ["an export above its import", 'export { a as default };\nimport { a } from "./x.ts";\n', ["default"]],
+  ["one statement with from", 'export { a } from "./x.ts";\nexport * as all from "./y.ts";\n', []],
+  ["a name the file declares itself", 'import { a } from "./x.ts";\nconst b = a;\nexport { b };\n', []],
+  ["an import that nothing exports", 'import "./x.ts";\nimport { a } from "./y.ts";\na();\n', []],
+])("an export apart from its import is read: %s", (_, text, names) => {
+  expect([...passedOnApart("src/example.ts", text)]).toEqual(names);
+});
+
+const onBase = 'export { first } from "./lib.ts";\nimport { second } from "./lib.ts";\nexport { second };\n';
+const addedApart = 'import { fresh } from "./lib.ts";\nexport { fresh };\n';
+const productionUses = 'import { first, fresh } from "@cinatra-ai/tools";\nfirst();\nfresh();\n';
+
+test("a core entry file may not export an imported name apart from its import, unless it did on the base", () => {
+  const project = withPackage("tools", onBase);
+  const [index, other] = ["packages/tools/src/index.ts", "packages/tools/src/other.ts"];
+  const refused = (file, name) => `New export ${JSON.stringify([file, name])} apart from its import.`;
+  try {
+    project.asBase();
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+    project.write("packages/tools/src/lib.ts", `${lib}export function fresh() {}\n`);
+    project.write("src/main.ts", productionUses);
+    // Refused though production uses it: with no from, the check could not tell.
+    project.write(index, `${onBase}${addedApart}`);
+    const added = project.main();
+    expect(added.stderr).toContain(refused(index, "fresh"));
+    expect(added.stderr).not.toContain('"second"');
+    expect(added.status).toBe(1);
+    project.write(index, `${onBase}export { fresh } from "./lib.ts";\n`);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+    // Each file that package.json names is an entry, a new one too: here production reaches the name by its sub-path.
+    project.write(other, 'import { first as one } from "./lib.ts";\nexport { one };\n');
+    project.write("src/main.ts", `${productionUses}import { one } from "@cinatra-ai/tools/other";\none();\n`);
+    const subPath = project.main();
+    expect(subPath.stderr).toContain(refused(other, "one"));
+    expect(subPath.status).toBe(1);
+    project.write("src/main.ts", productionUses);
+    // A file that is no entry is read by knip as before.
+    project.write(other, "export {};\n");
+    project.write("packages/tools/src/more.ts", "export const more = 1;\n");
+    project.write("packages/tools/src/lib.ts", `${lib}export function fresh() {}\nimport { more } from "./more.ts";\nexport { more };\n`);
+    project.write(index, `${onBase}export { fresh, more } from "./lib.ts";\n`);
+    project.write("src/main.ts", `${productionUses}import { more } from "@cinatra-ai/tools";\nconsole.log(more);\n`);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+  } finally {
+    project.remove();
+  }
+}, 240_000);
+
+// knip.json may take files out of a list of entries with a pattern that starts with `!`; the list is read as a whole.
+test("a file that a later entry pattern takes out again is no entry", () => {
+  const project = withPackage("tools", 'export { first } from "./lib.ts";\n', ["src/**/*.ts!", "!src/internal/**!"]);
+  const apart = 'import { second } from "../lib.ts";\nexport { second };\n';
+  try {
+    project.write("packages/tools/src/internal/inner.ts", "export {};\n");
+    project.write("src/main.ts",
+      'import { first } from "@cinatra-ai/tools";\nimport "../packages/tools/src/internal/inner.ts";\nfirst();\n');
+    project.asBase();
+    project.write("packages/tools/src/internal/inner.ts", apart);
+    project.write("src/main.ts",
+      'import { first } from "@cinatra-ai/tools";\nimport { second } from "../packages/tools/src/internal/inner.ts";\nfirst();\nsecond();\n');
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+    // A file that the first pattern adds and no later one takes out is an entry.
+    project.write("packages/tools/src/listed.ts", 'import { second } from "./lib.ts";\nexport { second };\n');
+    expect(project.main().stderr).toContain(
+      `New export ${JSON.stringify(["packages/tools/src/listed.ts", "second"])} apart from its import.`,
+    );
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+// Extensions import these packages and are not read, so their entry files stay outside.
+test("an entry file of a package outside core may export an imported name apart from its import", () => {
+  const project = withPackage("sdk-ui", 'export { first } from "./lib.ts";\n');
+  try {
+    project.asBase();
+    project.write("packages/sdk-ui/src/index.ts", `export { first } from "./lib.ts";\nimport { second } from "./lib.ts";\nexport { second };\n`);
     expect(project.main()).toMatchObject({ status: 0, stderr: "" });
   } finally {
     project.remove();
