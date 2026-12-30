@@ -46,7 +46,7 @@
  *   SUPABASE_DB_URL=postgres://postgres:postgres@127.0.0.1:5634/postgres \
  *     pnpm test:install-semantics
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import type { Actor } from "@cinatra-ai/extension-types";
@@ -604,6 +604,78 @@ describe.skipIf(!HAS_DB)("cinatra#2698 — reverse installs are refused", () => 
     });
     const rows = await canonicalStore.readInstalledExtensionsByPackageName(PKG);
     expect(() => resolver.assertNoWorkspaceSupersession(PKG, rows, ORG_ANCHOR)).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The dispatcher, the canonical store and the lifecycle primitive are the real
+// ones; the pipeline and the kind's handler are stand-ins that write what the
+// real ones write, or fail.
+describe.skipIf(!HAS_DB)("a registry install over an archived record that fails leaves the record as it was", () => {
+  const by = { actor: { source: "dispatcher", userId: "u-2698" }, reason: "fixture" } as const;
+  const edge = (packageName: string) => ({
+    packageName,
+    edgeType: "runtime" as const,
+    versionConstraint: { kind: "semver-range" as const, range: "^1.0.0" },
+    requirement: "optional" as const,
+  });
+  let ext: typeof import("@cinatra-ai/extensions");
+
+  beforeAll(async () => {
+    // The dispatcher loads the sign-in configuration, which does not start without a secret.
+    vi.stubEnv("BETTER_AUTH_SECRET", "x".repeat(32));
+    ext = await import("@cinatra-ai/extensions");
+  });
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+  afterEach(() => {
+    ext.setExtensionActivateHook(null);
+    ext.extensionRegistry._resetForTesting();
+  });
+
+  /** Registers a handler of the kind that refuses, or accepts, every package. */
+  function handlerThat(refuses: boolean) {
+    const run = async () => {
+      if (refuses) throw new Error("the handler refused");
+    };
+    ext.extensionRegistry.register({ typeId: "artifact", install: run, update: run } as never);
+  }
+
+  it.each([
+    ["install", "the pipeline does not finish", false, false],
+    ["install", "the handler refuses", true, true],
+    ["update", "the pipeline does not finish", false, false],
+    ["update", "the handler refuses", true, true],
+  ] as const)("%s: %s", async (op, _when, finalized, handlerRefuses) => {
+    const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+    await lifecycle.recordExtensionDependencies(id, [edge("@cinatra-ai/old-dep-2698")] as never, by);
+    await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+    const before = await canonicalStore.readInstalledExtensionById(id);
+    expect(before).toMatchObject({ status: "archived", version: "1.0.0", dependencies: [{ packageName: "@cinatra-ai/old-dep-2698" }] });
+
+    const seen: unknown[] = [];
+    ext.setExtensionActivateHook(async (packageName, _orgId, version) => {
+      seen.push((await rawRowById(id))?.status);
+      if (!finalized) return { activated: false, finalized: false, reason: "refused" };
+      await lifecycle.sourceSwitchExtension(id, source(packageName, version!) as never, { ...by, version });
+      await lifecycle.recordExtensionDependencies(id, [edge("@cinatra-ai/new-dep-2698")] as never, by);
+      return { activated: false, finalized: true };
+    });
+    handlerThat(handlerRefuses);
+
+    const outcome = await ext.extensionRegistry[op](
+      "artifact",
+      { registryUrl: "http://localhost:4873", packageName: PKG, version: "2.0.0" } as never,
+      platformAdmin,
+    ).catch((err: Error) => err);
+
+    // The attempt did take the record over, and it did fail.
+    expect(seen).toEqual(["active"]);
+    expect(String(outcome)).toMatch(finalized ? /the handler refused/ : /did not finalize/);
+    const after = await canonicalStore.readInstalledExtensionById(id);
+    expect({ ...after, updatedAt: null }).toEqual({ ...before, updatedAt: null });
+    expect(await rawRows(PKG)).toHaveLength(1);
   });
 });
 

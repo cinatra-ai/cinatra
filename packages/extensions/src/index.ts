@@ -730,13 +730,13 @@ type CanonicalInstallEnsure = {
    *  by the dispatcher to ROLL BACK a never-finalized placeholder row if the
    *  pipeline does not finalize, so nothing is left active-but-non-anchorable. */
   rowId: string | null;
-  /** True only when THIS call created a brand-new row (vs. reusing/retrying an
-   *  existing non-finalized one OR re-activating an archived row). A rollback on
-   *  pipeline failure deletes the row only when this call OWNS it (created it OR
-   *  retried a non-finalized one); it never deletes a healthy finalized row. */
+  /** True when THIS call owns the undo of the row: it created the row, retried a
+   *  non-finalized one, or took over an archived one. A rollback deletes a created
+   *  or retried row and archives a taken-over one again (`takeBack`); it never
+   *  deletes a healthy finalized row. */
   ownsRollback: boolean;
-  /** Set when a supplied install took over an ARCHIVED row: puts the row back as
-   *  it was, archived and with its own source. Runs instead of the deletion. */
+  /** Set when this call took over an ARCHIVED row: puts the row back as it was,
+   *  archived and with its own source. Runs instead of the deletion. */
   takeBack?: () => Promise<void>;
   /** The live row, as it stood, whose version an uploaded package replaces
    *  (cinatra#5567): a failure puts this version back, never removes the row. */
@@ -885,8 +885,9 @@ async function readRowsAndAnchorForUpdate(
 // `organization_id NULL`, `owner_id='__platform__'`), which is what gives the row
 // app-wide reach. Every existing caller passes no tuple and keeps the exact
 // actor-derived anchor. Cases:
-//   - archived row(s) only → restore (re-activate the exact archived row); NO
-//     pipeline (a restore never re-materializes). needsPipeline:false.
+//   - archived row(s) only → re-activate the exact archived row + RUN the
+//     pipeline against it. needsPipeline:true, ownsRollback:true, with a takeBack
+//     that archives the row again as it was.
 //   - a live row with PLACEHOLDER integrity (a fresh row from a prior call, or a
 //     broken/never-finalized prior attempt) → RE-RUN the pipeline against it.
 //     needsPipeline:true, ownsRollback:true.
@@ -1018,13 +1019,12 @@ async function syncCanonicalManifestInstall(
       // status. The activate path is idempotent + does not re-record a new
       // version's provenance (it re-runs the SRI-checked materialize against the
       // already-finalized digest + hot-activates).
-      let reactivatedArchivedRow: { id: string; source: unknown } | null = null;
+      const takenOver: InstalledExtension[] = [];
       // A supplied install carries its own bytes, so an archived row it takes over
       // names THEM from here on. With the old source left in place the pipeline
       // installed the old upload again, and a corrected package could never be
       // installed under the same name.
       const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
-      let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
         if (row.status === "archived") {
           if (suppliedSource) {
@@ -1034,17 +1034,16 @@ async function syncCanonicalManifestInstall(
               reason: "supplied install over an archived row",
               version: ref.version || undefined,
             });
-            takeBack = () => putArchivedRowBack(row, actor);
           }
           try {
             await transitionExtensionLifecycle(row.id, "activate", {
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
               reason: "dispatcher re-install",
             });
-            reactivatedArchivedRow = { id: row.id, source: row.source };
+            takenOver.push(row);
           } catch {
             /* locked / race — ignore */
-            await takeBack?.();
+            if (suppliedSource) await putArchivedRowBack(row, actor);
           }
         }
       }
@@ -1065,16 +1064,19 @@ async function syncCanonicalManifestInstall(
         return { needsPipeline: true, rowId: broken.id, ownsRollback: true };
       }
       // A restored archived row needs the activate hook to RE-REGISTER in-process
-      // (Finding 5 — archive torn down its registrations). ownsRollback:FALSE: a
-      // non-finalizing re-activate must NEVER delete a healthy prior install (it
-      // is restorable). Only a hot-loadable-module kind (connector) actually
-      // re-registers; for other kinds the dispatcher's KINDS_USING_ACTIVATE_HOOK
-      // gate skips the hook, so this is a harmless needsPipeline:true that no-ops.
-      if (reactivatedArchivedRow && takeBack) {
-        return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: true, takeBack };
-      }
-      if (reactivatedArchivedRow) {
-        return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: false };
+      // (Finding 5 — archive torn down its registrations). A failure must NEVER
+      // delete it (it is restorable) nor leave it live: takeBack archives it again
+      // as it was, whether the package came from the registry or was supplied.
+      const reactivated = takenOver.at(-1);
+      if (reactivated) {
+        return {
+          needsPipeline: true,
+          rowId: reactivated.id,
+          ownsRollback: true,
+          takeBack: async () => {
+            for (const row of takenOver) await putArchivedRowBack(row, actor);
+          },
+        };
       }
       // An UPDATE of a healthy (finalized, real-provenance) live row MUST re-run
       // the pipeline to materialize the NEW version (new digest), record its new
@@ -1241,14 +1243,14 @@ async function rollbackNonFinalizedCanonicalRow(
 }
 
 /** Undo a supplied install's take-over of an archived row: archived again, with
- *  the source, version and dependencies it held. */
+ *  the source, version and dependencies it held. A registry install uses it too. */
 async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
   const { readInstalledExtensionById } = await import("./canonical-store");
   const { recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
     await import("./lifecycle-primitive");
   const opts = {
     actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
-    reason: "undo of a supplied install over an archived row",
+    reason: "undo of an install over an archived row",
   };
   const now = await readInstalledExtensionById(row.id);
   if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
@@ -2149,8 +2151,8 @@ class ExtensionRegistryImpl {
       throw new Error(
         `${op} of ${ref.packageName} did NOT take — the new digest failed live activation ` +
           `(${result.reason ?? "unknown"}) and the install was durably rolled back to the ` +
-          `previous version, which is retained and remains active. Re-attempt the update once ` +
-          `the new version is fixed.`,
+          `previous version, which is retained and ${ensure.takeBack ? "archived again" : "remains active"}. ` +
+          `Re-attempt the ${op} once the new version is fixed.`,
       );
     }
 

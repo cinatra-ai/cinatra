@@ -387,6 +387,74 @@ describe("an upload over an archived row of the same package", () => {
   });
 });
 
+// The registry road reactivates the archived row too, so it owes the same undo.
+describe("a registry install over an archived row of the same package", () => {
+  const PACKAGE = "@acme/thing";
+  const archived = (): Row => ({
+    id: "iext_archived",
+    packageName: PACKAGE,
+    status: "archived",
+    ownerLevel: "organization",
+    ownerId: "org-1",
+    organizationId: "org-1",
+    version: "1.0.0",
+    source: { type: "verdaccio", packageName: PACKAGE, version: "1.0.0", integrity: "sha512-old", activeDigest: "old" },
+    dependencies: [{ packageName: "@acme/old-dep" }],
+  });
+  const newer = ref({ packageName: PACKAGE, version: "2.0.0" });
+  /** The host's pipeline: records the new version on the row, then answers. */
+  const pipelineAnswers = (answer: Record<string, unknown>) =>
+    fireExtensionActivate.mockImplementation(async (_pkg: string, _org: string | null, version: string) => {
+      if (answer.finalized === true) {
+        replaceRow("iext_archived", null, {
+          version,
+          source: { ...archived().source, version, integrity: "sha512-new", activeDigest: "new" },
+          dependencies: [],
+        });
+      }
+      return answer;
+    });
+
+  beforeEach(() => {
+    rows = [archived()];
+  });
+
+  it.each([
+    ["agent", "the pipeline refuses it", { finalized: false, activated: false }],
+    ["connector", "the pipeline refuses it", { finalized: false, activated: false }],
+    ["agent", "no pipeline is wired", { activated: false }],
+    ["connector", "no pipeline is wired", { activated: false }],
+    ["connector", "it does not start", { finalized: true, activated: false }],
+    ["connector", "the update is rolled back", { finalized: true, activated: false, rolledBack: true, rollbackComplete: true }],
+  ])("puts the row of an archived %s back as it was when %s", async (kind, _when, answer) => {
+    pipelineAnswers(answer);
+    extensionRegistry.register(makeHandler(kind));
+
+    const outcome = await extensionRegistry.install(kind, newer, actor).catch((err: Error) => err);
+
+    expect(rows).toEqual([archived()]);
+    expect(outcome).toBeInstanceOf(Error);
+    expect(String(outcome)).not.toContain("remains active");
+  });
+
+  it.each([
+    ["agent", "install"],
+    ["agent", "update"],
+    ["connector", "install"],
+    ["connector", "update"],
+  ] as const)("puts the row of an archived %s back as it was when its handler fails on %s", async (kind, op) => {
+    pipelineAnswers({ finalized: true, activated: true });
+    const handler = makeHandler(kind);
+    vi.mocked(handler[op]).mockRejectedValueOnce(new Error("not registered"));
+    extensionRegistry.register(handler);
+
+    const outcome = await extensionRegistry[op](kind, newer, actor).catch((err: Error) => err);
+
+    expect(rows).toEqual([archived()]);
+    expect(String(outcome)).toContain("not registered");
+  });
+});
+
 // cinatra#5567: the person confirmed that an uploaded package replaces the
 // installed version of it. The old row names the installed bytes until the new
 // ones are in, so every failure leaves the old version the installed one.
