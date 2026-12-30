@@ -195,6 +195,8 @@ describe("passwords and keys", () => {
     ["a web address whose password begins as the written one", address("ftps", "user", "passWq7z", "sub.made-up.net")],
     ["the address of a database, with four characters", address("mongodb", "reader", "Wq7z")],
     ["the address of a database that is found through its name", address("mongodb+srv", "reader", PASSWORD)],
+    ["the second of two addresses of a database with a blank between them", `${["postgres", "://localhost/app"].join("")} ${address("postgres", "reader", PASSWORD)}`],
+    ["the address of a database whose password holds the word password", address("postgres", "reader", "password123")],
   ])("reports the password in %s", async (_what, text) => {
     expect(await scan("src/a.ts", text)).toEqual([secret("src/a.ts", 1)]);
   });
@@ -203,6 +205,8 @@ describe("passwords and keys", () => {
     ["a long text without a known form", "u8nK5pXz9rBv7Lw3".repeat(20)],
     ["an address without a password", "https://sub.made-up.net/a?b=c@d"],
     ["an address whose password is a placeholder", address("postgres", "reader", "${DB_PASSWORD}")],
+    ["the address of a database whose whole password is the word password", address("postgres", "reader", "password")],
+    ["a web address whose password holds the word password", address("https", "reader", "password123", "sub.made-up.net")],
     ["a token that is cut short", token().slice(0, 20)],
     ...["https", "mongodb", "mongodb+srv", "mysql", "postgres", "postgresql"].map((scheme) => [`the way texts write an address with a login, for ${scheme}`, address(scheme, "user", "pass", "sub.made-up.net/a")]),
     // Stated limits of the detector.
@@ -212,6 +216,7 @@ describe("passwords and keys", () => {
     ["a web address with a password of three characters", address("https", "reader", "Wq7", "sub.made-up.net")],
     ...["%2D", ".", "!"].map((mark) => [`a web address whose password holds ${mark}`, address("https", "reader", `Wq7${mark}zKd4x`, "sub.made-up.net")]),
     ["the address of a database with a password of three characters", address("postgres", "reader", "Wq7")],
+    ...[["postgres", "localhost/app"], ["mongodb", "localhost/app"], ["mysql", "user:pass@localhost/app"]].map(([scheme, before]) => [`the second of two ${scheme} addresses without a blank between them`, JSON.stringify({ a: `${scheme}://${before}`, b: address(scheme, "reader", PASSWORD) })]),
   ])("says nothing of %s", async (_what, text) => {
     expect(await scan("src/a.ts", text)).toEqual([]);
   });
@@ -230,6 +235,17 @@ describe("passwords and keys", () => {
   it.each(["le", "be"])("reads UTF-16%s with a byte order mark", async (order) => {
     const bytes = Buffer.from(`\ufeff\n${token()}`, "utf16le");
     expect(await scan("a.txt", order === "le" ? bytes : bytes.swap16())).toEqual([secret("a.txt", 2)]);
+  });
+
+  it("counts from the first sign behind any number of byte order marks", async () => {
+    expect(await scan("a.txt", `\ufeff\ufeff${address("https", "user", "pass", "sub.made-up.net")}\n${token()}`)).toEqual([secret("a.txt", 2)]);
+  });
+
+  it("ends in good time for one very long value", async () => {
+    const line = `//registry.made-up.net/:${["_auth", "Token"].join("")}=${",:".repeat(200_000)}`;
+    const started = Date.now();
+    expect(await scan(".npmrc", line)).toEqual([secret(".npmrc", 1)]);
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   it("reads on behind a byte that is no UTF-8", async () => {
@@ -365,7 +381,7 @@ it("finds each of very many keys in good time, on its line", async () => {
 describe("values marked as an example", () => {
   it.each(["README.md", "docs/readme", "src/__tests__/data", "a.test.ts", "b.spec.js"])("are not reported in %s, and an unmarked one is", async (path) => {
     expect(await scan(path, [token("DuMMy"), token("7".repeat(8)), address("postgres", "reader", `fake${PASSWORD}`)].join("\n"))).toEqual([]);
-    expect(await scan(path, [`example: ${token()}`, address("postgres", "sample", PASSWORD, "db.example.net/x")].join("\n"))).toEqual([secret(path, 1), secret(path, 2)]);
+    expect(await scan(path, [`example: ${token()}`, address("postgres", "sample", PASSWORD, "db.example.net/x"), address("postgres", "sample@made-up.net", PASSWORD, "db.example.net/x")].join("\n"))).toEqual([secret(path, 1), secret(path, 2), secret(path, 3)]);
   });
 
   it.each(["src/a.ts", "openapi.spec.json", "tests/a.txt", "readme-builder.ts", "src/__tests__"])("are reported in %s, which is no README and no test file", async (path) => {
@@ -384,6 +400,7 @@ describe("the road", () => {
   it("is one of the two", async () => {
     const error = await checkSubmissionFiles(files, { road: "other" }).then(() => null, (reason) => reason);
     expect(error).toBeInstanceOf(ScannerError);
+    expect(sentenceOf(error)).toBe("the road is neither submission nor install; the check fails closed.");
   });
 });
 
@@ -418,11 +435,9 @@ describe("a path that holds a password or key itself", () => {
   it("is replaced by the number of its entry in every finding, and the path beside it is not", async () => {
     const files = [file("a.txt", token()), file(`${folder}/b.txt`, token()), file(`${folder}/binding.gyp`, "{}"), file(`${folder}/package.json`, '{"scripts":{"install":"run"}}')];
     const { findings } = await checkSubmissionFiles(files);
-    expect(findings.map((found) => [found.rule, found.file])).toEqual([
-      ["secrets.key-in-package", "(entry 2 of the file list)"],
-      ["install.machine-code", "(entry 3 of the file list)"],
-      ["install.lifecycle-script", "(entry 4 of the file list)"],
-      ["secrets.key-in-package", "a.txt"],
+    expect(findings).toEqual([
+      secret("(entry 2 of the file list)", 1), machine("(entry 3 of the file list)"),
+      script("(entry 4 of the file list)", "install"), secret("a.txt", 1),
     ]);
   });
   it("is replaced in an error, also when the value is marked as an example", async () => {
@@ -446,9 +461,7 @@ it.each([
   vi.doMock("@secretlint/core", () => ({ lintSource }));
   try {
     const error = await checkSubmissionFiles([file("a.txt", token())]).then(() => null, (reason) => reason);
-    expect(error?.message).toBe("the search for passwords and keys failed in entry 1 of the file list; the check fails closed.");
-    expect(error.cause).toBeUndefined();
-    expect(error.name).not.toContain(token());
+    expect(sentenceOf(error)).toBe("the search for passwords and keys failed in entry 1 of the file list; the check fails closed.");
   } finally {
     vi.doUnmock("@secretlint/core");
     vi.resetModules();

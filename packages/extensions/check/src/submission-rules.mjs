@@ -9,9 +9,11 @@
 //   two and a password of four or more letters, digits, hyphens and underscores;
 //   MongoDB, MySQL and PostgreSQL with a user name, and with a password of four or more
 //   characters without a slash that is not the user name. The rules pass over
-//   placeholders: a password that holds a variable or a word such as `password`, or is
-//   one character that repeats. The rule for web addresses also passes over a variable or such a word
-//   in the user name; this check passes over the password `pass` too. Two npm forms
+//   placeholders: a password that holds a variable or is one character that repeats. A
+//   word such as `password` counts as one anywhere in a web address's password, and in
+//   a database address only when it is the whole password. The rule for web addresses
+//   also passes over a variable or such a word in the user name; this check passes over
+//   the password `pass` there too. Two npm forms
 //   count only in files whose name ends in .npmrc, package.json or package-lock.json. A
 //   comment in a file switches nothing off. In a README or a test file a match that is
 //   marked as an example is not reported; in an address the password has to carry the
@@ -34,7 +36,11 @@
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
 //   program by the first bytes of the file, whatever it is called.
-// Nothing beyond these forms is found. Known and not read: a key block with characters
+// Nothing beyond these forms is found. Known and not read: the address of a database that
+// closely follows another one of the same kind without a blank between them, as in a JSON
+// text on one line, when the first is not reported (the detector takes up to 100
+// characters behind the slash of an address as a part of it, and up to 500 behind a
+// question mark), a key block with characters
 // that are written in another way (`&#10;`, `%0D%0A`, `<br>`, or a backslash that is
 // itself written as a number), one whose lines each stand in a command or a statement of
 // their own, one with other text before its body (the name of a line end as in PHP_EOL
@@ -134,12 +140,21 @@ async function search(path, text) {
 function decode(bytes) {
   const mark = bytes.length >= 2 ? bytes.readUInt16BE(0) : 0;
   // Not fatal: one stray byte must not leave the rest of a text unread.
-  return new TextDecoder(mark === 0xfffe ? "utf-16le" : mark === 0xfeff ? "utf-16be" : "utf-8").decode(bytes);
+  const text = new TextDecoder(mark === 0xfffe ? "utf-16le" : mark === 0xfeff ? "utf-16be" : "utf-8").decode(bytes);
+  // The decoder drops one byte order mark. The detector would drop a second one and count from behind it.
+  return text.replace(/^\ufeff+/, "");
 }
+
+/** The passwords of the addresses in a match: each stands behind `://` or `,`, a user name and `:`, up to an `@`. */
+const passwordsIn = (value) => value.split("://").flatMap((part, at) => part.split(/[/\s]/).flatMap((piece, first) => {
+  // Behind the last `@` of a piece no password ends. Without that rest each search below ends at the next `@`.
+  const text = at > 0 && first === 0 ? `,${piece}` : piece;
+  return [...text.slice(0, text.lastIndexOf("@") + 1).matchAll(/,[^:,]*:([^@]*)@/g)].map(([, password]) => password);
+}));
 
 /** Whether a match is marked as an example. In an address each password has to carry the mark. */
 function isExample(value) {
-  const passwords = [...value.matchAll(/(?::\/\/|,)[^:/\s,]*:([^@/\s]*)@/g)].map(([, password]) => password);
+  const passwords = passwordsIn(value);
   return (passwords.length ? passwords : [value]).every((text) => /example|dummy|fake|sample|placeholder|xxxx/i.test(text) || /(.)\1{7}/u.test(text));
 }
 const canHoldExamples = (path) => /^readme(?:\.|$)/i.test(posix.basename(path)) || (isTestFile(path) && CODE_FILE_RE.test(path)) || /(^|\/)__tests__\//.test(path);
