@@ -984,6 +984,7 @@ export async function saveChatThreadViaFetch(
   options?: { timeoutMs?: number },
 ): Promise<void> {
   const timeoutMs = options?.timeoutMs ?? CHAT_THREAD_SAVE_TIMEOUT_MS;
+  if (!mayWriteInto(thread.id)) throw new Error("saveChatThread: this thread's read was refused, nothing is saved into it");
   // A controller plus a cleared timer, not `AbortSignal.timeout`: the same
   // bound, in every runtime this bundle reaches, and with the timer provably
   // gone the moment the request settles rather than left to be collected.
@@ -1002,6 +1003,9 @@ export async function saveChatThreadViaFetch(
     if (!res.ok) {
       throw new Error(`saveChatThread: POST /api/assistants/threads returned ${res.status}`);
     }
+    // The thread is made: from here on a refused read counts for it as for any other.
+    startedHere.delete(thread.id);
+    refusedReads.delete(thread.id);
   } finally {
     clearTimeout(expire);
   }
@@ -1071,9 +1075,10 @@ export function saveChatThreadInOrder(
   return result;
 }
 
-/** The threads whose read was refused: nothing is sent into them (cinatra#7807). */
+/** The threads whose read was refused, and those a read found holding nothing yet (cinatra#7807). */
 const refusedReads = new Set<string>();
-/** The threads this page started itself: a read may find none before the first save lands. */
+const emptyReads = new Set<string>();
+/** The threads this page started whose first save has not landed: a read finds none of them yet. */
 const startedHere = new Set<string>();
 
 export function startedOnThisPage(threadId: string): string {
@@ -1081,16 +1086,34 @@ export function startedOnThisPage(threadId: string): string {
   return threadId;
 }
 
-/** True when this thread's read was refused. */
-export function mayNotSendInto(threadId: string | null): boolean {
-  return threadId !== null && refusedReads.has(threadId) && !startedHere.has(threadId);
+/**
+ * THE question every way of writing asks (send, resend after an edit, the save,
+ * the start of a turn): is this the chat the page was given, and may it still
+ * write into it. `onPageOf` is the chat the drawn messages belong to; a writer
+ * that carries its own thread leaves it out. A chat not yet made (null) may.
+ */
+export function mayWriteInto(threadId: string | null, onPageOf: string | null = threadId): boolean {
+  if (threadId !== onPageOf) return false;
+  return threadId === null || startedHere.has(threadId) || !refusedReads.has(threadId);
+}
+
+/** What the page loads for a read: the thread, or no messages for one that holds nothing yet. */
+export function loadableThread(threadId: string, thread: UiThread | null): UiThread | null {
+  return thread ?? (emptyReads.has(threadId) ? ({ id: threadId, messages: [] } as unknown as UiThread) : null);
 }
 
 export async function fetchThreadByIdViaFetch(threadId: string): Promise<Record<string, unknown> | null> {
+  // Asked before the request: an answer to a read that preceded the first save refuses nothing.
+  const unsaved = startedHere.has(threadId);
   const res = await fetch(`/api/assistants/threads/${threadId}`);
-  // A 404 that does not say the thread is merely empty is a refusal.
-  if (res.status === 404 && !(await res.json().catch(() => null))?.empty) refusedReads.add(threadId);
-  else if (res.ok || res.status === 404) refusedReads.delete(threadId);
+  if (res.ok || res.status === 404) {
+    // A 404 that does not say the thread is merely empty is a refusal.
+    const empty = res.status === 404 && !!(await res.json().catch(() => null))?.empty;
+    if (empty) emptyReads.add(threadId);
+    else emptyReads.delete(threadId);
+    if (res.status === 404 && !empty && !unsaved) refusedReads.add(threadId);
+    else refusedReads.delete(threadId);
+  }
   if (!res.ok) return null;
   return res.json() as Promise<Record<string, unknown> | null>;
 }

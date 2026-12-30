@@ -16,6 +16,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// A refused read is remembered for its thread. A read that succeeds forgets it, so
+// that no case here inherits another's (cinatra#7807).
+afterEach(async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
+  await fetchThreadById("t1");
+  vi.unstubAllGlobals();
+});
+
 describe("deriveThreadTitle", () => {
   it("collapses newlines and ellipsizes past 60 chars", () => {
     expect(deriveThreadTitle("hello\nworld")).toBe("hello world");
@@ -68,6 +76,17 @@ describe("fetch wrappers", () => {
     expect(calls[0].url).toBe("/api/assistants/threads");
     expect(calls[0].init?.method).toBe("POST");
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({ id: "t1", title: "T" });
+  });
+
+  it("saveChatThreadViaFetch posts nothing into a thread whose read was refused", async () => {
+    // red-first-expect: promise resolved
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST" ? new Response("{}") : new Response('{"error":"Not found"}', { status: 404 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await fetchThreadById("t-refused");
+    await expect(saveChatThreadViaFetch({ id: "t-refused" })).rejects.toThrow(/refused/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("saveChatThreadViaFetch REJECTS on a non-OK response", async () => {

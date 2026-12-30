@@ -62,7 +62,7 @@ import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-re
 import {
   saveChatThreadInOrder,
   fetchThreadList,
-  fetchThreadById, mayNotSendInto, startedOnThisPage,
+  fetchThreadById, mayWriteInto, loadableThread, startedOnThisPage,
   generateId,
   deriveThreadTitle,
   extractAgentName,
@@ -470,7 +470,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     void fetchThreadById(activeThreadId).then((thread) => {
       releaseHeldTranscript(); // cinatra#3062: the page's own read has answered — its own list is drawn from here on.
       noteThreadName(thread);
-      if (thread && activeThreadIdRef.current === activeThreadId) takeLoad(activeThreadId, thread);
+      const loaded = loadableThread(activeThreadId, thread);
+      if (loaded && activeThreadIdRef.current === activeThreadId) takeLoad(activeThreadId, loaded);
     });
   }, [activeThreadId, releaseHeldTranscript, startThreadNameRead, takeLoad]);
 
@@ -482,8 +483,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     const intervalId = window.setInterval(() => {
       const noteThreadName = startThreadNameRead(activeThreadId);
-      void fetchThreadById(activeThreadId).then((thread) => {
-        noteThreadName(thread); // a rename or a deletion by another writer reaches the crumb
+      void fetchThreadById(activeThreadId).then((read) => {
+        noteThreadName(read); // a rename or a deletion by another writer reaches the crumb
+        const thread = loadableThread(activeThreadId, read);
         if (!thread || activeThreadIdRef.current !== activeThreadId) return;
         // `of` too: a new chat and this thread again, before either is drawn, leave it without messages and without a load.
         if (loadedThreadIdRef.current !== activeThreadId || onPageRef.current.of !== activeThreadId) return takeLoad(activeThreadId, thread, true);
@@ -682,6 +684,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // there is no legacy fallback to retry over. Externals are webhook-polled
   // and never touch this dispatcher.
   async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, threadId = activeThreadIdRef.current) {
+    if (!mayWriteInto(threadId)) return;
     if (!threadId) {
       // Unreachable in practice: every caller dispatches inside an active
       // thread (sendMessage creates + pins the thread id before dispatch).
@@ -804,7 +807,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     if (!isSlackMode && hasActiveStream) return;
 
     // Until the opened conversation has loaded, the messages are those of another one: the text stays in the field.
-    if (onPage.of !== activeThreadId || mayNotSendInto(activeThreadId)) return;
+    if (!mayWriteInto(activeThreadId, onPage.of)) return;
 
     // Create thread if needed.
     let threadId = activeThreadId;
@@ -1137,7 +1140,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         streamingCount={streamingCount}
         isStreaming={isStreaming}
         // Not taken while the messages are those of another conversation: the edit field then keeps its text.
-        onEditAndResend={(id, content) => (onPage.of === activeThreadId ? void editAndResend(id, content) : false)}
+        onEditAndResend={(id, content) => (mayWriteInto(activeThreadId, onPage.of) ? void editAndResend(id, content) : false)}
         onActivateResource={(resourceType, resourceId) => void activateResource(resourceType, resourceId)}
         widgetRuntime={widgetRuntime}
         widgetSubmitRef={widgetSubmitRef}

@@ -67,6 +67,8 @@ vi.mock("../inline-agent-run-card", () => ({
 }));
 
 type Turn = { threadId: string; messages: unknown };
+/** Set: every read of one conversation is refused, as after a deletion elsewhere (cinatra#7807). */
+let deletedElsewhere = false;
 /** What the server has stored of the conversation. */
 let stored: unknown[] = [];
 /** Set: runs before a save is stored. */
@@ -122,7 +124,7 @@ const TOGETHER = { ...OUTSIDE, activeHandle: undefined, isBroadcast: true };
 const CINATRA = { shouldCallLlm: true, chatEndpoint: "/api/assistants/chat" };
 
 /** `together`: the layout in which several assistants take part. */
-async function mount(together = false, initialThreadId = THREAD) {
+async function mount(together = false, initialThreadId: string | null = THREAD) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     const json = (value: unknown) => new Response(JSON.stringify(value));
@@ -133,6 +135,7 @@ async function mount(together = false, initialThreadId = THREAD) {
       return json({});
     }
     if (path === "/api/assistants/threads") return json([thread(THREAD, []), thread(OTHER, [])]);
+    if (deletedElsewhere && path.startsWith("/api/assistants/threads/")) return new Response('{"error":"Not found"}', { status: 404 });
     if (path === `/api/assistants/threads/${THREAD}`) return json({ ...thread(THREAD, stored), slackMode: together });
     if (path === `/api/assistants/threads/${OTHER}`) return json(thread(OTHER, [{ id: "u9", role: "user", content: "another question" }]));
     if (path === `/api/assistants/threads/${REFUSED}`) return new Response('{"error":"Not found"}', { status: 404 });
@@ -142,7 +145,7 @@ async function mount(together = false, initialThreadId = THREAD) {
     return json({});
   }));
   const { ChatPage } = await import("../chat-page");
-  const view = render(<ChatPage initialThreadId={initialThreadId} userId="u-1" />);
+  const view = render(<ChatPage initialThreadId={initialThreadId ?? undefined} userId="u-1" />);
   await waitFor(() => expect(view.container.querySelector('[data-testid="chat-prompt-input"]')).not.toBeNull(), { timeout: 10_000 });
   // The message list sits behind a lazy boundary.
   await act(async () => {
@@ -188,6 +191,7 @@ await import("../chat-messages-view");
 beforeEach(() => {
   turns.length = 0;
   stored = [];
+  deletedElsewhere = false;
   beforeSave = undefined;
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(CINATRA);
@@ -355,6 +359,62 @@ describe("a conversation that could not be read", () => {
     expect(saves()).toEqual([]);
     expect(turns).toEqual([]);
     expect(resolveMessageRouting).not.toHaveBeenCalled();
+  });
+
+  it("takes a first message when it is chosen from another one and holds nothing yet", async () => {
+    const view = await mount();
+    await openThread(EMPTY);
+    await send(view, "hello there");
+    expect(turns.map((turn) => turn.threadId)).toEqual([EMPTY]);
+    expect(saves()).not.toEqual([]);
+  });
+
+  /** Opened again once the clock is the test's own, so that its regular read runs on it. */
+  const reopen = async () => {
+    await openThread(OTHER);
+    await openThread(THREAD);
+    vi.mocked(fetch).mockClear();
+  };
+
+  /** A regular read of the open conversation, refused. */
+  const refuseTheNextRead = async () => {
+    deletedElsewhere = true;
+    await pass(3_100);
+    expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).startsWith("/api/assistants/threads/"))).toBe(true);
+    vi.mocked(fetch).mockClear();
+    turns.length = 0;
+  };
+
+  it("gets nothing sent into it when this page made it and it was deleted elsewhere", async () => {
+    const view = await mount(false, null);
+    await send(view, "first");
+    expect(turns).toHaveLength(1);
+    await refuseTheNextRead();
+    await send(view, "second");
+    expect(saves()).toEqual([]);
+    expect(turns).toEqual([]);
+  });
+
+  it("gets no resend of an edited message into it", async () => {
+    const view = await mount();
+    await reopen();
+    await send(view, "first");
+    vi.mocked(fetch).mockClear();
+    await refuseTheNextRead();
+    await submitEdit(view, "first, edited");
+    expect(saves()).toEqual([]);
+    expect(turns).toEqual([]);
+  });
+
+  it("gets no turn started when the read is refused while it is open who answers", async () => {
+    const view = await mount();
+    await reopen();
+    const answer = await sendUndecided(view, "what is new?");
+    vi.mocked(fetch).mockClear();
+    await refuseTheNextRead();
+    await answer(CINATRA);
+    expect(turns).toEqual([]);
+    expect(saves()).toEqual([]);
   });
 
   // red-first-pin: takes a first message when it merely holds nothing yet

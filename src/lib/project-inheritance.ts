@@ -798,6 +798,23 @@ WHERE id = $1`,
  * with the org anchor resolved centrally (resolveAssistantMirrorOrgId).
  * database.ts spreads the result into the legacy upsert's transaction.
  */
+/** What the database says when a save's owner check fails. */
+export const THREAD_OWNER_CHANGED = "chat-owner-changed";
+
+function buildThreadOwnerMustStandQuery(
+  schemaName: string,
+  threadId: string,
+  ownerUserId: string | null,
+  teamId: string | null,
+): { text: string; values: unknown[] } {
+  const schema = schemaName.replaceAll('"', '""');
+  return {
+    // A failed cast ends the transaction; its text carries the reason out.
+    text: `SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM "${schema}"."assistant_threads" WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text) THEN '1' ELSE '${THREAD_OWNER_CHANGED}' END AS integer)`,
+    values: [threadId, ownerUserId, teamId],
+  };
+}
+
 export function buildAssistantThreadMirrorQueries(args: {
   schemaName: string;
   thread: { id: string } & Record<string, unknown>;
@@ -811,6 +828,9 @@ export function buildAssistantThreadMirrorQueries(args: {
    *  principal — NEVER a payload field. Only the tombstone reads it, and only
    *  to refuse itself on a thread this actor does not personally own. */
   actorUserId?: string | null;
+  /** Set by a caller that asked who owns the thread BEFORE this write: the write
+   *  then stands only if the row still has the owner and team it writes. */
+  ownerMustStand?: boolean;
 }): Array<{ text: string; values: unknown[] }> {
   const { schemaName, thread } = args;
   // Structured pause set (PR1 EXPAND): null == payload omitted the field, so
@@ -845,6 +865,12 @@ export function buildAssistantThreadMirrorQueries(args: {
       createdAt: extractTimestampFieldFromThread(thread, "createdAt"),
       updatedAt: extractTimestampFieldFromThread(thread, "updatedAt"),
     }),
+    // Asked in the write itself (cinatra#7807). The upsert above holds the row
+    // until the transaction ends, and it never replaces an owner or a team, so
+    // another person's row is still theirs here and the whole save is undone.
+    ...(args.ownerMustStand
+      ? [buildThreadOwnerMustStandQuery(schemaName, thread.id, extractRawStringFieldFromThread(thread, "ownerUserId"), extractStringFieldFromThread(thread, "teamId"))]
+      : []),
     // The thread row precedes its turn rows + pause rows (both FK → threads).
     ...buildAssistantTurnMirrorReconcileQueries({
       schemaName,

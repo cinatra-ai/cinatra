@@ -1,6 +1,7 @@
 import "server-only";
 
 import { upsertChatThreadInDatabase } from "@/lib/database";
+import { THREAD_OWNER_CHANGED } from "@/lib/project-inheritance";
 import {
   reconstructThreadPayload,
   listAssistantThreadIdsWithDurableContent,
@@ -104,6 +105,21 @@ type ThreadSummary = {
   updatedAt: string;
 };
 
+/** The upsert that stands only while the row keeps the owner and team it writes
+ *  (cinatra#7807). False: another person's thread holds the id, nothing was written. */
+function saveWhileOwnerStands(
+  thread: Parameters<typeof upsertChatThreadInDatabase>[0],
+  options: NonNullable<Parameters<typeof upsertChatThreadInDatabase>[1]>,
+): boolean {
+  try {
+    upsertChatThreadInDatabase(thread, { ...options, ownerMustStand: true });
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes(THREAD_OWNER_CHANGED)) return false;
+    throw error;
+  }
+}
+
 /** POST /api/assistants/threads — upsert (save) a chat thread.
  *
  * Ownership axes are derived from the EXISTING persisted row (never from the
@@ -205,7 +221,8 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   // tombstone authorizes against it and would hand back its whole self-harm
   // boundary to a spoofable field. On a team or legacy-unowned thread this
   // caller is one writer among several, and the tombstone refuses itself there.
-  upsertChatThreadInDatabase(thread, {
+  // The row was asked about before the lookups above; the write asks again.
+  const saved = saveWhileOwnerStands(thread, {
     orgId,
     assistantMirrorOrgId: orgId,
     actorUserId: callerId,
@@ -213,6 +230,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     // this caller's own membership, never from the body.
     creatorTeamIds: teamIds,
   });
+  if (!saved) return Response.json({ error: "Forbidden" }, { status: 403 });
   return Response.json({ ok: true });
 }
 
@@ -417,7 +435,7 @@ export async function handleSaveAssistantThreadForWidget(
   // BOTH orgs are the TOKEN's org: the pin-sync scope and the structured
   // mirror's set-once anchor. The anchor already equals this value (the check
   // above proved it), so this states the invariant rather than moving anything.
-  upsertChatThreadInDatabase(thread, {
+  const saved = saveWhileOwnerStands(thread, {
     orgId: principal.orgId,
     assistantMirrorOrgId: principal.orgId,
     // The token-verified widget principal. The write already proved this thread
@@ -425,6 +443,7 @@ export async function handleSaveAssistantThreadForWidget(
     // tombstone's own ownership predicate simply re-states what was authorized.
     actorUserId: principal.userId,
   });
+  if (!saved) return Response.json({ error: "Not found" }, { status: 404 });
   return Response.json({ ok: true });
 }
 

@@ -157,6 +157,16 @@ describe("POST /api/assistants/threads (save)", () => {
     expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
   });
 
+  it("403s when another person's thread took the id before the write", async () => {
+    getAuthSession.mockResolvedValue(sessionFor("user-self", "org-1"));
+    readChatThreadOwnershipById.mockReturnValue(null);
+    upsertChatThreadInDatabase.mockImplementationOnce(() => {
+      throw new Error('invalid input syntax for type integer: "chat-owner-changed"');
+    });
+    const res = await POST(saveReq({ id: "t1", title: "x" }));
+    expect(res.status).toBe(403);
+  });
+
   it("passes the auth-derived org as both pin-sync and assistant-mirror anchor", async () => {
     getAuthSession.mockResolvedValue(sessionFor("user-self", "org-9"));
     readChatThreadOwnershipById.mockReturnValue(null);
@@ -174,6 +184,7 @@ describe("POST /api/assistants/threads (save)", () => {
         assistantMirrorOrgId: "org-9",
         actorUserId: "user-self",
         creatorTeamIds: [],
+        ownerMustStand: true,
       },
     );
   });

@@ -121,6 +121,7 @@ describe("the widget thread write — what it accepts", () => {
       orgId: "org-A",
       assistantMirrorOrgId: "org-A",
       actorUserId: "widget-user",
+      ownerMustStand: true,
     });
   });
 

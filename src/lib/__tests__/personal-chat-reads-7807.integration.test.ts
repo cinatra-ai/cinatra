@@ -23,6 +23,8 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 const signedIn = vi.hoisted(() => ({ session: null as unknown }));
 /** Counts the request's own database steps; `meanwhile` runs once, in front of the one with number `at`. */
 const between = vi.hoisted(() => ({ calls: 0, at: 0, meanwhile: null as (() => void) | null, sent: [] as string[] }));
+/** Runs once, while a request looks up its person's rights. */
+const whileRightsAreLookedUp = vi.hoisted(() => ({ run: null as (() => void) | null }));
 const step = vi.hoisted(() => (texts: string[]) => {
   const { meanwhile } = between;
   if (++between.calls === between.at && meanwhile) {
@@ -62,6 +64,14 @@ vi.mock("@/lib/postgres-async", async (importOriginal) => {
 });
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth-session")>()),
+  resolveActorGrantsForUserInOrg: async (
+    ...args: Parameters<(typeof import("@/lib/auth-session"))["resolveActorGrantsForUserInOrg"]>
+  ) => {
+    const { run } = whileRightsAreLookedUp;
+    whileRightsAreLookedUp.run = null;
+    run?.();
+    return (await importOriginal<typeof import("@/lib/auth-session")>()).resolveActorGrantsForUserInOrg(...args);
+  },
   getAuthSession: async () => signedIn.session,
   requireAuthSession: async () => signedIn.session,
 }));
@@ -72,13 +82,14 @@ vi.mock("@/lib/database", async (importOriginal) => {
   const { buildAssistantThreadMirrorQueries } = await import("@/lib/project-inheritance");
   return {
     ...(await importOriginal<typeof import("@/lib/database")>()),
-    upsertChatThreadInDatabase: (thread: { id: string }, options?: { assistantMirrorOrgId?: string | null }) =>
+    upsertChatThreadInDatabase: (thread: { id: string }, options?: { assistantMirrorOrgId?: string | null; ownerMustStand?: boolean }) =>
       runPostgresQueriesSync({
         connectionString: process.env.SUPABASE_DB_URL ?? "",
         transaction: true,
         queries: buildAssistantThreadMirrorQueries({
           schemaName: process.env.SUPABASE_SCHEMA!, thread,
           explicitMirrorOrgId: options?.assistantMirrorOrgId ?? null, actorUserId: null,
+          ownerMustStand: options?.ownerMustStand,
         }),
       }),
   };
@@ -456,6 +467,42 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       expect(reconstructThreadPayload(id)).toEqual(stored);
     },
   );
+
+  it.each(["a chat that is new to the saving person", "the saving person's own chat"] as const)(
+    "a save does not overwrite another person's chat that takes the id while it looks up rights: %s",
+    async (start) => {
+      const id = randomUUID();
+      if (start === "the saving person's own chat") await write(id, "original", ownedBy("personal"));
+      const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
+      const http = await import("@/lib/assistant-thread-http");
+      const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+      signIn("owner");
+      let theirs: unknown = null;
+      whileRightsAreLookedUp.run = () => {
+        runPostgresQueriesSync({
+          connectionString: DB_URL,
+          queries: [{ text: `DELETE FROM "${schema}".assistant_threads WHERE id = $1`, values: [id] }],
+        });
+        writeNow(id, "secret", { ownerUserId: idOf("outsider") });
+        theirs = reconstructThreadPayload(id);
+      };
+      const response = await http.handleSaveAssistantThread(saveOf(id));
+      expect(response.status).toBe(403);
+      expect(theirs).not.toBeNull();
+      expect(reconstructThreadPayload(id)).toEqual(theirs);
+    },
+  );
+
+  it("a save of the owner's own chat and of a new one still lands", async () => {
+    const http = await import("@/lib/assistant-thread-http");
+    const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
+    signIn("owner");
+    for (const id of [randomUUID(), randomUUID()]) {
+      expect((await http.handleSaveAssistantThread(saveOf(id))).status).toBe(200);
+      expect((await http.handleSaveAssistantThread(saveOf(id))).status).toBe(200);
+      expect(reconstructThreadPayload(id)).toMatchObject({ ownerUserId: idOf("owner"), title: "theirs" });
+    }
+  });
 
   it("only a reader the rule admits is told that a chat is there and holds nothing yet", async () => {
     const id = randomUUID();
