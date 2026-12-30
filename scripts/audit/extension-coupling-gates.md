@@ -563,11 +563,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (OAS-RUNTIME-018) reads every component; `flow.model-step-not-read`
      (OAS-RUNTIME-016) reads where a model step stands; `flow.visible-input-not-asked`
      (visible_input_setup_omission) reads the inputs and the start step of the
-     root flow. The install roads call the same functions
-     (`packages/extensions/check/src/agent-flow.mjs` and
-     `agent-flow-inputs.mjs`) and refuse. The same reading compares
-     `cinatra.llmRequirements` with the flow (cinatra#7022), as warnings too:
-     `manifest.agent-llm-requirements-missing` and
+     root flow; `flow.review-targets-not-supplied` (OAS-RUNTIME-013, its review
+     step part) reads the steps marked for artifact review. The install roads call
+     the same functions (`packages/extensions/check/src/agent-flow.mjs`,
+     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse. The same
+     reading compares `cinatra.llmRequirements` with the flow (cinatra#7022), as
+     warnings too: `manifest.agent-llm-requirements-missing` and
      `manifest.agent-llm-requirements-differs`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
@@ -1698,7 +1699,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
-| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, or from `src/components/ui/` of an agent, a skill or a workflow, no file standing in the exact folder | `manifest.file-name-case` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -2749,7 +2750,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 | `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
-| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, a name moved from `leaving` to `stays`, or a new use under `uses` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
+| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, a name moved from `leaving` to `stays`, a new use under `uses`, or a new import under `importers` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
 
 The rules the helper holds for every gate:
 

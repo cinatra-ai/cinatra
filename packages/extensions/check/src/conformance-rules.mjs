@@ -41,6 +41,7 @@ import {
 import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
 import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds } from "./llm-requirements.mjs";
 
@@ -346,9 +347,10 @@ export const RULE_DAYS = Object.freeze({
     "manifest.kind-retired",
   ],
   "2026-12-30": [
-    "flow.model-step-not-read",
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-missing",
+    "flow.model-step-not-read",
+    "flow.review-targets-not-supplied",
   ],
 });
 
@@ -1310,6 +1312,21 @@ function parseCodeFile(ts, rel, text, label) {
 const OBJECTS_PROVIDER_NAMES =
   /(?<![A-Za-z0-9_\-:/@])@cinatra-ai\/host:objects-integration(?![A-Za-z0-9_\-:/@])|\b(?:objectsIntegration|ObjectsProvider|getObjectsProvider|requireObjectsProvider|getObjectsProviderOrNull)\b/;
 
+/**
+ * Visits every node of a syntax tree, each before its children and these in the order they stand.
+ * It keeps a stack of its own: a long chain of operators or calls is deeper than the call stack.
+ */
+function walkTree(ts, root, visit) {
+  const open = [root];
+  while (open.length > 0) {
+    const node = open.pop();
+    visit(node);
+    const children = [];
+    ts.forEachChild(node, (child) => void children.push(child));
+    while (children.length > 0) open.push(children.pop());
+  }
+}
+
 /** Whether comment-stripped source text names the objects provider: the capability id, its SDK constant, or the SDK's own type and resolvers. */
 export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
@@ -1395,9 +1412,8 @@ export function objectWriteLines(rel, text, label = rel) {
       if (memberOf(node) === "typeHint" && isAssignmentTarget(node)) target = unwrap(node.expression);
       else if (ts.isCallExpression(node) && node.arguments.length > 1 && isObjectAssign(unwrap(node.expression))) target = unwrap(node.arguments[0]);
       if (target && ts.isIdentifier(target)) found.add(declarationOf(target));
-      ts.forEachChild(node, collect);
     };
-    collect(sf);
+    walkTree(ts, sf, collect);
     return found;
   };
   const carriesNoTypeHint = (arg) => {
@@ -1435,9 +1451,8 @@ export function objectWriteLines(rel, text, label = rel) {
     ) {
       add(node);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return lines;
 }
 
@@ -1458,9 +1473,8 @@ export function episodeWriteLines(rel, text, label = rel) {
       const own = value.kind === ts.SyntaxKind.ThisKeyword || value.kind === ts.SyntaxKind.SuperKeyword;
       if (!own) lines.push(sf.getLineAndCharacterOfPosition(name.getStart(sf)).line + 1);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return lines;
 }
 
@@ -1477,9 +1491,8 @@ export function uiImportSpecifiers(rel, text, label = rel) {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
       if (isUiSpecifier(node.moduleSpecifier.text)) found.add(node.moduleSpecifier.text);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return [...found].sort();
 }
 
@@ -1552,9 +1565,8 @@ function connectorWorkInFile(rel, text) {
       CHAT_ROUTES.includes(literal(unwrap(node.arguments[0]))) && isFetch(unwrap(node.expression))) {
       found.add(CONNECTOR_WORK_RULES.callsChatRoute);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return found;
 }
 
@@ -1685,9 +1697,8 @@ function stringsOfCode(rel, text) {
       out.push(`${node.head.text}*`);
       for (const span of node.templateSpans) out.push(span.literal.text);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(parseCodeFile(ts, rel, text, rel));
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return out;
 }
 
@@ -1739,9 +1750,10 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs). */
+/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs). */
 export const AGENT_FLOW_RULES = Object.freeze({
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
   "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
@@ -1774,6 +1786,7 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
     const refused = [
       ...visibleInputFindings(document, String(pkg.name)),
+      ...reviewTargetFindings(document),
       ...modelStepPlaceFindings(document),
       ...environmentPlaceholderFindings([text, document], String(pkg.name)),
       ...authoredCatchFindings(document),
@@ -2677,9 +2690,8 @@ function refusedRegistrations(rel, text, readImported) {
         found.push({ id, line: sf.getLineAndCharacterOfPosition(callee.name.getStart(sf)).line + 1 });
       }
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   // A chain of calls is visited from its end.
   return found.sort((a, b) => a.line - b.line);
 }
@@ -2781,9 +2793,8 @@ export function moduleSpecifiers(rel, text, label = rel) {
     else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) take(node.moduleReference.expression);
     else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return [...found].sort();
 }
 
@@ -2827,9 +2838,8 @@ export function ruleNamesInCode(rel, text) {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       takeMap(ts.isPropertyAccessExpression(node.left) ? node.left.name : node.left, node.right);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(parseCodeFile(ts, rel, text, rel));
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return found;
 }
 
@@ -3150,9 +3160,8 @@ export function runtimeModuleSpecifiers(rel, text) {
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       if (!node.isTypeOnly) take(node.moduleReference.expression);
     } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
-    ts.forEachChild(node, visit);
   };
-  visit(parseCodeFile(ts, rel, text, rel));
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return [...found].sort();
 }
 
