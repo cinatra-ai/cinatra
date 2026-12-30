@@ -118,7 +118,7 @@ function collectIds(program) {
     const fn = decl.parent;
     check(ts.isArrowFunction(fn) && fn.parameters[0] === decl && ts.isVariableDeclaration(fn.parent), decl);
     const name = fn.parent.name;
-    check(["finding", "add", "refused", "retiredKindFinding", "oneError"].includes(name.text), name);
+    check(["finding", "add", "refused", "retiredKindFinding", "oneError", "advice", "found"].includes(name.text), name);
     if (helpers.has(fn)) return;
     helpers.add(fn);
     check(!decl.initializer && !decl.dotDotDotToken, decl);

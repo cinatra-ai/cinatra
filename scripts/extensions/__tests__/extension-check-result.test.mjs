@@ -90,7 +90,7 @@ describe("the extension check result", () => {
   });
 
   it("formats findings from both checks on the same bad package", async () => {
-    const pkg = { name: "example", cinatra: { kind: "skill" }, scripts: { prepare: "build" } };
+    const pkg = { name: "example", version: "1.0.0", cinatra: { kind: "skill" }, scripts: { prepare: "build" } };
     const files = [{ path: "package.json", bytes: Buffer.from(JSON.stringify(pkg)) }];
     const both = async () => [
       ...checkExtensionFiles(files).findings, ...(await checkSubmissionFiles(files)).findings,
@@ -147,7 +147,7 @@ it.each([{ findings: [raw] }, {}, 42, null, undefined])("rejects non-array input
 
 describe("advice that another rule bears on", () => {
   function check(cinatra, extra = {}) {
-    const pkg = { name: "example", license: "MIT", cinatra, ...extra };
+    const pkg = { name: "example", version: "1.0.0", license: "MIT", cinatra, ...extra };
     const readme = "# Example\n\n" + "A description of the extension. ".repeat(8) + "\n\n## Capabilities\n\n- Read\n- Write";
     return formatFindings(checkExtensionFiles(Object.entries({ "package.json": JSON.stringify(pkg), "README.md": readme })
       .map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings);
