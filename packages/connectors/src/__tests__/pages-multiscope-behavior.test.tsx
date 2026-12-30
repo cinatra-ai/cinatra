@@ -90,6 +90,9 @@ vi.mock("@/lib/connectors-registry.server", () => ({
       readinessProbe: async () => ({ connected: false }),
     })),
   ),
+  resolveConnectorBadgeState: vi.fn(async (packageId: string, { userId }: { userId: string | null }) =>
+    packageId === RT_TEAM_PKG && userId ? { connected: true, connectedLabel: "2" } : { connected: false },
+  ),
 }));
 vi.mock("@/lib/installed-connectors.server", () => ({
   resolveInstalledCatalogConnectorIds: vi.fn(
@@ -209,6 +212,17 @@ describe("the logo of a catalog connector that is not in the image (cinatra#4517
     const cards = (client!.props as { cards: Array<{ slug: string; logo: string | null }> }).cards;
     expect(cards.filter((card) => card.logo).map((card) => [card.slug, card.logo])).toEqual([
       ["bare-connector", "data:image/svg+xml;base64,PHN2Zy8+"],
+    ]);
+  });
+});
+
+describe("the state of a connector that was installed later", () => {
+  it("is the one its setup page shows", async () => {
+    const client = findClientElement(await ConnectorsPage({ searchParams: Promise.resolve({}) }));
+    const cards = (client!.props as { cards: Array<{ slug: string; connected: boolean; connectedLabel?: string }> }).cards;
+    expect(cards.filter((card) => card.slug.startsWith("rt-")).map((card) => [card.slug, card.connected, card.connectedLabel])).toEqual([
+      ["rt-team", true, "2"],
+      ["rt-bare", false, undefined],
     ]);
   });
 });

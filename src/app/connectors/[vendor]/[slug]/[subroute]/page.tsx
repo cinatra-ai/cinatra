@@ -138,7 +138,7 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
   // the right-column Connection status card of the schema-config path: state +
   // count come from the SAME readiness probe that feeds the connector's
   // `/connectors` card badge, so the two stay identical. Resolution is fail-soft
-  // (a throwing/absent probe → "not connected"); for a user-scoped connector the
+  // (a throwing probe → "not connected", an absent one → the saved connections); for a user-scoped connector the
   // count comes from the actor's own saved connections, so we thread the human
   // user id through.
   const readinessUserId =
@@ -235,14 +235,13 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
     //     signal the connector's /connectors card badge reads, so a
     //     probe-less connector's card states what the product truthfully
     //     knows (e.g. the appointment-schedules connector's registered road
-    //     counts its saved schedules) and fail-softs to "not connected" for a
+    //     counts its saved schedules) and reads the saved connections for a
     //     connector with no registered road at all;
     //   - Check runs the connector's own declared probe where it declares
     //     one, and otherwise re-runs that same host readiness road when the
     //     host actually registers one for this connector; a connector with
     //     NEITHER road gets no `recheck` at all, so the card renders Check in
-    //     the drawing's disabled treatment rather than a control that could
-    //     only ever repeat the registry's generic "not connected" default;
+    //     the drawing's disabled treatment;
     //   - the Connect / Disconnect pair comes from the connector's own
     //     `role`-tagged named actions. The host invents no connect road for a
     //     connector that declares none.

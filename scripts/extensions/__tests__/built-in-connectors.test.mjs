@@ -9,7 +9,7 @@ import { CONNECTOR_DESCRIPTORS } from "../../../packages/connectors-catalog/src/
 function connector(packageName, prefix, fields = {}) {
   return {
     packageName, kind: "connector", hasSetupPage: true,
-    connectorConnectionDeclaration: { mcpPrimitivePrefixes: [prefix] },
+    connectorConnectionDeclaration: { mcpPrimitivePrefixes: [prefix], connectionKeys: ["example"] },
     ...fields,
   };
 }
@@ -91,6 +91,14 @@ describe("built-in connector descriptors", () => {
       { packageId: form.packageName, slug: "form", displayName: "form", setupSubroute: "setup", mcpPrimitivePrefixes: ["example_mail_send_"] },
       { packageId: both.packageName, slug: "both", displayName: "both", setupSubroute: "setup", mcpPrimitivePrefixes: ["example_both_"] },
     ]);
+  });
+
+  it.each([["no connection key", undefined], ["an empty list of keys", []]])("keeps the prefix of a connector with %s out of the running product, and still checks it", (_, connectionKeys) => {
+    const page = connector("@one/page", "example_mail_");
+    page.connectorConnectionDeclaration.connectionKeys = connectionKeys;
+    const keyed = connector("@two/keyed", "example_keyed_");
+    expect(published(page, keyed).map((d) => [d.slug, d.mcpPrimitivePrefixes])).toEqual([["page", []], ["keyed", ["example_keyed_"]]]);
+    expect(() => emit(page, connector("@two/second", "example_mail_"))).toThrow('Tool prefix "example_mail_" is claimed by @one/page and @two/second');
   });
 
   it("publishes a connector that says its setup configures more than a client", () => {

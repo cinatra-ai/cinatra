@@ -48,7 +48,7 @@ import { join, relative, dirname, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildInventory, readDeclaredExtensionUniverse, assertDeclarationShapes } from "./inventory.mjs";
 import { GENERATED_MANIFEST_FILES } from "./generated-manifest-files.mjs";
-import { builtInConnectorDescriptors } from "./lib/built-in-connectors.mjs";
+import { servedConnectorDescriptors } from "./lib/built-in-connectors.mjs";
 import { BUILT_IN_CONNECTOR_DESCRIPTORS_KEY, CONNECTOR_DESCRIPTORS } from "../../packages/connectors-catalog/src/descriptors.mjs";
 import {
   validateFieldRendererDeclarations,
@@ -2396,7 +2396,7 @@ export function emitServer(records, connectorEntryModules, connectorMcpModules, 
     `// src/lib/connector-connection-declaration.ts.\n` +
     `export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {\n` +
     `${emitConnectorConnectionDeclarations(records)}};\n\n` +
-    `(globalThis as Record<symbol, unknown>)[Symbol.for(${JSON.stringify(BUILT_IN_CONNECTOR_DESCRIPTORS_KEY)})] = ${JSON.stringify(builtInConnectorDescriptors(records))};\n\n` +
+    `(globalThis as Record<symbol, unknown>)[Symbol.for(${JSON.stringify(BUILT_IN_CONNECTOR_DESCRIPTORS_KEY)})] = ${JSON.stringify(servedConnectorDescriptors(records))};\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +

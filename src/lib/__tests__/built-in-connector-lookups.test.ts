@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   getConnectorDescriptorByPackageId, getConnectorDescriptorBySlug, listConnectorDescriptors,
@@ -64,14 +66,26 @@ it("checks setup loaders for published connectors", async () => {
 // red-first-pin: has one loader per setup page
 it("has one loader per setup page", async () => {
   const { STATIC_EXTENSION_RECORDS } = await import("@/lib/generated/extensions.server");
-  const { GENERATED_CONNECTOR_SETUP_PAGES: loaders } = await import("@/lib/generated/connector-setup-pages");
+  const generated = await import("@/lib/generated/connector-setup-pages");
+  // What each entry names is read from the generated source: a loader says which
+  // module it is for, or nothing at all, but never what it imports.
+  const source = readFileSync(join(process.cwd(), "src/lib/generated/connector-setup-pages.ts"), "utf8");
+  const named = (map: string) => [...source.split(`export const ${map}: `)[1].split("\n};")[0].matchAll(/^ {2}"([^"]+)": \{ resolution: (.*) \},$/gm)].map(([, slug, entry]) => ({
+    slug,
+    imports: [...entry.matchAll(/import\("([^"]+)"\)/g)].map(([, target]) => target),
+    // The module that a guarded loader reports when it is absent.
+    guards: [...entry.matchAll(/guardedExtensionImport\("([^"]+)"/g)].map(([, target]) => target),
+  }));
   const pages = STATIC_EXTENSION_RECORDS
     .filter((r) => r.kind === "connector" && r.hasSetupPage)
     .map((r) => [r.packageName.slice(r.packageName.lastIndexOf("/") + 1), `${r.packageName}/setup-page`]);
-  // A loader that the image always carries does not name its module.
-  const targets = Object.entries(loaders).map(([slug, entry]) => {
-    const specifier = (entry.load as { specifier?: string }).specifier;
-    return [slug, specifier ?? pages.find(([page]) => page === slug)?.[1]];
-  });
-  expect(targets.sort()).toEqual(pages.sort());
+  const setup = named("GENERATED_CONNECTOR_SETUP_PAGES");
+  const settings = named("GENERATED_CONNECTOR_SETTINGS_PAGES");
+  expect(setup.map((entry) => entry.slug)).toEqual(Object.keys(generated.GENERATED_CONNECTOR_SETUP_PAGES));
+  expect(settings.map((entry) => entry.slug)).toEqual(Object.keys(generated.GENERATED_CONNECTOR_SETTINGS_PAGES));
+  expect(setup.map(({ slug, imports }) => [slug, ...imports]).sort()).toEqual(pages.sort());
+  // A settings page is the one of the same connector's package.
+  const packageOf = new Map(STATIC_EXTENSION_RECORDS.filter((r) => r.kind === "connector").map((r) => [r.packageName.slice(r.packageName.lastIndexOf("/") + 1), r.packageName]));
+  expect(settings.map(({ slug, imports }) => [slug, ...imports])).toEqual(settings.map(({ slug }) => [slug, `${packageOf.get(slug)}/settings-page`]));
+  for (const { imports, guards } of [...setup, ...settings]) if (guards.length > 0) expect(guards).toEqual(imports);
 });

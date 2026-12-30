@@ -54,3 +54,17 @@ export function builtInConnectorDescriptors(records) {
   }
   return descriptors;
 }
+
+/**
+ * The same descriptors as the running product gets them. The chat offers the
+ * tools of a prefix only to a person with a saved connection of its connector. A
+ * connector that declares no connection key never has one, so its prefixes stay
+ * out and do not tie its tools to a connection. A shorter prefix of another
+ * connector still can.
+ */
+export function servedConnectorDescriptors(records) {
+  const keyed = new Set(
+    records.filter((r) => r.connectorConnectionDeclaration?.connectionKeys?.length > 0).map((r) => r.packageName),
+  );
+  return builtInConnectorDescriptors(records).map((d) => (keyed.has(d.packageId) ? d : { ...d, mcpPrimitivePrefixes: [] }));
+}

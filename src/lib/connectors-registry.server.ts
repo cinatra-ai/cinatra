@@ -32,6 +32,11 @@ export type ConnectorReadiness = {
   connected: boolean;
   /** The check failed. The badge shows disconnected, but this cannot block a start. */
   unknown?: true;
+  /**
+   * Nothing that core can read says whether it is connected. The badge shows
+   * disconnected, but no setup is asked for and it refuses no start.
+   */
+  undecided?: true;
   connectedLabel?: string;
 };
 
@@ -246,23 +251,23 @@ export function registerConnectorReadinessProbe(
   READINESS_PROBES[packageId] = probe;
 }
 
-const DEFAULT_PROBE: ConnectorReadinessProbe = async () => ({
-  connected: false,
-});
+/** For a connector without a probe: what its saved connections say. */
+const storedConnectionProbe = (packageId: string): ConnectorReadinessProbe => async (ctx) =>
+  (await import("@/lib/connector-stored-connection.server")).readStoredConnectionReadiness(packageId, ctx);
 
 export function getConnectorReadinessProbe(
   packageId: string,
 ): ConnectorReadinessProbe {
-  return READINESS_PROBES[packageId] ?? DEFAULT_PROBE;
+  return READINESS_PROBES[packageId] ?? storedConnectionProbe(packageId);
 }
 
 /**
  * Whether the host has an ACTUAL registered readiness probe for this connector
- * (cinatra#3214). `getConnectorReadinessProbe` cannot answer this: it fail-softs
- * to `DEFAULT_PROBE`, which always reads "not connected". The setup page uses it
+ * (cinatra#3214). `getConnectorReadinessProbe` cannot answer this: it falls back
+ * to the saved connections. The setup page uses it
  * to decide whether the Connection status card gets a re-check road at all - a
  * connector with no registered probe gets Check in the drawing's disabled
- * treatment instead of a control that can only ever repeat "Disconnected".
+ * treatment.
  */
 export function hasConnectorReadinessProbe(packageId: string): boolean {
   return Object.prototype.hasOwnProperty.call(READINESS_PROBES, packageId);
@@ -284,7 +289,7 @@ function describeThrown(value: unknown): string {
  * lock-step because both read this probe.
  *
  * FAIL-SOFT (mirrors `resolveReadinessFailSoft` for the card grid): a connector
- * with no registered probe falls back to `DEFAULT_PROBE` ({connected:false}). A
+ * with no registered probe is read from its saved connections. A
  * probe that THROWS leaves the badge disconnected too, and the answer says that
  * the connection is unknown.
  *

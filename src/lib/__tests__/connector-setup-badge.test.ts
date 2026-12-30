@@ -19,6 +19,11 @@ import {
 
 const NEEDED = ["test-failing-connector", "test-no-probe-connector", "test-missing-connector"];
 
+// None of them has an install record, so none states where it saves a connection.
+vi.mock("@/lib/static-bundle-lifecycle", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readInstalledConnector: async () => [],
+}));
 // Three made-up connectors beside the real catalog.
 vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
@@ -93,12 +98,10 @@ it("a check that fails is unknown and does not refuse the start -6981", async ()
   expect(summary.needs.map((n) => [n.packageName, n.unknown])).toEqual([
     ["@test/test-failing-connector", true],
     ["@test/test-missing-connector", undefined],
-    ["@test/test-no-probe-connector", undefined],
   ]);
   const refusal = evaluateAgentRunReadiness({ agentIdentifier: "@test/some-agent", summary });
   expect(refusal?.unconfiguredConnectors.map((c) => c.packageName)).toEqual([
     "@test/test-missing-connector",
-    "@test/test-no-probe-connector",
   ]);
   expect(refusal?.error).not.toContain("test-failing-connector");
 });

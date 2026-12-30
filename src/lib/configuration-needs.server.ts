@@ -21,13 +21,14 @@ import "server-only";
 // deliberate and is the ratified decision's core rationale: a facade's probe
 // already reflects the real chained end-state (a saved connection cannot exist
 // unless its required base is satisfied), while the probe-less base connectors
-// (*-oauth / social-media / …) default to not-connected — folding or descending
-// into them would leave every facade perpetually not-ready. Each base's readiness
+// (*-oauth / social-media / …) save no connection of their own — folding or descending
+// into them would say nothing about a facade. Each base's readiness
 // is surfaced as its OWN row on the /connectors grid, never folded here.
 //
-// FAIL-SOFT: an absent probe reads as not connected, and a failed one as
-// unknown. Both are surfaced as a Configure affordance instead of crashing the
-// screen, but an unknown connection does not refuse a start.
+// FAIL-SOFT: a failed probe reads as unknown. It is surfaced as a Configure
+// affordance instead of crashing the screen, but it does not refuse a start. A
+// connector without a probe is read from its saved connections; when they do not
+// decide it, nothing is asked for.
 
 import {
   getConnectorSetupHref,
@@ -187,6 +188,7 @@ async function resolveConfigurationNeedsBatch(
       const rows: ConnectorReadinessRow[] = [];
       for (const edge of edges) {
         const readiness = await probeOnce(cache, edge.packageId, ctx);
+        if (readiness.undecided) continue;
         rows.push({
           packageName: edge.packageName,
           displayName: edge.displayName,
