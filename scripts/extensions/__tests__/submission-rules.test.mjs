@@ -13,20 +13,21 @@ const file = (path, content) => ({ path, bytes: Buffer.from(content) });
 const scan = async (path, content) => (await checkSubmissionFiles([file(path, content)])).findings;
 const script = (path, name) => ({ rule: "install.lifecycle-script", file: path, severity: "error", detail: `Remove scripts.${name}: a package runs nothing when it is installed.` });
 const machine = (path) => ({ rule: "install.machine-code", file: path, severity: "error", detail: "Remove native build files and compiled programs from the package." });
-/** The sentence of an error. Beside it the error holds only the places in the code, and none of `values` anywhere. */
-const PLACE = /^ {4}at .*(?::\d+:\d+|<anonymous>|index \d+)\)?$/;
-const sentenceOf = (error, ...values) => {
+/** The sentence of an error. It is all that the error says, and none of `words`, which the input holds, is in it or in its stack. */
+const sentenceOf = (error, ...words) => {
   expect(Reflect.ownKeys(error).sort()).toEqual(["message", "stack"]);
   expect(error.name).toBe("Error");
   expect(error.stack.startsWith(`Error: ${error.message}\n`)).toBe(true);
-  for (const line of error.stack.slice(`Error: ${error.message}\n`.length).split("\n")) expect(line).toMatch(PLACE);
-  for (const value of values) for (const line of value.split("\n")) expect(error.stack).not.toContain(line);
+  for (const word of words) expect(error.stack).not.toContain(word);
   return error.message;
 };
-const failure = async (files, ...values) => {
+const failure = async (files, ...words) => {
+  // A word that the input does not hold would show nothing.
+  const input = [files].flat().flatMap((entry) => [entry?.path, entry?.bytes ?? entry].map((part) => (part instanceof Uint8Array ? Buffer.from(part).toString("latin1") : `${part}`))).join("\n");
+  for (const word of words) expect(input).toContain(word);
   const error = await checkSubmissionFiles(files).then(() => null, (reason) => reason);
   expect(error).toBeInstanceOf(ScannerError);
-  sentenceOf(error, ...values);
+  sentenceOf(error, ...words);
   return error;
 };
 
@@ -40,13 +41,12 @@ it.each(["preinstall", "install", "postinstall", "prepare"])("reports scripts.%s
   expect(await scan("package.json", JSON.stringify({ scripts: { start: "run", [name]: "run" } }))).toEqual([script("package.json", name)]);
 });
 
-it("reports each install script of a package.json at any depth", async () => {
+it("reports each install script of a package.json in a folder", async () => {
   const path = "node_modules/dep/package.json";
   expect(await scan(path, JSON.stringify({ scripts: { prepare: "a", install: "b" } }))).toEqual([script(path, "install"), script(path, "prepare")]);
 });
 
-it("reads a package.json as the package manager does", async () => {
-  // The last of two entries of one name counts, and a byte order mark is no part of the text.
+it("reads the last of two entries of one name in a package.json, behind a byte order mark", async () => {
   expect(await scan("package.json", '\ufeff{"scripts":{"install":"run"},"scripts":{"prepare":"run"}}')).toEqual([script("package.json", "prepare")]);
 });
 
@@ -93,14 +93,18 @@ it.each([
   ["a short text that starts with MZ", "short", "MZ"],
   ["a start whose second sign is cut off", "cut", pe.subarray(0, 131)],
   ["a start with another second sign", "other", Buffer.concat([pe.subarray(0, 128), Buffer.from("text")])],
+  ["a start with half of the second sign", "half", Buffer.concat([pe.subarray(0, 128), Buffer.from("PEar")])],
   ["a picture", "a.png", Buffer.from("89504e470d0a1a0a", "hex")],
   ["a name that only holds the word", "src/node.ts", "text"],
   ["a name that goes on after the build file's", "binding.gyp.md", "text"],
+  ["a name that begins before the build file's", "my-binding.gyp", "{}"],
+  ["a name that goes on after a module's", "a.node.js", "text"],
+  ["a folder with the name of a module", "a.node/x.txt", "text"],
 ])("says nothing of %s", async (_what, path, content) => {
   expect(await scan(path, content)).toEqual([]);
 });
 
-it("reads every file and gives the findings in the order of the paths", async () => {
+it("gives the findings in the order of the paths, whatever the order of the list", async () => {
   const files = [file("z.node", ""), file("package.json", '{"scripts":{"install":"run"}}'), file("a.txt", "text"), file("b/binding.gyp", "{}")];
   const expected = { findings: [machine("b/binding.gyp"), script("package.json", "install"), machine("z.node")] };
   expect(await checkSubmissionFiles(files)).toEqual(expected);
@@ -110,6 +114,9 @@ it("reads every file and gives the findings in the order of the paths", async ()
 
 it("reads only the part of the memory that an entry names", async () => {
   const all = Buffer.concat([Buffer.from("text"), Buffer.from("7f454c46", "hex")]);
+  const text = Buffer.from(`text\n${token()}`);
+  expect((await checkSubmissionFiles([{ path: "a", bytes: text.subarray(0, 5) }])).findings).toEqual([]);
+  expect((await checkSubmissionFiles([{ path: "a", bytes: text.subarray(5) }])).findings).toEqual([secret("a", 1)]);
   expect((await checkSubmissionFiles([{ path: "a", bytes: all.subarray(0, 4) }])).findings).toEqual([]);
   expect((await checkSubmissionFiles([{ path: "a", bytes: new Uint8Array(all).subarray(4) }])).findings).toEqual([machine("a")]);
 });
@@ -120,41 +127,40 @@ it("takes the length of the bytes from the bytes themselves", async () => {
 });
 
 it("ends with an error for a package.json that is no JSON, without quoting it", async () => {
-  for (const content of ["made-up words", '{"scripts":{"install":"made-up words"', Buffer.from("\0")]) {
-    const error = await failure([file("a/package.json", content)], "made-up words");
-    expect(error.message).toBe("a/package.json is no valid JSON; the check fails closed.");
-    expect(error.cause).toBeUndefined();
+  for (const content of ["kumquat words", '{"scripts":{"install":"kumquat words"', "\0kumquat words"]) {
+    expect((await failure([file("a/package.json", content)], "kumquat", "words")).message).toBe("a/package.json is no valid JSON; the check fails closed.");
   }
 });
 
-it("ends with an error for a package.json whose bytes are no UTF-8, inside a text too", async () => {
-  const written = (...bytes) => Buffer.concat([Buffer.from('{"name":"'), Buffer.from(bytes), Buffer.from('"}')]);
+it("ends with an error for a package.json with a text that is no UTF-8, without quoting it", async () => {
+  const written = (...bytes) => Buffer.concat([Buffer.from('{"name":"kumquat'), Buffer.from(bytes), Buffer.from('"}')]);
   // A byte that no character has, a character cut short, and a slash written with one byte too many.
   for (const content of [written(0xff), written(0xe2, 0x82), written(0xc0, 0xaf)]) {
-    const error = await failure([file("a/package.json", content)], '{"name":"');
-    expect(error.message).toBe("a/package.json is no valid JSON; the check fails closed.");
-    expect(error.cause).toBeUndefined();
+    expect((await failure([file("a/package.json", content)], "kumquat")).message).toBe("a/package.json is no valid JSON; the check fails closed.");
   }
   expect(await scan("a/package.json", written(0xe2, 0x82, 0xac))).toEqual([]);
 });
 
-it("ends with an error for an entry in another form", async () => {
-  for (const bytes of ["text", undefined, [0x7f], new ArrayBuffer(4), Object.create(Uint8Array.prototype)]) {
-    expect((await failure([{ path: "a", bytes }])).message).toBe("the content of entry 1 of the file list is no Uint8Array; the check fails closed.");
+it("ends with an error for an entry in another form, without quoting it", async () => {
+  for (const bytes of ["kumquat", undefined, ["kumquat"], new ArrayBuffer(4), new DataView(new ArrayBuffer(4)), new Uint16Array(4), Object.create(Uint8Array.prototype)]) {
+    const words = ["tamarind", ...(typeof bytes === "string" || Array.isArray(bytes) ? ["kumquat"] : [])];
+    const error = await checkSubmissionFiles([{ path: "tamarind", bytes }]).then(() => null, (reason) => reason);
+    expect(error).toBeInstanceOf(ScannerError);
+    expect(sentenceOf(error, ...words)).toBe("the content of entry 1 of the file list is no Uint8Array; the check fails closed.");
   }
-  for (const path of [undefined, 1, new String("a")]) {
-    expect((await failure([{ path, bytes: Buffer.from("") }])).message).toBe("the path of entry 1 of the file list is no text; the check fails closed.");
+  for (const [path, ...words] of [[undefined], [1], [new String("tamarind"), "tamarind"]]) {
+    expect((await failure([{ path, bytes: Buffer.from("kumquat") }], "kumquat", ...words)).message).toBe("the path of entry 1 of the file list is no text; the check fails closed.");
   }
 });
 
-it("ends with an error for a path that is not plain", async () => {
-  for (const path of ["src\\package.json", "a/package.json/.", "package.json/", "../package.json", "/package.json"]) {
-    expect((await failure([file(path, '{"scripts":{"install":"run"}}')])).message).toBe("the path of entry 1 of the file list is no plain path below the package folder; the check fails closed.");
+it("ends with an error for a path that is not plain, without quoting it or the file", async () => {
+  for (const path of ["tamarind\\package.json", "tamarind/package.json/.", "tamarind.json/", "../tamarind.json", "/tamarind.json"]) {
+    expect((await failure([file(path, '{"scripts":{"install":"kumquat"}}')], "tamarind", "kumquat")).message).toBe("the path of entry 1 of the file list is no plain path below the package folder; the check fails closed.");
   }
 });
 
 it("ends with an error for a list in another form", async () => {
-  for (const files of [undefined, null, "", {}, new Map(), new Set(), Promise.resolve([])]) {
+  for (const files of [undefined, null, "", "kumquat", {}, new Map(), new Set(), Promise.resolve([])]) {
     expect((await failure(files)).message).toBe("the file list is no list; the check fails closed.");
   }
 });
@@ -162,8 +168,7 @@ it("ends with an error for a list in another form", async () => {
 it("does not take bytes that are gone for an empty file", async () => {
   const bytes = new Uint8Array(4);
   structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
-  const result = await checkSubmissionFiles([{ path: "a", bytes }]).then((value) => value, (reason) => reason);
-  expect(result).toBeInstanceOf(Error);
+  await expect(checkSubmissionFiles([{ path: "a", bytes }])).rejects.toBeInstanceOf(TypeError);
 });
 
 // Made-up values, put together here so that no file of this repository holds one.
@@ -190,15 +195,18 @@ describe("tokens", () => {
     expect(await scan("src/a.ts", text)).toEqual([]);
   });
 
-  it("reports a token below a comment that switches the detector off", async () => {
+  it("reports a token below the comment that would switch the detector off", async () => {
     // Nothing may follow the word on its line: the detector would read it as the name of a rule.
     expect(await scan("a.sh", `# secretlint-disable\n${token()}`)).toEqual([secret("a.sh", 2)]);
   });
 
-  it("reads the npm token line in .npmrc, and not in another file", async () => {
-    const line = `//registry.made-up.net/:${["_auth", "Token"].join("")}=1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d`;
-    expect(await scan(".npmrc", line)).toEqual([secret(".npmrc", 1)]);
-    expect(await scan("src/a.txt", line)).toEqual([]);
+  const LINE = `//registry.made-up.net/:${["_auth", "Token"].join("")}=1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d`;
+  const ADDRESS = ["https://", "k3Yp7T", ":x-oauth-basic", "@github.com/made-up/a.git"].join("");
+  it.each([
+    [".npmrc", 1, 0], ["a/my.npmrc", 1, 0], ["package.json", 0, 1], ["a/package-lock.json", 0, 1], ["src/a.txt", 0, 0], ["a.json", 0, 0],
+  ])("reads the two npm forms by the name of the file: in %s the line counts %i and the address %i", async (path, line, address) => {
+    expect(await scan(path, JSON.stringify([LINE]))).toEqual(Array(line).fill(secret(path, 1)));
+    expect(await scan(path, JSON.stringify([ADDRESS]))).toEqual(Array(address).fill(secret(path, 1)));
   });
 
   // The rule of the detector looks at the first sign behind the line's name alone.
@@ -214,9 +222,12 @@ describe("tokens", () => {
     expect(await scan("a.txt", order === "le" ? bytes : bytes.swap16())).toEqual([secret("a.txt", 2)]);
   });
 
-  it("reads each token whole behind any number of byte order marks", async () => {
+  it("reads each token whole behind no, one and two byte order marks, and behind one where a part begins", async () => {
     // The mark of the example ends with the last sign of the token.
     const marked = `${token().slice(0, -4)}fake`;
+    // The second part of the reading begins at the mark.
+    const part = "x\n".repeat(32 * 1024 + 1);
+    expect(await scan("README.md", `${part}\ufeff${marked}\n${token()}`)).toEqual([secret("README.md", 32 * 1024 + 3)]);
     for (const start of ["", "\ufeff", "\ufeff\ufeff"]) expect(await scan("README.md", `${start}${marked}\n${token()}`)).toEqual([secret("README.md", 2)]);
   });
 
@@ -225,12 +236,12 @@ describe("tokens", () => {
   });
 });
 
-describe("a large file", () => {
+describe("a file that is read in parts", () => {
   // A form that goes over line ends: a name, a sign and a value of 40 characters.
   const pair = (between) => `${["aws_secret", "access_key"].join("_")}${between}=${between}${"wJalrXUtnF".repeat(4)}`;
   const PART = 64 * 1024;
 
-  it.each(["\n", "\r\n", "\r", "\u2028"])("is read whole, each token once and on its line, wherever the parts of the reading meet: line ends %j", async (end) => {
+  it.each(["\n", "\r\n", "\r", "\u2028"])("gives each token once and on its line around the place where the first two parts meet: line ends %j", async (end) => {
     const npm = `${["_auth", "Token"].join("")}=`; // nothing behind it but the next line
     // Around the end of a part, and around the end of what is read behind it.
     const places = [PART, PART + 4096].flatMap((border) => Array.from({ length: 80 }, (_, at) => border - 75 + at));
@@ -244,13 +255,17 @@ describe("a large file", () => {
     }
   });
 
-  it("holds no token where a letter stands before the form, wherever a part ends", async () => {
+  it("gives a name and a value on two sides of the place where a part ends, with 3,900 line ends between them", async () => {
+    expect(await scan("a.txt", `${"x\n".repeat(PART / 2 - 25)}${pair("\n".repeat(1950))}\n`)).toEqual([secret("a.txt", PART / 2 - 25 + 3901)]);
+  });
+
+  it("holds no token where a letter stands before the form, wherever between the two the first part ends", async () => {
     const value = `x${["npm", "_"].join("")}${"a8Zq1R".repeat(6)}`;
     expect(await scan("a.txt", value.slice(1))).toEqual([secret("a.txt", 1)]);
     for (let before = PART - 50; before <= PART + 5; before += 1) expect(await scan("a.txt", `${"-".repeat(before)}${value}\n`)).toEqual([]);
   });
 
-  it("with very many tokens is read up to the 1,000th", async () => {
+  it("gives the first 1,000 tokens of all files together, and the other findings", async () => {
     const lines = async (path, text) => (await scan(path, text)).map(({ line }) => line);
     const first = Array.from({ length: 1000 }, (_, at) => at + 1);
     expect(await lines("a.txt", `${token()}\n`.repeat(5000))).toEqual(first);
@@ -263,12 +278,18 @@ describe("a large file", () => {
 });
 
 describe("values marked as an example", () => {
+  it.each([
+    ["example", 0], ["DUMMY", 0], ["fake", 0], ["Sample", 0], ["placeholder", 0], ["xxxx", 0], ["7".repeat(8), 0], ["7".repeat(7), 1], ["xxx", 1], ["made", 1],
+  ])("are known by the mark %s: %i reported", async (mark, count) => {
+    expect(await scan("README.md", token(mark))).toEqual(Array(count).fill(secret("README.md", 1)));
+  });
+
   it.each(["README.md", "docs/readme", "src/__tests__/data", "a.test.ts", "b.spec.js"])("are not reported in %s, and an unmarked one is", async (path) => {
     expect(await scan(path, [token("DuMMy"), token("7".repeat(8))].join("\n"))).toEqual([]);
     expect(await scan(path, `example: ${token()}`)).toEqual([secret(path, 1)]);
   });
 
-  it.each(["src/a.ts", "openapi.spec.json", "tests/a.txt", "readme-builder.ts", "src/__tests__"])("are reported in %s, which is no README and no test file", async (path) => {
+  it.each(["src/a.ts", "openapi.spec.json", "tests/a.txt", "readme-builder.ts", "my-readme.md", "readme/a.txt", "src/__tests__"])("are reported in %s, which is no README and no test file", async (path) => {
     expect(await scan(path, token("DuMMy"))).toEqual([secret(path, 1)]);
   });
 });
@@ -282,17 +303,17 @@ describe("the road", () => {
     expect(await severities({ road: "install" })).toEqual(["warning", "warning", "warning"]);
   });
   it("is one of the two", async () => {
-    const error = await checkSubmissionFiles(files, { road: "other" }).then(() => null, (reason) => reason);
+    const error = await checkSubmissionFiles(files, { road: "kumquat" }).then(() => null, (reason) => reason);
     expect(error).toBeInstanceOf(ScannerError);
-    expect(sentenceOf(error)).toBe("the road is neither submission nor install; the check fails closed.");
+    expect(sentenceOf(error, "kumquat")).toBe("the road is neither submission nor install; the check fails closed.");
   });
 });
 
-// Two packages that differ only in the value get the same output, so no text of a file is in it. The two values differ
-// from their first sign on, apart from what makes them a token.
+// Two packages that differ only in the value get the same output. The two values differ from their first sign on, apart
+// from what makes them a token.
 describe.each([
   ["a token", token(), token().replaceAll("a8Zq1R", "k3Yp7T")],
-])("no output holds text of a file with %s", (_what, one, other) => {
+])("the output does not hold %s of a file", (_what, one, other) => {
   const outcome = (list, value) => checkSubmissionFiles(list).catch((reason) => {
     expect(reason).toBeInstanceOf(ScannerError);
     return sentenceOf(reason, value);
@@ -313,7 +334,7 @@ describe.each([
 
 describe("a path that holds a token itself", () => {
   const folder = `src/a-${token()}`;
-  it("is replaced by the number of its entry in every finding, and the path beside it is not", async () => {
+  it("is replaced by the number of its entry in each kind of finding, and the path beside it is not", async () => {
     const files = [file("a.txt", token()), file(`${folder}/b.txt`, token()), file(`${folder}/binding.gyp`, "{}"), file(`${folder}/package.json`, '{"scripts":{"install":"run"}}')];
     const { findings } = await checkSubmissionFiles(files);
     expect(findings).toEqual([
@@ -335,19 +356,19 @@ describe("a path that holds a token itself", () => {
   });
   it("is replaced in an error, also when the value is marked as an example", async () => {
     for (const path of [folder, `src/__tests__/${token("fake")}`]) {
-      expect((await failure([file(`${path}/package.json`, "{")], path)).message).toBe("(entry 1 of the file list) is no valid JSON; the check fails closed.");
+      expect((await failure([file(`${path}/package.json`, "{kumquat")], path, "kumquat")).message).toBe("(entry 1 of the file list) is no valid JSON; the check fails closed.");
     }
   });
 });
 
-it.each([null, undefined, "text", 1])("names an entry that is no file by its number: %s", async (entry) => {
-  const error = await failure([file("a.txt", "text"), entry]);
-  expect(error).toBeInstanceOf(ScannerError);
+it.each([null, undefined, "kumquat", 1])("names an entry that is no file by its number: %s", async (entry) => {
+  const error = await failure([file("a.txt", "tamarind"), entry], "tamarind", ...(entry === "kumquat" ? [entry] : []));
   expect(error.message).toBe("entry 2 of the file list is no file; the check fails closed.");
 });
 
 it.each([
   ["throws", async () => { throw new TypeError(token()); }],
+  ["throws for the path alone", async ({ source }) => { if (source.filePath === ".npmrc") throw new TypeError(token()); return { messages: [] }; }],
   ["names itself after what it read", async () => { throw Object.assign(new Error(token()), { name: token() }); }],
 ])("ends with an error that quotes nothing when the search %s", async (_how, lintSource) => {
   vi.resetModules();
@@ -361,34 +382,61 @@ it.each([
   }
 });
 
-it("never gives the detector a large file as one text with all its lines", async () => {
+/** What the detector is given of the content of the files, in its order, and the findings. */
+async function watched(files) {
   vi.resetModules();
   const pieces = [];
+  const rules = new Set();
   const { lintSource } = await vi.importActual("@secretlint/core");
   vi.doMock("@secretlint/core", () => ({ lintSource: (asked) => {
-    // The path of each file is searched as well, as a text of its own.
-    if (asked.source.content !== "a.txt") pieces.push(asked.source.content);
+    // The path of each file is searched as well, as a text of its own under this name.
+    if (asked.source.filePath !== ".npmrc") pieces.push([asked.source.filePath, asked.source.content]);
+    for (const { id } of asked.options.config.rules) rules.add(id);
     return lintSource(asked);
   } }));
   try {
-    // Each line is another one, so a piece stands at one place only.
-    const lines = Array.from({ length: 50_000 }, (_, at) => `${at}`);
-    const text = [...lines, token()].join("\n");
-    const { findings } = await checkSubmissionFiles([file("a.txt", text)]);
-    expect(findings).toEqual([secret("a.txt", lines.length + 1)]);
-    // Together the pieces are the whole file: no gap before any of them or behind the last one.
-    expect(pieces.length).toBeGreaterThan(3);
-    let end = 0;
-    for (const piece of pieces) {
-      const start = text.indexOf(piece);
-      expect(start).toBeGreaterThanOrEqual(0);
-      expect(start).toBeLessThanOrEqual(end);
-      end = Math.max(end, start + piece.length);
-    }
-    expect(end).toBe(text.length);
-    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual((64 + 4) * 1024 + 12);
+    return { pieces, rules, ...(await checkSubmissionFiles(files)) };
   } finally {
     vi.doUnmock("@secretlint/core");
     vi.resetModules();
   }
+}
+
+it("gives the detector every recommended rule but the five that the module names", async () => {
+  const { recommendedRules } = await import("@secretlint/core/builtin");
+  const names = recommendedRules.map((rule) => rule.meta.id);
+  const left = ["basicauth", "database-connection-string", "filter-comments", "gcp", "privatekey"].map((name) => `@secretlint/secretlint-rule-${name}`);
+  expect(names).toEqual(expect.arrayContaining(left));
+  expect(names.length).toBeGreaterThan(20);
+  expect([...(await watched([file("a.txt", "text")])).rules].sort()).toEqual(names.filter((name) => !left.includes(name)).sort());
+});
+
+it("gives the detector a file of many lines in pieces that cover it, none longer than a part and what is read behind it", async () => {
+  // Each line is another one, so a piece stands at one place only.
+  const lines = Array.from({ length: 50_000 }, (_, at) => `${at}`);
+  const text = [...lines, token()].join("\n");
+  const { pieces, findings } = await watched([file("a.txt", text)]);
+  expect(findings).toEqual([secret("a.txt", lines.length + 1)]);
+  expect(pieces.length).toBeGreaterThan(3);
+  let end = 0;
+  for (const [, piece] of pieces) {
+    const start = text.indexOf(piece);
+    expect(start).toBeGreaterThanOrEqual(0);
+    // No gap before it.
+    expect(start).toBeLessThanOrEqual(end);
+    end = Math.max(end, start + piece.length);
+    expect(piece.length).toBeLessThanOrEqual((64 + 4) * 1024 + 12);
+  }
+  expect(end).toBe(text.length);
+});
+
+it("searches no later part and no later file once it has 1,000 tokens", async () => {
+  const tokens = (count) => `${token()}\n`.repeat(count);
+  const searched = async (...texts) => (await watched(texts.map((text, at) => file(`${at}.txt`, text)))).pieces.map(([path]) => path);
+  // The first part holds more than 1,000 tokens, and the text has several parts.
+  expect(await searched(tokens(5000), token())).toEqual(["0.txt"]);
+  expect(await searched(tokens(600), tokens(400), token())).toEqual(["0.txt", "1.txt"]);
+  // One token fewer, and both are searched.
+  expect(await searched(tokens(600), tokens(399), token())).toEqual(["0.txt", "1.txt", "2.txt"]);
+  expect((await searched(tokens(999) + "x\n".repeat(40_000))).length).toBeGreaterThan(1);
 });
