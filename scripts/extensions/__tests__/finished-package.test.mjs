@@ -80,6 +80,9 @@ describe("a declared library", () => {
     ["has only a neighbour in its scope", { "@made/up": "1" }, { "node_modules/@made/other/index.js": "" }, ["@made/up"]],
     ["lies only below another library", { deep: "1" }, { "node_modules/made-up/node_modules/deep/index.js": "" }, ["deep"]],
     ["lies only in the node_modules of a folder", { "made-up": "1" }, { "dist/node_modules/made-up/index.js": "" }, ["made-up"]],
+    ["is asked for in a list", ["made-up"], LIBRARY, ["0"]],
+    ["is not asked for: null", null, {}, []],
+    ["is not asked for: a text", "made-up", {}, []],
     ["has a name that starts with a point", { ".made": "1" }, { "node_modules/.made/index.js": "" }, [".made"]],
   ])("%s: as an installation decides", async (_, dependencies, files, missing) => {
     const refusal = await refusalOf({ pkg: { dependencies }, files });
@@ -88,18 +91,19 @@ describe("a declared library", () => {
     expect(own({ pkg: { dependencies }, files })).toEqual(missing.map((name) => [RULES.libraryMissing, "package.json", name]));
   });
 
-  it("is judged without a start file, too, and in every kind", () => {
-    const parts = { pkg: { dependencies: { "made-up": "1" } }, cinatra: { kind: "skill", serverEntry: undefined } };
+  it.each(["agent", "artifact", "connector", "skill"])("is judged without a start file, too, in the kind %s", async (kind) => {
+    const parts = { pkg: { dependencies: { "made-up": "1" } }, cinatra: { kind, serverEntry: undefined } };
+    expect(await refusalOf(parts)).toContain("nor covered by a signed materialization plan (made-up)");
     expect(own(parts)).toEqual([[RULES.libraryMissing, "package.json", "made-up"]]);
   });
 
-  it("that the application provides has its rule already, and not this one", () => {
-    const found = findingsOf({ pkg: { dependencies: { "@cinatra-ai/sdk-extensions": "^2.0.0" } } });
+  it.each(["sdk-extensions", "sdk-ui", "mcp-client"])("that the application provides, %s, has its rule already, and not this one", (name) => {
+    const found = findingsOf({ pkg: { dependencies: { [`@cinatra-ai/${name}`]: "^2.0.0" } } });
     expect(ofRules(found)).toEqual([]);
     expect(found.filter((f) => f.rule === "manifest.sdk-copy-in-package")).toHaveLength(1);
   });
 
-  it("is not judged when a signed plan brings it", () => {
+  it("is not judged in a package that says it comes from a signed plan", () => {
     const parts = (dependencyMode) => ({ pkg: { dependencies: { "made-up": "1" } }, cinatra: { dependencyMode } });
     expect(own(parts("closure"))).toEqual([]);
     expect(own(parts("other"))).toEqual([[RULES.libraryMissing, "package.json", "made-up"]]);
@@ -145,9 +149,11 @@ describe("the length of a path", () => {
     ["a folder of 148 bytes and a name of 100", `${"f".repeat(148)}/${"a".repeat(100)}`, false],
     ["a short folder and a name of 101", `f/${"a".repeat(101)}`, false],
     ["many folders that split in the middle", `${"folder/".repeat(30)}a`, true],
+    ["a folder of 73 signs of two bytes and a name of 100", `${"\u00e4".repeat(73)}/${"a".repeat(100)}`, true],
+    ["a folder of 74 signs of two bytes and a name of 100", `${"\u00e4".repeat(74)}/${"a".repeat(100)}`, false],
     ["50 signs of two bytes", "\u00e4".repeat(50), true],
     ["51 signs of two bytes", "\u00e4".repeat(51), false],
-  ])("%s: as an installation decides", async (_, path, fits) => {
+  ])("%s: as an installation of an upload decides", async (_, path, fits) => {
     const refusal = await refusalOf({ files: { [path]: "" } });
     if (fits) expect(refusal).toBeNull();
     else expect(refusal).toContain("too long for the tar header");

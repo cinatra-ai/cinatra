@@ -1,6 +1,7 @@
 // What only the finished package shows (cinatra#7704): the files as they are submitted, after
 // the build. A repository holds the sources, so its check does not call these rules. An
-// installation refuses the same with functions of its own, named at each rule.
+// installation refuses the same with functions of its own, named at each rule; a path that is too
+// long only where it packs the files itself, as for an upload or a repository.
 //
 // Read: `dependencies`, `exports`, `cinatra.serverEntry` and `cinatra.dependencyMode` of
 // `package.json`, and the paths of the files. Not read: what a file of the package imports.
@@ -50,7 +51,7 @@ function fitsHeader(path) {
 const pathFindings = (paths) =>
   paths
     .filter((path) => !fitsHeader(`package/${path}`))
-    .map((path) => found(RULES.pathTooLong, path, `The path is too long for a package file: behind "package/" it has to split at a slash into a folder of at most ${FOLDER_BYTES} bytes and a rest of at most ${NAME_BYTES}.`));
+    .map((path) => found(RULES.pathTooLong, path, `The path is too long for a package file: it has to split at a slash into a folder of at most ${FOLDER_BYTES - "package/".length} bytes and a rest of at most ${NAME_BYTES}.`));
 
 /** The findings of these rules for a finished package. `paths` are its files. */
 export const finishedPackageFindings = (pkg, paths) => [...startFileFindings(pkg, paths), ...libraryFindings(pkg, paths), ...pathFindings(paths)];

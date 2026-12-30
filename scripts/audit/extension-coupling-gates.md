@@ -1736,7 +1736,7 @@ repository does not run them: it reads the sources, before the build.
 | Refused | Rule |
 |---|---|
 | a name in `dependencies` whose library is not in `node_modules` of the package | `manifest.library-not-in-package` |
-| a start file that does not end in `.mjs`, `.cjs` or `.js` | `manifest.start-file-not-built` |
+| a start file whose path, as it is written, does not end in `.mjs`, `.cjs` or `.js` | `manifest.start-file-not-built` |
 | a path that the header of a package file has no room for | `files.path-too-long` |
 
 Only `node_modules` at the root of the package counts for a library, as at an installation. With
