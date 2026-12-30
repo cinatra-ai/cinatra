@@ -627,6 +627,7 @@ services:
       # agree — a variable declared in one place and not the other is a
       # setting the container silently never receives.
       LLM__PROVIDER: openai
+      LLM__MODEL: cinatra-no-extraction-provider-configured
       LLM__PROVIDERS__OPENAI__API_KEY: cinatra-no-extraction-provider-configured
       LLM__PROVIDERS__OPENAI__API_URL: http://kg-embedder:8080/v1
       LLM__PROVIDERS__ANTHROPIC__API_KEY: cinatra-no-extraction-provider-configured

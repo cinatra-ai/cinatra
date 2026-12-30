@@ -291,7 +291,12 @@ export function parseDotenv(contents) {
 // an embedded newline would either truncate the credential or inject an extra
 // variable into the container's environment. Refusing degrades to the honest
 // keyless state, which is strictly safer than a half-written credential.
-export function buildGraphitiEnv(apiKey, provider = "openai") {
+//
+// PROVIDER AND MODEL ARE ONE PAIR: a model belongs to one provider, so both are
+// written together. `model` is what that provider's connector declares
+// (`declaredModelOf`). Without one the name is the sentinel, never the model of
+// another provider.
+export function buildGraphitiEnv(apiKey, provider = "openai", model = GRAPHITI_NO_LLM_SENTINEL) {
   const key = typeof apiKey === "string" ? apiKey.trim() : "";
   const rejected = key && /[\u0000-\u001F\u007F]/.test(key) ? "control-character" : null;
   const usable = rejected ? "" : key;
@@ -305,6 +310,7 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
     return {
       env: {
         LLM__PROVIDER: "openai",
+        LLM__MODEL: GRAPHITI_NO_LLM_SENTINEL,
         LLM__PROVIDERS__OPENAI__API_KEY: GRAPHITI_NO_LLM_SENTINEL,
         LLM__PROVIDERS__OPENAI__API_URL: NO_EGRESS_LLM_API_URL,
         ...EMBEDDER_ENV,
@@ -328,6 +334,7 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
     return {
       env: {
         LLM__PROVIDER: "anthropic",
+        LLM__MODEL: model,
         [GRAPHITI_ANTHROPIC_KEY_NAME]: usable,
         // config.yaml already carries the real Anthropic base URL (it has no
         // no-egress default to undo — an Anthropic block with a local URL could
@@ -348,6 +355,7 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
   return {
     env: {
       LLM__PROVIDER: "openai",
+      LLM__MODEL: model,
       LLM__PROVIDERS__OPENAI__API_KEY: usable,
       LLM__PROVIDERS__OPENAI__API_URL: HOSTED_LLM_API_URL,
       ...EMBEDDER_ENV,
@@ -376,6 +384,7 @@ export const GRAPHITI_GENERATED_NAMES = [
   "EMBEDDER__PROVIDER",
   "EMBEDDER__PROVIDERS__OPENAI__API_KEY",
   "EMBEDDER__PROVIDERS__OPENAI__API_URL",
+  "LLM__MODEL",
   "LLM__PROVIDER",
   "LLM__PROVIDERS__ANTHROPIC__API_KEY",
   "LLM__PROVIDERS__OPENAI__API_KEY",
@@ -701,6 +710,18 @@ async function resolveKey() {
   }
 }
 
+/**
+ * The default model the provider's own connector declares, from the generated
+ * map of those declarations. It is a committed file, so neither the application
+ * nor its database has to run. `undefined` when no connector declares one.
+ */
+export async function declaredModelOf(provider) {
+  const { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: declarations } = await import(
+    "@/lib/generated/extensions.server"
+  );
+  return Object.values(declarations).find((declared) => declared.provider === provider)?.models?.default;
+}
+
 /** Default child runner. Injectable so a test drives the decision without
  *  spawning a process. Compose's own output is the operator's output; `input`
  *  is the child's standard input. */
@@ -722,6 +743,7 @@ function runCommand(command, args, env, input) {
  *
  * @param {{
  *   resolveKey?: () => Promise<object>,
+ *   readModel?: (provider: string) => Promise<string | undefined>,
  *   start?: "development"|"production"|null,
  *   run?: (command: string, args: string[], env: Record<string,string>, input?: string) => number,
  *   baseEnv?: NodeJS.ProcessEnv,
@@ -736,6 +758,7 @@ function runCommand(command, args, env, input) {
  */
 export async function generateGraphitiEnv({
   resolveKey: resolve = resolveKey,
+  readModel = declaredModelOf,
   start = null,
   run = runCommand,
   baseEnv = process.env,
@@ -744,8 +767,14 @@ export async function generateGraphitiEnv({
   log = console.log,
   warn = console.warn,
 } = {}) {
-  const resolved = await resolve();
-  const { env, hasKey, embedder, rejected } = buildGraphitiEnv(resolved.key, resolved.provider);
+  let resolved = await resolve();
+  const provider = resolved.provider ?? "openai";
+  const model = resolved.key ? await readModel(provider) : undefined;
+  if (resolved.key && !model) {
+    // A key without a model extracts nothing, so the start is an honest keyless one.
+    resolved = { ...resolved, key: null, reason: `no connector declares a default model for ${provider}` };
+  }
+  const { env, hasKey, embedder, rejected } = buildGraphitiEnv(resolved.key, provider, model);
 
   if (rejected === "control-character") {
     warn(
@@ -869,7 +898,7 @@ export async function generateGraphitiEnv({
   if (hasKey) {
     log(
       `[gen-graphiti-env] knowledge-graph provider key CONFIGURED — ${resolved.reason} ` +
-        `(provider: ${resolved.provider ?? "openai"}; ${Object.keys(env).length} vars; ` +
+        `(provider: ${provider}; model: ${model}; ${Object.keys(env).length} vars; ` +
         `embedder: ${embedder}). ` +
         (ran
           ? "It was handed to the compose command in its process environment; no file holds it."

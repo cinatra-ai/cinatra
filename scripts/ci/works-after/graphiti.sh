@@ -205,10 +205,11 @@ load_generated_env() {
   # ONE value that must come from the shell closes the quotes and reopens them
   # ('"..."'), so REPO_ROOT does expand — shellcheck reads only the outer quotes.
   # shellcheck disable=SC2016
-  emitted="$(GRAPHITI_TIER_PROVIDER="$provider" wa_node --input-type=module -e '
-    import { buildGraphitiEnv } from "'"${REPO_ROOT}"'/scripts/gen-graphiti-env.mjs";
+  emitted="$(GRAPHITI_TIER_PROVIDER="$provider" wa_node --conditions=react-server --import tsx --input-type=module -e '
+    import { buildGraphitiEnv, declaredModelOf } from "'"${REPO_ROOT}"'/scripts/gen-graphiti-env.mjs";
     const key = process.env.GRAPHITI_TIER_KEY ?? "";
-    const { env, hasKey, embedder } = buildGraphitiEnv(key, process.env.GRAPHITI_TIER_PROVIDER);
+    const provider = process.env.GRAPHITI_TIER_PROVIDER;
+    const { env, hasKey, embedder } = buildGraphitiEnv(key, provider, await declaredModelOf(provider));
     const lines = [];
     for (const [name, value] of Object.entries(env)) {
       if (key && value === key) { lines.push(`KEYVAR ${name}`); continue; }

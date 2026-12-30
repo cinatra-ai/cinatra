@@ -62,6 +62,7 @@ import {
   assertWritablePath,
   indexerStartCommand,
   buildGraphitiEnv,
+  declaredModelOf,
   carriesMaterializedKey,
   composeChildEnv,
   composeVariableName,
@@ -607,6 +608,32 @@ describe("the child environment handed to compose", () => {
   });
 });
 
+describe("provider and model are one pair", () => {
+  it.each([
+    ["openai", FAKE_KEY, "anthropic"],
+    ["anthropic", FAKE_ANTHROPIC_KEY, "openai"],
+  ])("hands over %s together with the model its connector declares", async (provider, key, other) => {
+    const { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS } = await import("@/lib/generated/extensions.server");
+    const modelsOf = (name) =>
+      Object.values(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS).find((d) => d.provider === name).models;
+
+    await generate({ start: "production", resolveKey: async () => ({ key, provider, reason: "stored config" }) });
+    expect(received()).toMatchObject({ LLM__PROVIDER: provider, LLM__MODEL: modelsOf(provider).default });
+    expect(modelsOf(other).allowed).not.toContain(received().LLM__MODEL);
+  });
+
+  it("starts keyless, and says why, when no connector declares a model for the provider", async () => {
+    const result = await generate({
+      start: "production",
+      resolveKey: async () => ({ key: FAKE_ANTHROPIC_KEY, provider: "anthropic", reason: "stored config" }),
+      readModel: async () => undefined,
+    });
+    expect(result).toMatchObject({ state: "absent", ran: true });
+    expect(received()).toEqual(KEYLESS);
+    expect(warns.join("\n")).toContain("no connector declares a default model for anthropic");
+  });
+});
+
 describe("the materialization seam", () => {
   it("hands the resolved key to the compose command and writes NO file", async () => {
     const result = await generate({
@@ -622,7 +649,10 @@ describe("the materialization seam", () => {
     // reads — the claim the old file-write test made, now made about the road
     // the container actually gets its configuration from.
     expect(runs).toHaveLength(1);
-    expect(received()).toEqual({ ...KEYLESS, ...buildGraphitiEnv(FAKE_KEY).env });
+    expect(received()).toEqual({
+      ...KEYLESS,
+      ...buildGraphitiEnv(FAKE_KEY, "openai", await declaredModelOf("openai")).env,
+    });
     // …and NOTHING on disk carries it. Asserted over the whole temp tree.
     expect(treeContents()).toEqual({});
     expect(logs.join("\n")).toContain("knowledge-graph provider key CONFIGURED");
@@ -1224,7 +1254,10 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     );
     await generate({ start, resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }) });
     expect([runs[0].command, ...runs[0].args]).toEqual(command);
-    expect(received()).toEqual({ ...KEYLESS, ...buildGraphitiEnv(FAKE_KEY).env });
+    expect(received()).toEqual({
+      ...KEYLESS,
+      ...buildGraphitiEnv(FAKE_KEY, "openai", await declaredModelOf("openai")).env,
+    });
   });
 
   it("writes that file to the standard input of the compose command, without the key", async () => {
