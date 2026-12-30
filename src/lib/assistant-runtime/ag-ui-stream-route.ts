@@ -325,9 +325,10 @@ export async function streamAgUiChatTurn(params: {
     );
   }
   const { runId } = answer;
-  /** This page went away. */
-  const leave = () => {
-    if (answer.kind === "started") answer.leave();
+  /** This page went away, or its person pressed "Stop", which only closes the connection. As
+   *  before (#503) that ends the answer, unless another request reads it. */
+  const pageGone = () => {
+    if (answer.kind === "started") answer.pageGone();
   };
 
   // Mint the DISTINCT run-bound resume token NOW (the runId exists) so it rides
@@ -390,7 +391,7 @@ export async function streamAgUiChatTurn(params: {
       const onAbort = (): void => {
         // The request went away without the stream's cancel() firing — tell
         // the run too (never rely on cancel() alone; #503 parity).
-        leave();
+        pageGone();
         finish();
       };
       if (request.signal.aborted) onAbort();
@@ -429,10 +430,10 @@ export async function streamAgUiChatTurn(params: {
           // so that a page that saw the end finds it stored.
           if (answer.kind === "started") await answer.ended;
         } else {
-          // The reading had no end, or not all of the answer. An answer that still runs goes
-          // on without this page, which reads nothing more: so it gives up its place, and
-          // the page gets an end of its own at once.
-          leave();
+          // The reading had no end, or not all of the answer. When the page is still there, an
+          // answer that still runs goes on without it: so it gives up its place, and the page
+          // gets an end of its own at once.
+          if (answer.kind === "started") answer.leave();
           try {
             if (!closed) controller.enqueue(encoder.encode(`data: ${JSON.stringify(missingEnd(threadId, runId))}\n\n`));
           } catch {
@@ -445,9 +446,9 @@ export async function streamAgUiChatTurn(params: {
       }
     },
     cancel() {
-      // The page went away (refresh, navigation, stop). Its answer goes on and is
-      // stored, and it gives up its place in the conversation.
-      leave();
+      // The page went away (refresh, navigation, stop). Its answer ends, and what it
+      // said so far is stored.
+      pageGone();
       tailAbort.abort();
     },
   });

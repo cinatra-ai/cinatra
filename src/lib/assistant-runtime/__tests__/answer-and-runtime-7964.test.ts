@@ -74,11 +74,11 @@ async function ask() {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
     threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
-    produce: (send, signal, turnIdentity, beforeTool, beforeModel) =>
+    produce: (send, stopSignal, turnIdentity, beforeTool, beforeModel) =>
       runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
         messages: [{ role: "user", content: "Start the agent" }],
         actorContext: { actorType: "user", userId: "u-1" } as never,
-        userId: "u-1", platformRole: "member", sessionOrgId: null, send, signal, turnIdentity, beforeTool, beforeModel,
+        userId: "u-1", platformRole: "member", sessionOrgId: null, send, stopSignal, turnIdentity, beforeTool, beforeModel,
       }),
   });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
@@ -154,5 +154,32 @@ describe("an answer of the real runtime whose page goes away", () => {
       runId: "r-1", reason: "done", left: true, content: expect.objectContaining({ content: "I start the agent. It runs." }),
     });
     expect(JSON.stringify(store.endAnswer.mock.calls[0]![0].content)).toContain("agent-run-1");
+  });
+
+  it("asks a provider that does not listen for no further step after its page went away", async () => {
+    const steps: number[] = [];
+    let release = (): void => {};
+    const until = new Promise<void>((resolve) => { release = resolve; });
+    let over: Promise<void> = Promise.resolve();
+    provider = (input) => (over = (async () => {
+      input.onStepStart(1);
+      input.onTextDelta("Half an answer.");
+      steps.push(1);
+      await until;
+      input.onStepEnd(1);
+      input.onStepStart(2);
+      steps.push(2);
+    })());
+    const answer = await ask();
+    await vi.waitFor(() => expect(steps).toEqual([1]));
+    store.checkAnswer.mockImplementation(async (_run, { gone }) => (gone ? "stop" : "go-on"));
+    answer.pageGone();
+    await answer.ended;
+    release();
+    await over.catch(() => {});
+    expect(steps).toEqual([1]);
+    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
+      runId: "r-1", reason: "error", gone: true, content: { format: "assistant-turn-v1", role: "assistant", content: "Half an answer.", parts: [{ type: "text", text: "Half an answer." }] },
+    });
   });
 });
