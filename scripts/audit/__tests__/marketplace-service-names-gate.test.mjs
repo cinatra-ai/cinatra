@@ -656,8 +656,6 @@ describe("which files import from a file with such a use", () => {
     expect(inside).toMatchObject({ ok: false, findings: [`+ ${PAGE} imports from packages/made-up/src/index.ts`] });
   });
 
-  // red-first-pin: a helper of the unit tests is not judged: server-only-stub.mjs
-  // red-first-pin: a helper of the unit tests is not judged: test-server-only-hook.mjs
   it.each(["server-only-stub.mjs", "test-server-only-hook.mjs"])("a helper of the unit tests is not judged: %s", async (name) => {
     expect(await over('import { approveAction } from "@/app/market/actions";\nexport const use = (c) => c.approve({ id: "1" });\n', { file: `packages/made-up/src/adapters/${name}` })).toMatchObject({ ok: true, findings: [] });
   });
