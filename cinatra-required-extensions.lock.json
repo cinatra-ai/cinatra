@@ -89,9 +89,9 @@
     {
       "packageName": "@cinatra-ai/email-connector",
       "repo": "cinatra-ai/email-connector",
-      "resolvedSha": "af359cc46ceceb83677def2d9d5fdb02e9d8a501",
+      "resolvedSha": "85d9066c3cbecbe050781da9816ed52e3af43b6b",
       "packageVersion": "0.1.5",
-      "treeSha256": "aafc809bb154f3818fd3aaf6c10fcafec85ab134e1196c0a8612807a8a0df883"
+      "treeSha256": "ad9290136b33356a956f514df83e8eda94fcaa013e5942a74681b1ce276544df"
     },
     {
       "packageName": "@cinatra-ai/extension-authoring-skill",
