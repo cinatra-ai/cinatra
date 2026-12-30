@@ -1054,7 +1054,8 @@ export async function _runAgentTemplateUpdate(
   return deserializeTemplate(row);
 }
 
-export async function deleteAgentTemplate(id: string): Promise<boolean> {
+/** `withRecords`: an uninstall also deletes the agent's saved versions, registry entries, their sharing and its own fork record. Runs always refuse. */
+export async function deleteAgentTemplate(id: string, options?: { withRecords?: boolean }): Promise<boolean> {
   // Clean up the polymorphic
   // `extension_co_owners` + `extension_access_policy` rows for this
   // agent_template BEFORE removing the template row. The polymorphic
@@ -1081,6 +1082,13 @@ export async function deleteAgentTemplate(id: string): Promise<boolean> {
   // in-use protections, which stay intact), the version rows survive with it.
   const result = await db.transaction(async (tx) => {
     await tx.delete(agentVersions).where(eq(agentVersions.templateId, id));
+    if (options?.withRecords) {
+      await tx.delete(agentTemplateVersions).where(eq(agentTemplateVersions.templateId, id));
+      const entries = tx.select({ id: agentRegistryEntries.id }).from(agentRegistryEntries).where(eq(agentRegistryEntries.templateId, id));
+      await tx.delete(agentShareBindings).where(inArray(agentShareBindings.registryEntryId, entries));
+      await tx.delete(agentRegistryEntries).where(eq(agentRegistryEntries.templateId, id));
+      await tx.delete(agentForks).where(eq(agentForks.forkedTemplateId, id));
+    }
     return tx.delete(agentTemplates).where(eq(agentTemplates.id, id));
   });
   const deleted = (result.rowCount ?? 0) > 0;
@@ -4011,7 +4019,7 @@ export {
 
 // #3745 public package subpath remains ./store; no held export-map edit.
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
-export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalStepToolLimit, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
+export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalModelStep, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
 export { assertPassthroughStepTool, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";

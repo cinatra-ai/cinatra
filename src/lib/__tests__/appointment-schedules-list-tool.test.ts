@@ -74,7 +74,7 @@ const runStore = vi.hoisted(() => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   isRunExecutedSourceCurrent: (...args: unknown[]) => runStore.current(...(args as [])),
   readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async (...args: unknown[]) => {
     if (!(await runStore.current(...(args as [])))) throw new Error("step_tool_run_source_inactive");
     return { source: "bound-source-under-test" };
