@@ -684,7 +684,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     sendTask.mockImplementationOnce(async () => failedAnswer());
     await run();
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
   });
 
   it("a final answer whose valid segment receipt could not be written records no end: its work cannot be claimed yet", async () => {
@@ -710,7 +710,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     await run();
     const answers = vi.mocked(persistSegmentReceipt).mock.results.map((r) => r.value);
     expect(await Promise.all(answers)).toEqual(["dropped"]);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
   });
 
   // red-first-pin: a send that times out records nothing: the runtime may still be executing
@@ -813,7 +813,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     await handleCompleted();
     expect(runSkillAutosaveOnRunCompletion).toHaveBeenCalledTimes(1);
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
     expect(autosaveSettled).toBe(false);
   });
 
@@ -867,9 +867,9 @@ describe("cinatra#6074 - a resume records that its leg ended only when every con
   });
 
   it("a final answer that was applied records the end of the resumed leg", async () => {
-    await resume();
+    await resume({ run: makeRun({ status: "running", resetGeneration: 2 }) });
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 8 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 8, attemptGeneration: 2 }, expect.anything());
   });
 
   it("the leg before it recorded no end: nothing is recorded", async () => {
@@ -1051,7 +1051,7 @@ describe("cinatra#6469 - an answer from before a retry", () => {
 
       expect(sendTask).toHaveBeenCalledTimes(sent);
       expect(moves().filter(([, , to]) => to === "completed")).toEqual([]);
-      expect(recordLegEnded.mock.calls).toEqual([[{ runId: RUN_ID, orgId: "org-1", leg: 7 }, { orgId: "org-1" }]]);
+      expect(recordLegEnded.mock.calls).toEqual([[{ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, { orgId: "org-1" }]]);
       sendTask.mockReset().mockImplementation(async () => { throw new Error("sent (test stop)"); });
     });
   });
