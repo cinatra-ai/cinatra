@@ -39,6 +39,7 @@ afterEach(() => {
 it("sets the expiry on the log of every deleted run, also beyond the reported bound", async () => {
   expect((await removeReferencingRunRows("tpl-made-up")).agent_runs).toBe(ids.length);
   await vi.waitFor(() => expect(expired).toHaveLength(ids.length));
+  expect([...expired].sort()).toEqual([...ids].sort());
 });
 
 it("goes on and tells of it where the expiry cannot be set", async () => {
@@ -46,6 +47,7 @@ it("goes on and tells of it where the expiry cannot be set", async () => {
   failing.add("run-0");
   await removeReferencingRunRows("tpl-made-up");
   await vi.waitFor(() => expect(expired).toHaveLength(ids.length - 1));
+  expect([...expired].sort()).toEqual(ids.filter((id) => id !== "run-0").sort());
   expect(told).toHaveBeenCalledTimes(1);
   told.mockRestore();
 });
