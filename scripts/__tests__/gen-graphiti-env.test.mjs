@@ -802,56 +802,64 @@ describe("carriesMaterializedKey (pure)", () => {
 });
 
 describe("what compose makes of the files", () => {
-  /** A value under every name the generator writes, and under the name compose
-   *  reads it from. */
-  const stray = (value) =>
-    Object.fromEntries(
-      GRAPHITI_GENERATED_NAMES.flatMap((name) => [
-        [name, value],
-        [composeVariableName(name), value],
-      ]),
-    );
+  /** The names the generator writes, and the names compose reads them from. */
+  const NAMES = GRAPHITI_GENERATED_NAMES.flatMap((name) => [name, composeVariableName(name)]);
 
-  const strayShell = () => ({ ...process.env, ...stray("stray-from-the-shell") });
+  /** A foreign value under each of those names in ONE place: this process's
+   *  environment (`shell`) or the env file (`env file`). Compose prefers the first, so
+   *  a value in both would say nothing about the file. The database password
+   *  comes from the same place and shows that compose read it. */
+  const strayIn = (place) => {
+    const foreign = { ...Object.fromEntries(NAMES.map((name) => [name, "stray"])), NEO4J_PASSWORD: `read-from-the-${place}` };
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !(name in foreign)));
+    writeFileSync(path.join(dir, "stray.env"), place === "env file" ? serializeDotenv(foreign) : "");
+    return place === "shell" ? { ...env, ...foreign } : env;
+  };
 
-  /** The graphiti service as `docker compose config` prints it for a compose
+  /** The indexer's environment as `docker compose config` prints it for a compose
    *  command, its environment and its standard input. The words of the start are
    *  replaced by `config`, so no container is started. */
   const composed = ({ command, args, env, input }) => {
-    const envFile = path.join(dir, "stray.env");
-    writeFileSync(envFile, serializeDotenv(stray("stray-from-the-file")));
     expect([command, args[0], ...args.slice(-3)]).toEqual(["docker", "compose", "up", "-d", "graphiti"]);
-    const words = ["compose", "--env-file", envFile, ...args.slice(1, -3), "config", "--format", "json"];
+    const words = ["compose", "--env-file", path.join(dir, "stray.env"), ...args.slice(1, -3), "config", "--format", "json"];
     const result = spawnSync(command, words, { cwd: CHECKOUT_ROOT, env, input, encoding: "utf8" });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    return JSON.parse(result.stdout).services.graphiti;
+    return JSON.parse(result.stdout).services.graphiti.environment;
   };
 
-  it.each([
-    ["development", ["-f", "docker-compose.yml", "-f", "docker-compose.dev.yml"]],
-    ["production", ["-f", "docker-compose.yml"]],
-  ])("is keyless without the generator, whatever a shell or an env file holds under the names the generator writes (%s)", (_, files) => {
-    const service = composed({ command: "docker", args: ["compose", ...files, "up", "-d", "graphiti"], env: strayShell() });
-    expect(service.environment).toMatchObject(KEYLESS);
-    expect(JSON.stringify(service)).not.toContain("stray-from");
+  const PLACES = ["shell", "env file"];
+
+  it.each(
+    PLACES.flatMap((place) => [
+      [place, "development", ["-f", "docker-compose.yml", "-f", "docker-compose.dev.yml"]],
+      [place, "production", ["-f", "docker-compose.yml"]],
+    ]),
+  )("gives the keyless settings without the generator, with foreign values under its names in the %s (%s files)", (place, _, files) => {
+    const environment = composed({ command: "docker", args: ["compose", ...files, "up", "-d", "graphiti"], env: strayIn(place) });
+    expect(environment).toMatchObject(KEYLESS);
+    expect(Object.values(environment)).not.toContain("stray");
+    expect(environment.DATABASE__PROVIDERS__NEO4J__PASSWORD).toBe(`read-from-the-${place}`);
   });
 
   // The recorded command, environment and standard input go to compose as they are.
   it.each(
-    ["development", "production"].flatMap((start) => [
-      [start, "no key", null, "openai", KEYLESS],
-      [start, "an OpenAI key", FAKE_KEY, "openai", { LLM__PROVIDER: "openai", LLM__PROVIDERS__OPENAI__API_KEY: FAKE_KEY }],
-      [start, "an Anthropic key", FAKE_ANTHROPIC_KEY, "anthropic", { LLM__PROVIDER: "anthropic", [GRAPHITI_ANTHROPIC_KEY_NAME]: FAKE_ANTHROPIC_KEY }],
-    ]),
-  )("gives the container what the generator hands over (%s, %s)", async (start, _, key, provider, expected) => {
-    await generate({ start, baseEnv: strayShell(), resolveKey: async () => ({ key, provider, reason: "stored config" }) });
+    PLACES.flatMap((place) =>
+      ["development", "production"].flatMap((start) => [
+        [place, start, "no key", null, "openai", KEYLESS],
+        [place, start, "an OpenAI key", FAKE_KEY, "openai", { LLM__PROVIDER: "openai", LLM__PROVIDERS__OPENAI__API_KEY: FAKE_KEY }],
+        [place, start, "an Anthropic key", FAKE_ANTHROPIC_KEY, "anthropic", { LLM__PROVIDER: "anthropic", [GRAPHITI_ANTHROPIC_KEY_NAME]: FAKE_ANTHROPIC_KEY }],
+      ]),
+    ),
+  )("gives what the generator hands over, with foreign values under its names in the %s (%s, %s)", async (place, start, _, key, provider, expected) => {
+    await generate({ start, baseEnv: strayIn(place), resolveKey: async () => ({ key, provider, reason: "stored config" }) });
     expect(runs).toHaveLength(1);
-    const service = composed(runs[0]);
+    const environment = composed(runs[0]);
     expect(Object.keys(received()).sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
-    expect(service.environment).toMatchObject(received());
-    expect(service.environment).toMatchObject(expected);
-    expect(JSON.stringify(service)).not.toContain("stray-from");
+    expect(environment).toMatchObject(received());
+    expect(environment).toMatchObject(expected);
+    expect(Object.values(environment)).not.toContain("stray");
+    expect(environment.DATABASE__PROVIDERS__NEO4J__PASSWORD).toBe(`read-from-the-${place}`);
   });
 });
 
