@@ -15,7 +15,6 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { request as secureRequest } from "node:https"
 import { createConnection } from "node:net"
-import { setTimeout as wait } from "node:timers/promises"
 import { connect as connectTls } from "node:tls"
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "../../../vitest.placeholder-db-url"
@@ -604,6 +603,12 @@ it("counts a listed answer as used only when it was sent", async () => {
   }
 })
 
+it("refuses a listed answer at the address of the connection service", async () => {
+  for (const address of ["http://connection-service.invalid/integrations", "https://connection-service.invalid:8443/"]) {
+    await expect(serve(run.tls(), undefined, false, { ["GET " + address]: {} })).rejects.toThrow("No outside service: connection-service.invalid")
+  }
+})
+
 it("does not count a listed answer as used when the client goes before it is written out", async () => {
   // More than the system keeps for a client that does not read, so the answer cannot be written out.
   const server = await serve(run.tls(), undefined, false, { "GET http://ink.invalid/long": "x".repeat(64 * 1024 * 1024) })
@@ -612,7 +617,6 @@ it("does not count a listed answer as used when the client goes before it is wri
     await once(socket.on("error", () => {}), "readable")
     socket.destroy()
     await server.ended()
-    await wait(200) // The answer learns only now that its client has gone.
     expect(server.requests).toHaveLength(1)
     expect([...server.served]).toEqual([])
   } finally {

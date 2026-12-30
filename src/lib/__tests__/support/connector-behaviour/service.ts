@@ -32,12 +32,16 @@ export type Answers = Record<string, unknown>
 export const hostsOf = (answers: Answers) => [...new Set(Object.keys(answers).map(key => new URL(key.split(" ")[1]).hostname))]
 export const answerKey = (method: string, address: string) => method + " " + address.split("?")[0]
 
+const serviceHost = "connection-service.invalid"
 const ignored = new Set(["host", "connection", "content-length", "user-agent",
   "accept-encoding", "accept-language", "sec-fetch-mode", "transfer-encoding"])
 
 export async function serve(tls: ServerOptions, state = emptyState(), refuse = false, outside: Answers = {}) {
+  // It answers by itself: the list is read first, so an entry would replace its answer.
+  if (hostsOf(outside).includes(serviceHost)) throw new Error("No outside service: " + serviceHost)
   const requests: Record<string, unknown>[] = []
   const errors: string[] = []
+  const closed: Promise<unknown>[] = [] // each answer, until it is done or its client is gone
   const served = new Set<string>() // the entries of `outside` whose answer was written out in full
   const refused = { error: { message: "The connection service refused the key." } }
 
@@ -91,6 +95,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
   const used = new WeakSet<Duplex>()
   const handle: RequestListener = async (req, res) => {
     used.add(req.socket)
+    closed.push(new Promise(resolve => res.once("close", resolve)))
     const method = req.method!
     const origin = site(req)
     const address = origin + req.url!
@@ -112,12 +117,13 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
       }
       const key = answerKey(method, address)
       if (Object.hasOwn(outside, key)) {
-        res.on("finish", () => served.add(key))
+        // Node says "finish" also when the client goes while the answer still waits to be written.
+        res.on("finish", () => { if (!req.socket.destroyed) served.add(key) })
         res.writeHead(200, { "content-type": "application/json" })
         res.end(JSON.stringify(outside[key]))
         return
       }
-      if (origin !== "http://connection-service.invalid") throw new Error()
+      if (origin !== "http://" + serviceHost) throw new Error()
       const authorized = headers.authorization?.[0] === "Bearer " + credentials["service key"]
       const body = typeof request.body === "string" && request.body ? JSON.parse(request.body) : undefined
       const [status, response] = answer(method, new URL(address), authorized, body)
@@ -158,7 +164,10 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
     })
   }
   // The process is gone, so its connections end by themselves.
-  const ended = () => Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))))
+  const ended = async () => {
+    await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))))
+    await Promise.all(closed)
+  }
   function close() {
     for (const server of servers) {
       server.close()
