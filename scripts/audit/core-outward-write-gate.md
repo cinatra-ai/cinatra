@@ -79,7 +79,7 @@ Both stand only under `recorded`, and a further place of the same name in a file
   own types (`name` of an `Error`), nor one whose type is `any` or comes from an outside package.
   A declaration with type parameters (`interface Page<X> { title: string; dueDate: string; body: X }`) is read by its
   members, and a type that takes one in (`Page<Task>`) by the members it then has. Of a condition that stays open, the two
-  branches are read when both are written in braces without a type parameter
+  branches are read when both are written in braces without a type parameter of the declaration
   (`X extends true ? { title: string; dueDate: string } : { error: string }`).
   Only what is written down as a type is read. Not read is one that takes in a part from an outside package or the type of a
   value (`typeof x`), and one that is itself made of a type parameter (`X & { ... }`), see "Next stage". The failure names a type as `type <name>`. It cannot be put on the list, so nothing is compared with the base branch.
@@ -197,7 +197,8 @@ Each row is one test with the same number.
 - A type that stays open is not read: one that is itself made of a type parameter, also when another type gives it later.
   These are `X & { ... }`, `type Id<X> = X`, a mapped type over it (`{ [K in X]: ... }`, `Readonly<X>`), a member that is
   given by it or taken out of such a type (`Box<Task>["data"]`, `Props<X>["row"]`), `infer`, and a condition that names it, but for
-  the form above: not a nested one, one with a named branch, or one beside another part. A title or a planning
+  the form above: not a nested one, one with a named branch or with `never` as a branch (`X extends true ? { ... } : never`),
+  one in brackets, or one beside another part. The type parameters of a function around the type count the same way. A title or a planning
   field whose own type stays open (`title: X`) does not count.
 - TypeScript's own types (`Partial`, `Pick`, `Record`, `Promise`, a list) are read with what they are given.
 - Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not

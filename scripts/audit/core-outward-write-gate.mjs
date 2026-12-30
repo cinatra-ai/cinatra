@@ -462,10 +462,10 @@ export function scan(repoRoot = REPO_ROOT) {
     const at = checker.getIndexInfoOfType(way, ts.IndexKind.Number)?.declaration;
     return at !== undefined && isTypeScripts(at);
   });
-  /** True for a type parameter, and for a type with one in it, the key of a mapped type apart. */
-  const namesParameter = (node) => Boolean((ts.isTypeReferenceNode(node)
-    && checker.getSymbolAtLocation(node.typeName)?.declarations?.some((d) => ts.isTypeParameterDeclaration(d) && !ts.isMappedTypeNode(d.parent)))
-    || ts.forEachChild(node, namesParameter));
+  /** True for a type with a type parameter in it that is declared outside of it, the key of a mapped type apart. */
+  const namesParameter = (node, whole = node) => Boolean((ts.isTypeReferenceNode(node) && checker.getSymbolAtLocation(node.typeName)?.declarations
+    ?.some((d) => ts.isTypeParameterDeclaration(d) && !ts.isMappedTypeNode(d.parent) && !ts.findAncestor(d, (up) => up === whole)))
+    || ts.forEachChild(node, (child) => namesParameter(child, whole)));
   /** `hasUnread` for the member that a written key takes out of a type. */
   const memberUnread = (object, key, seen, open) => {
     const from = checker.getTypeFromTypeNode(object);
@@ -538,7 +538,7 @@ export function scan(repoRoot = REPO_ROOT) {
     });
   };
   const isForTasks = (type) => waysOf(type).some((t) => forTasks(checker.getPropertiesOfType(t).filter(isField).map((m) => m.name)));
-  /** The two branches of a condition that stays open, when both are written in braces without a type parameter. */
+  /** The two branches of a condition that stays open, when both are written in braces without a type parameter of the declaration. */
   const branchesOf = (n) => {
     if (!ts.isTypeAliasDeclaration(n) || !ts.isConditionalTypeNode(n.type) || !isOpen(checker.getTypeFromTypeNode(n.type))) return [];
     const branches = [n.type.trueType, n.type.falseType];

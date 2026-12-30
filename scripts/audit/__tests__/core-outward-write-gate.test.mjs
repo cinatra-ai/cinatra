@@ -1031,6 +1031,11 @@ it("36 each written form of such a type is read", () => {
     "export type T = Parameters<(from: { task: Due & { title: string }; icon: React.ReactNode }) => void>[0]['task'];",
     // One that has type parameters is no part where only a member holds it.
     "export type T = Both & { page: import('./parts').Page<string>; pages: import('./parts').Page<Dated>[] };",
+    // So does a type parameter that a member declares itself.
+    "export type T = { row: Both; map<X>(x: X): X }['row'];",
+    "export type T = { row: Both; map: <X>(x: X) => X }['row'];",
+    "export type T = { rows: Both[]; map<X>(x: X): X }['rows'][number];",
+    "export type T = { row: Both; title: Both extends { title: infer U } ? U : never }['row'];",
     // The same holds for a type that is handed on as a whole.
     "export type T = Awaited<Promise<Due & { title: string; icon: React.ReactNode }>>;",
     "export type T = ReturnType<() => Due & { title: string; icon: React.ReactNode }>;",
@@ -1214,6 +1219,7 @@ it("40 a type with type parameters, and one that takes in such a type of core, i
     // A condition that stays open: each of the two branches in braces.
     "export type T<X extends boolean> = X extends true ? { title: string; dueDate: string } : { error: string };",
     "export type T<X> = X extends true ? { error: string } : { title: string; dueDate: string };",
+    "export type T<X> = X extends true ? { title: string; dueDate: string; map<Y>(y: Y): Y } : { error: string };",
   ];
   expect(typesIn(inFiles(forms))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), "src/lib/parts.ts type Both"].sort());
 }, 120_000);
@@ -1225,6 +1231,8 @@ it("40 other types with type parameters pass", () => {
     "export type Row = Page<Both>;", // the task is what a member holds
     "export type Result<X> = X extends true ? { title: string } : { dueDate: string };",
     "export type Result<X> = X extends true ? { task: Both } : { error: string };",
+    // This condition is decided: only the second branch is left.
+    "export type T = Due extends string ? { title: string; dueDate: string } : { id: string };",
     // The field can only be a function, or is never there.
     "type R<X, Y> = X extends true ? { assignee: Y } : {}; export type T<X> = R<X, () => void> & { title: string };",
     "export type T<X extends { dueDate?: string }> = X & { title: string; dueDate?: never };",
@@ -1267,6 +1275,10 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     // A condition that depends on it, but for the one form in test 40.
     ["export type T<X> = X extends true ? Both : { error: string };", "export type T<X> = X extends true ? { title: string; dueDate: string } : { error: string };"],
     ["export type T<X> = X extends true ? { title: string; dueDate: string; more: X } : { error: string };", "export type T<X> = X extends true ? { title: string; dueDate: string; more: string } : { error: string };"],
+    ["export type T<X> = X extends true ? { title: string; dueDate: string } : never;", "export type T<X> = X extends true ? { title: string; dueDate: string } : {};"],
+    ["export type T<X> = (X extends true ? { title: string; dueDate: string } : { error: string });", "export type T<X> = X extends true ? { title: string; dueDate: string } : { error: string };"],
+    ["export function f<X>() { interface T { title: X; dueDate: string } return {} as T; }", "export function f<X>() { interface T { title: string; dueDate: string; more: X } return {} as T; }"],
+    ["export function f<X>() { type T = { row: Both; more: X }['row']; return {} as T; }", "export function f<X>() { type T = { row: Both; more: string }['row']; return {} as T; }"],
     ["export type T<X> = X extends 1 ? { error: string } : X extends 2 ? { id: string } : { title: string; dueDate: string };", "export type T<X> = X extends 1 ? { error: string } : { title: string; dueDate: string };"],
     ["type Result<X> = X extends true ? Both : { error: string }; export type T = Result<true>;", "type Result<X> = true extends true ? Both : { error: X }; export type T = Result<true>;"],
     ["export type T<X> = (X extends true ? { title: string } : { error: string }) & Due;", "export type T<X> = (true extends true ? { title: string } : { error: X }) & Due;"],
