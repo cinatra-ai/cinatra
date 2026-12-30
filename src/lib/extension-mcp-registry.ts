@@ -171,7 +171,8 @@ function storingHandler(
       const { storeToolResultRecords } = await import("@/lib/tool-result-records");
       await storeToolResultRecords(caller, records, result);
     } catch (err) {
-      console.warn(`[tool-records] ${caller.packageName}: the records could not be stored:`, err instanceof Error ? err.message : err);
+      // A fixed format: the package name is an argument, never part of it.
+      console.warn("[tool-records] %s: the records could not be stored: %s", caller.packageName, err instanceof Error ? err.message : String(err));
     }
     return result;
   };

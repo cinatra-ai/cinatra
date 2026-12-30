@@ -1,6 +1,5 @@
 // A tool registration may state which part of its result the host stores as
 // records of a type an artifact package brings.
-// red-first-expect: @/lib/tool-result-records
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -34,6 +33,12 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionById: async (id: string) => installed.find((r) => r.id === id) ?? null,
   readInstalledExtensionsByPackageName: async (name: string) => installed.filter((r) => r.packageName === name),
 }));
+/** The membership roles the host reads where the call carries none. */
+let membership: string | undefined = "member";
+vi.mock("@/lib/auth-session", () => ({
+  resolveOrgRoleForUser: async () => membership,
+  getActorContext: async () => undefined,
+}));
 vi.mock("@/lib/generated/extensions.server", () => ({
   STATIC_EXTENSION_RECORDS: [{ packageName: "@example/connector", version: "1.0.0" }],
   GENERATED_EXTENSION_SERVER_ENTRIES: {},
@@ -56,6 +61,7 @@ vi.mock("@cinatra-ai/objects/claims", () => ({
 
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
+import { actorContextToObjectsEnvelope } from "../../../packages/objects/src/objects-actor-envelope";
 import { staticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
 
 import { extensionMcpRegistry, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
@@ -81,6 +87,9 @@ const anchor = (over: Record<string, unknown> = {}) =>
   row({ id: "iext-image", source: staticBundleAnchorSource("@example/connector", "1.0.0"), ...over });
 const LOADED = { resolvedVersion: "1.0.0", installId: "iext-1" };
 
+/** What the real reading of the actor hands the objects store. */
+const envelope = () => actorContextToObjectsEnvelope(actors[0] as never);
+
 function register(records: unknown, result: unknown, options: Record<string, unknown> = LOADED) {
   extensionMcpRegistry._clearForTests();
   registerExtensionMcpTool("@example/connector", {
@@ -102,6 +111,7 @@ beforeEach(() => {
   refusedKey = null;
   admitted = true;
   installed = [row()];
+  membership = "member";
   vi.spyOn(console, "warn").mockImplementation(() => {}).mockClear();
 });
 
@@ -112,8 +122,14 @@ describe("the records a tool's result states", () => {
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
     expect(result).toEqual({ ok: true, record: { key: "k-1", subject: "Hello" } });
     expect(saved).toEqual([{ typeHint: RECORDS.typeId, rawData: RECORD, definedBy: ["@example/records"] }]);
-    expect(actors[0]).toMatchObject({ principalId: "user-1", organizationId: "org-1" });
-    expect((actors[0] as { orgRole?: string }).orgRole).toBeUndefined();
+    // What the objects store is told: the person, so the record is theirs and private.
+    expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1", roles: ["member"] });
+  });
+
+  it("keeps an agent run's ceiling on the save", async () => {
+    const oboCeiling = [{ scope: "team", id: "team-1" }];
+    await inFrame({ ...FRAME, oboCeiling }, () => register(RECORDS, { record: RECORD })({}));
+    expect(envelope()).toMatchObject({ userId: "user-1", oboCeiling });
   });
 
   it("stores every item of a list", async () => {
@@ -131,15 +147,21 @@ describe("the records a tool's result states", () => {
   });
 
   it("takes both the person and the organization from an agent-to-agent caller, never the frame's", async () => {
-    const frame = { ...FRAME, a2aActorContext: { userId: "user-2", orgId: "org-2" } };
+    const frame = { ...FRAME, oboCeiling: [{ scope: "team", id: "team-1" }], a2aActorContext: { userId: "user-2", orgId: "org-2" } };
     await inFrame(frame, () => register(RECORDS, { record: RECORD })({}));
-    expect(actors[0]).toMatchObject({ principalId: "user-2", organizationId: "org-2" });
+    expect(envelope()).toMatchObject({ actorType: "human", userId: "user-2", orgId: "org-2", roles: ["member"] });
+    expect(envelope()).not.toHaveProperty("oboCeiling");
   });
 
-  it("names no person when the call has none", async () => {
-    await inFrame({ orgId: "org-1" }, () => register(RECORDS, { record: RECORD })({}));
-    expect(actors[0]).toMatchObject({ principalId: "system", organizationId: "org-1" });
-    expect(saved).toHaveLength(1);
+  it.each([
+    ["the call names no person", { orgId: "org-1" }, "member", "names no person"],
+    ["an agent-to-agent caller has no person", { ...FRAME, a2aActorContext: { orgId: "org-2" } }, "member", "names no person"],
+    ["the caller is no member", FRAME, undefined, "no member"],
+  ])("stores nothing when %s", async (_name, frame, role, why) => {
+    membership = role;
+    await inFrame(frame, () => register(RECORDS, { record: RECORD })({}));
+    expect(asked).toEqual([]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(why));
   });
 
   it.each([
@@ -217,7 +239,9 @@ describe("the records a tool's result states", () => {
     });
     try {
       await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
-      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("could not be stored"), expect.anything());
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining("could not be stored"), "@example/connector", expect.any(String),
+      );
     } finally {
       vi.doUnmock("@/lib/tool-result-records");
     }

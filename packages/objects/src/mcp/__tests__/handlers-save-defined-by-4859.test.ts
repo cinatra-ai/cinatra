@@ -114,6 +114,7 @@ vi.mock("@/lib/project-writable", () => ({
   assertProjectWritableSync: () => {},
 }));
 
+import { actorContextToObjectsEnvelope } from "../../objects-actor-envelope";
 import { handlers } from "../handlers";
 import { objectTypeRegistry } from "../../registry";
 
@@ -210,6 +211,40 @@ describe("objects_save definedBy (cinatra#4859)", () => {
     register(OWNER);
     await expect(save({ key: "  " }, { definedBy: [OWNER] })).rejects.toThrow("gives this record no identity");
     expect(store.size).toBe(0);
+  });
+
+  it("stores the save of a person as that person's own and private", async () => {
+    register(OWNER);
+    const actor = actorContextToObjectsEnvelope({
+      principalType: "HumanUser", principalId: "usr-9", organizationId: "org-1", orgRole: "member",
+      authSource: "worker", policyVersion: "v1",
+    } as never);
+    await handlers["objects_save"]({
+      primitiveName: "objects_save", input: { rawData: { key: "a" }, typeHint: TYPE, definedBy: [OWNER] }, actor, mode: "agentic",
+    } as never);
+    expect([...store.values()][0]).toMatchObject({ ownerLevel: "user", ownerId: "usr-9", visibility: "private" });
+  });
+
+  it("lets no second person of the same organization read the record of a call", async () => {
+    register(OWNER);
+    const person = (principalId: string) => actorContextToObjectsEnvelope({
+      principalType: "HumanUser", principalId, organizationId: "org-1", orgRole: "member",
+      authSource: "worker", policyVersion: "v1",
+    } as never);
+    await handlers["objects_save"]({
+      primitiveName: "objects_save", input: { rawData: { key: "a" }, typeHint: TYPE, definedBy: [OWNER] },
+      actor: person("usr-9"), mode: "agentic",
+    } as never);
+    const row = [...store.values()][0] as unknown as Record<string, never>;
+    // Reads by id and lists are filtered by the caller's ownership vantage; this is that
+    // rule, on the row as it was stored.
+    const { evaluateOwnershipVisibility, vantageFromActor } = await import("@/lib/derived-store-ownership");
+    const sees = (principalId: string) => evaluateOwnershipVisibility(
+      vantageFromActor({ principalType: "HumanUser", principalId, organizationId: "org-1", orgRole: "member" } as never),
+      row as never,
+    );
+    expect(sees("usr-9")).toBe(true);
+    expect(sees("usr-2")).toBe(false);
   });
 
   it("without definedBy a save asks no definer", async () => {

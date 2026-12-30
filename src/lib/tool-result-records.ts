@@ -2,14 +2,15 @@ import "server-only";
 
 // THE RECORDS A TOOL'S RESULT STATES. A registration may name an object type and
 // the field of its result that holds the record or records. After a call that
-// succeeded, the host stores them: under the actor the host reads for the call, only
-// where the call has an organisation, and only for a type that an artifact package the
-// registrant declares as a dependency owns. A save that fails or is refused is
-// reported and never fails the call.
+// succeeded, the host stores them as the own, private record of the person the host
+// reads for the call: only where the call has a person in an organisation, and only for
+// a type that an artifact package the registrant declares as a dependency owns. A save
+// that fails or is refused is reported and never fails the call.
 //
 // Nothing in this file names a package, a type or a tool.
 
 import { createSessionObjectsClient } from "@cinatra-ai/objects";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
@@ -22,7 +23,8 @@ import {
   resolveArtifactDependencyAdmission,
 } from "@/lib/artifacts/extension-artifact-admission";
 import { ensureArtifactTypesRegisteredWithStore } from "@/lib/artifacts/ensure-artifact-registry";
-import { resolveExtensionActorContext } from "@/lib/extension-host-actor";
+import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
+import { resolveExtensionActorContext, resolveExtensionActorSummary } from "@/lib/extension-host-actor";
 
 type Caller = {
   packageName: string;
@@ -63,6 +65,11 @@ const isLive = (row: { status: string }) => row.status === "active" || row.statu
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+async function membershipRole(orgId: string, userId: string) {
+  const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
+  return resolveOrgRoleForUser(orgId, userId);
+}
+
 export async function storeToolResultRecords(
   caller: Caller,
   declaration: ExtensionToolRecordsDeclaration,
@@ -75,10 +82,10 @@ export async function storeToolResultRecords(
     const held = result[declaration.resultField];
     const records = (Array.isArray(held) ? held : [held]).filter(isRecord);
     if (records.length === 0) return;
-    // The actor the host reads for the call, the one the extension's own object port uses.
-    const actor = await resolveExtensionActorContext();
-    const orgId = actor?.organizationId;
-    if (!actor || !orgId) return;
+    // WHOSE RECORD IT IS: the person the host reads for the call, in that person's organisation.
+    const person = await resolveExtensionActorSummary();
+    const orgId = person?.organizationId;
+    if (!orgId) return;
 
     await ensureArtifactTypesRegisteredWithStore();
     const install = await registeringInstall(caller);
@@ -96,7 +103,32 @@ export async function storeToolResultRecords(
       report(`${caller.packageName} declares no artifact dependency that owns this type`);
       return;
     }
-    const client = createSessionObjectsClient(actor);
+    // A record is stored as a person's own and private; without a person it would be open to
+    // the whole organisation, so nothing is stored.
+    const userId = person.userId;
+    if (!userId) {
+      report("the call names no person whose record it would be");
+      return;
+    }
+    const orgRole = (person.orgRole as ActorContext["orgRole"]) ?? (await membershipRole(orgId, userId));
+    if (!orgRole) {
+      report("the caller is no member of the organisation");
+      return;
+    }
+    // An agent run's ceiling travels with the save, so that its record is no wider than the run.
+    const frame = mcpRequestContextStorage.getStore();
+    const oboCeiling =
+      (await resolveExtensionActorContext())?.oboCeiling ??
+      (frame?.a2aActorContext ? undefined : frame?.oboCeiling);
+    const client = createSessionObjectsClient({
+      principalType: "HumanUser",
+      principalId: userId,
+      organizationId: orgId,
+      orgRole,
+      authSource: "worker",
+      policyVersion: POLICY_VERSION,
+      ...(oboCeiling ? { oboCeiling } : {}),
+    });
     for (const record of records) {
       try {
         // The claim says who owns the type, the registry who defines it here: both.

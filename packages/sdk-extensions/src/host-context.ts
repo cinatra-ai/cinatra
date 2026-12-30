@@ -324,8 +324,10 @@ export type HostAuthSessionPort = {
  * registrant declares as a dependency owns, with a record identity, so a
  * repeated call makes no second item. `resultField` is the field of the
  * handler's result that holds one record or a list of them. The host stores
- * them under the caller's own rights, only where the call has an organisation,
- * and a save that fails never fails the call.
+ * each as the own, private record of the person the call is made for, under that
+ * person's rights; a call without such a person or organisation stores nothing.
+ * A save that fails never fails the call. Only the default version of a package
+ * may state records: a side-by-side version that does is refused at registration.
  *
  * What is refused when: a declaration the host cannot read refuses the
  * registration. A type that no artifact dependency of the registrant owns is
