@@ -169,13 +169,17 @@ describe("the Timezone field of the schedule card", () => {
   });
 
   it("Enter picks the entry of the list that is marked (#6981)", async () => {
-    const { container } = draw(ONCE);
+    const { container, confirmed } = draw(ONCE);
     const input = field(container, "schedule");
     act(() => input.focus());
     fireEvent.input(input, { inputType: "insertText", target: { value: "lisb" } });
     await waitFor(() => expect(input.getAttribute("aria-activedescendant")).toBeTruthy());
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(input.value).toBe("Europe/Lisbon"));
+    // Confirmed while the focus is still in the field: leaving it takes nothing here.
+    expect(document.activeElement).toBe(input);
+    fireEvent.click(container.querySelector('[data-action="confirm-schedule -> scheduled"]')!);
+    await waitFor(() => expect(confirmed).toEqual([{ ...ONCE, timezone: "Europe/Lisbon" }]));
   });
 
   it("keeps the search while the reader is in another window (#6981)", async () => {
@@ -195,8 +199,14 @@ describe("the Timezone field of the schedule card", () => {
     const input = field(container, "schedule");
     act(() => input.focus());
     fireEvent.input(input, { inputType: "insertText", target: { value: "lisb" } });
-    const option = await screen.findByRole("option");
-    fireEvent.blur(input, { relatedTarget: option });
+    await screen.findByRole("option");
+    const list = screen.getByRole("listbox");
+    const entered = vi.fn();
+    list.addEventListener("focus", entered);
+    // A press beside an entry moves the focus into the list, and the list gives it back to the field.
+    act(() => list.focus());
+    expect(entered).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input);
     expect(input.value).toBe("lisb");
   });
 
