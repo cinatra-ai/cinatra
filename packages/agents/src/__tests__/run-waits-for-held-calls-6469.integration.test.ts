@@ -6,7 +6,7 @@
  *   CINATRA_TEST_DB_URL=postgres://postgres:postgres@localhost:5634/postgres \
  *     pnpm --filter @cinatra-ai/agents test:integration run-waits-for-held-calls-6469
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -69,6 +69,7 @@ let a2a: typeof import("@cinatra-ai/a2a");
 let transition: typeof import("../run-transition");
 let gate: typeof import("../publish-decision-actions");
 let resume: typeof import("../review-task-actions");
+let log: typeof import("@cinatra-ai/agent-ui-protocol/server");
 let execution: typeof import("../execution");
 let dbMod: typeof import("../db");
 let admin: Client;
@@ -195,10 +196,14 @@ beforeAll(async () => {
   transition = await import("../run-transition");
   gate = await import("../publish-decision-actions");
   resume = await import("../review-task-actions");
+  log = await import("@cinatra-ai/agent-ui-protocol/server");
   execution = await import("../execution");
   dbMod = await import("../db");
 }, 120_000);
 
+/** The ends as failed that the log of a run was told. A run that ended without one shows as running on every later load. */
+const failedEndsOf = (run: Seeded) => vi.mocked(log.publishAgUiEvent).mock.calls.filter(([id, event]) => id === run.runId && event.type === "RUN_ERROR").length;
+beforeEach(() => { if (HAS_DB) vi.spyOn(log, "publishAgUiEvent"); });
 // A double that a test did not use up is not left to the next one.
 afterEach(() => { vi.restoreAllMocks(); hold.afterTheQuestion = null; });
 
@@ -277,6 +282,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     if (repeats) expect(await gateTaskOf(run)).toEqual(before);
     // A report that is told again leaves the end of the leg as the first one recorded it. Any other report records it.
     const changed = (await runRow(run))?.status !== statusBefore;
+    expect(failedEndsOf(run)).toBe(status === "failed" ? 1 : 0);
     expect((await legEndOf(run))?.toISOString() === "2026-01-01T00:00:00.000Z").toBe(repeats && !changed);
     expect(await legEndOf(run)).toBeInstanceOf(Date);
     expect({ run: (await runRow(run))?.status, decisions: (await decisionsOf(run)).map((row) => row.status) }).toEqual({ run: status, decisions });
@@ -432,6 +438,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       }
       await report;
       expect({ run: (await runRow(run))?.status, decisions: (await decisionsOf(run)).map((row) => row.status) }).toEqual({ run: status, decisions });
+      expect(failedEndsOf(run)).toBe(other ? 0 : 1);
       if (other) expect(await state()).toEqual(before);
       else expect(await legEndOf(run)).toBeInstanceOf(Date);
       expect(hold.afterTheQuestion).toBeNull();

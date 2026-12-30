@@ -2511,13 +2511,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     if (args.pauseClaimToken !== undefined || attemptGeneration === undefined) throw err;
     const claim = heldCallsClaimOf(task);
     if (!claim) throw err;
-    let error: string | null;
     try {
-      error = await endFailedReportOfStop({ run, fromStatus, claim, taskId: task.id, error: err, attempt: { attemptGeneration }, authority, onStopToldAgain });
+      await endFailedReportOfStop({ run, fromStatus, claim, taskId: task.id, error: err, attempt: { attemptGeneration }, authority, onStopToldAgain,
+        onStopFailed: (error) => announceFailedEnd({ runId, error, attemptGeneration }) });
     } catch (fault) {
       throw new HeldCallsReportNotEndedError(fault);
     }
-    if (error !== null) await announceFailedEnd({ runId, error, attemptGeneration });
   }
 }
 
@@ -2571,8 +2570,8 @@ async function handleTaskState(args: HandleWayflowTaskStateArgs): Promise<void> 
       ...sendFenceArg,
     });
     if (!bound) {
-      // cinatra#6469: another report of this stop may have moved the run on. The end of the leg is then recorded already.
-      if (heldCallsStop && (await heldCallsStopIsRecorded(run, task, gateNodeClaim))) return stopToldAgain();
+      // cinatra#6469: another report of this stop may have moved the run on. The end of the leg is then for that one to record.
+      if (heldCallsStop && attemptGeneration !== undefined && (await heldCallsStopIsRecorded(run, task, gateNodeClaim))) return stopToldAgain();
       console.warn(
         `[wayflow] run=${runId} task=${task.id} state=${taskState} is not applied: the run no longer ` +
           `holds the resume claim of gate ${claimedGate.a2aTaskId}`,
@@ -2744,7 +2743,8 @@ async function handleTaskState(args: HandleWayflowTaskStateArgs): Promise<void> 
     // cinatra#4150: a publish gate is classified first. It parks on its decision record
     // only: no renderer, no generic review task. A missing or unverified claim on a
     // publishing template ends the run failed.
-    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority, ...sendFenceArg, rememberGate, onStopToldAgain: stopToldAgain })) return;
+    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority, ...sendFenceArg, rememberGate, onStopToldAgain: stopToldAgain,
+      onStopFailed: (error) => announceFailedEnd({ runId, error, attemptGeneration }) })) return;
     // cinatra#3089: ONE read of the steps for this pause (readPausePolicyTemplate:
     // those bound from the source that runs), used for every decision below (the
     // renderer's too). A step that names its gate's node is the step of a pause

@@ -309,6 +309,8 @@ export async function holdRunAtPublishGate(args: {
   /** cinatra#6469: called when this report of a stop for held calls changed nothing, because the run left that stop
    *  already or waits at it. */
   onStopToldAgain?: () => void;
+  /** cinatra#6469: called when a report of a stop for held calls ended the run as failed, with the error it wrote. */
+  onStopFailed?: (error: string) => Promise<void>;
 }): Promise<boolean> {
   const { run, fromStatus, task, claim, authority, sendFence } = args;
   // cinatra#4762: the attempt that reached this gate, as the run record its caller read for the attempt names it.
@@ -325,7 +327,7 @@ export async function holdRunAtPublishGate(args: {
     // cinatra#6469: no template declares the stop for held calls, so its claim alone says what the pause is.
     const heldCalls = typeof claim?.node === "string" && claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX);
     if (heldCalls) {
-      await endFailedReportOfStop({ run, fromStatus, claim, taskId: task.id, error: new HeldCallsStopRefused("unverified_claim"), attempt, authority, onStopToldAgain: args.onStopToldAgain });
+      await endFailedReportOfStop({ run, fromStatus, claim, taskId: task.id, error: new HeldCallsStopRefused("unverified_claim"), attempt, authority, onStopToldAgain: args.onStopToldAgain, onStopFailed: args.onStopFailed });
       return true;
     }
     let publishes: boolean | null = null;
@@ -341,7 +343,7 @@ export async function holdRunAtPublishGate(args: {
   }
   if (verified.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
     await stopForHeldCalls({ run, fromStatus, node: verified, taskId: task.id, contextId: contextId ?? null, attempt, authority,
-      rememberGate: args.rememberGate, onStopToldAgain: args.onStopToldAgain });
+      rememberGate: args.rememberGate, onStopToldAgain: args.onStopToldAgain, onStopFailed: args.onStopFailed });
     return true;
   }
   if (!verified.startsWith(PUBLISH_GATE_NODE_PREFIX)) return false;
@@ -480,6 +482,7 @@ async function stopForHeldCalls(args: {
   authority: OrgWriteAuthority;
   rememberGate?: () => Promise<void>;
   onStopToldAgain?: () => void;
+  onStopFailed?: (error: string) => Promise<void>;
 }): Promise<void> {
   const { run, fromStatus, node, taskId, contextId, attempt, authority } = args;
   try {
@@ -500,7 +503,7 @@ async function stopForHeldCalls(args: {
     }, authority);
     return;
   } catch (err) {
-    await endFailedReportOfStop({ run, fromStatus, claim: { node }, taskId, error: err, attempt, authority, onStopToldAgain: args.onStopToldAgain });
+    await endFailedReportOfStop({ run, fromStatus, claim: { node }, taskId, error: err, attempt, authority, onStopToldAgain: args.onStopToldAgain, onStopFailed: args.onStopFailed });
   }
 }
 
@@ -509,7 +512,7 @@ async function stopForHeldCalls(args: {
  * be the second one, and the first one may have moved the run meanwhile. So the failure is written only on a run that
  * stands as the report found it: in the transaction of the move to `failed`, no decision of this stop is recorded. Is there
  * one, on whatever status, the report is told again and writes nothing. A run that left its status without such a decision
- * has ended or gone on by another act and is left alone. Answers the error it wrote, else null. A fault in here is thrown.
+ * has ended or gone on by another act and is left alone. A fault in here is thrown.
  */
 export async function endFailedReportOfStop(args: {
   run: AgentRunRecord;
@@ -520,7 +523,8 @@ export async function endFailedReportOfStop(args: {
   attempt: { attemptGeneration: number; sendFence?: SendFence };
   authority: OrgWriteAuthority;
   onStopToldAgain?: () => void;
-}): Promise<string | null> {
+  onStopFailed?: (error: string) => Promise<void>;
+}): Promise<void> {
   const { run, claim: { node }, taskId, error: err } = args;
   const refused = err instanceof HeldCallsStopRefused ? err.code : null;
   if (refused === null && !isStale(err)) console.warn(`[publish-decision] a stop for held calls could not be recorded: ${nameOf(err)}`);
@@ -536,13 +540,12 @@ export async function endFailedReportOfStop(args: {
           if (await readDecisionOfStop(run.id, node, taskId, tx)) throw new HeldCallsStopRefused("already_recorded");
         },
       }, args.authority);
-      if (ended) return error;
+      if (ended) return await args.onStopFailed?.(error);
     } catch (fault) {
       if (!(fault instanceof HeldCallsStopRefused)) throw fault;
     }
   }
   if (await readDecisionOfStop(run.id, node, taskId)) args.onStopToldAgain?.();
-  return null;
 }
 
 /** cinatra#6469: does this pause tell a stop for held calls again whose decision is recorded, answered or not? Then the
