@@ -771,7 +771,7 @@ async function deliverWayflowResume(
       const { taskStateEndsExecutionLeg } = await import("./run-status");
       if (taskStateEndsExecutionLeg(task.status?.state)) {
         const { recordExecutionLegEnded } = await import("./run-transition");
-        await recordExecutionLegEnded({ runId: run.id, orgId: run.orgId, leg }, authority);
+        await recordExecutionLegEnded({ runId: run.id, orgId: run.orgId, leg, attemptGeneration: run.resetGeneration ?? 0 }, authority);
       }
     }
     return outcome;
