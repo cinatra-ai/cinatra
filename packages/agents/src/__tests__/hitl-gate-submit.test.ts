@@ -233,6 +233,7 @@ describe("withContextSelectorEnvelope (#817)", () => {
     expect(out.approved).toBe(true);
   });
 
+  // red-first-expect: splitGateAnswer) is not a function
   it("PRESERVES a renderer-authored userResponse (real toggle), and names its fields", () => {
     const text = '{"slotId":"slot-1","resolutionMode":"manual","selectedRefs":[]}';
     const out = withContextSelectorEnvelope("@cinatra-ai/x:context-selector", values, { ...values, selectedRefs: [], userResponse: text });

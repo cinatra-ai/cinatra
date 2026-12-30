@@ -9,6 +9,7 @@ import path from "node:path";
 // error, because Try again would reach the next node as if it were a pick. The
 // flow compiled here is the one the runtime's own test runs.
 
+// red-first-expect: splitGateAnswer is not a function
 // red-first-pin: the same flow without the key compiles as before, routed or not
 
 const ports = vi.hoisted(() => ({ session: vi.fn(), run: vi.fn(), prompts: vi.fn() }));

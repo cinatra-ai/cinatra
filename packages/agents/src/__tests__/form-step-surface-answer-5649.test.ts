@@ -14,7 +14,7 @@
 //  - everywhere else there is no surface, numbers among them.
 // Made-up schemas only.
 //
-// red-first-expect: expected 'held' to deeply equal
+// red-first-expect: splitGateAnswer is not a function
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";

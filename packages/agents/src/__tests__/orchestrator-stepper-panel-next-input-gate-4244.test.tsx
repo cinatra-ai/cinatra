@@ -561,7 +561,6 @@ describe("OrchestratorStepperPanel - a binding whose kind core does not know (ci
     ["toString", false],
     ["hasOwnProperty", false],
   ] as const)("draws the plain form and a Continue that resumes the run (kind %s, midRunHitl %s)", async (kind, midRunHitl) => {
-    // red-first-expect: to have a length of
     registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl }]);
     await mount(gateOn(MADE_UP_ID));
     await waitFor(() => expect(continues()).toHaveLength(midRunHitl ? 2 : 1));

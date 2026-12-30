@@ -549,7 +549,6 @@ describe("§I — the mid-run gate keeps the shape it already had, on every host
     });
   }
 
-  // red-first-expect: the mid-run renderer is not told to hide its submit: expected 'true' to be 'false'
   it.each([...SUBORDINATE_HOSTS, ...PRIMARY_HOSTS])(
     "%s: the renderer keeps its own control and the card keeps its own Continue",
     async (host) => {
