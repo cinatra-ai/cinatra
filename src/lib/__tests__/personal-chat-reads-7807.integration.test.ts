@@ -1,10 +1,13 @@
 /**
  * A PERSONAL CHAT IS READ BY ITS OWNER ALONE, ON A REAL DATABASE (cinatra#7807).
  *
- * One case per way of reading, chat and person, and one per step of a request in
- * front of which the chat is replaced by another one. The people,
- * their memberships and the chats are rows; only the session is handed in. Every
- * refused case also compares the answer with the one for a chat that does not exist.
+ * One case per way of reading, chat and person. For the owner of a personal chat and
+ * a member of a team chat the chat is also replaced, in front of each counted step of a
+ * request (the administrator's list route has no such case). The people, their
+ * memberships and the chats are rows; only the session is handed in. A list is compared
+ * complete, the profile by the titles of the entries of its lists, a read by id as a
+ * whole answer. In the matrix a refused case also compares the answer with the one for
+ * a chat that does not exist.
  *
  * DB-gated exactly as its siblings in this tier are. Run with:
  *   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:lifecycle-moment
@@ -13,7 +16,7 @@ import { randomUUID } from "node:crypto";
 
 import { Client } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -92,6 +95,9 @@ const schema = `cinatra_x7807r_${suffix}`;
 const org = `org-7807r-${suffix}`;
 const otherOrg = `org-7807r-other-${suffix}`;
 const team = `team-7807r-${suffix}`;
+const teamElsewhere = `team-7807r-elsewhere-${suffix}`;
+/** The id of the signed-in person's own chat, where a case writes one. */
+const ownId = randomUUID();
 
 /** `role` is the workspace role, `orgRole` the one in the organization of the chats. */
 const people = {
@@ -128,13 +134,21 @@ for (const way of ways) {
 const at = "2026-01-01T00:00:00.000Z";
 type Owned = { ownerUserId?: string; teamId?: string };
 
-/** The whole answer of a way that gives the chat: its fields, its message and nothing of another chat. */
+/** The messages of the chat with this title: two, so a shortened chat shows. */
+const messagesOf = (id: string, title: string) => [
+  { id: `m-${id}`, role: "user", content: `${title} message`, createdAt: at },
+  { id: `r-${id}`, role: "assistant", content: `${title} reply`, createdAt: at },
+];
+
+const summaryOf = (id: string, title: string) => ({ id, title, createdAt: at, updatedAt: at });
+
+/** The whole answer of a way that gives the chat: everything it shows, and nothing of another chat. */
 function whole(way: Way, title: string, owned: Owned): unknown {
   const payload = {
-    id: "<chat>", title, createdAt: at, updatedAt: at, pausedParticipants: [], ...owned,
-    messages: [{ id: "m-<chat>", role: "user", content: `${title} message`, createdAt: at }],
+    id: "<chat>", title, createdAt: at, updatedAt: at, pausedParticipants: [`${title} paused`], ...owned,
+    messages: messagesOf("<chat>", title),
   };
-  const summary = expect.objectContaining({ id: "<chat>", title, createdAt: at });
+  const summary = summaryOf("<chat>", title);
   switch (way) {
     case "page":
     case "widget":
@@ -146,7 +160,7 @@ function whole(way: Way, title: string, owned: Owned): unknown {
     case "list route":
       return [200, [summary]];
     case "profile":
-      return expect.stringContaining(`>${title}<`);
+      return [title];
   }
 }
 
@@ -157,7 +171,7 @@ const refusal: Record<Way, unknown> = {
   "name in the page": { state: "unavailable" },
   list: [],
   "list route": [200, []],
-  profile: "no conversations",
+  profile: [],
 };
 
 describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
@@ -176,6 +190,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       await db.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`, [id]);
     }
     await db.query(`INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ($1, $1, $1, $2, now())`, [team, org]);
+    await db.query(`INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ($1, $1, $1, $2, now())`, [teamElsewhere, otherOrg]);
     for (const person of Object.keys(people) as Person[]) {
       const id = idOf(person);
       await db.query(
@@ -195,7 +210,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       const ids = (Object.keys(people) as Person[]).map(idOf);
       await db.query(`DELETE FROM public."member" WHERE id = ANY($1)`, [ids]);
       await db.query(`DELETE FROM public."user" WHERE id = ANY($1)`, [ids]);
-      await db.query(`DELETE FROM public."team" WHERE id = $1`, [team]);
+      await db.query(`DELETE FROM public."team" WHERE id = ANY($1)`, [[team, teamElsewhere]]);
       await db.query(`DELETE FROM public."organization" WHERE id = ANY($1)`, [[org, otherOrg]]);
       await db.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     } finally {
@@ -217,7 +232,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   async function write(id: string, title: string, owned: Owned) {
     const { upsertChatThreadInDatabase } = await import("@/lib/database");
     upsertChatThreadInDatabase(
-      { id, title, createdAt: at, updatedAt: at, messages: [{ id: `m-${id}`, role: "user", content: `${title} message`, createdAt: at }], ...owned },
+      { id, title, createdAt: at, updatedAt: at, messages: messagesOf(id, title), pausedParticipants: [`${title} paused`], ...owned },
       { assistantMirrorOrgId: org },
     );
   }
@@ -227,9 +242,17 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const { upsertChatThreadInDatabase } = await import("@/lib/database");
     writeNow = (id, title, owned) =>
       upsertChatThreadInDatabase(
-        { id, title, createdAt: at, updatedAt: at, messages: [{ id: `m-${id}`, role: "user", content: `${title} message`, createdAt: at }], ...owned },
+        { id, title, createdAt: at, updatedAt: at, messages: messagesOf(id, title), pausedParticipants: [`${title} paused`], ...owned },
         { assistantMirrorOrgId: org },
       );
+  });
+
+  /** Every case starts with two private chats of a person who reads in none of them. */
+  beforeEach(async () => {
+    await db.query(`DELETE FROM "${schema}".assistant_threads`);
+    const ownerUserId = `stranger-7807r-${suffix}`;
+    await write(randomUUID(), "bystander", { ownerUserId });
+    await write(randomUUID(), "bystander with a team", { ownerUserId, teamId: team });
   });
 
   /** Takes the way and gives its whole answer back, with the id of the chat taken out. */
@@ -245,38 +268,50 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
         case "name in the page":
           return (await import("@/lib/chat-route-resolver")).readChatThreadNameForCurrentActor(id);
         case "list":
-          return (await (await import("../../../packages/chat/src/actions")).fetchChatThreads()).filter((t) => t.id === id);
-        case "list route": {
-          const [status, threads] = await said(await http.handleListAssistantThreads());
-          return [status, (threads as Array<{ id: string }>).filter((t) => t.id === id)];
-        }
+          return (await import("../../../packages/chat/src/actions")).fetchChatThreads();
+        case "list route":
+          return said(await http.handleListAssistantThreads());
         case "profile": {
           const { default: Profile } = await import("@/app/users/[userId]/page");
           const html = renderToStaticMarkup(await Profile({ params: Promise.resolve({ userId: idOf("owner") }) }));
-          return html.match(/Recent Conversations.*/)?.[0] ?? "no conversations";
+          // Every entry of every list on the page, by its title.
+          return [...html.matchAll(/<li\b[^>]*>(.*?)<\/li>/g)].map(([, entry]) => entry.match(/<span[^>]*>(.*?)<\/span>/)?.[1] ?? entry);
         }
       }
     })();
-    return JSON.stringify(answer ?? null).replaceAll(id, "<chat>");
+    const byTitle = (entries: Array<{ title: string }>) => entries.sort((a, b) => a.title.localeCompare(b.title));
+    if (way === "list") byTitle(answer as Array<{ title: string }>);
+    if (way === "list route") byTitle((answer as [number, Array<{ title: string }>])[1]);
+    if (way === "profile") (answer as string[]).sort();
+    return JSON.stringify(answer ?? null).replaceAll(id, "<chat>").replaceAll(ownId, "<own>");
   }
 
   /** The same answer as a value, to compare whole. */
   const given = async (way: Way, id: string, person: Person): Promise<unknown> => JSON.parse(await take(way, id, person));
 
   it.each(cases)("$way / $chat / $person: allowed $allowed", async ({ way, chat, person, allowed }) => {
-    await db.query(`DELETE FROM "${schema}".assistant_threads`);
     const id = randomUUID();
     await write(id, "original", ownedBy(chat));
+    await write(ownId, "own", { ownerUserId: idOf(person) });
     signIn(person);
     between.sent.length = 0;
     const answer = await take(way, id, person);
-    if (allowed) return expect(JSON.parse(answer)).toEqual(whole(way, "original", ownedBy(chat)));
-    expect(JSON.parse(answer)).toEqual(refusal[way]);
-    // A way that reads one chat by its id reads no message of a chat it refuses.
+    // What the two lists, and the owner's profile for its owner, hold.
+    const titles = [...(allowed ? ["original"] : []), "own"];
+    const listed = titles.map((title) => summaryOf(title === "own" ? "<own>" : "<chat>", title));
+    const expected =
+      way === "list" ? listed
+      : way === "list route" ? [200, listed]
+      : way === "profile" ? (person === "owner" ? titles : [])
+      : allowed ? whole(way, "original", ownedBy(chat))
+      : refusal[way];
+    expect(JSON.parse(answer)).toEqual(expected);
+    // A way that reads one chat by its id reads no turn of a chat it refuses.
     if (way === "page" || way === "widget" || way === "name in the page") {
-      expect(between.sent.filter((text) => /SELECT[^;]*\bcontent\b[^;]*"assistant_turns"/i.test(text))).toEqual([]);
+      expect(between.sent.some((text) => text.includes('."assistant_turns"'))).toBe(allowed);
     }
-    await db.query(`DELETE FROM "${schema}".assistant_threads`);
+    if (allowed) return;
+    await db.query(`DELETE FROM "${schema}".assistant_threads WHERE id = $1`, [id]);
     expect(answer).toBe(await take(way, id, person));
   });
 
@@ -290,7 +325,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     profile: { readable: 1, refused: 1 },
   };
 
-  const changes = ["the owner's chat becomes another person's", "another person's chat becomes the reader's"] as const;
+  const changes = ["the chat becomes another person's", "another person's chat becomes this one"] as const;
   const requests = ways.flatMap((way) =>
     (["personal", "team"] as const).flatMap((chat) =>
       changes.map((change) => {
@@ -306,7 +341,6 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
 
   /** Writes the chat a request starts with and gives the replacement of it by the other one. */
   async function prepare({ chat, change, reader }: (typeof requests)[number]) {
-    await db.query(`DELETE FROM "${schema}".assistant_threads`);
     const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
     const { upsertChatThreadInDatabase } = await import("@/lib/database");
     const id = randomUUID();
@@ -322,7 +356,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       });
       upsertChatThreadInDatabase(
         { id, title: then.title, createdAt: at, updatedAt: at, ...then.owned,
-          messages: [{ id: `m-${id}`, role: "user", content: `${then.title} message`, createdAt: at }] },
+          messages: messagesOf(id, then.title), pausedParticipants: [`${then.title} paused`] },
         { assistantMirrorOrgId: org },
       );
     };
@@ -335,7 +369,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   const gives = (way: Way, chat: Chat, reader: Person) =>
     cases.some((c) => c.way === way && c.chat === chat && c.person === reader && c.allowed);
 
-  it.each(requests)("$way / $chat: takes $count database steps before $change", async (request) => {
+  it.each(requests)("$way / $chat: $count counted steps for the chat as it stands before $change", async (request) => {
     const { id } = await prepare(request);
     between.calls = 0;
     between.at = 0;
@@ -344,7 +378,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   });
 
   const replaced = requests.flatMap((request) => Array.from({ length: request.count }, (_, n) => ({ ...request, call: n + 1 })));
-  it.each(replaced)("$way / $chat: $change in front of database step $call", async (request) => {
+  it.each(replaced)("$way / $chat / $reader: $change in front of database step $call", async (request) => {
     const { way, chat, reader, call } = request;
     const { id, replace, first, then } = await prepare(request);
     between.calls = 0;
@@ -393,8 +427,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     }
   });
 
-  it("the read for a reader and the plain reconstruction give the same payload", async () => {
-    await db.query(`DELETE FROM "${schema}".assistant_threads`);
+  it("the read for a reader and the plain reconstruction give the same payload of a personal chat", async () => {
     const id = randomUUID();
     await write(id, "original", ownedBy("personal"));
     const { readAssistantThreadSnapshot } = await import("@/lib/assistant-thread-snapshot");
@@ -408,7 +441,6 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   });
 
   it("the profile leaves out a chat that was saved first without a team and then with one", async () => {
-    await db.query(`DELETE FROM "${schema}".assistant_threads`);
     const id = randomUUID();
     await write(id, "original", ownedBy("personal"));
     signIn("owner");
@@ -423,42 +455,63 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
 
   it("the list action takes no person from its caller", async () => {
     const { fetchChatThreads } = await import("../../../packages/chat/src/actions");
-    await db.query(`DELETE FROM "${schema}".assistant_threads`);
     await write(randomUUID(), "original", ownedBy("personal"));
+    await write(ownId, "own", { ownerUserId: idOf("member") });
     signIn("member");
     const asked = await (fetchChatThreads as (userId?: string) => Promise<unknown[]>)(idOf("owner"));
-    expect(asked).toEqual([]);
+    expect(asked).toEqual([summaryOf(ownId, "own")]);
   });
 
   describe("the reading for the classifier", () => {
-    const onTeam = () => db.query(`INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt") VALUES ($1, $2, $1, now())`, [idOf("member"), team]);
+    const second = `team-7807r-second-${suffix}`;
+    const join = (person: Person, teamId: string) =>
+      db.query(`INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt") VALUES ($1, $2, $3, now())`, [`${teamId}-${idOf(person)}`, teamId, idOf(person)]);
+    const leave = () => `DELETE FROM public."teamMember" WHERE "teamId" = $1 AND "userId" = $2`;
 
+    // The team of the chat keeps another member, and the reader is on a second team.
+    beforeAll(async () => {
+      await db.query(`INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ($1, $1, $1, $2, now())`, [second, org]);
+      await join("owner", team);
+      await join("member", second);
+    });
     afterAll(async () => {
-      await db.query(`DELETE FROM public."teamMember" WHERE id = $1`, [idOf("member")]);
+      await db.query(`DELETE FROM public."teamMember" WHERE "teamId" = ANY($1)`, [[team, second]]);
+      await db.query(`DELETE FROM public."team" WHERE id = $1`, [second]);
     });
 
-    async function read(id: string) {
+    async function read(id: string, activeOrgId: string = org) {
       const { readChatThreadForClassifier } = await vi.importActual<typeof import("@/lib/database")>("@/lib/database");
-      return readChatThreadForClassifier({ threadId: id, actorUserId: idOf("member"), activeOrgId: org });
+      return readChatThreadForClassifier({ threadId: id, actorUserId: idOf("member"), activeOrgId });
     }
 
     // The row and the memberships are read by step 2, which opens the snapshot.
-    it.each([1, 2, 3, 4, 5])("answers as of one moment when the person leaves the team in front of database step %i", async (call) => {
-      await db.query(`DELETE FROM "${schema}".assistant_threads`);
-      await db.query(`DELETE FROM public."teamMember" WHERE id = $1`, [idOf("member")]);
-      await onTeam();
+    const moments = (["the person leaves the team", "the chat becomes another person's"] as const).flatMap((what) =>
+      [1, 2, 3, 4, 5].map((call) => ({ what, call })),
+    );
+    it.each(moments)("answers as of one moment when $what in front of database step $call", async ({ what, call }) => {
+      await db.query(leave(), [team, idOf("member")]);
+      await join("member", team);
       const id = randomUUID();
       await write(id, "original", ownedBy("team"));
-      const captured = { threadId: id, messages: [{ role: "user", content: "original message" }] };
+      const captured = { threadId: id, messages: messagesOf(id, "original").map(({ role, content }) => ({ role, content })) };
+      between.calls = 0;
+      between.at = 0;
       expect(await read(id)).toEqual(captured);
+      expect(between.calls).toBe(5);
+      expect(await read(id, otherOrg)).toBeNull();
       const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
       between.calls = 0;
       between.at = call;
       between.meanwhile = () => {
+        if (what === "the person leaves the team") {
+          runPostgresQueriesSync({ connectionString: DB_URL, queries: [{ text: leave(), values: [team, idOf("member")] }] });
+          return;
+        }
         runPostgresQueriesSync({
           connectionString: DB_URL,
-          queries: [{ text: `DELETE FROM public."teamMember" WHERE id = $1`, values: [idOf("member")] }],
+          queries: [{ text: `DELETE FROM "${schema}".assistant_threads WHERE id = $1`, values: [id] }],
         });
+        writeNow(id, "secret", { ownerUserId: idOf("outsider") });
       };
       try {
         expect(await read(id)).toEqual(call <= 2 ? null : captured);
@@ -472,30 +525,33 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   it("a widget reads no chat that is anchored in another organization", async () => {
     const { handleGetAssistantThreadByIdForWidget } = await import("@/lib/assistant-thread-http");
     const id = randomUUID();
-    await write(id, "original", ownedBy("personal"));
+    const owned = { ownerUserId: idOf("outsider") };
+    await write(id, "original", owned);
     const answer = async (orgId: string) => {
-      const res = await handleGetAssistantThreadByIdForWidget(id, { userId: idOf("owner"), orgId });
+      const res = await handleGetAssistantThreadByIdForWidget(id, { userId: idOf("outsider"), orgId });
       return JSON.parse(JSON.stringify([res.status, await res.json()]).replaceAll(id, "<chat>"));
     };
-    expect(await answer(org)).toEqual(whole("widget", "original", ownedBy("personal")));
+    expect(await answer(org)).toEqual(whole("widget", "original", owned));
     expect(await answer(otherOrg)).toEqual(refusal.widget);
   });
 
-  it("the list of own chats leaves out one that names a team of another organization", async () => {
+  it("the list of own chats leaves out those of another organization, with and without a team", async () => {
     const { fetchChatThreads } = await import("../../../packages/chat/src/actions");
-    await db.query(`DELETE FROM "${schema}".assistant_threads`);
     const id = randomUUID();
     await write(id, "original", ownedBy("personal, with a team"));
+    await write(ownId, "own", ownedBy("personal"));
     signIn("owner");
-    expect(await given("list", id, "owner")).toEqual(whole("list", "original", ownedBy("personal, with a team")));
+    expect(await given("list", id, "owner")).toEqual([summaryOf("<chat>", "original"), summaryOf("<own>", "own")]);
     signIn("owner", otherOrg);
     expect(await fetchChatThreads()).toEqual([]);
   });
 
   it.each([
-    ["with a chat of its own", true],
-    ["without one", false],
-  ])("opening a team %s never opens a person's chat that names it", async (_what, hasChat) => {
+    ["with a chat of its own", true, "member"],
+    ["with a chat of its own", true, "owner"],
+    ["without one", false, "member"],
+    ["without one", false, "owner"],
+  ] as const)("opening a team %s opens no personal chat that names it (own chat there: %s, signed in: %s)", async (_what, hasChat, person) => {
     const { ensureTeamThread } = await import("../../../packages/chat/src/actions");
     const other = `team-7807r-${randomUUID().slice(0, 8)}`;
     await db.query(`INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ($1, $1, $1, $2, now())`, [other, org]);
@@ -504,7 +560,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       if (hasChat) await write(teams, "the team's", { teamId: other });
       await write(personal, "a person's", { teamId: other, ownerUserId: idOf("owner") });
       await db.query(`UPDATE "${schema}".assistant_threads SET updated_at = now() WHERE id = $1`, [personal]);
-      signIn("member");
+      signIn(person);
       const opened = await ensureTeamThread(other, "Team");
       if (hasChat) expect(opened).toBe(teams);
       const { rows } = await db.query(`SELECT owner_user_id, team_id FROM "${schema}".assistant_threads WHERE id = $1`, [opened]);
