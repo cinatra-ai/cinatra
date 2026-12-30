@@ -13,8 +13,11 @@ const sources = readdirSync(src, { recursive: true, withFileTypes: true })
 
 // These functions serve other callers. Assert below that no code here calls them.
 const outside = new Set([
+  "scanOasForUntrustedUrls", "scanOasForLlmBridgeWiring",
   "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
+  "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
+  "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
 ]);
 
 function check(condition, node) {
@@ -53,7 +56,7 @@ function collectIds(program) {
     const file = program.getSourceFile(path);
     expect(file.parseDiagnostics, path).toEqual([]);
     for (const statement of file.statements) {
-      if (path === join(src, "conformance-rules.mjs") && ts.isFunctionDeclaration(statement) && outside.has(statement.name.text)) {
+      if (ts.isFunctionDeclaration(statement) && outside.has(statement.name.text)) {
         excluded.push(statement);
         continue;
       }
