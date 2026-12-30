@@ -143,8 +143,7 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // connection signal is the generated credential pair. `resolveWordPressWidgetAuth`
   // returns null when the owning connector isn't installed/active or no unique
   // trusted owner resolves (fail-closed → not connected); `read()` returns null
-  // until credentials are generated. Feeds both the /connectors grid badge and
-  // the host Connection status card on this connector's Setup tab (ask-6).
+  // until credentials are generated. Feeds the /connectors grid badge.
   "wordpress-assistant-connector": async () => {
     const svc = await resolveWordPressWidgetAuth();
     return connectedWhen(Boolean(svc?.read()));
@@ -155,9 +154,8 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // Twenty CRM (cinatra#2073): a WORKSPACE-scoped external-MCP connector. Its
   // connection is the instance-global `external_mcp_servers` singleton
   // (TWENTY_WORKSPACE_ROW_ID), resolved by fixed row id — NEVER the viewer's
-  // personal scope. `enabled` + a bound Nango connection = healthy (the same
-  // signal `getTwentyConnectionState` reads for the connector's status page), so
-  // an org member with no personal connection row still sees Connected.
+  // personal scope. `enabled` + a bound Nango connection = healthy, so an org
+  // member with no personal connection row still sees Connected.
   //
   // Fail-CLOSED on scope (codex): the fixed id is NOT reserved — the generic
   // external-MCP write handler accepts a caller-supplied `id` with a personal

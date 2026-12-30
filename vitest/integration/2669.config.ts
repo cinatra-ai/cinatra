@@ -78,7 +78,10 @@ export default defineConfig({
     hookTimeout: 120_000,
     include: ["src/__tests__/integration/unknown-cost-aggregation.integration.test.ts"],
     exclude: ["**/node_modules/**"],
+    // SUPABASE_DB_URL=<scratch-database-url> pnpm test:unknown-cost
     env: {
+      // The suite creates and drops this schema. It must not already exist.
+      SUPABASE_SCHEMA: "lane_2669_suite",
       // Set ONLY here. The suite skips without a live database (a DB tier must
       // not red an ordinary unit run), and a suite whose only failure mode is
       // "skipped" reports success by doing nothing. This flag says "you are in

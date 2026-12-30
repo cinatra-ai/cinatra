@@ -233,7 +233,7 @@ describe("agent_run_resume and a publish decision", () => {
     storeMock.readAgentRunById.mockResolvedValue(pausedRun());
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tmpl-1",
-      packageName: "@cinatra-ai/web-research-agent",
+      packageName: "@example/desk-research-agent",
       sourceType: "internal",
       agentAuthPolicy: null,
     });
@@ -431,7 +431,7 @@ describe("agent_run_resume on a template that lists no publishing step, for a ru
     storeMock.readAgentRunById.mockImplementation(async () => ({ ...pausedRun(), status: row.status }));
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tmpl-1",
-      packageName: "@cinatra-ai/web-research-agent",
+      packageName: "@example/desk-research-agent",
       sourceType: "internal",
       agentAuthPolicy: null,
     });

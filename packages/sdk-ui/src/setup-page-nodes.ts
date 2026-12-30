@@ -4,10 +4,11 @@
 // of plain nodes. This module holds the closed list of components, the node
 // types and the checker. It draws nothing.
 //
-// It has no React and no import. The package does not export it yet: the stage
-// that draws a page or reads one gives it its subpath. An extension's server
-// entry then takes the types only (they are erased, so the host-peer value
-// import ban holds), and the host imports the checker as a value.
+// It has no React and no import. It ships from the subpath
+// `@cinatra-ai/sdk-ui/setup-page-nodes`; `./setup-page` draws a checked page. An
+// extension's server entry takes the types only (they are erased, so the
+// host-peer value import ban holds), and the host imports the checker as a
+// value.
 //
 // The set is for connector setup pages. An agent step screen is A2UI.
 

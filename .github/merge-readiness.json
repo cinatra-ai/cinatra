@@ -62,16 +62,6 @@
       "timeoutMinutes": 26
     },
     {
-      "context": "Actions SHA-pin gate",
-      "app": "github-actions",
-      "workflow": ".github/workflows/build-image.yml",
-      "paths": [
-        "**"
-      ],
-      "skippable": true,
-      "timeoutMinutes": 10
-    },
-    {
       "context": "actions-pinned-gate / actions-pinned-gate",
       "app": "github-actions",
       "workflow": ".github/workflows/actions-pinned-gate.yml",

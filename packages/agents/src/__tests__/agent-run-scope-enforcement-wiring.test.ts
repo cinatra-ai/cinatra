@@ -16,7 +16,7 @@
  * published-template reader may be treated as run authority.
  */
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const PKG = join(__dirname, "..");
@@ -509,8 +509,6 @@ describe.each([
   ["MCP: published-agent-as-tool", "packages/agents/src/mcp/agent-tools-registry.ts"],
   ["A2A: public executor mount", "src/lib/a2a-server.ts"],
   ["A2A: UI action (external + in-process)", "packages/agents/src/a2a-actions.ts"],
-  ["delegation: project / PM worker dispatch", "src/lib/project-dispatch.ts"],
-  ["host content-editor dispatch", "src/lib/host-content-editor-dispatch.ts"],
   ["scheduled + recurring fires", "packages/agents/src/trigger-release-job.ts"],
   ["lifecycle repair dispatch", "packages/agents/src/lifecycle-repair-dispatch-store.ts"],
 ])("enumerated path — %s", (_label, file) => {
@@ -527,13 +525,38 @@ describe.each([
   });
 });
 
+describe("the project dispatch path (cinatra#6285)", () => {
+  it("is gone: none of the three project tools is registered", () => {
+    // The inventory is generated from the tool registrations, and its check
+    // refuses a registration it does not list.
+    const inventory = JSON.parse(read("src/lib/authz/__generated__/inventory.json")) as {
+      primitives: { primitiveName: string }[];
+    };
+    const names = inventory.primitives.map((p) => p.primitiveName);
+    expect(names).toContain("agent_run");
+    expect(
+      names.filter((name) =>
+        ["project_instantiate", "project_tick_context", "project_dispatch_worker"].includes(name),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("the content-edit dispatch path (cinatra#7789)", () => {
+  it("is gone: core has neither the module nor its entry in the launch", () => {
+    expect(existsSync(join(REPO, "src/lib/host-content-editor-dispatch.ts"))).toBe(false);
+    const launch = read("packages/agents/src/lifecycle-coordinator.ts");
+    expect(launch).toContain('key: "chat_or_widget_dispatch"');
+    expect(launch).not.toContain('key: "widget_content_edit"');
+  });
+});
+
 describe("paths that carry an explicit actor thread it into the perimeter", () => {
   it.each([
     ["published-agent-as-MCP-tool", "packages/agents/src/mcp/agent-tools-registry.ts"],
     ["public A2A executor", "src/lib/a2a-server.ts"],
     ["UI A2A in-process action", "packages/agents/src/a2a-actions.ts"],
     ["MCP agent_run handler", "packages/agents/src/mcp/handlers.ts"],
-    ["project / PM delegation", "src/lib/project-dispatch.ts"],
   ])("%s passes scopeActor", (_label, file) => {
     expect(read(file)).toMatch(/scopeActor/);
   });
@@ -553,24 +576,6 @@ describe("paths that carry an explicit actor thread it into the perimeter", () =
     const guard = read("packages/agents/src/agent-run-serde.ts");
     expect(guard).toContain("resolveOrgRoleForUser");
     expect(guard).toMatch(/principalType === "HumanUser"[\s\S]{0,120}pushHuman/);
-  });
-
-  it("project delegation carries the ORIGINAL seat-run actor, never a manufactured one", () => {
-    const src = read("src/lib/project-dispatch.ts");
-    expect(src).toMatch(/buildActorContextFromRun\(\{[\s\S]{0,160}parentRun\.id/);
-    expect(src).toMatch(/scopeActor: delegatingActor/);
-  });
-
-  it("the non-BullMQ content-editor carrier run is covered by the CREATION layer", () => {
-    const src = read("src/lib/host-content-editor-dispatch.ts");
-    // Two carrier-creating call sites; the actorOverride one is never enqueued,
-    // which is exactly why an enqueue-only guard would miss it. Since
-    // cinatra#2929 both reach the creation perimeter THROUGH the coordinator's
-    // launch entry — the guard is unmoved (it lives inside the creator the
-    // coordinator calls), only the road to it is.
-    expect((src.match(/await launchAgentRun\(/g) ?? []).length).toBe(2);
-    expect(src).not.toContain("createAgentRun(");
-    expect(src).not.toContain("enqueueAgentRun");
   });
 });
 

@@ -284,7 +284,7 @@ function execPg(cmd, stdin) {
     }
     process.exit(0);
   }
-  if (equal(cmd, ["pg_isready", "-U", "postgres", "-q"])) process.exit(0);
+  if (equal(cmd, ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q"])) process.exit(0);
   if (equal(cmd, [...base, "-tA", "-v", "ON_ERROR_STOP=1", "-c", CALLS.catalogSql])) {
     record("catalogSql");
     const line = (kind, schema, table, name) => `catalog\t${kind}\t${schema}\t${table}\t${name}\t`;

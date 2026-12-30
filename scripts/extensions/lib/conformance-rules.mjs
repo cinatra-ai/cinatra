@@ -4,20 +4,21 @@
 // reads the values the rules compare with from the SDK source files, and asks
 // npm which files the published package holds.
 
-import { readFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, relative, resolve, sep } from "node:path";
 import {
-  candidateFile as candidateFileOfTree,
   checkConnectorManifestBorder as checkConnectorManifestBorderOfTree,
   checkDeclaredLogo as checkDeclaredLogoOfTree,
   checkManifest as checkManifestOfTree,
   setTypeScriptParserLoader,
 } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { placeInFolder } from "../../../packages/extensions/check/src/package-files.mjs";
 
 export * from "../../../packages/extensions/check/src/conformance-rules.mjs";
+export { placeInFolder };
 
 // The workflows install the parser next to this check, not inside the package.
 setTypeScriptParserLoader(() => createRequire(import.meta.url)("typescript"));
@@ -253,6 +254,7 @@ export function loadLiveRules(sdkRepoRoot) {
     accessConfigSrc,
     "CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION",
   );
+  const connectorAccessScopes = extractStringArrayConst(accessConfigSrc, "CONNECTOR_ACCESS_SCOPES");
   // artifact-ui (cinatra#1621): DERIVED from live source — the slot enum + the
   // `ui` ABI version from the leaf's artifact-contract.ts, and the canonical SDK
   // ABI from `packages/sdk-extensions/package.json`'s `cinatra.sdkAbiVersion`.
@@ -319,21 +321,12 @@ export function loadLiveRules(sdkRepoRoot) {
   // one-line regex hand-mirrored in the gate (like `isUiEntryContained`); only
   // the version literal is derived here.
   const chatViewsAbiVersion = extractNumberConst(chatViewsContractSrc, "CHAT_VIEWS_ABI_VERSION");
-  // cinatra.llmProvider (cinatra#1712, epic #1711 S1 AC1): the LLM-provider
-  // declaration surface's OWN ABI version + closed vocabularies, DERIVED from
-  // the live leaf source (llm-provider-contract.ts) — never a re-listed copy
-  // (#979 addendum principle). The leaf is the EXACT public mirror of the host
-  // `llm-provider-policy.ts` declaration model; the gate's `checkLlmProvider`
-  // hand-mirrors the object grammar / cross-field rules as JS (bare `node`, no
-  // TS toolchain), but every DATA literal (the abi version + the four
-  // vocabularies) is derived here so the gate can never drift LOOSER than the
-  // leaf schema. Drift here can only produce a false CI signal, never a
-  // security gap; the leaf schema stays the runtime authority.
+  // Read the ABI version, provider id pattern and vocabularies from the SDK contract.
   const llmProviderAbiVersion = extractNumberConst(
     llmProviderContractSrc,
     "LLM_PROVIDER_ABI_VERSION",
   );
-  const llmProviders = extractStringArrayConst(llmProviderContractSrc, "LLM_PROVIDERS");
+  const llmProviderIdPattern = extractStringConst(llmProviderContractSrc, "LLM_PROVIDER_ID_PATTERN");
   const llmCapabilities = extractStringArrayConst(llmProviderContractSrc, "LLM_CAPABILITIES");
   const nativeMcpStatuses = extractStringArrayConst(llmProviderContractSrc, "NATIVE_MCP_STATUSES");
   const mcpApprovalModes = extractStringArrayConst(llmProviderContractSrc, "MCP_APPROVAL_MODES");
@@ -355,6 +348,9 @@ export function loadLiveRules(sdkRepoRoot) {
   }
   if (connectorAccessConfigFormatVersion === null) {
     return { ok: false, missing: [], derivationFailed: "CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION" };
+  }
+  if (!connectorAccessScopes || connectorAccessScopes.length === 0) {
+    return { ok: false, missing: [], derivationFailed: "CONNECTOR_ACCESS_SCOPES" };
   }
   if (!artifactUiSlots || artifactUiSlots.length === 0) {
     return { ok: false, missing: [], derivationFailed: "ARTIFACT_UI_SLOTS" };
@@ -390,8 +386,8 @@ export function loadLiveRules(sdkRepoRoot) {
   if (llmProviderAbiVersion === null) {
     return { ok: false, missing: [], derivationFailed: "LLM_PROVIDER_ABI_VERSION" };
   }
-  if (!llmProviders || llmProviders.length === 0) {
-    return { ok: false, missing: [], derivationFailed: "LLM_PROVIDERS" };
+  if (!llmProviderIdPattern) {
+    return { ok: false, missing: [], derivationFailed: "LLM_PROVIDER_ID_PATTERN" };
   }
   if (!llmCapabilities || llmCapabilities.length === 0) {
     return { ok: false, missing: [], derivationFailed: "LLM_CAPABILITIES" };
@@ -421,6 +417,7 @@ export function loadLiveRules(sdkRepoRoot) {
     hostPortNames: new Set(hostPortNames),
     artifactAllowedCinatraKeys,
     connectorAccessConfigFormatVersion,
+    connectorAccessScopes,
     artifactUiSlots: new Set(artifactUiSlots),
     artifactUiReservedSlots: new Set(artifactUiReservedSlots),
     artifactUiAbiVersion,
@@ -435,7 +432,7 @@ export function loadLiveRules(sdkRepoRoot) {
     hostDashboardCompositionModule,
     chatViewsAbiVersion,
     llmProviderAbiVersion,
-    llmProviders: new Set(llmProviders),
+    llmProviderIdPattern,
     llmCapabilities,
     nativeMcpStatuses: new Set(nativeMcpStatuses),
     mcpApprovalModes: new Set(mcpApprovalModes),
@@ -449,9 +446,10 @@ export function loadLiveRules(sdkRepoRoot) {
 // run (cinatra#2469, codex round-8). `npm pack --dry-run` is the only thing that
 // resolves the FULL rule stack — `files`, root and NESTED `.npmignore`, npm's
 // built-in ignores, glob semantics, symlink handling — none of which the
-// `isInScope` heuristic models. Two checks consume it now (`checkPacklist` and
-// `checkDeclaredLogo`), and `npm pack` is the slowest thing this gate does, so
-// the result is computed once.
+// `isInScope` heuristic models. Several checks consume it (`checkPacklist`,
+// `checkDeclaredLogo`, the name rules of the gate), and `npm pack` is the slowest thing this gate does, so
+// one run of the gate makes the list once and hands it on. Nothing is remembered
+// after it: the files of a folder can change before the next run (cinatra#7012).
 //
 // Returns `{ files: string[] }` on success or `{ files: null, error }` — never
 // throws. A failure is reported ONCE, by `checkPacklist`
@@ -464,11 +462,13 @@ export function loadLiveRules(sdkRepoRoot) {
 // notice, audit or funding call; offline), `--location=global` (npm reads no
 // project `.npmrc` in global mode, so a configuration file in the package folder
 // does not configure the run; the file is left in place), a time limit and an
-// output bound. A timeout, an output past the bound or output that does not
-// parse is a failure like any other: the consumers fall back to the `files` list.
+// output bound. npm writes the archive into the throwaway home, and `tar` unpacks it
+// there under the same limits: the list is what the archive holds. A timeout, an
+// output past the bound or an archive that cannot be unpacked is a failure like any
+// other: the consumers fall back to the `files` list.
 // `timeoutMs` exists for tests.
 //
-// The dry run loads the folder as a package tree: it expands the manifest's
+// The run loads the folder as a package tree: it expands the manifest's
 // `workspaces` patterns from the folder (npm's tree loader maps them with a glob
 // that accepts `..`) and packs the bundled dependencies it names. The run is not
 // started, and the consumers fall back, when the manifest declares `workspaces`,
@@ -478,9 +478,7 @@ export function loadLiveRules(sdkRepoRoot) {
 // a timeout there is a failed check, so the limit only ends a run that hangs.
 export const PACKLIST_RUN_TIMEOUT_MS = 60_000;
 export const PACKLIST_RUN_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
-export const PACKLIST_RUN_ARGS = Object.freeze(["pack", "--dry-run", "--json", "--ignore-scripts", "--location=global"]);
-const PACKLIST_CACHE_LIMIT = 64;
-const _packlistCache = new Map();
+export const PACKLIST_RUN_ARGS = Object.freeze(["pack", "--ignore-scripts", "--location=global"]);
 
 /** The whole environment of the packlist run; `home` is a fresh, empty folder. */
 export function packlistRunEnv(home) {
@@ -531,14 +529,29 @@ export function packlistRunRefusal(pkgDir) {
   return null;
 }
 
+/**
+ * The files of the archive that npm wrote into the folder `home`, by their paths in the
+ * package. They are the names of the unpacked files: npm's report masks a UUID and what
+ * looks like an npm token in a name (cinatra#7012). npm packs regular files only, no link
+ * and nothing below a linked folder.
+ */
+function packedFiles(home, run) {
+  const archives = readdirSync(home).filter((name) => name.endsWith(".tgz"));
+  if (archives.length !== 1) throw new Error(`the run ended well and wrote ${archives.length} archives, not one`);
+  mkdirSync(join(home, "unpacked"));
+  run("tar", ["-xzf", `./${archives[0]}`, "-C", "unpacked"], home);
+  const root = join(home, "unpacked", "package");
+  const files = readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
+    .sort();
+  // npm always publishes package.json, so an archive without it is no package.
+  if (!files.includes("package.json")) throw new Error("the run ended well and its archive holds no package.json");
+  return files;
+}
+
 /** @param {{ timeoutMs?: number }} [options] */
 export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } = {}) {
-  if (_packlistCache.has(pkgDir)) {
-    const cached = _packlistCache.get(pkgDir);
-    _packlistCache.delete(pkgDir);
-    _packlistCache.set(pkgDir, cached);
-    return cached;
-  }
   let result;
   let home = null;
   const refusal = packlistRunRefusal(pkgDir);
@@ -547,64 +560,53 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
     home = mkdtempSync(join(tmpdir(), "cinatra-packlist-"));
     // --ignore-scripts: never execute lifecycle scripts from a package this
     // checker is merely INSPECTING (see checkPacklist's note).
-    const out = execFileSync("npm", PACKLIST_RUN_ARGS, {
-      cwd: pkgDir,
-      env: packlistRunEnv(home),
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: timeoutMs,
-      killSignal: "SIGKILL",
-      maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
-      windowsHide: true,
-    });
-    const report = JSON.parse(out);
-    result = { files: (report[0]?.files ?? []).map((f) => f.path), error: null };
+    const run = (program, args, cwd) =>
+      execFileSync(program, args, {
+        cwd,
+        env: packlistRunEnv(home),
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+        maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
+        windowsHide: true,
+      });
+    run("npm", [...PACKLIST_RUN_ARGS, `--pack-destination=${home}`], pkgDir);
+    result = { files: packedFiles(home, run), error: null };
   } catch (err) {
     result = { files: null, error: err instanceof Error ? err.message : String(err) };
   } finally {
     if (home !== null) rmSync(home, { recursive: true, force: true });
   }
-  _packlistCache.set(pkgDir, result);
-  if (_packlistCache.size > PACKLIST_CACHE_LIMIT) _packlistCache.delete(_packlistCache.keys().next().value);
   return result;
 }
 
-/** The package folder `pkgDir`, as the rules read a package. */
-export function folderTree(pkgDir) {
+/**
+ * The package folder `pkgDir`, as the rules read a package. `packed` is npm's list when the
+ * caller has it (`resolvePacklist`); otherwise it is made when a rule asks for it first.
+ */
+export function folderTree(pkgDir, packed) {
   return {
     shippedBy: "`npm pack --dry-run`",
     exists: (rel) => existsSync(join(pkgDir, rel)),
     isFile: (rel) => statSync(join(pkgDir, rel), { throwIfNoEntry: false })?.isFile() ?? false,
+    size: (rel) => statSync(join(pkgDir, rel)).size,
+    readBytes: (rel) => readFileSync(join(pkgDir, rel)),
     readText: (rel) => readFileSync(join(pkgDir, rel), "utf8"),
-    locate(raw) {
-      const root = resolve(pkgDir);
-      const abs = resolve(root, raw);
-      // `sep`, not a hardcoded "/": a hardcoded separator rejects every valid
-      // nested path on Windows.
-      return { inside: abs === root || abs.startsWith(root + sep), rel: relative(root, abs).split(sep).join("/") };
-    },
+    locate: (raw) => placeInFolder(pkgDir, raw),
     leavesThroughLink: (rel) => !realpathSync(join(pkgDir, rel)).startsWith(realpathSync(resolve(pkgDir)) + sep),
-    packedFiles: () => resolvePacklist(pkgDir),
+    packedFiles: () => (packed ??= resolvePacklist(pkgDir)),
   };
 }
 
-export function checkManifest(pkgDir, pkg, rules, options = {}) {
-  return checkManifestOfTree(folderTree(pkgDir), pkg, rules, options);
+export function checkManifest(pkgDir, pkg, rules, { packed, ...options } = {}) {
+  return checkManifestOfTree(folderTree(pkgDir, packed), pkg, rules, options);
 }
 
-export function checkDeclaredLogo(pkgDir, pkg, options) {
-  return checkDeclaredLogoOfTree(folderTree(pkgDir), pkg, options);
+export function checkDeclaredLogo(pkgDir, pkg, { packed, ...options } = {}) {
+  return checkDeclaredLogoOfTree(folderTree(pkgDir, packed), pkg, options);
 }
 
 export function checkConnectorManifestBorder(pkgDir, pkg, rules) {
   return checkConnectorManifestBorderOfTree(folderTree(pkgDir), pkg, rules);
-}
-
-export function candidateFile(pkgDir, relNoExt) {
-  return candidateFileOfTree(folderTree(pkgDir), relNoExt);
-}
-
-/** True for a file; a folder of that name is none (reading it would end the whole check). */
-export function isFileAt(pkgDir, rel) {
-  return folderTree(pkgDir).isFile(rel);
 }

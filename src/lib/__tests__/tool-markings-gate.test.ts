@@ -21,8 +21,12 @@
 //      without an organisation, a signed-in user in an organisation), and the registrations
 //      of all conditions are joined.
 //   3. Core's own tools: the host's MCP registration pass (`registerAllCapabilities`) runs
-//      against a recording server; a registration whose name no extension road above
-//      registered is core's, owned by the root package.
+//      against a recording server with no connector MCP module and no extension registration,
+//      so every registration it makes is core's, owned by the root package.
+//   4. Core's two forms the pass does not give a recording server: the tool of each published
+//      agent (`registerPublishedAgentTools`, read with three made-up published agents in place
+//      of the instance's store) and the built-ins the runtime server registers after the pass
+//      (read from the built server's own registrations).
 // Each registration's `annotations` is read by the rule's `readMarkings`. A pack pinned only
 // for development that is not on disk (the tree pruned to the required extensions) is not
 // read; a pack of the required lock that is not on disk fails.
@@ -44,6 +48,36 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((n) => [n, "active" as const])),
 }));
+
+// The two extension roads of the registration pass can be closed, so that core's registrations
+// are read in a pass of their own.
+const corePass = vi.hoisted(() => ({ alone: false }));
+vi.mock("@/lib/extension-mcp-registry", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/extension-mcp-registry")>();
+  return { ...real, listExtensionMcpTools: () => (corePass.alone ? [] : real.listExtensionMcpTools()) };
+});
+vi.mock("@/lib/connector-mcp-registration.server", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/connector-mcp-registration.server")>();
+  return {
+    ...real,
+    loadConnectorMcpModules: async (...args: Parameters<typeof real.loadConnectorMcpModules>) =>
+      corePass.alone ? [] : real.loadConnectorMcpModules(...args),
+  };
+});
+
+// The published agents of an instance live in its database: three made-up ones stand for
+// them, so the registration each published agent gets is read.
+vi.mock("../../../packages/agents/src/store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readPublishedAgentTemplates: async () => [
+    { id: "made-up-1", packageName: "@example-org/first-agent", name: "First made-up agent", description: null, packageVersion: "1.0.0", origin: null },
+    { id: "made-up-2", packageName: "@example-org/second-agent", name: "", description: "A made-up agent without a name.", packageVersion: "1.0.0", origin: null },
+    { id: "made-up-3", packageName: "@example-org/third-agent", name: "   ", description: "A made-up agent with a blank name.", packageVersion: "1.0.0", origin: null },
+  ],
+}));
+
+const PUBLISHED_AGENT_TOOLS = ["example-org_first-agent", "example-org_second-agent", "example-org_third-agent"];
+const BUILTIN_TOOLS = ["system_screen_lookup"];
 
 const REPO_ROOT = path.join(__dirname, "..", "..", "..");
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
@@ -70,7 +104,7 @@ type Gate = {
   listGrowth: (base: MarkingsList, head: MarkingsList) => string[];
   judge: (reading: readonly ReadTool[], list: MarkingsList, notRead?: readonly string[]) => Judgement;
   readList: (repoRoot?: string) => MarkingsList;
-  compareListWithBase: (o?: { repoRoot?: string }) => { ok: boolean; lines: string[] };
+  compareListWithBase: (o?: { repoRoot?: string; env?: Record<string, string> }) => { ok: boolean; lines: string[] };
 };
 
 /** The rule, loaded inside each test, so a tree without it fails the test (and names the module). */
@@ -149,14 +183,37 @@ function moduleOwner(slug: string, manifest: Record<string, { packageName: strin
   return owners[0].packageName;
 }
 
-/** Boot as the host boots, then read every registration and its config. */
-async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
-  const boot = readFileSync(path.join(REPO_ROOT, "src/instrumentation.node.ts"), "utf8");
-  for (const [, spec] of boot.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)) await import(/* @vite-ignore */ spec);
-  const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
-  const failed = (await loadStaticBundleExtensions()).filter((r) => r.status === "failed");
-  expect(failed.map((r) => r.packageName), "every installed extension activates").toEqual([]);
+/**
+ * Core's registrations, read apart from every extension's: the host's registration pass with no
+ * connector MCP module and no extension registration, the tool of each published agent and the
+ * runtime server's built-ins. Each of them is core's, whatever its name.
+ */
+async function readCoreTools(): Promise<ReadTool[]> {
+  const gate = await loadGate();
+  const tools: ReadTool[] = [];
+  const server = () => recordingServer(gate.snapshotMarkings, (name, config) => tools.push({ owner: CORE_OWNER, name, config }));
 
+  const { registerAllCapabilities } = await import("@/lib/mcp-server");
+  corePass.alone = true;
+  try {
+    await registerAllCapabilities(server());
+  } finally {
+    corePass.alone = false;
+  }
+
+  const { registerPublishedAgentTools } = await import("../../../packages/agents/src/mcp/agent-tools-registry");
+  await registerPublishedAgentTools(server(), { getLiveAgentPackageNames: async () => null });
+
+  // A runtime server built without any registration holds its built-ins only.
+  const { createMcpRuntimeServer } = await import("@cinatra-ai/mcp-server");
+  const runtime = await createMcpRuntimeServer({ name: "tool-markings-reading", version: "0.0.0", toolPolicyMode: "unrestricted" });
+  const builtins = (runtime as unknown as { _registeredTools: Record<string, unknown> })._registeredTools;
+  for (const [name, config] of Object.entries(builtins)) tools.push({ owner: CORE_OWNER, name, config });
+  return tools;
+}
+
+/** Every registration of a booted host: the extensions' on their two roads, then core's. */
+async function readRegistrations(): Promise<{ tools: ReadTool[]; core: number }> {
   const tools = await readRegistryTools();
   const { GENERATED_CONNECTOR_MCP_MODULES, STATIC_EXTENSION_MANIFEST } = await import("@/lib/generated/extensions.server");
   const { isDegradedExtensionLoad } = await import("@/lib/extension-load-guard");
@@ -172,19 +229,24 @@ async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
     tools.push(...(await readModuleToolsAcrossActors(owner, factory as ModuleFactory)));
   }
 
-  const extensionNames = new Set(tools.map((t) => t.name));
-  const gate = await loadGate();
-  const { registerAllCapabilities } = await import("@/lib/mcp-server");
-  let core = 0;
-  await registerAllCapabilities(
-    recordingServer(gate.snapshotMarkings, (name, config) => {
-      if (extensionNames.has(name)) return;
-      core += 1;
-      tools.push({ owner: CORE_OWNER, name, config });
-    }),
-  );
-  return { tools, core };
+  const core = await readCoreTools();
+  return { tools: [...tools, ...core], core: core.length };
 }
+
+/** Boot as the host boots, then read every registration and its config. */
+async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
+  const boot = readFileSync(path.join(REPO_ROOT, "src/instrumentation.node.ts"), "utf8");
+  for (const [, spec] of boot.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)) await import(/* @vite-ignore */ spec);
+  const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
+  const failed = (await loadStaticBundleExtensions()).filter((r) => r.status === "failed");
+  expect(failed.map((r) => r.packageName), "every installed extension activates").toEqual([]);
+
+  return readRegistrations();
+}
+
+/** The markings core declares for one of its tools; an extension's tool of the same name is not read. */
+const coreDeclares = (tools: readonly ReadTool[], name: string) =>
+  (tools.find((t) => t.owner === CORE_OWNER && t.name === name)?.config as { annotations?: unknown } | undefined)?.annotations;
 
 /** The boot loader activates each extension once per run. */
 let readingRead: Promise<{ tools: ReadTool[]; core: number }> | undefined;
@@ -209,6 +271,29 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
     console.log(result.lines.join("\n"));
     expect(result.ok, result.lines.join("\n")).toBe(true);
   }, 300_000);
+
+  it("reads the tool of each published agent and the runtime server's built-ins, and every one declares the five markings", async () => {
+    const gate = await loadGate();
+    const r = await reading();
+    for (const name of [...PUBLISHED_AGENT_TOOLS, ...BUILTIN_TOOLS]) {
+      const registrations = r.tools.filter((t) => t.owner === CORE_OWNER && t.name === name);
+      expect(registrations.length, `${name} is read`).toBeGreaterThan(0);
+      for (const t of registrations) expect(gate.readMarkings(t.config).missing, name).toEqual([]);
+    }
+    // The values: a published agent's tool starts a run of the agent, whose steps can
+    // change stored data and call other systems; the screen lookup only reads.
+    const declared = (name: string) => coreDeclares(r.tools, name);
+    const agentRun = (title: string) => ({ title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
+    expect(declared("example-org_first-agent")).toStrictEqual(agentRun("First made-up agent"));
+    expect(declared("example-org_second-agent")).toStrictEqual(agentRun("example-org_second-agent"));
+    expect(declared("example-org_third-agent")).toStrictEqual(agentRun("example-org_third-agent"));
+    expect(declared("system_screen_lookup")).toStrictEqual({ title: "Screen lookup", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+  }, 300_000);
+
+  it("the recorded list holds no tool of core", async () => {
+    const gate = await loadGate();
+    expect(gate.readList(REPO_ROOT).items.filter((i) => i.startsWith(`${CORE_OWNER}: `))).toEqual([]);
+  });
 
   it("the recorded list does not grow against the base branch", async () => {
     const gate = await loadGate();
@@ -275,6 +360,40 @@ describe("the rule on made-up tools", () => {
     expect(listed.readsAndWrites).toEqual([`${PKG}: example_org_both`]);
   });
 
+  it("takes only a base that lists neither the check nor its list as their introduction", async () => {
+    const gate = await loadGate();
+    const root = mkdtempSync(path.join(tmpdir(), "markings-list-"));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", ...args], { cwd: root, stdio: "pipe" });
+    const files = ["scripts/audit/tool-markings-gate.mjs", "scripts/audit/tool-markings-gate.recorded.json"];
+    const write_ = (items: string[]) => {
+      mkdirSync(path.join(root, "scripts", "audit"), { recursive: true });
+      writeFileSync(path.join(root, files[0]), "// the check\n");
+      writeFileSync(path.join(root, files[1]), JSON.stringify({ unmarked: items.map((item) => ({ item, issue: "cinatra#6471" })) }));
+    };
+    const compare = () => gate.compareListWithBase({ repoRoot: root, env: { TOOL_MARKINGS_BASE: "HEAD" } });
+    try {
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "before the check");
+      write_(["@a/b: t1"]);
+      expect(compare().ok, "the change that introduces the check").toBe(true);
+      git("add", "-A");
+      git("commit", "-q", "-m", "the check");
+      write_(["@a/b: t1", "@a/b: t2"]);
+      expect(compare().ok).toBe(false);
+      // The base's tree holds both files but their content cannot be read: that is no first introduction.
+      write_(["@a/b: t1"]);
+      for (const file of files) {
+        const blob = String(git("rev-parse", `HEAD:${file}`)).trim();
+        rmSync(path.join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+      }
+      const unreadable = compare();
+      expect(unreadable.ok, unreadable.lines.join("\n")).toBe(false);
+      expect(unreadable.lines.join("\n")).toContain("cannot be compared with the base");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("reads a made-up extension's markings in the host registry, so a ctx.mcp.registerTool registration keeps its annotations", async () => {
     const gate = await loadGate();
     await reading();
@@ -287,6 +406,28 @@ describe("the rule on made-up tools", () => {
       const result = gate.judge(mine, emptyList);
       expect(result.fresh).toEqual([`${PKG}: example_org_registry_silent`]);
       expect(result.counts).toMatchObject({ tools: 2, marked: 1 });
+    } finally {
+      removeExtensionMcpToolsForPackage(PKG);
+    }
+  }, 300_000);
+
+  it("reads core's tools apart, so an extension's tool under a core tool's name neither hides core's nor stands for it", async () => {
+    const gate = await loadGate();
+    const before = await reading();
+    const { registerExtensionMcpTool, removeExtensionMcpToolsForPackage } = await import("@/lib/extension-mcp-registry");
+    // One name the registration pass claims, one the runtime server claims after it, and one of the extension's own.
+    const names = ["agent_compile", "system_screen_lookup"];
+    for (const name of [...names, "example_org_core_pass"]) {
+      registerExtensionMcpTool(PKG, { name, inputSchema: z.object({}), annotations: writes, handler: async () => ({}) });
+    }
+    try {
+      const after = await readRegistrations();
+      expect(after.core, "no extension tool is counted as core's").toBe(before.core);
+      for (const name of names) {
+        expect(coreDeclares(after.tools, name), name).toStrictEqual(coreDeclares(before.tools, name));
+        expect(coreDeclares(after.tools, name), name).toMatchObject({ readOnlyHint: true });
+        expect(after.tools.some((t) => t.owner === PKG && t.name === name), `${name} is read as the extension's too`).toBe(true);
+      }
     } finally {
       removeExtensionMcpToolsForPackage(PKG);
     }

@@ -33,6 +33,7 @@ vi.mock("@/lib/artifacts/artifact-read", async () => {
     // Real disposition helpers + real allowlist: the 415 short-circuit
     // and the inline/attachment split are exactly what this suite pins.
     downloadDispositionFor: actual.downloadDispositionFor,
+    previewByteCapFor: actual.previewByteCapFor,
     previewDispositionFor: actual.previewDispositionFor,
     PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS:
       actual.PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS,

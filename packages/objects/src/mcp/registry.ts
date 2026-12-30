@@ -37,9 +37,9 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Dry-run classify raw data. Returns type + confidence + normalizedData with NO write.",
     inputSchema: schemas.objectsClassifySchema,
-    // Writes no object, but the classifier may call the model provider, and that call
-    // adds a usage row.
-    annotations: { title: "Classify data", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    // Writes no object. The classifier may call the model provider, and the usage row
+    // that call adds is a record of the call itself.
+    annotations: { title: "Classify data", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "objects_types_list": {
     description: "List all registered object types.",
@@ -103,7 +103,8 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Probe remote freshness for a change-set's CMS-tagged events. Returns a per-event verdict (fresh/changed/missing/unknown/unsupported). Reader authz; results are limited to events the actor can read.",
     inputSchema: schemas.freshnessCheckForChangeSetSchema,
-    // A write: each probe of the remote system adds an audit row.
+    // A write: the first probe of a connection stores its default tool policy and
+    // server enrollment.
     annotations: { title: "Check remote content for changes", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   "remote_effect_attempts_list_for_change_set": {

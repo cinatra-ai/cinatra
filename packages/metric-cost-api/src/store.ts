@@ -695,9 +695,10 @@ export async function upsertModelPricingRows(rows: Array<{
   const pairKey = (provider: unknown, modelName: unknown) => JSON.stringify([provider, modelName]);
 
   // Deduplicate by (provider, modelName) — last occurrence wins (LiteLLM can have dupes)
-  const deduped = Array.from(
-    new Map(rows.map((r) => [pairKey(r.provider, r.modelName), r])).values(),
-  );
+  // Sorted, so two refreshes at the same time lock the rows in one order.
+  const deduped = [...new Map(rows.map((r) => [pairKey(r.provider, r.modelName), r]))]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([, r]) => r);
 
   // Pass 1: SELECT existing (provider, modelName) pairs to classify inserts vs updates
   const existingRows = await db.execute(sql`
@@ -718,41 +719,44 @@ export async function upsertModelPricingRows(rows: Array<{
     OR (excluded.cache_read_per_million IS NOT DISTINCT FROM 0 AND coalesce(${modelPricing.cacheReadPerMillion}, 0) > 0)
   )`;
 
-  // Pass 2: Upsert in batches — same onConflictDoUpdate with setWhere guard
+  // Pass 2: Upsert in batches — same onConflictDoUpdate with setWhere guard.
+  // One transaction: a batch that fails leaves every stored price as it was.
   const BATCH_SIZE = 100;
-  for (let i = 0; i < deduped.length; i += BATCH_SIZE) {
-    const batch = deduped.slice(i, i + BATCH_SIZE);
+  await db.transaction(async (tx) => {
+    for (let i = 0; i < deduped.length; i += BATCH_SIZE) {
+      const batch = deduped.slice(i, i + BATCH_SIZE);
 
-    // Postgres returns the rows it inserted or updated, never one that the
-    // conflict guard refused (cinatra#5066).
-    const written = await db
-      .insert(modelPricing)
-      .values(batch)
-      .onConflictDoUpdate({
-        target: [modelPricing.provider, modelPricing.modelName],
-        set: {
-          inputCostPerMillion:  sql`excluded.input_cost_per_million`,
-          outputCostPerMillion: sql`excluded.output_cost_per_million`,
-          cacheReadPerMillion:  keepStoredPrices
-            ? sql`coalesce(excluded.cache_read_per_million, ${modelPricing.cacheReadPerMillion})`
-            : sql`excluded.cache_read_per_million`,
-          source:               sql`excluded.source`,
-          updatedAt:            sql`now()`,
-        },
-        setWhere: keepStoredPrices
-          ? sql`${eq(modelPricing.source, "litellm")} AND NOT ${zeroesStoredPrice}`
-          : eq(modelPricing.source, "litellm"),
-      })
-      .returning({ provider: modelPricing.provider, modelName: modelPricing.modelName });
+      // Postgres returns the rows it inserted or updated, never one that the
+      // conflict guard refused (cinatra#5066).
+      const written = await tx
+        .insert(modelPricing)
+        .values(batch)
+        .onConflictDoUpdate({
+          target: [modelPricing.provider, modelPricing.modelName],
+          set: {
+            inputCostPerMillion:  sql`excluded.input_cost_per_million`,
+            outputCostPerMillion: sql`excluded.output_cost_per_million`,
+            cacheReadPerMillion:  keepStoredPrices
+              ? sql`coalesce(excluded.cache_read_per_million, ${modelPricing.cacheReadPerMillion})`
+              : sql`excluded.cache_read_per_million`,
+            source:               sql`excluded.source`,
+            updatedAt:            sql`now()`,
+          },
+          setWhere: keepStoredPrices
+            ? sql`${eq(modelPricing.source, "litellm")} AND NOT ${zeroesStoredPrice}`
+            : eq(modelPricing.source, "litellm"),
+        })
+        .returning({ provider: modelPricing.provider, modelName: modelPricing.modelName });
 
-    for (const row of written) {
-      if (existing.has(pairKey(row.provider, row.modelName))) {
-        updated++;
-      } else {
-        inserted++;
+      for (const row of written) {
+        if (existing.has(pairKey(row.provider, row.modelName))) {
+          updated++;
+        } else {
+          inserted++;
+        }
       }
     }
-  }
+  });
 
   return { inserted, updated };
 }

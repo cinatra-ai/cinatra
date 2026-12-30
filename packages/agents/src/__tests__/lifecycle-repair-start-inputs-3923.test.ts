@@ -118,13 +118,14 @@ vi.mock("@/lib/agent-run-enqueue", () => ({
 import { dispatchPendingProducerRepairs, repairRunId } from "../lifecycle-repair-dispatch-store";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
 
-// Source-contract fixtures from the adopted producers' actual root Flow
-// descriptors. A missing default makes the ROOT input required, independently
+// Source-contract fixtures with the root Flow inputs of the two adopted
+// content producers, under made-up names. A missing default makes the ROOT
+// input required, independently
 // of StartNode setup metadata. These are small schema fixtures, not run proof.
 const producerContracts = [
   {
     "label": "Drupal",
-    "packageName": "@cinatra-ai/drupal-agent",
+    "packageName": "@example/content-node-agent",
     "rootInputs": [
       {
         "title": "instanceId",
@@ -163,7 +164,7 @@ const producerContracts = [
   },
   {
     "label": "WordPress",
-    "packageName": "@cinatra-ai/wordpress-agent",
+    "packageName": "@example/site-editor-agent",
     "rootInputs": [
       {
         "title": "instanceId",

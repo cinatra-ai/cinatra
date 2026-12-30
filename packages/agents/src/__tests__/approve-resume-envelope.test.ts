@@ -158,7 +158,7 @@ function setupRun(): void {
   });
   storeMock.readAgentTemplateById.mockResolvedValue({
     id: "tpl-int",
-    packageName: "@cinatra-ai/email-outreach-agent",
+    packageName: "@example/outreach-agent",
     sourceType: "internal",
   });
 }

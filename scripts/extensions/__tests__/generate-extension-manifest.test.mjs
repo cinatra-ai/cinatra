@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
   buildManifest,
+  resolveConnectWindow,
+  emitClient,
   checkParity,
   readPresentExtensionNames,
   readDeclaredExtensionUniverse,
@@ -30,6 +32,78 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlin
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+describe("connect window", () => {
+  let root;
+  const first = { kind: "connector", packageName: "@test/first", sourceDir: "first" };
+  const second = { ...first, packageName: "@test/second", sourceDir: "second" };
+
+  beforeAll(() => {
+    root = mkdtempSync(path.join(tmpdir(), "connect-window-"));
+    for (const record of [first, second]) {
+      const src = path.join(root, record.sourceDir, "src");
+      mkdirSync(src, { recursive: true });
+      writeFileSync(path.join(src, "connect-window.ts"), "");
+      writeFileSync(path.join(src, "other-window.ts"), "");
+      writeFileSync(path.join(root, record.sourceDir, "package.json"), "{}");
+    }
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("emits the connector's literal client import", () => {
+    const entry = resolveConnectWindow([first], root);
+    expect(entry).toEqual({ packageName: first.packageName });
+    expect(emitClient(entry)).toContain('load: () => import("@test/first/connect-window")');
+  });
+
+  it("emits null when the file is absent", () => {
+    const entry = resolveConnectWindow([{ ...first, sourceDir: "missing" }], root);
+    expect(entry).toBeNull();
+    expect(emitClient(entry)).toContain("} | null = null;");
+  });
+
+  const source = "./src/connect-window.ts";
+  function resolveWithExports(exportsMap) {
+    const manifest = path.join(root, first.sourceDir, "package.json");
+    writeFileSync(manifest, JSON.stringify({ exports: exportsMap }));
+    try {
+      return resolveConnectWindow([first], root);
+    } finally {
+      writeFileSync(manifest, "{}");
+    }
+  }
+
+  it.each([
+    ["no export", undefined],
+    ["a string", { "./connect-window": source }],
+    ["conditions", { "./connect-window": { import: source, default: source } }],
+    ["a more specific pattern", { "./*": "./dist/*.js", "./connect-*": "./src/connect-*.ts" }],
+    ["an exact match", { "./*": "./dist/*.js", "./connect-window": source }],
+  ])("accepts %s", (_, exportsMap) => {
+    expect(resolveWithExports(exportsMap)).toEqual({ packageName: first.packageName });
+  });
+
+  it.each([
+    ["another file", { "./connect-window": "./src/other-window.ts" }, "./src/other-window.ts"],
+    ["a missing file", { "./connect-window": "./dist/other-window.js" }, "./dist/other-window.js"],
+    [
+      "a wrong condition",
+      { "./connect-window": { import: source, default: [source, { browser: "./wrong.js" }] } },
+      "./wrong.js",
+    ],
+    ["a wrong pattern", { "./*": "./dist/*.js" }, "./dist/*.js"],
+  ])("refuses %s", (_, exportsMap, target) => {
+    expect(() => resolveWithExports(exportsMap)).toThrow(`"${target}", expected ${source}`);
+  });
+
+  it("names both connectors when two supply the window", () => {
+    expect(() => resolveConnectWindow([first, second], root)).toThrow(/@test\/first.*@test\/second/);
+  });
+
+  it("ignores the same file in another kind", () => {
+    expect(resolveConnectWindow([{ ...first, kind: "agent" }], root)).toBeNull();
+  });
+});
 
 describe("the zero-tolerance flip (#36) fail-closed --check + the shared generated-file list", () => {
   it("checkExitCode fails (1) on drift/missing OR parity issues; clean is 0 (the gates' exempt-tree integrity is load-bearing)", () => {
@@ -629,7 +703,6 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     for (const w of widgetStreamAgents) {
       expect(connectorByPackage.has(w.packageName)).toBe(true);
       expect(w.agentSlug).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
-      // red-first-expect: to not include 'factory'
       expect(Object.keys(w)).not.toContain("factory");
       expect(w.label.length).toBeGreaterThan(0);
       expect(w.subjectNoun.length).toBeGreaterThan(0);
@@ -688,7 +761,6 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     }
 
     it("a connector that declares widgetStream without a chat tool module generates", () => {
-      // red-first-expect: to include 'deriveWidgetStreamAgents'
       expect(Object.keys(generator)).toContain("deriveWidgetStreamAgents");
       const agents = generator.deriveWidgetStreamAgents([fixture("no-module", declaration)]);
       expect(agents).toEqual([
@@ -1462,20 +1534,24 @@ describe("the generator scopes the on-disk tree to the DECLARED extension univer
   // manifest generation (and therefore `cinatra install`, which regenerates the
   // maps) naming the kind VOCABULARY instead of the stale checkout.
 
-  it("collects the union of devExtensions, extensions (range-stripped), systemExtensions and vendored bundles", () => {
+  it("a root vendored skill list declares no extension universe", () => {
+    const root = { cinatra: { vendoredSkillBundles: [{ packageName: "@scope/sample-skill" }] } };
+    expect(readDeclaredExtensionUniverse(root).size).toBe(0);
+    expect(() => assertDeclarationShapes(root)).toThrow(/declares no extension universe/);
+  });
+
+  it("collects the union of devExtensions, extensions (range-stripped) and systemExtensions", () => {
     const universe = readDeclaredExtensionUniverse({
       cinatra: {
         devExtensions: { "@scope/dev-only": "https://example.invalid/d.git" },
         extensions: ["@scope/acquired@^0.1.0", "@scope/dev-only@^2.0.0-rc.1"],
         systemExtensions: ["@scope/locked"],
-        vendoredSkillBundles: [{ packageName: "@vendor/bundle" }, { notAPackage: true }, null],
       },
     });
     expect([...universe].sort()).toEqual([
       "@scope/acquired",
       "@scope/dev-only",
       "@scope/locked",
-      "@vendor/bundle",
     ]);
   });
 
@@ -1513,9 +1589,6 @@ describe("the generator scopes the on-disk tree to the DECLARED extension univer
     );
     expect(() => assertDeclarationShapes({ cinatra: { ...ok.cinatra, systemExtensions: "@scope/a" } })).toThrow(
       /cinatra\.systemExtensions must be an array/,
-    );
-    expect(() => assertDeclarationShapes({ cinatra: { ...ok.cinatra, vendoredSkillBundles: [{}] } })).toThrow(
-      /vendoredSkillBundles\[0\]/,
     );
     // An empty universe would silently drop EVERY on-disk package.
     expect(() => assertDeclarationShapes({ cinatra: {} })).toThrow(/declares no extension universe/);
@@ -1794,14 +1867,14 @@ describe("artifactKindLabelEntries — carried, never derived", () => {
 });
 
 
-describe("the artifact-dashboard-twin role's type is generated, not spelled by core (cinatra#4849)", () => {
-  it("emits the type the role's claimant owns, from the pinned pack declarations", async () => {
+describe("the type of a core record is generated from its declaration (cinatra#8061)", () => {
+  it("emits the type that names the dashboard record, from the pinned pack declarations", async () => {
     const generated = await import("../../../src/lib/generated/agent-bindings.ts");
     const manifest = await buildManifest();
-    expect(generated.GENERATED_ROLE_ARTIFACT_TYPES?.["artifact-dashboard-twin"]).toBe(
+    expect(generated.GENERATED_CORE_RECORD_TYPES?.dashboard).toBe(
       "@cinatra-ai/dashboard-artifact:dashboard",
     );
-    expect(manifest.roleArtifactTypes).toEqual(generated.GENERATED_ROLE_ARTIFACT_TYPES);
+    expect(manifest.coreRecordTypes).toEqual(generated.GENERATED_CORE_RECORD_TYPES);
   });
 });
 
@@ -1906,3 +1979,10 @@ describe("artifact kind labels — bounded declared type migration (#3527)", () 
     expect(emitted).not.toContain('"@owner/blog:post":');
   });
 });
+
+it.each(['@test/a"b', "@test/a</script>", "@test/a\nb", "@test/first\n"])(
+  "the client map refuses %j as a package name",
+  (packageName) => {
+    expect(() => emitClient({ packageName })).toThrow("is not a package name");
+  },
+);

@@ -1,6 +1,13 @@
 import "server-only";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import type { VersionNegotiationOptions } from "@modelcontextprotocol/client";
+import {
+  Client,
+  ProtocolError,
+  SdkError,
+  SdkHttpError,
+  StreamableHTTPClientTransport,
+  type VersionNegotiationOptions,
+} from "@modelcontextprotocol/client";
+import { z } from "zod";
 import { createHash, randomUUID } from "crypto";
 // The usage-event bus leaf (NOT @cinatra-ai/metric-usage-api, whose entry also
 // re-exports an MCP module). cinatra#2582: this module is a registered usage
@@ -27,7 +34,7 @@ import type {
   EntityEdge,
 } from "./graphiti-types";
 import {
-  addEpisodeResultSchema,
+  acknowledgementSchema,
   searchNodesResultSchema,
   getEpisodesResultSchema,
   addTripletResultSchema,
@@ -113,43 +120,23 @@ const GRAPHITI_VERSION_NEGOTIATION: VersionNegotiationOptions = { mode: "legacy"
 // Next.js server context where module-level state is not guaranteed to persist
 // across invocations.
 //
-// ERROR TAXONOMY across the cinatra#2218 L2a client migration. The error
-// classes this module RE-THROWS from the library changed, measured against the
-// pinned peer and against synthetic HTTP failures:
-//
-//   failure mode                 sdk@1.29.0                client@2.0.0
-//   ---------------------------  ------------------------  ---------------------
-//   peer unreachable             TypeError "fetch failed"  TypeError "fetch failed"
-//   peer answers HTTP 4xx/5xx    StreamableHTTPError       SdkHttpError
-//                                (name "Error", message    (name "SdkHttpError",
-//                                 prefixed "Streamable      same message without
-//                                 HTTP error: ")            the prefix)
-//   peer answers non-JSON        SyntaxError               SyntaxError
-//
-// This is stated rather than normalized because NO caller of this module
-// discriminates on those classes. Audited, whole-repo:
-//
-//   - `graphiti-projector.ts` and the `objects_list` recall path in
-//     `mcp/handlers.ts` catch broadly and LOG the error object, then degrade;
-//   - `graphiti-rebuild.ts` records `err instanceof Error ? err.message :
-//     String(err)` into the journal's `last_error`;
-//   - `src/lib/register-objects-provider.ts` (the CRM episode adapter) does not
-//     catch at all — the error propagates to its own caller, which stringifies;
-//   - `getStatus` below maps the error to a `detail` string.
-//
-// `instanceof Error` and a non-empty `.message` are therefore the whole
-// consumer-visible contract, and both hold identically before and after —
-// locked by tests. Reconstructing v1's class and message prefix would be dead
-// abstraction and would discard v2's richer error identity.
-//
-// (For contrast: the marketplace client surface DOES discriminate by class, in
-// `src/app/configuration/instance/actions.ts`. That is a different lane's
-// migration and a different constraint; nothing on this path shares it.)
-//
-// Errors raised by this module itself — the unexpected-response-format error,
-// the `JSON.parse` SyntaxError, and the zod parse errors in the exported
-// functions — are unchanged.
+// ERROR TAXONOMY: callers log and store messages. Replace malformed answers
+// and SDK failures with plain errors carrying only the failure kind and code.
+// Connection failures, aborts and local errors pass through. Result schemas
+// run outside callMcp, so their validation errors also reach callers intact.
+// A stated tool error and a missing acknowledgement name the tool only.
 // ---------------------------------------------------------------------------
+function graphitiError(toolName: string, error: unknown): unknown {
+  const prefix = `Graphiti ${toolName}: `;
+  if (error instanceof SyntaxError) return new Error(prefix + "the answer is not valid JSON");
+  if (error instanceof z.ZodError) return new Error(prefix + "the answer has an unexpected shape");
+  // SdkHttpError extends SdkError.
+  if (error instanceof SdkHttpError) return new Error(`${prefix}HTTP ${error.status}`);
+  if (error instanceof ProtocolError) return new Error(`${prefix}protocol error ${error.code}`);
+  if (error instanceof SdkError) return new Error(`${prefix}client error ${error.code}`);
+  return error;
+}
+
 async function callMcp(toolName: string, args: Record<string, unknown>): Promise<unknown> {
   const baseUrl = getGraphitiUrl();
   const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
@@ -170,15 +157,16 @@ async function callMcp(toolName: string, args: Record<string, unknown>): Promise
   try {
     await client.connect(transport);
     const result = await client.callTool({ name: toolName, arguments: args });
-    // `content` has a schema default, so it is always present on a well-formed
-    // result; the `?? []` keeps the "unexpected response format" error below as
-    // the failure mode for a malformed one, rather than a TypeError on .find().
-    const content = result.content ?? [];
-    const textItem = content.find((c) => c.type === "text");
-    if (!textItem || !("text" in textItem) || typeof textItem.text !== "string") {
+    if (result.isError === true) throw new Error(`Graphiti ${toolName}: request refused`);
+    // Every tool of the indexer answers with one item. A second item could hold a refusal, so it is never skipped.
+    const [textItem, ...further] = result.content ?? [];
+    if (further.length > 0) throw new Error(`Graphiti ${toolName}: unexpected response format (more than one item)`);
+    if (textItem?.type !== "text" || typeof textItem.text !== "string") {
       throw new Error(`Graphiti ${toolName}: unexpected response format (no text content)`);
     }
     return JSON.parse(textItem.text);
+  } catch (error) {
+    throw graphitiError(toolName, error);
   } finally {
     await client.close().catch(() => {});
   }
@@ -202,120 +190,26 @@ export function identityHashToUuid(identityHash: string, groupId: string): strin
 }
 
 // ---------------------------------------------------------------------------
-// Knowledge-graph provider-key state (cinatra#2582).
-//
-// Whether the indexer can index at all depends on a fact this package cannot
-// read: does the app's stored provider configuration hold an OpenAI key (the key
-// the bring-up materializes into the container)? Extraction runs BEFORE the
-// Neo4j write, so with no key an episode is accepted and then never stored —
-// the silent-empty-graph behaviour the issue reports.
-//
-// The host binds a probe at boot (`src/lib/register-objects-provider.ts`). Three
-// answers, and what each does here:
-//
-//   absent      → say so ONCE per process on the projection path (a keyless
-//                 install should be able to see why its graph is empty) and emit
-//                 NO usage row: there is no provider fan-out to bill.
-//   configured  → emit.
-//   unknown     → emit. "Unknown" means the question could not be answered (no
-//                 probe bound, an unreadable configuration), and the defect this
-//                 metering exists to fix is spend that is INVISIBLE — an
-//                 unattributed row beats a dropped one.
-//
-// NOTE the vocabulary: `configured` is what the APP holds, not proof of what
-// the running container was started with (the pinned wrapper reports no
-// readiness). A key saved after the container started is configured and not yet
-// in use, which is why nothing here claims "indexing is on".
-// ---------------------------------------------------------------------------
-
-export type KnowledgeGraphProviderKeyState = {
-  providerKey: "configured" | "absent" | "unknown";
-  /** Operator-facing explanation. NEVER carries a key or any part of one. */
-  reason: string;
-};
-
-const UNKNOWN_PROVIDER_KEY_STATE: KnowledgeGraphProviderKeyState = {
-  providerKey: "unknown",
-  reason: "no knowledge-graph indexing probe is bound in this process",
-};
-
-let indexingProbe: (() => KnowledgeGraphProviderKeyState) | null = null;
-let warnedIndexingOff = false;
-
-/**
- * Bind the host's indexing-state probe. Idempotent; the host calls it at boot.
- * The probe must be cheap (the host caches its own read) and must never return
- * the key itself.
- */
-export function setKnowledgeGraphIndexingProbe(
-  probe: (() => KnowledgeGraphProviderKeyState) | null,
-): void {
-  indexingProbe = probe;
-}
-
-/** Resolve the current state. A throwing probe degrades to `unknown`. */
-export function readKnowledgeGraphProviderKeyState(): KnowledgeGraphProviderKeyState {
-  if (!indexingProbe) return UNKNOWN_PROVIDER_KEY_STATE;
-  try {
-    return indexingProbe();
-  } catch (err) {
-    return {
-      providerKey: "unknown",
-      reason: `provider-key probe failed: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-}
-
-/** Test seam: the once-per-process warning latch. */
-export function __resetKnowledgeGraphIndexingWarningForTests(): void {
-  warnedIndexingOff = false;
-}
-
-// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 export async function addEpisode(input: AddEpisodeInput): Promise<AddEpisodeResult> {
   // Tool is named "add_memory" in knowledge-graph-mcp 1.0.x (not "add_episode")
   const raw = await callMcp("add_memory", input as Record<string, unknown>);
-  // Metered on the CALL succeeding, not on the acknowledgement parsing. The
-  // hand-over is what causes the provider fan-out; an acknowledgement whose
-  // SHAPE we fail to recognize is still an episode Graphiti accepted and billed,
-  // and dropping its row would put the spend back where this change found it.
+  // Only the acknowledgement is an accepted episode; any other answer is neither counted nor marked as projected.
+  const accepted = acknowledgementSchema.safeParse(raw);
+  if (!accepted.success) throw new Error("Graphiti add_memory: the episode was not accepted");
   recordEpisodeUsage();
-  return addEpisodeResultSchema.parse(raw);
+  return accepted.data;
 }
 
-/**
- * Put ONE `usage_events` row on the bus per episode actually handed over
- * (cinatra#2582 / the Graphiti line item of cinatra#2578).
- *
- * Emitted after the call returns, so a failed hand-over never books spend.
- * The row is counted and UNPRICED — see `GraphitiUsageEvent` for why inventing
- * a token count would be worse than admitting we do not have one.
- *
- * Never throws: metering must not break the projection path (the bus emitter
- * swallows too, this is the second belt).
- */
+// Emit one unpriced row per accepted episode. Metering failures must never
+// interrupt projection.
 function recordEpisodeUsage(): void {
   try {
-    const state = readKnowledgeGraphProviderKeyState();
-    if (state.providerKey === "absent") {
-      if (!warnedIndexingOff) {
-        warnedIndexingOff = true;
-        console.warn(
-          "[graphiti] knowledge-graph indexing is OFF — no provider key in the app's stored " +
-            `configuration (${state.reason}). Episodes are accepted by the indexer and then ` +
-            "dropped: extraction runs before the graph write, so the graph stays empty. " +
-            "Configure an OpenAI provider key, then re-run the bring-up so the indexer " +
-            "container picks it up.",
-        );
-      }
-      return;
-    }
     emitUsageEvent({
       source: "graphiti",
-      provider: "openai",
+      provider: "unknown",
       operation: "episode",
       model: null,
       idempotencyKey: `graphiti:episode:${randomUUID()}`,
@@ -376,12 +270,18 @@ export async function getEpisodes(input: GetEpisodesInput): Promise<GetEpisodesR
   return getEpisodesResultSchema.parse(raw);
 }
 
+/** For a tool whose answer carries nothing but its acknowledgement. */
+async function callAcknowledged(toolName: string, args: Record<string, unknown>): Promise<void> {
+  const answer = acknowledgementSchema.safeParse(await callMcp(toolName, args));
+  if (!answer.success) throw new Error(`Graphiti ${toolName}: not acknowledged`);
+}
+
 export async function deleteEpisode(input: DeleteEpisodeInput): Promise<void> {
-  await callMcp("delete_episode", input as Record<string, unknown>);
+  await callAcknowledged("delete_episode", input as Record<string, unknown>);
 }
 
 export async function clearGraph(input: ClearGraphInput): Promise<void> {
-  await callMcp("clear_graph", input as Record<string, unknown>);
+  await callAcknowledged("clear_graph", input as Record<string, unknown>);
 }
 
 export async function getStatus(): Promise<{ status: "connected" | "not_connected"; detail: string }> {

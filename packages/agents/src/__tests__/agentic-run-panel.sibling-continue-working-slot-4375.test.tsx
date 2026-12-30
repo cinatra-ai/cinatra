@@ -322,7 +322,7 @@ function panel(seedQuestion: Question = ANSWERED) {
       initialError={null}
       initialMessages={[]}
       agUiEnabled
-      agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+      agentPackageName="@example/draft-writer-agent"
       templateId="tmpl-4375"
       initialHitlContext={onRow(seedQuestion) as never}
       surface="chat"

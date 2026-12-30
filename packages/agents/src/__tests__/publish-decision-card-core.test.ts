@@ -9,6 +9,7 @@
 //   - "may decide" is the SAME access check Publish and Do not publish run, asked without deciding;
 //   - a settled card names the person who decided (approved, declined) and an expired one names no one; a settled row
 //     with no recorded decider, or a decider name that cannot be read, draws nothing rather than an anonymous card.
+import { declaredPublishRowsFor } from "../publish-decision-card";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-publish-card-core";
@@ -36,6 +37,11 @@ vi.mock("../publish-decision-actions", () => access);
 const names = vi.hoisted(() => ({ readDeciderName: vi.fn() }));
 vi.mock("@/lib/lifecycle/lifecycle-settled-outcome", () => names);
 
+const proven = vi.hoisted(() => ({ readProvenPublishDecisionSubject: vi.fn() }));
+vi.mock("../publish-decision-island-subject", () => proven);
+const pinned = vi.hoisted(() => ({ readPinnedTargetHeaders: vi.fn() }));
+vi.mock("@/lib/lifecycle/lifecycle-target-headers", () => pinned);
+
 import * as core from "../publish-decision-card-core";
 import {
   publishDecisionCardStateForRun,
@@ -56,6 +62,7 @@ function decision(overrides: Record<string, unknown> = {}) {
     runId: "run-1",
     nodeId: "post",
     status: "parked",
+    declaredRows: TEMPLATE.publishRows.post,
     surfacedValues: { title: "Autumn launch", channel: "Blog", secretId: "row-77" },
     decidedBy: null,
     decisionNote: null,
@@ -239,30 +246,24 @@ describe("which card a run shows", () => {
 
 describe("the rows are the pack's words over the surfaced values", () => {
   it("drops a row whose value is missing or not a plain value, and shows no undeclared value", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      ...TEMPLATE,
-      publishRows: {
-        post: [
-          { label: "Title", input: "title" },
-          { label: "Missing", input: "absent" },
-          { label: "Nested", input: "nested" },
-        ],
-      },
-    });
-    decisions.readLatestDecisionForRun.mockResolvedValue(
-      decision({ surfacedValues: { title: "Autumn launch", nested: { id: "x" }, secretId: "row-77" } }),
-    );
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      declaredRows: [
+        { label: "Title", input: "title" },
+        { label: "Missing", input: "absent" },
+        { label: "Nested", input: "nested" },
+      ],
+      surfacedValues: { title: "Autumn launch", nested: { id: "x" }, secretId: "row-77" },
+    }));
     const state = await read();
     expect(state).toMatchObject({ rows: [{ label: "Title", value: "Autumn launch" }] });
     expect(JSON.stringify(state)).not.toContain("row-77");
   });
 
   it("numbers and booleans read as text; an empty string is dropped", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      ...TEMPLATE,
-      publishRows: { post: [{ label: "Count", input: "n" }, { label: "Live", input: "live" }, { label: "Blank", input: "b" }] },
-    });
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues: { n: 3, live: true, b: "  " } }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      declaredRows: [{ label: "Count", input: "n" }, { label: "Live", input: "live" }, { label: "Blank", input: "b" }],
+      surfacedValues: { n: 3, live: true, b: "  " },
+    }));
     expect(await read()).toMatchObject({
       rows: [
         { label: "Count", value: "3" },
@@ -272,17 +273,15 @@ describe("the rows are the pack's words over the surfaced values", () => {
   });
 
   it("a number that is not finite is dropped", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      ...TEMPLATE,
-      publishRows: { post: [{ label: "A", input: "a" }, { label: "B", input: "b" }, { label: "C", input: "c" }] },
-    });
-    decisions.readLatestDecisionForRun.mockResolvedValue(
-      decision({ surfacedValues: { a: Number.NaN, b: Number.POSITIVE_INFINITY, c: 0 } }),
-    );
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      declaredRows: [{ label: "A", input: "a" }, { label: "B", input: "b" }, { label: "C", input: "c" }],
+      surfacedValues: { a: Number.NaN, b: Number.POSITIVE_INFINITY, c: 0 },
+    }));
     expect(await read()).toMatchObject({ rows: [{ label: "C", value: "0" }] });
   });
 
   it("a step that declares no rows, or a template with no declaration, shows the card with no rows", async () => {
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: [] }));
     storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: null });
     expect(await read()).toMatchObject({ state: "pending", rows: [] });
     storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { other: TEMPLATE.publishRows.post } });
@@ -290,18 +289,13 @@ describe("the rows are the pack's words over the surfaced values", () => {
   });
 
   it("a declared list row reads the surfaced records into the card (W4)", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      ...TEMPLATE,
-      publishRows: {
-        post: [
-          { label: "Title", input: "title" },
-          { kind: "list", label: "Recipients", input: "people", columns: [{ label: "Name", field: "name" }] },
-        ],
-      },
-    });
-    decisions.readLatestDecisionForRun.mockResolvedValue(
-      decision({ surfacedValues: { title: "Autumn launch", people: [{ name: "Ada", id: "row-77" }, { name: "Bo" }] } }),
-    );
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      declaredRows: [
+        { label: "Title", input: "title" },
+        { kind: "list", label: "Recipients", input: "people", columns: [{ label: "Name", field: "name" }] },
+      ],
+      surfacedValues: { title: "Autumn launch", people: [{ name: "Ada", id: "row-77" }, { name: "Bo" }] },
+    }));
     const state = await read();
     expect(state).toMatchObject({
       rows: [
@@ -313,7 +307,7 @@ describe("the rows are the pack's words over the surfaced values", () => {
   });
 
   it("a node id that names an Object.prototype member reads as no declaration", async () => {
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ nodeId: "constructor" }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ nodeId: "constructor", declaredRows: declaredPublishRowsFor(TEMPLATE.publishRows, "constructor") }));
     expect(await read()).toMatchObject({ state: "pending", rows: [] });
   });
 });
@@ -360,17 +354,17 @@ describe("the artifacts row (C1b)", () => {
   beforeEach(() => storeMock.readAgentTemplateById.mockResolvedValue(WITH_ARTIFACTS));
 
   it("draws the row with a publish-decision island ref that names the run, the decision and the input", async () => {
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues: { title: "About us", page: TARGETS } }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { title: "About us", page: TARGETS } }));
     const state = await read();
     if (state.state !== "pending") throw new Error("expected a pending card");
     expect(state.rows[0]).toEqual({ label: "Title", value: "About us" });
     const row = state.rows[1] as { kind: string; label: string; ref: string; islandSrc: null };
     expect(row).toMatchObject({ kind: "artifacts", label: "Proposed page", islandSrc: null });
     expect(decodePublishDecisionIslandRef(row.ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "page" });
-    // Not a gate ref, and no target id travels on the card.
+    // Not a gate ref, and no target id travels in the ref.
     expect(decodeLifecycleGateRef(row.ref)).toBeNull();
-    expect(JSON.stringify(state)).not.toContain("rev-1");
-    expect(JSON.stringify(state)).not.toContain("art-1");
+    expect(row.ref).not.toContain("rev-1");
+    expect(row.ref).not.toContain("art-1");
   });
 
   it.each([
@@ -378,17 +372,59 @@ describe("the artifacts row (C1b)", () => {
     ["an empty list", []],
     ["a list with a malformed entry", [...TARGETS, { artifactId: "art-2" }]],
   ])("a surfaced %s draws the row with no ref, never drops it", async (_name, page) => {
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues: { title: "About us", page } }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { title: "About us", page } }));
     const state = await read();
     if (state.state !== "pending") throw new Error("expected a pending card");
     expect(state.rows).toEqual([
       { label: "Title", value: "About us" },
-      { kind: "artifacts", label: "Proposed page", ref: null, islandSrc: null },
+      { kind: "artifacts", label: "Proposed page", ref: null, islandSrc: null, headers: null },
     ]);
   });
 
+  it("names the row's items only after they are proven for this reader, before and after the answer", async () => {
+    const two = [...TARGETS, { artifactId: "art-2", representationRevisionId: "rev-2" }];
+    // One header for each item that is asked for, so a card that asks for the first only shows one.
+    const headerOf = (target: { artifactId: string; representationRevisionId: string }) =>
+      ({ title: target.artifactId, typeLabel: "Page", objectType: "page", revisionId: target.representationRevisionId, facts: [] });
+    pinned.readPinnedTargetHeaders.mockImplementation(async (targets: typeof TARGETS) => ({ headers: targets.map(headerOf), complete: true }));
+    // The third: answered between the two readings of the decision. Each asks for the live reading.
+    for (const [status, decided] of [["parked", false], ["released", true], ["parked", true]] as const) {
+      proven.readProvenPublishDecisionSubject.mockResolvedValue({ targets: two, decided });
+      decisions.readLatestDecisionForRun.mockResolvedValue(
+        decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, status, decidedBy: "user-b", surfacedValues: { page: two } }),
+      );
+      const state = await read();
+      if (state.state === "none") throw new Error("expected a card");
+      // red-first-expect: the headers of the proven items
+      expect((state.rows[0] as { headers?: unknown }).headers, "the headers of the proven items").toEqual(two.map(headerOf));
+      expect(proven.readProvenPublishDecisionSubject).toHaveBeenLastCalledWith(expect.objectContaining({ runId: "run-1", decisionId: "d1", input: "page" }));
+      expect(pinned.readPinnedTargetHeaders).toHaveBeenLastCalledWith(two, expect.objectContaining({ orgId: "org-1" }), false);
+    }
+    proven.readProvenPublishDecisionSubject.mockResolvedValue(null);
+    pinned.readPinnedTargetHeaders.mockClear();
+    const refused = await read();
+    if (refused.state === "none") throw new Error("expected a card");
+    expect((refused.rows[0] as { headers?: unknown }).headers).toBeNull();
+    expect(pinned.readPinnedTargetHeaders).not.toHaveBeenCalled();
+  });
+
+  it("each items row names its own items", async () => {
+    const targetsOf = (input: string) => [{ artifactId: `art-${input}`, representationRevisionId: `rev-${input}` }];
+    const declaredRows = ["page", "mail"].map((input) => ({ kind: "artifacts", label: `Proposed ${input}`, input }));
+    proven.readProvenPublishDecisionSubject.mockImplementation(async ({ input }: { input: string }) => ({ targets: targetsOf(input), decided: false }));
+    pinned.readPinnedTargetHeaders.mockImplementation(async ([target]: { artifactId: string; representationRevisionId: string }[]) => ({
+      headers: [{ title: target!.artifactId, typeLabel: "Item", objectType: "item", revisionId: target!.representationRevisionId, facts: [] }], complete: true,
+    }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows, surfacedValues: { page: targetsOf("page"), mail: targetsOf("mail") } }));
+    const state = await read();
+    if (state.state === "none") throw new Error("expected a card");
+    // red-first-expect: each row with its own item
+    expect(state.rows.map((row) => [row.label, (row as { headers?: { title: string }[] }).headers?.map((header) => header.title)]), "each row with its own item")
+      .toEqual([["Proposed page", ["art-page"]], ["Proposed mail", ["art-mail"]]]);
+  });
+
   it("a row whose input the stop did not surface is dropped, as every kind is", async () => {
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues: { title: "About us" } }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { title: "About us" } }));
     const state = await read();
     if (state.state !== "pending") throw new Error("expected a pending card");
     expect(state.rows).toEqual([{ label: "Title", value: "About us" }]);
@@ -396,7 +432,7 @@ describe("the artifacts row (C1b)", () => {
 
   it("a settled card keeps the row, with a ref for the same decision", async () => {
     decisions.readLatestDecisionForRun.mockResolvedValue(
-      decision({ status: "released", decidedBy: "user-b", surfacedValues: { page: TARGETS } }),
+      decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, status: "released", decidedBy: "user-b", surfacedValues: { page: TARGETS } }),
     );
     const state = await read();
     if (state.state !== "approved") throw new Error("expected an approved card");
@@ -454,11 +490,11 @@ describe("a decision's rows are the ones its template declared at the park (revi
     expect(decodePublishDecisionIslandRef(row.ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "page" });
   });
 
-  it("an older decision with no stored declaration (null) falls back to the template's current rows", async () => {
+  it("shows no rows without a recorded declaration, even after recompilation", async () => {
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: null }));
-    expect((await read() as { rows: unknown }).rows).toEqual(STORED_ROWS);
+    expect((await read() as { rows: unknown }).rows).toEqual([]);
     storeMock.readAgentTemplateById.mockResolvedValue(RECOMPILED);
-    expect((await read() as { rows: unknown }).rows).toEqual([{ label: "Record", value: "row-77" }]);
+    expect((await read() as { rows: unknown }).rows).toEqual([]);
   });
 });
 

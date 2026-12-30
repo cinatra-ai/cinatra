@@ -94,7 +94,7 @@ describe("the markings of core's artifact, context, approval, memory and object 
       objects_get: reads("Read an object"),
       objects_update: writes("Update an object", "destructiveHint"),
       objects_delete: writes("Delete an object", "destructiveHint", "idempotentHint"),
-      objects_classify: writes("Classify data"),
+      objects_classify: reads("Classify data"),
       objects_types_list: reads("List object types"),
       memory_recall: reads("Recall memory"),
       change_set_undo: writes("Undo a change set", "destructiveHint", "openWorldHint"),

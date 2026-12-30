@@ -82,15 +82,22 @@ describe("the publish card's mounts (cinatra#4150)", () => {
     );
     // A `pending` read is never classed as settled beside the working surface.
     expect(source).not.toMatch(/publishRead\.state\.state !== "none"/);
-    // The plate draws the same element, and it is the panel's only other use of it.
-    expect(source.match(/\{publishCard\}/g)).toHaveLength(1);
-    expect(source.indexOf("{publishCard}")).toBeGreaterThan(box);
+    // The plate draws the same element while it is open; closed, it stands directly above the plate (cinatra#7954).
+    expect(source.match(/\{publishCardIsClosed \? null : publishCard\}/g)).toHaveLength(1);
+    const closed = source.indexOf("{publishCardIsClosed ? publishCard : null}");
+    const plate = source.indexOf("data-run-progress-panel", closed);
+    expect(source.match(/\{publishCardIsClosed \? publishCard : null\}/g)).toHaveLength(1);
+    expect(closed).toBeGreaterThan(box);
+    // Nothing encloses the card or stands between it and the plate, and that section is the plate itself.
+    expect(source.slice(0, closed)).toMatch(/return \(\s*<>\s*$/);
+    expect(source.slice(closed, plate)).toMatch(/^\{publishCardIsClosed \? publishCard : null\}\s*<section\s/);
+    expect(source.slice(closed, plate).match(/<[A-Za-z/]/g)).toEqual(["<s"]);
   });
 
   it("the column mounts the card beside the hitl screen in every placement, with its decide door", () => {
     const source = read(COLUMN);
     expect(source).toContain(
-      'import {\n  PublishDecisionCard,\n  publishGateIsOpen,\n  usePublishDecisionCardRead,\n  usePublishDecisionDecide,\n} from "@cinatra-ai/agents/publish-decision-card-view";',
+      'import {\n  PublishDecisionCard,\n  publishDecisionIsSettled,\n  publishGateIsOpen,\n  usePublishDecisionCardRead,\n  usePublishDecisionDecide,\n} from "@cinatra-ai/agents/publish-decision-card-view";',
     );
     // ONE HELD-RUN CARD: while the shared read is an open publish gate the turn's hitl screen is withheld, by the
     // panels' own rule, so a stale screen never draws beside the publish card.
@@ -105,6 +112,9 @@ describe("the publish card's mounts (cinatra#4150)", () => {
     expect(source).toContain("publishRead={publishRead}");
     // The turn's own placement and both moved placements draw it, exactly where they draw the hitl screen.
     expect(source).toContain("{turnCarriesSettledSchedule ? null : publishCard}");
+    // Once answered in the turn of a settled schedule, the one element stands above the run's box instead (cinatra#7954).
+    expect(source).toContain("const publishCard = publishAboveTheRun ? null : publishDecisionCard;");
+    expect(source).toContain("{publishAboveTheRun ? publishDecisionCard : null}");
     expect(source.match(/<div data-agent-run-screen-slot=\{runId\}>\{hitlScreen\}\{publishCard\}<\/div>/g)).toHaveLength(2);
   });
 

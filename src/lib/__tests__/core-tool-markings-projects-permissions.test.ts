@@ -1,6 +1,6 @@
 /**
  * Core's own tools declare the five markings with these values (cinatra#6471, fourth
- * stage: projects, project runs, permissions and role grants).
+ * stage: projects, permissions and role grants).
  *
  * scripts/audit/tool-markings-gate.mjs checks that a tool declares the markings, not that
  * they are true. This file pins the value each tool was reviewed with, as the
@@ -17,7 +17,7 @@ vi.mock("@/lib/auth", () => ({ auth: { api: {} } }));
 vi.mock("@/lib/auth-session", () => ({ getAuthSession: vi.fn(), isPlatformAdmin: vi.fn() }));
 
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, planPrimitiveRegistration } from "@cinatra-ai/mcp-server/capability-plan";
-import { registerProjectSeamPrimitives } from "@/lib/project-seam-mcp";
+import { existsSync } from "node:fs";
 import { registerPermissionsPrimitives } from "../../../packages/permissions/src/mcp/registry";
 import { registerProjectsPrimitives } from "../../../packages/projects/src/mcp/registry";
 
@@ -70,11 +70,8 @@ describe("the markings of core's project, permission and role grant tools", () =
   });
 
   it("the project run tools, which reach the project management system outside this instance", () => {
-    expect(markingsOf(registerProjectSeamPrimitives)).toStrictEqual({
-      project_instantiate: writes("Set up a project from a template", "destructiveHint", "openWorldHint"),
-      project_tick_context: reads("Read a project's work items", true),
-      project_dispatch_worker: writes("Start a project worker agent", "destructiveHint", "openWorldHint"),
-    });
+    // The three project run tools left core with cinatra#6285.
+    expect(existsSync(new URL("../project-seam-mcp.ts", import.meta.url))).toStrictEqual(false);
   });
 
   it("the permission and role grant tools", () => {
@@ -93,10 +90,9 @@ describe("the markings of core's project, permission and role grant tools", () =
   it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
     const all: Registered = {
       ...registrationsOf(registerProjectsPrimitives),
-      ...registrationsOf(registerProjectSeamPrimitives),
       ...registrationsOf(registerPermissionsPrimitives),
     };
-    expect(Object.keys(all)).toHaveLength(25);
+    expect(Object.keys(all)).toHaveLength(22);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const [name, config] of Object.entries(all)) {
       const { annotations: _markings, ...unmarked } = config;

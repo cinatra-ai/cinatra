@@ -76,7 +76,6 @@ export const EMBED_MESSAGE_TYPES = {
   resize: "cinatra.embed.resize",
   focus: "cinatra.embed.focus",
   a11y: "cinatra.embed.a11y",
-  applyIntent: "cinatra.embed.apply_intent",
 } as const;
 
 /** The retired protocol-1 inbound type. Named ONLY so the regression can name
@@ -93,15 +92,6 @@ export type EmbedAssistant = (typeof EMBED_ASSISTANTS)[number];
  * NaN / negative / > this max is schema-rejected here.
  */
 export const RESIZE_MAX_HEIGHT = 20000;
-
-/**
- * The ONLY S4 view that carries an apply-able proposal/change-set (§5). The
- * other S4 views (artifact_preview, citation_group, change_history) are
- * display-only and NOT apply-eligible. Extended ONLY as a new apply-eligible S4
- * view lands — never an open string (an arbitrary value must never choose
- * behaviour).
- */
-export const APPLY_INTENT_VIEW_TYPES = ["content_change_proposal"] as const;
 
 // A CSPRNG base64url value carrying >=128 bits of entropy is >=22 chars; the
 // charset+length are enforced so a merely-short/low-entropy id is rejected
@@ -348,28 +338,11 @@ export const embedA11ySchema = z
   })
   .strict();
 
-export const embedApplyIntentSchema = z
-  .object({
-    type: z.literal(EMBED_MESSAGE_TYPES.applyIntent),
-    ...uplinkBase,
-    proposalId: z.string().max(200).optional(),
-    changeSetId: z.string().max(200).optional(),
-    viewType: z.enum(APPLY_INTENT_VIEW_TYPES),
-  })
-  .strict()
-  // Exactly one of proposalId/changeSetId — the parent treats it as an UNTRUSTED
-  // SELECTOR (§6f); carries NO content and NO tool call (§5).
-  .refine(
-    (m) => (m.proposalId != null) !== (m.changeSetId != null),
-    "exactly one of proposalId / changeSetId is required",
-  );
-
 /** The CLOSED uplink union (READY is the separate pre-bootstrap envelope). */
 const embedUplinkUnion = z.union([
   embedResizeSchema,
   embedFocusSchema,
   embedA11ySchema,
-  embedApplyIntentSchema,
 ]);
 export const embedUplinkSchema = protoGuarded(embedUplinkUnion);
 export type EmbedUplink = z.infer<typeof embedUplinkUnion>;
@@ -479,8 +452,7 @@ export function createMonotonicSeqGate(): {
 /**
  * (§6c-i) Single-use nonce burn. Once a valid CONTEXT message is accepted the
  * nonce is burned; a second one on a mounted session is ignored (single context
- * per frame; a new session = reload). Also backs the parent-side apply de-dup LRU
- * seed. Kept as a tiny pure helper so the client wiring holds no ad-hoc flag.
+ * per frame; a new session = reload). Kept as a tiny pure helper so the client wiring holds no ad-hoc flag.
  */
 export function createSingleUseGate(): { consume(): boolean; readonly used: boolean } {
   let used = false;

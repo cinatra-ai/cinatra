@@ -230,7 +230,7 @@ unit test asserts the built advertisement carries none of the retired keys.
 
 ### 5.1 Renderable-view schema & extension points
 
-Assistant-specific views (the CMS change-diff, artifact previews, …) travel as
+Assistant-specific views (artifact previews, change history, …) travel as
 **typed `DATA_PART` payloads** discriminated by a namespaced `viewType`
 (`renderable-views.ts`). This is the schema seam **S4 (#1220)** fills, and it is
 designed so S4 registers a view **without forking the contract**:
@@ -241,30 +241,19 @@ designed so S4 registers a view **without forking the contract**:
   no new top-level event, no change to this module:
 
   ```ts
-  export type ContentChangeProposalView = RenderableViewBase & {
-    viewType: "content_change_proposal";
-    fields: Array<{ field: string; before: string; after: string }>;
-    nodeId?: string;
-    postId?: string;
-    rich: boolean;
-    // Correlation ids (S4, Option A — owner decision 2026-07-10 on #1220):
-    // the producing agent already saved the change as a draft DURING the run
-    // through the CMS MCP integration (#1214); accept performs NO server
-    // write — it refreshes the editor in place to that saved draft. These ids
-    // tie the card (and the S5 refresh intent) to the already-written draft
-    // without re-deriving it. Opaque correlation strings, never authorization.
-    proposalId?: string;
-    changeSetId?: string;
+  export type ChangeHistoryView = RenderableViewBase & {
+    viewType: "change_history";
+    entries: Array<{ runId: string; label: string; undoable: boolean }>;
   };
   declare module "@cinatra-ai/agent-ui-protocol" {
     interface RenderableViewRegistry {
-      content_change_proposal: ContentChangeProposalView;
+      change_history: ChangeHistoryView;
     }
   }
   ```
 
 - Consumers use `isRenderableViewDataPart(event)` to detect a renderable-view
-  `DATA_PART`, and `isRenderableViewOfType(data, "content_change_proposal")` to
+  `DATA_PART`, and `isRenderableViewOfType(data, "change_history")` to
   narrow to the registered payload type at a call site.
 - **Unknown views are safe.** A `DATA_PART` whose `viewType` is not (yet)
   registered is still recognized as a renderable view, but matches no registered
@@ -277,8 +266,7 @@ bespoke frames" criterion:
 
 - **Registered `DATA_PART` renderable views** (versioned schemas in
   `renderable-views/`, one renderer component each):
-  `content_change_proposal` (the change-diff), `artifact_preview`,
-  `citation_group`, `change_history`.
+  `artifact_preview`, `citation_group`, `change_history`.
 - **Mapped onto existing top-level events — NOT re-registered as views**:
   tool-call progress/result cards, inline agent-run cards, HITL interrupt
   forms, thinking groups, and streaming/partial states fold from
@@ -290,16 +278,10 @@ bespoke frames" criterion:
 Adding a view later stays a registry augmentation (schema + component); the
 mapped class never grows a bespoke frame.
 
-The change-diff is the primary S4 porting target: it moves from the bespoke
-`changes` SSE frame (`{ fields, nodeId, postId }`, applied by a full page
-reload) to a `content_change_proposal` renderable view **refreshed in place**
-(Option A, owner decision 2026-07-10: the agent already saved the draft during
-the run through the CMS MCP integration under OBO; accepting performs no
-server write — the editor refreshes to the saved draft, correlated by
-`proposalId` / `changeSetId`). The **renderer component** keyed by `viewType`
-and the display-only applied/refresh affordance are S4's concern; the
-editor-patch consumer (the refresh executor in the CMS widgets) is S5's
-(#1221) — this contract owns only the payload-type seam.
+The former change-diff view (`content_change_proposal`) is removed
+(cinatra#4847): no core code and no pinned extension produced it, so a payload
+with that `viewType` is an unknown view and draws the safe fallback. All
+registered views are display-only.
 
 ### 5.2 Tool-manifest report (cinatra#3487)
 

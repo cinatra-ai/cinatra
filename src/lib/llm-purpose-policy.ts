@@ -138,9 +138,9 @@ export const LLM_PURPOSE_INVENTORY: readonly LlmPurposeEntry[] = Object.freeze([
       "Provider-neutral classification; no capability dependency. It uses the " +
       "resolved runtime's configured default model and passes NO per-purpose " +
       "override: the `objects_classification_model` admin setting (a bare " +
-      "OpenAI model string, default `gpt-4o-mini`) was retired in cinatra#2335 " +
-      "because forwarding it verbatim to a non-OpenAI adapter was a per-call " +
-      "provider failure on an Anthropic-default instance.",
+      "model string for one provider) was retired in cinatra#2335 because " +
+      "passing it unchanged to another provider's adapter caused every " +
+      "classification call to fail.",
   },
   {
     purpose: "output-form-detection",

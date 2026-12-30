@@ -2,14 +2,17 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 
+/** One row of the form. `id` is the name its checkbox posts under (`<id>LoggingEnabled`). */
+export type DevelopmentLoggingRow = {
+  id: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  directory: string;
+};
+
 type DevelopmentLoggingSettingsPanelProps = {
-  providers: Array<{
-    id: "openai" | "anthropic" | "apollo" | "gemini" | "wordpress" | "linkedin" | "mcpServer" | "mcpClient";
-    label: string;
-    description: string;
-    enabled: boolean;
-    directory: string;
-  }>;
+  providers: DevelopmentLoggingRow[];
   action: (formData: FormData) => void | Promise<void>;
   clearAction: (formData: FormData) => void | Promise<void>;
 };

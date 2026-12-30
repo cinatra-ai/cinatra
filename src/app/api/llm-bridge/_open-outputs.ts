@@ -126,32 +126,96 @@ function sentence(reason: string): string {
   return `The step stopped: ${reason.replace(/[^\x20-\x7e]/g, "?").slice(0, REASON_MAX)}.`;
 }
 
+const EMPTY_ANSWER = "the model gave an empty answer";
+const TOO_DEEP = `its answer is nested deeper than ${DEPTH_MAX} levels`;
+
+/** Whether the schema requires at least one output. */
+export function requiresOutputs(schema: unknown): schema is Record<string, unknown> & { required: string[] } {
+  return isObject(schema) && Array.isArray(schema.required) && schema.required.length > 0;
+}
+
+/** Whether one text named `name` is all the step declares. */
+function takesPlainText(properties: unknown, name = "output"): boolean {
+  if (!isObject(properties) || Object.keys(properties).join() !== name) return false;
+  const only = properties[name];
+  return isObject(only) && only.type === "string";
+}
+
+/**
+ * For a step with `output_schema`: the sentence that stops it when its answer is
+ * empty or holds none of the outputs its root requires. One missing output does
+ * not stop it: the loader requires every declared output, and a step can be told
+ * to leave one out, for example when nothing changed. Types are not checked here.
+ * `prose` says that the answer was plain text: the route puts it under `output`,
+ * and that is an answer only where one text named `output` is all the step declares.
+ */
+export function requiredOutputMismatch(text: string, answer: unknown, schema: unknown, prose: boolean): string | null {
+  if (!requiresOutputs(schema)) return null;
+  const { required, properties } = schema;
+  if (!text.trim()) return sentence(EMPTY_ANSWER);
+  if ((!prose || takesPlainText(properties)) && isObject(answer) && required.some((name) => Object.hasOwn(answer, String(name)))) return null;
+  return sentence(`its answer holds none of the declared outputs ${required.join(", ")}`);
+}
+
 /**
  * Reads the step's answer. The JSON may stand in a code fence or between other
- * text (`parseStructuredJson`). `said` is that JSON as the model wrote it; in it
- * the route looks for a failure the step reports. `text` is what goes on to the
- * next step, `removed` names the levels that lost an undeclared field, and
- * `mismatch` is the sentence that stops the step when the answer does not hold
- * its declared outputs.
+ * text (`parseStructuredJson`). `said` is that JSON, parsed, or the words where
+ * there is none; in it the route looks for a failure the step reports, before
+ * any `mismatch`. `text` is what goes on to the next step, `removed` names the
+ * levels that lost an undeclared field, and `mismatch` is the sentence that stops
+ * the step when the answer does not hold its declared outputs.
  */
 export function readOpenOutputs(
   raw: string,
   schema: OpenOutputSchema,
-): { said: string; text: string; removed: string[]; mismatch: string | null } {
-  const stopped = (said: string, reason: string) => ({ said, text: said, removed: [], mismatch: sentence(reason) });
+): { said: unknown; text: string; removed: string[]; mismatch: string | null } {
+  const stopped = (said: unknown, reason: string) => ({ said, text: raw, removed: [], mismatch: sentence(reason) });
+  if (!raw.trim()) {
+    return requiresOutputs(schema) ? stopped(raw, EMPTY_ANSWER) : { said: raw, text: raw, removed: [], mismatch: null };
+  }
   const parsed = parseStructuredJson<unknown>(raw);
   if (!isObject(parsed)) {
     const names = Object.keys((schema.properties ?? {}) as object).join(", ");
     return stopped(raw, `its answer is not a JSON object with the declared outputs ${names}`);
   }
-  if (isTooDeep(parsed)) return stopped(raw, `its answer is nested deeper than ${DEPTH_MAX} levels`);
-  const said = JSON.stringify(parsed);
+  if (isTooDeep(parsed)) return stopped(parsed, TOO_DEEP);
   const removed = new Set<string>();
   try {
     const text = JSON.stringify(checked(parsed, schema, "", removed));
-    return { said, text, removed: [...removed], mismatch: null };
+    return { said: parsed, text, removed: [...removed], mismatch: null };
   } catch (err) {
     if (!(err instanceof Misfit)) throw err;
-    return stopped(said, `its answer does not fit the declared outputs: ${err.message}`);
+    return stopped(parsed, `its answer does not fit the declared outputs: ${err.message}`);
   }
+}
+
+/**
+ * The answer of a step that reads media. This road hands the model's words on
+ * under `text`, so a step that requires no output, or declares one text named
+ * `text`, takes any words.
+ * Every other step that requires outputs is held to what the model itself
+ * answered: that JSON is judged and goes on to the next step, never the `text`
+ * the road puts around it.
+ */
+export function readMediaAnswer(
+  raw: string,
+  schema: unknown,
+  openSchema: OpenOutputSchema | undefined,
+): { said: unknown; answer: Record<string, unknown>; removed: string[]; mismatch: string | null } {
+  const words = { text: raw };
+  if (!requiresOutputs(openSchema ?? schema)) return { said: raw, answer: words, removed: [], mismatch: null };
+  if (openSchema) {
+    const { said, text, removed, mismatch } = readOpenOutputs(raw, openSchema);
+    return { said, answer: mismatch ? words : JSON.parse(text), removed, mismatch };
+  }
+  if (takesPlainText((schema as OpenOutputSchema).properties, "text")) {
+    return { said: raw, answer: words, removed: [], mismatch: requiredOutputMismatch(raw, words, schema, false) };
+  }
+  // No provider holds the model to the schema here: the JSON may stand in a code fence.
+  const own = raw.trim() ? parseStructuredJson<unknown>(raw) : null;
+  if (isTooDeep(own)) return { said: own, answer: words, removed: [], mismatch: sentence(TOO_DEEP) };
+  const mismatch = requiredOutputMismatch(raw, own, schema, false);
+  return isObject(own)
+    ? { said: own, answer: own, removed: [], mismatch }
+    : { said: raw, answer: words, removed: [], mismatch };
 }

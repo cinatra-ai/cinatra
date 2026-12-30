@@ -47,6 +47,7 @@ import type {
   SuppliedReplacementQuestion,
 } from "./supplied-install-replacement";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
+import type { NotInstalledDependencies } from "@cinatra-ai/extensions/manifest-dependencies";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
 import { runtimeMountFailureReason } from "./wayflow-preflight";
@@ -107,7 +108,7 @@ export type SuppliedPackagePreview = {
 };
 
 export type SuppliedInstallResult =
-  | {
+  | NotInstalledDependencies & {
       ok: true;
       kind: SuppliedPackageKind;
       packageName: string;
@@ -961,6 +962,7 @@ async function installAtScope(
       }
     }
 
+    const { readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
     return {
       ok: true,
       kind: candidate.kind,
@@ -970,6 +972,11 @@ async function installAtScope(
       ...(replacedVersion ? { replacedVersion } : {}),
       ...(uploadConsent ? { uploadConsent } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
+      ...(await readNotInstalledDependencies(
+        candidate.packageName,
+        () => JSON.parse(candidate.packageJson ?? "null") as unknown,
+        scope.rowOwnership,
+      )),
     };
   };
 
@@ -1251,8 +1258,8 @@ async function resolveArchiveTarget(
   repoUrl: string,
   ref?: string,
 ): Promise<{ host: string; owner: string; repo: string; ref: string | null; archiveUrl: string }> {
-  const { gitHubArchiveZipUrl, parseGitHubArchiveLink } = await import("@cinatra-ai/skills");
-  const link = parseGitHubArchiveLink(repoUrl);
+  const { repositoryArchiveZipUrl, parseRepositoryArchiveLink } = await import("@cinatra-ai/skills");
+  const link = parseRepositoryArchiveLink(repoUrl);
   if (!link) {
     throw new Error(
       "That is not a github.com repository link. Paste the repository page, a branch, a release page " +
@@ -1262,14 +1269,14 @@ async function resolveArchiveTarget(
   const override = ref?.trim();
   // A ref typed by hand is a branch, a tag or a commit and the screen cannot
   // tell which — the archive endpoint accepts all three under the bare ref, so
-  // that is what is asked for. `parseGitHubArchiveLink` re-checks it: a ref it
+  // that is what is asked for. `parseRepositoryArchiveLink` re-checks it: a ref it
   // will not splice into a path comes back as a refusal here, not as a 404
   // three steps later.
   const typedRef = override
     ? override.split("/").map(encodeURIComponent).join("/")
     : null;
   const reparsed = typedRef
-    ? parseGitHubArchiveLink(`https://${link.host}/${link.owner}/${link.repo}/tree/${typedRef}`)
+    ? parseRepositoryArchiveLink(`https://${link.host}/${link.owner}/${link.repo}/tree/${typedRef}`)
     : link;
   // A TYPED REF NAMES A REF, NEVER ANOTHER REPOSITORY. The re-parse runs through
   // a URL, and a URL normalizes its own path: a typed "../../evil" would resolve
@@ -1294,7 +1301,7 @@ async function resolveArchiveTarget(
     owner: resolved.owner,
     repo: resolved.repo,
     ref: resolved.ref,
-    archiveUrl: gitHubArchiveZipUrl(resolved),
+    archiveUrl: repositoryArchiveZipUrl(resolved),
   };
 }
 

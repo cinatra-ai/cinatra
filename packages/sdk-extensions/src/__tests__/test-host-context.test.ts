@@ -139,11 +139,11 @@ describe("createTestHostContext — author-facing local test harness", () => {
       const { ctx } = createTestHostContext({
         packageName: "@x/y-connector",
         grants: ["capabilities"],
-        capabilities: { "email-send": [{ packageName: "@cinatra-ai/gmail-connector", impl: { send: () => {} } }] },
+        capabilities: { "email-send": [{ packageName: "@example/mailbox-connector", impl: { send: () => {} } }] },
       });
       const providers = ctx.capabilities.resolveProviders("email-send");
       expect(providers).toHaveLength(1);
-      expect(providers[0].packageName).toBe("@cinatra-ai/gmail-connector");
+      expect(providers[0].packageName).toBe("@example/mailbox-connector");
     });
 
     it("resolveProviders includes providers registered through this same ctx (self-register-then-resolve)", () => {

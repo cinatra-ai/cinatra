@@ -11,8 +11,8 @@ const subjectModule = vi.hoisted(() => ({
   readPublishDecisionIslandRows: vi.fn(),
   readRevisionsMadeByRun: vi.fn(),
 }));
-vi.mock("../../../../packages/agents/src/publish-decision-island-subject", () => subjectModule);
-vi.mock("@cinatra-ai/agents/publish-decision-island-subject", () => subjectModule);
+vi.mock("../../../../packages/agents/src/publish-decision-island-subject", async (original) => ({ ...(await original<object>()), ...subjectModule }));
+vi.mock("@cinatra-ai/agents/publish-decision-island-subject", async (original) => ({ ...(await original<object>()), ...subjectModule }));
 
 const gatePorts = vi.hoisted(() => ({ bindReviewRunGatePorts: vi.fn(), streamReviewTargets: vi.fn() }));
 vi.mock("@/app/artifacts/[id]/review-gate-ports", () => gatePorts);

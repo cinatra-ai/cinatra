@@ -200,7 +200,7 @@ function namedStartTranscript(): UiMessage[] {
         {
           kind: "text",
           content:
-            "Started `@cinatra-ai/blog-draft-writer-agent` (runId: `" + RUN_ID + "`).",
+            "Started `@example/draft-writer-agent` (runId: `" + RUN_ID + "`).",
         },
         {
           kind: "tool_call",
@@ -236,7 +236,7 @@ function seedBody(over: Record<string, unknown> = {}) {
     error: null,
     inputParams: {},
     templateId: "tmpl-3051",
-    agentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+    agentPackageName: "@example/draft-writer-agent",
     agUiEnabled: false,
     taskId: null,
     traceId: null,

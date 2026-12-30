@@ -29,6 +29,7 @@ import { authorizeCliRequest } from "@/lib/cli-api/route-guard";
 import {
   MARKETPLACE_LOGIN_MISSING_CODE,
   MAX_SUBMIT_BODY_BYTES,
+  MAX_SUBMIT_PACKAGE_BYTES,
   describeSubmitFailure,
   parseSubmitBody,
   projectSubmitResult,
@@ -55,7 +56,11 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const bytes = await readBodyWithinLimit(request, MAX_SUBMIT_BODY_BYTES);
     if (bytes === null) {
-      return NextResponse.json({ error: "Upload too large." }, { status: 413 });
+      const limit = MAX_SUBMIT_PACKAGE_BYTES / (1024 * 1024);
+      return NextResponse.json(
+        { error: `The package is larger than the ${limit} MB limit.` },
+        { status: 413 },
+      );
     }
     parsed = JSON.parse(new TextDecoder().decode(bytes));
   } catch {

@@ -36,7 +36,7 @@ import {
   type SuppliedPackageProvenance,
 } from "@cinatra-ai/extension-types";
 import type { InstallRowOwnership } from "@cinatra-ai/extensions/canonical-types";
-import type { GitHubTreeClient } from "@cinatra-ai/skills/repository-package-intake";
+import type { RepositoryTreeClient } from "@cinatra-ai/skills/repository-package-intake";
 import { MAX_ARCHIVE_TOTAL_BYTES, readZipArchiveComment } from "@cinatra-ai/agents/upload-archive";
 import {
   prepareSuppliedArchiveSnapshot,
@@ -88,7 +88,7 @@ export type PreparedRepositorySnapshot = SuppliedInstallCandidate & {
  * packed.
  */
 export async function prepareSuppliedRepositorySnapshot(input: {
-  client: GitHubTreeClient;
+  client: RepositoryTreeClient;
   owner: string;
   repo: string;
   ref: string;
@@ -99,10 +99,10 @@ export async function prepareSuppliedRepositorySnapshot(input: {
   const { assertWellFormedPin } = await import("@/lib/repository-supplied-install");
   assertWellFormedPin(input.pin);
 
-  const { fetchGitHubSuppliedPackageAtPin } = await import(
+  const { fetchRepositorySuppliedPackageAtPin } = await import(
     "@cinatra-ai/skills/repository-package-intake"
   );
-  const staged = await fetchGitHubSuppliedPackageAtPin({
+  const staged = await fetchRepositorySuppliedPackageAtPin({
     client: input.client,
     owner: input.owner,
     repo: input.repo,

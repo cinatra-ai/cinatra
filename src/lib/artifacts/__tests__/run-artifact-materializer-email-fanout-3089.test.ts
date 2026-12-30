@@ -133,7 +133,7 @@ import {
 import { buildProducedEventInsertOp } from "@/lib/lifecycle/lifecycle-emit";
 import { artifactMaterializationLedgerSchemaQueries } from "@/lib/artifact-claim-schema";
 
-const EXT = "@cinatra-ai/email-artifacts";
+const EXT = "@example/letter-artifacts";
 const BODY_TYPE = "@cinatra-ai/email:body";
 const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 type Outcome = Awaited<ReturnType<typeof materializeFanoutMessageRevision>>;

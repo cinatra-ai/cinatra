@@ -30,7 +30,7 @@
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
@@ -41,6 +41,21 @@ import {
 import { autoReviewTaskId } from "@/lib/lifecycle/lifecycle-orchestration";
 import { LIFECYCLE_REVIEW_ORCHESTRATION_ENV } from "@/lib/lifecycle/lifecycle-activation";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+// The role core repairs for is claimed by an optional extension, so the generated
+// map has no claimant when only the required extensions are present. A made-up
+// claimant takes its place in every tree; the resolver and the routing stay real.
+// The real claimant is checked in src/lib/__tests__/extension-roles.test.ts.
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/generated/agent-bindings")>();
+  return {
+    ...original,
+    GENERATED_AGENT_ROLE_BINDINGS: {
+      ...original.GENERATED_AGENT_ROLE_BINDINGS,
+      "artifact-blog-post-body": "@example-org/repairable-artifact",
+    },
+  };
+});
 
 const TEST_SCHEMA = "cinatra_test_lifecycle_2047_d1";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -224,7 +239,8 @@ beforeAll(async () => {
 
   const { resolveExtensionRole } = await import("@/lib/extension-roles");
   const claimant = resolveExtensionRole("artifact-blog-post-body");
-  coreRepairableObjectType = `${claimant ?? "@unresolved/role"}:post`;
+  if (!claimant) throw new Error("fixture: the role core repairs for has no claimant");
+  coreRepairableObjectType = `${claimant}:post`;
 }, 90_000);
 
 beforeEach(() => {

@@ -157,8 +157,9 @@ TARGET_CREATED=0
 pg_wait() {
   # pg_wait <container> <retries> — the cluster answers pg_isready.
   local c="$1" n="${2:-45}" _
+  # Use TCP because the temporary setup server listens only on the Unix socket.
   for _ in $(seq 1 "$n"); do
-    if docker exec "$c" pg_isready -U "$SUPERUSER" -q >/dev/null 2>&1; then return 0; fi
+    if docker exec "$c" pg_isready -h 127.0.0.1 -U "$SUPERUSER" -q >/dev/null 2>&1; then return 0; fi
     sleep 2
   done
   return 1

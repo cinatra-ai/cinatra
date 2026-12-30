@@ -547,7 +547,10 @@ export async function setExtensionInstaller(
   }
 
   const { setExtensionInstalledBy } = await import("./permissions-store");
-  await setExtensionInstalledBy(kind, resourceId, installedByUserId);
+  const stored = await setExtensionInstalledBy(kind, resourceId, installedByUserId);
+  if (kind === "agent_template" && !stored) {
+    return installedByUserId === null ? { ok: true } : { ok: false, error: "access_not_saved" };
+  }
 
   // Mirror to the kind-specific installer projection (e.g.
   // skill_packages.payload.installedByUserId) so readers of that projection

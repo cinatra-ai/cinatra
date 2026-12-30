@@ -254,7 +254,7 @@ const ROW = {
   packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
 };
 const LINT_BLOCKER = {
-  code: "OAS-LITERAL-SECRET", severity: "blocker", source: "agent-lint-policy",
+  code: "OAS-LITERAL-SECRET", severity: "blocker", source: "rule-check",
   message: "A literal credential is in the flow.",
 };
 
@@ -287,15 +287,16 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
     vi.clearAllMocks();
     metadata.clear();
     dbMock.readMetadataValueFromDatabase.mockImplementation((k: string, d: unknown) => (metadata.has(k) ? metadata.get(k) : d));
-    dbMock.writeMetadataValueToDatabase.mockImplementation((k: string, v: unknown) => {
-      metadata.set(k, v);
-    });
     storeMock.computeSnapshotHash.mockReturnValue("fakehash");
     dbMock.readConnectorConfigFromDatabase.mockReturnValue({ allowSelfApproval: false });
     storeReadMock.readAgentTemplates.mockResolvedValue({ items: [], total: 0 });
     storeReadMock.templateRowsByPackageName.clear();
     storeMock.createAgentCreationRequest.mockReturnValue(ROW);
-    storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...ROW, status: "approved" });
+    // A decision that lands stores what comes with it, as the store's one statement does.
+    storeMock.decideAgentCreationRequestCas.mockImplementation((input: { metadata?: { key: string; value: unknown } }) => {
+      if (input.metadata) metadata.set(input.metadata.key, input.metadata.value);
+      return { ...ROW, status: "approved" };
+    });
     // The install writes the agent's template row under its published name.
     pipelineMock.installExtensionWithDependencies.mockImplementation(async () => {
       storeReadMock.templateRowsByPackageName.set(PUBLISHED_NAME, { id: "tmpl-1", orgId: "org-1" });
@@ -362,6 +363,17 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
     expect(accessMock.setExtensionInstallAccess.mock.invocationCallOrder[0]).toBeLessThan(
       storeMock.markAgentCreationRequestPublished.mock.invocationCallOrder[0],
     );
+  });
+
+  it("an approval that does not land stores no access scope", async () => {
+    storeMock.decideAgentCreationRequestCas.mockImplementation(() => {
+      throw new storeMock.InvalidStateTransitionError("already decided");
+    });
+    const out = await propose({ ...SAMPLE_INPUT, accessTarget: { level: "team", id: "team-ops" } });
+    expect(out.error).toBe("already decided");
+    expect(dbMock.writeMetadataValueToDatabase).not.toHaveBeenCalled();
+    expect(metadata.size).toBe(0);
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
   });
 
   it("a retry of a request with no recorded access scope publishes nothing", async () => {

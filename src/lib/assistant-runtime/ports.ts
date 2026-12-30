@@ -61,6 +61,10 @@ export const DEFAULT_SKILL_ID_NAMESPACE = "@cinatra-ai/chat";
  *   maxToolRounds   ← DEFAULT_MAX_TOOL_ROUNDS                            (was MAX_TOOL_ROUNDS)
  */
 export type AssistantRuntimeConfig = {
+  /** Which assistant answers the turn (cinatra#7915): its principal id, or
+   *  `BUILT_IN_ASSISTANT` for the config of the built-in Cinatra assistant. The
+   *  server signs it into the token of the turn. */
+  assistant: string;
   /** The namespace prefix used to qualify each `skillBundle` slug. */
   skillIdNamespace: string;
   /** Fully-qualified skill ids (`<namespace>:<slug>`) mounted every turn. */
@@ -82,7 +86,13 @@ export type AssistantRuntimeConfig = {
   maxToolRounds: number;
 };
 
+/** The built-in Cinatra assistant, where a turn runs on its own config rather
+ *  than on a stored one. The same reserved word as its username. */
+export const BUILT_IN_ASSISTANT = "cinatra";
+
 export type BuildRuntimeConfigOptions = {
+  /** Which assistant this config belongs to; see `AssistantRuntimeConfig.assistant`. */
+  assistant: string;
   /** Override the skill-id namespace (defaults to `@cinatra-ai/chat`). */
   skillIdNamespace?: string;
   /** Override the tool-round ceiling (defaults to DEFAULT_MAX_TOOL_ROUNDS). */
@@ -99,7 +109,7 @@ export type BuildRuntimeConfigOptions = {
  */
 export function buildAssistantRuntimeConfig(
   config: AssistantConfig,
-  opts: BuildRuntimeConfigOptions = {},
+  opts: BuildRuntimeConfigOptions,
 ): AssistantRuntimeConfig {
   const skillIdNamespace = opts.skillIdNamespace ?? DEFAULT_SKILL_ID_NAMESPACE;
   if (config.skillBundle.length === 0) {
@@ -109,6 +119,7 @@ export function buildAssistantRuntimeConfig(
   }
   const skillIds = config.skillBundle.map((slug) => `${skillIdNamespace}:${slug}`);
   return {
+    assistant: opts.assistant,
     skillIdNamespace,
     skillIds,
     systemSkillId: skillIds[0],

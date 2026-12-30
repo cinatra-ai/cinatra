@@ -110,8 +110,8 @@ describe("editArtifactTextAction — gate before effect + server-derived refs", 
 
 describe("launchAgentAction — session actor", () => {
   it("runs the configured agent and returns the runId", async () => {
-    const res = await launchAgentAction({ agentRef: "@cinatra-ai/blog-draft-writer-agent", inputParams: "{}" });
+    const res = await launchAgentAction({ agentRef: "@example/draft-writer-agent", inputParams: "{}" });
     expect(res).toMatchObject({ ok: true, runId: "run-1" });
-    expect(h.agentRunSpy).toHaveBeenCalledWith({ packageName: "@cinatra-ai/blog-draft-writer-agent", inputParams: "{}" });
+    expect(h.agentRunSpy).toHaveBeenCalledWith({ packageName: "@example/draft-writer-agent", inputParams: "{}" });
   });
 });

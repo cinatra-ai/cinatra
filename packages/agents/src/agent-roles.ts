@@ -17,7 +17,7 @@ import {
 
 /** Role names host code may require. Literal role names are HOST-NEUTRAL
  * vocabulary (a role is not a package name). */
-export type KnownAgentRole = "agent-author" | "agent-lint-policy";
+export type KnownAgentRole = "agent-author" | "new-agent-rule-check";
 
 /**
  * The single claimant package of a role, or null when no present package

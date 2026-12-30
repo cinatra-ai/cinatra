@@ -35,6 +35,7 @@ import * as floorGate from "../artifact-review-floor-gate.mjs";
 
 const GATE = fileURLToPath(new URL("../artifact-review-floor-gate.mjs", import.meta.url));
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const CAPS_FILE = "src/lib/artifacts/preview-transport-class-caps-mb.json";
 const BASELINE_REL = "scripts/audit/artifact-review-floor.baseline.json";
 
 const src = (rel) => readFileSync(join(REPO_ROOT, rel), "utf8");
@@ -67,7 +68,7 @@ function fixtureTree(packs) {
 // ---------------------------------------------------------------------------
 
 test("the MIME allowlist is read from the host's live safe-transport set", () => {
-  const allow = readMimeAllowlist(src(CANONICAL_SOURCES.mimeAllowlist));
+  const allow = readMimeAllowlist(src(CANONICAL_SOURCES.mimeAllowlist), src(CAPS_FILE));
   assert.ok(allow.has("text/markdown"));
   assert.ok(allow.has("application/pdf"));
   assert.ok(allow.has("image/png"));
@@ -81,7 +82,57 @@ test("the MIME allowlist is read from the host's live safe-transport set", () =>
 test("the allowlist reader REFUSES a set literal it cannot fully account for", () => {
   const doctored =
     'const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([\n  "text/plain",\n  ...EXTRA_MIMES,\n]);';
-  assert.throws(() => readMimeAllowlist(doctored), InfraError);
+  assert.throws(() => readMimeAllowlist(doctored, src(CAPS_FILE)), InfraError);
+});
+
+const LIVE_LIST = [
+  "application/json", "application/pdf",
+  "audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-m4a", "audio/x-wav",
+  "image/gif", "image/jpeg", "image/png", "image/svg+xml", "image/webp",
+  "text/csv", "text/markdown", "text/plain", "text/x-markdown",
+  "video/mp4", "video/ogg", "video/webm",
+];
+
+test("the live host list names these 23 forms, and the filter drops none of them", () => {
+  const live = src(CANONICAL_SOURCES.mimeAllowlist);
+  // The list as written first: a listed form that is not served must show here.
+  assert.deepEqual([...floorGate.readListedForms(live)].sort(), LIVE_LIST);
+  assert.deepEqual([...readMimeAllowlist(live, src(CAPS_FILE))].sort(), LIVE_LIST);
+});
+
+test("a listed form without a byte cap, or able to run script, is not counted as served (cinatra#4847)", () => {
+  const live = src(CANONICAL_SOURCES.mimeAllowlist);
+  const doctored = live.replace('  "text/plain",\n', '  "text/plain",\n  "font/woff2",\n  "text/html",\n');
+  assert.equal(floorGate.readListedForms(doctored).length, LIVE_LIST.length + 2);
+  assert.deepEqual([...readMimeAllowlist(doctored, src(CAPS_FILE))].sort(), LIVE_LIST);
+  // Without the image cap no image form is served any more.
+  const { image, ...noImage } = JSON.parse(src(CAPS_FILE));
+  assert.equal(image, 25);
+  const served = readMimeAllowlist(live, JSON.stringify(noImage));
+  assert.deepEqual([...served].sort(), LIVE_LIST.filter((form) => !form.startsWith("image/")));
+});
+
+test("the audits load the byte caps the app loads: any spelling of a positive number, else FAIL CLOSED", () => {
+  assert.equal(CANONICAL_SOURCES.previewCaps, CAPS_FILE);
+  assert.ok(src(CANONICAL_SOURCES.mimeAllowlist).includes('from "./preview-transport-class-caps-mb.json"'));
+  assert.deepEqual([...floorGate.readTransportClasses('{"text":1e1,"image":2.5}')], ["text", "image"]);
+  for (const caps of ['{"text":0}', '{"text":-1}', '{"text":"10"}', '{"text":null}', "{}", "[10]", "null", "", undefined]) {
+    assert.throws(() => floorGate.readTransportClasses(caps), InfraError, String(caps));
+  }
+});
+
+test("isScriptCapableForm mirrors its canonical TS implementation", () => {
+  const ts = src("packages/objects/src/artifact-renderer-registry.ts");
+  const forms = ts.match(/const SCRIPT_CAPABLE_FORMS: ReadonlySet<string> = new Set\(\[([^\]]*)\]\)/);
+  const fn = ts.match(/export function isScriptCapableForm\([\s\S]*?\n\}/);
+  assert.ok(forms && fn, "canonical isScriptCapableForm not found");
+  for (const [, form] of forms[1].matchAll(/"([^"]+)"/g)) assert.ok(floorGate.isScriptCapableForm(form), form);
+  for (const form of ["text/html", "application/xhtml+xml"]) assert.equal(floorGate.isScriptCapableForm(form), true, form);
+  for (const form of ["image/svg+xml", "application/pdf"]) assert.equal(floorGate.isScriptCapableForm(form), false, form);
+  const gate = src("scripts/audit/artifact-review-floor-gate.mjs");
+  assert.ok(gate.includes(`const SCRIPT_CAPABLE_FORMS = new Set([${forms[1]}])`));
+  const normalize = (s) => s.replace(/:\s*(string|boolean)\b/g, "").replace(/\s+/g, " ").trim();
+  assert.equal(normalize(floorGate.isScriptCapableForm.toString()), normalize(fn[0]).replace(/^export function /, "function "));
 });
 
 test("the dashboard form's MIME is read from the host twin writer", () => {

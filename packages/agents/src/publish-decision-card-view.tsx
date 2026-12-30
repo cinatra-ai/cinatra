@@ -45,7 +45,6 @@ import {
   PUBLISH_DECISION_CARD_NONE,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
   publishRowKind,
-  parsePublishDecisionCardState,
   parsePublishDecisionDecideOutcome,
   type PublishDecisionCardAnswer,
   type PublishDecisionCardArtifactsRow,
@@ -55,6 +54,7 @@ import {
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
+import { parsePublishDecisionCardState } from "./publish-decision-card-transport";
 import { decidePublishDecisionCardAction, getPublishDecisionCardStateAction } from "./publish-decision-card-actions";
 import { ReviewTargetFrame, reviewTargetIslandSrc } from "./review-gate-card";
 import { runStatusIsTerminal } from "./run-surface-status";
@@ -353,7 +353,7 @@ function listRowValue(row: PublishDecisionCardListRow): ReactElement {
   const more = row.total - row.items.length;
   return (
     <dd className="min-w-0" data-publish-row-kind="list">
-      <div className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-card border border-line">
+      <div data-corner="box" className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-xl border border-line">
         <Table className="text-xs">
           <TableHeader>
             <TableRow>
@@ -542,7 +542,8 @@ function ArtifactsRow({
       <dt className={KICK}>{row.label}</dt>
       <dd className="mt-1 min-w-0 max-w-full" data-publish-row-kind="artifacts">
         <ReviewTargetFrame
-          headers={null}
+          headers={row.headers}
+          onePanel
           islandSrc={src}
           islandCredentialed={reviewIslandAddressCredential(held.islandSrc, row.ref) !== null}
           onRetryResolve={retry}
@@ -567,7 +568,7 @@ function settledMarker(state: PublishDecisionCardState): ReactElement | null {
         ? `${by("Declined", state.deciderName)} ${ended}${state.reason ? ` Reason: \u201c${state.reason}\u201d` : ""}`
         : `No one decided before this request expired. ${ended}`;
   return (
-    <div data-conformance-id={id} className="flex flex-wrap items-center gap-2 rounded-card border border-line bg-surface px-3 py-2">
+    <div data-conformance-id={id} className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface px-3 py-2">
       <StatusPill status={pill} glyph="dot">{label}</StatusPill>
       <span className="text-xs text-muted-foreground">{line}</span>
     </div>

@@ -14,6 +14,8 @@ import {
   resolveEdgeBoundObjectType,
   planEdgeBoundObjectTypeListing,
   getPublishedObjectTypeServePort,
+  readableTexts,
+  wrapExtensionToolResult,
   type ResolveEdgeBoundExtensionDeps,
   type RunRowForEdgeBoundServing,
 } from "@/lib/extension-edge-bound-serving";
@@ -807,6 +809,18 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     return makeDeps({ dependentInstallId: DEP_ID, rows: { [DEP_ID]: dependent, "install-sib": sib } });
   }
 
+  /** The tool may run until the last read of the lookup, and not after it. */
+  function goneAtTheLastRead(deps: ResolveEdgeBoundExtensionDeps, last: string) {
+    let gone = false;
+    const beforeHandler = vi.fn(() => { if (gone) throw new Error("gone"); });
+    const readInstalledExtensionById = async (id: string) => {
+      const found = await deps.readInstalledExtensionById!(id);
+      if (id === last) gone = true;
+      return found;
+    };
+    return { beforeHandler, deps: { ...deps, readInstalledExtensionById } };
+  }
+
   it("planned DEFAULT + decision none/default → the global handler", async () => {
     const out = await dispatchPlannedExtensionMcpTool(
       { expected: "default", tool: defaultTool },
@@ -814,6 +828,31 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
       depsWith({ edges: false }),
     );
     expect(out).toEqual({ served: "global" });
+  });
+
+  it("planned DEFAULT that may not run any more after the lookup: its handler does not run", async () => {
+    const { beforeHandler, deps } = goneAtTheLastRead(depsWith({ edges: false }), DEP_ID);
+    const outcome = await dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool, beforeHandler },
+      {},
+      deps,
+    ).catch((err: Error) => err.message);
+    expect(outcome).toBe("gone");
+    expect(globalHandler).not.toHaveBeenCalled();
+  });
+
+  it("planned VERSIONED that may not run any more after the lookup: its handler does not run", async () => {
+    const sink = beginVersionKeyedRegistration(TARGET, V);
+    sink.retainMcpTool({ name: "the_tool", handler: versionedHandler, packageName: TARGET });
+    sink.commit();
+    const { beforeHandler, deps } = goneAtTheLastRead(depsWith({}), "install-sib");
+    const outcome = await dispatchPlannedExtensionMcpTool(
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V, beforeHandler },
+      {},
+      deps,
+    ).catch((err: Error) => err.message);
+    expect(outcome).toBe("gone");
+    expect(versionedHandler).not.toHaveBeenCalled();
   });
 
   it("planned DEFAULT + decision flips to versioned → EDGE_BOUND_PLAN_DRIFT (never crosses schemas)", async () => {
@@ -847,7 +886,6 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     const second = beginVersionKeyedRegistration(TARGET, V);
     second.retainMcpTool({ name: "the_tool", handler: versionedHandler, packageName: TARGET, outward: {} });
     second.commit();
-    // red-first-expect: promise resolved "{ served: 'versioned' }" instead of rejecting
     await expect(
       dispatchPlannedExtensionMcpTool(
         { expected: "versioned", packageName: TARGET, name: "the_tool", version: V, registration: planned.value },
@@ -1213,5 +1251,49 @@ describe("object-type serve port — globalThis publish", () => {
     // un-namespaced type is `none`, and the listing carries no substitutions.
     await expect(port!.resolveObjectType("plain-type")).resolves.toEqual({ kind: "none" });
     await expect(port!.planListing()).resolves.toMatchObject({ substitutions: [] });
+  });
+});
+
+describe("wrapExtensionToolResult", () => {
+  const content = [{ type: "text", text: "The mail service refused the message." }];
+
+  it("keeps the mark and the words of a tool error", () => {
+    expect(wrapExtensionToolResult({ isError: true, content })).toEqual({ isError: true, content });
+  });
+
+  it("passes on nothing of a tool error but its mark and its words", () => {
+    const answer = { isError: true, content, structuredContent: { code: "refused" }, _meta: { note: 1 }, other: 1 };
+    expect(wrapExtensionToolResult(answer)).toStrictEqual({ isError: true, content });
+  });
+
+  it("reads the readable texts of an answer, trimmed", () => {
+    expect(readableTexts({ content: [
+      { type: "text", text: " Delivery refused\n" }, { type: "text", text: "  " }, null,
+      { type: "image", data: "AA==", mimeType: "image/png" }, { type: "text", text: "Recipient blocked" },
+    ] })).toEqual(["Delivery refused", "Recipient blocked"]);
+    for (const answer of [undefined, null, "x", {}, { content: "x" }]) expect(readableTexts(answer)).toEqual([]);
+  });
+
+  it.each([
+    ["an object", { sent: true }, { sent: true }],
+    ["a list", [1, 2], { items: [1, 2] }],
+    ["a word", "sent", { result: "sent" }],
+    ["nothing", undefined, { result: null }],
+    ["an answer without the mark", { content }, { content }],
+    ["a mark that is not true", { isError: "true", content }, { isError: "true", content }],
+    ["a mark without words", { isError: true }, { isError: true }],
+    ["a mark with an empty list", { isError: true, content: [] }, { isError: true, content: [] }],
+    ["a mark with an empty text", { isError: true, content: [{ type: "text", text: "" }] },
+      { isError: true, content: [{ type: "text", text: "" }] }],
+    ["a mark with a blank text", { isError: true, content: [{ type: "text", text: " \n" }] },
+      { isError: true, content: [{ type: "text", text: " \n" }] }],
+    ["a mark with an image alone", { isError: true, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+      { isError: true, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] }],
+    ["a mark with unreadable words", { isError: true, content: [null] }, { isError: true, content: [null] }],
+  ])("wraps %s as data, as before", (_name, raw, structuredContent) => {
+    expect(wrapExtensionToolResult(raw)).toEqual({
+      content: [{ type: "text", text: JSON.stringify(raw ?? null) }],
+      structuredContent,
+    });
   });
 });

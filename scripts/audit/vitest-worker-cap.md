@@ -18,8 +18,8 @@ env:
   VITEST_MAX_WORKERS: "3"
 ```
 
-One top-level `env:` block in each of the 11 governed
-workflow files, so the tree carries exactly 11
+One top-level `env:` block in each of the 10 governed
+workflow files, so the tree carries exactly 10
 workflow-level assignments — one per governed file. There is no single committed
 source: the gate is what makes an incomplete or inconsistent edit red instead of
 silent. A workflow-level `env:` is *a map of variables that are available to
@@ -51,7 +51,7 @@ given a committed home in the tree. It is **not** a measured optimum: that
 issue's criterion 3 compares three-, four- and six-runner configurations and
 keeps the runner count and the worker count open until the comparison is
 recorded. Nothing here claims what the runner services on the box carry today.
-Changing the value later means the 11 workflow edits, the
+Changing the value later means the 10 workflow edits, the
 gate's `EXPECTED_VALUE` constant, this document and any value-specific
 expectation in the gate's test.
 
@@ -98,9 +98,9 @@ the cap's effect on that hosted job is unmeasured here.
 
 ## The inventory
 
-17 workflow files carry a test-runner step;
-11 of them are governed. 144 invocations:
-99 governed, 15 hosted-pinned,
+16 workflow files carry a test-runner step;
+10 of them are governed. Of 149 invocations,
+104 are governed, 15 hosted-pinned,
 20 node:test, 9 playwright,
 1 extension-suite-gate.
 
@@ -117,7 +117,6 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | workflow | job | Stable step | step line | runner class | runner | disposition | effective cap |
 |----------|-----|-------------|-----------|--------------|--------|-------------|---------------|
 | agents-integration-diagnostic.yml | full-tier | name%3AAgents%20integration%20tests%20%E2%80%94%20WHOLE%20tier%20incl.%20known-red%20files%20(informational%3B%20never%20blocking) | 203 | CI_RUNNER_E2E | vitest | governed | 3 |
-| build-image.yml | actions-pin-gate | name%3AParser%20and%20impact-selection%20tests | 172 | CI_RUNNER_GATE | node:test | node:test | 3 |
 | build-image.yml | test | name%3AUnit%20tests%20(packages%2Fagents) | 250 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | build-image.yml | skills-unit | name%3ASkills%20unit%20tests%20(full%20packages%2Fskills%20suite) | 289 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | build-image.yml | a2a-unit | name%3AA2A%20unit%20tests%20(full%20packages%2Fa2a%20suite) | 332 | CI_RUNNER_HEAVY | vitest | governed | 3 |
@@ -139,6 +138,11 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | build-image.yml | extension-lifecycle-db-tests | name%3AMemory%20promotion%20atomic-apply%20DB%20test%20(cinatra%231381) | 875 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | extension-lifecycle-db-tests | name%3AArtifact%20promotion%20approvals%20DB%20test%20(cinatra%231437) | 880 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | extension-lifecycle-db-tests | name%3AAsync%20notification-delete%20seam%20%E2%80%94%20real-DB%20tier%20(cinatra%232882) | 910 | CI_RUNNER_E2E | vitest | governed | 1 |
+| build-image.yml | extension-lifecycle-db-tests | name%3AUsage%20ledger%20capture | 1018 | CI_RUNNER_E2E | vitest | governed | 3 |
+| build-image.yml | extension-lifecycle-db-tests | name%3AUnknown%20cost%20aggregation | 1022 | CI_RUNNER_E2E | vitest | governed | 3 |
+| build-image.yml | extension-lifecycle-db-tests | name%3AWeekly%20totals%20across%20time%20zones | 1026 | CI_RUNNER_E2E | vitest | governed | 3 |
+| build-image.yml | extension-lifecycle-db-tests | name%3AAgent%20run%20creation%20time%20stays%20fixed | 1030 | CI_RUNNER_E2E | vitest | governed | 3 |
+| build-image.yml | extension-lifecycle-db-tests | name%3AExtension%20installation%20rules | 1034 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | agents-integration-db | name%3AAgents%20integration%20tests%20%E2%80%94%20gated%20set%20(packages%2Fagents) | 1222 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | agents-integration-db | name%3AAG-UI%20durable-resume%20%E2%80%94%20real-Redis%20tier%20(cinatra%233067) | 1273 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | v64-invariants | name%3AExtension%20invariants%20(packages%2Fextensions%20%E2%80%94%20whole%20suite) | 1512 | CI_RUNNER_POOL | vitest | governed | 3 |
@@ -244,12 +248,13 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | gates.yml | gates | name%3AWorkspace%20Integrity%20Gate | 151 | CI_RUNNER_GATE | node:test | node:test | 3 |
 | gates.yml | gates | name%3AGatekept%20Install%20No%20Direct%20Registry | 259 | CI_RUNNER_GATE | node:test | node:test | 3 |
 | gates.yml | gates | name%3ASDK%20ABI%20Doc%20Gate%20%E2%80%94%20extractor%20tests | 337 | CI_RUNNER_GATE | node:test | node:test | 3 |
+| gates.yml | gates | name%3AParser%20and%20impact-selection%20tests | 365 | CI_RUNNER_GATE | node:test | node:test | 3 |
 | gates.yml | gates-pnpm | name%3Adashboards-suite-gate%20%E2%80%94%20dashboards%20default%20suite | 397 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3Adashboards-suite-gate%20%E2%80%94%20sdk-dashboard%20default%20suite | 400 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3AToolbar%20design-system%20gate%20%E2%80%94%20parser%20tests | 403 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3AVendor-byline%20%E2%80%94%20%C2%A7I%20%2F%20%C2%A7II%20byline%20tests%20(packages%2Fextensions) | 406 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3AVendor-byline%20%E2%80%94%20resolver%20%2B%20%C2%A7III%2F%C2%A7IV%20byline%20%2B%20parser%20tests%20(root) | 413 | CI_RUNNER_HEAVY | vitest | governed | 3 |
-| mcp-route-gate.yml | mcp-route-gate | name%3AMCP%20advertised-URL%20route%20shape%20test | 132 | CI_RUNNER_HEAVY | vitest | governed | 3 |
+| gates.yml | gates-pnpm | name%3AMCP%20advertised-URL%20route%20shape%20test | 516 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | org-write-boundary-gate.yml | org-write-boundary-gate | name%3AKernel%20test%20suite | 123 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | org-write-boundary-gate.yml | org-write-boundary-gate | name%3AOrg-write%20resolver%2C%20registry%20and%20gate%20self-tests | 125 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | skill-match-eval.yml | live-eval | name%3ARun%20live%20golden-set%20calibration | 119 | CI_RUNNER_HEAVY | vitest | governed | 3 |

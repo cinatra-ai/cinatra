@@ -63,8 +63,8 @@ async function seedSendingRun(token: string, secondsLeft = 86_400): Promise<stri
   const id = `run-${randomUUID()}`;
   await pool(
     `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, status, input_params, run_by, pause_generation,
-       pause_claim_token, pause_claim_phase, pause_claim_expires_at)
-     VALUES ($1, $2, $3, 'running', '{}', $4, 1, $5, 'sending', now() + make_interval(secs => $6::float8))`,
+       pause_claim_token, pause_claim_phase, pause_claim_expires_at, dispatch_publish_rows)
+     VALUES ($1, $2, $3, 'running', '{}', $4, 1, $5, 'sending', now() + make_interval(secs => $6::float8), '{}')`,
     [id, `tpl-${randomUUID()}`, ORG, USER, token, secondsLeft],
   );
   return id;
@@ -107,7 +107,7 @@ const decisionInput = (runId: string) => ({
   nodeId: "publish-node",
   gateTaskId: `task-${randomUUID()}`,
   a2aContextId: null,
-  surfacedValues: {},
+  surfacedValues: {}, declaredRows: [],
   attemptGeneration: 0,
 });
 
@@ -310,5 +310,114 @@ describe.skipIf(!HAS_DB)("cinatra#5983 the reply's writes are fenced by the send
       stopper.release();
     }
     expect(await runRow(id)).toMatchObject({ status: "running", token: "tok-a" });
+  });
+});
+
+describe.skipIf(!HAS_DB)("review field order", () => {
+  it.each([false, true])("keeps declared order through binding, gate and answer (fenced=%s)", async (fenced) => {
+    const serde = await import("../agent-run-serde");
+    const prompts = await import("../agent-run-hitl-prompts");
+    const { pausedStepSchema, readSchemaFieldGateForm } = await import("../hitl-gate-submit");
+    const runId = await seedSendingRun("order");
+    const executionAttemptId = randomUUID();
+    const contextId = randomUUID();
+    await pool(`UPDATE ${T("agent_runs")} SET execution_attempt_id=$2, a2a_context_id=$3 WHERE id=$1`,
+      [runId, executionAttemptId, contextId]);
+
+    const fact = { type: "string", readOnly: true };
+    const schema = {
+      type: "object",
+      properties: {
+        name: fact, whatItDoes: fact, uses: fact, steps: fact, explanation: { type: "string" },
+        decision: { type: "string", "x-required": true, oneOf: [
+          { const: "yes", title: "Yes" }, { const: "no", title: "No" },
+        ] },
+        suggestion: { type: "string" }, note: { type: "string" },
+      },
+      required: ["decision", "explanation"],
+    };
+    const names = Object.keys(schema.properties);
+    function checkOrder(value: Record<string, unknown>) {
+      expect(Object.keys(value.properties as object)).toEqual(names);
+      expect(value).toEqual(schema);
+    }
+    const approvalPolicy = { steps: [{ inputMessageSchema: schema }, { schema }] };
+    await serde.bindRunStepToolPolicy({
+      orgId: ORG, runId, executionAttemptId, authority: SESSION,
+      policy: serde.createRunStepToolPolicy({ contextId, rawSource: '{"flow":{"id":"review"}}' }),
+      pauseSteps: { approvalPolicy },
+    });
+    const binding = await serde.readRunPauseSteps(runId, ORG);
+    const { steps } = binding!.approvalPolicy as typeof approvalPolicy;
+    for (const step of steps) checkOrder(pausedStepSchema(step)!);
+
+    const artifact = {
+      ...gateRow(runId), inputSchema: pausedStepSchema(steps[0])!,
+      values: { name: "Example", whatItDoes: "Sorts", uses: "Text", steps: "Read", slotMeta: { slotId: "slot" } },
+    };
+    if (fenced) await fence.writeFencedHitlGateArtifact(artifact, { token: "order" });
+    else await store.writeDurableHitlGateArtifact(artifact);
+    const latest = (await store.readLatestDurableHitlGateArtifact(runId))!;
+    checkOrder(latest.inputSchema);
+    const form = readSchemaFieldGateForm({ ...latest, schema: latest.inputSchema });
+    expect(form?.fields.map(field => field.name)).toEqual(names);
+
+    const { reviewTaskId } = artifact;
+    const gate = (await prompts.readDurableHitlGateForContinue(runId, reviewTaskId))!;
+    checkOrder(gate.inputSchema);
+    const agentId = "example";
+    const submittedValues = { explanation: "Fits", decision: "yes", slotId: "slot", resolutionMode: "override", selectedRefs: [] };
+    const promptId = await prompts.captureHitlPromptForContinue({
+      runId, agentId, stepKey: "task-a", message: "Yes", submittedValues, schemaSnapshot: gate.inputSchema,
+    });
+    for (const read of [prompts.readHitlPromptsForRun, prompts.readAllHitlPromptsForRun]) {
+      const [answer] = await read(runId, agentId);
+      checkOrder(answer.schemaSnapshot!);
+    }
+    await prompts.recordSuccessfulContinue({
+      promptId, gate, submittedValues,
+      receipt: {
+        version: 1, runId, orgId: ORG, agentId, contextId, reviewTaskId, materializedAt: gate.materializedAt,
+        returnedTaskId: "done", returnedState: "completed", acknowledgedAt: new Date().toISOString(),
+        schemaDigest: prompts.continueGateDigest(gate), answerDigest: prompts.continueBindingDigest(submittedValues),
+      },
+    });
+    const [confirmed] = await prompts.readConfirmedContextGates(runId, ORG, agentId);
+    checkOrder(confirmed.schema);
+  });
+
+  it("a step whose stored field list is incomplete still gets its receipt and its place in the history", async () => {
+    const prompts = await import("../agent-run-hitl-prompts");
+    const runId = await seedSendingRun("short-list");
+    const contextId = randomUUID();
+    await pool(`UPDATE ${T("agent_runs")} SET a2a_context_id=$2 WHERE id=$1`, [runId, contextId]);
+    const artifact = {
+      ...gateRow(runId), values: { slotMeta: { slotId: "slot" } },
+      inputSchema: { type: "object", properties: { bb: { type: "string" }, a: { type: "string" } } },
+    };
+    await store.writeDurableHitlGateArtifact(artifact);
+    await pool(`UPDATE ${T("agent_run_hitl_gates")}
+      SET input_schema = jsonb_set(input_schema, '{x-declared-field-order}', '["bb"]') WHERE run_id=$1`, [runId]);
+
+    const gate = (await prompts.readDurableHitlGateForContinue(runId, artifact.reviewTaskId))!;
+    expect(Object.keys(gate.inputSchema.properties as object)).toEqual(["a", "bb"]);
+    const agentId = "example";
+    const submittedValues = { a: "Yes", slotId: "slot", resolutionMode: "override", selectedRefs: [] };
+    const promptId = await prompts.captureHitlPromptForContinue({
+      runId, agentId, stepKey: "task-a", message: "Yes", submittedValues, schemaSnapshot: gate.inputSchema,
+    });
+    await prompts.recordSuccessfulContinue({
+      promptId, gate, submittedValues,
+      receipt: {
+        version: 1, runId, orgId: ORG, agentId, contextId, reviewTaskId: artifact.reviewTaskId, materializedAt: gate.materializedAt,
+        returnedTaskId: "done", returnedState: "completed", acknowledgedAt: new Date().toISOString(),
+        schemaDigest: prompts.continueGateDigest(gate), answerDigest: prompts.continueBindingDigest(submittedValues),
+      },
+    });
+    const { rows } = await pool(`SELECT dispatch_receipt FROM ${T("agent_run_hitl_prompts")} WHERE id=$1`, [promptId]);
+    expect(rows[0].dispatch_receipt).toMatchObject({ runId, returnedState: "completed" });
+    expect(await prompts.readConfirmedContextGates(runId, ORG, agentId)).toMatchObject([
+      { reviewTaskId: artifact.reviewTaskId, submittedValues },
+    ]);
   });
 });

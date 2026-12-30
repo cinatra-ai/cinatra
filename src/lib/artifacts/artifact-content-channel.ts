@@ -49,6 +49,10 @@ export {
  * text projection, because a display that treats it as prose would be handed
  * active markup. Every entry here is a non-executable document form the host
  * already serves inline.
+ *
+ * NO PACKAGE'S OWN FORM STANDS HERE. A JSON document form that belongs to one
+ * artifact type is projected because that type declares it
+ * (`readDeclaredJsonTextMimes` below).
  */
 const TEXT_PROJECTION_MIMES: ReadonlySet<string> = new Set([
   "text/markdown",
@@ -56,17 +60,6 @@ const TEXT_PROJECTION_MIMES: ReadonlySet<string> = new Set([
   "text/plain",
   "text/csv",
   "application/json",
-  // The CMS snapshot's field document (wave 3 of
-  // `PLAN: Agents Lifecycle (D) — Review`, cinatra#3091). It is one of "the
-  // three browser fetchers — json-artifact, cms-snapshot-artifact,
-  // text-artifact — moved onto the content channel", and it could not move
-  // while its own form had no class here: the display would have been told
-  // `unsupported-form` and gone straight back to fetching.
-  //
-  // IT MEETS THE SET'S OWN RULE, which is what admits it and not the wave: a
-  // json document form, non-executable, already served inline by the host, and
-  // read as DATA by its display rather than as markup.
-  "application/vnd.cinatra.cms-fields+json",
 ]);
 
 /** Normalize a mime for matching: drop parameters, trim, lowercase. */

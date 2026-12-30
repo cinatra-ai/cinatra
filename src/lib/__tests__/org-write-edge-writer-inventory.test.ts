@@ -123,14 +123,8 @@ describe("CLI import/reconcile — organization axis accounted for", () => {
     expect(src).toMatch(/\(row\.organizationId\s*\?\?\s*null\)\s*!==\s*null\)\s*continue;/);
   });
 
-  it("agent import (agent-transfer.ts) inserts agent_templates with no org_id column — a platform-admin-only, org-less draft import by design", () => {
-    const src = readFileSync("src/lib/cli-api/agent-transfer.ts", "utf-8");
-    const insertMatch = src.match(/INSERT INTO \$\{schema\}\.agent_templates\s*\(([^)]*)\)/);
-    expect(insertMatch, "expected to find the agent_templates INSERT column list").not.toBeNull();
-    const columns = insertMatch![1];
-    expect(columns).not.toMatch(/\borg_id\b/i);
-    // The file's own comment states the deliberate design; keep the two in lockstep.
-    expect(src).toMatch(/NO org predicate/);
+  it("the command-line agent transfer stays retired (cinatra#4920: its org-less agent_templates INSERT was deleted)", () => {
+    expect(existsSync("src/lib/cli-api/agent-transfer.ts")).toBe(false);
   });
 });
 
@@ -226,7 +220,8 @@ describe("newly registered stores — writer-set lockstep", () => {
       // set-once UPDATE that records a thread's container at its first persist.
       // Deliberately re-pinned.
       // cinatra#2815 S3: the set-once assignment-scope freeze adds the eleventh.
-      "src/lib/assistant-thread-store.ts": 11,
+      // 11 -> 12 (cinatra#7807): renameAssistantThread's one title-only UPDATE.
+      "src/lib/assistant-thread-store.ts": 12,
       "src/lib/assistant-thread-dormant-content-purge.ts": 1,
       // cinatra#2823 S9j: the truncation tombstone's ONE statement — the whole
       // reason this module exists. A second org-axis statement here is a
@@ -330,6 +325,7 @@ describe("newly registered stores — writer-set lockstep", () => {
       "ensureThreadSlug",
       // cinatra#2815 S3: the set-once assignment-scope freeze (registered).
       "freezeAssistantThreadAssignmentScopeIfAbsent",
+      "renameAssistantThread",
       "repairImplicitDefaultThreadBinding",
       "setAssistantThreadPauseParticipant",
       "touchAssistantThread",

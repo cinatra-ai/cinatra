@@ -37,7 +37,10 @@ export default defineConfig({
     hookTimeout: 120_000,
     include: ["src/__tests__/integration/week-window-timezone.integration.test.ts"],
     exclude: ["**/node_modules/**"],
+    // SUPABASE_DB_URL=<scratch-database-url> pnpm test:week-window
     env: {
+      // The suite creates and drops this schema. It must not already exist.
+      SUPABASE_SCHEMA: "lane_2691_suite",
       // Set ONLY here — see the cinatra#2669 config for why a suite whose
       // only failure mode is "skipped" is not a gate.
       CINATRA_WEEK_WINDOW_REALDB: "1",

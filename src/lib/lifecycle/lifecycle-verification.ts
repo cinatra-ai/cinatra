@@ -8,8 +8,8 @@
 // and the review's SCOPE MANIFEST (the set of paths the review authorized changes
 // to), it computes:
 //
-//   - fieldDiff        — the before/after field-level diff (the `content_change_
-//                        proposal` shape: {field, before, after}) over every
+//   - fieldDiff        — the before/after field-level diff ({field, before,
+//                        after}) over every
 //                        changed path (the UI's "Audit" before/after view).
 //   - unmetFindingIds  — an accepted, field-scoped finding whose field was NOT
 //                        changed by the repair (an IN-SCOPE finding left unapplied).
@@ -43,8 +43,7 @@ export interface VerificationFinding {
   path?: string | null;
 }
 
-/** One before/after field change — the `content_change_proposal` shape, so the
- * before/after UI renders it through the established diff precedent. */
+/** One before/after field change, as the before/after UI renders it. */
 export interface VerificationFieldDiffEntry {
   field: string;
   before?: string;

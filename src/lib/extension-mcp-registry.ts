@@ -47,6 +47,11 @@ export type RegisteredExtensionMcpTool = HostMcpToolRegistration & {
    * the delegated-chat perimeter. That is the correct fail-closed reading — a
    * primitive whose version the host cannot state is a primitive the host
    * cannot have reviewed.
+   *
+   * It is `null` too for the copy of a package that is part of the image
+   * (cinatra#6880), also when that copy carries a loaded identity: this field
+   * names an INSTALLED version, and an install of the same version can be
+   * loaded beside the copy. The version of the copy is its identity's.
    */
   resolvedVersion: string | null;
   /**
@@ -429,7 +434,18 @@ export type CapturedHostPrimitive = {
   planned: PlannedPrimitive;
   /** The registration's input schema as it wrote it: this map checks no call against it itself (cinatra#3745). */
   inputSchema?: unknown;
+  /** The registration's MCP markings as it wrote them (cinatra#6470). */
+  markings?: unknown;
 };
+
+/** A registration's markings as it wrote them; undefined when it states none. */
+function readMarkings(config: unknown): unknown {
+  try {
+    return (config as { annotations?: unknown } | null | undefined)?.annotations;
+  } catch {
+    return { unreadable: true }; // never read as no markings
+  }
+}
 
 /** A registration's input schema as it wrote it; undefined when it states none or cannot be read. */
 function readInputSchema(config: unknown): unknown {
@@ -528,6 +544,14 @@ export function buildReplayedExtensionToolConfig(
                 ? provenance.dispatchTarget
                 : {
                     ...provenance.dispatchTarget,
+                    // cinatra#6880: the image's copy of a package has no installed
+                    // version; its target names the version of the identity the
+                    // loader stamped, which the outward check compares. The
+                    // provenance above stays unresolved, so no admission that an
+                    // install of that version recorded ever covers this copy.
+                    ...(provenance.resolvedVersion === null && registration.loadedIdentity
+                      ? { version: registration.loadedIdentity.version }
+                      : {}),
                     ...(registration.loadedIdentity ? { loadedIdentity: registration.loadedIdentity } : {}),
                     ...(typeof registration.handler === "function" ? { registration } : {}),
                   } }
@@ -583,7 +607,7 @@ export function createSelfPrimitiveRecordingServer(
       // which package at which version owns it.
       const planned = recorder.record(name, config);
       recorder.markRegistered(planned);
-      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config) });
+      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config), markings: readMarkings(config) });
       return undefined as never;
     },
     registerResource: () => undefined as never,

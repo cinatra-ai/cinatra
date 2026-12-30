@@ -116,17 +116,10 @@
  *
  * WHAT THE LOADER REFUSES (cinatra#4314). A present `contextSlots` value is
  * executable input: the loader refuses the mount on its first malformed
- * entry (`_validate_declared_slots`, :240-306). It must be an array of
- * objects with only the keys `slotId`, `acceptedArtifactExtensions`,
- * `selectionMode`, `resolutionMode`, `minItems`, `maxItems` and
- * `readableOnly`; a non-empty `slotId` without the template token, and no
- * duplicate; a non-empty array of non-empty `acceptedArtifactExtensions`; a
- * `selectionMode` and a `resolutionMode` from their sets; an integral
- * `minItems` >= 0 and `maxItems` >= 1 that are in order; a boolean
- * `readableOnly`. This gate refuses the same, on every road. It reads a
- * count as a JavaScript number, so it refuses a count outside the safe
- * integer range, which the loader, reading the JSON's exact integers, may
- * accept: there this gate is stricter than the loader.
+ * entry (`_validate_declared_slots`). This gate asks the function that the
+ * check of a package asks; it and the loader are tested on one table
+ * (cinatra#7743). A count outside the safe integer range is refused here,
+ * where the loader, reading the JSON's exact integers, may accept it.
  *
  * WHAT THIS GATE DOES NOT MODEL. It reads the root definition only, and it
  * does not model `parentSatisfiedContextSlots` (:309-362, :709-913): a slot a
@@ -140,6 +133,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
+import { contextSlotsProblem } from "../../check/src/context-slots.mjs";
 import { parseManifestDependencyEdges } from "../manifest-dependencies";
 
 const EXT = join(__dirname, "..", "..", "..", "..", "extensions");
@@ -243,62 +237,11 @@ function declaredSlots(oas: Ref): SlotDecl[] {
   return Array.isArray(slots) ? (slots.filter(isObject) as SlotDecl[]) : [];
 }
 
-/* The loader's reading of a PRESENT contextSlots value
- * (`_validate_declared_slots`, context_subflow_injection.py:240-306). It fails
- * the mount on the first malformed entry, so this returns at most one problem. */
-const ALLOWED_SLOT_KEYS = new Set([
-  "slotId",
-  "acceptedArtifactExtensions",
-  "selectionMode",
-  "resolutionMode",
-  "minItems",
-  "maxItems",
-  "readableOnly",
-]);
-const SELECTION_MODES = new Set(["interactive", "autonomous"]);
-const RESOLUTION_MODES = new Set(["override", "accumulate"]);
-const isIntegral = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
-
+/* What is wrong with a PRESENT contextSlots value; at most one problem. */
 function slotDeclarationProblems(oas: Ref): string[] {
-  const cin = metadataCinatra(oas);
-  if (!cin || !("contextSlots" in cin) || cin.contextSlots === null) return [];
-  const raw = cin.contextSlots;
-  if (!Array.isArray(raw)) return ["metadata.cinatra.contextSlots must be an array; the loader refuses the mount"];
-  const seen = new Set<string>();
-  for (const [i, entry] of raw.entries()) {
-    const loc = `contextSlots[${i}]`;
-    const refused = (why: string) => [`${loc}: ${why}; the loader refuses the mount`];
-    if (!isObject(entry)) return refused("is not an object");
-    const unknown = Object.keys(entry).filter((k) => !ALLOWED_SLOT_KEYS.has(k)).sort();
-    if (unknown.length > 0) return refused(`has unknown key(s) ${unknown.join(", ")}`);
-    const slotId = entry.slotId;
-    if (typeof slotId !== "string" || slotId === "") return refused("has a missing or empty slotId");
-    if (slotId.includes("__SLOT__")) return refused("slotId contains the reserved template token");
-    if (seen.has(slotId)) return refused(`duplicate slotId ${slotId}`);
-    seen.add(slotId);
-    const exts = entry.acceptedArtifactExtensions;
-    if (!Array.isArray(exts) || exts.length === 0 || !exts.every((e) => typeof e === "string" && e !== "")) {
-      return refused("acceptedArtifactExtensions must be a non-empty array of non-empty strings");
-    }
-    if (!SELECTION_MODES.has(entry.selectionMode as string)) return refused("invalid selectionMode");
-    if (!RESOLUTION_MODES.has(entry.resolutionMode as string)) return refused("invalid resolutionMode");
-    // The loader compares the JSON's integers exactly; outside the safe
-    // integer range a JavaScript number is not the JSON's value, so such a
-    // count is refused here, where the loader may accept it.
-    for (const key of ["minItems", "maxItems"]) {
-      const v = entry[key];
-      if (typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v)) {
-        return [`${loc}: ${key} is outside the safe integer range, which this gate cannot read exactly`];
-      }
-    }
-    const min = entry.minItems;
-    const max = entry.maxItems;
-    if ("minItems" in entry && (!isIntegral(min) || min < 0)) return refused("invalid minItems");
-    if ("maxItems" in entry && (!isIntegral(max) || max < 1)) return refused("invalid maxItems");
-    if (isIntegral(min) && isIntegral(max) && min > max) return refused("minItems must be <= maxItems");
-    if ("readableOnly" in entry && typeof entry.readableOnly !== "boolean") return refused("invalid readableOnly");
-  }
-  return [];
+  const raw = metadataCinatra(oas)?.contextSlots;
+  const problem = raw === undefined || raw === null ? null : contextSlotsProblem(raw);
+  return problem ? [problem] : [];
 }
 
 /** The binding input names the loader accepts for `slotId` (see "THE BINDING
@@ -835,7 +778,7 @@ function agent(slotIds: string[], placed: Record<string, string>): Ref {
         packageName: "@cinatra-ai/synthetic-agent",
         contextSlots: slotIds.map((slotId) => ({
           slotId,
-          acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+          acceptedArtifactExtensions: ["@example/house-style-artifact"],
           selectionMode: "interactive",
           resolutionMode: "override",
         })),
@@ -992,23 +935,10 @@ describe("the gate refuses what the loader refuses (cinatra#4314)", () => {
 
   it("refuses a slot declaration the loader refuses", () => {
     const cases: Array<[(doc: Ref) => void, string]> = [
-      [(d) => { delete slot(d)[0].acceptedArtifactExtensions; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of non-empty strings; the loader refuses the mount"],
-      [(d) => { slot(d)[0].acceptedArtifactExtensions = []; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of non-empty strings; the loader refuses the mount"],
-      [(d) => { slot(d)[0].acceptedArtifactExtensions = [""]; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of non-empty strings; the loader refuses the mount"],
-      [(d) => { delete slot(d)[0].resolutionMode; }, "contextSlots[0]: invalid resolutionMode; the loader refuses the mount"],
-      [(d) => { delete slot(d)[0].selectionMode; }, "contextSlots[0]: invalid selectionMode; the loader refuses the mount"],
-      [(d) => { slot(d)[0].selectionMode = "manual"; }, "contextSlots[0]: invalid selectionMode; the loader refuses the mount"],
-      [(d) => { slot(d)[0].label = "Voice"; }, "contextSlots[0]: has unknown key(s) label; the loader refuses the mount"],
-      [(d) => { slot(d)[0].slotId = ""; }, "contextSlots[0]: has a missing or empty slotId; the loader refuses the mount"],
-      [(d) => { slot(d)[0].slotId = "a__SLOT__"; }, "contextSlots[0]: slotId contains the reserved template token; the loader refuses the mount"],
-      [(d) => { slot(d).push({ ...slot(d)[0] }); }, "contextSlots[1]: duplicate slotId a; the loader refuses the mount"],
-      [(d) => { slot(d)[0].minItems = -1; }, "contextSlots[0]: invalid minItems; the loader refuses the mount"],
-      [(d) => { slot(d)[0].minItems = 1.5; }, "contextSlots[0]: invalid minItems; the loader refuses the mount"],
-      [(d) => { slot(d)[0].maxItems = 0; }, "contextSlots[0]: invalid maxItems; the loader refuses the mount"],
-      [(d) => { slot(d)[0].maxItems = true; }, "contextSlots[0]: invalid maxItems; the loader refuses the mount"],
-      [(d) => { slot(d)[0].minItems = 3; slot(d)[0].maxItems = 2; }, "contextSlots[0]: minItems must be <= maxItems; the loader refuses the mount"],
-      [(d) => { slot(d)[0].readableOnly = "yes"; }, "contextSlots[0]: invalid readableOnly; the loader refuses the mount"],
-      [(d) => { slot(d)[0] = "a" as unknown as Ref; }, "contextSlots[0]: is not an object; the loader refuses the mount"],
+      [(d) => { slot(d)[0].acceptedArtifactExtensions = ["voice"]; }, 'context slot "a": acceptedArtifactExtensions[0] must be a package name such as @vendor/name'],
+      [(d) => { delete slot(d)[0].resolutionMode; }, 'context slot "a": resolutionMode must be override or accumulate'],
+      [(d) => { slot(d).push({ ...slot(d)[0] }); }, 'context slot "a": slotId is declared twice'],
+      [(d) => { slot(d)[0] = "a" as unknown as Ref; }, "context slot number 1: must be an object"],
     ];
     for (const [change, problem] of cases) {
       const doc = agent(["a"], {});
@@ -1024,7 +954,7 @@ describe("the gate refuses what the loader refuses (cinatra#4314)", () => {
     const notArray = agent(["a"], {});
     ((notArray.metadata as Ref).cinatra as Ref).contextSlots = { slotId: "a" };
     expect(wiringProblems(notArray, CTX_PKG)).toContain(
-      "metadata.cinatra.contextSlots must be an array; the loader refuses the mount",
+      "contextSlots must be a list",
     );
   });
 
@@ -1061,13 +991,13 @@ describe("the gate refuses what the loader refuses (cinatra#4314)", () => {
     const unsafe = agent(["a"], {});
     Object.assign(slot(unsafe)[0], JSON.parse('{"minItems": 9007199254740993, "maxItems": 9007199254740992}'));
     expect(wiringProblems(unsafe, CTX_PKG)).toContain(
-      "contextSlots[0]: minItems is outside the safe integer range, which this gate cannot read exactly",
+      'context slot "a": minItems must be a whole number from 0',
     );
     expect(hasContextResolution(unsafe, CTX_PKG)).toBe(false);
     const big = agent(["a"], {});
     slot(big)[0].maxItems = Number.MAX_SAFE_INTEGER + 1;
     expect(wiringProblems(big, CTX_PKG)).toContain(
-      "contextSlots[0]: maxItems is outside the safe integer range, which this gate cannot read exactly",
+      'context slot "a": maxItems must be a whole number from 1',
     );
     const edge = agent(["a"], {});
     slot(edge)[0].minItems = 0;

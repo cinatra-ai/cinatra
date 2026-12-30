@@ -70,8 +70,6 @@ const DRUPAL_AGENT_LIFECYCLE = { repairCapable: true, repairFindingsInput: { inp
  * `agent_templates.lifecycle_config` and the column stayed NULL. */
 const PRE_PIN_LIFECYCLE_CONFIG = null;
 
-const CMS_SNAPSHOT_EMITTER = "object_cms_snapshot_capture";
-
 let outboxStore: typeof import("../lifecycle-produced-outbox-store");
 let gateStore: typeof import("../artifact-review-gate-store");
 let orch: typeof import("../lifecycle-review-orchestration-store");
@@ -136,7 +134,7 @@ async function produce(over: Partial<ArtifactProducedEvent> = {}): Promise<Artif
     artifactId,
     representationRevisionId,
     eventKind: "artifact_produced",
-    emitter: CMS_SNAPSHOT_EMITTER,
+    emitter: "createSemanticArtifact",
     producerRunId: over.producerRunId ?? `run-${randomUUID()}`,
     producerAgentId: null,
     originKind: "agent_produced",

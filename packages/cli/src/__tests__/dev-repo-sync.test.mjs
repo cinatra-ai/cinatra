@@ -1,9 +1,10 @@
+// red-first-expect: normalizeRepositoryRemote) is not a function
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
   envOverrideVarFor,
-  normalizeGitHubRemote,
+  normalizeRepositoryRemote,
   syncOneRepo,
   isAllowedGitRemote,
   redactGitUrl,
@@ -75,12 +76,12 @@ describe("syncOneRepo — git-arg + remote-allowlist + credential guards", () =>
   });
 
   it("a CREDENTIALED github url normalizes (so the origin check can't be bypassed)", () => {
-    // Regression: a credentialed URL used to return null from normalizeGitHubRemote,
+    // Regression: a credentialed URL used to return null from normalizeRepositoryRemote,
     // degrading the origin check to a raw path compare. It must normalize to owner/repo.
-    expect(normalizeGitHubRemote("https://ghp_tok@github.com/cinatra-ai/wordpress-plugin.git")).toBe(
+    expect(normalizeRepositoryRemote("https://ghp_tok@github.com/cinatra-ai/wordpress-plugin.git")).toBe(
       "cinatra-ai/wordpress-plugin",
     );
-    expect(normalizeGitHubRemote("ssh://deploy@github.com/cinatra-ai/wordpress-plugin.git")).toBe(
+    expect(normalizeRepositoryRemote("ssh://deploy@github.com/cinatra-ai/wordpress-plugin.git")).toBe(
       "cinatra-ai/wordpress-plugin",
     );
   });
@@ -104,17 +105,17 @@ describe("syncOneRepo — git-arg + remote-allowlist + credential guards", () =>
   });
 });
 
-describe("normalizeGitHubRemote — HTTPS ↔ SSH equivalence", () => {
+describe("normalizeRepositoryRemote — HTTPS ↔ SSH equivalence", () => {
   it("treats HTTPS, SSH, and scp-style URLs for the same repo as equal", () => {
     const want = "cinatra-ai/wordpress-plugin";
-    expect(normalizeGitHubRemote("https://github.com/cinatra-ai/wordpress-plugin.git")).toBe(want);
-    expect(normalizeGitHubRemote("git@github.com:cinatra-ai/wordpress-plugin.git")).toBe(want);
-    expect(normalizeGitHubRemote("ssh://git@github.com/cinatra-ai/wordpress-plugin")).toBe(want);
-    expect(normalizeGitHubRemote("https://github.com/cinatra-ai/Wordpress-Plugin/")).toBe(want);
+    expect(normalizeRepositoryRemote("https://github.com/cinatra-ai/wordpress-plugin.git")).toBe(want);
+    expect(normalizeRepositoryRemote("git@github.com:cinatra-ai/wordpress-plugin.git")).toBe(want);
+    expect(normalizeRepositoryRemote("ssh://git@github.com/cinatra-ai/wordpress-plugin")).toBe(want);
+    expect(normalizeRepositoryRemote("https://github.com/cinatra-ai/Wordpress-Plugin/")).toBe(want);
   });
   it("returns null for non-GitHub URLs", () => {
-    expect(normalizeGitHubRemote("https://gitlab.com/x/y.git")).toBeNull();
-    expect(normalizeGitHubRemote("")).toBeNull();
+    expect(normalizeRepositoryRemote("https://gitlab.com/x/y.git")).toBeNull();
+    expect(normalizeRepositoryRemote("")).toBeNull();
   });
 });
 
@@ -126,15 +127,15 @@ describe("the git hosts come from configuration (cinatra#5070)", () => {
     expect(isAllowedGitRemote("ssh://git@git.mirror.example.test/made-up-org/made-up-pack.git", MIRROR)).toBe(true);
     expect(isAllowedGitRemote("git@git.mirror.example.test:made-up-org/made-up-pack.git", MIRROR)).toBe(true);
     expect(isAllowedGitRemote("https://other.example.test/made-up-org/made-up-pack.git", MIRROR)).toBe(false);
-    expect(normalizeGitHubRemote("https://git.mirror.example.test/Made-Up-Org/Made-Up-Pack.git", MIRROR)).toBe("made-up-org/made-up-pack");
-    expect(normalizeGitHubRemote("git@git.mirror.example.test:made-up-org/made-up-pack.git", MIRROR)).toBe("made-up-org/made-up-pack");
+    expect(normalizeRepositoryRemote("https://git.mirror.example.test/Made-Up-Org/Made-Up-Pack.git", MIRROR)).toBe("made-up-org/made-up-pack");
+    expect(normalizeRepositoryRemote("git@git.mirror.example.test:made-up-org/made-up-pack.git", MIRROR)).toBe("made-up-org/made-up-pack");
     expect(shallowRemoteRefusal("https://git.mirror.example.test/made-up-org/made-up-pack.git", MIRROR)).toBeNull();
     expect(shallowRemoteRefusal("https://user@git.mirror.example.test/made-up-org/made-up-pack.git", MIRROR)).toMatch(/not in a plain form/);
   });
 
   it("without configuration the allowed host is the one it always was", () => {
     expect(isAllowedGitRemote("https://git.mirror.example.test/made-up-org/made-up-pack.git")).toBe(false);
-    expect(normalizeGitHubRemote("https://git.mirror.example.test/made-up-org/made-up-pack.git")).toBeNull();
+    expect(normalizeRepositoryRemote("https://git.mirror.example.test/made-up-org/made-up-pack.git")).toBeNull();
     expect(shallowRemoteRefusal("https://github.com/made-up-org/made-up-pack.git")).toBeNull();
   });
 

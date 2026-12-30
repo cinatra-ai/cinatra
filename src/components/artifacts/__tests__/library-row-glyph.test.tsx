@@ -59,9 +59,9 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
     // `cinatra.artifact.ui.renderers.listRow`, the generator emits this exact
     // key, and the pack's claimed TYPES sit in a namespace of their own
     // (`@cinatra-ai/email:*`) that is NOT its package name.
-    "@cinatra-ai/email-artifacts::listRow": {
+    "@example/letter-artifacts::listRow": {
       resolution: "guardedOptional",
-      packageName: "@cinatra-ai/email-artifacts",
+      packageName: "@example/letter-artifacts",
       slot: "listRow",
       representations: [],
       propsApiVersion: 1,
@@ -420,7 +420,7 @@ describe("glyph presents the PRESENTATION identity (A6)", () => {
 // type-precise registration, never through a package-shaped guess.
 // ---------------------------------------------------------------------------
 
-const EMAIL_PACK = "@cinatra-ai/email-artifacts";
+const EMAIL_PACK = "@example/letter-artifacts";
 const EMAIL_BODY_TYPE = "@cinatra-ai/email:body";
 
 describe("a declared listRow slot draws the row (cinatra#3095)", () => {

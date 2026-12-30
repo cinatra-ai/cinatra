@@ -101,8 +101,8 @@ export const REGENERATE_FINDING_NOT_DELIVERED =
  * Its rows were the answers the CMS bridge's retired completer matched on a
  * resource identity; this drain claims by run id only and keeps them out of that claim,
  * so a host capture is never re-filed as a run's answer. The host writer that
- * emitted it left the application (cinatra#3862); its rows stay in the outbox,
- * and the emitter stays in the closed enumeration. */
+ * emitted it left the application (cinatra#3862) and no new event can bear the
+ * name (cinatra#4847); older rows stay in the outbox. */
 const CMS_SNAPSHOT_EMITTER = "object_cms_snapshot_capture";
 
 /** How many candidate rows are read per unit of pass budget — the window that

@@ -70,10 +70,8 @@ import "@/lib/register-a2a-connection-provider";
 // configures itself at serverEntry activation; concrete providers register
 // behind the `email-send` capability from their own serverEntry.
 import "@/lib/register-email-providers";
-// Bind the google-oauth connection provider (SDK globalThis DI slot) so the
-// google-oauth-connector's in-package setup page + save action can resolve the
-// facade via requireGoogleOAuthConnectionProvider() without importing
-// @cinatra-ai/google-oauth-connection by name (SDK-only decouple).
+// Bind the SDK facade and keep sign-in available if the connector is archived.
+// Remove this with the host package (cinatra#4526) once cinatra#5319 is solved.
 import "@/lib/register-google-oauth-provider";
 // Bind the crm-connector request-actor resolver (SDK globalThis DI slot) so the
 // crm-connector MCP handlers can mint the pointer-write actor from the current

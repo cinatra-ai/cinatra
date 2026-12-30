@@ -37,13 +37,13 @@ afterEach(() => {
 describe("AgentLauncherPortlet — run link", () => {
   it("builds the canonical /agents/[vendor]/[packageName]/[runId] href from agentPackage (scoped)", async () => {
     launchAgentAction.mockResolvedValue({ ok: true, runId: "086f2a2d-59b2-4d15-bb76-8caedde7b69a" });
-    render(<AgentLauncherPortlet {...baseProps({ agentPackage: "@cinatra-ai/blog-draft-writer-agent" })} />);
+    render(<AgentLauncherPortlet {...baseProps({ agentPackage: "@example/draft-writer-agent" })} />);
 
     fireEvent.click(screen.getByRole("button", { name: /run agent/i }));
 
     const link = await waitFor(() => screen.getByRole("link", { name: /view run/i }));
     expect(link.getAttribute("href")).toBe(
-      "/agents/cinatra-ai/blog-draft-writer-agent/086f2a2d-59b2-4d15-bb76-8caedde7b69a",
+      "/agents/example/draft-writer-agent/086f2a2d-59b2-4d15-bb76-8caedde7b69a",
     );
   });
 
@@ -59,7 +59,7 @@ describe("AgentLauncherPortlet — run link", () => {
 
   it("never builds the legacy /agents/runs/<id> shape", async () => {
     launchAgentAction.mockResolvedValue({ ok: true, runId: "run-3" });
-    render(<AgentLauncherPortlet {...baseProps({ agentPackage: "@cinatra-ai/blog-draft-writer-agent" })} />);
+    render(<AgentLauncherPortlet {...baseProps({ agentPackage: "@example/draft-writer-agent" })} />);
 
     fireEvent.click(screen.getByRole("button", { name: /run agent/i }));
 

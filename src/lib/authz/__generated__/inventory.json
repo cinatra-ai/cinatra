@@ -158,6 +158,11 @@
       "road": "mcp"
     },
     {
+      "primitiveName": "agent_runs_start_later",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
+    },
+    {
       "primitiveName": "agent_runs_stop",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
@@ -400,11 +405,6 @@
     {
       "primitiveName": "assistant_thread_list",
       "file": "src/lib/assistant-mcp.ts",
-      "road": "mcp"
-    },
-    {
-      "primitiveName": "blog_post_update",
-      "file": "src/lib/blog/mcp/registry.ts",
       "road": "mcp"
     },
     {
@@ -795,21 +795,6 @@
     {
       "primitiveName": "project_agent_template_bindings_update",
       "file": "packages/projects/src/mcp/registry.ts",
-      "road": "mcp"
-    },
-    {
-      "primitiveName": "project_dispatch_worker",
-      "file": "src/lib/project-seam-mcp.ts",
-      "road": "mcp"
-    },
-    {
-      "primitiveName": "project_instantiate",
-      "file": "src/lib/project-seam-mcp.ts",
-      "road": "mcp"
-    },
-    {
-      "primitiveName": "project_tick_context",
-      "file": "src/lib/project-seam-mcp.ts",
       "road": "mcp"
     },
     {

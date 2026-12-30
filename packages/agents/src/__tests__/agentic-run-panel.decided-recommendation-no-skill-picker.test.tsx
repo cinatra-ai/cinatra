@@ -131,7 +131,7 @@ async function mountPanel(props: Record<string, unknown> = {}) {
     <mod.AgenticRunPanel
       runId="run-2890"
       taskId="t1"
-      agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+      agentPackageName="@example/draft-writer-agent"
       initialStatus="pending_approval"
       initialError={null}
       initialMessages={[]}
@@ -202,7 +202,7 @@ describe("the run card's skill picker and the recommendation decision", () => {
       holdState.current = {
         state: "held",
         runId: "run-2890",
-        agentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+        agentPackageName: "@example/draft-writer-agent",
         promptText: "{}",
         recommendations: [],
         holdRef: "hold-ref-3047",

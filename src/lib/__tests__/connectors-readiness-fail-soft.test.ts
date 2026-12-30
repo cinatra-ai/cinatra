@@ -13,7 +13,7 @@ import { resolveReadinessFailSoft } from "../../../packages/connectors/src/readi
 
 describe("resolveReadinessFailSoft", () => {
   it("passes a healthy probe result through untouched", async () => {
-    const result = await resolveReadinessFailSoft("gmail-connector", async () => ({
+    const result = await resolveReadinessFailSoft("mailbox-connector", async () => ({
       connected: true,
       connectedLabel: "3",
     }));
@@ -23,22 +23,22 @@ describe("resolveReadinessFailSoft", () => {
   it("degrades a synchronously-throwing probe to not connected and logs the slug", async () => {
     const log = vi.fn();
     const result = await resolveReadinessFailSoft(
-      "gemini-connector",
+      "third-model-connector",
       () => {
         // The exact #110 failure shape: the connector module loads but its
         // host runtime deps were never registered, so the status read throws.
-        throw new Error("@cinatra-ai/gemini-connector: host runtime deps not registered.");
+        throw new Error("@example/third-model-connector: host runtime deps not registered.");
       },
       log,
     );
     expect(result).toEqual({ connected: false });
     expect(log).toHaveBeenCalledTimes(1);
-    expect(String(log.mock.calls[0][0])).toContain("gemini-connector");
+    expect(String(log.mock.calls[0][0])).toContain("third-model-connector");
   });
 
   it("degrades a rejecting async probe to not connected", async () => {
     const result = await resolveReadinessFailSoft(
-      "apify-connector",
+      "web-crawl-connector",
       async () => {
         throw new Error("module load failed");
       },

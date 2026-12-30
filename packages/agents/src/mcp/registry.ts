@@ -70,8 +70,9 @@ function buildActorFromMcpContext(): Record<string, unknown> {
       ...(platformRole ? { platformRole } : {}),
       // Forward the agent-run OBO scope-ceiling chain (W1 stamps it onto the
       // request frame for agent-run-OBO delegations only). `enforceRunAccess`
-      // and `authorizeAgentTemplateRead` consult `actor.oboCeiling` to confine
-      // the delegated run to its anchored scope (W2/#1051). Undefined for
+      // and the reads of an agent (`agent_get`, `agent_version_*`) consult
+      // `actor.oboCeiling` to confine the delegated run to its anchored scope
+      // (W2/#1051). Undefined for
       // ordinary external-A2A calls — a no-op spread.
       ...(requestCtx?.oboCeiling ? { oboCeiling: requestCtx.oboCeiling } : {}),
       // Host-minted org-write authority (cinatra#1939) forwarded OPAQUELY from
@@ -97,7 +98,7 @@ function buildActorFromMcpContext(): Record<string, unknown> {
     // Forward the agent-run OBO scope-ceiling chain from the request frame.
     // This MODEL branch is the agent-run-OBO carrier path: `enforceRunAccess`
     // (runs), `enforceResourceAccess` (agent-owned objects/projects the agent
-    // touches) and `authorizeAgentTemplateRead` (agent_get/agent_list) consult
+    // touches) and the reads of an agent (agent_get/agent_list) consult
     // `actor.oboCeiling` to confine the delegated run (W2/#1051). Undefined for
     // non-OBO model calls — a no-op spread.
     ...(requestCtx?.oboCeiling ? { oboCeiling: requestCtx.oboCeiling } : {}),

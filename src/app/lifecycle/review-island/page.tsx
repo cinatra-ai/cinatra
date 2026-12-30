@@ -156,6 +156,7 @@ import { resolveReviewActorContext } from "@/app/agents/[vendor]/[packageName]/[
 import { ReviewTargetPanel } from "@/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-target-panel";
 import { PdfShellFrameProvider } from "@cinatra-ai/sdk-ui/artifacts/pdf-detail-shell";
 import { IslandHeightReporter } from "./island-height-reporter";
+import { IslandOpenInCmsListener } from "./island-open-link";
 
 /** Never cached, never statically rendered — the reader is resolved per request. */
 export const dynamic = "force-dynamic";
@@ -521,6 +522,10 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
         ))}
       </PdfShellFrameProvider>
 
+      {/* cinatra#3092 — hands a click on a display's open-in-the-CMS link to the
+          card. Draws nothing. */}
+      <IslandOpenInCmsListener />
+
       {/* THE HEIGHT THIS DOCUMENT ACTUALLY DREW, named to the frame that holds
           it. Last, and drawing nothing: `hidden` keeps it out of the flex flow,
           so the work it measures is not moved by its being there. */}
@@ -557,7 +562,12 @@ function StreamedReviewTarget({
   const target = use(prepared);
   return (
     <>
-      <ReviewTargetPanel prepared={target} orgId={orgId} framed={framed} />
+      {/* cinatra#3092 — which item this panel is: its pinned revision, on the
+          host's own wrapper, for the open-in-the-CMS listener. A plain block, so
+          the island still measures its height from a child that has a box. */}
+      <div data-island-target-key={target.target.representationRevisionId}>
+        <ReviewTargetPanel prepared={target} orgId={orgId} framed={framed} />
+      </div>
       {/* The card's idle-progress bound restarts on this: a gate that is still
           streaming panels is never painted over with a failure plate. */}
       <IslandPanelMountedSignal />

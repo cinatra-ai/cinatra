@@ -23,7 +23,7 @@ import {
 
 function fields(over: Partial<ClientBundleSignatureFields> = {}): ClientBundleSignatureFields {
   return {
-    packageName: "@cinatra-ai/json-artifact",
+    packageName: "@example/structured-note-artifact",
     slot: "detail",
     digest: "a".repeat(128),
     entry: "client/detail.js",

@@ -68,65 +68,65 @@ describe("connector handler listActive (IoC reader facet)", () => {
 
   it("INTERSECTS the catalog with the lifecycle-live + owner-visible manifest set by packageId", async () => {
     vi.mocked(listConnectorDescriptors).mockReturnValue([
-      descriptor("@cinatra-ai/openai-connector"),
-      descriptor("@cinatra-ai/apollo-connector"),
-      descriptor("@cinatra-ai/gmail-connector"),
+      descriptor("@example/text-model-connector"),
+      descriptor("@example/contact-source-connector"),
+      descriptor("@example/mailbox-connector"),
     ] as never);
     const result = (await handler.listActive!({
       actor,
       scope: scope(),
       // gmail is NOT in the live set -> excluded
       manifests: [
-        manifest("@cinatra-ai/openai-connector"),
-        manifest("@cinatra-ai/apollo-connector"),
+        manifest("@example/text-model-connector"),
+        manifest("@example/contact-source-connector"),
       ],
     })) as Array<{ packageId: string }>;
     expect(result.map((d) => d.packageId).sort()).toEqual([
-      "@cinatra-ai/apollo-connector",
-      "@cinatra-ai/openai-connector",
+      "@example/contact-source-connector",
+      "@example/text-model-connector",
     ]);
   });
 
   it("EXCLUDES a descriptor whose only live manifest is an out-of-scope owner row", async () => {
     vi.mocked(listConnectorDescriptors).mockReturnValue([
-      descriptor("@cinatra-ai/openai-connector"),
-      descriptor("@cinatra-ai/apollo-connector"),
+      descriptor("@example/text-model-connector"),
+      descriptor("@example/contact-source-connector"),
     ] as never);
     const result = (await handler.listActive!({
       actor,
       scope: scope({ userId: "u1" }),
       manifests: [
         // platform row -> visible
-        manifest("@cinatra-ai/openai-connector"),
+        manifest("@example/text-model-connector"),
         // user-owned by a DIFFERENT user -> NOT visible to u1, so apollo drops
-        manifest("@cinatra-ai/apollo-connector", { ownerLevel: "user", ownerId: "someone-else" }),
+        manifest("@example/contact-source-connector", { ownerLevel: "user", ownerId: "someone-else" }),
       ],
     })) as Array<{ packageId: string }>;
-    expect(result.map((d) => d.packageId)).toEqual(["@cinatra-ai/openai-connector"]);
+    expect(result.map((d) => d.packageId)).toEqual(["@example/text-model-connector"]);
   });
 
   it("does NOT surface a catalog descriptor that has no lifecycle-live manifest", async () => {
     vi.mocked(listConnectorDescriptors).mockReturnValue([
-      descriptor("@cinatra-ai/openai-connector"),
-      descriptor("@cinatra-ai/github-connector"),
+      descriptor("@example/text-model-connector"),
+      descriptor("@example/code-host-connector"),
     ] as never);
     const result = (await handler.listActive!({
       actor,
       scope: scope(),
-      manifests: [manifest("@cinatra-ai/openai-connector")],
+      manifests: [manifest("@example/text-model-connector")],
     })) as Array<{ packageId: string }>;
-    expect(result.map((d) => d.packageId)).toEqual(["@cinatra-ai/openai-connector"]);
+    expect(result.map((d) => d.packageId)).toEqual(["@example/text-model-connector"]);
   });
 
   it("does NOT enforce the config-declared access tier (admin-tier connectors still surface when live + owner-visible)", async () => {
     vi.mocked(listConnectorDescriptors).mockReturnValue([
-      descriptor("@cinatra-ai/github-connector"),
+      descriptor("@example/code-host-connector"),
     ] as never);
     const result = (await handler.listActive!({
       actor,
       scope: scope(),
-      manifests: [manifest("@cinatra-ai/github-connector")],
+      manifests: [manifest("@example/code-host-connector")],
     })) as Array<{ packageId: string }>;
-    expect(result.map((d) => d.packageId)).toEqual(["@cinatra-ai/github-connector"]);
+    expect(result.map((d) => d.packageId)).toEqual(["@example/code-host-connector"]);
   });
 });

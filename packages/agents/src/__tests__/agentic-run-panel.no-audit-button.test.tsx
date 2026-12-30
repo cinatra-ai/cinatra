@@ -124,7 +124,7 @@ describe("AgenticRunPanel - no standalone Audit button", () => {
       <mod.AgenticRunPanel
         runId="r1"
         taskId="t1"
-        agentPackageName="@cinatra-ai/email-drafting-agent"
+        agentPackageName="@example/letter-draft-agent"
         // Audit-eligible approval conditions.
         initialStatus="pending_approval"
         initialError={null}

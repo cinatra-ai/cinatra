@@ -69,7 +69,7 @@ vi.mock("@cinatra-ai/agents/artifact-open-review-read", () => ({
 vi.mock("@/lib/dashboards/dashboard-artifact-surface", () => ({
   isDashboardArtifactType: mocks.isDashboardArtifactType,
   // Read by the pointer frame's meta line.
-  DASHBOARD_ARTIFACT_OBJECT_TYPE: "@cinatra-ai/dashboard-artifact:dashboard",
+  DASHBOARD_ARTIFACT_OBJECT_TYPE: "@example/status-board-artifact:dashboard",
 }));
 vi.mock("@/lib/dashboards/dashboard-artifact-pointer-resolvers", () => ({
   resolveDashboardArtifactPointer: mocks.resolveDashboardArtifactPointer,
@@ -344,7 +344,7 @@ describe("the open review read's warning carries nothing of the error (cinatra#3
 });
 
 describe("the dashboard's own read gate on the artifact page (cinatra#3092)", () => {
-  const DASHBOARD_TYPE = "@cinatra-ai/dashboard-artifact:dashboard";
+  const DASHBOARD_TYPE = "@example/status-board-artifact:dashboard";
   function dashboardRow(): void {
     mocks.readArtifactForDetail.mockReturnValue({
       kind: "ok",
@@ -423,7 +423,7 @@ describe("the dashboard's own read gate on the artifact page (cinatra#3092)", ()
       dispatch: "fallback",
       kind: "floor",
       slot: "detail",
-      packageName: "@cinatra-ai/dashboard-artifact",
+      packageName: "@example/status-board-artifact",
       reason: "no-display",
     });
     const html = await renderPage();
@@ -443,7 +443,7 @@ describe("the dashboard's own read gate on the artifact page (cinatra#3092)", ()
       dispatch: "fallback",
       kind: "floor",
       slot: "detail",
-      packageName: "@cinatra-ai/dashboard-artifact",
+      packageName: "@example/status-board-artifact",
       reason: "requires-rebuild",
     });
     const html = await renderPage();
@@ -474,7 +474,7 @@ describe("the dashboard's own read gate on the artifact page (cinatra#3092)", ()
 });
 
 describe("the live address of a dashboard row (cinatra#4311)", () => {
-  const DASHBOARD_TYPE = "@cinatra-ai/dashboard-artifact:dashboard";
+  const DASHBOARD_TYPE = "@example/status-board-artifact:dashboard";
   const POINTER = {
     dashboardId: "a-1",
     name: "A dashboard",

@@ -27,7 +27,7 @@
 
 import { createHmac } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-scripted-self-mcp-dispatch";
 
@@ -69,8 +69,8 @@ const TURN_RUN_ID = "run-of-this-scripted-turn";
 type Recorded = { method: string; params: Record<string, unknown>; authorization: string };
 
 type StubOptions = {
-  /** Delay the `initialize` reply by this long — the cold-compile stand-in. */
-  initializeDelayMs?: number;
+  /** Runs before the `initialize` reply is sent — where the cold compile takes its time. */
+  beforeInitializeReply?: () => void;
   /** The text each named tool answers with. */
   toolResults?: Record<string, string>;
 };
@@ -108,14 +108,12 @@ function startStubMcpServer(options: StubOptions = {}): Promise<{
         res.end(JSON.stringify(payload));
       };
       if (body.method === "initialize") {
-        const send = () =>
-          reply({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: {} },
-          });
-        if (options.initializeDelayMs) setTimeout(send, options.initializeDelayMs);
-        else send();
+        options.beforeInitializeReply?.();
+        reply({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: {} },
+        });
         return;
       }
       if (body.method === "notifications/initialized") {
@@ -158,6 +156,7 @@ beforeEach(() => {
   stub = null;
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await stub?.close();
   stub = null;
   if (originalAuthUrl === undefined) delete process.env.BETTER_AUTH_URL;
@@ -171,19 +170,44 @@ async function withStub(options: StubOptions = {}) {
   return stub;
 }
 
+/**
+ * Takes over `AbortSignal.timeout`, so that a request's budget runs out by made-up
+ * time only: a slow machine cannot use one up. `pass(ms)` lets time go by for every
+ * request sent so far; `budgets` holds the budget of each request in order.
+ */
+function madeUpTime() {
+  const budgets: number[] = [];
+  const running: { left: number; controller: AbortController }[] = [];
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    budgets.push(ms);
+    running.push({ left: ms, controller });
+    return controller.signal;
+  });
+  const pass = (ms: number) => {
+    for (const request of running) {
+      request.left -= ms;
+      if (request.left <= 0) request.controller.abort(new DOMException("The budget ran out", "TimeoutError"));
+    }
+  };
+  return { budgets, pass };
+}
+
 describe("the scripted turn's self-MCP transport", () => {
   it("THE COLD ROUTE: a handshake slower than the per-CALL budget still completes the dispatch", async () => {
-    // The defect, in miniature. `initialize` answers after a delay that exceeds
+    // The defect, in miniature. `initialize` answers after a time that exceeds
     // the per-call budget the tool call runs under; the dispatch must still
     // return the tool's result, because the handshake is bounded by its OWN
     // budget. Under the single budget this replaces, this call threw.
+    const time = madeUpTime();
     const server = await withStub({
-      initializeDelayMs: 120,
+      beforeInitializeReply: () => time.pass(120),
       toolResults: { artifact_review_gates_list: '{"refs":["ref-1"]}' },
     });
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
       timeouts: { handshakeMs: 2_000, callMs: 60 },
     });
     await expect(
@@ -194,6 +218,8 @@ describe("the scripted turn's self-MCP transport", () => {
       "notifications/initialized",
       "tools/call",
     ]);
+    // Each request took its budget from the time this test rules over.
+    expect(time.budgets).toEqual([2_000, 60, 60]);
   });
 
   it("the two budgets are separate, and the handshake's covers a cold route compile", () => {
@@ -219,6 +245,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
     await dispatch({ name: "artifact_review_gates_list", args: {} });
 
@@ -263,6 +290,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
     await dispatch({ name: "artifact_review_gates_list", args: {} });
 
@@ -274,6 +302,8 @@ describe("the scripted turn's self-MCP transport", () => {
     });
     expect(actor?.parentJti).toBe(WIDGET_PRINCIPAL.parentTokenJti);
     expect(actor?.turnRunId).toBe(TURN_RUN_ID);
+    // The assistant that answers the turn rides beside them (cinatra#7915).
+    expect(actor?.assistant).toBe("assistant-1");
     // The per-turn nonce stays a fresh audit handle and is NOT either seal —
     // mistaking the nonce for the binding is the defect #2687 closed.
     expect(actor?.jti).not.toBe(TURN_RUN_ID);
@@ -293,6 +323,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
     await dispatch({ name: "artifact_review_gates_list", args: {} });
     const sent = (server.recorded[0]?.authorization ?? "").replace(/^Bearer\s+/, "");
@@ -334,6 +365,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: { ...WIDGET_PRINCIPAL, lifecycleRead: false },
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
     await dispatch({ name: "artifact_review_gates_list", args: {} });
     const actor = verifyWidgetMcpActorToken({
@@ -360,6 +392,7 @@ describe("the scripted turn's self-MCP transport", () => {
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
       onDispatched: (text) => dispatched.push(text),
     });
     const toolCalls: string[] = [];

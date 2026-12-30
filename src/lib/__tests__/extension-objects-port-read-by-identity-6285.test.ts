@@ -14,7 +14,7 @@
  *   pnpm exec vitest run src/lib/__tests__/extension-objects-port-read-by-identity-6285.test.ts
  *
  * Before the change the read is not exported yet:
- * red-first-expect: is not a function
+ * red-first-expect: to deeply equal
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -98,12 +98,12 @@ const idFor = (type: string, data: Record<string, unknown>, orgId: string) => {
   return key ? `obj:${orgId}:${type}:${key}` : null;
 };
 
-type StoredRow = { id: string; type: string; orgId: string; runId: string; scope: string; data: Record<string, unknown> };
+type StoredRow = { version: number; id: string; type: string; orgId: string; runId: string; scope: string; data: Record<string, unknown> };
 /** Written by an EARLIER run of the same organisation, and one of another organisation. */
 const ROWS: StoredRow[] = [
-  { id: idFor(BINDING, { key: "p-1" }, ORG)!, type: BINDING, orgId: ORG, runId: "run-fixture-first", scope: "personal", data: { key: "p-1", board: "b-1" } },
-  { id: idFor(BINDING, { key: "p-2" }, OTHER_ORG)!, type: BINDING, orgId: OTHER_ORG, runId: "run-other", scope: "personal", data: { key: "p-2" } },
-  { id: idFor(BINDING, { key: "p-team" }, ORG)!, type: BINDING, orgId: ORG, runId: "run-fixture-first", scope: "team", data: { key: "p-team" } },
+  { id: idFor(BINDING, { key: "p-1" }, ORG)!, type: BINDING, version: 9, orgId: ORG, runId: "run-fixture-first", scope: "personal", data: { key: "p-1", board: "b-1" } },
+  { id: idFor(BINDING, { key: "p-2" }, OTHER_ORG)!, type: BINDING, version: 9, orgId: OTHER_ORG, runId: "run-other", scope: "personal", data: { key: "p-2" } },
+  { id: idFor(BINDING, { key: "p-team" }, ORG)!, type: BINDING, version: 9, orgId: ORG, runId: "run-fixture-first", scope: "team", data: { key: "p-team" } },
 ];
 
 /** The `objects_get` stand-in: org-scoped, and a row outside the actor's ceiling is refused 404-hidden. */
@@ -114,7 +114,7 @@ function fakeObjectsGet(calls: Array<{ input: unknown; actor: Record<string, unk
     if (!row) return { object: null };
     const ceiling = (request.actor.oboCeiling as { scope?: string } | undefined)?.scope;
     if (ceiling && ceiling !== row.scope) throw new AuthzError({ statusCode: 404, reason: "hidden" });
-    return { object: { id: row.id, type: row.type, data: row.data } };
+    return { object: { id: row.id, type: row.type, version: row.version, data: row.data } };
   };
 }
 
@@ -157,6 +157,7 @@ describe("readExtensionObjectByIdentity (cinatra#6285)", () => {
     await expect(result).resolves.toEqual({
       objectId: idFor(BINDING, { key: "p-1" }, ORG),
       type: BINDING,
+      version: 9,
       data: { key: "p-1", board: "b-1" },
     });
     // The id is minted in the RUN's organisation, and the read goes through objects_get under the run's own actor.

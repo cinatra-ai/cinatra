@@ -133,4 +133,14 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
     });
     expect(out).toEqual({ ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" });
   });
+
+  it("names the assistant the turn runs as (cinatra#7915): the asked principal, or the built-in one", async () => {
+    mocks.readAssistantConfigByPrincipalId.mockResolvedValue(serializeAssistantConfig(wordpressAssistantConfig));
+    const own = await resolveAssistantRuntimeConfigByPrincipal({ assistantUserId: "wp-principal", handle: "wordpress" });
+    expect(own.ok && own.runtimeConfig.assistant).toBe("wp-principal");
+
+    mocks.readAssistantConfigByPrincipalId.mockResolvedValue(null);
+    const builtIn = await resolveAssistantRuntimeConfigByPrincipal({ assistantUserId: "cinatra-principal", handle: "cinatra" });
+    expect(builtIn.ok && builtIn.runtimeConfig.assistant).toBe("cinatra");
+  });
 });

@@ -26,6 +26,8 @@ import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
+import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
 /**
@@ -37,7 +39,7 @@ import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "
  */
 const pacote = createRedactingPacote(pacoteImpl);
 import { buildRegistryAuthArgs } from "./cli-flags";
-import { buildAgentPackageFiles, type BuildAgentPackageInput } from "./package-files";
+import { buildAgentPackageFiles, publishedSdkAbiRange, type BuildAgentPackageInput } from "./package-files";
 import { compileOasAgentJson } from "../oas-compiler";
 import {
   ARTIFACT_PRODUCES_ENFORCEMENT,
@@ -246,14 +248,10 @@ export function assertDeclaredLogoShips({
         `no other format is read. Point the declaration at an SVG asset, or remove it.`,
     );
   }
-  const abs = path.resolve(packageRoot, logo);
-  const rootWithSep = path.resolve(packageRoot) + path.sep;
-  if (abs.startsWith(rootWithSep)) {
-    // Fold to the walker's POSIX relPath form for the lookup only — the value
-    // PUBLISHED is still the author's verbatim string.
-    const rel = path.relative(packageRoot, abs).split(path.sep).join("/");
-    if (relPaths.includes(rel)) return;
-  }
+  // `rel` has the walker's POSIX relPath form, for the lookup only — the value
+  // PUBLISHED is still the author's verbatim string.
+  const { inside, rel } = placeInFolder(packageRoot, logo);
+  if (inside && relPaths.includes(rel)) return;
   throw new Error(
     `${packageName}: cinatra.logo "${logo}" does not resolve to a file that ships in the published package ` +
       `(the publishable file set excludes generated dirs like dist/build/out, symlinks, and .env* files). ` +
@@ -730,9 +728,8 @@ export async function publishAgentPackageFromGitDir(
   // Carry the source `cinatra.consumes` declarations through the generated
   // distribution manifest (same reasoning as `produces` above: this path
   // BUILDS a fresh cinatra block, so an un-carried field is lost on publish).
-  // Losing it would erase a capability-binding claim the host enforces — the
-  // pm-work-store PM-seat gate (cinatra#1032 deliverable 3) reads
-  // `cinatra.consumes` from the INSTALLED manifest. ONE truth source, FAIL
+  // Losing it would erase a capability-binding claim of the INSTALLED
+  // manifest (cinatra#1032 deliverable 3). ONE truth source, FAIL
   // LOUD: the SDK parser (parseConsumedPrimitives) validates — a malformed
   // block ABORTS the publish (silently dropping or laundering a
   // capability-binding claim is exactly the failure mode the field closes).
@@ -791,6 +788,15 @@ export async function publishAgentPackageFromGitDir(
   const vendor = carryManifestVendor(gitPkgJson);
   const changelog = input.changelog?.trim() || undefined;
 
+  // Read from the flow that ships, never from the source manifest (cinatra#7022).
+  let llmRequirements: ReturnType<typeof llmRequirementsFromFlow>;
+  try {
+    llmRequirements = llmRequirementsFromFlow(gitAgentJson);
+  } catch (err) {
+    if (!(err instanceof UnreadableNeed)) throw err;
+    throw new Error(`publishAgentPackageFromGitDir: a need in the flow of ${packageName}@${packageVersion} cannot be read: ${err.message}`, { cause: err });
+  }
+
   // Build distribution-format package.json (satisfies AgentPackageManifest schema)
   const distManifest: Record<string, unknown> = {
     name: packageName,
@@ -828,6 +834,8 @@ export async function publishAgentPackageFromGitDir(
       // survive the rebuild — same class of fix, same rebuild site as logo.
       ...(displayName !== undefined ? { displayName } : {}),
       ...(vendor !== undefined ? { vendor } : {}),
+      ...(llmRequirements.length > 0 ? { llmRequirements } : {}),
+      sdkAbiRange: publishedSdkAbiRange((gitPkgJson.cinatra as Record<string, unknown> | undefined)?.sdkAbiRange),
       // The release note the publisher supplied. It no longer lives in a root
       // agent.json; the registry read (`toSummary`) takes it from this block.
       ...(changelog !== undefined ? { changelog } : {}),
@@ -1153,6 +1161,8 @@ export async function publishExtensionPackageFromDir(
     publishConfig: { registry: resolvedConfig.registryUrl },
     cinatra: {
       ...incomingCinatra,
+      // An artifact package carries no such statement (its own rule).
+      ...(input.kind === "skill" ? { sdkAbiRange: publishedSdkAbiRange(incomingCinatra.sdkAbiRange) } : {}),
       kind: input.kind,
       apiVersion: "cinatra.ai/v1",
     },

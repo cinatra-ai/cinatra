@@ -24,6 +24,7 @@
 //
 // The suite owns a lane-unique schema, dropped in `afterAll`.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DEFAULT_ASSISTANT_PACKAGE, packageNameToVendorSlug } from "@cinatra-ai/chat/chat-path-codec";
 import { Client } from "pg";
 import { randomUUID } from "node:crypto";
 
@@ -37,7 +38,8 @@ const RUN = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && CONNECTION.lengt
 
 const SCHEMA = `t2642_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 
-const DEFAULT_PACKAGE = "@cinatra-ai/cinatra-assistant";
+const DEFAULT_PACKAGE = DEFAULT_ASSISTANT_PACKAGE;
+const { vendor, slug } = packageNameToVendorSlug(DEFAULT_ASSISTANT_PACKAGE)!;
 const OTHER_PACKAGE = "@acme/helper-assistant";
 
 const OWNER: UnboundThreadActor = { userId: `user-owner-${SCHEMA}`, orgId: `org-${SCHEMA}` };
@@ -166,7 +168,7 @@ describeDb("AC1 — a thread whose FIRST TURN FAILED is addressable at its own U
       id,
     ]);
 
-    const segments = ["cinatra-ai", "cinatra-assistant", id];
+    const segments = [vendor, slug, id];
     const before: ChatRouteResolution = await resolver.resolveChatRoute(segments, preFixDeps());
     expect(before.kind).toBe("not-found"); // the reported 404
 
@@ -190,7 +192,7 @@ describeDb("AC2 — a PRE-EXISTING unbound row is repaired by the access", () =>
     expect(seeded.title_slug).toBe("");
 
     const r = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(OWNER),
     );
     expect(r.kind).toBe("resolved");
@@ -230,7 +232,7 @@ describeDb("AC2 — a PRE-EXISTING unbound row is repaired by the access", () =>
 
     // Addressed by ID, the unbound thread resolves...
     const r = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", unboundId],
+      [vendor, slug, unboundId],
       depsFor(OWNER),
     );
     expect(r.kind).toBe("resolved");
@@ -240,7 +242,7 @@ describeDb("AC2 — a PRE-EXISTING unbound row is repaired by the access", () =>
     expect((await row(unboundId)).assistant_package).toBe("");
     // The slug URL still belongs to the EXPLICITLY bound thread.
     const bySlug = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", "shared-slug"],
+      [vendor, slug, "shared-slug"],
       depsFor(OWNER),
     );
     expect(bySlug.kind).toBe("resolved");
@@ -259,7 +261,7 @@ describeDb("AC2 — a PRE-EXISTING unbound row is repaired by the access", () =>
     expect(t.titleSlug).toBeTruthy();
     expect(t.assistantPackage).toBeNull();
 
-    const segments = ["cinatra-ai", "cinatra-assistant", t.titleSlug as string];
+    const segments = [vendor, slug, t.titleSlug as string];
     expect((await resolver.resolveChatRoute(segments, preFixDeps())).kind).toBe("not-found");
 
     const r = await resolver.resolveChatRoute(segments, depsFor(OWNER));
@@ -283,7 +285,7 @@ describeDb("AC3 — the container-security property holds", () => {
     );
 
     const r = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(STRANGER),
     );
     expect(r.kind).toBe("not-found");
@@ -305,7 +307,7 @@ describeDb("AC3 — the container-security property holds", () => {
       [id, OWNER.orgId],
     );
     const r = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(OWNER),
     );
     expect(r.kind).toBe("not-found");
@@ -321,7 +323,7 @@ describeDb("AC3 — the container-security property holds", () => {
       [id, OWNER.userId, OWNER.orgId],
     );
     const r = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(OWNER),
     );
     expect(r.kind).toBe("not-found");
@@ -337,7 +339,7 @@ describeDb("AC3 — the container-security property holds", () => {
       [id, OWNER.userId],
     );
     const r = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(OWNER),
     );
     expect(r.kind).toBe("not-found");
@@ -371,7 +373,7 @@ describeDb("AC3 — the container-security property holds", () => {
     // Out of container it is 404-hidden — the adoption path must not rescue a
     // BOUND thread into the default container.
     const other = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(OWNER),
     );
     expect(other.kind).toBe("not-found");
@@ -396,7 +398,7 @@ describeDb("AC3b — what the repair DELIBERATELY changes (codex round-1)", () =
        VALUES ($1, $2, $3, 'assistant-native', 'Owner repairs then stranger asks', '', '', 'owner-repairs-then-stranger-asks')`,
       [id, OWNER.userId, OWNER.orgId],
     );
-    const segments = ["cinatra-ai", "cinatra-assistant", "owner-repairs-then-stranger-asks"];
+    const segments = [vendor, slug, "owner-repairs-then-stranger-asks"];
 
     // BEFORE the repair: the stranger 404s (and so would anyone but the owner).
     expect((await resolver.resolveChatRoute(segments, depsFor(STRANGER))).kind).toBe("not-found");
@@ -429,7 +431,7 @@ describeDb("AC4 — the repair is idempotent and hands over to the ordinary path
        VALUES ($1, $2, $3, 'assistant-native', 'Repaired once', '', '', NULL)`,
       [id, OWNER.userId, OWNER.orgId],
     );
-    const segments = ["cinatra-ai", "cinatra-assistant", id];
+    const segments = [vendor, slug, id];
     expect((await resolver.resolveChatRoute(segments, depsFor(OWNER))).kind).toBe("resolved");
     const first = await row(id);
 

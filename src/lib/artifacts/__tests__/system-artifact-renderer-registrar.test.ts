@@ -93,6 +93,67 @@ describe("system base set + specs are projected from the generated build map", (
   });
 });
 
+describe("the served-class rule changes no binding (cinatra#4847)", () => {
+  // The 30 bindings made before the rule, written out and never computed: one
+  // group per package, without its name (a core test names no further package).
+  const BINDINGS = [
+    [
+      "application/json detail",
+      "application/json preview",
+    ],
+    [
+      "application/pdf detail",
+      "application/pdf preview",
+    ],
+    [
+      "audio/aac detail",
+      "audio/flac detail",
+      "audio/mp4 detail",
+      "audio/mpeg detail",
+      "audio/ogg detail",
+      "audio/wav detail",
+      "audio/webm detail",
+      "audio/x-m4a detail",
+      "audio/x-wav detail",
+    ],
+    [
+      "image/gif detail",
+      "image/gif preview",
+      "image/jpeg detail",
+      "image/jpeg preview",
+      "image/png detail",
+      "image/png preview",
+      "image/svg+xml detail",
+      "image/svg+xml preview",
+      "image/webp detail",
+      "image/webp preview",
+    ],
+    [
+      "text/csv detail",
+      "text/plain detail",
+    ],
+    [
+      "text/markdown detail",
+      "text/markdown preview",
+    ],
+    [
+      "video/mp4 detail",
+      "video/ogg detail",
+      "video/webm detail",
+    ],
+  ];
+
+  // red-first-pin: binds exactly the 30 bindings made before
+  it("binds exactly the 30 bindings made before", () => {
+    const byPackage = new Map<string, string[]>();
+    for (const { packageName, pattern, slot } of systemRepresentationProviderSpecs()) {
+      byPackage.set(packageName, [...(byPackage.get(packageName) ?? []), `${pattern} ${slot}`].sort());
+    }
+    const groups = [...byPackage.values()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    expect(groups).toEqual(BINDINGS);
+  });
+});
+
 describe("the four MIME families dispatch to the build-map fast path after reconcile", () => {
   // Post-G2-cutover: each base is bound at the EXACT allowlisted MIME and there is
   // no host handler left to shadow it (pickHandler no longer selects these media

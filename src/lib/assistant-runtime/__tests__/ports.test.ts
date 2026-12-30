@@ -17,9 +17,15 @@ function cfg(overrides: Record<string, unknown> = {}) {
   });
 }
 
+const ASSISTANT = { assistant: "assistant-1" };
+
 describe("buildAssistantRuntimeConfig", () => {
+  it("names the assistant the config belongs to (cinatra#7915)", () => {
+    expect(buildAssistantRuntimeConfig(cfg(), ASSISTANT).assistant).toBe("assistant-1");
+  });
+
   it("qualifies skillBundle slugs with the default namespace and picks skillBundle[0] as the system skill", () => {
-    const rt = buildAssistantRuntimeConfig(cfg());
+    const rt = buildAssistantRuntimeConfig(cfg(), ASSISTANT);
     expect(rt.skillIdNamespace).toBe(DEFAULT_SKILL_ID_NAMESPACE);
     expect(rt.skillIds).toEqual([
       `${DEFAULT_SKILL_ID_NAMESPACE}:core-skill`,
@@ -31,6 +37,7 @@ describe("buildAssistantRuntimeConfig", () => {
   it("passes the sidecar fields through unchanged (persona→fallback, allow-lists, modelPrefs)", () => {
     const rt = buildAssistantRuntimeConfig(
       cfg({ allowedTools: ["a"], allowedAgents: ["@x/y"], modelPrefs: { model: "m" } }),
+      ASSISTANT,
     );
     expect(rt.fallbackPersona).toBe("You are a test assistant.");
     expect(rt.allowedTools).toEqual(["a"]);
@@ -39,8 +46,9 @@ describe("buildAssistantRuntimeConfig", () => {
   });
 
   it("defaults maxToolRounds and honours overrides for namespace + ceiling", () => {
-    expect(buildAssistantRuntimeConfig(cfg()).maxToolRounds).toBe(DEFAULT_MAX_TOOL_ROUNDS);
+    expect(buildAssistantRuntimeConfig(cfg(), ASSISTANT).maxToolRounds).toBe(DEFAULT_MAX_TOOL_ROUNDS);
     const rt = buildAssistantRuntimeConfig(cfg(), {
+      ...ASSISTANT,
       skillIdNamespace: "@acme/assistant",
       maxToolRounds: 9,
     });
@@ -50,7 +58,7 @@ describe("buildAssistantRuntimeConfig", () => {
 
   it("fails loud on an empty skillBundle (no system skill)", () => {
     expect(() =>
-      buildAssistantRuntimeConfig(cfg({ skillBundle: [] })),
+      buildAssistantRuntimeConfig(cfg({ skillBundle: [] }), ASSISTANT),
     ).toThrow(/non-empty skillBundle/);
   });
 });

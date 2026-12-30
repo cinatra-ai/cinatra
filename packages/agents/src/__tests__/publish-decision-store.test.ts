@@ -119,6 +119,7 @@ import {
   decide,
   insertParkedDecision,
   listParkedOfEndedRuns,
+  lockDecisionArtifacts,
   listSettledWithWaitingRun,
   readDecisionForRunNode,
   readDispatchedPublishRows,
@@ -986,6 +987,18 @@ describe("cinatra#4150 PR 3a, pre-review 3: the newest-only rule in the store", 
 
 describe("the decision keeps the rows its template declared at the park (review finding 2)", () => {
   const ROWS = [{ label: "Title", input: "title" }, { label: "Where", input: "channel" }];
+
+  // Without the change the lock function does not exist.
+  // red-first-expect: lockDecisionArtifacts is not a function
+  it("locks each recorded artifact once in id order across rows", async () => {
+    const execute = vi.fn();
+    const target = (artifactId: string) => ({ artifactId, representationRevisionId: "rev-" + artifactId });
+    await lockDecisionArtifacts({ execute }, {
+      declaredRows: ["pages", "posts"].map(input => ({ kind: "artifacts" as const, label: input, input })),
+      surfacedValues: { pages: [target("z")], posts: [target("a"), target("z")], other: [target("b")] },
+    });
+    expect(execute.mock.calls.map(([query]) => rendered(query).params)).toEqual([["a"], ["z"]]);
+  });
 
   it("writes the declared rows as JSON text with the row, and reads them back", async () => {
     answers.insert = async () => [stored({ declaredRows: JSON.stringify(ROWS) })];
