@@ -920,6 +920,8 @@ export async function _internalReanchorInstallRowAtomic(args: {
         .limit(1);
       if (!head[0]) throw new ReanchorRollback({ code: "not_found" });
       const packageName = head[0].packageName;
+      // Before any row lock: a move changes which records stand without an organization.
+      await tx.execute(sql`SELECT ${packageRecordsLock(packageName)}`);
       await tx.execute(sql`
         SELECT id FROM ${installedExtensionTable}
         WHERE package_name = ${packageName}

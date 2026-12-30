@@ -14,6 +14,8 @@ const image = vi.hoisted(() => ({
   follows: [] as string[],
   /** Runs once, right after the start has read the records of this package. */
   afterRead: null as null | { packageName: string; run: () => Promise<unknown> },
+  /** The start reads the default record first, not last. */
+  defaultFirst: false,
 }));
 
 vi.mock("@/lib/generated/extensions.server", () => ({
@@ -47,8 +49,9 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
         image.afterRead = null;
         await run();
       }
-      // The database promises no order, so the start reads the adverse one: the default record last.
-      return [...rows].sort((a, b) => Number(a.isDefault) - Number(b.isDefault));
+      // The database promises no order, so a case picks it: the default record last, or first.
+      const byDefault = [...rows].sort((a, b) => Number(a.isDefault) - Number(b.isDefault));
+      return image.defaultFirst ? byDefault.reverse() : byDefault;
     },
   };
 });
@@ -94,6 +97,7 @@ suite("built-in install records at start", () => {
   beforeEach(() => {
     image.records.length = 0;
     image.afterRead = null;
+    image.defaultFirst = false;
     image.writes.length = 0;
     image.follows.length = 0;
   });
@@ -308,11 +312,8 @@ suite("built-in install records at start", () => {
     expect(await row(anchor)).toEqual(["1.0.0", OLD]);
   });
 
-  it("waits for a record that is being created before it moves the version", async () => {
-    const name = "@edge-test/being-created";
-    const anchor = await installed(name, { id: "iext_wait_anchor", version: "1.0.0", sourceVersion: "2.0.0" });
-    const { _internalFollowSourceVersion } = await import("@cinatra-ai/extensions/canonical-store");
-    const waiting = (count: number) =>
+  /** Waits until this many stand in line for the lock of the package. */
+  const waiting = (name: string, count: number) =>
       vi.waitFor(async () => {
         // The waits for this package's lock in this database only.
         const found = await client.query(
@@ -323,6 +324,39 @@ suite("built-in install records at start", () => {
         );
         expect(found.rows[0].n).toBe(count);
       }, { timeout: 10_000, interval: 20 });
+
+  it("waits for a record that is being moved to the workspace before it moves the version", async () => {
+    const name = "@edge-test/being-moved";
+    const anchor = await installed(name, { id: "iext_move_anchor", version: "1.0.0", sourceVersion: "2.0.0" });
+    const sibling = await installed(name, { id: "iext_move_sibling", version: "3.0.0", organizationId: "org-1", fromRegistry: true, isDefault: false });
+    const { _internalFollowSourceVersion } = await import("@cinatra-ai/extensions/canonical-store");
+    const { reanchorInstallRow } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+    await client.query("BEGIN");
+    let move: Promise<unknown> | undefined;
+    let follow: Promise<unknown> | undefined;
+    try {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('cinatra-installed-extension'), hashtext($1))", [name]);
+      move = reanchorInstallRow({
+        rowId: sibling,
+        resourceKind: "skill",
+        destination: { ownerLevel: "workspace", ownerId: null, organizationId: null },
+        policy: {},
+      });
+      await waiting(name, 1);
+      follow = _internalFollowSourceVersion(anchor, "2.0.0");
+      await waiting(name, 2);
+    } finally {
+      await client.query("COMMIT");
+    }
+    await move;
+    expect(await follow).toBeNull();
+    expect(await row(anchor)).toEqual(["1.0.0", OLD]);
+  });
+
+  it("waits for a record that is being created before it moves the version", async () => {
+    const name = "@edge-test/being-created";
+    const anchor = await installed(name, { id: "iext_wait_anchor", version: "1.0.0", sourceVersion: "2.0.0" });
+    const { _internalFollowSourceVersion } = await import("@cinatra-ai/extensions/canonical-store");
     // The lock of the package, held here so that the creation and then the move stand in line.
     await client.query("BEGIN");
     let created: Promise<string> | undefined;
@@ -330,9 +364,9 @@ suite("built-in install records at start", () => {
     try {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('cinatra-installed-extension'), hashtext($1))", [name]);
       created = installed(name, { id: "iext_wait_sibling", version: "3.0.0", fromRegistry: true, isDefault: false });
-      await waiting(1);
+      await waiting(name, 1);
       moved = _internalFollowSourceVersion(anchor, "2.0.0");
-      await waiting(2);
+      await waiting(name, 2);
     } finally {
       await client.query("COMMIT");
     }
@@ -347,7 +381,9 @@ suite("built-in install records at start", () => {
     ["@edge-test/sibling-archived", "active", "archived", "default"],
     ["@edge-test/default-archived", "archived", "active", "other"],
     ["@edge-test/none-live", "archived", "archived", "default"],
-  ] as const)("adopts the live default record, else a live one, else the default: %s", async (name, ofDefault, ofOther, taken) => {
+    ["@edge-test/default-archived-read-first", "archived", "active", "other", true],
+  ] as const)("adopts the live default record, else a live one, else the default: %s", async (name, ofDefault, ofOther, taken, defaultFirst: boolean = false) => {
+    image.defaultFirst = defaultFirst;
     const short = name.split("/")[1];
     // The record that is not the default has the image's version and is read first.
     const other = await installed(name, {
