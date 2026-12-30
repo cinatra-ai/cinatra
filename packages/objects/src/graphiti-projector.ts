@@ -602,8 +602,9 @@ function markProjected(input: {
  * Record the lane a row is about to be handed over to, before the graph is asked:
  * the graph can take an entry over and its answer can still be lost.
  *
- * Answers false, and records nothing, when the row has changed since it was read or
- * its version is projected already: another job owns the bookkeeping then.
+ * Answers false, and records nothing, when the row or its recorded lane has changed
+ * since it was read, or its version is projected already: another job owns the
+ * bookkeeping then.
  *
  * `null`: the row left projection, after its entries were removed from its prior
  * lane (#1379 memory, #1436 artifact). A re-enqueue then has nothing to remove.
@@ -635,8 +636,11 @@ function recordLane(row: CanonicalRow, lane: string | null, limit = HAND_OVER_LI
                  graphiti_projected_at = ${lane ? `GREATEST(graphiti_projected_at, now() + interval '${limit}')` : "now()"},
                  graphiti_projection_error = NULL
              WHERE id = $1 AND version = $2
-               AND (graphiti_projected_version IS NULL OR graphiti_projected_version < version)`,
-        values: lane ? [row.id, row.version, lane] : [row.id, row.version],
+               AND (graphiti_projected_version IS NULL OR graphiti_projected_version < version)
+               AND projected_group_id IS NOT DISTINCT FROM ${lane ? "$4" : "$3"}`,
+        values: lane
+          ? [row.id, row.version, lane, row.projected_group_id]
+          : [row.id, row.version, row.projected_group_id],
       },
     ],
   });

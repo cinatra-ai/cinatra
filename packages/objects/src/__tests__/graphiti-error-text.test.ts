@@ -87,7 +87,7 @@ function setupProjection(operation: "upsert" | "delete") {
     .mockReturnValueOnce([{ rowCount: 1, rows: [{
       id: "obj-1", version: 1, org_id: "org-1", type: "test", source: "agent",
       data: { name: "Acme Corp" }, created_at: "2026-01-01T00:00:00Z",
-      run_id: null, agent_id: null, graphiti_episode_uuid: null,
+      run_id: null, agent_id: null, graphiti_episode_uuid: null, projected_group_id: null,
       ...(operation === "delete" ? { projected_group_id: "lane", deleted_at: "2026-01-02T00:00:00Z" } : {}),
     }] }])
     .mockReturnValue([{ rows: [], rowCount: 1 }]);
@@ -106,7 +106,7 @@ async function expectProjectionFailure(message: string) {
   const writes = runPg.mock.calls.slice(3).flatMap(([input]) => input.queries);
   expect(writes).toEqual([
     // The lane, recorded before the hand-over.
-    expect.objectContaining({ values: ["obj-1", 1, "cinatra-org-org-1"] }),
+    expect.objectContaining({ values: ["obj-1", 1, "cinatra-org-org-1", null] }),
     expect.objectContaining({
       text: expect.stringMatching(/UPDATE "cinatra"\."graphiti_projection_outbox"[\s\S]*last_error = \$1/),
       values: [message, "ob-1"],

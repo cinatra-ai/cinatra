@@ -129,6 +129,8 @@ vi.mock("@/lib/postgres-sync", () => {
     const version = / AND version = \$(\d)/.exec(text);
     const projected = Number(row.graphiti_projected_version ?? 0);
     if (version && values[Number(version[1]) - 1] !== row.version) return done(0);
+    const lane = /projected_group_id IS NOT DISTINCT FROM \$(\d)/.exec(text);
+    if (lane && (values[Number(lane[1]) - 1] ?? null) !== row.projected_group_id) return done(0);
     if (text.includes("graphiti_projected_version < version") && projected >= Number(row.version)) return done(0);
     if (text.includes("graphiti_projected_version < $2") && projected >= Number(values[1])) return done(0);
     row.graphiti_sync_status = /graphiti_sync_status = '(\w+)'/.exec(text)![1];
@@ -419,6 +421,21 @@ it("a rebuild leaves a waiting delete open, and the row does not come back", asy
   expect(standing()).toEqual([]);
 });
 
+it("a delete is not done while the lane holds more entries than are read", async () => {
+  await work();
+  graphWrites();
+  pass(LATER);
+  const other = { uuid: "graph-other", name: "Another [v:1] [oid:row-2]", content: "{}", group_id: userLane };
+  world.entries.unshift(...Array.from({ length: 100_000 }, () => other));
+  userDeletes();
+  expect(await work()).toEqual({ processed: 0, failed: 1, waiting: 0 });
+  expect(world.row).toMatchObject({ graphiti_sync_status: "failed", projected_group_id: userLane });
+  world.entries.splice(0, 2);
+  await work();
+  expect(last().status).toBe("done");
+  expect(standing()).toEqual([]);
+});
+
 it("a delete that comes after the row was restored leaves the entries alone", async () => {
   await work();
   graphWrites();
@@ -524,6 +541,26 @@ describe("a worker that is overtaken", () => {
     expect(standing()).toEqual([]);
     await work();
     expect(standing()).toEqual([`${otherUserLane} 3`]);
+  });
+
+  it("by a second worker for the same version leaves the lane that this one has noted", async () => {
+    moveToOrganization();
+    // The second worker sees another scope of the same version, notes its lane, and its hand-over fails.
+    world.meanwhile = { on: "list", run: async () => {
+      Object.assign(world.row, { owner_level: "user", owner_id: "user-2", visibility: "private" });
+      job("upsert");
+      world.handOver = "no answer";
+      await work();
+      world.handOver = "ok";
+    } };
+    await work();
+    expect(world.row.projected_group_id).toBe(otherUserLane);
+    await work();
+    graphWrites();
+    pass(LATER);
+    userDeletes();
+    await work();
+    expect(standing()).toEqual([]);
   });
 
   it("by a second worker for the same version hands nothing over again", async () => {
