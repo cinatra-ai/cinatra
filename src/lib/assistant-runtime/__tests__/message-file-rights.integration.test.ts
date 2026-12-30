@@ -4,8 +4,8 @@
  * A turn of the assistant opens the files that its messages name with the
  * rights of the person of the turn. The runtime, the opener of the files, the
  * decision who may read an artifact, the cache of provider files and the store
- * are the product's own. Only the AI provider and the skills and tools around
- * the turn are substituted.
+ * are the product's own. Only the AI provider, its walk over the files of a
+ * message and the skills and tools around the turn are substituted.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";

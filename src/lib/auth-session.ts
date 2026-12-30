@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { mapMembershipRoleToOrgRole } from "@cinatra-ai/mcp-server/auth-plugins";
 import { auth, ensureGoogleAvatarSync, ensureInitialAdminBootstrap, ensureDefaultOrganizationMembership, ensureAssistantBootstrap } from "@/lib/auth";
-import { betterAuthDb, betterAuthMembers } from "@/lib/better-auth-db";
+import { betterAuthDb, betterAuthMembers, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { notifPerf, notifPerfNote, notifPerfNow } from "@cinatra-ai/notifications/perf-log";
 import { CURRENT_PATH_HEADER, buildSignInPath } from "@/lib/auth-redirect-target";
 
@@ -455,29 +455,25 @@ export async function resolveActorGrantsForUserInOrg(
  * per-request cache. The person never gets more than `actor` carries, so an
  * actor that is held narrow (a chat window on a website) stays narrow.
  * `undefined` when `actor` is no person of an organization, or the person has
- * left it.
+ * left it and is no platform administrator.
  */
 export async function actorAsOfNow(actor: ActorContext): Promise<ActorContext | undefined> {
-  const { platformRole, orgRole, teamRoles, projectGrants, projectIds, ...person } = actor;
+  const { platformRole, orgRole, teamRoles, projectGrants, projectIds: _derived, ...person } = actor;
+  void _derived;
   if (actor.principalType !== "HumanUser" || !actor.organizationId) return undefined;
   const now = await resolveActorGrantsForUserInOrg(actor.principalId, actor.organizationId, betterAuthDb);
-  let platformAdmin = false;
-  if (platformRole === "platform_admin") {
-    const [user] = await betterAuthDb
-      .select({ role: betterAuthUsers.role })
-      .from(betterAuthUsers)
-      .where(eq(betterAuthUsers.id, actor.principalId))
-      .limit(1);
-    platformAdmin = user !== undefined && isPlatformAdmin({ user: { role: user.role } });
-  }
+  const platformAdmin = platformRole === "platform_admin" && (await readUserIsPlatformAdmin(actor.principalId));
   if (!now.orgRole && !platformAdmin) return undefined;
   const teamIds = now.teamIds.filter((id) => actor.teamIds?.includes(id));
-  const grants = now.projectGrants.filter((g) => projectIds?.includes(g.projectId));
+  const grants = now.projectGrants.flatMap((grant) => {
+    const before = projectGrants?.find((g) => g.projectId === grant.projectId);
+    return before ? [before.effectiveRole === grant.effectiveRole ? grant : { ...grant, effectiveRole: "read" as const }] : [];
+  });
   return {
     ...person,
     teamIds,
     ...(platformRole ? { platformRole: platformAdmin ? "platform_admin" : "member" } : {}),
-    // A role that has changed counts as a plain membership.
+    // A role that has changed counts as the lowest one, here and for a team or a project.
     ...(orgRole && now.orgRole ? { orgRole: orgRole === now.orgRole ? orgRole : "member" } : {}),
     ...(teamRoles
       ? {

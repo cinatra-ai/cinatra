@@ -1,0 +1,104 @@
+/**
+ * The person of a turn with the rights of this moment: every right is read
+ * anew, none is more than the turn began with. Doubles: the user directory.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ActorContext } from "@/lib/authz/actor-context";
+
+const now = vi.hoisted(() => ({
+  orgRole: "member" as string | undefined,
+  teams: [] as { id: string; role?: string }[],
+  projects: [] as { projectId: string; effectiveRole: string; accessSource: string }[],
+  platformAdmin: false,
+}));
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/auth", () => ({ auth: {} }));
+vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  betterAuthDb: {
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => (now.orgRole ? [{ role: now.orgRole }] : []) }) }) }),
+  },
+  readTeamsForUser: async () => now.teams,
+  readProjectGrantsForUser: async () => now.projects,
+  readUserIsPlatformAdmin: async () => now.platformAdmin,
+}));
+
+async function asOfNow(actor: ActorContext): Promise<ActorContext | undefined> {
+  const session = (await import("@/lib/auth-session")) as { actorAsOfNow?: (actor: ActorContext) => Promise<ActorContext | undefined> };
+  expect(session.actorAsOfNow, "the person is read anew").toBeTypeOf("function");
+  return session.actorAsOfNow!(actor);
+}
+const grant = (projectId: string, effectiveRole = "read") => ({ projectId, effectiveRole, accessSource: "user" });
+const person = (over: object = {}) =>
+  ({
+    principalType: "HumanUser",
+    principalId: "usr-1",
+    organizationId: "org-1",
+    teamIds: ["t1", "t2"],
+    teamRoles: { t1: "team_admin", t2: "member" },
+    projectGrants: [grant("p1", "write"), grant("p2")],
+    projectIds: ["p1", "p2"],
+    platformRole: "member",
+    orgRole: "org_admin",
+    authSource: "ui",
+    policyVersion: "v",
+    ...over,
+  }) as unknown as ActorContext;
+
+beforeEach(() => {
+  now.orgRole = "admin";
+  now.teams = [{ id: "t1", role: "admin" }, { id: "t2", role: "member" }];
+  now.projects = [grant("p1", "write"), grant("p2")];
+  now.platformAdmin = false;
+});
+
+describe("the person of a turn, as of now", () => {
+  it("is the same person while nothing changes", async () => {
+    expect(await asOfNow(person())).toEqual(person());
+  });
+
+  it("loses a team, a project and every role that is taken away", async () => {
+    now.orgRole = "member";
+    now.teams = [{ id: "t1", role: "member" }];
+    now.projects = [grant("p1")];
+    expect(await asOfNow(person())).toEqual(
+      person({ orgRole: "member", teamIds: ["t1"], teamRoles: { t1: "member" }, projectGrants: [grant("p1")], projectIds: ["p1"] }),
+    );
+  });
+
+  it("gets nothing that is given during the turn", async () => {
+    const start = person({ orgRole: "member", teamIds: ["t2"], teamRoles: { t2: "member" }, projectGrants: [grant("p2")], projectIds: ["p2"] });
+    now.teams = [{ id: "t1", role: "admin" }, { id: "t2", role: "admin" }];
+    now.projects = [grant("p1", "owner"), grant("p2", "admin")];
+    now.platformAdmin = true;
+    expect(await asOfNow(start)).toEqual(start);
+  });
+
+  it("stays as narrow as a website hands it over", async () => {
+    const website = person({ orgRole: "member", teamIds: [], teamRoles: undefined, projectGrants: [], projectIds: [], authSource: "a2a" });
+    expect(await asOfNow(website)).toEqual(website);
+  });
+
+  it("is no one after leaving the organization", async () => {
+    now.orgRole = undefined;
+    now.teams = [];
+    now.projects = [];
+    expect(await asOfNow(person())).toBeUndefined();
+  });
+
+  it("keeps a platform administrator without a membership, until that role ends", async () => {
+    now.orgRole = undefined;
+    now.platformAdmin = true;
+    const admin = person({ platformRole: "platform_admin", orgRole: undefined });
+    expect((await asOfNow(admin))?.platformRole).toBe("platform_admin");
+    now.platformAdmin = false;
+    expect(await asOfNow(admin)).toBeUndefined();
+    now.orgRole = "member";
+    expect((await asOfNow(admin))?.platformRole).toBe("member");
+  });
+
+  it("is no one for an actor that is no person, or of no organization", async () => {
+    expect(await asOfNow(person({ principalType: "ServiceAccount" }))).toBeUndefined();
+    expect(await asOfNow(person({ organizationId: undefined }))).toBeUndefined();
+  });
+});

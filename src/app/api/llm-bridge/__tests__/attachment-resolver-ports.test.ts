@@ -35,6 +35,7 @@ vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
   createLocalDiskBlobStore: () => ({ openByStorageKey: blobOpenMock }),
 }));
 
+import { LLM_PROVIDERS } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import { buildBridgeAttachmentResolverPorts } from "../attachment-resolver-ports";
 
 const ORG = "org-x";
@@ -95,11 +96,11 @@ describe("buildBridgeAttachmentResolverPorts", () => {
     });
   });
 
-  it("cacheGet: a cache miss returns null (NOT undefined) — resolver contract", async () => {
+  it.each(LLM_PROVIDERS)("cacheGet: a cache miss returns null (NOT undefined) for every provider — resolver contract: %s", async (provider) => {
     resolveArtifactVersionForServeMock.mockReturnValue(version);
     getCachedProviderFileMock.mockReturnValue(null);
     const ports = buildBridgeAttachmentResolverPorts({ orgId: ORG, reader });
-    expect(await ports.cacheGet(ref, "anthropic")).toBeNull();
+    expect(await ports.cacheGet(ref, provider)).toBeNull();
   });
 
   it("providerUpload: reads the blob scoped to orgId, uploads via orchestrate, returns id", async () => {
