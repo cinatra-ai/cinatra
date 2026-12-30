@@ -545,6 +545,28 @@ const TABLES = { a: { view: "/kites" }, b: { view: "/boats" } }; const GROUPS = 
     expect(read(list, `for (const path of HELD) if (${at} === path) return 1;`)).toEqual([...every].sort());
   });
 
+  // Where a key comes from, and the paths that `KEYED` then gives. Its member `old` is the one that a known key leaves out.
+  const keyed = 'const KEYED = { a: "/kites", b: "/boats", old: "/cars" }; const KEYS = ["a", "b"] as const;';
+  it.each([
+    ["a loop over a list written there", `for (const key of ["a", "b"] as const) if (${at} === KEYED[key]) return 1;`, [K, B]],
+    ["a loop over a list in a const", `for (const key of KEYS) if (${at} === KEYED[key]) return 1;`, [K, B]],
+    ["a list method", `return KEYS.some((key) => ${at} === KEYED[key]);`, [K, B]],
+    ["a list with a key that the table does not have", `for (const key of ["a", "none"]) if (${at} === KEYED[key]) return 1;`, [K]],
+    ["a member of a list at a place that is not shown", `return ${at} === KEYED[KEYS[other]];`, [K, B]],
+    ["a list with three dots of a parameter", `for (const key of ["a", ...other]) if (${at} === KEYED[key]) return 1;`, [K, B, C]],
+    ["a list with a parameter in it", `for (const key of ["a", other]) if (${at} === KEYED[key]) return 1;`, [K, B, C]],
+    ["a loop that sets its variable again", `for (let key of KEYS) { key = other; if (${at} === KEYED[key]) return 1; }`, [K, B, C]],
+    ["a function that is called with another value too", `const is = (key) => ${at} === KEYED[key]; return KEYS.some(is) || is(other);`, [K, B, C], "is"],
+    ["a function that a second, unknown list gets too", `const is = (key) => ${at} === KEYED[key]; return KEYS.some(is) || other.some(is);`, [K, B, C], "is"],
+  ])("a key from %s", (_, body, expected, name = "open") => {
+    const lines = found(check(`${keyed}\nfunction open(siteUrl, other) {\n${body}\n}`));
+    expect(lines.map((line) => line.split(` ${name} `)[1]).sort()).toEqual([...expected].sort());
+  });
+
+  it("several known places of a list", () => {
+    expect(read('["/kites", "/boats", "/cars"]', `for (const at of [0, 1]) if (new URL(siteUrl).pathname === HELD[at]) return 1;`)).toEqual([B, K]);
+  });
+
   it("a list with three dots under a name that is no place", () => {
     expect(read("[...GROUPS.a]", `return ${at} === HELD.first;`)).toEqual([]);
   });

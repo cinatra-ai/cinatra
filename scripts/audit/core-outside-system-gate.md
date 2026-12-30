@@ -240,7 +240,8 @@ literal, written there or kept in a `const` of the file, also inside one another
 | Member | Refused | Accepted |
 |---|---|---|
 | By name or place | `url.pathname === PAGES.view`, `=== PAGES["view"]`, `=== LIST[0]` | the same, if the member is `"/api/a2a"` |
-| With a key that is not written: each member | `url.pathname === PAGES[kind]` | the same, if core serves each member |
+| With a key that has several known values: exactly the members with these names | `for (const key of ["a", "b"]) url.pathname === PAGES[key]` | the same, if core serves the members `a` and `b` |
+| With a key that is not known: each member | `url.pathname === PAGES[kind]` | the same, if core serves each member |
 | Each member in turn: the first parameter of a function given to `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `filter`, `forEach`, `map` or `flatMap`, and in the body of a `for … of` loop its variable, declared in the loop or before it | `LIST.some((path) => url.pathname.startsWith(path))` | the same, if core serves each member |
 | A property of each member | `RULES.some((rule) => url.pathname === rule.path)` | the same, if core serves each path |
 
@@ -248,7 +249,9 @@ Forms of a table that these reads know: `key: value` with a name, a text or a nu
 the key, or `[key]`; the short form `{ view }`; and the values of another table of the
 file behind `...`. A key in brackets is read in the table and in the use alike: a text, a
 number, the name of a `const` that holds one, or a member of a table of the file. In the
-use, a key that the file does not show stands for each member.
+use, a key can have several values, such as the variable of a loop over a list of keys.
+It is known if the file shows each value that it can have. A key that is not known stands
+for each member.
 Forms of a list: its elements, and those of another list of the file behind `...`.
 One rule says which value a read gets:
 
@@ -310,7 +313,9 @@ own base URL, as a guard against a connection to itself, makes that base count.
 Not read: a text without a leading `/`, and a comparison that a function of another file
 makes. Not read, next stage: a `Set` or a `Map` of paths; a function for a list method
 with an explicit `this` in front of its first parameter
-(`LIST.some(function (this: Kite, path) { … })`); and of the members of a table or a list
+(`LIST.some(function (this: Kite, path) { … })`); the variable of a loop, declared before
+it, that stands in a computed key or in a default of an assignment that takes a value
+apart (`({ [path]: kept } = row)`), because it counts as written there; and of the members of a table or a list
 a member as a part of a longer text, a member that is a regular expression, a name taken
 out of a member (`({ path }) => …`), a list that a call gives back
 (`Object.values(PAGES)`, `LIST.filter(…).some(…)`), a getter, a method given as the

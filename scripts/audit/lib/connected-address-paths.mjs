@@ -476,65 +476,70 @@ function addressReader(sf, unwrap, keeping = joined) {
     if (decl && ts.isVariableDeclaration(decl) && isConst(decl)) return unwrap(decl.initializer);
   }
 
-  /** The text of a key: written there, in a `const`, or in a member of a table of this file. A number is its digits. */
-  function keyOf(expr, held) {
-    const found = members(expr, held);
-    if (found.length !== 1) return;
-    return ts.isNumericLiteral(found[0]) ? found[0].text : writtenText(found[0], unwrap, constantValue);
+  /**
+   * The texts that a key can be: written there, in a `const`, or in members of a table or a list of this file.
+   * A number is its digits. If one of them is not shown, the key is not known: `undefined`.
+   */
+  function keysOf(expr, held) {
+    const texts = members(expr, held).map((e) => (ts.isNumericLiteral(e) ? e.text : writtenText(e, unwrap, constantValue)));
+    return texts.length > 0 && !texts.includes(undefined) ? [...new Set(texts)] : undefined;
   }
 
   /**
    * The values of an object literal, each with its key. A value is `sure` of its key when it stands under a name,
    * a text, a number, a `[key]` that this file shows, or in the short form `{ view }`. A value under another key,
    * or in a table of this file behind `...`, is not. A sure key takes the place of the same key before it.
+   * What this file does not show stands for itself: another value behind `...`, a method and a getter.
    */
   function entriesOf(object, held = new Set()) {
     const inside = new Set(held).add(object);
     let entries = [];
     for (const p of object.properties) {
       if (ts.isSpreadAssignment(p)) {
-        const tables = members(p.expression, inside).filter(ts.isObjectLiteralExpression);
-        entries.push(...tables.flatMap((table) => entriesOf(table, inside)).map((entry) => ({ ...entry, sure: false })));
+        entries.push(...members(p.expression, inside)
+          .flatMap((value) => (ts.isObjectLiteralExpression(value) ? entriesOf(value, inside) : [{ value: p }]))
+          .map((entry) => ({ ...entry, sure: false })));
         continue;
       }
-      const key = ts.isComputedPropertyName(p.name) ? keyOf(p.name.expression, inside)
-        : ts.isNumericLiteral(p.name) ? p.name.text : keyText(p.name);
+      const keys = ts.isComputedPropertyName(p.name) ? keysOf(p.name.expression, inside)
+        : [ts.isNumericLiteral(p.name) ? p.name.text : keyText(p.name)];
+      const key = keys?.length === 1 ? keys[0] : undefined;
       if (key !== undefined) entries = entries.filter((entry) => entry.key !== key);
-      entries.push({ key, value: ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer, sure: key !== undefined });
+      entries.push({ key, value: ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer ?? p, sure: key !== undefined });
     }
     return entries;
   }
 
-  /** The values that can stand under a key: the one that is sure of it, and those behind it that are sure of none. */
-  function valuesUnder(object, key, held) {
+  /** The values that can stand under one of the keys: the one that is sure of it, and those behind it that are sure of none. */
+  function valuesUnder(object, keys, held) {
     const entries = entriesOf(object, held);
-    if (key === undefined) return entries.map((entry) => entry.value);
-    const at = entries.findIndex((entry) => entry.sure && entry.key === key);
-    return entries.filter((entry, i) => i === at || (i > at && !entry.sure)).map((entry) => entry.value);
+    const places = keys?.map((key) => entries.findIndex((entry) => entry.sure && entry.key === key));
+    return entries.filter((entry, i) => !places || places.some((at) => i === at || (i > at && !entry.sure))).map((entry) => entry.value);
   }
 
-  /** The elements of an array literal, with those of each list of this file that `...` can stand for. */
+  /** The elements of an array literal, with those of each list of this file that `...` can stand for. Any other `...` stays. */
   function elementsOf(array, held = new Set()) {
     const inside = new Set(held).add(array);
     return array.elements.flatMap((element) => ts.isSpreadElement(element)
-      ? members(element.expression, inside).filter(ts.isArrayLiteralExpression).flatMap((list) => elementsOf(list, inside))
+      ? members(element.expression, inside).flatMap((value) => (ts.isArrayLiteralExpression(value) ? elementsOf(value, inside) : [element]))
       : [element]);
   }
 
-  /** The elements that can stand at a place: in front of the first `...` the one there, from it on each of the rest. */
-  function elementsAt(array, key, held) {
+  /** The elements that can stand at one of the places: in front of the first `...` the one there, from it on each of the rest. */
+  function elementsAt(array, keys, held) {
     const elements = elementsOf(array, held);
-    if (key === undefined) return elements;
-    if (!/^\d+$/.test(key)) return [];
-    const first = array.elements.findIndex(ts.isSpreadElement);
-    return first < 0 || Number(key) < first ? [array.elements[Number(key)]] : elements.slice(first);
+    if (!keys) return elements;
+    const places = keys.filter((key) => /^\d+$/.test(key)).map(Number);
+    const spread = array.elements.findIndex(ts.isSpreadElement);
+    const first = spread < 0 ? elements.length : spread;
+    return elements.filter((_, i) => (i < first ? places.includes(i) : places.some((place) => place >= first)));
   }
 
   /**
    * The lists whose members a name stands for one by one: `for (const name of LIST)`, and the first parameter
    * of a function that a list method takes, written there or given by its name, as in `LIST.some(matches)`.
    * In `for (name of LIST)` the name is declared before the loop. It counts in the body of the loop, and only if
-   * nothing else in the file writes to it.
+   * nothing else in the file writes to it. `undefined` stands for what a name gets in another way.
    */
   function listsOf(id) {
     if (!checker) collect();
@@ -542,15 +547,17 @@ function addressReader(sf, unwrap, keeping = joined) {
     const decl = symbol?.valueDeclaration;
     if (!decl) return [];
     const [writer, ...others] = given.written.get(symbol) ?? [];
+    const unknown = writer ? [undefined] : [];
     if (writer && ts.isForOfStatement(writer) && others.length === 0 && ts.isIdentifier(unwrap(writer.initializer)) &&
         id.pos >= writer.statement.pos && id.end <= writer.statement.end) return [writer.expression];
     if (ts.isVariableDeclaration(decl)) {
       const loop = decl.parent.parent;
-      return ts.isForOfStatement(loop) ? [loop.expression] : [];
+      return ts.isForOfStatement(loop) ? [loop.expression, ...unknown] : [];
     }
     const fn = decl.parent;
     if (!ts.isParameter(decl) || decl.dotDotDotToken || fn.parameters[0] !== decl) return [];
-    const lists = namesOf(fn).flatMap((name) => given.listCalls.get(symbolOf(name)) ?? []);
+    const lists = [...unknown, ...namesOf(fn).flatMap((name) => given.listCalls.get(symbolOf(name)) ?? [])];
+    if (namesOf(fn).some((name) => given.calls.has(symbolOf(name)))) lists.push(undefined);
     const call = outerOf(fn);
     if (ts.isCallExpression(call) && call.arguments[0] && unwrap(call.arguments[0]) === fn) {
       const callee = unwrap(call.expression);
@@ -560,8 +567,8 @@ function addressReader(sf, unwrap, keeping = joined) {
   }
 
   /**
-   * What an expression can stand for: the member of a table or a list of this file that it names, all of
-   * them when the key is not written, or each member in turn. Any other expression stands for itself.
+   * What an expression can stand for: the members of a table or a list of this file that its key names, all of
+   * them when the key is not known, or each member in turn. What this file does not show stands for itself.
    */
   function members(expr, held = new Set()) {
     const e = valueBehind(expr, unwrap, constantValue);
@@ -570,13 +577,14 @@ function addressReader(sf, unwrap, keeping = joined) {
     const read = (value) => (value ? members(value, inside) : []);
     let found = [];
     if (ts.isIdentifier(e)) {
-      found = listsOf(e).flatMap(read).filter(ts.isArrayLiteralExpression).flatMap((list) => elementsOf(list, inside)).flatMap(read);
+      found = listsOf(e).flatMap((list) => (list ? read(list) : [e]))
+        .flatMap((value) => (ts.isArrayLiteralExpression(value) ? elementsOf(value, inside).flatMap(read) : [e]));
     } else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-      const key = ts.isElementAccessExpression(e) ? keyOf(e.argumentExpression, inside) : nameOf(e, unwrap);
+      const keys = ts.isElementAccessExpression(e) ? keysOf(e.argumentExpression, inside) : [nameOf(e, unwrap)];
       found = read(e.expression).flatMap((value) => {
-        if (ts.isObjectLiteralExpression(value)) return valuesUnder(value, key, inside);
-        return ts.isArrayLiteralExpression(value) ? elementsAt(value, key, inside) : [];
-      }).flatMap(read);
+        if (ts.isObjectLiteralExpression(value)) return valuesUnder(value, keys, inside).flatMap(read);
+        return ts.isArrayLiteralExpression(value) ? elementsAt(value, keys, inside).flatMap(read) : [e];
+      });
     }
     return found.length > 0 ? found : [e];
   }
