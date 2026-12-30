@@ -253,17 +253,20 @@ export function computeImageCostUsd(params: {
 /**
  * The stored price of a model.
  *
- * Model names repeat across providers. Without `stated`, the row is found by
- * name alone. With it (the provider's connector states something about this
- * model), a price a person entered counts only for that provider, so a stated
- * price or batch rate never meets another provider's entered price. Price list
- * rows count only when the connector states no text price; the provider's own
- * row comes first, then the name alone, because the list spells some providers
- * differently from core.
+ * Model names repeat across providers, so the row of the call's `provider` comes
+ * first (there is at most one). When it has none, the row is found by name alone,
+ * because the list spells some providers differently from core; a price a person
+ * entered comes before a price list row. Without `provider`, any row of the name.
+ *
+ * With `stated` (the provider's connector states something about this model), a
+ * price a person entered counts only for that provider, so a stated price or
+ * batch rate never meets another provider's entered price. Price list rows count
+ * only when the connector states no text price.
  */
 async function lookupModelPricingFromDb(
   model: string,
-  stated?: { provider: string; hasTextPrice: boolean },
+  provider: string | undefined,
+  stated?: { hasTextPrice: boolean },
 ): Promise<{
   inputPerMillion: number;
   outputPerMillion: number;
@@ -274,14 +277,19 @@ async function lookupModelPricingFromDb(
       .select()
       .from(modelPricing)
       .where(eq(modelPricing.modelName, model))
-      .limit(stated ? 1000 : 1);
+      .limit(provider ? 1000 : 1);
     let row: (typeof rows)[number] | undefined = rows[0];
     if (stated) {
       const listed = stated.hasTextPrice ? [] : rows.filter((r) => r.source !== "manual");
       row =
-        rows.find((r) => r.source === "manual" && r.provider === stated.provider) ??
-        listed.find((r) => r.provider === stated.provider) ??
+        rows.find((r) => r.source === "manual" && r.provider === provider) ??
+        listed.find((r) => r.provider === provider) ??
         listed[0];
+    } else if (provider) {
+      row =
+        rows.find((r) => r.provider === provider) ??
+        rows.find((r) => r.source === "manual") ??
+        rows[0];
     }
     if (!row) return null;
     return {
@@ -334,7 +342,7 @@ export function batchRateMultiplier(provider: string): number {
  * provider's model, the price the provider's own connector states, the stored
  * price list row, then the free catalog read. A statement without both an input
  * and an output rate is not a text price and is skipped. Without `provider` no
- * connector is asked.
+ * connector is asked and the stored price is found by the model name alone.
  *
  * `rateMultiplier` (cinatra#2578) scales the whole computation for a surface
  * billed off the synchronous card — today only asynchronous batch. Absent ⇒ 1,
@@ -365,9 +373,8 @@ export async function computeLlmCostUsd(params: {
       : undefined;
   const dbPricing = await lookupModelPricingFromDb(
     params.model,
-    stated && params.provider
-      ? { provider: params.provider, hasTextPrice: statedText !== undefined }
-      : undefined,
+    params.provider,
+    stated ? { hasTextPrice: statedText !== undefined } : undefined,
   );
   const pricing: ModelPricing | undefined = dbPricing
     ? {

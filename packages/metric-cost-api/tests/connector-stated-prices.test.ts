@@ -154,6 +154,31 @@ describe("a call is priced from what the model's connector states", () => {
   });
 });
 
+describe("a model that two providers price differently, with no connector statement", () => {
+  it.each(["generate", "batch"])("takes the row of the call's provider for a %s call", async (operation) => {
+    state.rows = [stored("litellm", "9", "other-provider"), stored("litellm", "4")];
+    record({ operation });
+    expect(await recorded(1)).toEqual({ [operation]: "4.00000000" });
+  });
+
+  it("takes a price entered for the call's provider before another provider's price", async () => {
+    state.rows = [stored("manual", "9", "other-provider"), stored("manual", "4")];
+    expect(await computeLlmCostUsd(CALL)).toBe(4);
+  });
+
+  it("goes by name alone when the call's provider has no row, an entered price first", async () => {
+    state.rows = [stored("litellm", "9", "other-spelling")];
+    expect(await computeLlmCostUsd(CALL)).toBe(9);
+    state.rows.push(stored("manual", "7", "other-provider"));
+    expect(await computeLlmCostUsd(CALL)).toBe(7);
+  });
+
+  it("still goes by name alone for a caller that names no provider", async () => {
+    state.rows = [stored("litellm", "9", "other-provider"), stored("litellm", "4")];
+    expect(await computeLlmCostUsd({ ...CALL, provider: undefined })).toBe(9);
+  });
+});
+
 describe("a statement that is absent or malformed leaves the next source in charge", () => {
   const good = { model: MODEL, inputPerMillion: 3, outputPerMillion: 5, asOf: "2026-12-23" };
   it.each<[string, () => unknown]>([
