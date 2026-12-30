@@ -90,7 +90,12 @@ function connector({ name, cinatra, register, extra } = {}) {
 }
 
 const gate = (packageDir, strict = false) => runConformanceGate({ packageDir, sdkRoot: REPO_ROOT, strict });
-const allFindings = (r) => [...(r.blocking ?? []), ...(r.known ?? []), ...(r.advisory ?? [])];
+/** The result of a check that ran to its end: one that failed holds no findings, which is no pass. */
+const ran = (r) => {
+  expect(r.infra, r.message).toBe(false);
+  return r;
+};
+const allFindings = (r) => [...ran(r).blocking, ...r.known, ...r.advisory];
 const borderFindings = (r) => allFindings(r).filter((f) => f.rule.startsWith("border."));
 
 // THE PROMPTING CASE (A4), RETIRED (cinatra#3862 leg 7): a connector that handed
@@ -448,7 +453,7 @@ describe("class 5 — a connector that writes an object through the objects prov
   const RULE = "border.connector-writes-object";
   const CRM = "@cinatra-ai/crm-connector";
   const CRM_FILE = "src/integration/pointer-writer-core.ts";
-  const writes = (r) => r.blocking.filter((f) => f.rule === RULE);
+  const writes = (r) => ran(r).blocking.filter((f) => f.rule === RULE);
 
   // The shape of the retired LinkedIn draft writer: the register file resolves
   // the provider, a leaf file that never names the road writes the draft.

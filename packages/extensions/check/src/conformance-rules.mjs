@@ -1337,7 +1337,8 @@ function unwrapped(ts, node) {
  * file: an assignment to `<const>.typeHint` or `<const>["typeHint"]`, or
  * `Object.assign(<const>, ...)` with any source. A read of the property, a
  * variable in the brackets and a write to another value of the same name do not
- * count. A write through a second name of the object is not read.
+ * count. A write through a second name of the object is not read, and neither is
+ * `Object.defineProperty(<const>, "typeHint", ...)`.
  */
 export function objectWriteLines(rel, text, label = rel) {
   // The parser is loaded only for a file that spells the method.

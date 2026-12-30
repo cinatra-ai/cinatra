@@ -1323,7 +1323,7 @@ as `@cinatra-ai/host:objects-integration`.
   the type, external id and name of an outside system's record, not authored
   content.
 - *What it does not read.* A method name put together at run time; a `typeHint`
-  written through a second name of the request; a write in another package the connector depends on; and an application MCP tool a
+  written through a second name of the request or by `Object.defineProperty`; a write in another package the connector depends on; and an application MCP tool a
   connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
