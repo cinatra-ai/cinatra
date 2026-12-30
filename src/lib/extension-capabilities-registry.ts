@@ -540,7 +540,7 @@ const GATEWAY_MEMBER_RULES = {
   // The gateway's own address and secret key (the Secrets page); admin-gated by the gateway.
   saveNangoConnectionAction: "no-connection-change",
   // An integration holds the provider's client settings, no connection. The
-  // gateway recreates one only while no connection of its key is saved.
+  // gateway updates one that is there and creates a missing one; it removes none.
   ensureNangoIntegration: "no-connection-change",
   ensureNangoConnectorIntegration: "no-connection-change",
 

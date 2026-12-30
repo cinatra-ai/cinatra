@@ -31,9 +31,11 @@ const world = vi.hoisted(() => ({
   gatewayCalls: [] as string[],
   /** The same calls with their arguments. */
   called: [] as unknown[][],
-  /** The connections that each such call reads. */
+  /** All connections that each such call reads. */
   read: [] as unknown[],
   softDeleted: [] as string[],
+  /** What happens elsewhere while the first identity row is removed. */
+  duringRevocation: null as null | (() => void),
   settingsWritten: 0,
   /** What another process has stored by the second reading. */
   savedNext: null as null | Record<string, never[]>,
@@ -65,6 +67,7 @@ vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
   insertNangoConnection: async (row: Record<string, unknown>) => ({ id: "identity-new", ...row, created: true }),
   softDeleteNangoConnection: async (id: string) => {
     world.softDeleted.push(id);
+    world.duringRevocation?.();
   },
 }));
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
@@ -145,14 +148,14 @@ function oauthProviderDouble({ states, only, shows, multiple = false }: { states
   const removes = (member: string, remove: (...args: never[]) => void) => async (...args: unknown[]) => {
     world.gatewayCalls.push(member);
     world.called.push([member, ...args]);
-    world.read.push(savedUnder("chat"));
+    world.read.push({ chat: savedUnder("chat"), googleOAuth: savedUnder("googleOAuth") });
     remove(...(args as never[]));
   };
   const records = (member: string, answer: unknown = undefined) =>
     async (...args: unknown[]) => {
       world.gatewayCalls.push(member);
       world.called.push([member, ...args]);
-      world.read.push(savedUnder("chat"));
+      world.read.push({ chat: savedUnder("chat"), googleOAuth: savedUnder("googleOAuth") });
       return answer;
     };
   return {
@@ -280,6 +283,7 @@ beforeEach(() => {
   world.savedNext = null;
   world.called = [];
   world.read = [];
+  world.duringRevocation = null;
   world.role = "org_admin";
 });
 
@@ -427,6 +431,13 @@ it("a disconnect removes the connection that it was asked about, not the one tha
     // Another process saves one more as soon as the decision has read.
     world.savedNext = { googleOAuth: [...connection("present").googleOAuth, ...connection("later").googleOAuth], chat: [{ connectionId: "c-9", providerConfigKey: PROVIDER.chat }] } as never;
     [world.called, world.softDeleted] = [[], []];
+    // A member changes nothing under a key that holds one connection, whatever this process kept.
+    __resetCapabilityRegistry();
+    registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble({ states: true }) });
+    const [saved, savedNext] = [world.saved, world.savedNext];
+    world.role = "org_member";
+    expect([await outcome(disconnect), world.softDeleted, world.called]).toEqual(["refused", [], []]);
+    [world.role, world.saved, world.savedNext, world.settingsWritten] = ["org_admin", saved, savedNext, 0];
     await disconnect();
     expect(world.softDeleted).toEqual(["identity-present"]);
     expect(world.called).toEqual([["deleteNangoConnection", key, "present"], ["removeNangoConnectionRecord", "googleOAuth", "present", undefined]]);
@@ -446,21 +457,58 @@ it("a refused disconnect of the installation changes nothing, also where no reco
     // The connector that is in use now saved it: it goes, and a person's own stays.
     world.identities[0].connectorPackageId = MADE_UP[1];
     expect([await outcome(clearGoogleOAuthConnection), world.settingsWritten, world.softDeleted]).toEqual(["passed", 2, ["identity-first"]]);
-    expect(world.called[0]).toEqual(["deleteNangoConnection", PROVIDER.googleOAuth, "cinatra-google-oauth"]);
+    expect(world.called).toEqual([
+      ["deleteNangoConnection", PROVIDER.googleOAuth, "cinatra-google-oauth"], ["removeNangoConnectionRecord", "googleOAuth", "cinatra-google-oauth", undefined],
+    ]);
     expect(world.saved.googleOAuth).toEqual(saved);
     [world.called, world.softDeleted, world.settingsWritten] = [[], [], 0];
   }
 });
 
+it("a disconnect of the installation leaves a person's own connection, also under the first id", async () => {
+  arrange("one owner", MADE_UP[0], MADE_UP[1]);
+  const own = { connectionId: "cinatra-google-oauth", providerConfigKey: PROVIDER.googleOAuth, ...MINE };
+  world.saved.googleOAuth = [own];
+  world.identities[1].connectionId = own.connectionId;
+  expect([await outcome(clearGoogleOAuthConnection), world.settingsWritten, world.softDeleted, world.called]).toEqual(["passed", 2, [], []]);
+  expect(world.saved.googleOAuth).toEqual([own]);
+});
+
+it("a disconnect is refused before it changes anything where its connection stands under a key of the service that nobody may change", async () => {
+  for (const [disconnect, owner] of [[clearGoogleOAuthConnection, APP], [() => clearUserGoogleOAuthConnection(ME), MINE]] as const) {
+    // The key "chat" has no active connector, or two; "googleOAuth" has its one.
+    for (const [first, second] of [[["googleOAuth"], []], [["googleOAuth", "chat"], ["chat"]]]) {
+      arrange("two declarers", MADE_UP[0], MADE_UP[1]);
+      world.installed = [[MADE_UP[0], first], [MADE_UP[1], second]].map(([name, connectionKeys]) =>
+        ({ ...connector(name as string), connectorConnectionDeclaration: { connectionKeys } }));
+      // The one before it could go: it stays too, as the disconnect is decided as a whole.
+      const saved = [["g-1", PROVIDER.googleOAuth], [SAVED, PROVIDER.chat]].map(([connectionId, providerConfigKey]) => ({ connectionId, providerConfigKey, ...owner }));
+      world.saved.googleOAuth = [...saved];
+      expect([await outcome(disconnect), world.settingsWritten, world.softDeleted, world.called]).toEqual(["refused", 0, [], []]);
+      expect(world.saved.googleOAuth).toEqual(saved);
+    }
+  }
+});
+
+it("a disconnect that is refused on the way keeps the settings", async () => {
+  arrange("one owner", MADE_UP[0], MADE_UP[1]);
+  world.saved.googleOAuth = [{ connectionId: SAVED, providerConfigKey: PROVIDER.googleOAuth, ...APP }];
+  // A second connector that declares the key is installed after the decision.
+  world.duringRevocation = () => void world.installed.push(connector(MADE_UP[1]));
+  expect([await outcome(clearGoogleOAuthConnection), world.settingsWritten, world.softDeleted, world.called]).toEqual(["refused", 0, ["identity-googleOAuth"], []]);
+});
+
 it("on every road the gateway itself reads what is stored now, not what this process kept", async () => {
   for (const { name, connectors: [first, second], run } of ROADS) {
     arrange("one owner", first, second);
-    const stored = world.saved.chat;
+    const stored = world.saved;
     const gone = [{ connectionId: "gone", providerConfigKey: PROVIDER.chat, ...APP }];
     world.kept = { chat: gone, googleOAuth: gone } as never;
-    world.read = [];
+    [world.read, world.gatewayCalls] = [[], []];
     expect([name, await outcome(() => run(first))]).toEqual([name, "passed"]);
-    expect([name, world.read[0]]).toEqual([name, stored]);
+    expect(world.gatewayCalls.length).toBeGreaterThan(0);
+    // Every call of the road, and the list of every key.
+    expect([name, world.read]).toEqual([name, world.gatewayCalls.map(() => stored)]);
   }
 });
 
@@ -471,11 +519,13 @@ it("a clearing takes out only what is stored now, and leaves what was saved mean
     [[one("c-7", APP), one("later", THEIRS)], [one("later", THEIRS)], ["removeNangoConnectionRecord"]],
   ] as const) {
     arrange("one owner", MADE_UP[0], MADE_UP[1]);
-    [world.kept, world.gatewayCalls] = [{ chat: [one("gone", APP)] } as never, []];
-    world.saved = { chat: [one("c-7", APP)], googleOAuth: [] } as never;
-    world.savedNext = next && ({ chat: next, googleOAuth: [] } as never);
+    // This process kept no connection of the other key: a write from what it kept would lose that one.
+    const googleOAuth = [{ connectionId: "g-1", providerConfigKey: PROVIDER.googleOAuth, ...APP }];
+    [world.kept, world.gatewayCalls] = [{ chat: [one("gone", APP)], googleOAuth: [] } as never, []];
+    world.saved = { chat: [one("c-7", APP)], googleOAuth } as never;
+    world.savedNext = next && ({ chat: next, googleOAuth } as never);
     await gateway.clearNangoConnectionRecords("chat");
-    expect([world.saved.chat, world.gatewayCalls]).toEqual([left, calls]);
+    expect([world.saved, world.gatewayCalls]).toEqual([{ chat: left, googleOAuth }, calls]);
   }
 });
 
