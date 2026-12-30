@@ -77,7 +77,7 @@ vi.mock("../db", () => ({
   db: { transaction: read },
 }));
 
-// red-first-pin: returns after a failed read and warns once with only the run ids
+// red-first-expect: is not a function
 it("returns after a failed read and warns once with only the run ids", async () => {
   const { carryCoOwnersToScheduledRun } =
     await vi.importActual<typeof import("../run-co-owners-store")>("../run-co-owners-store");
