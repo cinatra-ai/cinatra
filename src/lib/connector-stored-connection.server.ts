@@ -8,20 +8,29 @@ import "server-only";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { ConnectorReadiness, ConnectorReadinessContext } from "@/lib/connectors-registry.server";
 
+type Stated = Readonly<Record<string, unknown>>;
+
 /**
- * What the connector states about its connection: in its live install records,
- * else in the manifest that this image was built with.
+ * What the connector states about its connection, in each of its live install
+ * records. A record that holds nothing says either that the connector states
+ * nothing or that its statement was not stored, so the manifest that this image
+ * was built with answers for it, as it does without a record. `null`: neither
+ * knows the connector.
  */
-async function statedConnections(packageId: string): Promise<Readonly<Record<string, unknown>>[]> {
+async function statedConnections(packageId: string): Promise<Stated[] | null> {
   const { readInstalledConnector } = await import("@/lib/static-bundle-lifecycle");
-  const installed = await readInstalledConnector(packageId);
-  if (installed.length > 0) return installed.map((record) => record.connectionDeclaration ?? {});
-  const { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: built } = await import("@/lib/generated/extensions.server");
-  return Object.hasOwn(built, packageId) ? [built[packageId]!] : [];
+  const recorded = (await readInstalledConnector(packageId)).map((record) => record.connectionDeclaration);
+  const stated = recorded.filter((declaration) => declaration !== null);
+  if (stated.length > 0 && stated.length === recorded.length) return stated;
+  const { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: built, STATIC_EXTENSION_MANIFEST: image } = await import(
+    "@/lib/generated/extensions.server"
+  );
+  if (Object.hasOwn(built, packageId)) return [...stated, built[packageId]!];
+  return Object.hasOwn(image, packageId) ? [...stated, {}] : null;
 }
 
 /** The keys under which the connector saves connections. */
-function keysOf(stated: readonly Readonly<Record<string, unknown>>[]): string[] {
+function keysOf(stated: readonly Stated[]): string[] {
   const keys = stated.flatMap(({ connectionKeys }) => (Array.isArray(connectionKeys) ? connectionKeys : []));
   return [...new Set(keys.filter((key): key is string => typeof key === "string" && key.length > 0))];
 }
@@ -39,7 +48,7 @@ export async function readStoredConnectionReadiness(
   { userId }: ConnectorReadinessContext,
 ): Promise<ConnectorReadiness> {
   try {
-    const keys = keysOf(await statedConnections(packageId));
+    const keys = keysOf((await statedConnections(packageId)) ?? []);
     if (keys.length === 0) return UNDECIDED;
     const { readStoredConnectionRecords } = await import("@/lib/connection-use-gate");
     const records = await readStoredConnectionRecords();
@@ -66,12 +75,12 @@ export async function readStoredConnectionReadiness(
  * Whether being installed is all that a start can ask of the connector: core has
  * no check for it, it uses no other connector's connection, it does more than
  * configure a client, and it states no key under which it would save a connection.
- * When any of it cannot be read, the usual check of the connection decides.
+ * When any of it is not known or cannot be read, the usual check of the connection decides.
  */
 export async function savesNoConnection(packageId: string, actor: ActorContext): Promise<boolean> {
   try {
     const stated = await statedConnections(packageId);
-    if (keysOf(stated).length > 0) return false;
+    if (stated === null || keysOf(stated).length > 0) return false;
     if (stated.some((s) => s.consumesConnectionFrom || s.connectionConfigurationOnly)) return false;
     const { hasConnectorReadinessProbe, isConnectorInstalledForActor } = await import("@/lib/connectors-registry.server");
     if (hasConnectorReadinessProbe(packageId)) return false;

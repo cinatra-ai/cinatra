@@ -9,6 +9,8 @@ const stored = vi.hoisted(() => ({
   recordsDown: false,
   /** `undefined`: no install record. */
   installedKeys: undefined as unknown,
+  /** The install record holds no declaration at all. */
+  installedNull: false,
   /** What else the install record states. */
   installedMore: {} as object,
   installDown: false,
@@ -25,6 +27,7 @@ vi.mock("@/lib/static-bundle-lifecycle", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readInstalledConnector: async () => {
     if (stored.installDown) throw new Error("store down");
+    if (stored.installedNull) return [{ connectionDeclaration: null }];
     return stored.installedKeys === undefined ? [] : [{ connectionDeclaration: { connectionKeys: stored.installedKeys, ...stored.installedMore } }];
   },
 }));
@@ -41,7 +44,7 @@ import { ConnectorNotConfiguredError, runConnectorPreflight } from "@/lib/agent-
 import { evaluateAgentRunReadiness } from "@/lib/agent-run-readiness";
 import { resolveConfigurationNeedsForAgents } from "@/lib/configuration-needs.server";
 import { registerConnectorReadinessProbe, resolveConnectorBadgeState } from "@/lib/connectors-registry.server";
-import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS as built } from "@/lib/generated/extensions.server";
+import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS as built, STATIC_EXTENSION_MANIFEST as image } from "@/lib/generated/extensions.server";
 
 const PKG = "@one/mail";
 const host = globalThis as Record<symbol, unknown>;
@@ -50,7 +53,7 @@ const published = host[key] as unknown[] | undefined;
 const descriptor = (packageId: string) => ({ packageId, slug: packageId.split("/")[1], displayName: "Mail", setupSubroute: "setup", mcpPrimitivePrefixes: [] });
 
 beforeEach(() => {
-  Object.assign(stored, { records: undefined, recordsDown: false, installedKeys: ["mail"], installedMore: {}, installDown: false, rows: [] });
+  Object.assign(stored, { records: undefined, recordsDown: false, installedKeys: ["mail"], installedMore: {}, installedNull: false, installDown: false, rows: [] });
   host[key] = [
     ...(published ?? []),
     descriptor(PKG),
@@ -61,6 +64,7 @@ beforeEach(() => {
 afterEach(() => {
   host[key] = published;
   delete built[PKG];
+  delete (image as Record<string, unknown>)[PKG];
   vi.restoreAllMocks();
 });
 
@@ -126,6 +130,20 @@ describe("where the key is stated", () => {
     expect(await met()).toEqual(CONNECTED);
   });
 
+  it("in the manifest of the build when the install record holds nothing", async () => {
+    stored.installedNull = true;
+    built[PKG] = { connectionKeys: ["mail"] };
+    expect(await met()).toEqual(MISSING);
+    stored.records = { mail: [mine] };
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it("not known when the install record holds nothing and the image has no such connector", async () => {
+    stored.installedNull = true;
+    stored.records = { mail: [mine] };
+    expect(await met()).toEqual(UNDECIDED);
+  });
+
   it("in the install record, also against the manifest of the build", async () => {
     built[PKG] = { connectionKeys: ["mail"] };
     stored.installedKeys = [];
@@ -158,6 +176,22 @@ describe("the start of a run that requires it", () => {
     stored.installedKeys = installedKeys;
     stored.rows = rows;
     await expect(start()).rejects.toBeInstanceOf(ConnectorNotConfiguredError);
+  });
+
+  it("needs no saved connection when its record holds nothing and its manifest in the image states nothing", async () => {
+    Object.assign(stored, { installedNull: true, rows: [row] });
+    (image as Record<string, unknown>)[PKG] = { packageName: PKG, kind: "connector" };
+    await expect(start()).resolves.toEqual({ skippedOptional: [] });
+  });
+
+  it.each([
+    ["its record holds nothing, but its manifest in the image states a key", { installedNull: true }, { connectionKeys: ["mail"] }],
+    ["its record holds nothing and the image has no such connector", { installedNull: true }, undefined],
+    ["it has no connector record and the image has no such connector", { installedKeys: undefined }, undefined],
+  ])("still needs a usable connection when %s", async (_name, record, inBuild) => {
+    Object.assign(stored, { rows: [row] }, record);
+    if (inBuild) built[PKG] = inBuild;
+    await expect(start()).rejects.toMatchObject({ packageId: PKG, reason: "no_usable_connection" });
   });
 
   it("is refused by name when what it states cannot be read", async () => {
