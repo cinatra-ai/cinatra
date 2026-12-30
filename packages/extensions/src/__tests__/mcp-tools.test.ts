@@ -74,7 +74,7 @@ const installBatchMock = vi.fn(async () => ({
   alreadyInstalled: [],
   batchId: null,
 }));
-// What an install did not bring along has its own test (mcp-install-rollback-report.test.ts).
+// What an install did not bring along has its own test (not-installed-dependencies.test.ts).
 vi.mock("../not-installed-dependencies", () => ({ readNotInstalledDependencies: async () => ({}) }));
 vi.mock("@/lib/extension-install-batch", () => ({
   installExtensionWithDependencies: (...a: unknown[]) =>

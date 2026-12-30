@@ -117,6 +117,11 @@ describe("cinatra#7014: the answer of extensions_install names what was not inst
     expect(installBatchMock.mock.invocationCallOrder[0]!).toBeLessThan(notInstalledMock.mock.invocationCallOrder[0]!);
   });
 
+  it("looks on the platform for a caller without an organization", async () => {
+    await createExtensionsPrimitiveHandlers().extensions_install(input, actor);
+    expect(notInstalledMock.mock.calls).toEqual([["@example-org/root", { ownerLevel: "platform", ownerId: null, organizationId: null }]]);
+  });
+
   it("does not look after an install that did not happen", async () => {
     installBatchMock.mockRejectedValueOnce(Object.assign(new Error("requires a host rebuild"), { code: "REQUIRES_REBUILD" }));
     expect(await createExtensionsPrimitiveHandlers().extensions_install(input, actor)).toMatchObject({ success: false });

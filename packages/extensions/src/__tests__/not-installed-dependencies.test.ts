@@ -79,11 +79,24 @@ describe("readNotInstalledDependencies", () => {
     expect(answer.notInstalledDependencies?.map((dependency) => dependency.packageName)).toEqual(["@acme/own-connector"]);
   });
 
+  it("counts an agent for a workspace install where such an agent is installed: in the installer's organization", async () => {
+    const agents = ["own", "foreign", "platform"].map((name) => ({ ...edge(`@acme/${name}-agent`, "runtime", "optional"), kind: "agent" }));
+    const untold = { ...edge("@acme/untold", "runtime", "optional"), kind: undefined };
+    install(ROOT, { ...WORKSPACE, dependencies: [...agents, untold, edge("@acme/own-connector", "runtime", "optional")] });
+    install("@acme/own-agent");
+    install("@acme/untold");
+    install("@acme/foreign-agent", { organizationId: "org-b" });
+    install("@acme/platform-agent", PLATFORM);
+    install("@acme/own-connector");
+    const answer = await readNotInstalledDependencies(ROOT, WORKSPACE, "org-a");
+    expect(answer.notInstalledDependencies?.map((dependency) => dependency.packageName)).toEqual(["@acme/foreign-agent", "@acme/own-connector"]);
+  });
+
   it("reads the installation that was made, whatever other one of the package stands beside it", async () => {
     // Each has one peer named after it; the rows come in both orders.
     const made = { platform: PLATFORM, workspace: WORKSPACE, organization: ORG_A };
     const all = [
-      ...Object.entries(made).map(([name, anchor]) => ({ name, more: { ...anchor } as Record<string, unknown> })),
+      ...Object.entries(made).map(([name, anchor]) => ({ name, more: { ...anchor, status: name === "platform" ? "locked" : "active" } as Record<string, unknown> })),
       { name: "foreign", more: { organizationId: "org-b" } },
       { name: "second-version", more: { ...WORKSPACE, isDefault: false } },
       { name: "archived", more: { ...WORKSPACE, status: "archived" } },

@@ -24,7 +24,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   },
   extensions_install: {
     description:
-      "Install an extension package by name and version. Admin-only. Dispatches through the extensionRegistry to the appropriate type handler. The answer's notInstalledDependencies lists the optional and peer dependencies of the package that are not installed; an install never brings those.",
+      "Install an extension package by name and version. Admin-only. Dispatches through the extensionRegistry to the appropriate type handler. The answer's notInstalledDependencies lists the optional and peer dependencies of the package that are not installed; an install never brings those. dependenciesNotRead in its place says that nobody could look, not that nothing is missing.",
     inputSchema: schemas.extensionsInstallSchema,
     annotations: { title: "Install an extension", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },

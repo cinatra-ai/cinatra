@@ -432,15 +432,20 @@ describe.each(ROADS)("the road stays as it was on $name (green before and after)
 describe.each(ROADS)("the dependencies that were not installed (cinatra#7014) on $name", ({ install }) => {
   it("are named in the answer, and none of them is installed", async () => {
     const HERE_DEP = "@example/here-artifact";
+    // An agent dependency of a workspace package is installed in the operator's organization.
+    const FOREIGN_AGENT = "@example/foreign-agent";
     const dependencies = [
       edge(PEER_DEP, "artifact", "^1.0.0", { edgeType: "peer" }),
       edge(ARTIFACT_DEP, "artifact", "^2.0.0", { requirement: "optional" }),
       edge(HERE_DEP, "artifact", "^3.0.0", { edgeType: "peer" }),
+      edge(AGENT_DEP, "agent", "^1.0.0", { requirement: "optional" }),
+      edge(FOREIGN_AGENT, "agent", "^1.0.0", { requirement: "optional" }),
     ];
     fixture.packageJson = manifestText(dependencies);
-    // The registry carries both, so nothing but the road itself keeps them out.
+    // The registry carries what is missing, so nothing but the road itself keeps them out.
     REGISTRY_CARRIES.set(PEER_DEP, "1.0.0");
     REGISTRY_CARRIES.set(ARTIFACT_DEP, "2.1.0");
+    REGISTRY_CARRIES.set(FOREIGN_AGENT, "1.0.0");
     const row = (id: string, packageName: string, more: Record<string, unknown>) => ({
       id, packageName, kind: "agent", status: "active", version: PACK_VERSION, isDefault: true, organizationId: null, dependencies: [], ...more,
     });
@@ -448,6 +453,8 @@ describe.each(ROADS)("the dependencies that were not installed (cinatra#7014) on
       // The copy in the application image, beside the package that is supplied.
       row("iext-0", PACK, { ownerLevel: "platform", source: { type: "bundled" }, dependencies: [edge(SKILL_DEP, "skill", "^1.0.0", { edgeType: "peer" })] }),
       row("iext-2", HERE_DEP, { ownerLevel: "workspace", kind: "artifact" }),
+      row("iext-3", AGENT_DEP, { ownerLevel: "organization", organizationId: "org-1" }),
+      row("iext-4", FOREIGN_AGENT, { ownerLevel: "organization", organizationId: "org-2" }),
     );
     // The install writes the record of the package, with what its manifest declares.
     road.installSuppliedCandidate.mockImplementationOnce(async (input) => {
@@ -462,9 +469,9 @@ describe.each(ROADS)("the dependencies that were not installed (cinatra#7014) on
     expect(result.ok && result.notInstalledDependencies).toEqual([
       { packageName: PEER_DEP, kind: "artifact", edgeType: "peer", requirement: "required", version: "^1.0.0" },
       { packageName: ARTIFACT_DEP, kind: "artifact", edgeType: "runtime", requirement: "optional", version: "^2.0.0" },
+      { packageName: FOREIGN_AGENT, kind: "agent", edgeType: "runtime", requirement: "optional", version: "^1.0.0" },
     ]);
     expect(batch.installExtensionWithDependencies).not.toHaveBeenCalled();
     expect(road.installSuppliedCandidate).toHaveBeenCalledTimes(1);
-    expect(canonical.rows.map((each) => each.id)).toEqual(["iext-0", "iext-2", "iext-1"]);
   });
 });

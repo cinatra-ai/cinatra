@@ -39,6 +39,7 @@ vi.mock("@/lib/supplied-package-install", () => road);
 
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: vi.fn(async () => [...state.rows]),
+  readInstalledExtensionsByPackageNames: vi.fn(async () => new Map()),
   readInstalledExtensionByIdentity: vi.fn(async () => state.rows[0] ?? null),
 }));
 const access = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn(async () => undefined) }));
@@ -84,6 +85,7 @@ const installed = (over: Record<string, unknown> = {}): Row => ({
   ownerId: "workspace",
   organizationId: null,
   source: { type: "local", path: "old.tgz", contentDigest: OLD },
+  dependencies: [],
   ...over,
 });
 const upload = (
@@ -188,6 +190,16 @@ describe("the replacement", () => {
       rowOwnership: { ownerLevel: "workspace", organizationId: null },
     });
     expect(access.setExtensionInstallAccess).not.toHaveBeenCalled();
+  });
+
+  it("names what was not installed from the replaced installation, not from the scope on the screen (cinatra#7014)", async () => {
+    const peer = { packageName: "@acme/peer-connector", kind: "connector", edgeType: "peer", requirement: "required", versionConstraint: { kind: "semver-range", range: "^1.0.0" } };
+    state.rows = [installed({ dependencies: [peer] })];
+    expect(await upload(yes, "organization")).toMatchObject({
+      ok: true,
+      replacedVersion: "1.0.0",
+      notInstalledDependencies: [{ packageName: "@acme/peer-connector", kind: "connector", edgeType: "peer", requirement: "required", version: "^1.0.0" }],
+    });
   });
 
   // red-first-expect: expected true to be false
