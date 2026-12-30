@@ -78,20 +78,47 @@ describe.each(ROUTES)("$name", ({ route, done, answers, otherwise }) => {
     expect(await answerOf(route)).toStrictEqual({ status: 200, body: answers });
   });
 
-  it("answers a refusal with the error text and the status only", async () => {
-    result = { status: 401, body: { ...more, error: "Not today." } };
-    expect(await answerOf(route)).toStrictEqual({ status: 401, body: { error: "Not today." } });
-  });
+  // Each status that the gateway can name, and the one a refusal is answered with.
+  const STATUSES: [status: number | undefined, isError: boolean, refusedWith: number][] = [
+    [undefined, false, 400], [200, false, 400], [201, false, 400],
+    [302, true, 400], [400, true, 400], [401, true, 401], [409, true, 409], [500, true, 500], [503, true, 503], [599, true, 599], [600, true, 400],
+  ];
+  // Each error text that the body can hold, and the one that is answered.
+  const TEXTS: [what: string, body: object, text: string][] = [
+    ["there", { error: "Not today." }, "Not today."],
+    ["empty", { error: "" }, otherwise],
+    ["blank", { error: " \n\t" }, otherwise],
+    ["missing", {}, otherwise],
+    ["no text", { error: more.connection }, otherwise],
+    ["null", { error: null }, otherwise],
+  ];
+  // The field of a success, and what is none.
+  const FIELDS: [what: string, body: object, isDone: boolean][] = [
+    ["there", done, true],
+    ["missing", {}, false],
+    ["another value", Object.fromEntries(Object.keys(done).map((name) => [name, more.connection])), false],
+    ["empty", Object.fromEntries(Object.keys(done).map((name) => [name, ""])), false],
+    ["blank", Object.fromEntries(Object.keys(done).map((name) => [name, " "])), false],
+  ];
 
-  it("answers a refusal that has no text, or something else in its place, with a text of its own", async () => {
-    for (const error of [undefined, more.connection]) {
-      result = { body: { ...more, error } };
-      expect(await answerOf(route)).toStrictEqual({ status: 400, body: { error: otherwise } });
+  it.each(STATUSES)("reads the status first: %s, whatever the body holds", async (status, isError, refusedWith) => {
+    for (const [text, error, answered] of TEXTS) {
+      for (const [field, success, isDone] of FIELDS) {
+        result = { ...(status !== undefined && { status }), body: { ...more, ...error, ...success } };
+        const answer = isDone && !isError ? { status: 200, body: answers } : { status: refusedWith, body: { error: answered } };
+        expect({ text, field, ...(await answerOf(route)) }).toStrictEqual({ text, field, ...answer });
+      }
     }
   });
 });
 
 describe("the save answers with the connection's id only", () => {
+  it("registers nothing where the status is an error, also when the body says that it is saved", async () => {
+    result = { status: 500, body: { ...more, success: true } };
+    expect(await answerOf(save)).toStrictEqual({ status: 500, body: { error: "Unable to save the connection." } });
+    expect(registered.ids).toEqual([]);
+  });
+
   it("takes the id that the gateway names, and registers the connection under it", async () => {
     result = { body: { success: true, connection: { ...more.connection, connectionId: "c-2" } } };
     expect(await answerOf(save)).toStrictEqual({ status: 200, body: { success: true, connectionId: "c-2" } });

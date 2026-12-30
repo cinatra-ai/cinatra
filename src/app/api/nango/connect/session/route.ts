@@ -125,7 +125,6 @@ export async function POST(request: Request) {
     );
   }
   const { sessionToken } = result.body;
-  return typeof sessionToken === "string"
-    ? NextResponse.json({ sessionToken })
-    : NextResponse.json(...gatewayRefusal(result, "Unable to start the connection flow."));
+  const started = typeof sessionToken === "string" && sessionToken.trim() !== "";
+  return gatewayRefusal(result, started, "Unable to start the connection flow.") ?? NextResponse.json({ sessionToken });
 }

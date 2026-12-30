@@ -17,7 +17,5 @@ export async function POST(request: Request) {
     );
   }
   const result = await nango.handleNangoWebhookRequest(request);
-  return result.body.ok === true
-    ? NextResponse.json({ ok: true })
-    : NextResponse.json(...gatewayRefusal(result, "The callback was not processed."));
+  return gatewayRefusal(result, result.body.ok === true, "The callback was not processed.") ?? NextResponse.json({ ok: true });
 }

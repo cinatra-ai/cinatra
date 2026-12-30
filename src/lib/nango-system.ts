@@ -54,11 +54,16 @@ export function getNangoSystem(): NangoSystemSurface | null {
 }
 
 /**
- * What a route answers when the gateway did not do what was asked: the error text and the status. A route
- * names each field that it answers and never passes on the body it got from the gateway.
+ * What a route answers when the gateway did not do what was asked, or null when it did: `done` says whether
+ * the body holds the field of a success, and the status goes before it. The answer is the error text, or
+ * `otherwise` where there is none to read, and the status, or 400 where it names no error. A route names each
+ * field that it answers and never passes on the body it got from the gateway.
  */
-export const gatewayRefusal = ({ body, status }: NangoRouteResult, otherwise: string) =>
-  [{ error: typeof body.error === "string" ? body.error : otherwise }, { status: status && status >= 400 ? status : 400 }] as const;
+export function gatewayRefusal({ body, status = 200 }: NangoRouteResult, done: boolean, otherwise: string): Response | null {
+  if (done && status >= 200 && status < 300) return null;
+  const error = typeof body.error === "string" && body.error.trim() ? body.error : otherwise;
+  return Response.json({ error }, { status: status >= 400 && status < 600 ? status : 400 });
+}
 
 /** Fail-loud default for a systemExtension: every host path except the pinned
  * pre-activation boot read requires the surface. */

@@ -94,7 +94,8 @@ export async function POST(request: Request) {
     userId: session.user.id,
   });
 
-  if (result.body.success !== true) return NextResponse.json(...gatewayRefusal(result, "Unable to save the connection."));
+  const refusal = gatewayRefusal(result, result.body.success === true, "Unable to save the connection.");
+  if (refusal) return refusal;
 
   // Identity-seam insert (cinatra#952 W2, step A2): a successfully saved
   // connection gets its `nango_connection` identity row (owner = the
