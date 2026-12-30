@@ -35,7 +35,7 @@ platform secrets in the platform DB).
 | `cinatra-redis` | `redis` (default) | `redis:8-alpine@sha256:9d317178…` | cache | discard-recreate |
 | `cinatra-verdaccio-storage` | `verdaccio` (default) | `verdaccio/verdaccio:6@sha256:bcd0dc5f…` | package-storage | discard-recreate (re-publish repopulates) |
 | `cinatra-neo4j-data` | `neo4j` (default) | `neo4j:2026.05-community@sha256:6c162e24…` | canonical-data | in-place store-format (one-way; dump first) |
-| — (no volume) | `graphiti` (default) | BUILT — `docker/graphiti/Dockerfile` (upstream `425bf248` + graphiti-core `0.29.3`) | derived-index | rebuild (state lives in Neo4j) |
+| — (no volume) | `graphiti` (default) | BUILT — `docker/graphiti/Dockerfile` (upstream `425bf248` + graphiti-core `0.32.1`) | derived-index | rebuild (state lives in Neo4j) |
 | — (no volume) | `kg-embedder` (default) | BUILT — `docker/kg-embedder/Dockerfile` (bge-small-en-v1.5, baked) | stateless | rebuild |
 | `cinatra-wordpress-db` | `wordpress-db` (wordpress) | `mariadb:11.4` | canonical-data | in-place store-format (sequential majors) |
 | `cinatra-wordpress` | `wordpress` (wordpress) | `cinatra-wordpress-dev:6.9-php8.3` | object-store (uploads/plugins tree) | app-managed boot migration |
