@@ -581,11 +581,12 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-  /** The host answers every action like this; returns the called addresses. */
-  function answerWith(body: object, status = 200) {
+  /** The host answers every action like this; returns the called addresses, and adds what was sent to `sent`. */
+  function answerWith(body: object, status = 200, sent: unknown[] = []) {
     const urls: string[] = [];
-    const fetchMock = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       urls.push(String(url));
+      sent.push(JSON.parse(String(init?.body)));
       return new Response(JSON.stringify(body), { status });
     });
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
@@ -602,21 +603,30 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     await mount(connected);
     expect(container.querySelectorAll('[data-testid="connection-actions"]')).toHaveLength(1);
     expect(drawn()).toEqual(buttons);
-    expect(rowOfButtons().className).toContain("justify-end");
+    // As drawn: 8px between the buttons, and the narrower space beside an icon that stands first.
+    expect(rowOfButtons().classList).toContain("justify-end");
+    expect(rowOfButtons().classList).toContain("gap-2");
+    const icons = [...rowOfButtons().querySelectorAll("button svg")];
+    expect(icons.map((icon) => icon.getAttribute("data-icon"))).toEqual(buttons.map(() => "inline-start"));
     // No other action stands on the page: every button beside the tabs is one of the row.
     const names = [...container.querySelectorAll('button:not([role="tab"])')].map((button) => button.textContent?.trim());
     expect(names).toEqual(buttons.map(([name]) => name));
   });
 
-  // Catches: a state that stays, or a Save that runs another action than Connect.
-  it("after a connect it draws Disconnect and Save, and Save saves again", async () => {
-    const urls = answerWith({ result: { banner: "saved" } });
+  // Catches: a state that stays, a Save that runs another action than Connect, or one that sends the earlier values.
+  it("after a connect it draws Disconnect and Save, and Save sends the changed values", async () => {
+    const sent: unknown[] = [];
+    const urls = answerWith({ result: { banner: "saved" } }, 200, sent);
     await mount(false);
+    const key = container.querySelector<HTMLInputElement>('input[name="apiKey"]')!;
+    key.value = "first";
     await press("connector-connect");
     expect(drawn()).toEqual(CONNECTED);
+    key.value = "second";
     await press("connector-connect");
     expect(drawn()).toEqual(CONNECTED);
     expect(urls.filter((url) => url.includes("/api/extensions/i9/actions/saveConnection"))).toHaveLength(2);
+    expect(sent).toEqual([expect.objectContaining({ apiKey: "first" }), expect.objectContaining({ apiKey: "second" })]);
   });
 
   const FAILURES: Array<[string, object, number]> = [

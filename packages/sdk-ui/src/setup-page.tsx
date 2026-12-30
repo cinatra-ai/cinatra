@@ -183,8 +183,8 @@ type InputNode = SetupPageFieldNode | SetupPageSecretFieldNode;
 /**
  * The field nodes, the tab ids of each tabs group, the status card that the role
  * buttons of each `columns` read, the actions of each card (its check action and
- * the Connect and Disconnect buttons that read it), the cards that a Disconnect
- * button reads, and the press of a button.
+ * the Connect and Disconnect buttons that read it), the cards that can be saved
+ * again, and the press of a button.
  */
 function readPage(page: SetupPageNode) {
   const inputs: InputNode[] = [];
@@ -214,12 +214,14 @@ function readPage(page: SetupPageNode) {
     columns ? cards.get(columns) : cards.size === 1 ? [...cards.values()][0] : undefined;
   const actions = new Map<SetupPageStatusCardNode, string[]>();
   for (const card of cards.values()) actions.set(card, card.props.checkActionId ? [card.props.checkActionId] : []);
-  const disconnectable = new Set<SetupPageStatusCardNode>();
+  const counts = new Map<SetupPageStatusCardNode, { connect: number; disconnect: number }>();
   for (const { actionId, role, columns } of roles) {
     const card = cardFor(columns);
     if (!card) continue;
     actions.get(card)?.push(actionId);
-    if (role === "disconnect") disconnectable.add(card);
+    const count = counts.get(card) ?? { connect: 0, disconnect: 0 };
+    count[role] += 1;
+    counts.set(card, count);
   }
   const actionsOf = (card: SetupPageStatusCardNode | undefined): readonly string[] =>
     (card && actions.get(card)) ?? [];
@@ -234,7 +236,12 @@ function readPage(page: SetupPageNode) {
       check: all.some((card) => card.props.checkActionId === actionId),
     };
   };
-  return { inputs, groups, cardFor, actionsOf, disconnectable, press };
+  /** True for a card with a Disconnect button and exactly one Connect button, wherever they stand. */
+  const savesAgain = (card: SetupPageStatusCardNode): boolean => {
+    const count = counts.get(card);
+    return count?.connect === 1 && count.disconnect > 0;
+  };
+  return { inputs, groups, cardFor, actionsOf, savesAgain, press };
 }
 
 /** A value the person typed or chose, and the kind of field it was given to. */
@@ -298,7 +305,7 @@ type Draw = {
   press: ReturnType<typeof readPage>["press"];
   cardFor: ReturnType<typeof readPage>["cardFor"];
   actionsOf: ReturnType<typeof readPage>["actionsOf"];
-  disconnectable: ReturnType<typeof readPage>["disconnectable"];
+  savesAgain: ReturnType<typeof readPage>["savesAgain"];
   shownTabOf: (node: SetupPageTabsNode) => string;
   showTab: (node: SetupPageTabsNode, id: string) => void;
   isConfirming: (node: SetupPageActionButtonNode) => boolean;
@@ -407,17 +414,18 @@ type RoleButtonProps = {
 };
 
 /**
- * On a connected card that a Disconnect button reads too, wherever that button
- * stands, the connect action saves the fields again: Save, with the disk.
+ * On a connected card that a Disconnect button reads too, the one connect action
+ * saves the fields again: Save, with the disk. Where a card has several connect
+ * actions, each keeps its own label, so no two of them read the same.
  */
 function ConnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
-  const saves = card?.props.status === "connected" && draw.disconnectable.has(card);
+  const saves = card?.props.status === "connected" && draw.savesAgain(card);
   const press = draw.press(actionId, card);
   const held = useRuns(() => isHeld(draw.pageKey, press));
   return (
     <Button type="button" disabled={held} onClick={() => void draw.run(press)}>
-      {saves ? <SaveIcon /> : <PlugConnected />}
+      {saves ? <SaveIcon data-icon="inline-start" /> : <PlugConnected data-icon="inline-start" />}
       {saves ? "Save" : label}
     </Button>
   );
@@ -438,7 +446,7 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
     <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
       <AlertDialogTrigger asChild>
         <Button type="button" variant="destructive" disabled={held}>
-          <Unplug />
+          <Unplug data-icon="inline-start" />
           {label}
         </Button>
       </AlertDialogTrigger>
@@ -639,7 +647,7 @@ function NodeList({
               return <ActionButton key={nth(`action:${node.props.actionId}`)} node={node} draw={draw} />;
             }
             return node === roles[0] && disconnects.length + connects.length > 0 ? (
-              <div key="connection-actions" className="flex flex-wrap justify-end gap-2.5 pt-2">
+              <div key="connection-actions" className="flex flex-wrap justify-end gap-2 pt-2">
                 {disconnects.map((button, i) => (
                   <DisconnectButton key={`disconnect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
                 ))}
@@ -664,7 +672,7 @@ function NodeList({
 function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
   const idPrefix = useId();
   const layout = useMemo(() => readPage(page), [page]);
-  const { inputs, cardFor, actionsOf, disconnectable, press } = layout;
+  const { inputs, cardFor, actionsOf, savesAgain, press } = layout;
   const [kept, setKept] = useState(() => keptFor(page, layout));
   if (kept.page !== page) setKept(keptFor(page, layout, kept));
   // Holds every field of the page, also those of the tabs that are not shown.
@@ -705,7 +713,7 @@ function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
     press,
     cardFor,
     actionsOf,
-    disconnectable,
+    savesAgain,
     shownTabOf: (node) =>
       node.children.find((tab) => kept.shownTabs.includes(tab.props.id))?.props.id ?? node.children[0].props.id,
     showTab: (node, id) =>

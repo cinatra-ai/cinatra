@@ -147,7 +147,10 @@ describe("SetupPage draws every component and field kind", () => {
     const buttons = within(row).getAllByRole("button");
     expect(buttons.map((b) => b.textContent)).toEqual(drawn.map(([name]) => name));
     buttons.forEach((b, i) => expect(b.querySelector("svg")!.classList).toContain(drawn[i][1]));
-    expect(row.className).toContain("justify-end");
+    // As drawn: 8px between the buttons, and the narrower space beside an icon that stands first.
+    expect(row.classList).toContain("justify-end");
+    expect(row.classList).toContain("gap-2");
+    buttons.forEach((b) => expect(b.querySelector("svg")!.getAttribute("data-icon")).toBe("inline-start"));
   });
 
   it("keeps the secret field masked and empty", () => {
@@ -297,6 +300,7 @@ describe("SetupPage Connect and Disconnect", () => {
   const pageWith = (...children: object[]) =>
     ({ component: "page", props: { title: "Made-up" }, children }) as unknown as SetupPageNode;
   const actions = () => screen.getAllByRole("button").map((b) => b.textContent).filter((name) => name !== "Check");
+
   // Catches: Save decided by the list a button stands in, not by its card.
   it.each([
     ["Connect outside the columns", (status: Status) => pageWith(
@@ -312,6 +316,28 @@ describe("SetupPage Connect and Disconnect", () => {
     expect(actions()).toEqual(connected);
     rerender(<SetupPage page={of("disconnected")} pageKey="a" onRunAction={ok()} />);
     expect(actions()).toEqual(["Connect"]);
+  });
+
+  // Catches: two buttons named Save that run different actions, also when they stand apart.
+  it.each([
+    ["in one place", (...buttons: object[]) => pageWith({ component: "columns", children: [...buttons, cardOf("connected", "probe")] })],
+    ["in two places", (first: object, ...others: object[]) => pageWith(
+      first,
+      { component: "columns", children: [...others, cardOf("connected", "probe")] },
+    )],
+  ] as Array<[string, (...buttons: object[]) => SetupPageNode]>)("keeps the label of each connect action when a connected card has two %s", async (_where, of) => {
+    const onRunAction = ok();
+    render(<SetupPage
+      page={of(roleButton("connect", "key", "Connect with a key"), roleButton("connect", "login", "Connect with a login"), roleButton("disconnect", "a", "Disconnect"))}
+      pageKey="a"
+      onRunAction={onRunAction}
+    />);
+    expect(actions().sort()).toEqual(["Connect with a key", "Connect with a login", "Disconnect"]);
+    for (const name of ["Connect with a key", "Connect with a login"]) {
+      expect(button(name).querySelector("svg")!.classList).toContain("lucide-plug-connected");
+    }
+    await click(button("Connect with a login"));
+    expect(onRunAction).toHaveBeenLastCalledWith("connect-login", expect.anything());
   });
 
   // Catches: Save on a card because another card has a Disconnect.

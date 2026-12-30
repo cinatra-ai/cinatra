@@ -845,7 +845,7 @@ function ConnectionActionsRow({
   const connect = actions.find((a) => a.role === "connect");
   const disconnect = actions.find((a) => a.role === "disconnect");
   return (
-    <div data-testid="connection-actions" className="flex flex-wrap justify-end gap-2.5 pt-2">
+    <div data-testid="connection-actions" className="flex flex-wrap justify-end gap-2 pt-2">
       {disconnect && connected ? (
         <DisconnectButton
           field={disconnect}
@@ -895,7 +895,7 @@ function ConnectButton({
   }, [installId, field.actionId, onConnected, onActionResult]);
   return (
     <Button type="button" data-testid="connector-connect" onClick={run} disabled={pending}>
-      {saves ? <SaveIcon /> : <PlugConnected />}
+      {saves ? <SaveIcon data-icon="inline-start" /> : <PlugConnected data-icon="inline-start" />}
       {saves ? "Save" : field.label}
     </Button>
   );
@@ -943,7 +943,7 @@ function DisconnectButton({
           variant="destructive"
           data-testid="connector-disconnect"
         >
-          <Unplug />
+          <Unplug data-icon="inline-start" />
           {field.label}
         </Button>
       </AlertDialogTrigger>
