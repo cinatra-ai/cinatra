@@ -2961,6 +2961,10 @@ function readerIsAdmitted(reader: ThreadReader, row: Record<string, unknown>): b
   });
 }
 
+/** Under one id, a chat with another owner, team or creation time is another chat. */
+const isSameChat = (one: AssistantThread, other: AssistantThread) =>
+  one.ownerUserId === other.ownerUserId && one.teamId === other.teamId && one.createdAt === other.createdAt;
+
 /**
  * Reconstruct the full /chat thread payload for a thread from the STRUCTURED
  * store (cinatra#1037 P5.6 PR2 CUTOVER) — the authoritative read source
@@ -2978,8 +2982,9 @@ function readerIsAdmitted(reader: ThreadReader, row: Record<string, unknown>): b
  * With a `reader`, the rule is asked first about the thread's row alone: for a
  * thread it does not admit then, no content is read. It is asked again about the
  * very row this snapshot holds, so there is no moment between the permission and
- * the content; content read for a thread that changed meanwhile is dropped there
- * and given to nobody (cinatra#7807).
+ * the content. That row must also be the same chat as the first one: content read
+ * for a thread that changed meanwhile is dropped there and given to nobody
+ * (cinatra#7807).
  */
 export function reconstructThreadPayload(
   threadId: string,
@@ -2988,9 +2993,11 @@ export function reconstructThreadPayload(
   ensurePostgresSchema();
   const schema = schemaIdent();
   const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
+  let judged: AssistantThread | undefined;
   if (reader) {
     const row = readAssistantThreadRow(schema, threadId, reader);
     if (!row || !readerIsAdmitted(reader, row)) return null;
+    judged = mapAssistantThreadRow(row);
   }
   const [, threadRes, turnsRes, pauseRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
@@ -3081,6 +3088,7 @@ export function reconstructThreadPayload(
   const threadRow = threadRes?.rows?.[0] as Record<string, unknown> | undefined;
   if (!threadRow) return null;
   const thread = mapAssistantThreadRow(threadRow);
+  if (judged && !isSameChat(judged, thread)) return null;
   if (reader && !readerIsAdmitted(reader, threadRow)) return null;
   const scalars = toContentOrNull(threadRow.scalars);
   const turns = (turnsRes?.rows ?? []).map((r) => mapAssistantTurnRow(r as Record<string, unknown>));

@@ -163,10 +163,21 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const { upsertChatThreadInDatabase } = await import("@/lib/database");
     const at = "2026-01-01T00:00:00.000Z";
     upsertChatThreadInDatabase(
-      { id, title, createdAt: at, updatedAt: at, messages: [{ id: `m-${id}`, role: "user", content: title, createdAt: at }], ...owned },
+      { id, title, createdAt: at, updatedAt: at, messages: [{ id: `m-${id}`, role: "user", content: `${title} message`, createdAt: at }], ...owned },
       { assistantMirrorOrgId: org },
     );
   }
+
+  let writeNow: (id: string, title: string, owned: Owned) => void;
+  beforeAll(async () => {
+    const { upsertChatThreadInDatabase } = await import("@/lib/database");
+    const at = "2026-01-01T00:00:00.000Z";
+    writeNow = (id, title, owned) =>
+      upsertChatThreadInDatabase(
+        { id, title, createdAt: at, updatedAt: at, messages: [{ id: `m-${id}`, role: "user", content: `${title} message`, createdAt: at }], ...owned },
+        { assistantMirrorOrgId: org },
+      );
+  });
 
   /** Takes the way and gives its whole answer back, with the id of the chat taken out. */
   async function take(way: Way, id: string, person: Person): Promise<string> {
@@ -203,7 +214,8 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     signIn(person);
     between.sent.length = 0;
     const answer = await take(way, id, person);
-    if (allowed) return expect(answer).toContain("original");
+    // The read of one chat answers with its messages, the other ways with its title.
+    if (allowed) return expect(answer).toContain(way === "page" || way === "widget" ? "original message" : "original");
     // A way that reads one chat by its id reads no message of a chat it refuses.
     if (way === "page" || way === "widget" || way === "name in the page") {
       expect(between.sent.filter((text) => /SELECT[^;]*\bcontent\b[^;]*"assistant_turns"/i.test(text))).toEqual([]);
@@ -256,7 +268,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       });
       upsertChatThreadInDatabase(
         { id, title: then.title, createdAt: at, updatedAt: at, ...then.owned,
-          messages: [{ id: `m-${id}`, role: "user", content: then.title, createdAt: at }] },
+          messages: [{ id: `m-${id}`, role: "user", content: `${then.title} message`, createdAt: at }] },
         { assistantMirrorOrgId: org },
       );
     };
@@ -283,6 +295,36 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     } finally {
       between.meanwhile = null;
     }
+  });
+
+  // A widget reads only the person's own chat, so no other chat it may read can take the place.
+  const byId = (["page", "name in the page"] as const).flatMap((way) =>
+    (["personal", "team"] as const).map((chat) => ({ way, chat })),
+  );
+  it.each(byId)("$way / $chat: another chat the reader may read takes its place between the two reads", async ({ way, chat }) => {
+    const reader: Person = chat === "personal" ? "owner" : "member";
+    const { id } = await prepare({ way, chat, change: changes[0], reader, count: 2 });
+    // The other one under the same id: a team chat for a personal one, the reader's own for a team chat.
+    const other: Owned = chat === "personal" ? { teamId: team } : { ownerUserId: idOf(reader) };
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    between.calls = 0;
+    between.at = 2;
+    between.meanwhile = () => {
+      runPostgresQueriesSync({
+        connectionString: DB_URL,
+        queries: [{ text: `DELETE FROM "${schema}".assistant_threads WHERE id = $1`, values: [id] }],
+      });
+      writeNow(id, "replacement", other);
+    };
+    try {
+      expect(await take(way, id, reader)).not.toContain("replacement");
+      expect(between.meanwhile).toBeNull();
+    } finally {
+      between.meanwhile = null;
+    }
+    // Read from the start, the chat that is there now is the reader's to read.
+    between.at = 0;
+    expect(await take(way, id, reader)).toContain("replacement");
   });
 
   it("the profile leaves out a chat that was saved first without a team and then with one", async () => {
@@ -340,7 +382,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       await onTeam();
       const id = randomUUID();
       await write(id, "original", ownedBy("team"));
-      expect((await read(id))?.messages).toEqual([{ role: "user", content: "original" }]);
+      expect((await read(id))?.messages).toEqual([{ role: "user", content: "original message" }]);
       const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
       between.calls = 0;
       between.at = call;
