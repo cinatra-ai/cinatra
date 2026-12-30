@@ -662,6 +662,27 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
       expect([await store.storedEnd(runId, "done"), await store.storedEnd(runId, "stopped")]).toEqual(["stopped", "stopped"]);
     });
 
+  it("tells the readers of a conversation which of its answers somebody stopped", async () => {
+    const { listAssistantTurns } = await import("@/lib/assistant-thread-store");
+    const threadId = await conversation();
+    const say = async (reason: "done" | "stopped" | "error", stops: boolean, left = false) => {
+      const { runId } = await start(threadId);
+      if (stops) await stop(threadId, runId);
+      await store.endAnswer({ runId, reason, left, content: null });
+      return runId;
+    };
+    const ended = [
+      await say("done", false), await say("stopped", true), await say("done", true), await say("stopped", true, true), await say("error", true),
+    ];
+    const { runId: running } = await start(threadId);
+    await stop(threadId, running);
+    const read = listAssistantTurns(threadId).map(({ runId, status, stopped }) => [runId, status, stopped]);
+    expect(read).toEqual([
+      [ended[0], "completed", undefined], [ended[1], "completed", true], [ended[2], "completed", true],
+      [ended[3], "completed", true], [ended[4], "error", undefined], [running, "running", undefined],
+    ]);
+  });
+
   it("keeps an error of an answer that was told to stop", async () => {
     const threadId = await conversation();
     const { runId } = await start(threadId);

@@ -230,6 +230,9 @@ export type RunChatTurnArgs = {
   /** Asked before each tool that core runs itself. It rejects when this answer has
    *  to end, and the tool does not start (cinatra#7964). */
   beforeTool?: () => Promise<void>;
+  /** Asked once, when all is ready and directly before the model is asked. It rejects when
+   *  this answer has to end, and then no model is asked (cinatra#7964). */
+  beforeModel?: () => Promise<void>;
   /** Aborted by a person's Stop of this answer (cinatra#7836, see
    *  `openTurnStop`). The runtime then ends the turn itself, with every
    *  provider: no further model step and no further tool that core runs. A tool
@@ -1745,6 +1748,7 @@ export async function runAssistantTurn(
   const asking = args.beforeTool ? askBeforeTools(args.beforeTool, offered) : offered;
 
   try {
+    await args.beforeModel?.();
     await stream({
       provider: adapter.provider,
       actorContext,
