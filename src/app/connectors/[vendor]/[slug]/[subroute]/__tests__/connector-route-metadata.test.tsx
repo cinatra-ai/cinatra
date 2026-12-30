@@ -109,7 +109,7 @@ describe("connector metadata and page share an authorized identity", () => {
     expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/cinatra-ai/openai-connector/setup", label: "OpenAI" });
   });
   it("opens the setup form of the installed connector of another vendor that has the short name of a catalog connector", async () => {
-    const other = { packageName: "@one/openai-connector", vendor: "one", slug: "openai-connector", displayName: "One" };
+    const other = { packageName: `@one/${catalog.slug}`, vendor: "one", slug: catalog.slug, displayName: "One" };
     // Both connectors are installed and each has a form of its own; every answer goes by the package that is asked for.
     const form = (key: string) => ({ uiSurface: "schema-config", configSchema: { fields: [{ kind: "secret", key, label: key }] } });
     const answers = (own: unknown, ofCatalog: unknown) => async (packageName: string) =>
@@ -128,13 +128,13 @@ describe("connector metadata and page share an authorized identity", () => {
       surface: { fields: [{ key: "keyOfOne" }] },
       sharing: { props: { packageId: other.packageName } },
     });
-    expect(publishedEntries((page.props as { crumbTrail: ReactNode }).crumbTrail)).toContainEqual({ prefix: "/connectors/one/openai-connector/setup", label: "One" });
+    expect(publishedEntries((page.props as { crumbTrail: ReactNode }).crumbTrail)).toContainEqual({ prefix: `/connectors/one/${catalog.slug}/setup`, label: "One" });
     expect(ports.policy).not.toHaveBeenCalled();
   });
   it("never loads the setup page of the catalog connector for the connector of another vendor", async () => {
     const loadSetupPage = vi.fn(async () => ({ default: () => null }));
     ports.catalog.mockReturnValue({ ...catalog, loadSetupPage });
-    ports.card.mockResolvedValue({ packageName: "@one/openai-connector", vendor: "one", slug: "openai-connector", displayName: "One" });
+    ports.card.mockResolvedValue({ packageName: `@one/${catalog.slug}`, vendor: "one", slug: catalog.slug, displayName: "One" });
     ports.render.mockReturnValue({ kind: "bundled-react" });
     const labels = (node: ReactNode): string[] => {
       if (Array.isArray(node)) return node.flatMap(labels);
@@ -149,7 +149,7 @@ describe("connector metadata and page share an authorized identity", () => {
     const params = paramsFor(catalog, { vendor: "someone-else" });
     expect(await titleFor(params)).toBe("Not found | Cinatra");
     await expect(Page({ params: Promise.resolve(params) })).rejects.toThrow("NOT_FOUND");
-    expect(ports.redirect).toHaveBeenCalledWith({ packageName: "@someone-else/openai-connector", subroute: "setup", actor });
+    expect(ports.redirect).toHaveBeenCalledWith({ packageName: `@someone-else/${catalog.slug}`, subroute: "setup", actor });
     expect(ports.policy).not.toHaveBeenCalled();
   });
   it("refuses a non-canonical subroute in metadata and page", async () => {
