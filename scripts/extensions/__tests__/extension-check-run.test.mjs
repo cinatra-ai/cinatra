@@ -75,6 +75,25 @@ describe("a run that was able to check", () => {
     expect(before.findings.map((f) => f.rule)).not.toContain("install.machine-code");
   });
 
+  // Reads and searches of single rules: each runs inside the run, and what it cannot read is said.
+  const entered = (entry, more = {}) => fileList({ "package.json": manifest({ kind: "connector", serverEntry: "./register.mjs" }), "register.mjs": entry, ...more });
+  const keyWords = (word) => `-----${word} ${"PRIVATE"} KEY-----`;
+  const rulesOf = async (files) => (await runExtensionCheck({ files })).findings.map((f) => f.rule);
+
+  it("finds a private key", async () => {
+    const block = [keyWords("BEGIN"), "Ab1".repeat(30), keyWords("END")].join("\n");
+    expect(await rulesOf(entered("export default 1;", { "made-up.txt": block }))).toContain("secrets.key-in-package");
+  });
+
+  it("finds an import that names a file in other capitals", async () => {
+    expect(await rulesOf(entered('import "./Helper.mjs";', { "helper.mjs": "export default 1;" }))).toContain("manifest.file-name-case");
+  });
+
+  it("says that an imported file does not parse, and never that nothing was found", async () => {
+    const result = await runExtensionCheck({ files: entered('import "./a.mjs";', { "a.mjs": "const = 1;" }) });
+    expect(result).toEqual({ state: "checked", findings: [unreadable("a.mjs does not parse at line 1.")] });
+  });
+
   it("answers a list with a path that is no plain path by the findings about the list", async () => {
     const result = await runExtensionCheck({ files: fileList({ "../package.json": "{}" }) });
     expect(result.state).toBe("checked");

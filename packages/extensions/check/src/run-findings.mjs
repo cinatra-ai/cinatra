@@ -86,7 +86,7 @@ async function ruleFindings({ bytes, files }, checks = {}) {
     const listed = () => fileListFindings(data.map(({ path, bytes }) => ({ path, size: bytes.length })));
     const unreadable = (message) => [...listed(), oneError("check.package-unreadable", message)];
     if (error instanceof RangeError && error.message === STACK_OUT) return unreadable("A file is nested too deeply to be checked.");
-    // A search for tokens that failed says nothing about the package.
+    // A search for tokens and keys that failed says nothing about the package.
     if (error instanceof ScannerError && !(error instanceof SearchError)) return unreadable(unreadableSentence(error.message));
     throw error;
   }
