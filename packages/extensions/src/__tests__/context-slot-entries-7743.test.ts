@@ -41,7 +41,9 @@ const VOICE = "@example/voice-artifact";
 describe("the entries of a slot", () => {
   it.each(table.accepted.map((entries) => [JSON.stringify(entries), entries] as const))("accepts %s", (_text, entries) => {
     const given = structuredClone(entries);
-    expect(read(entries)).toEqual(entries);
+    // An object that names only a package is read as that package's name.
+    const nameOnly = (entry: unknown) => (Object.keys(entry as object).join() === "artifact" ? (entry as { artifact: string }).artifact : entry);
+    expect(read(entries)).toEqual(entries.map(nameOnly));
     expect(entries).toEqual(given);
   });
 
@@ -49,10 +51,16 @@ describe("the entries of a slot", () => {
     expect(() => read(entries)).toThrow(/^context slot "voice": acceptedArtifactExtensions/);
   });
 
-  it("names the slot and the entry that is wrong", () => {
-    expect(() => read([VOICE, {}])).toThrow(
-      new Error('context slot "voice": acceptedArtifactExtensions[1] must be a package name such as @vendor/name'),
-    );
+  it.each([
+    [7, "must be a package name such as @vendor/name, or an object with artifact, mimeTypes or both"],
+    ["voice", "must be a package name such as @vendor/name, or an object with artifact, mimeTypes or both"],
+    [{}, "names neither a package (artifact) nor a file form (mimeTypes)"],
+    [{ mimeTypes: ["application/pdf"], kind: "file", size: 1 }, "has the unknown key kind, size"],
+    [{ artifact: "voice" }, "artifact must be a package name such as @vendor/name"],
+    [{ mimeTypes: [] }, "mimeTypes must be a list with at least one file form"],
+    [{ mimeTypes: ["application/pdf", "*/*"] }, "mimeTypes[1] must be a file form such as application/pdf, or a family such as image/*"],
+  ])("names the slot, the entry and what is wrong with %j", (entry, problem) => {
+    expect(() => read([VOICE, entry])).toThrow(new Error(`context slot "voice": acceptedArtifactExtensions[1] ${problem}`));
   });
 });
 

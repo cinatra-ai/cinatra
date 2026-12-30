@@ -211,13 +211,15 @@ export async function searchScopeSkillCandidates(
 // Context artifacts.
 // ---------------------------------------------------------------------------
 
-/** A slot's accepted extensions, widened by the installed satisfies graph
- *  (single hop), exactly as the run-time resolver widens them. */
+/** The packages a slot accepts whole, widened by the installed satisfies graph
+ *  (single hop), exactly as the run-time resolver widens them. An entry that
+ *  asks for a file form is left out: the listing here is by package, so the
+ *  page offers nothing for such an entry yet (cinatra#7743). */
 export async function acceptedExtensionsForSlot(
   slot: AgentContextSlot,
   deps: ScopeAssignmentReadDeps,
 ): Promise<string[]> {
-  return deps.expandAcceptedExtensions(slot.acceptedArtifactExtensions);
+  return deps.expandAcceptedExtensions(slot.acceptedArtifactExtensions.filter((e) => typeof e === "string"));
 }
 
 function artifactKindOf(
@@ -265,7 +267,10 @@ export async function readScopeSlotGroups(
   const groups: ScopeAssignmentSlotGroup[] = [];
   for (const slot of slots) {
     const accepted = await acceptedExtensionsForSlot(slot, deps);
-    const kindLabels = slot.acceptedArtifactExtensions.map((e) => deps.artifactKindLabel(e));
+    const kindLabels = slot.acceptedArtifactExtensions.map((e) => {
+      const named = typeof e === "string" ? e : e.artifact;
+      return named === undefined ? "artifact" : deps.artifactKindLabel(named);
+    });
     const rows: ScopeAssignmentArtifactRow[] = [];
     for (const row of assigned.filter((r) => r.slotId === slot.slotId)) {
       rows.push(await readArtifactRow(row.artifactId, accepted, vantage, deps));

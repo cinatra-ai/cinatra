@@ -935,7 +935,7 @@ describe("the gate refuses what the loader refuses (cinatra#4314)", () => {
 
   it("refuses a slot declaration the loader refuses", () => {
     const cases: Array<[(doc: Ref) => void, string]> = [
-      [(d) => { slot(d)[0].acceptedArtifactExtensions = ["voice"]; }, 'context slot "a": acceptedArtifactExtensions[0] must be a package name such as @vendor/name'],
+      [(d) => { slot(d)[0].acceptedArtifactExtensions = ["voice"]; }, 'context slot "a": acceptedArtifactExtensions[0] must be a package name such as @vendor/name, or an object with artifact, mimeTypes or both'],
       [(d) => { delete slot(d)[0].resolutionMode; }, 'context slot "a": resolutionMode must be override or accumulate'],
       [(d) => { slot(d).push({ ...slot(d)[0] }); }, 'context slot "a": slotId is declared twice'],
       [(d) => { slot(d)[0] = "a" as unknown as Ref; }, "context slot number 1: must be an object"],

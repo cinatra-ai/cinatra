@@ -32,7 +32,7 @@ import {
   type AgentContextSlot,
   type ParentSatisfiedContextSlot,
 } from "@cinatra-ai/extensions/agent-context-slots-reader";
-import { isFlowDefinition } from "../../packages/extensions/check/src/context-slots.mjs";
+import { contextSlotEntryKey, isFlowDefinition } from "../../packages/extensions/check/src/context-slots.mjs";
 
 export type DeclaredHostCompat = {
   /** `cinatra.sdkAbiRange` from the package manifest, or null when undeclared. */
@@ -367,12 +367,25 @@ function checkOneCarrier(
     }
 
     // "the parent slot accepts every extension the child slot accepts"
-    const parentAccepts = new Set(parent.acceptedArtifactExtensions);
-    const unaccepted = child.acceptedArtifactExtensions.filter((e) => !parentAccepts.has(e));
-    if (unaccepted.length > 0) {
+    const show = (entries: AgentContextSlot["acceptedArtifactExtensions"]) =>
+      entries.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join(", ");
+    const missingIn = (other: AgentContextSlot, own: AgentContextSlot) => {
+      const known = new Set(other.acceptedArtifactExtensions.map(contextSlotEntryKey));
+      return own.acceptedArtifactExtensions.filter((e) => !known.has(contextSlotEntryKey(e)));
+    };
+    const unaccepted = missingIn(parent, child);
+    // The parent's pick is handed down as it is, and with a file form it could be a file the child does not take. Which
+    // form covers which is not compared here: with one in either list, the two have to name the same entries.
+    const withForms = [parent, child].some((slot) => slot.acceptedArtifactExtensions.some((e) => typeof e !== "string"));
+    if (withForms && (unaccepted.length > 0 || missingIn(child, parent).length > 0)) {
       conflicts.push(
-        `${describeLine(line)}: the child accepts [${unaccepted.join(", ")}], which this ` +
-          `agent's slot does not (it accepts [${parent.acceptedArtifactExtensions.join(", ")}]) ` +
+        `${describeLine(line)}: this agent's slot accepts [${show(parent.acceptedArtifactExtensions)}] and the child's ` +
+          `[${show(child.acceptedArtifactExtensions)}] — with a file form in one of them, both must name the same entries`,
+      );
+    } else if (unaccepted.length > 0) {
+      conflicts.push(
+        `${describeLine(line)}: the child accepts [${show(unaccepted)}], which this ` +
+          `agent's slot does not (it accepts [${show(parent.acceptedArtifactExtensions)}]) ` +
           "— it could hand down nothing for those",
       );
     }

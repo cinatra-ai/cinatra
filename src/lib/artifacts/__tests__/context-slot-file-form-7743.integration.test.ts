@@ -1,0 +1,307 @@
+// What a context slot offers (cinatra#7743), on a real Postgres with the real
+// writer: a slot asks for a meaning, for a file form, for both in one entry, or
+// for one of several. An entry with a file form takes a sensitive item only when it
+// names the package that marks it. The last test sends a choice through the real finalize route.
+//
+// Skipped without SUPABASE_DB_URL; the config of the extension tables tier sets a
+// flag that turns a missing database into a failure.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { Client } from "pg";
+import { z } from "zod";
+import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
+
+vi.mock("@/lib/database", async () => {
+  const cfg = await import("@/lib/postgres-config");
+  return {
+    readChatThreadForClassifier: () => null,
+    readMetadataValueFromDatabase: (_key: string, fallback: unknown) => fallback,
+    writeMetadataValueToDatabase: () => {},
+    getPostgresConnectionString: cfg.getPostgresConnectionString,
+    postgresSchema: cfg.postgresSchema,
+    ensurePostgresSchema: () => {},
+  };
+});
+vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
+vi.mock("@/lib/register-all-object-types", () => ({ registerAllObjectTypes: () => {} }));
+vi.mock("@/lib/auth", () => ({}));
+vi.mock("@/lib/agent-assigned-context-store", () => ({ readAssignedContextForAgentScope: async () => [] }));
+// Who calls and which flow is installed are given; the search is the real one.
+vi.mock("@/lib/artifacts/context-route-io", () => ({
+  deriveContextRouteContext: async () => ({
+    actor, run: { id: "run-7743", orgId: ORG, runBy: "user-7743" }, servedBy: "run_token", projectId: undefined,
+    trustedPackageName: AGENT, trustedSlotPackageName: AGENT,
+  }),
+  readInstalledOasForPackage: async () => installedFlow,
+  loadTrustedSlot: async () => readAgentContextSlotsFromOas(installedFlow)[0],
+  resolveCandidates: async ({ slot, applyMaxItems }: { slot: Slot; applyMaxItems?: boolean }) => search(slot, applyMaxItems),
+}));
+
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const HAS_REAL_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
+if (!HAS_REAL_DB && process.env.CINATRA_EXTENSION_TABLES_REALDB) throw new Error("SUPABASE_DB_URL is missing");
+
+const SCHEMA = "cinatra_test_slot_file_form_7743";
+const ORG = "org-7743";
+const AGENT = "@example/writer-agent";
+const VOICE = "@example/voice-artifact";
+const PDF = "@example/pdf-artifact";
+const IDEA = "@example/idea-artifact";
+const SECRET = "@example/secret-artifact";
+const PRIVATE = "@example/private-artifact";
+const anyPdf = { mimeTypes: ["application/pdf"] };
+
+type Slot = ReturnType<typeof readAgentContextSlotsFromOas>[number];
+const actor = {
+  principalType: "HumanUser", principalId: "user-7743", organizationId: ORG, authSource: "agent", projectIds: [],
+} as never;
+let installedFlow: Record<string, unknown> = {};
+let sql: (text: string, values?: unknown[]) => { rows: Array<Record<string, unknown>> };
+let assertSemanticType: typeof import("@/lib/artifacts/semantic-assertion-store").assertSemanticType;
+let snapshotMod: typeof import("@/lib/artifacts/object-content-snapshot");
+let resolverMod: typeof import("@/lib/artifacts/context-resolver");
+/** Name of the item to its id. */
+const items: Record<string, string> = {};
+
+const flowWith = (entries: unknown[]) => ({
+  metadata: { cinatra: { contextSlots: [
+    { slotId: "voice", acceptedArtifactExtensions: entries, selectionMode: "interactive", resolutionMode: "accumulate" },
+  ] } },
+});
+
+async function search(slot: Slot, applyMaxItems?: boolean) {
+  const installedExtensions = [{ extension: SECRET, satisfies: ["@example/family-artifact"] }];
+  const { pins } = await snapshotMod.captureSnapshotsForContextSlot({ actor, slot, installedExtensions });
+  return resolverMod.resolveContextSlot({ actor, slot, installedExtensions, snapshotPins: pins, applyMaxItems });
+}
+
+/** The names of the items a slot with these entries offers, each as often as it is offered. */
+async function offers(...entries: unknown[]) {
+  const [slot] = readAgentContextSlotsFromOas(flowWith(entries));
+  const names = new Map(Object.entries(items).map(([name, id]) => [id, name]));
+  return (await search(slot!)).map((ref) => names.get(ref.artifactId)).sort();
+}
+
+beforeAll(async () => {
+  if (!HAS_REAL_DB) return;
+  process.env.SUPABASE_SCHEMA = SCHEMA;
+  process.env.CINATRA_ARTIFACT_DATA_ROOT = mkdtempSync(path.join(tmpdir(), "cin-7743-"));
+  const client = new Client({ connectionString: DB_URL });
+  await client.connect();
+  await client.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
+  await client.query(`CREATE SCHEMA "${SCHEMA}"`);
+  const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+  await replayStoreSchema(client, buildCreateStoreSchemaQueries(SCHEMA));
+  await client.end();
+  (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+
+  const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+  const { getPostgresConnectionString } = await import("@/lib/postgres-config");
+  sql = (text, values = []) =>
+    runPostgresQueriesSync({ connectionString: getPostgresConnectionString(), queries: [{ text, values }] })[0] as never;
+  const { createSemanticArtifact } = await import("@/lib/artifacts/artifact-creation");
+  ({ assertSemanticType } = await import("@/lib/artifacts/semantic-assertion-store"));
+  const { reconcileArtifactBinding } = await import("@/lib/objects/binding-write-path");
+  snapshotMod = await import("@/lib/artifacts/object-content-snapshot");
+  resolverMod = await import("@/lib/artifacts/context-resolver");
+
+  // Each package owns one type. The claim is what an installed package leaves.
+  const mimeTypes = ["application/pdf", "text/markdown", "text/plain", "image/png"];
+  objectTypeRegistry._clearForTests();
+  const own = (extension: string, name: string, claim: Record<string, unknown> | null, file = true) => {
+    objectTypeRegistry.register({
+      type: `${extension}:${name}`,
+      category: "report",
+      schema: z.record(z.string(), z.unknown()),
+      lifecycle: { sources: ["agent", "user", "import"], mutableBy: ["agent", "user"] },
+      renderers: { listRow: null, card: null, detail: null },
+      ...(file ? { isArtifact: { accepts: { file: { mimeTypes } } } } : {}),
+      dispositions: { projection: "artifact-safe" },
+    } as never, extension);
+    if (!claim) return;
+    addClaim(extension, name, claim);
+  };
+  const addClaim = (
+    extension: string, name: string, claim: Record<string, unknown>, scope = `org:${ORG}`, status = "active",
+  ) => {
+    sql(
+      `INSERT INTO "${SCHEMA}"."artifact_type_claims"
+         (id, scope, object_type_id, claim_kind, extension_package, extension_version, status, generation, dispositions)
+       VALUES ($1, $2, $3, 'dedicated', $4, '1.0.0', $5, 1, $6::jsonb)`,
+      [`claim-${name}-${scope}-${status}`, scope, `${extension}:${name}`, extension, status,
+        JSON.stringify({ projection: "artifact-safe", pinnable: true, snapshotPolicy: "none", ...claim })],
+    );
+  };
+  own(VOICE, "voice", {});
+  own(PDF, "document", {});
+  own(IDEA, "idea", {});
+  own(SECRET, "secret", { sensitivity: "sensitive" });
+  own(SECRET, "note", {});
+  // The mark of this package is one of the whole platform, and its package is on the way out: it still counts.
+  own(PRIVATE, "private", null);
+  addClaim(PRIVATE, "private", { sensitivity: "sensitive" }, "platform", "retiring");
+  // These two do not count: a mark of another organization, and one that is no longer in force.
+  addClaim(VOICE, "voice", { sensitivity: "sensitive" }, "org:org-other");
+  addClaim(IDEA, "idea", { sensitivity: "sensitive" }, `org:${ORG}`, "retired");
+  own("@example/loose-artifact", "loose", null);
+  own("@example/row-artifact", "row", { snapshotPolicy: "content" }, false);
+
+  const add = async (name: string, type: string, declaredMime: string, bytes: string, ...meanings: string[]) => {
+    const { artifactId } = await createSemanticArtifact({
+      orgId: ORG, objectType: type, expectedAcceptMimes: [declaredMime], createdBy: null,
+      ownerLevel: "organization", ownerId: ORG, title: name, declaredMime, originKind: "agent_generated",
+      stream: (async function* () { yield new TextEncoder().encode(bytes); })(),
+      createdByRunId: null, skipFallbackClassification: true,
+    });
+    for (const extension of meanings) {
+      assertSemanticType({ orgId: ORG, artifactId, extension, assertedBy: "agent", principal: null });
+    }
+    items[name] = artifactId;
+  };
+  const pdf = (n: number) => `%PDF-1.4\n% ${n}\n%%EOF\n`;
+  await add("voice as text", `${VOICE}:voice`, "text/markdown", "# Voice\n");
+  await add("voice as pdf", `${VOICE}:voice`, "application/pdf", pdf(1));
+  await add("voice as pdf that is a secret", `${VOICE}:voice`, "application/pdf", pdf(7), SECRET);
+  await add("pdf of the PDF package", `${PDF}:document`, "application/pdf", pdf(2));
+  await add("idea as text", `${IDEA}:idea`, "text/markdown", "# Idea\n");
+  await add("secret as pdf", `${SECRET}:secret`, "application/pdf", pdf(3));
+  await add("open note as text", `${SECRET}:note`, "text/markdown", "# Note\n");
+  // Of a type no package claims, with meanings a person or an agent gave.
+  await add("loose pdf with two meanings", "@example/loose-artifact:loose", "application/pdf", pdf(4), VOICE, IDEA);
+  await add("loose pdf that is a secret", "@example/loose-artifact:loose", "application/pdf", pdf(5), VOICE, SECRET);
+  await add("loose pdf that is a secret and private", "@example/loose-artifact:loose", "application/pdf", pdf(6), SECRET, PRIVATE);
+  // Data without a file: the search takes a snapshot of it, which is stored as JSON.
+  items["row of data"] = "row-7743";
+  sql(
+    `INSERT INTO "${SCHEMA}"."objects"
+       (id, type, org_id, data, version, graphiti_sync_status, owner_level, owner_id, visibility, deleted_at)
+     VALUES ('row-7743', '@example/row-artifact:row', $1, '{"a":1}'::jsonb, 1, 'pending', 'organization', $1, 'organization', NULL)`,
+    [ORG],
+  );
+  reconcileArtifactBinding({ orgId: ORG, artifactId: "row-7743" } as never);
+}, 120_000);
+
+afterAll(async () => {
+  if (!HAS_REAL_DB) return;
+  objectTypeRegistry._clearForTests();
+  const client = new Client({ connectionString: DB_URL });
+  await client.connect();
+  await client.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
+  await client.end();
+  rmSync(process.env.CINATRA_ARTIFACT_DATA_ROOT!, { recursive: true, force: true });
+  delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized;
+});
+
+describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
+  it("a slot for a meaning offers every item with it, whatever its file form -7743", async () => {
+    const voices = ["loose pdf that is a secret", "loose pdf with two meanings", "voice as pdf", "voice as pdf that is a secret", "voice as text"];
+    expect(await offers(VOICE)).toEqual(voices);
+    expect(await offers({ artifact: VOICE })).toEqual(voices);
+  });
+
+  it("a slot for PDF offers the PDFs of every package, each once, and no secret -7743", async () => {
+    expect(await offers(anyPdf)).toEqual(["loose pdf with two meanings", "pdf of the PDF package", "voice as pdf"]);
+  });
+
+  it("a slot for a meaning as text leaves out the PDF -7743", async () => {
+    expect(await offers({ artifact: VOICE, mimeTypes: ["text/markdown", "text/plain"] })).toEqual(["voice as text"]);
+    expect(await offers({ artifact: VOICE, mimeTypes: ["text/*"] })).toEqual(["voice as text"]);
+    expect(await offers({ artifact: VOICE, mimeTypes: ["image/*"] })).toEqual([]);
+  });
+
+  it("a slot with both kinds of entries offers both -7743", async () => {
+    expect(await offers(IDEA, anyPdf)).toEqual([
+      "idea as text", "loose pdf with two meanings", "pdf of the PDF package", "voice as pdf",
+    ]);
+  });
+
+  it("an entry with a form takes an item of a package's open type, though the package marks another type -7743", async () => {
+    expect(await offers({ mimeTypes: ["text/markdown"] })).toEqual(["idea as text", "open note as text", "voice as text"]);
+    expect(await offers({ artifact: SECRET, mimeTypes: ["text/*"] })).toEqual(["open note as text"]);
+  });
+
+  it("a slot for two packages offers an item with both meanings once for each -7743", async () => {
+    expect((await offers(VOICE, IDEA)).filter((name) => name === "loose pdf with two meanings")).toHaveLength(2);
+  });
+
+  it("an entry with a form takes a sensitive item only when it names the one package that marks it -7743", async () => {
+    expect(await offers({ artifact: SECRET, ...anyPdf })).toEqual(["loose pdf that is a secret", "secret as pdf"]);
+    expect(await offers({ artifact: VOICE, ...anyPdf })).toEqual(["loose pdf with two meanings", "voice as pdf"]);
+    // Another entry of the slot does not help, and neither does a package that SECRET says it satisfies.
+    expect(await offers({ artifact: VOICE, ...anyPdf }, { artifact: SECRET, mimeTypes: ["text/*"] }, anyPdf)).not.toContain("loose pdf that is a secret");
+    expect(await offers({ artifact: "@example/family-artifact", ...anyPdf })).toEqual([]);
+    // Two packages mark this item.
+    expect(await offers({ artifact: PRIVATE, ...anyPdf })).toEqual([]);
+  });
+
+  it("a package name takes the sensitive items too, also through a package that satisfies it -7743", async () => {
+    const all = ["loose pdf that is a secret", "loose pdf that is a secret and private", "open note as text", "secret as pdf"];
+    expect(await offers(SECRET)).toEqual(all);
+    expect(await offers("@example/family-artifact")).toEqual(all);
+    expect(await offers(PRIVATE)).toEqual(["loose pdf that is a secret and private"]);
+  });
+
+  it("an item without a file fits its package, never a file form -7743", async () => {
+    const taken = () => sql(`SELECT 1 FROM "${SCHEMA}"."object_content_snapshots"`).rows.length;
+    const asJson = { mimeTypes: ["application/json", "application/*"] };
+    expect(await offers(asJson)).not.toContain("row of data");
+    expect(await offers({ artifact: "@example/row-artifact", ...asJson })).toEqual([]);
+    // No snapshot is taken for a slot that does not accept the item.
+    expect(taken()).toBe(0);
+    expect(await offers("@example/row-artifact")).toEqual(["row of data"]);
+    expect(taken()).toBe(1);
+    // The type is claimed no longer. The snapshot stays, and it is still no file.
+    sql(`UPDATE "${SCHEMA}"."semantic_assertion" SET eligibility = 'archived' WHERE artifact_id = 'row-7743'`);
+    assertSemanticType({ orgId: ORG, artifactId: "row-7743", extension: IDEA, assertedBy: "agent", principal: null });
+    expect(await offers(IDEA)).toContain("row of data");
+    expect(await offers({ artifact: IDEA, ...asJson })).not.toContain("row of data");
+  });
+
+  it("the form is compared as a media type: letter case and parameters do not count -7743", async () => {
+    sql(`UPDATE "${SCHEMA}"."resource" SET mime = 'Text/Markdown; charset=utf-8'
+         WHERE id IN (SELECT resource_id FROM "${SCHEMA}"."representation" WHERE artifact_id = $1)`, [items["idea as text"]]);
+    expect(await offers({ artifact: IDEA, mimeTypes: ["text/markdown"] })).toEqual(["idea as text"]);
+    expect(await offers({ artifact: IDEA, mimeTypes: ["text/*"] })).toEqual(["idea as text"]);
+    expect(await offers({ artifact: IDEA, mimeTypes: ["text/mark"] })).toEqual([]);
+  });
+
+  it("refuses a choice that does not fit the slot when its id is sent, and takes one that fits -7743", async () => {
+    installedFlow = flowWith([anyPdf]);
+    const { POST } = await import("@/app/api/context-finalize/route");
+    const { planAllocationForGate } = await import("@/lib/artifacts/context-allocation-gate");
+    const { token } = await planAllocationForGate(
+      { actor, runId: "run-7743", trustedSlotPackageName: AGENT, projectId: undefined,
+        assignmentScope: { snapshot: null, durableOrgId: ORG } as never },
+      { fresh: true },
+    );
+    const refOf = async (name: string, entry: unknown) =>
+      (await search(readAgentContextSlotsFromOas(flowWith([entry]))[0]!)).find((ref) => ref.artifactId === items[name])!;
+    const send = async (ref: Awaited<ReturnType<typeof refOf>>) => {
+      const answer = await POST(new Request("http://localhost/api/context-finalize", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          parentRunId: "run-7743", parentPackageName: AGENT, slotId: "voice", selectionMode: "interactive", allocationToken: token,
+          userResponse: JSON.stringify({ slotId: "voice", resolutionMode: "accumulate", selectedRefs: [{
+            artifactId: ref.artifactId, representationRevisionId: ref.representationRevisionId,
+            semanticAssertionId: ref.semanticAssertionId,
+          }] }),
+        }),
+      }));
+      return { status: answer.status, body: await answer.json() };
+    };
+    const written = () => sql(`SELECT artifact_id FROM "${SCHEMA}"."run_context_selections"`).rows.map((row) => row.artifact_id);
+
+    for (const [name, entry] of [["voice as text", VOICE], ["secret as pdf", SECRET]] as const) {
+      expect(await send(await refOf(name, entry))).toMatchObject({ status: 422 });
+    }
+    expect(written()).toEqual([]);
+    expect(await send(await refOf("voice as pdf", VOICE))).toMatchObject({ status: 200 });
+    expect(written()).toEqual([items["voice as pdf"]]);
+  });
+});

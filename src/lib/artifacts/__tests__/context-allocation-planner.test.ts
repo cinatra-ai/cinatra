@@ -177,6 +177,22 @@ describe("manifest-wide context allocation planner", () => {
     expect(other).not.toBe(one);
   });
 
+  it("changes when the file forms of an entry change, and not with their order (cinatra#7743)", () => {
+    const digest = (...entries: AgentContextSlot["acceptedArtifactExtensions"]) =>
+      computeContextManifestDigest([slot({ slotId: "a", acceptedArtifactExtensions: entries })]);
+    const forms = (...mimeTypes: string[]) => ({ mimeTypes });
+    expect(digest("@example/a-artifact", forms("image/png", "application/pdf")))
+      .toBe(digest(forms("application/pdf", "image/png"), "@example/a-artifact"));
+    const different = [
+      digest(forms("application/pdf")),
+      digest(forms("image/png")),
+      digest({ artifact: "@example/a-artifact", mimeTypes: ["application/pdf"] }),
+      digest("@example/a-artifact"),
+      digest("@example/a-artifact", forms("application/pdf")),
+    ];
+    expect(new Set(different).size).toBe(different.length);
+  });
+
   it("the manifest digest covers the declared slot shape, not the candidates", () => {
     const slots = [slot({ slotId: "a", minItems: 1 }), slot({ slotId: "b" })];
     expect(computeContextManifestDigest(slots)).toBe(computeContextManifestDigest(slots));

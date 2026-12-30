@@ -27,6 +27,9 @@ const SLOT_ID_RE = /^[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*$/;
 /** A package name `@<vendor>/<slug>`. */
 export const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
+/** A file form: `application/pdf`, or a whole family, `image/*`. Lower case, no parameters. */
+const FILE_FORM_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/(?:\*|[a-z0-9][a-z0-9!#$&^_.+-]*)$/;
+
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isFilledText = (value) => typeof value === "string" && value.length > 0;
 
@@ -47,6 +50,38 @@ export function isFlowDefinition(node) {
   );
 }
 
+const isPackageName = (value) => typeof value === "string" && SCOPED_PACKAGE_NAME_RE.test(value);
+
+/**
+ * What is wrong with one entry of `acceptedArtifactExtensions`, or null. An entry is a package
+ * name, or an object with a package (`artifact`), file forms (`mimeTypes`), or both. The
+ * entries are alternatives; inside an object both conditions must be true.
+ * @param {any} entry
+ * @returns {string | null}
+ */
+function entryProblem(entry) {
+  if (isPackageName(entry)) return null;
+  if (!isObject(entry)) return "must be a package name such as @vendor/name, or an object with artifact, mimeTypes or both";
+  const unknown = Object.keys(entry).filter((key) => key !== "artifact" && key !== "mimeTypes");
+  if (unknown.length > 0) return `has the unknown key ${unknown.join(", ")}`;
+  const { artifact, mimeTypes } = entry;
+  if (artifact === undefined && mimeTypes === undefined) return "names neither a package (artifact) nor a file form (mimeTypes)";
+  if (artifact !== undefined && !isPackageName(artifact)) return "artifact must be a package name such as @vendor/name";
+  if (mimeTypes === undefined) return null;
+  if (!Array.isArray(mimeTypes) || mimeTypes.length === 0) return "mimeTypes must be a list with at least one file form";
+  const wrong = mimeTypes.findIndex((form) => typeof form !== "string" || !FILE_FORM_RE.test(form));
+  return wrong === -1 ? null : `mimeTypes[${wrong}] must be a file form such as application/pdf, or a family such as image/*`;
+}
+
+/**
+ * The same text for two entries that name the same package and forms; the order of the forms does not count.
+ * @param {string | { artifact?: string, mimeTypes: string[] }} entry an entry as core's reader gives it
+ * @returns {string}
+ */
+export function contextSlotEntryKey(entry) {
+  return typeof entry === "string" ? entry : JSON.stringify([entry.artifact ?? null, [...new Set(entry.mimeTypes)].sort()]);
+}
+
 /** @param {any} slot @returns {string | null} what is wrong with one slot */
 function slotProblem(slot) {
   if (!isObject(slot)) return "must be an object";
@@ -60,8 +95,10 @@ function slotProblem(slot) {
   if (!Array.isArray(accepted) || accepted.length === 0) {
     return "acceptedArtifactExtensions must be a list with at least one entry";
   }
-  const wrong = accepted.findIndex((entry) => typeof entry !== "string" || !SCOPED_PACKAGE_NAME_RE.test(entry));
-  if (wrong !== -1) return `acceptedArtifactExtensions[${wrong}] must be a package name such as @vendor/name`;
+  for (const [index, entry] of accepted.entries()) {
+    const problem = entryProblem(entry);
+    if (problem) return `acceptedArtifactExtensions[${index}] ${problem}`;
+  }
   if (!SELECTION_MODES.includes(slot.selectionMode)) return `selectionMode must be ${SELECTION_MODES.join(" or ")}`;
   if (!RESOLUTION_MODES.includes(slot.resolutionMode)) return `resolutionMode must be ${RESOLUTION_MODES.join(" or ")}`;
   const { minItems, maxItems, readableOnly } = slot;

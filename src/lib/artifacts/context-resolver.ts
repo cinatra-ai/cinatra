@@ -13,7 +13,7 @@ import { artifactWriterWitnessExistsSql } from "./artifact-writer-witness";
 // ALREADY escaped — passing it would double-escape an embedded quote.
 import { bindingIsCurrentWinnerSql } from "@/lib/objects/binding-write-path";
 import type { ActorContext } from "@/lib/authz/actor-context";
-import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import type { AgentContextSlot, AgentContextSlotEntry } from "@cinatra-ai/extensions/agent-context-slots-reader";
 
 // ---------------------------------------------------------------------------
 // Context Slot Resolver.
@@ -182,6 +182,78 @@ export function expandAcceptedViaSatisfies(
 }
 
 // ---------------------------------------------------------------------------
+// What a slot accepts (cinatra#7743)
+// ---------------------------------------------------------------------------
+
+/**
+ * The SQL condition "this slot accepts this item". The one place that says it:
+ * the resolver below and the snapshot capture that runs before it both use it.
+ *
+ * Each entry of the slot is an alternative; inside an entry both conditions
+ * must be true. The columns the condition reads:
+ *   extension  the package of the item's meaning
+ *   form       the MIME type of its stored file, NULL for an item without one;
+ *              such an item never fits an entry that names a file form
+ *   sensitive  the packages that mark the item as sensitive
+ *              (`sensitivePackagesSql` below)
+ *
+ * An entry with a file form takes a sensitive item only when it names the
+ * package that marks it, and no other package marks it. A package name alone
+ * asks nothing about the mark.
+ */
+export function slotAcceptsItemSql(
+  entries: ReadonlyArray<AgentContextSlotEntry>,
+  installed: ReadonlyArray<InstalledExtensionDescriptor>,
+  ph: (value: unknown) => string,
+  item: { extension: string; form: string; sensitive: string },
+): string {
+  const ofPackage = (named: string[]) =>
+    `${item.extension} = ANY(${ph(expandAcceptedViaSatisfies(named, installed))}::text[])`;
+  const form = `btrim(lower(split_part(${item.form}, ';', 1)))`;
+  const alternatives: string[] = [];
+  const packages = entries.filter((entry) => typeof entry === "string");
+  if (packages.length > 0) alternatives.push(ofPackage(packages));
+  for (const entry of entries) {
+    if (typeof entry === "string") continue;
+    const named = entry.artifact === undefined ? [] : [entry.artifact];
+    const forms = ph(entry.mimeTypes);
+    alternatives.push(
+      [
+        `(${form} = ANY(${forms}::text[]) OR split_part(${form}, '/', 1) || '/*' = ANY(${forms}::text[]))`,
+        `${item.sensitive} <@ ${ph(named)}::text[]`,
+        ...(named.length > 0 ? [ofPackage(named)] : []),
+      ].join(" AND "),
+    );
+  }
+  return `(${alternatives.map((alternative) => `(${alternative})`).join(" OR ")})`;
+}
+
+/**
+ * The packages that mark an item's type `sensitivity: sensitive`, as a text[];
+ * empty for an item that is not sensitive. Read from the claims in force: the
+ * claim on the item's own type, or, for a meaning that names a package only, any
+ * claim of that package.
+ */
+export function sensitivePackagesSql(schema: string, item: { orgId: string; id: string; type: string }): string {
+  return `ARRAY(
+      SELECT DISTINCT mark.extension_package::text FROM "${schema}"."artifact_type_claims" mark
+      WHERE mark.status IN ('active', 'retiring')
+        AND mark.scope IN ('platform', 'org:' || ${item.orgId})
+        AND mark.dispositions->>'sensitivity' = 'sensitive'
+        AND (mark.object_type_id = ${item.type} OR EXISTS (
+          SELECT 1 FROM "${schema}"."semantic_assertion" meaning
+          WHERE meaning.org_id = ${item.orgId} AND meaning.artifact_id = ${item.id}
+            AND meaning.eligibility = 'eligible' AND meaning.assertion_basis <> 'binding'
+            AND meaning.extension = mark.extension_package
+        ))
+    )`;
+}
+
+/** Whether an entry of the slot asks for a file form of any package. */
+const asksForFormOnly = (entry: AgentContextSlotEntry): boolean =>
+  typeof entry !== "string" && entry.artifact === undefined;
+
+// ---------------------------------------------------------------------------
 // SourceScope derivation from the canonical columns (cinatra#1428)
 // ---------------------------------------------------------------------------
 
@@ -249,17 +321,13 @@ export function resolveContextSlot(
 
   ensurePostgresSchema();
   const schema = q();
-  const accepted = expandAcceptedViaSatisfies(
-    input.slot.acceptedArtifactExtensions,
-    input.installedExtensions,
-  );
 
   // Splice the canonical ownership filter from derived-store-ownership.
   const ownership = buildOwnershipFilter(input.actor);
 
   // Build the parameter list:
   //   - ownership.params (positional $1..$N)
-  //   - then accepted extensions (one positional)
+  //   - then what the slot accepts (`slotAcceptsItemSql`)
   //   - then org_id (one positional)
   //   - then (when projectId set) the project visibility literal
   const params: unknown[] = [...ownership.params];
@@ -269,7 +337,12 @@ export function resolveContextSlot(
     params.push(v);
     return `$${params.length}`;
   };
-  const acceptedPh = ph(accepted);
+  const acceptsItem = slotAcceptsItemSql(
+    input.slot.acceptedArtifactExtensions,
+    input.installedExtensions,
+    ph,
+    { extension: "sa.extension", form: "r.file_form", sensitive: "o.sensitive_packages" },
+  );
   const orgIdPh = ph(input.actor.organizationId);
   // The generic semantic-artifact object type literal (the default-artifact
   // floor's base type). cinatra#1430: this is no longer the ONLY admissible
@@ -362,7 +435,8 @@ export function resolveContextSlot(
           SELECT 1 FROM "${schema}"."semantic_assertion" b
           WHERE b.org_id = o.org_id AND b.artifact_id = o.id
             AND b.assertion_basis = 'binding' AND b.eligibility = 'eligible'
-        ) AS is_claimed
+        ) AS is_claimed,
+        ${sensitivePackagesSql(schema, { orgId: "o.org_id", id: "o.id", type: "o.type" })} AS sensitive_packages
       FROM "${schema}"."objects" o
       WHERE o.org_id = ${orgIdPh}
         AND (
@@ -410,7 +484,17 @@ export function resolveContextSlot(
       -- invariant and cannot drift into a pin that resolves here but is refused
       -- at finalization (or, worse, one that resolves an arbitrary revision of a
       -- claimed row).
-      SELECT rep.id, rep.revision
+      SELECT rep.id, rep.revision, (
+        -- The form of the STORED FILE. A snapshot of a row's data is no file of
+        -- the item, so it has none.
+        SELECT res.mime FROM "${schema}"."resource" res
+        WHERE res.id = rep.resource_id AND res.org_id = rep.org_id AND res.kind = 'blob'
+          AND NOT EXISTS (
+            SELECT 1 FROM "${schema}"."object_content_snapshots" taken
+            WHERE taken.org_id = rep.org_id AND taken.object_id = rep.artifact_id
+              AND taken.representation_revision_id = rep.id
+          )
+      ) AS file_form
       FROM "${schema}"."representation" rep
       WHERE rep.org_id = o.org_id AND rep.artifact_id = o.id
         AND (
@@ -455,7 +539,7 @@ export function resolveContextSlot(
       LIMIT 1
     ) r ON true
     WHERE sa.eligibility = 'eligible'
-      AND sa.extension = ANY(${acceptedPh}::text[])
+      AND ${acceptsItem}
       -- A claimed row's context identity is its BINDING assertion — classic
       -- assertions on a claimed row never resolve as candidates
       -- (claimant-isolation; codex round-2 finding) — and specifically the
@@ -520,6 +604,13 @@ export function resolveContextSlot(
   // every axis, so the copy cannot drift in silence.
   refs.sort(resolverRefOrder);
 
+  // An entry that asks for a file form of any package fits every meaning an
+  // item has. The item is one item all the same: its first ref stands for it.
+  const seen = new Set<string>();
+  const items = input.slot.acceptedArtifactExtensions.some(asksForFormOnly)
+    ? refs.filter((r) => !seen.has(r.artifactId) && seen.add(r.artifactId))
+    : refs;
+
   // Apply resolutionMode:
   //  - "override" → keep ONLY the rows from the narrowest tier that
   //    produced any match. This is a CANDIDATE set: the FINAL single-ref
@@ -531,14 +622,14 @@ export function resolveContextSlot(
   //  - "accumulate" → keep all rows narrow→broad.
   let filtered: ResolvedContextRef[];
   if (input.slot.resolutionMode === "override") {
-    if (refs.length === 0) {
+    if (items.length === 0) {
       filtered = [];
     } else {
-      const narrowestScope = refs[0].sourceScope;
-      filtered = refs.filter((r) => r.sourceScope === narrowestScope);
+      const narrowestScope = items[0].sourceScope;
+      filtered = items.filter((r) => r.sourceScope === narrowestScope);
     }
   } else {
-    filtered = refs;
+    filtered = items;
   }
 
   // maxItems truncation. minItems is a CALLER concern (the runtime decides

@@ -787,6 +787,8 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import {
   expandAcceptedViaSatisfies,
+  sensitivePackagesSql,
+  slotAcceptsItemSql,
   type InstalledExtensionDescriptor,
 } from "./context-resolver";
 
@@ -883,17 +885,27 @@ export async function captureSnapshotsForContextSlot(input: {
   }
   ensurePostgresSchema();
   const schema = q();
-  const accepted = expandAcceptedViaSatisfies(
-    input.slot.acceptedArtifactExtensions,
-    input.installedExtensions,
-  );
+  const entries = input.slot.acceptedArtifactExtensions;
   const ownership = buildOwnershipFilter(input.actor);
   const params: unknown[] = [...ownership.params];
   const ph = (v: unknown) => {
     params.push(v);
     return `$${params.length}`;
   };
-  const acceptedPh = ph(accepted);
+  // Every package an entry names. Only a slot that asks for a file form of any
+  // package has to look at the rows of all packages.
+  const named = entries.map((entry) => (typeof entry === "string" ? entry : entry.artifact));
+  const packages = named.filter((name) => name !== undefined);
+  const ofNamedPackage =
+    packages.length < named.length
+      ? ""
+      : `
+   AND b.extension = ANY(${ph(expandAcceptedViaSatisfies(packages, input.installedExtensions))}::text[])`;
+  const acceptsItem = slotAcceptsItemSql(entries, input.installedExtensions, ph, {
+    extension: "k.extension",
+    form: "d.file_form",
+    sensitive: "k.sensitive_packages",
+  });
   const orgIdPh = ph(orgId);
   const projectNarrow =
     input.projectId !== undefined ? ` AND o.project_id = ${ph(input.projectId)}` : "";
@@ -964,7 +976,8 @@ export async function captureSnapshotsForContextSlot(input: {
 ),
 claimed AS (
   SELECT v.id, v.org_id, v.type, v.owner_level, v.project_id,
-         b.id AS binding_id,
+         b.id AS binding_id, b.extension,
+         ${sensitivePackagesSql(schema, { orgId: "v.org_id", id: "v.id", type: "v.type" })} AS sensitive_packages,
          (v.type = ANY(${packTypesPh}::text[])) AS pack_typed,
          (c.dispositions->>'pinnable' = 'true') AS pinnable,
          (c.dispositions->>'snapshotPolicy' = 'content') AS content_policy,
@@ -977,15 +990,14 @@ claimed AS (
   FROM visible v
   JOIN "${schema}"."semantic_assertion" b
     ON b.org_id = v.org_id AND b.artifact_id = v.id
-   AND b.assertion_basis = 'binding' AND b.eligibility = 'eligible'
-   AND b.extension = ANY(${acceptedPh}::text[])
+   AND b.assertion_basis = 'binding' AND b.eligibility = 'eligible'${ofNamedPackage}
   JOIN "${schema}"."artifact_type_claims" c ON c.id = b.binding_claim_id
 ),
 direct AS (
-  SELECT k.id, rep.id AS rep_id
+  SELECT k.id, rep.id AS rep_id, rep.mime AS file_form
   FROM claimed k
   JOIN LATERAL (
-    SELECT r.id, r.revision
+    SELECT r.id, r.revision, res.mime
     FROM "${schema}"."representation" r
     JOIN "${schema}"."resource" res
       ON res.id = r.resource_id AND res.org_id = r.org_id AND res.kind = 'blob'
@@ -1003,8 +1015,8 @@ direct AS (
 SELECT k.id AS object_id, k.binding_id, d.rep_id AS direct_rep_id
 FROM claimed k
 LEFT JOIN direct d ON d.id = k.id
-WHERE d.rep_id IS NOT NULL
-   OR (k.pinnable AND k.content_policy)
+WHERE (d.rep_id IS NOT NULL OR (k.pinnable AND k.content_policy))
+  AND ${acceptsItem}
 ORDER BY ${scopeOrder("k")}
 LIMIT ${CAPTURE_CANDIDATES_MAX}`,
         values: params,

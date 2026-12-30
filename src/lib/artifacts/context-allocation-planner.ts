@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import { contextSlotEntryKey } from "../../../packages/extensions/check/src/context-slots.mjs";
 import { compareContextRefs, type ContextCandidate } from "./context-route-support";
 
 // ---------------------------------------------------------------------------
@@ -125,7 +126,7 @@ export function computeContextManifestDigest(
       s.slotId,
       s.resolutionMode,
       s.selectionMode,
-      [...s.acceptedArtifactExtensions].sort(),
+      s.acceptedArtifactExtensions.map(contextSlotEntryKey).sort(),
       typeof s.minItems === "number" ? s.minItems : null,
       typeof s.maxItems === "number" ? s.maxItems : null,
       s.readableOnly === true,
