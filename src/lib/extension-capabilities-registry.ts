@@ -511,13 +511,16 @@ function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown
  * in the save, and neither does one of core's own: core declares no key. The
  * caller never gets the object itself: what it has under `materialize` is read
  * once, after the key's owner is known. Without a function there it takes no part.
- * The question and the call read one copy, taken before the first wait: a caller
- * that changes its object meanwhile changes neither the key nor the connection.
+ * The question and the call read one copy of the declared fields, taken before the
+ * first wait: a caller that changes its object meanwhile changes neither the key
+ * nor the connection.
  */
 function saveHandlerOfOwnKeys(packageName: string | undefined, impl: unknown): NangoConnectionMaterializer {
   return {
     async materialize(given) {
-      const input = Object.freeze(structuredClone(given));
+      // By name, so that a field which a class inherits or computes is read too, once.
+      const { connectorKey, providerConfigKey, connectionId, siteUrl, scope, userId } = given;
+      const input = Object.freeze({ connectorKey, providerConfigKey, connectionId, siteUrl, scope, userId });
       const [owner, ...others] = await readConnectionKeyDeclarers(input.connectorKey);
       if (owner !== undefined && owner === packageName && others.length === 0) {
         const materialize = (impl as Partial<NangoConnectionMaterializer> | null | undefined)?.materialize;

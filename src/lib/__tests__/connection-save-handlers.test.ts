@@ -116,6 +116,19 @@ it.each([
   expect(called).toEqual([[INK, before]]);
 });
 
+it("an input whose fields are computed by its class reaches the owner's handler whole, and each field is read once", async () => {
+  const fields = { ...input("ink"), siteUrl: "https://one.example" };
+  const reads: string[] = [];
+  class Given {}
+  for (const [name, value] of Object.entries(fields)) {
+    Object.defineProperty(Given.prototype, name, { get: () => { reads.push(name); return value; } });
+  }
+  const [provider] = providersForCaller(NANGO_CONNECTION_MATERIALIZER_CAPABILITY, [{ packageName: INK, impl: new Handler(INK) }], SAVING);
+  expect(await (provider!.impl as unknown as NangoConnectionMaterializer).materialize(new Given() as typeof fields)).toEqual({ handled: true });
+  expect(called).toEqual([[INK, fields]]);
+  expect(reads.sort()).toEqual(Object.keys(fields).sort());
+});
+
 it("a handler cannot change what the next one is asked about", async () => {
   const given = input("ink");
   registerCapabilityProvider(NANGO_CONNECTION_MATERIALIZER_CAPABILITY, { packageName: PAPER, impl: { materialize: async (own: { connectorKey: string }) => {
