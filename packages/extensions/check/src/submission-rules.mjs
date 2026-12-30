@@ -26,7 +26,8 @@
 //   count: all that is no letter from A to Z and no digit, a comment word (REM or dnl),
 //   and one or two letters before a quote, as in `b"`. A line without more than that is
 //   passed over, and so is a header, `Name: value`. The next line decides: it is the body
-//   when 40 characters of encoded text stand at its start, and otherwise there is none.
+//   when 40 characters of encoded text stand at its start, one or two `=` at their end
+//   included, and otherwise there is none.
 //   The plus signs and slashes directly before the first letter or digit are counted as
 //   part of the body. The reading ends at the first line of the next block;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
@@ -100,7 +101,7 @@ function hasKeyBody(behind) {
     const text = line.slice(start);
     if (text === "" || /^[a-z][a-z0-9-]*:/i.test(text)) continue;
     while (line[start - 1] === "+" || line[start - 1] === "/") start -= 1;
-    return /^[a-z0-9+/]{40}/i.test(line.slice(start));
+    return /^[a-z0-9+/]{38}(?:==|[a-z0-9+/][a-z0-9+/=])/i.test(line.slice(start));
   }
   return false;
 }
@@ -141,7 +142,7 @@ function isExample(value) {
   const passwords = [...value.matchAll(/(?::\/\/|,)[^:/\s,]*:([^@/\s]*)@/g)].map(([, password]) => password);
   return (passwords.length ? passwords : [value]).every((text) => /example|dummy|fake|sample|placeholder|xxxx/i.test(text) || /(.)\1{7}/u.test(text));
 }
-const canHoldExamples = (path) => /^readme(?:\.|$)/i.test(posix.basename(path)) || (isTestFile(path) && CODE_FILE_RE.test(path)) || /(^|\/)__tests__(\/|$)/.test(path);
+const canHoldExamples = (path) => /^readme(?:\.|$)/i.test(posix.basename(path)) || (isTestFile(path) && CODE_FILE_RE.test(path)) || /(^|\/)__tests__\//.test(path);
 
 function installScripts(name, bytes) {
   let scripts;

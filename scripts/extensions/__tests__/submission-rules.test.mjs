@@ -13,9 +13,17 @@ const file = (path, content) => ({ path, bytes: Buffer.from(content) });
 const scan = async (path, content) => (await checkSubmissionFiles([file(path, content)])).findings;
 const script = (path, name) => ({ rule: "install.lifecycle-script", file: path, severity: "error", detail: `Remove scripts.${name}: a package runs nothing when it is installed.` });
 const machine = (path) => ({ rule: "install.machine-code", file: path, severity: "error", detail: "Remove native build files and compiled programs from the package." });
+/** The sentence of an error. The error holds nothing beside it. */
+const sentenceOf = (error) => {
+  expect(Reflect.ownKeys(error).sort()).toEqual(["message", "stack"]);
+  expect(error.name).toBe("Error");
+  expect(error.stack.slice(0, error.stack.indexOf("\n    at "))).toBe(`Error: ${error.message}`);
+  return error.message;
+};
 const failure = async (files) => {
   const error = await checkSubmissionFiles(files).then(() => null, (reason) => reason);
   expect(error).toBeInstanceOf(ScannerError);
+  sentenceOf(error);
   return error;
 };
 
@@ -272,7 +280,8 @@ describe.each(WRITINGS)("private key blocks, %s", (_form, write) => {
     ["a body of 40 slashes and two letters, behind 200 spaces", [keyBlock()[0], `${" ".repeat(200)}${"/".repeat(40)}Ab`, keyBlock().at(-1)].join("\n")],
     ["a key of texts with a letter before the quote", keyBlock().map((line) => `    b"${line}\n"`).join("\n")],
     ["a block of a type with several words", keyBlock(`${"MADE".repeat(9)} UP `).join("\n")],
-    // 30 bytes are 40 characters, the shortest body that is read.
+    // 28, 29 and 30 bytes are 40 characters, the shortest body that is read. The first two end in == and =.
+    ...[28, 29].map((size) => [`the shortest key, of ${size} bytes`, keyBlock("", size).join("\n")]),
     ...["+", "/", "+/+", "REM", "dnl"].map((start) => [`the shortest key, starting with ${start}`, [keyBlock()[0], start + keyBlock("", 30)[1].slice(start.length), keyBlock().at(-1)].join("\n")]),
   ])("reports %s, where it starts", async (_what, text) => {
     expect(await scan("a.txt", `made-up\n${write(text)}`)).toEqual([secret("a.txt", 2)]);
@@ -289,6 +298,8 @@ describe.each(WRITINGS)("private key blocks, %s", (_form, write) => {
     ["a header whose value reads as a body", [first, `Made-Up: ${rest[0]}`, rest.at(-1)].join("\n")],
     ["code that looks for the first line", `if (text.includes("${first}"))\n  readTheWholeFileOfTheMadeUpExample(text);`],
     ...["", "+", "/", "+/+"].map((start) => [`a body of 39 characters, starting with ${start || "a letter"}`, [first, start + keyBlock("", 30)[1].slice(start.length + 1), rest.at(-1)].join("\n")]),
+    ["a body of 36 characters, 27 bytes", keyBlock("", 27).join("\n")],
+    ["a body of 37 characters with three signs behind it", [first, `${keyBlock("", 30)[1].slice(3)}===`, rest.at(-1)].join("\n")],
     ...["\r", "\t", " ", "\u2028"].map((mark) => [`a body of 39 characters between two of ${JSON.stringify(mark)}`, `${first}${mark}${keyBlock("", 30)[1].slice(1)}${mark}${rest.at(-1)}`]),
     ...["+", "/", "+/"].map((sign) => [`a line of ${sign} in place of the key`, [first, sign.repeat(40), rest.at(-1)].join("\n")]),
     ["a public key", keyBlock().join("\n").replaceAll("PRIVATE", "PUBLIC")],
@@ -357,7 +368,7 @@ describe("values marked as an example", () => {
     expect(await scan(path, [`example: ${token()}`, address("postgres", "sample", PASSWORD, "db.example.net/x")].join("\n"))).toEqual([secret(path, 1), secret(path, 2)]);
   });
 
-  it.each(["src/a.ts", "openapi.spec.json", "tests/a.txt", "readme-builder.ts"])("are reported in %s, which is no README and no test file", async (path) => {
+  it.each(["src/a.ts", "openapi.spec.json", "tests/a.txt", "readme-builder.ts", "src/__tests__"])("are reported in %s, which is no README and no test file", async (path) => {
     expect(await scan(path, [token("DuMMy"), address("postgres", "reader", `fake${PASSWORD}`)].join("\n"))).toEqual([secret(path, 1), secret(path, 2)]);
   });
 });
@@ -386,8 +397,7 @@ describe.each([
 ])("no output holds text of a file with %s", (_what, one, other) => {
   const outcome = (list) => checkSubmissionFiles(list).catch((reason) => {
     expect(reason).toBeInstanceOf(ScannerError);
-    expect(reason.cause).toBeUndefined();
-    return reason.message;
+    return sentenceOf(reason);
   });
   // The whole output is compared, so text that both packages hold would show as well.
   it.each([
