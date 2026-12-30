@@ -17,6 +17,8 @@ const FIXTURE_README =
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 
+/** The fields that each agent has in its manifest. */
+const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 function writeFixture(files) {
   const root = mkdtempSync(join(tmpdir(), "conformance-gate-"));
   for (const [rel, content] of Object.entries(files)) {
@@ -91,6 +93,36 @@ describe("conformance-gate — a conformant connector fixture", () => {
     expect(result.blocking).toEqual([]);
     expect(result.checkerVersion).toBe(CONFORMANCE_GATE_VERSION);
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+});
+
+describe("conformance-gate — published files checked for private names (cinatra#7012)", () => {
+  const [repo] = conformanceRules.PRIVATE_ORG_REPO_SLUGS;
+  const host = ["kon", "soleh"].join("");
+  const privateRepo = "hygiene.private-repo-reference";
+  const internalHost = "hygiene.internal-hostname-reference";
+
+  it.each([
+    { file: "dist/index.js", pkg: { files: ["dist"] }, expected: privateRepo },
+    { file: "lib/example.js", pkg: { files: ["lib/*.js"] }, expected: privateRepo },
+    { file: "root.js", pkg: { files: undefined }, name: host, expected: internalHost },
+    { file: "src/ignored.js", pkg: { files: ["src"] }, extra: { "src/.npmignore": "ignored.js\n" }, expected: null },
+    { file: "src/unlisted.js", pkg: { bundleDependencies: [] }, expected: null },
+    { file: "README.md", pkg: { files: ["src"] }, expected: privateRepo },
+    { file: "docs/GUIDE.MD", pkg: { files: ["docs"] }, expected: privateRepo },
+    { file: "NOTICE", pkg: { files: ["src", "NOTICE*"] }, expected: privateRepo },
+    { file: "src/blob.bin", pkg: { files: ["src"] }, lead: "\0", expected: null },
+  ])("$file yields $expected", ({ file, pkg, name = repo, extra, lead = "", expected }) => {
+    const files = cleanConnectorFiles({ pkg });
+    const pkgDir = writeFixture({ ...files, ...extra, [file]: `${lead}${files[file] ?? ""}// ${name}\n` });
+    try {
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.infra).toBe(false);
+      expect(result.blocking.some((f) => f.rule === "packlist.pack-dry-run-failed")).toBe("bundleDependencies" in pkg);
+      expect(result.blocking.filter((f) => f.rule.startsWith("hygiene."))).toMatchObject(expected ? [{ file, rule: expected }] : []);
+    } finally {
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -342,7 +374,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
           license: "Apache-2.0",
           files: ["src", "cinatra"],
           main: "src/index.ts",
-          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+          cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
         },
         null,
         2,
@@ -389,7 +421,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
           license: "Apache-2.0",
           files: ["src", "cinatra"],
           main: "src/index.ts",
-          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+          cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
         },
         null,
         2,
@@ -418,7 +450,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         version: "0.0.1",
         license: "Apache-2.0",
         files: pkgFiles,
-        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+        cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
       }),
       "README.md": FIXTURE_README,
       ...files,
@@ -544,6 +576,18 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
       agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG), "agent.json": JSON.stringify({ formatVersion: 2 }) }),
     );
     expect(cleanOf(result)).toEqual(CLEAN);
+  });
+
+  // Catches a rule that judges a draft in the folder that does not ship.
+  it("judges the context slots of a flow that is published, and not of a draft beside a valid assistant (#7743)", () => {
+    const files = {
+      "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG),
+      "cinatra/oas.json": JSON.stringify({ metadata: { cinatra: { contextSlots: "no list" } } }),
+    };
+    expect(cleanOf(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(CLEAN);
+    const published = gateOver(agentFixture(files));
+    expect(published.conform).toBe(false);
+    expect(published.blocking.map((f) => f.rule)).toContain("manifest.context-slots-invalid");
   });
 
   it("fails a valid cinatra/oas.json that is not published (#4920)", () => {
@@ -2272,7 +2316,7 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
         version: "0.0.1",
         license: "Apache-2.0",
         files: ["cinatra"],
-        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+        cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
       }),
       "README.md": FIXTURE_README,
       "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }),

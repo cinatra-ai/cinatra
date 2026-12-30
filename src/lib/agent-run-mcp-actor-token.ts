@@ -118,10 +118,18 @@ export type AgentRunMcpActor = {
    * `verifiedExecutedSource`; it grants nothing on its own.
    */
   verifiedPublishDecisionId?: string;
+  /**
+   * The id of the ONE visit of the model step that made the call (the `sci`
+   * claim, cinatra#6469): the id the flow runtime signed (`s4`) beside the
+   * source proof and the bridge verified. Present only with
+   * `verifiedExecutedSource`; it grants nothing on its own.
+   */
+  verifiedStepCallId?: string;
 };
 
-/** A publish decision id as the run-source proof's fields are: 1 to 512 characters, no line break. */
-function isPublishDecisionId(value: unknown): value is string {
+/** A signed id (a publish decision's, a step call's) as the run-source proof's fields are: 1 to 512 characters, no
+ *  line break. */
+function isSignedId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 512 && !/[\r\n]/.test(value);
 }
 
@@ -145,6 +153,8 @@ type AgentRunMcpActorTokenClaims = {
   src?: VerifiedExecutedRunSource;
   /** The verified publish decision of the call (cinatra#3745) — optional, only beside `src`. */
   pdc?: string;
+  /** The verified step call id of the call (cinatra#6469) — optional, only beside `src`. */
+  sci?: string;
   scope: "mcp:connect";
   aud: string;
   iss: string;
@@ -215,8 +225,11 @@ export function issueAgentRunMcpActorToken(input: AgentRunMcpActor): string {
   if (input.verifiedExecutedSource !== undefined && (!source || source.stepId !== input.verifiedStepId || source.executionAttemptId !== input.executionAttemptId)) {
     throw new Error("agent_run_source_claim_mismatch");
   }
-  if (input.verifiedPublishDecisionId !== undefined && (!source || !isPublishDecisionId(input.verifiedPublishDecisionId))) {
+  if (input.verifiedPublishDecisionId !== undefined && (!source || !isSignedId(input.verifiedPublishDecisionId))) {
     throw new Error("agent_run_decision_claim_mismatch");
+  }
+  if (input.verifiedStepCallId !== undefined && (!source || !isSignedId(input.verifiedStepCallId))) {
+    throw new Error("agent_run_step_call_claim_mismatch");
   }
   const now = Math.floor(Date.now() / 1000);
   const header = { alg: "HS256", typ: "JWT" };
@@ -243,6 +256,7 @@ export function issueAgentRunMcpActorToken(input: AgentRunMcpActor): string {
     ...(input.verifiedStepId ? { stp: input.verifiedStepId } : {}),
     ...(source ? { src: source } : {}),
     ...(input.verifiedPublishDecisionId !== undefined ? { pdc: input.verifiedPublishDecisionId } : {}),
+    ...(input.verifiedStepCallId !== undefined ? { sci: input.verifiedStepCallId } : {}),
     scope: TOKEN_SCOPE,
     aud: issueAudience(),
     iss: issueIssuer(),
@@ -355,11 +369,14 @@ export function verifyAgentRunMcpActorToken(input: {
     // A present corrupt proof refuses the WHOLE token, never a step-only downgrade.
     if (payload.src !== undefined && (!source || source.stepId !== payload.stp || source.executionAttemptId !== payload.att)) return null;
     // A present publish decision must be well formed and ride with a source proof, else the WHOLE token is refused.
-    if (payload.pdc !== undefined && (!source || !isPublishDecisionId(payload.pdc))) return null;
+    if (payload.pdc !== undefined && (!source || !isSignedId(payload.pdc))) return null;
+    // A present step call id is read the same way (cinatra#6469).
+    if (payload.sci !== undefined && (!source || !isSignedId(payload.sci))) return null;
 
     return {
       ...(source ? { verifiedExecutedSource: source } : {}),
-      ...(isPublishDecisionId(payload.pdc) ? { verifiedPublishDecisionId: payload.pdc } : {}),
+      ...(isSignedId(payload.pdc) ? { verifiedPublishDecisionId: payload.pdc } : {}),
+      ...(isSignedId(payload.sci) ? { verifiedStepCallId: payload.sci } : {}),
       delegation: "agent_run",
       userId: payload.sub,
       orgId: payload.org,

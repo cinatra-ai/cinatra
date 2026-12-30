@@ -495,9 +495,9 @@
       "member": {
         "first save": {
           "answer": {
-            "status": 500,
+            "status": 403,
             "body": {
-              "error": "NEXT_REDIRECT"
+              "error": "You do not have permission to change this connector."
             }
           },
           "requests": [],

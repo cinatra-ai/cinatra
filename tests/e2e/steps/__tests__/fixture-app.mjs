@@ -716,16 +716,17 @@ export const PICK_HIDING_PAGE = [
 /**
  * Three comboboxes whose list hides the rest of the page while it is open and
  * still hides it for a while after an entry is chosen (see TIMELINE_RUNNER): the
- * list of "Hour" and of "Minute" closes 30 ms after the choice, the list of
- * "Zone" never closes. Each list has no accessible name, as the shared select's
+ * list of "Hour" and of "Minute" closes 300 ms after the choice, long enough for
+ * the step to read the page while the list is still open on a busy machine; the
+ * list of "Zone" never closes. Each list has no accessible name, as the shared select's
  * list has none, so a second pick on the page finds its combobox only once the
  * first list has closed.
  */
 export const PICK_CLOSING_PAGE = [
   '<a href="#hour" role="combobox" aria-label="Hour" aria-controls="closing-hour" aria-expanded="false" data-fixture-opens="closing-hour"><span>Choose</span></a>',
-  '<div role="listbox" id="closing-hour" hidden data-fixture-hides-others data-fixture-closes-after="30"><a href="#h08" role="option" data-fixture-chooses>08</a> <a href="#h09" role="option" data-fixture-chooses>09</a></div>',
+  '<div role="listbox" id="closing-hour" hidden data-fixture-hides-others data-fixture-closes-after="300"><a href="#h08" role="option" data-fixture-chooses>08</a> <a href="#h09" role="option" data-fixture-chooses>09</a></div>',
   '<a href="#minute" role="combobox" aria-label="Minute" aria-controls="closing-minute" aria-expanded="false" data-fixture-opens="closing-minute"><span>Choose</span></a>',
-  '<div role="listbox" id="closing-minute" hidden data-fixture-hides-others data-fixture-closes-after="30"><a href="#m00" role="option" data-fixture-chooses>00</a> <a href="#m30" role="option" data-fixture-chooses>30</a></div>',
+  '<div role="listbox" id="closing-minute" hidden data-fixture-hides-others data-fixture-closes-after="300"><a href="#m00" role="option" data-fixture-chooses>00</a> <a href="#m30" role="option" data-fixture-chooses>30</a></div>',
   '<a href="#zone" role="combobox" aria-label="Zone" aria-controls="closing-zone" aria-expanded="false" data-fixture-opens="closing-zone"><span>Choose</span></a>',
   '<div role="listbox" id="closing-zone" hidden data-fixture-hides-others data-fixture-closes-after="never"><a href="#utc" role="option" data-fixture-chooses>UTC</a> <a href="#cet" role="option" data-fixture-chooses>CET</a></div>',
 ].join("");

@@ -451,6 +451,41 @@ export async function readInstalledExtensionsByPackageName(
   return hydrateInstalledRows(db, rows);
 }
 
+/** What the connection-declaration column of one installation holds. */
+export type StoredConnectionDeclaration =
+  | { state: "absent" | "malformed" }
+  | { state: "object"; declaration: Record<string, unknown> };
+
+/**
+ * The connection declarations of a package's installations, by installation id.
+ * The database tells the states apart: the driver returns the same `null` for an
+ * empty column (absent) and for a stored JSON `null` (malformed, like every other
+ * value that is no object).
+ */
+export async function readStoredConnectionDeclarations(
+  packageName: string,
+): Promise<Map<string, StoredConnectionDeclaration>> {
+  const db = await getDb();
+  const column = installedExtensionTable.connectorConnectionDeclaration;
+  const rows = await db
+    .select({
+      id: installedExtensionTable.id,
+      state: sql<StoredConnectionDeclaration["state"]>`CASE
+        WHEN ${column} IS NULL THEN 'absent'
+        WHEN jsonb_typeof(${column}) = 'object' THEN 'object'
+        ELSE 'malformed' END`,
+      declaration: column,
+    })
+    .from(installedExtensionTable)
+    .where(eq(installedExtensionTable.packageName, packageName));
+  return new Map(
+    rows.map(({ id, state, declaration }) => [
+      id,
+      state === "object" ? { state, declaration: declaration as Record<string, unknown> } : { state },
+    ]),
+  );
+}
+
 /**
  * Batch reader: all canonical install rows for a SET of package names, grouped by
  * package name, in ONE query. Used by the connector-card index (cinatra#658) to

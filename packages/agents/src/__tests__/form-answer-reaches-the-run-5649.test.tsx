@@ -366,6 +366,17 @@ describe.each(SURFACES)("%s: a person's answer is what the run resumes with", (_
     expect(sentText()).toBe("Winter travel");
   });
 
+  it.each([['{"text":""}'], [`{"text":"${MARKER}","attachments":[]}`]])(
+    "a form with one field: a typed text that is JSON is that text (cinatra#7570): %s",
+    async (typed) => {
+      ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, ONE_FIELD);
+      draw();
+      await fill({ topic: typed });
+      await pressContinue();
+      expect(sentText()).toBe(typed);
+    },
+  );
+
   it("a form with several fields: a reject stays a reject", async () => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, DECISION);
     draw();
@@ -597,7 +608,6 @@ describe("the server never turns a missing answer into an approval", () => {
     ["a bare press", PRESS],
     ["no values", undefined],
     ["the marker as words", { userResponse: MARKER }],
-    ["the marker beside a file", { userResponse: JSON.stringify({ text: MARKER, attachments: [FILE] }) }],
     ["an answer that is not in the words", { ...PRESS, decision: "reject" }],
   ])("refuses a form with a required field: %s", async (_what, values) => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, DECISION);
@@ -717,8 +727,6 @@ describe("the server never turns a missing answer into an approval", () => {
     expect(sentText()).toBe(MARKER);
   });
 
-  // The call names no renderer: the code before cinatra#5291 read one for the list step.
-  // red-first-expect: Cannot read properties of undefined (reading 'endsWith')
   it("files join the answer, and never the approval marker in its place", () => {
     const sent = carryGateAnswer({
       reviewTaskId: TASK,

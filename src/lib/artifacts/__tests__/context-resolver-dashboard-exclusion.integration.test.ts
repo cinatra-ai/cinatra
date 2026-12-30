@@ -2,8 +2,8 @@
  * cinatra#1896 / epic #1883 §D8 (v1) — REAL-DB integration proof that
  * DASHBOARD-FORM rows are excluded from attachment-hydrated context candidates.
  *
- * A dashboards-artifact twin (§D7) writes an `objects` row of the base type
- * `@cinatra-ai/dashboard-artifact:dashboard` (a registered artifact type, so the
+ * A dashboards-artifact twin (§D7) writes an `objects` row of the dashboard twin type
+ * (here a made-up stand-in; a registered artifact type, so the
  * resolver's type predicate admits it) whose substance is the published
  * dashboard envelope — a `representation.form = 'dashboard'` row, NOT ingestible
  * file bytes. Such a row can never be hydrated as an LLM attachment. This suite
@@ -47,7 +47,7 @@ const TEST_SCHEMA = "cinatra_test_ctx_dashboard_excl_1896";
 const ORG = "org-1896";
 const EXT = "@example/buyer-profile-artifact";
 const DOC_TYPE = "@cinatra-ai/doc-artifact:document";
-const DASH_TYPE = "@cinatra-ai/dashboard-artifact:dashboard";
+const DASH_TYPE = "@example/chart-board-artifact:dashboard";
 
 let uniq = 0;
 const nextId = (p: string) => `${p}-${Date.now()}-${uniq++}`;
@@ -65,12 +65,12 @@ function sql(text: string, values: unknown[] = []) {
   })[0];
 }
 
-function seedObject(id: string, type: string) {
+function seedObject(id: string, type: string, projectId: string | null = null) {
   sql(
     `INSERT INTO "${S()}"."objects"
-       (id, type, org_id, data, version, graphiti_sync_status, owner_level, owner_id, visibility, deleted_at)
-     VALUES ($1,$2,$3,'{}'::jsonb,1,'pending','organization',$3,'organization',NULL)`,
-    [id, type, ORG],
+       (id, type, org_id, data, version, graphiti_sync_status, owner_level, owner_id, visibility, deleted_at, project_id)
+     VALUES ($1,$2,$3,'{}'::jsonb,1,'pending','organization',$3,'organization',NULL,$4)`,
+    [id, type, ORG, projectId],
   );
 }
 
@@ -182,7 +182,7 @@ beforeAll(async () => {
       isArtifact: { accepts: { dashboard: {} } },
       dispositions: { projection: "artifact-safe" },
     } as never,
-    "@cinatra-ai/dashboard-artifact",
+    "@example/chart-board-artifact",
   );
 });
 
@@ -232,8 +232,15 @@ describe.skipIf(!HAS_REAL_DB)(
     });
 
     it("excludes a dashboard-form row even under an explicit project refinement", () => {
+      // A file-form row of the same project shows that the refinement itself
+      // admits such a row, so only the form can leave the dashboard row out.
+      const fileId = nextId("obj-file-proj");
+      seedObject(fileId, DOC_TYPE, "proj-1896");
+      seedFileRepresentation(fileId);
+      seedClassicAssertion(fileId, EXT);
+
       const dashId = nextId("obj-dash-proj");
-      seedObject(dashId, DASH_TYPE);
+      seedObject(dashId, DASH_TYPE, "proj-1896");
       seedDashboardRepresentation(dashId);
       seedClassicAssertion(dashId, EXT);
 
@@ -243,7 +250,9 @@ describe.skipIf(!HAS_REAL_DB)(
         projectId: "proj-1896",
         installedExtensions: INSTALLED,
       });
-      expect(refs.map((r) => r.artifactId)).not.toContain(dashId);
+      const ids = refs.map((r) => r.artifactId);
+      expect(ids).toContain(fileId);
+      expect(ids).not.toContain(dashId);
     });
   },
 );

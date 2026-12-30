@@ -26,11 +26,14 @@ export type ChatAttachmentRefusalNoticeProps = {
   refusals: ChatAttachmentRefusal[];
   /** Dismiss the whole notice (clears the refusal list upstream). */
   onDismiss: () => void;
+  /** The embedded conversation: an app page must not open inside the frame. */
+  openLinksInNewTab?: boolean;
 };
 
 export function ChatAttachmentRefusalNotice({
   refusals,
   onDismiss,
+  openLinksInNewTab = false,
 }: ChatAttachmentRefusalNoticeProps) {
   if (refusals.length === 0) return null;
   return (
@@ -48,7 +51,11 @@ export function ChatAttachmentRefusalNotice({
               {refusal.marketplaceHref && (
                 <>
                   {" "}
-                  <Link href={refusal.marketplaceHref} className="whitespace-nowrap font-medium">
+                  <Link
+                    href={refusal.marketplaceHref}
+                    className="whitespace-nowrap font-medium"
+                    {...(openLinksInNewTab ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                  >
                     Install a type that accepts this →
                   </Link>
                 </>

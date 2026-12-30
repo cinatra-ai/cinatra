@@ -27,11 +27,14 @@ import {
   PUBLISH_DECISION_CARD_NONE,
   publishDecisionCardRows,
   type PublishDecisionCardAnswer,
-  type DrawPublishArtifactsRow,
+  type PublishDecisionCardArtifactsRow,
+  type PublishDecisionCardRow,
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
 import {
+  PUBLISH_DECISION_ITEMS_NOT_SHOWN,
+  PUBLISH_REVIEW_NOT_APPROVED,
   approvePublishDecision,
   approvePublishDecisionAsWidgetReader,
   declinePublishDecision,
@@ -57,6 +60,7 @@ export type {
 export type PublishDecisionCardActor = {
   actor: PrimitiveActorContext;
   roleHints: ActorRoleHints;
+  orgId?: string;
 };
 
 /** The card for a run already read through the access door. */
@@ -86,6 +90,28 @@ export async function publishDecisionCardStateForWidgetRun(
   );
 }
 
+/**
+ * The headers of one items row's items, as this reader may read them; null when nothing may be named. An item that was
+ * deleted is not named, as its preview shows none of its content, so the names do not depend on whether the card is
+ * answered.
+ */
+async function reviewedItemHeaders(input: string, runId: string, decisionId: string, who: PublishDecisionCardActor) {
+  const orgId = who.orgId ?? who.roleHints.actorOrganizationId;
+  if (!orgId) return null;
+  try {
+    // Keep artifact reads off the static graph of the decision routes.
+    const { readProvenPublishDecisionSubject } = await import("./publish-decision-island-subject");
+    const actorCtx = { ...who, orgId };
+    const subject = await readProvenPublishDecisionSubject({ runId, decisionId, input, actorCtx });
+    if (!subject) return null;
+    const { readPinnedTargetHeaders } = await import("@/lib/lifecycle/lifecycle-target-headers");
+    const { headers } = await readPinnedTargetHeaders(subject.targets, actorCtx, false);
+    return headers?.length ? [...headers] : null;
+  } catch {
+    return null;
+  }
+}
+
 async function cardStateForRun(
   run: AgentRunRecord,
   who: PublishDecisionCardActor,
@@ -100,17 +126,23 @@ async function cardStateForRun(
   // island reads the targets from the decision and proves each one was made by the run. A surfaced value that is not a
   // target list draws the row's "could not be shown" line rather than dropping it, so no one decides on a row that
   // vanished; so does a ref that cannot be minted. The address for a credential host is minted by its broker read.
-  const drawArtifacts: DrawPublishArtifactsRow = (row, surfaced) => {
-    const targets = normalizeReviewTargets(surfaced);
-    const ref = targets.ok
-      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input: row.input })
+  const inputOf = new Map<PublishDecisionCardRow, string>();
+  const rows = publishDecisionCardRows(declared, decision.surfacedValues, ({ input, label }, surfaced) => {
+    const ref = normalizeReviewTargets(surfaced).ok
+      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input })
       : null;
-    return { kind: "artifacts", label: row.label, ref, islandSrc: null };
-  };
+    const row: PublishDecisionCardArtifactsRow = { kind: "artifacts", label, ref, islandSrc: null, headers: null };
+    inputOf.set(row, input);
+    return row;
+  });
+  // Each items row names its items above their previews, as the review card does, before and after the answer.
+  for (const [row, input] of inputOf) {
+    if (row.kind === "artifacts" && row.ref !== null) row.headers = await reviewedItemHeaders(input, run.id, decision.id, who);
+  }
   const common = {
     runId: run.id,
     agentName: template.name,
-    rows: publishDecisionCardRows(declared, decision.surfacedValues, drawArtifacts),
+    rows,
   };
   // A settled card names its decider. A row with none recorded, or a name read that fails, draws nothing: never an
   // anonymous card, and never a decline reason the read could not attribute.
@@ -177,7 +209,8 @@ export async function resolvePublishDecisionCardStateForActor(input: {
 // approvePublishDecision and Do not allow is declinePublishDecision, the roads that check run.execute then
 // run.approveHitl, write the one decision (who and when, and a decline's note) through the decision store's guarded
 // write, and release the run to its publishing step or stop it. The site widget's answer takes the same two roads for
-// the widget's reader. A late answer is "not_open"; every refusal and fault is "failed", with nothing else told.
+// the widget's reader. A late answer is "not_open". If the items could not be shown, Allow resumed nothing or the
+// decision is still parked, the card reads again. Other refusals and faults are "failed".
 // ---------------------------------------------------------------------------
 
 /** A card's answer as sent: the run, the decision the card shows, the answer and the note (a decline's only). */
@@ -196,10 +229,14 @@ function decideInputOf(input: PublishDecisionCardDecideInput): { runId: string; 
 }
 
 function outcomeOf(answer: PublishDecisionAnswer | PublishApproveAnswer): PublishDecisionDecideOutcome {
-  if (!answer.ok) return "not_open";
-  // An Allow that resumed nothing met a run that is not waiting at this decision's gate (another answer released it,
-  // or the run moved on): for this reader the request is no longer open.
-  return "resumed" in answer && !answer.resumed ? "not_open" : "decided";
+  if (!answer.ok) {
+    if (answer.code === PUBLISH_DECISION_ITEMS_NOT_SHOWN) return "reread";
+    if (answer.code === PUBLISH_REVIEW_NOT_APPROVED) return "failed";
+    // A decision that is still parked is not closed: another Allow holds the run's pause, or a sender that died and
+    // whose hold has not run out, or the card's decision is not the newest any more. The card reads again.
+    return answer.currentStatus === "parked" ? "reread" : "not_open";
+  }
+  return "resumed" in answer && !answer.resumed ? "reread" : "decided";
 }
 
 async function decideWith(

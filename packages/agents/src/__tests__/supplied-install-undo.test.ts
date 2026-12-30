@@ -7,7 +7,8 @@
  * NOT MOCKED, because it is what is measured: the extension dispatcher, its
  * lifecycle authorization, the lifecycle primitive and the agent handler's own
  * uninstall, which deletes real files in a temporary runtime folder. The row
- * table, the template table and the install step itself stand in memory.
+ * table, the template table, the names of the agents with attached context and
+ * the install step itself stand in memory.
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -81,6 +82,11 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
         .map((r) => ({ ...r }))[0] ?? null,
   ),
   listInstalledExtensions: vi.fn(async () => db.rows.map((r) => ({ ...r }))),
+  // No connection declaration is stored for these packages.
+  readStoredConnectionDeclarations: vi.fn(
+    async (name: string) =>
+      new Map(db.rows.filter((r) => r.packageName === name).map((r) => [r.id, { state: "absent" }])),
+  ),
   readEffectiveStatusByPackageNames: vi.fn(async () => new Map()),
   _internalDeleteInstalledExtension: vi.fn(async (id: string) => {
     db.rows = db.rows.filter((r) => r.id !== id);
@@ -137,6 +143,10 @@ vi.mock("@cinatra-ai/skills", () => ({
   deleteAgentSkillsForSlugs: vi.fn(async () => ({ deletedIds: [] })),
   enqueueInlineForAgent: vi.fn(),
   cleanupForAgent: vi.fn(async () => undefined),
+}));
+const attached = vi.hoisted(() => ({ agents: new Set<string>() }));
+vi.mock("@/lib/agent-assigned-context-store", () => ({
+  deleteAssignedContextForAgentPackage: async (name: string) => (attached.agents.delete(name), { removed: [] }),
 }));
 vi.mock("@/lib/agent-assigned-skills-store", () => ({
   deleteAssignedSkillsForAgentPackage: vi.fn(async () => ({ deletedCount: 0 })),
@@ -255,13 +265,15 @@ describe("a first install whose access write fails is undone", () => {
   it.each([
     ["organization", ORGANIZATION],
     ["workspace", WORKSPACE],
-  ])("%s install: no row, no agent and no runtime files are left", async (_name, target) => {
+  ])("%s install: no row, no agent, no attached context and no runtime files are left", async (_name, target) => {
+    attached.agents.add(PACK);
     const result = await install(target);
 
     expect(result).toMatchObject({ ok: false, stage: "access" });
     expect(!result.ok && result.error).toContain("the install was rolled back");
     expect(db.rows).toEqual([]);
     expect(db.template).toBeNull();
+    expect([...attached.agents]).toEqual([]);
     expect(existsSync(agentDir())).toBe(false);
   });
 });

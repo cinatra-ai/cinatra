@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.25.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.26.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -203,6 +203,12 @@ The ABI is semantic-versioned independently of the npm package version (see
   ports refuse every later call. A hook that never answers keeps its ports.
   The host prints text from `log` and the hook's status as written, so keep
   secrets out of both.
+- **`2.26.0`** — removed the host service
+  `@cinatra-ai/host:content-editor-dispatch` with its types
+  `HostContentEditorDispatchService`, `WidgetActorContext` and
+  `WidgetActorOverride`. A connector starts no content edit: an edit from a
+  website goes through the assistant. A connector that still looks the service
+  up finds no provider (cinatra#7789).
 
 ### ABI-evolution policy
 
