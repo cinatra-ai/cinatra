@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 // The open menu behind the plus of the prompt field, against its drawing: specs/shadcn-neutral/app-lifecycle-cards.html,
-// section I. The place of the menu is computed by the real positioning code from a plus button
-// of a given place and size; the paddings are read from the classes. No browser draws anything here.
+// section I. These tests hold what can be read without a browser: the parts of the menu with their classes, the rules of
+// the retro theme that match its rows, and the place that the positioning code gives the menu. They calculate no place of
+// a word, an icon or a switch: the picture of the open menu shows that.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ExternalLinkIcon, PaperclipIcon } from "lucide-react";
 import { PromptField } from "@cinatra-ai/sdk-ui/prompt-field";
 
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem } from "../dropdown-menu";
+import { Switch } from "../switch";
 import { RETRO_RULES } from "./retro-stylesheet-rules";
 
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -46,19 +50,35 @@ function openMenu(remoteChat?: { label: string; href: string }) {
   return screen.getByRole("menu");
 }
 
-/** What a row draws, in order: its icon, its words and its switch. The hidden place of the check mark is left out. */
-function parts(row: Element): string[] {
-  return [...row.childNodes]
-    .filter((node) => !(node instanceof HTMLElement && node.dataset.slot === "dropdown-menu-checkbox-item-indicator"))
-    .filter((node) => !(node instanceof HTMLInputElement))
-    .map((node) => (node instanceof SVGElement ? "icon" : node instanceof HTMLElement && node.dataset.slot === "switch" ? "switch" : (node.textContent ?? "")));
+/** The menu as the drawing states it, "In a chat with a remote assistant", from the stock components. */
+function openDrawing() {
+  render(
+    <DropdownMenu open>
+      <DropdownMenuContent side="top" align="start" sideOffset={12} className="w-56">
+        <DropdownMenuGroup>
+          <DropdownMenuItem><PaperclipIcon />Upload files</DropdownMenuItem>
+          <DropdownMenuItem><ExternalLinkIcon />Remote chat</DropdownMenuItem>
+          <DropdownMenuCheckboxItem
+            checked={false}
+            className="pr-1.5 pl-8 [&_[data-slot='dropdown-menu-checkbox-item-indicator']]:hidden"
+          >
+            Skills autosave
+            <Switch checked={false} tabIndex={-1} aria-hidden="true" className="ml-auto" />
+          </DropdownMenuCheckboxItem>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>,
+  );
+  return screen.getByRole("menu");
 }
 
-/** A size that a class or a rule states in spacing steps. Any other form (pixels, a missing value) fails here: without a
- *  number there is nothing to compare. */
-function steps(value: string | undefined): number {
-  expect(value, "a size in spacing steps").toMatch(/^\d+(\.\d+)?$/);
-  return Number(value);
+/** An element as one line: its classes, its own styles and its data attributes, which the classes of the stock components
+ *  answer to; below it, indented, its texts and its elements. `data-highlighted` is left out: it follows the focus. */
+function lines(node: Node, indent = ""): string[] {
+  if (!(node instanceof Element)) return [`${indent}"${node.textContent}"`];
+  const drawn = [...node.attributes].filter(({ name }) => /^(class|style|data-(?!highlighted$).+)$/.test(name)).map(({ name, value }) => `${name}=${value}`);
+  const inside = node.localName === "svg" ? [] : [...node.childNodes].flatMap((child) => lines(child, `${indent}  `));
+  return [`${indent}${drawn.sort().join(" | ")}`, ...inside];
 }
 
 beforeEach(() => window.localStorage.clear());
@@ -72,52 +92,34 @@ describe("the open menu behind the plus (#8745)", () => {
   it.each([
     { windowWidth: 1440, plusLeft: 345 },
     { windowWidth: 360, plusLeft: 25 },
-  ])("puts its left edge in line with the plus button, 12px above it, in a window of $windowWidth px", async ({ windowWidth, plusLeft }) => {
+  ])("gets its left edge in line with the plus button and its place 12px above it, in a window of $windowWidth px", async ({ windowWidth, plusLeft }) => {
     layOut(windowWidth, plusLeft);
     const wrapper = openMenu().closest<HTMLElement>("[data-radix-popper-content-wrapper]")!;
     await waitFor(() => expect(wrapper.style.transform).toBe(`translate(${plusLeft}px, ${PLUS.top - 12 - MENU.height}px)`));
   });
 
-  it("draws the rows of the drawing, each switch after its words", () => {
-    const rows = openMenu({ label: "Remote chat", href: "https://example.com" }).querySelectorAll("[role^='menuitem']");
-    expect([...rows].map(parts)).toEqual([
-      ["icon", "Upload files"],
-      ["icon", "Remote chat"],
-      ["Skills autosave", "switch"],
-    ]);
+  it("carries the parts of the drawing and no other: the same rows, words, icons and switch, in the same order and with the same classes", () => {
+    const drawing = lines(openDrawing());
+    cleanup();
+    expect(lines(openMenu({ label: "Remote chat", href: "https://example.com" }))).toEqual(drawing);
   });
 
-  it("pushes the switch to the right end of its row, 6px from its edge", () => {
-    const row = within(openMenu()).getByRole("menuitemcheckbox");
-    expect(row.querySelector("[data-slot='switch']")!.classList).toContain("ml-auto");
-    expect(row.className.match(/(?<=^|\s)(flex|p[rx]-\S+)(?=\s|$)/g)).toEqual(["flex", "pr-1.5"]);
-  });
-
-  it("starts the words beside the switch where the words beside an icon start", () => {
-    const menu = openMenu();
-    const spacing = (row: Element, pattern: RegExp) => steps(pattern.exec(row.className)?.[1]);
-    const withIcon = within(menu).getByRole("menuitem", { name: "Upload files" });
-    const wordsAfterIcon =
-      spacing(withIcon, /(?:^|\s)px-(\S+)/) + spacing(withIcon, /\]:size-(\S+)/) + spacing(withIcon, /(?:^|\s)gap-(\S+)/);
-    const withSwitch = within(menu).getByRole("menuitemcheckbox");
-    expect(withSwitch.className.match(/(?<=^|\s)p[lx]-\S+/g)).toEqual([`pl-${wordsAfterIcon}`]);
-  });
-
-  it("starts them on one line in the retro theme too", () => {
+  it("has in the retro stylesheet the paddings and the gap of that theme, and 28px of left padding for the row with the switch", () => {
     document.documentElement.dataset.theme = "retro";
     const menu = openMenu();
-    // The last rule of the retro stylesheet that matches the row and sets the property, in whatever form it does.
-    const ruled = (row: Element, property: RegExp) => {
-      const values = RETRO_RULES.filter(({ selector }) => selector.includes("dropdown-menu-") && row.matches(selector))
-        .flatMap(({ declarations }) => declarations.split(";").map((line) => line.split(/:(.*)/).map((part) => part.trim())))
-        .filter(([name]) => property.test(name));
-      return steps(/^calc\(var\(--spacing\) \* (\S+)\)$/.exec(values.at(-1)?.[1] ?? "")?.[1]);
-    };
-    const left = /^padding(-left|-inline|-inline-start)?$/;
-    const gap = /^(column-)?gap$/;
-    const withIcon = within(menu).getByRole("menuitem", { name: "Upload files" });
-    const icon = steps(/\]:size-(\S+)/.exec(withIcon.className)?.[1]);
-    const withSwitch = within(menu).getByRole("menuitemcheckbox");
-    expect(ruled(withSwitch, left)).toBe(ruled(withIcon, left) + icon + ruled(withIcon, gap));
+    // Every inline padding and gap in the rules of the retro stylesheet that name this menu and match the row, in source
+    // order. Which of them wins in a browser is not read here.
+    const given = (row: Element) =>
+      RETRO_RULES.filter(({ selector }) => selector.includes("dropdown-menu-") && row.matches(selector))
+        .flatMap(({ declarations }) => declarations.split(/; ?/))
+        .filter((declaration) => /^(padding(?!-block|-top|-bottom)|(column-)?gap)/.test(declaration));
+    expect(given(within(menu).getByRole("menuitem", { name: "Upload files" }))).toEqual([
+      "gap: calc(var(--spacing) * 1.5)",
+      "padding-inline: calc(var(--spacing) * 1.5)",
+    ]);
+    expect(given(within(menu).getByRole("menuitemcheckbox"))).toEqual([
+      "gap: calc(var(--spacing) * 1.5)",
+      "padding-left: calc(var(--spacing) * 7)",
+    ]);
   });
 });
