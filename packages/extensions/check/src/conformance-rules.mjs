@@ -1311,45 +1311,6 @@ export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
 }
 
-// Collect declarations before reading uses, so a parameter or a later local
-// declaration hides an outer constant throughout its scope.
-function localBindings(ts) {
-  const declared = new Map();
-  const declare = (scope, name, value) => {
-    if (!declared.has(scope)) declared.set(scope, new Map());
-    declared.get(scope).set(name, value);
-  };
-  const scopeOf = (node) => {
-    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
-    const list = node.parent;
-    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
-    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
-    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
-    return scope;
-  };
-  const collect = (node) => {
-    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
-      const scope = scopeOf(node);
-      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
-      const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
-        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
-      };
-      bind(node.name);
-    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      declare(node.parent, node.name.text, null);
-    }
-  };
-  const lookup = (identifier) => {
-    for (let scope = identifier.parent; scope; scope = scope.parent) {
-      const names = declared.get(scope);
-      if (names?.has(identifier.text)) return names.get(identifier.text);
-    }
-    return undefined;
-  };
-  return { collect, lookup };
-}
-
 /**
  * The lines on which the code file `rel` takes `saveObject` off a value: a
  * member access (`provider.saveObject`, `provider?.saveObject`,
@@ -1360,12 +1321,19 @@ function localBindings(ts) {
  * on `this` or `super`, and a call whose request is an object literal (in place,
  * or a `const` of the same file that gets no `typeHint` later) without
  * `typeHint`, which the provider's request always carries.
+ *
+ * A `const` gets it later by a write to that same declaration, anywhere in the
+ * file: an assignment to `<const>.typeHint` or `<const>["typeHint"]`, or
+ * `Object.assign(<const>, ...)` with any source. A read of the property, a
+ * variable in the brackets and a write to another value of the same name do not
+ * count. A write through a second name of the object is not read.
  */
 export function objectWriteLines(rel, text, label = rel) {
   // The parser is loaded only for a file that spells the method.
   if (!text.includes(OBJECTS_PROVIDER_WRITE_METHOD)) return [];
   const ts = loadTypeScriptParser();
-  const sf = parseCodeFile(ts, rel, text, label);
+  // A name of the program's own, as in refusedRegistrations.
+  const sf = parseCodeFile(ts, `/checked${rel.slice(rel.lastIndexOf(".")).toLowerCase()}`, text, label);
   const unwrap = (node) => {
     let n = node;
     while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
@@ -1376,27 +1344,15 @@ export function objectWriteLines(rel, text, label = rel) {
     if (!key || (key !== n && ts.isIdentifier(key))) return null;
     return ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key) ? key.text : null;
   };
-  const bindings = localBindings(ts);
-  // The names whose object gets a `typeHint`, or unread properties, after it is built.
-  const completed = new Set();
-  const collect = (node) => {
-    bindings.collect(node);
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
-      const target = unwrap(node.expression);
-      if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completed.add(target.text);
-    } else if (ts.isCallExpression(node) && node.arguments.length > 1 && node.expression.getText(sf) === "Object.assign") {
-      const target = unwrap(node.arguments[0]);
-      if (ts.isIdentifier(target)) completed.add(target.text);
-    }
-    ts.forEachChild(node, collect);
-  };
-  /** Whether an object literal is the target of a destructuring assignment. */
-  const isAssignmentTarget = (literal) => {
-    let node = literal;
+  /** Whether a value is written to: by an assignment, or as a part of one that takes a value apart. */
+  const isAssignmentTarget = (target) => {
+    let node = target;
     for (;;) {
       const p = node.parent;
-      if (ts.isBinaryExpression(p)) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === node;
+      if (ts.isBinaryExpression(p)) {
+        const { kind } = p.operatorToken;
+        return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment && p.left === node;
+      }
       if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
       const passes =
         ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) ||
@@ -1406,13 +1362,35 @@ export function objectWriteLines(rel, text, label = rel) {
       node = p;
     }
   };
-  collect(sf);
+  let declarationOf;
+  let completed;
+  /** The declarations whose object gets a `typeHint`, or unread properties, after it is built. */
+  const completedDeclarations = () => {
+    const found = new Set();
+    const collect = (node) => {
+      let target = null;
+      if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+        const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
+        const named = ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(key);
+        if (named && key.text === "typeHint" && isAssignmentTarget(node)) target = unwrap(node.expression);
+      } else if (ts.isCallExpression(node) && node.arguments.length > 1 && node.expression.getText(sf) === "Object.assign") {
+        target = unwrap(node.arguments[0]);
+      }
+      if (target && ts.isIdentifier(target)) found.add(declarationOf(target));
+      ts.forEachChild(node, collect);
+    };
+    collect(sf);
+    return found;
+  };
   const carriesNoTypeHint = (arg) => {
     let value = unwrap(arg);
     if (value && ts.isIdentifier(value)) {
-      const { text: name } = value;
-      if (completed.has(name)) return false;
-      value = unwrap(bindings.lookup(value));
+      declarationOf ??= declarationReader(ts, sf);
+      const declared = declarationOf(value);
+      if (!declared || !ts.isVariableDeclaration(declared) || !ts.isIdentifier(declared.name) || (declared.parent.flags & ts.NodeFlags.Const) === 0) return false;
+      completed ??= completedDeclarations();
+      if (completed.has(declared)) return false;
+      value = unwrap(declared.initializer);
     }
     if (!value || !ts.isObjectLiteralExpression(value)) return false;
     return value.properties.every((p) => {

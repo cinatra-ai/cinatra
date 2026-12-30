@@ -532,6 +532,50 @@ describe("class 5 — a connector that writes an object through the objects prov
     expect(borderFindings(gate(connector({ extra: { "src/client.ts": "export const a = (c, x) => c.saveObject(x);\n" } })))).toEqual([]);
   });
 
+  // The connector's own call, with code of the same file beside it that names another `row` or only reads.
+  const OWN_CALL = "export function store(client) {\n  const row = { id: 1 };\n  return client.saveObject(row);\n}\n";
+  it.each([
+    ["a read of the property of a parameter", "export const kind = (row) => row.typeHint;\n"],
+    ["a write to a constant of another function", 'export function fill(request) {\n  const row = request.rows[0];\n  row.typeHint = "note";\n}\n'],
+    ["an Object.assign on a parameter", "export const fill = (row) => Object.assign(row, { seen: true });\n"],
+    ["a variable that names the property", "export const at = (row, typeHint) => row[typeHint];\n"],
+    ["a write in brackets to a parameter", 'export const fill = (row) => { row["typeHint"] = "note"; };\n'],
+    ["a write to a constant of the module", 'const row = { id: 2 };\nrow.typeHint = "note";\nexport { row };\n'],
+  ])("U-o: the connector's own call passes beside %s", (_label, beside) => {
+    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": OWN_CALL + beside } }));
+    expect(r.infra).toBe(false);
+    expect(borderFindings(r)).toEqual([]);
+  });
+
+  it.each([
+    ["is read", "const kind = row.typeHint ?? null;"],
+    ["is compared", 'if (row.typeHint === "note") return null;'],
+    ["is copied into another object", "const other = {}; other.kind = row.typeHint;"],
+    ["picks a member that is written", "const seen = {}; seen[row.typeHint] = true;"],
+    ["is written under a name the variable holds", 'const typeHint = "kind"; row[typeHint] = "note";'],
+  ])("U-o: the connector's own call passes when the property of its request %s", (_label, line) => {
+    const source = `export function store(client) {\n  const row = { id: 1 };\n  ${line}\n  return client.saveObject(row);\n}\n`;
+    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } }));
+    expect(r.infra).toBe(false);
+    expect(borderFindings(r)).toEqual([]);
+  });
+
+  it.each([
+    ["an assignment", 'request.typeHint = "t";'],
+    ["an assignment behind a type", '(request as any).typeHint = "t";'],
+    ["an assignment when it is empty", 'request.typeHint ??= "t";'],
+    ["an assignment in brackets", 'request["typeHint"] = "t";'],
+    ["an assignment that takes a value apart", "({ kind: request.typeHint } = rawData);"],
+    ["Object.assign", 'Object.assign(request, { typeHint: "t" });'],
+    ["an assignment in a function inside", 'const fill = () => { request.typeHint = "t"; };\n  fill();'],
+  ])("U-o: a request that gets its typeHint later by %s is read as a write, also beside another value of its name", (_label, line) => {
+    const call = `export const w = (p: any, rawData: any) => {\n  const request: any = { rawData };\n  ${line}\n  return p.saveObject(request);\n};\n`;
+    for (const beside of ["", "export const kind = (request: any) => request.typeHint;\n", 'const request = { id: 1 };\nexport { request };\n']) {
+      const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": beside + call } }));
+      expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
+    }
+  });
+
   it("U-o: the recorded CRM pointer write is known, and strict fails it", () => {
     const dir = connector({ name: CRM, extra: { [CRM_FILE]: DRAFT_WRITER } });
     const r = gate(dir);
