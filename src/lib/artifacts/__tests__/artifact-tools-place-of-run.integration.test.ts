@@ -44,8 +44,9 @@ const HAS_REAL_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 if (process.env.CINATRA_LIFECYCLE_C_W6_REALDB && !HAS_REAL_DB) {
   throw new Error("this tier needs a real database: set SUPABASE_DB_URL");
 }
-/** Set by the tier's config; the modules under test read it when they load. */
-const SCHEMA = process.env.SUPABASE_SCHEMA ?? "";
+/** The scratch schema of this suite, never the one of the environment. The modules under test read the
+ *  variable when they load, so it is set before the imports. */
+const SCHEMA = vi.hoisted(() => (process.env.SUPABASE_SCHEMA = "cinatra_test_place_of_run_7659"));
 
 const ORG = "org-place";
 const STARTER = "user-starter";
@@ -126,6 +127,10 @@ describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (
       .rows.map((row: { id: string }) => row.id);
 
   beforeAll(async () => {
+    const { postgresSchema } = await import("@/lib/postgres-config");
+    if (postgresSchema !== SCHEMA) {
+      throw new Error(`this suite builds and drops ${SCHEMA}, but the tools would use ${postgresSchema}`);
+    }
     client = new Client({ connectionString: DB_URL });
     await client.connect();
     await client.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
