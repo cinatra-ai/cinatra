@@ -151,6 +151,16 @@ describe("clearNangoConnectionRecords", () => {
     expect(asked).toEqual([["chat", "c-1"], ["chat", "c-2"]]);
   });
 
+  // red-first-pin: clears once where nothing was saved meanwhile, also where there is nothing to clear
+  it("clears once where nothing was saved meanwhile, also where there is nothing to clear", async () => {
+    for (const records of [[{ ...mine, connectionId: "c-1" }, { ...mine, connectionId: "c-2" }, theirs], [theirs], []]) {
+      saved = records;
+      calls = [];
+      await gateway().clearNangoConnectionRecords("chat", { scope: "user", userId: "me" });
+      expect(calls).toEqual([["clearNangoConnectionRecords", "chat", { scope: "user", userId: "me" }]]);
+    }
+  });
+
   it("without a scope it removes the records of everybody that it asked about", async () => {
     saved = [{ ...mine, connectionId: "c-1" }, theirs];
     meanwhile = () => { saved = [...saved, { ...mine, connectionId: "c-3" }]; };

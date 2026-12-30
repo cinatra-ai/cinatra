@@ -111,9 +111,8 @@ beforeEach(async () => {
         state.saved = [record.connectionId];
         state.duringSave?.();
       },
-      clearNangoConnectionRecords: async () => {},
-      removeNangoConnectionRecord: async (_: string, connectionId: string) => {
-        state.saved = state.saved.filter((saved) => saved !== connectionId);
+      clearNangoConnectionRecords: async () => {
+        state.saved = [];
       },
     },
   });

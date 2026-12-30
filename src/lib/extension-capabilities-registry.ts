@@ -395,12 +395,13 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
     return proceed();
   },
   // Only the records that the decision was asked about are removed: one saved meanwhile stays.
-  clearNangoConnectionRecords: async ({ gateway, args, decide }) => {
+  clearNangoConnectionRecords: async ({ gateway, args, decide, proceed }) => {
     copyFields<Argument<"clearNangoConnectionRecords", 1>>(args, 1, { scope: true, userId: true });
     const [connectorKey, options] = args as Parameters<NangoSystemSurface["clearNangoConnectionRecords"]>;
-    const cleared = gateway.listSavedNangoConnections(connectorKey, options);
-    const connectionIds = cleared.map((c) => c.connectionId);
+    const savedIds = () => gateway.listSavedNangoConnections(connectorKey, options).map((c) => c.connectionId);
+    const connectionIds = savedIds();
     await decide({ connectorKey, connectionIds });
+    if (savedIds().every((id) => connectionIds.includes(id))) return proceed();
     for (const id of connectionIds) await gateway.removeNangoConnectionRecord(connectorKey, id, options);
   },
   deleteNangoConnection: deletesOne,
