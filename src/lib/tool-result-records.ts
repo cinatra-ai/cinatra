@@ -120,6 +120,9 @@ export async function storeToolResultRecords(
     const oboCeiling =
       (await resolveExtensionActorContext())?.oboCeiling ??
       (frame?.a2aActorContext ? undefined : frame?.oboCeiling);
+    // No project of the frame may open the record to that project's members: only a run
+    // whose ceiling names a project keeps it.
+    const projectBinding = oboCeiling?.some((c) => c.tier === "project") ? {} : { projectId: null };
     const client = createSessionObjectsClient({
       principalType: "HumanUser",
       principalId: userId,
@@ -132,7 +135,7 @@ export async function storeToolResultRecords(
     for (const record of records) {
       try {
         // The claim says who owns the type, the registry who defines it here: both.
-        await client.save({ typeHint: declaration.typeId, rawData: record, definedBy: admission.admittedPackages });
+        await client.save({ typeHint: declaration.typeId, rawData: record, definedBy: admission.admittedPackages, ...projectBinding });
       } catch (err) {
         report(err instanceof Error ? err.message : String(err));
       }

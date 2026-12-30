@@ -121,13 +121,21 @@ describe("the records a tool's result states", () => {
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
     expect(result).toEqual({ ok: true, record: { key: "k-1", subject: "Hello" } });
-    expect(saved).toEqual([{ typeHint: RECORDS.typeId, rawData: RECORD, definedBy: ["@example/records"] }]);
+    expect(saved).toEqual([{ typeHint: RECORDS.typeId, rawData: RECORD, definedBy: ["@example/records"], projectId: null }]);
     // What the objects store is told: the person, so the record is theirs and private.
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1", roles: ["member"] });
   });
 
+  it("binds the record to no project unless the run's ceiling names one", async () => {
+    await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
+    expect(saved.at(-1)).toMatchObject({ projectId: null });
+    const oboCeiling = [{ tier: "project", id: "project-1" }];
+    await inFrame({ ...FRAME, oboCeiling }, () => register(RECORDS, { record: RECORD })({}));
+    expect(saved.at(-1)).not.toHaveProperty("projectId");
+  });
+
   it("keeps an agent run's ceiling on the save", async () => {
-    const oboCeiling = [{ scope: "team", id: "team-1" }];
+    const oboCeiling = [{ tier: "team", id: "team-1" }];
     await inFrame({ ...FRAME, oboCeiling }, () => register(RECORDS, { record: RECORD })({}));
     expect(envelope()).toMatchObject({ userId: "user-1", oboCeiling });
   });
@@ -147,7 +155,7 @@ describe("the records a tool's result states", () => {
   });
 
   it("takes both the person and the organization from an agent-to-agent caller, never the frame's", async () => {
-    const frame = { ...FRAME, oboCeiling: [{ scope: "team", id: "team-1" }], a2aActorContext: { userId: "user-2", orgId: "org-2" } };
+    const frame = { ...FRAME, oboCeiling: [{ tier: "team", id: "team-1" }], a2aActorContext: { userId: "user-2", orgId: "org-2" } };
     await inFrame(frame, () => register(RECORDS, { record: RECORD })({}));
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-2", orgId: "org-2", roles: ["member"] });
     expect(envelope()).not.toHaveProperty("oboCeiling");

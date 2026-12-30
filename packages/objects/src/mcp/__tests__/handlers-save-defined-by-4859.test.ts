@@ -225,6 +225,24 @@ describe("objects_save definedBy (cinatra#4859)", () => {
     expect([...store.values()][0]).toMatchObject({ ownerLevel: "user", ownerId: "usr-9", visibility: "private" });
   });
 
+  it("gives a second person's record with the same key a row of its own", async () => {
+    register(OWNER);
+    const save = (principalId: string, orgRole: string, note: string) => handlers["objects_save"]({
+      primitiveName: "objects_save", input: { rawData: { key: "a", note }, typeHint: TYPE, definedBy: [OWNER] },
+      actor: actorContextToObjectsEnvelope({
+        principalType: "HumanUser", principalId, organizationId: "org-1", orgRole, authSource: "worker", policyVersion: "v1",
+      } as never),
+      mode: "agentic",
+    } as never);
+    await save("usr-9", "member", "first");
+    await save("usr-2", "org_admin", "second");
+    await save("usr-9", "member", "first again");
+    expect([...store.values()].map((row) => [row.ownerId, (row.data as { note: string }).note])).toEqual([
+      ["usr-9", "first again"],
+      ["usr-2", "second"],
+    ]);
+  });
+
   it("lets no second person of the same organization read the record of a call", async () => {
     register(OWNER);
     const person = (principalId: string) => actorContextToObjectsEnvelope({

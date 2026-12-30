@@ -2524,8 +2524,15 @@ export function createObjectsPrimitiveHandlers() {
       }
 
       const groupId = resolveGroupId(orgId);
+      // A save by `definedBy` states its owner's record: the id takes the owner in, so the
+      // same key of another owner is another record and never writes onto this one.
       const objectId = identityHash
-        ? identityHashToUuid(identityHash, groupId)
+        ? identityHashToUuid(
+            input.definedBy
+              ? `${identityHash}\n${ownership.ownerLevel}:${ownership.ownerId}:${ownership.visibility}`
+              : identityHash,
+            groupId,
+          )
         : randomUUID();
 
       // --- Explicit binding vs substrate types (cinatra#1377) ---------------
