@@ -2294,9 +2294,8 @@ export function connectorSkillFindings(pkg, files) {
 //   - a static `import` or `export ... from` of a library or a subpath of it,
 //     unless the declaration or every name in it is marked `type`;
 //   - the same loaded by a call or by `import x = require()`, the name written as
-//     one plain string, also with brackets or a type around it (`"x" as const`):
-//     `import()`, `require()` (also where the file made its `require` with
-//     `createRequire`) and `module.require()`;
+//     one plain string: `import()`, `require()` and `module.require()`, also with
+//     brackets or a type around the name (`"x" as const`) or around what is called;
 //   - an address with one of the hosts: a string that is an address as a whole,
 //     or a template that begins with one (http, https, ws, wss);
 //   - a string that is as a whole one of MODEL_SERVICES.
@@ -2305,8 +2304,9 @@ export function connectorSkillFindings(pkg, files) {
 // what is only declared: with `declare`, an abstract member, and a function,
 // method or constructor without a body (an overload). So do the name of a class
 // field without a value, in quotes or in brackets, and the plain quoted value of
-// an attribute of a page element (a link). A `require` that the file declares
-// itself loads nothing and passes, and so does `require.resolve()`.
+// an attribute of a page element (a link). A `require` that is a function
+// declaration, a class or an import of the file passes, and so does
+// `require.resolve()`, which loads nothing.
 // NEXT STAGE: a host written without its scheme; a service id taken from a
 // constant of the SDK.
 // LIMITS: a library or host that no pinned provider names: an address that no
@@ -2315,7 +2315,10 @@ export function connectorSkillFindings(pkg, files) {
 // extension's own repository and at the installation, where the providers are not at
 // hand (core's tests read them once the extension is pinned); a library under an
 // alias in the dependencies or in the manifest's `imports`, or loaded under a name that is no plain string, by
-// `createRequire()` called at once or by a loader of another name; a host with a
+// `createRequire()` called at once or by a loader of another name, or by one that
+// is a function declaration or an import named `require`; a variable or
+// a parameter named `require` that is no loader is still read as one: give it
+// another name; a host with a
 // blank in it or put together from parts; an address in JSON or another field of
 // the manifest; code of a bundled package, of an unpublished file outside `src/`
 // that other code loads, or of a file that `main`, `bin`, `browser` or
@@ -2756,7 +2759,7 @@ export const SHARING_PANELS_RULES = Object.freeze({
  * each once: a static import (type-only included) and `import x = require()`,
  * an export-from, a dynamic `import()`, a `require()` or `module.require()` and
  * a type `import()` whose argument is a string literal (a template without a
- * substitution included). A `require` of the file's own is no such call
+ * substitution included). A `require` that is a function declaration, a class or an import of the file is no such call
  * (`moduleLoadReader`). A string elsewhere is no specifier. A file that does
  * not parse is a ScannerError naming `label`.
  */
@@ -3124,47 +3127,37 @@ export function sdkCopyFindings(pkg, shipped) {
 /**
  * Reads one parsed file: which module a node of it loads as `import()`, `require()`, `module.require()` or
  * `import x = require()`, by the name written as one plain string, or undefined. Brackets and types around
- * the name are no part of it. A `require` or `module` that the file declares itself is another function,
- * unless it is only declared (`declare`) or made with `createRequire()`. In a packed file whose one chain
- * of calls is too deep for the scope reading, every `require` counts as the loader.
+ * the name and around what is called are no part of it. `require` and `module` count as the loader's unless
+ * the name belongs to a function declaration, a class or an import in that scope. A variable or a parameter
+ * always counts, whatever it was given: a file makes its `require` with `createRequire`, and a packed file
+ * hands it to a function (`function (require, exports)`). In a packed file whose one chain of calls is too
+ * deep for the scope reading, every `require` counts.
  */
 function moduleLoadReader(ts, sf) {
   let declarationOf;
-  /** What the file declares under the name of `identifier`, or undefined. The scopes are read only in a file that declares one of the two names. */
-  const declaredFor = (identifier) => {
+  // What is only declared, also by a `declare global` around it, makes nothing: the name is still the loader's.
+  const isDeclaredOnly = (node) => ts.findAncestor(node, (n) => ts.canHaveModifiers(n) && ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) !== undefined;
+  const isOwn = (node) => (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) || ts.isImportSpecifier(node) || ts.isImportClause(node) || ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node)) && !isDeclaredOnly(node);
+  const isLoader = (identifier) => {
     if (declarationOf === undefined) {
-      let own = false;
-      walkTree(ts, sf, (node) => {
-        if (ts.isIdentifier(node) && (node.text === "require" || node.text === "module") && node.parent.name === node && !ts.isPropertyAccessExpression(node.parent)) own = true;
-      });
       declarationOf = () => undefined;
+      let own = false;
+      walkTree(ts, sf, (node) => void (own ||= isOwn(node) && (node.name?.text === "require" || node.name?.text === "module")));
       try {
         if (own) declarationOf = declarationReader(ts, sf);
       } catch (err) {
         if (!(err instanceof RangeError)) throw err;
       }
     }
-    return declarationOf(identifier);
+    const declared = declarationOf(identifier);
+    return !declared || !isOwn(declared);
   };
-  const isCreateRequire = (value) => {
-    if (!value || !ts.isCallExpression(value)) return false;
-    const callee = unwrapped(ts, value.expression);
-    if (ts.isPropertyAccessExpression(callee)) return callee.name.text === "createRequire";
-    if (!ts.isIdentifier(callee)) return false;
-    const declared = declaredFor(callee);
-    return (declared && ts.isImportSpecifier(declared) ? (declared.propertyName ?? declared.name).text : callee.text) === "createRequire";
-  };
-  const isLoader = (identifier) => {
-    const declared = declaredFor(identifier);
-    return !declared || (ts.getCombinedModifierFlags(declared) & ts.ModifierFlags.Ambient) !== 0 || (ts.isVariableDeclaration(declared) && isCreateRequire(unwrapped(ts, declared.initializer)));
-  };
-  const isRequire = (callee) =>
-    (ts.isIdentifier(callee) && callee.text === "require" && isLoader(callee)) ||
-    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require" && isLoader(callee.expression));
+  const isNamed = (node, name) => ts.isIdentifier(node) && node.text === name && isLoader(node);
+  const isRequire = (callee) => isNamed(callee, "require") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "require" && isNamed(unwrapped(ts, callee.expression), "module"));
   return (node) => {
     let name;
     if (ts.isImportEqualsDeclaration(node)) name = !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference) ? node.moduleReference.expression : undefined;
-    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) name = unwrapped(ts, node.arguments[0]);
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(unwrapped(ts, node.expression)))) name = unwrapped(ts, node.arguments[0]);
     return name && ts.isStringLiteralLike(name) ? name.text : undefined;
   };
 }

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
@@ -139,8 +140,12 @@ describe("a connector that uses what a declared model provider names", () => {
     ["import() of a name in brackets with another type", 'export const ask = () => import(("@spark/sdk" satisfies string)!);\n'],
     ["require() of a name with a type before it", 'export const sdk = require(<string>"@spark/sdk");\n'],
     ["a require() that is only declared", 'declare const require: (name: string) => any;\nexport const sdk = require("@spark/sdk");\n'],
-    ["a require() that the file makes under other names", 'import { createRequire as make } from "node:module";\nconst require = make(import.meta.url) as any;\nexport const sdk = require("@spark/sdk");\n'],
-    ["a require() beside another one in a function", 'export const size = (require: (name: string) => string) => require("a");\nexport const sdk = require("@spark/sdk");\n'],
+    ["a require() that is a function only declared", 'declare function require(name: string): any;\nexport const sdk = require("@spark/sdk");\n'],
+    ["a require() that is a function only declared for all files", 'declare global { function require(name: string): any; }\nexport const sdk = require("@spark/sdk");\n'],
+    ["a require() that the file makes after it declared it", 'import { createRequire } from "node:module";\nlet require: any;\nrequire = createRequire(import.meta.url);\nexport const sdk = require("@spark/sdk");\n'],
+    ["a require() beside a function of that name in a block", 'export function size() {\n  function require(name: string) { return name.length; }\n  return require("a");\n}\nexport const sdk = require("@spark/sdk");\n'],
+    ["require() with a type around what is called", 'export const sdk = (require as any)("@spark/sdk");\n'],
+    ["module.require() with a type around what is called", 'export const sdk = (module as any).require!("@spark/sdk");\n'],
     ["import x = require()", 'import sdk = require("@spark/sdk");\nexport const ask = () => new sdk.Spark();\n'],
   ])("is refused with a library that the code loads with %s", (_how, code) => {
     expect(beside(connector(code, { manifest: { devDependencies: { "@spark/sdk": "^1.0.0" } } }))).toEqual([LIBRARY]);
@@ -158,22 +163,39 @@ export const others = [import("@spark/sdk-colors"), require("zod"), import("./li
 
   it.each([
     ["a function", 'function require(name: string) { return name; }\nexport const x = require("@spark/sdk");\n'],
-    ["a constant in a block", 'export function read() {\n  const require = (name: string) => name.length;\n  return require("@spark/sdk");\n}\n'],
-    ["a parameter", 'export const read = (require: (name: string) => string) => require("@spark/sdk");\n'],
-    ["an import", 'import { require } from "./names";\nexport const x = require("@spark/sdk");\n'],
-    ["a module of its own", 'export const read = (module: { require(name: string): string }) => module.require("@spark/sdk");\n'],
-  ])("passes with a require() of the file's own: %s", (_what, code) => {
+    ["a function in a block", 'export function read() {\n  function require(name: string) { return name.length; }\n  return require("@spark/sdk");\n}\n'],
+    ["a class", 'class require {}\nexport const x = require("@spark/sdk");\n'],
+    ["an import by name", 'import { require } from "./names";\nexport const x = require("@spark/sdk");\n'],
+    ["an import of the default", 'import require from "./names";\nexport const x = require("@spark/sdk");\n'],
+    ["module.require() of an import with require()", 'import module = require("./names");\nexport const x = module.require("@spark/sdk");\n'],
+    ["module.require() of an import", 'import * as module from "./names";\nexport const x = module.require("@spark/sdk");\n'],
+  ])("passes with a require() that the file declares or imports, and no reader takes it for a load: %s", (_what, code) => {
     expect(beside(connector(code))).toEqual([]);
     expect(rules.runtimeModuleSpecifiers("src/index.ts", code)).not.toContain("@spark/sdk");
     expect(rules.moduleSpecifiers("src/index.ts", code)).not.toContain("@spark/sdk");
   });
 
-  it("a require() of the file's own is read in a file of any ending, and as the loader where one chain is too deep to read its scopes", () => {
-    const own = 'function require(name) { return name; }\nexport const x = require("@spark/sdk");\n';
-    const published = (name, code) => connector(NONE, { manifest: { files: ["dist"] }, more: { [name]: code } });
-    for (const name of ["dist/a.js", "dist/a.mjs", "dist/a.JS", "dist/a.jsx"]) expect(beside(published(name, own)), name).toEqual([]);
+  it.each([...rules.SOURCE_EXTENSIONS, ".JS"])("in a file with the ending %s a load is refused, and a call of the file's own require() passes", (ending) => {
+    const file = `dist/a${ending}`;
+    const load = 'export const x = require("@spark/sdk");\n';
+    const published = (code) => connector(NONE, { manifest: { files: ["dist"] }, more: { [file]: code } });
+    expect(beside(published(load))).toEqual([[file, "library @spark/sdk"]]);
+    expect(beside(published(`function require(name) { return name; }\n${load}`))).toEqual([]);
+  });
+
+  it("is refused with a library in the compiler's UMD output, where require is a parameter", () => {
+    const source = 'import { Spark } from "@spark/sdk";\nexport const spark = new Spark();\n';
+    const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.UMD } }).outputText;
+    expect(code).toContain("function (require, exports) {");
+    expect(beside(connector(NONE, { manifest: { files: ["dist"] }, more: { "dist/a.js": code } }))).toEqual([["dist/a.js", "library @spark/sdk"]]);
+    expect(rules.runtimeModuleSpecifiers("dist/a.js", code)).toContain("@spark/sdk");
+    expect(rules.moduleSpecifiers("dist/a.js", code)).toContain("@spark/sdk");
+  });
+
+  it("where one chain of calls is too deep to read the scopes, every require() counts as a load", () => {
     const chain = Array.from({ length: 20_000 }, (_, index) => `.f(${index})`).join("");
-    expect(beside(published("dist/a.js", `${own}x${chain};\n`))).toEqual([["dist/a.js", "library @spark/sdk"]]);
+    const code = `function require(name) { return name; }\nexport const x = require("@spark/sdk");\nx${chain};\n`;
+    expect(beside(connector(NONE, { manifest: { files: ["dist"] }, more: { "dist/a.js": code } }))).toEqual([["dist/a.js", "library @spark/sdk"]]);
   });
 
   it("is refused with a host whose letters an address writes in another form", () => {
