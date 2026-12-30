@@ -113,7 +113,7 @@ import {
   resolveExtensionActorSummary,
   requireExtensionOrganizationId,
 } from "@/lib/extension-host-actor";
-import { resolveOwnWriter } from "@/lib/extension-objects-write-owner";
+import { resolveOwnReader, resolveOwnWriter } from "@/lib/extension-objects-write-owner";
 // Imported from the NARROW registry entry point (`@cinatra-ai/objects/registry` —
 // zero React / DB / server-only imports per its module header) so object-type
 // registration is SYNCHRONOUS. A dynamic `import().then(register)` returns a
@@ -1328,7 +1328,10 @@ function makeObjects(
       return { typeId, ...(def as unknown as Record<string, unknown>) };
     },
     read: async <T = unknown>(typeId: string, id: string) => {
-      const client = await requireClient();
+      const reader = await resolveOwnReader();
+      const client = reader
+        ? (await import("@cinatra-ai/objects")).createSessionObjectsClient(reader)
+        : await requireClient();
       // `objects_get` returns a `{ object: StoredObject | null }` envelope —
       // unwrap it (returning the envelope would be wrong) and REFUSE a type
       // mismatch so a caller can't request one typeId and receive a different
@@ -1358,7 +1361,7 @@ function makeObjects(
     history: async (_typeId: string, id: string) => {
       const [{ callHostPrimitive }, actor] = await Promise.all([
         import("@/lib/extension-self-mcp"),
-        resolveExtensionActorContext(),
+        resolveOwnReader().then((reader) => reader ?? resolveExtensionActorContext()),
       ]);
       const result = (await callHostPrimitive("object_history_list", { objectId: id }, { actor })) as
         | { items?: unknown[] }

@@ -46,7 +46,13 @@ vi.mock("@/lib/objects/claim-activation-gate", () => ({
   typeHasActiveDedicatedClaim: async () => false,
 }));
 vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
-const host = vi.hoisted(() => ({ orgRole: "member" as string | undefined, session: undefined as unknown, asked: [] as string[][] }));
+const host = vi.hoisted(() => ({ orgRole: "member" as string | undefined, session: undefined as unknown, asked: [] as string[][], primitives: [] as unknown[] }));
+vi.mock("@/lib/extension-self-mcp", () => ({
+  callHostPrimitive: async (name: string, _input: unknown, options: { actor: unknown }) => {
+    host.primitives.push([name, options.actor]);
+    return { items: [] };
+  },
+}));
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
@@ -97,6 +103,7 @@ beforeEach(() => {
   host.orgRole = "member";
   host.session = undefined;
   host.asked.length = 0;
+  host.primitives.length = 0;
   objectTypeRegistry.removeByPackage("@example/records");
   objectTypeRegistry.register(
     { type: TYPE, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: (data: unknown) => ({ success: true, data }) } } as never,
@@ -116,6 +123,29 @@ describe("a record an extension writes through its objects port", () => {
     expect(host.asked).toEqual([["user-1", "org-1"]]);
     expect((await read("user-1", id)).object).toBeTruthy();
     expect((await read("user-2", id)).object).toBeNull();
+  });
+
+  const chatFrame = (userId: string) => ({
+    orgId: "org-1", userId,
+    delegatedActor: { delegation: "chat", userId, orgId: "org-1", platformRole: "member" },
+  });
+  const callFrame = (userId: string) => ({ orgId: "org-1", userId, personOfCall: { userId, organizationId: "org-1" } });
+  const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
+
+  it.each([
+    ["a tool call over MCP", callFrame],
+    ["a chat turn", chatFrame],
+  ])("is read back through the port in %s, and by no other person", async (_name, frameOf) => {
+    const { id } = await inFrame(frameOf("user-1"), () => write());
+    expect(await inFrame(frameOf("user-1"), () => port().read(TYPE, id))).toMatchObject({ type: TYPE });
+    expect(await inFrame(frameOf("user-2"), () => port().read(TYPE, id))).toBeNull();
+  });
+
+  it("asks for its history as the same person", async () => {
+    await inFrame(callFrame("user-1"), () => port().history(TYPE, "obj-1"));
+    expect(host.primitives).toEqual([
+      ["object_history_list", expect.objectContaining({ principalType: "HumanUser", principalId: "user-1" })],
+    ]);
   });
 
   it("is bound to no project of the request", async () => {
