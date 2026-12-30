@@ -419,7 +419,11 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         const rowVersionDrift = rec.version !== undefined && anchored.version !== rec.version &&
           !rows.some((r) => r.ownerLevel === anchored.ownerLevel && r.id !== anchored.id && r.version === rec.version);
         const digestDrift = digest !== undefined && src.digest !== digest;
-        if (!versionDrift && !rowVersionDrift && !digestDrift) continue;
+        if (!versionDrift && !rowVersionDrift && !digestDrift) {
+          // A version that another record holds is said at every start, also with nothing to write.
+          sayVersionHeld(rec, anchored, rows);
+          continue;
+        }
         // On a version bump with no (matching) recorded digest, the stale
         // digest is DROPPED — a digest describing the previous payload would
         // be a false identity claim. Same version + no recorded digest never

@@ -8,6 +8,8 @@ import { connect, createTestSchema, dropSchema } from "./integration/_fixture";
 
 const image = vi.hoisted(() => ({
   records: [] as Record<string, unknown>[],
+  /** The records the start tried to write a source to. */
+  writes: [] as string[],
   /** Runs once, right after the start has read the records of this package. */
   afterRead: null as null | { packageName: string; run: () => Promise<unknown> },
 }));
@@ -18,6 +20,16 @@ vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
 }));
 vi.mock("@/lib/bundled-digests", () => ({ readRecordedBundledDigests: () => new Map() }));
+vi.mock("@cinatra-ai/extensions/lifecycle-primitive", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@cinatra-ai/extensions/lifecycle-primitive")>();
+  return {
+    ...real,
+    sourceSwitchExtension: (...args: Parameters<typeof real.sourceSwitchExtension>) => {
+      image.writes.push(args[0]);
+      return real.sourceSwitchExtension(...args);
+    },
+  };
+});
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
   const store = await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>();
   return {
@@ -29,7 +41,8 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
         image.afterRead = null;
         await run();
       }
-      return rows;
+      // The database promises no order, so the start reads the adverse one: the default record last.
+      return [...rows].sort((a, b) => Number(a.isDefault) - Number(b.isDefault));
     },
   };
 });
@@ -75,6 +88,7 @@ suite("built-in install records at start", () => {
   beforeEach(() => {
     image.records.length = 0;
     image.afterRead = null;
+    image.writes.length = 0;
   });
 
   afterAll(async () => {
@@ -152,7 +166,10 @@ suite("built-in install records at start", () => {
     image.records.push(inImage("@edge-test/stale-version", [needs("@edge-test/new")]));
     await start();
     expect(await row(id)).toEqual(["2.0.0", OLD]);
-    expect((await start()).refreshed).toEqual([]);
+    expect(image.writes).toEqual([id]);
+    image.writes.length = 0;
+    const second = await start();
+    expect([image.writes, second.refreshed, second.refreshFailed]).toEqual([[], [], []]);
   });
 
   it("adopts a platform row and gives it the image's version, not its dependencies", async () => {
@@ -184,8 +201,14 @@ suite("built-in install records at start", () => {
     expect(lines).toContain("@edge-test/two-records");
     expect(lines).toContain(anchor);
     expect(lines).toContain(sibling);
-    // The held record is as the image wants it: the next start writes nothing to it.
-    expect((await start()).refreshed).toEqual([]);
+    // The held record is as the image wants it: the next start writes nothing to it, and says it again.
+    image.writes.length = 0;
+    const again = vi.spyOn(console, "error").mockImplementation(() => {});
+    const second = await start();
+    const said = again.mock.calls.map((call) => String(call[0]));
+    again.mockRestore();
+    expect([image.writes, second.refreshed, second.refreshFailed]).toEqual([[], [], []]);
+    expect(said.filter((line) => line.includes(anchor) && line.includes(sibling))).toHaveLength(1);
   });
 
   it.each([
