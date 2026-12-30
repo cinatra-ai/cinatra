@@ -1,7 +1,8 @@
 // Encrypts the secret fields of connector_config:<id> rows. A connector of the image
 // declares them in cinatra.secretSettingsFields, as `field` or `list[].field`; the
 // generated map holds them, with the field of core's own Google sign-in row. A writer
-// in core can name fields for its save. A read opens what is stored encrypted,
+// in core can name fields for its save, and a save keeps encrypted what the stored row
+// holds encrypted. A read opens what is stored encrypted,
 // leaves out a declared field that is neither text nor null, and answers the rest as it is
 // stored. The row id and the place are the authenticated data of each value.
 
@@ -62,13 +63,14 @@ function refused(id: string, path: string, reason = "it has the wrong form"): Er
   return new Error(`[connector-config-secret] not saved: the value at connector_config:${id}.${path} was not accepted, ${reason}`);
 }
 
-/** The paths that a save encrypts: the declared ones and those that the save names. */
-function secretPaths(id: string, named: readonly string[] = []) {
-  const paths = [...new Set([...secretFieldsFor(id), ...named])].map((path) => path.split("[]."));
-  const keys = new Set(paths.map((steps) => JSON.stringify(steps)));
+/** The places of secret fields: the declared ones, those that a save names, and those that hold an encrypted value in the row it replaces. */
+function secretPaths(id: string, named: readonly string[] = [], sealed: readonly (readonly string[])[] = []) {
+  const places = [...[...secretFieldsFor(id), ...named].map((path) => path.split("[].")), ...sealed];
+  const byKey = new Map(places.map((steps) => [JSON.stringify(steps), steps]));
+  const paths = [...byKey.values()];
   return {
     paths,
-    isSecret: (steps: readonly string[]) => keys.has(JSON.stringify(steps)),
+    isSecret: (steps: readonly string[]) => byKey.has(JSON.stringify(steps)),
     isList: (steps: readonly string[]) => steps.length === 1 && paths.some((path) => path.length === 2 && path[0] === steps[0]),
   };
 }
@@ -175,8 +177,9 @@ function plainSettings(id: string, incoming: unknown): unknown {
 
 /**
  * Answers, for the row that is stored, the value to store for a save: each declared or
- * named field is encrypted. An entry of a list is the same entry as the stored one with
- * its text `id`.
+ * named field is encrypted, and each field that the stored row holds encrypted; in a list
+ * that is the field of every entry. An entry of a list is the same entry as the stored one
+ * with its text `id`.
  *
  * The settings are turned into plain JSON here, once. Every answer is made of that alone,
  * so a save that has to try again does not ask the object of the caller again.
@@ -186,16 +189,19 @@ function plainSettings(id: string, incoming: unknown): unknown {
  */
 export function sealedSave(id: string, incoming: unknown, named: readonly string[] = []): (currentRaw: unknown) => unknown {
   const plain = plainSettings(id, incoming);
-  const { paths, isSecret, isList } = secretPaths(id, named);
   const root = asRecord(plain);
-  if (!root) {
-    if (paths.length > 0 && plain !== null) {
-      throw new Error(`[connector-config-secret] not saved: the settings connector_config:${id} were not accepted, they have the wrong form`);
-    }
-    return () => plain;
-  }
   const givenEntries = entryIndex(root);
+  // A save that tries again also encrypts what the rows of its earlier tries held encrypted.
+  let sealed: (readonly string[])[] = [];
   return (currentRaw) => {
+    sealed = [...sealed, ...sealedPlaces(currentRaw)];
+    const { paths, isSecret, isList } = secretPaths(id, named, sealed);
+    if (!root) {
+      if (paths.length > 0 && plain !== null) {
+        throw new Error(`[connector-config-secret] not saved: the settings connector_config:${id} were not accepted, they have the wrong form`);
+      }
+      return plain;
+    }
     const current = asRecord(currentRaw);
     const storedEntries = entryIndex(current);
     const storedEntry = (head: string, entry: Row): Row | null | undefined => {
@@ -233,14 +239,19 @@ export function isSealedRow(id: string, stored: unknown): boolean {
   return sealed;
 }
 
-/** Whether a row holds an encrypted value at a place that a read opens. */
-export function hasSealedField(stored: unknown): boolean {
-  let found = false;
-  mapPlaces(asRecord(stored) ?? {}, [], (_steps, value) => {
-    found ||= isSealed(value);
+/** The places of a row that hold an encrypted value, of those that a read opens. */
+function sealedPlaces(stored: unknown): (readonly string[])[] {
+  const places: (readonly string[])[] = [];
+  mapPlaces(asRecord(stored) ?? {}, [], (steps, value) => {
+    if (isSealed(value)) places.push(steps);
     return value;
   });
-  return found;
+  return places;
+}
+
+/** Whether a row holds an encrypted value at a place that a read opens. */
+export function hasSealedField(stored: unknown): boolean {
+  return sealedPlaces(stored).length > 0;
 }
 
 export interface UnsealResult {

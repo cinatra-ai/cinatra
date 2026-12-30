@@ -11,7 +11,7 @@
 // in-process, with no redirect and no bound extension required.
 //
 // SEALING IS NOT REPEATED HERE. The save names `secretKey` as a secret field, so
-// `writeConnectorConfigToDatabase` seals it through `prepareSealedWrite`
+// `writeConnectorConfigToDatabase` seals it through `sealedSave`
 // (AES-256-GCM under a field-scoped AAD) before anything is persisted. This
 // module never encrypts, never decrypts, and never logs the value.
 // -----------------------------------------------------------------------------

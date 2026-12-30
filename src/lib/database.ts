@@ -40,9 +40,7 @@ import { buildRevisionBundleQueries, readRevisionBundleFromDatabase } from "@/li
 import { kickAnthropicSkillReconcileDrain } from "@/lib/skill-lifecycle-store";
 import {
   isSealedRow,
-  prepareSealedWrite,
   sealedSave,
-  secretFieldsFor,
   unsealSecretFields,
   // cinatra#2581: body-logging default for the `openai_connection` row.
   resolveOpenAIBodyLoggingDefault,
@@ -779,8 +777,8 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
   return unsealSecretFields(connectorId, clonePersistedValue(value)).value as T;
 }
 
-// A value that a blank field keeps must still be stored when the row is written, so
-// the row is written only if it has not changed since it was read.
+// What is stored decides which fields are encrypted and what a blank field keeps, so the
+// row is written only if it has not changed since it was read.
 function writeSealedRow(cacheKey: string, connectorId: string, value: unknown, named?: readonly string[]) {
   const save = sealedSave(connectorId, value, named);
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -795,20 +793,14 @@ function writeSealedRow(cacheKey: string, connectorId: string, value: unknown, n
   throw new Error(`[connector-config-secret] not saved: ${cacheKey} changed while it was being saved`);
 }
 
-/** `secretFields` names fields that are encrypted in this save beside the declared ones. */
+/** `secretFields` names fields that are encrypted in this save beside the declared ones and those that are stored encrypted. */
 export function writeConnectorConfigToDatabase(
   connectorId: string,
   value: unknown,
   options?: { secretFields: readonly string[] },
 ) {
   const cacheKey = `connector_config:${connectorId}`;
-  let toPersist: unknown;
-  if (secretFieldsFor(connectorId).length > 0 || options?.secretFields.length) {
-    toPersist = writeSealedRow(cacheKey, connectorId, value, options?.secretFields);
-  } else {
-    toPersist = prepareSealedWrite(connectorId, value, null);
-    writeMetadataValueInternal(cacheKey, toPersist);
-  }
+  const toPersist = writeSealedRow(cacheKey, connectorId, value, options?.secretFields);
   // Cache the value as it is stored.
   getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
 }

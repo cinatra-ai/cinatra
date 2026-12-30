@@ -3,11 +3,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { rows, compareAndSwap, afterRead } = vi.hoisted(() => ({
+const { rows, compareAndSwap, afterRead, declared } = vi.hoisted(() => ({
   rows: new Map<string, string>(),
   compareAndSwap: vi.fn(),
   // Runs once after the next read of a row: another writer's change.
   afterRead: { run: undefined as (() => void) | undefined },
+  // Invented connectors; the connection service has no declaration.
+  declared: { folio: ["ink"], quill: ["ink"], rack: ["slots[].code"], badge: ["phrase"] } as Record<string, string[]>,
 }));
 const readRow = (key: string) => {
   const raw = rows.get(key) ?? null;
@@ -20,8 +22,7 @@ const readRow = (key: string) => {
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  // Invented connectors; the connection service has no declaration.
-  GENERATED_SECRET_SETTINGS: { folio: ["ink"], quill: ["ink"], rack: ["slots[].code"], badge: ["phrase"] },
+  GENERATED_SECRET_SETTINGS: declared,
 }));
 vi.mock("@/lib/objects-dual-write", () => ({}));
 vi.mock("@/lib/drizzle-store", () => ({}));
@@ -37,7 +38,13 @@ vi.mock("@/lib/database-metadata", () => ({
     return true;
   },
   writeMetadataValueIfGuardTokenHeldInternal: vi.fn(),
-  safeParseJson: JSON.parse,
+  safeParseJson: (raw: string, fallback: unknown) => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return fallback;
+    }
+  },
   readMetadataValueInternal: (key: string, fallback: unknown) => {
     const raw = readRow(key);
     return raw === null ? fallback : JSON.parse(raw);
@@ -233,6 +240,132 @@ it("seals the provisioned service secret when no connector of the image declares
   );
   expect(JSON.parse(rows.get("connector_config:nango")!).secretKey.__enc).toBe(1);
   expect(read("nango", {})).toMatchObject(input);
+  // A later save of the settings that names no field keeps it encrypted.
+  write("nango", { ...read("nango", {}), serverUrl: "https://two.example" });
+  expect(stored("nango")).toMatchObject({ secretKey: SEALED, serverUrl: "https://two.example" });
+  expect(read("nango", {})).toMatchObject({ ...input, serverUrl: "https://two.example" });
+});
+
+describe("settings without a declaration", () => {
+  const key = "connector_config:other";
+  const secretFields = ["ink", "pages[].note"];
+  const row = { ink: "black", size: 1, pages: [{ id: "a", note: "blue" }, { id: "b", note: "green" }] };
+  const sealedRow = { ink: SEALED, size: 1, pages: [{ id: "a", note: SEALED }, { id: "b", note: SEALED }] };
+  const forget = () => globalThis.__cinatraConnectorConfigCache?.clear();
+  const cached = () => globalThis.__cinatraConnectorConfigCache?.get(key)?.value;
+  const first: Array<[string, () => void]> = [
+    ["an earlier save named the fields", () => write("other", row, { secretFields })],
+    ["an earlier image declared the fields", () => {
+      declared.other = secretFields;
+      write("other", row);
+      delete declared.other;
+    }],
+  ];
+  afterEach(() => void delete declared.other);
+
+  it.each(first)("a save of what was read keeps them encrypted: %s", (_name, save) => {
+    for (const isKept of [true, false]) {
+      rows.clear();
+      save();
+      expect(stored("other")).toEqual(sealedRow);
+      const settings = read("other", {});
+      expect(settings).toEqual(row);
+      if (!isKept) forget();
+      write("other", { ...(settings as typeof row), size: 2 });
+      expect(stored("other"), "what was encrypted stays encrypted").toEqual({ ...sealedRow, size: 2 });
+      expect(cached()).toEqual(stored("other"));
+      expect(read("other", {})).toEqual({ ...row, size: 2 });
+    }
+  });
+
+  // red-first-expect: a new value there is encrypted too
+  it("a save treats such a field, and the field in each entry of such a list, like a declared one", () => {
+    write("other", row, { secretFields });
+    write("other", { ink: "red", pages: [{ id: "b" }, { id: "c", note: "grey" }, { id: "a", note: "" }] });
+    expect(stored("other"), "a new value there is encrypted too").toEqual({ ink: SEALED, pages: [{ id: "b", note: SEALED }, { id: "c", note: SEALED }, { id: "a", note: SEALED }] });
+    expect(read("other", {})).toEqual({ ink: "red", pages: [{ id: "b", note: "green" }, { id: "c", note: "grey" }, { id: "a", note: "blue" }] });
+    // null removes the values; the row then holds none, and the next save stores what it is given.
+    write("other", { ink: null, pages: [{ id: "b", note: null }] });
+    expect(stored("other")).toEqual({ pages: [{ id: "b" }] });
+    write("other", { ink: "white" });
+    expect(stored("other")).toEqual({ ink: "white" });
+  });
+
+  it("a value that cannot be opened stays as it is stored when the settings that were read are saved", () => {
+    write("other", row, { secretFields });
+    const before = stored("other") as object;
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "abcdef0123456789".repeat(4));
+    const settings = read("other", {});
+    expect(settings).toEqual({ size: 1, pages: [{ id: "a" }, { id: "b" }] });
+    write("other", { ...settings, size: 2 });
+    expect(stored("other")).toEqual({ ...before, size: 2 });
+  });
+
+  it("a save with a wrong form there is refused and leaves the row and what a read answers", () => {
+    write("other", row, { secretFields });
+    const before = rows.get(key);
+    const cases: Array<[unknown, string]> = [
+      [{ ...row, ink: 7 }, `at ${key}.ink was not accepted`],
+      [{ ...row, pages: [{ id: "a", note: ["blue"] }] }, `at ${key}.pages[].note was not accepted`],
+      [{ ...row, pages: "blue" }, `at ${key}.pages was not accepted`],
+      [{ ...row, pages: ["blue"] }, `at ${key}.pages was not accepted`],
+      ["black", `the settings ${key} were not accepted`],
+      [["black"], `the settings ${key} were not accepted`],
+    ];
+    for (const [settings, message] of cases) {
+      expect(() => write("other", settings)).toThrow(message);
+      expect(rows.get(key)).toBe(before);
+      expect(read("other", {})).toEqual(row);
+    }
+    // null as a whole has no wrong form.
+    write("other", null);
+    expect(rows.get(key)).toBe("null");
+  });
+
+  it("an entry without an id, or with one that another has too, brings its values again", () => {
+    write("other", row, { secretFields });
+    write("other", { pages: [{ note: "red" }, { id: "a" }, { id: "a", note: "grey" }] });
+    expect(stored("other")).toEqual({ ink: SEALED, pages: [{ note: SEALED }, { id: "a" }, { id: "a", note: SEALED }] });
+    expect(read("other", {})).toEqual({ ink: "black", pages: [{ note: "red" }, { id: "a" }, { id: "a", note: "grey" }] });
+  });
+
+  it("a save encrypts a given value also when another writer removed the encrypted one while it ran", () => {
+    for (const meanwhile of ["{}", undefined]) {
+      write("other", { ink: "black" }, { secretFields });
+      afterRead.run = () => void (meanwhile ? rows.set(key, meanwhile) : rows.delete(key));
+      write("other", { ink: "red" });
+      expect(stored("other")).toEqual({ ink: SEALED });
+      expect(cached()).toEqual(stored("other"));
+      expect(read("other", {})).toEqual({ ink: "red" });
+    }
+  });
+
+  it("a save replaces a stored text that is no JSON, and is refused when the row changes at each of five tries", () => {
+    rows.set(key, "{");
+    write("other", { size: 1 });
+    expect(stored("other")).toEqual({ size: 1 });
+    compareAndSwap.mockClear();
+    compareAndSwap.mockReturnValue(false);
+    expect(() => write("other", { size: 2 })).toThrow("changed while it was being saved");
+    expect(compareAndSwap).toHaveBeenCalledTimes(5);
+    expect(stored("other")).toEqual({ size: 1 });
+  });
+
+  // red-first-expect: encrypted as in the row that came in between
+  it("a save encrypts a field that another writer stored encrypted while it ran", () => {
+    write("other", { ink: "black" }, { secretFields });
+    const between = rows.get(key)!;
+    for (const before of [JSON.stringify({ ink: "open" }), undefined]) {
+      rows.clear();
+      forget();
+      if (before) rows.set(key, before);
+      afterRead.run = () => rows.set(key, between);
+      write("other", { ink: "red", size: 2 });
+      expect(stored("other"), "encrypted as in the row that came in between").toEqual({ ink: SEALED, size: 2 });
+      expect(cached()).toEqual(stored("other"));
+      expect(read("other", {})).toEqual({ ink: "red", size: 2 });
+    }
+  });
 });
 
 describe("what a save does with a secret", () => {
