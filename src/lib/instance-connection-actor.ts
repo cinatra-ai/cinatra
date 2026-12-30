@@ -35,6 +35,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import type { ActorContext } from "@/lib/authz";
+import type { ConnectionCall } from "@/lib/connection-use-gate";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
 
@@ -301,6 +302,155 @@ export async function authorizeWorkerConnectionUse(input: {
     throw err;
   }
   return true;
+}
+
+/** The one refusal a connector gets: it says nothing about the person, the owner, the sharing or the reason. */
+const CONNECTION_NOT_OPEN =
+  "This connection is not open to this call. Its owner or an administrator of the organization can give access.";
+
+/** Control characters and lone surrogates: the database refuses a record that holds some of them. */
+const UNRECORDABLE = /[\p{Cc}\p{Cs}]/u;
+const isRecordable = (text: unknown): boolean => typeof text === "string" && text.length <= 256 && !UNRECORDABLE.test(text);
+/** A record holds the text of the one who asks, or of an invalid one only its length. */
+const recorded = (text: unknown): string =>
+  isRecordable(text) ? (text as string) : `invalid (length ${typeof text === "string" ? text.length : 0})`;
+
+/**
+ * May the CURRENT CALL use the saved connection with this id (cinatra#7169)?
+ * For a connector that is given an account by its id. It returns when the call
+ * may use it, and throws in every other case. A refusal is recorded with its
+ * reason (the same one once a minute); the connector gets one
+ * and the same refusal for all of them, which `isConnectionUseDeniedError` names.
+ *
+ * WHO GETS AN ANSWER: one kind of call, a call of the MCP transport by the person
+ * it names (`callerOfCurrentCall`), which is how the chat and an outside client
+ * with that person's own sign-in call a tool. Every other kind is refused for now.
+ * The person and the organization are never taken from the connector or handed to
+ * it. The membership is read now, and the sharing setting decides as in
+ * `enforceConnectionUseForCall`. The identity of the connection is read again as
+ * the last thing before the answer: a change of owner keeps the address and ends
+ * the identity that was judged.
+ * NO seeding: a connection without a recorded owner is used by nobody here.
+ *
+ * A question that cannot be answered is a refusal too, with a record of its own.
+ * No connector can ask yet: the host does not publish this to them.
+ * @internal Only the tests call it until the host publishes it.
+ */
+export async function enforceConnectionUseForCurrentCall(input: {
+  connectorKey: string;
+  connectionId: string;
+  source: string;
+}): Promise<void> {
+  const call: ConnectionCall = { userId: null, organizationId: null };
+  // Set by the decision itself once its refusal has its record. An error is never
+  // asked: whoever throws it could mark it as recorded.
+  const record = { written: false };
+  const asked = { connectorKey: recorded(undefined), connectionId: recorded(undefined), source: recorded(undefined) };
+  try {
+    const { connectorKey, connectionId, source } = input;
+    Object.assign(asked, {
+      connectorKey: recorded(connectorKey), connectionId: recorded(connectionId), source: recorded(source),
+    });
+    await decideForCurrentCall(asked, [connectorKey, connectionId, source].every(isRecordable), call, record);
+  } catch {
+    // A refusal of the decision has its record. Anything else is recorded here, and
+    // the error itself stays inside the host.
+    if (!record.written) await recordUnansweredQuestion(asked, call).catch(() => {});
+    const gate = await import("@/lib/connection-use-gate").catch(() => null);
+    // Without the module there is still the one refusal, and nothing of the reason.
+    if (!gate) throw Object.assign(new Error(CONNECTION_NOT_OPEN), { connectionUseDenied: true });
+    throw new gate.ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: CONNECTION_NOT_OPEN });
+  }
+}
+
+/** The record of a question that failed on its way. The reason is the host's own. */
+async function recordUnansweredQuestion(
+  input: { connectorKey: string; connectionId: string; source: string },
+  call: ConnectionCall,
+): Promise<never> {
+  const { refuseConnectionForCall } = await import("@/lib/connection-use-gate");
+  const { connectorKey, connectionId, source } = input;
+  return refuseConnectionForCall({
+    connectorKey, registrationId: null, connectionId, reason: "decision_failed", call, source, message: CONNECTION_NOT_OPEN,
+  });
+}
+
+type CurrentCaller = {
+  userId: string | null;
+  organizationId: string | null;
+  /** Why this kind of call gets no connection. Nobody is read from a refused kind. */
+  refusal: "not_a_person" | "call_not_answered" | "person_is_not_the_caller" | null;
+};
+
+/**
+ * The caller of the current call. One source names it, the frame of the MCP
+ * transport, and only for a call of the person:
+ *  - a call whose transport carries a call between agents is refused;
+ *  - a call inside an actor frame (of a run, a job, the agent-to-agent route or a
+ *    model call of the host) is refused;
+ *  - a call of a run (its token or its run mark) or of the public website widget
+ *    is refused;
+ *  - a call that the transport does not say this person makes is refused.
+ * A call in no frame at all names nobody. A frame that cannot be read throws.
+ */
+async function callerOfCurrentCall(): Promise<CurrentCaller> {
+  const [{ mcpRequestContextStorage }, { getActorContext }] = await Promise.all([
+    import("@cinatra-ai/mcp-server/request-context"),
+    import("@cinatra-ai/llm"),
+  ]);
+  const refused = (refusal: CurrentCaller["refusal"]) => ({ userId: null, organizationId: null, refusal });
+  const transport = mcpRequestContextStorage.getStore();
+  if (transport?.a2aActorContext) return refused("not_a_person");
+  if (getActorContext()) return refused("call_not_answered");
+  if (!transport) return refused(null);
+  const delegation = transport.delegatedActor?.delegation;
+  if ((delegation && delegation !== "chat") || transport.runId || transport.runAttempt || transport.verifiedRunScopeId) {
+    return refused("call_not_answered");
+  }
+  if (transport.userIsCaller !== true) return refused("person_is_not_the_caller");
+  return { userId: transport.userId ?? null, organizationId: transport.orgId ?? null, refusal: null };
+}
+
+/** `call` is filled as soon as the caller is known, so that every record names it. */
+async function decideForCurrentCall(
+  input: { connectorKey: string; connectionId: string; source: string },
+  valid: boolean,
+  call: ConnectionCall,
+  record: { written: boolean },
+): Promise<void> {
+  const { connectorKey, connectionId, source } = input;
+  const gate = await import("@/lib/connection-use-gate");
+  /** A refusal that the gate throws has its record: the gate writes it first. */
+  const recording = <T>(attempt: Promise<T>) =>
+    attempt.catch((error: unknown) => {
+      if (error instanceof gate.ConnectionUseDeniedError) record.written = true;
+      throw error;
+    });
+  const refuse = (reason: string) =>
+    recording(gate.refuseConnectionForCall({
+      connectorKey, registrationId: null, connectionId, reason, call, source, message: CONNECTION_NOT_OPEN,
+    }));
+  const { refusal, userId, organizationId } = await callerOfCurrentCall();
+  Object.assign(call, { userId, organizationId, authSource: "mcp" });
+
+  if (refusal) return refuse(refusal);
+  if (!valid) return refuse("invalid_input");
+  if (!userId || !organizationId) return refuse("no_person_or_organization");
+
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  // Read on the database itself, so that nothing comes from the cache of the request.
+  const { orgRole } = await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb);
+  const refuseNotMember = () => refuse("not_a_member");
+  if (!orgRole) return refuseNotMember();
+
+  const { readNangoConnectionByNaturalKey } = await import("@cinatra-ai/extensions/connection-identity-store");
+  const identity = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
+  if (!identity) return refuse("no_recorded_owner");
+  await recording(gate.enforceConnectionUseForCall({ identity, call, refuseNotMember, source }));
+  // Read again, last: the connection may have changed hands while the person was checked.
+  const standing = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
+  if (standing?.id !== identity.id || standing.ownerUserId !== identity.ownerUserId) return refuse("connection_changed");
 }
 
 /**
