@@ -812,6 +812,14 @@ type PreparedParkRow = {
   contextText: string | null;
 };
 
+/** The context of a park with the host's own mark, and no mark of anyone else. */
+function withAskedByPerson(contextText: string | null, askedByPerson: boolean): string | null {
+  const context = contextText ? (JSON.parse(contextText) as Record<string, unknown>) : {};
+  delete context.askedByPerson;
+  if (askedByPerson) context.askedByPerson = true;
+  return Object.keys(context).length > 0 ? JSON.stringify(context) : null;
+}
+
 /** The park transaction shared by both kinds of chat call (see `parkPendingCall`).
  * Every statement means chat calls (`run_id IS NULL`): a held call of an agent run
  * is never a duplicate of one, never expires here and takes no place of the cap. */
@@ -825,6 +833,11 @@ async function parkPreparedRow(
   }
   const { transaction, query, pendingCallTable, audit } = resolveDeps(deps);
   const { argsHash, argsBytes, argsPreview, toolFingerprint, targetFingerprint } = input;
+  // cinatra#7169: whether the person asks is read from the call itself, never
+  // taken from the caller of the park. It decides whose call a confirmed run is.
+  const { isCallOfThePerson } = await import("@/lib/instance-connection-actor");
+  const askedByPerson = await isCallOfThePerson(input.userId, input.orgId);
+  const contextText = withAskedByPerson(input.contextText, askedByPerson);
 
   // The full dedup key (arbiter + collapse) and cap key (advisory lock + count).
   const dedupKey = [
@@ -870,6 +883,11 @@ async function parkPreparedRow(
       dedupKey,
     );
     if (dup[0]) {
+      // Somebody else than the person asks for the waiting call too: it is no
+      // longer only theirs.
+      if (!askedByPerson) {
+        await tx(`UPDATE ${pendingCallTable} SET context = context - 'askedByPerson' WHERE id = $1`, [dup[0].id]);
+      }
       return { outcome: "parked", id: dup[0].id, expiresAt: toIso(dup[0].expires_at), reused: true, argsHash, argsBytes } as const;
     }
 
@@ -926,7 +944,7 @@ async function parkPreparedRow(
         input.primitiveName ?? null,
         input.intent ?? null,
         input.causation ?? null,
-        input.contextText,
+        contextText,
         EXPIRY_SECONDS,
         input.callKind,
       ],

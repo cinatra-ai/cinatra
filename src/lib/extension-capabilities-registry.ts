@@ -6,7 +6,11 @@ import type {
   NangoSystemSurface,
   ResolvedCapabilityProvider,
 } from "@cinatra-ai/sdk-extensions";
-import { NANGO_CONNECTION_MATERIALIZER_CAPABILITY, NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import {
+  HOST_CONNECTOR_SERVICE_CAPABILITIES,
+  NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
+  NANGO_SYSTEM_CAPABILITY,
+} from "@cinatra-ai/sdk-extensions/internal";
 // cinatra#5115: the activated `cinatra.llmProvider` declaration of a package
 // lives exactly as long as the package's capability providers (cleared below).
 import { clearActivatedLlmProviderDeclarationForPackage } from "@cinatra-ai/agents/llm-provider-policy";
@@ -462,6 +466,18 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
 
 const unguardedGateways = new WeakMap<object, object>();
 
+/** The connection gate as one connector sees it: the host names that connector to it. */
+function callerBoundConnectionGate(impl: unknown, callerPackage: string): unknown {
+  if (typeof impl !== "object" || impl === null) return impl;
+  const ask = (impl as { withConnectionForCurrentCall?: unknown }).withConnectionForCurrentCall;
+  if (typeof ask !== "function") return impl;
+  return {
+    ...impl,
+    // Two values are taken from the caller; the third is always the host's.
+    withConnectionForCurrentCall: (input: unknown, read: unknown) => ask(input, read, callerPackage),
+  };
+}
+
 /** The gateway surface with the ownership decision in front of every member that changes a connection. */
 function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown {
   if (typeof impl !== "object" || impl === null) return impl;
@@ -550,6 +566,9 @@ export function providersForCaller<P extends { packageName?: string; impl: unkno
 ): P[] {
   if (capability === NANGO_CONNECTION_MATERIALIZER_CAPABILITY) {
     return providers.map((p) => ({ ...p, impl: saveHandlerOfOwnKeys(p.packageName, p.impl) }));
+  }
+  if (capability === HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate) {
+    return providers.map((p) => ({ ...p, impl: callerBoundConnectionGate(p.impl, callerPackage) }));
   }
   if (capability !== NANGO_SYSTEM_CAPABILITY) return [...providers];
   return providers.map((p) => ({ ...p, impl: ownershipGuardedGateway(p.impl, callerPackage) }));

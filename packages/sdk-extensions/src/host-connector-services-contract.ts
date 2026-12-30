@@ -816,6 +816,22 @@ export type HostYouTubeConnectionService = {
  */
 export type HostInstanceConnectionGateService = {
   /**
+   * Use a saved connection for the current call. The host reads the person and
+   * the organization from the call itself and decides whether they may use the
+   * connection, runs `read` (the connector's own read of what it needs, such as
+   * the key), decides once more, and only then resolves with what `read` gave.
+   * The connector key must be declared by the asking connector alone. A call that
+   * the person makes is answered, and a call of an agent run that this person
+   * started and no schedule lets go; a call of another run, of a job, between agents or of the public
+   * website widget is refused. A connection
+   * without a recorded owner is refused. THROWS on deny (classify with
+   * `isConnectionUseDenied`).
+   */
+  withConnectionForCurrentCall<T>(
+    input: { connectorKey: string; connectionId: string; source: string },
+    read: () => Promise<T>,
+  ): Promise<T>;
+  /**
    * Idempotent identity self-heal at an instance-import/save seam: read the
    * identity row for the connection, seeding it when absent (from the
    * instance's own `{orgId, runBy}` binding when complete, else the

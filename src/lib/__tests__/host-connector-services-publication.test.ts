@@ -1088,6 +1088,19 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     ).resolves.toBe(false);
   });
 
+  // red-first-expect: withConnectionForCurrentCall is not a function
+  it("instance-connection-gate publishes the ask for the current call, and it refuses where nobody is named", async () => {
+    const gate = resolveSingle<HostInstanceConnectionGateService>(
+      HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate,
+    );
+    const read = vi.fn(async () => "made-up-value");
+    const error = await gate
+      .withConnectionForCurrentCall({ connectorKey: "wordpress", connectionId: "denied-conn", source: "test" }, read)
+      .catch((failure: unknown) => failure);
+    expect(gate.isConnectionUseDenied(error)).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("instance-connection-gate FAIL-LOUD: a use-gate DENY propagates out of the enforce members and the published classifier identifies it", async () => {
     const gate = resolveSingle<HostInstanceConnectionGateService>(
       HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate,
@@ -2005,10 +2018,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.26.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.27.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.26.0");
+    expect(seen.abiVersion).toBe("2.27.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });

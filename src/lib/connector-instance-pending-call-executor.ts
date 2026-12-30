@@ -175,6 +175,8 @@ export type PendingCallExecutorDeps = {
     surface: string;
     session: PendingCallDecisionSession;
     actor: ActorContext;
+    /** cinatra#7169: the park shows that the person asked for this call. */
+    askedByPerson?: boolean;
   }) => Promise<unknown>;
 };
 
@@ -689,7 +691,7 @@ async function executeConfirmedToolCall(
     }
 
     const settled = runWithOutwardHoldRelease({ pendingCallId: row.id, toolName: row.toolName, args }, () =>
-      invokeTool({ ...frame, args }),
+      invokeTool({ ...frame, args, askedByPerson: row.context?.askedByPerson === true }),
     ).then(
       (result) => ({ ok: true as const, result }),
       (err: unknown) => ({ ok: false as const, err }),
@@ -748,12 +750,20 @@ type HeldToolCallFrameInput = {
   surface: string;
   session: { userId: string; orgId: string };
   actor: ActorContext;
+  askedByPerson?: boolean;
 };
 
 function buildFrame(input: HeldToolCallFrameInput): McpRequestContext {
   const platformRole: "platform_admin" | "member" =
     input.actor.platformRole === "platform_admin" ? "platform_admin" : "member";
-  const base = { userId: input.session.userId, orgId: input.session.orgId, platformRole };
+  const base = {
+    userId: input.session.userId,
+    orgId: input.session.orgId,
+    platformRole,
+    // Only for the run of a confirmed call that the park shows this person asked
+    // for (the row is checked against the session before anything runs).
+    ...(input.askedByPerson === true ? { userIsCaller: true } : {}),
+  };
   if (input.surface === "session") return base;
   // Fail closed: a surface that is neither `session` nor `chat` gets no frame.
   if (input.surface !== "chat") throw new Error("surface_not_resumable");

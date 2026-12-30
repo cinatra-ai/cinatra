@@ -36,6 +36,7 @@ import "server-only";
 
 import type { ActorContext } from "@/lib/authz";
 import type { ConnectionCall } from "@/lib/connection-use-gate";
+import type { DelegatedMcpActor, McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
 
@@ -322,9 +323,10 @@ const recorded = (text: unknown): string =>
  * reason (the same one once a minute); the connector gets one
  * and the same refusal for all of them, which `isConnectionUseDeniedError` names.
  *
- * WHO GETS AN ANSWER: one kind of call, a call of the MCP transport by the person
- * it names (`callerOfCurrentCall`), which is how the chat and an outside client
- * with that person's own sign-in call a tool. Every other kind is refused for now.
+ * WHO GETS AN ANSWER: a call of the MCP transport by the person it names
+ * (`callerOfCurrentCall`), which is how the chat and an outside client with that
+ * person's own sign-in call a tool, and a call of an agent run that this person
+ * started (`callerOfRun`). Every other kind is refused.
  * The person and the organization are never taken from the connector or handed to
  * it. The membership is read now, and the sharing setting decides as in
  * `enforceConnectionUseForCall`. The identity of the connection is read again as
@@ -333,34 +335,65 @@ const recorded = (text: unknown): string =>
  * NO seeding: a connection without a recorded owner is used by nobody here.
  *
  * A question that cannot be answered is a refusal too, with a record of its own.
- * No connector can ask yet: the host does not publish this to them.
- * @internal Only the tests call it until the host publishes it.
+ * Connectors reach this through `withConnectionForCurrentCall` only.
+ * @internal
  */
 export async function enforceConnectionUseForCurrentCall(input: {
   connectorKey: string;
   connectionId: string;
   source: string;
 }): Promise<void> {
+  // Nothing about the connection comes back to the one who asks.
+  await answerForCurrentCall(input);
+}
+
+/** The decision with its records; the connection it was about stays in the host. */
+async function answerForCurrentCall(
+  input: { connectorKey: string; connectionId: string; source: string },
+  ask?: AskOfAConnector,
+): Promise<AnsweredConnection> {
   const call: ConnectionCall = { userId: null, organizationId: null };
   // Set by the decision itself once its refusal has its record. An error is never
   // asked: whoever throws it could mark it as recorded.
-  const record = { written: false };
+  const record = { written: false, message: CONNECTION_NOT_OPEN };
   const asked = { connectorKey: recorded(undefined), connectionId: recorded(undefined), source: recorded(undefined) };
   try {
     const { connectorKey, connectionId, source } = input;
     Object.assign(asked, {
       connectorKey: recorded(connectorKey), connectionId: recorded(connectionId), source: recorded(source),
     });
-    await decideForCurrentCall(asked, [connectorKey, connectionId, source].every(isRecordable), call, record);
+    const valid = [connectorKey, connectionId, source].every(isRecordable);
+    return await decideForCurrentCall(asked, valid, call, record, ask);
   } catch {
     // A refusal of the decision has its record. Anything else is recorded here, and
     // the error itself stays inside the host.
     if (!record.written) await recordUnansweredQuestion(asked, call).catch(() => {});
     const gate = await import("@/lib/connection-use-gate").catch(() => null);
     // Without the module there is still the one refusal, and nothing of the reason.
-    if (!gate) throw Object.assign(new Error(CONNECTION_NOT_OPEN), { connectionUseDenied: true });
-    throw new gate.ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: CONNECTION_NOT_OPEN });
+    if (!gate) throw Object.assign(new Error(record.message), { connectionUseDenied: true });
+    throw new gate.ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: record.message });
   }
+}
+
+/**
+ * The connector's use of a saved connection for the current call. The host decides
+ * (`enforceConnectionUseForCurrentCall`), lets the connector read what it needs of
+ * the connection, then decides once more, and only then hands out what was read.
+ * So a connection that changed hands, or a person who lost access, during the read
+ * gets nothing of it. The host names the asking connector itself, and the key must
+ * be declared by that connector alone. An error of the read passes through.
+ */
+export async function withConnectionForCurrentCall<T>(
+  input: { connectorKey: string; connectionId: string; source: string },
+  read: () => Promise<T>,
+  askingPackage: string | undefined,
+): Promise<T> {
+  // Taken once: both decisions judge the same connection.
+  const asked = { connectorKey: input?.connectorKey, connectionId: input?.connectionId, source: input?.source };
+  const answered = await answerForCurrentCall(asked, { askingPackage });
+  const value = await read();
+  await answerForCurrentCall(asked, { askingPackage, expected: answered });
+  return value;
 }
 
 /** The record of a question that failed on its way. The reason is the host's own. */
@@ -379,8 +412,46 @@ type CurrentCaller = {
   userId: string | null;
   organizationId: string | null;
   /** Why this kind of call gets no connection. Nobody is read from a refused kind. */
-  refusal: "not_a_person" | "call_not_answered" | "person_is_not_the_caller" | null;
+  refusal: "not_a_person" | "call_not_answered" | "person_is_not_the_caller" | "run_not_started_by_person" | "run_on_a_schedule" | null;
+  /** The call is one of an agent run. */
+  ofRun?: boolean;
 };
+
+/** Says only something about the run, nothing about a connection. */
+const RUN_NOT_STARTED_BY_PERSON =
+  "This run uses no person's connection. A run uses a person's connection when that person started it in the app or in a chat, and a run on a schedule uses none.";
+
+const refusedCaller = (refusal: CurrentCaller["refusal"]): CurrentCaller =>
+  ({ userId: null, organizationId: null, refusal });
+
+/**
+ * The caller of a call that carries the token of an agent run: the person the run
+ * runs for, when the run's record says that this person started it. The record is
+ * read now, and the token must be the one of the running attempt.
+ */
+async function callerOfRun(
+  transport: McpRequestContext,
+  actor: Extract<DelegatedMcpActor, { delegation: "agent_run" }>,
+): Promise<CurrentCaller> {
+  const { readAgentRunById } = await import("@cinatra-ai/agents");
+  const run = await readAgentRunById(actor.runId);
+  if (
+    !run || run.status !== "running" || run.executionAttemptId !== actor.executionAttemptId || !actor.executionAttemptId ||
+    transport.runId !== actor.runId || run.orgId !== actor.orgId || transport.orgId !== actor.orgId ||
+    run.runBy !== actor.userId || transport.userId !== actor.userId
+  ) {
+    return refusedCaller("call_not_answered");
+  }
+  // Written once, from the frame that created the run, and only when the person
+  // of that frame is the one the run belongs to.
+  if (run.humanPresent !== true) return refusedCaller("run_not_started_by_person");
+  // A schedule lets the run go later, when nobody starts it.
+  const { readRunTriggerByRunId } = await import("@cinatra-ai/agents/trigger-store");
+  const trigger = await readRunTriggerByRunId(run.id);
+  if (trigger && trigger.triggerType !== "immediate") return refusedCaller("run_on_a_schedule");
+  if (transport.userIsCaller !== true) return refusedCaller("person_is_not_the_caller");
+  return { userId: actor.userId, organizationId: actor.orgId, refusal: null, ofRun: true };
+}
 
 /**
  * The caller of the current call. One source names it, the frame of the MCP
@@ -388,8 +459,8 @@ type CurrentCaller = {
  *  - a call whose transport carries a call between agents is refused;
  *  - a call inside an actor frame (of a run, a job, the agent-to-agent route or a
  *    model call of the host) is refused;
- *  - a call of a run (its token or its run mark) or of the public website widget
- *    is refused;
+ *  - a call with the token of an agent run is the person's only as `callerOfRun`
+ *    says; any other mark of a run, and the public website widget, is refused;
  *  - a call that the transport does not say this person makes is refused.
  * A call in no frame at all names nobody. A frame that cannot be read throws.
  */
@@ -398,11 +469,12 @@ async function callerOfCurrentCall(): Promise<CurrentCaller> {
     import("@cinatra-ai/mcp-server/request-context"),
     import("@cinatra-ai/llm"),
   ]);
-  const refused = (refusal: CurrentCaller["refusal"]) => ({ userId: null, organizationId: null, refusal });
+  const refused = refusedCaller;
   const transport = mcpRequestContextStorage.getStore();
   if (transport?.a2aActorContext) return refused("not_a_person");
   if (getActorContext()) return refused("call_not_answered");
   if (!transport) return refused(null);
+  if (transport.delegatedActor?.delegation === "agent_run") return callerOfRun(transport, transport.delegatedActor);
   const delegation = transport.delegatedActor?.delegation;
   if ((delegation && delegation !== "chat") || transport.runId || transport.runAttempt || transport.verifiedRunScopeId) {
     return refused("call_not_answered");
@@ -411,13 +483,33 @@ async function callerOfCurrentCall(): Promise<CurrentCaller> {
   return { userId: transport.userId ?? null, organizationId: transport.orgId ?? null, refusal: null };
 }
 
+/** The saved connection that an answer is about. */
+type AnsweredConnection = { id: string; ownerUserId: string | null };
+
+/** What the published ask adds to a decision. */
+type AskOfAConnector = { askingPackage: string | undefined; expected?: AnsweredConnection };
+
+/**
+ * Is the current call one that this person makes in this organization, by the
+ * rule that decides about connections? A frame that cannot be read says no.
+ */
+export async function isCallOfThePerson(userId: string, organizationId: string): Promise<boolean> {
+  try {
+    const caller = await callerOfCurrentCall();
+    return !caller.refusal && !caller.ofRun && caller.userId === userId && caller.organizationId === organizationId;
+  } catch {
+    return false;
+  }
+}
+
 /** `call` is filled as soon as the caller is known, so that every record names it. */
 async function decideForCurrentCall(
   input: { connectorKey: string; connectionId: string; source: string },
   valid: boolean,
   call: ConnectionCall,
-  record: { written: boolean },
-): Promise<void> {
+  record: { written: boolean; message: string },
+  ask: AskOfAConnector | undefined,
+): Promise<AnsweredConnection> {
   const { connectorKey, connectionId, source } = input;
   const gate = await import("@/lib/connection-use-gate");
   /** A refusal that the gate throws has its record: the gate writes it first. */
@@ -428,13 +520,20 @@ async function decideForCurrentCall(
     });
   const refuse = (reason: string) =>
     recording(gate.refuseConnectionForCall({
-      connectorKey, registrationId: null, connectionId, reason, call, source, message: CONNECTION_NOT_OPEN,
+      connectorKey, registrationId: null, connectionId, reason, call, source, message: record.message,
     }));
   const { refusal, userId, organizationId } = await callerOfCurrentCall();
   Object.assign(call, { userId, organizationId, authSource: "mcp" });
+  if (refusal === "run_not_started_by_person" || refusal === "run_on_a_schedule") record.message = RUN_NOT_STARTED_BY_PERSON;
 
   if (refusal) return refuse(refusal);
   if (!valid) return refuse("invalid_input");
+  if (ask) {
+    // A connector asks only about a key that it alone declares.
+    const { readConnectionKeyDeclarers } = await import("@/lib/extension-capabilities-registry");
+    const [owner, ...others] = await readConnectionKeyDeclarers(connectorKey);
+    if (!owner || owner !== ask.askingPackage || others.length > 0) return refuse("connector_does_not_own_key");
+  }
   if (!userId || !organizationId) return refuse("no_person_or_organization");
 
   const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
@@ -450,7 +549,14 @@ async function decideForCurrentCall(
   await recording(gate.enforceConnectionUseForCall({ identity, call, refuseNotMember, source }));
   // Read again, last: the connection may have changed hands while the person was checked.
   const standing = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
-  if (standing?.id !== identity.id || standing.ownerUserId !== identity.ownerUserId) return refuse("connection_changed");
+  const expected = ask?.expected ?? identity;
+  if (
+    standing?.id !== identity.id || standing.ownerUserId !== identity.ownerUserId ||
+    identity.id !== expected.id || identity.ownerUserId !== expected.ownerUserId
+  ) {
+    return refuse("connection_changed");
+  }
+  return { id: identity.id, ownerUserId: identity.ownerUserId };
 }
 
 /**
