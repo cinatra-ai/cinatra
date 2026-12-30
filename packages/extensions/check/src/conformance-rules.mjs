@@ -2478,7 +2478,7 @@ export function connectorSkillFindings(pkg, files) {
 //     unless the declaration or every name in it is marked `type`;
 //   - the same loaded with `import()`, its name written as one plain string, also
 //     with brackets or a type around it (`import("x" as const)`), or with
-//     `require("x")`;
+//     `require("x")`, `module.require("x")` or `createRequire(...)("x")`;
 //   - an address with one of the hosts: a string that is an address as a whole,
 //     or a template that begins with one (http, https, ws, wss);
 //   - one of the hosts as the whole text of a string (`hostname: "api.example.com"`),
@@ -2497,7 +2497,8 @@ export function connectorSkillFindings(pkg, files) {
 // LIMITS: nobody writes it today, 28 connectors read: a host in JSON or another
 // field of the manifest; a host with a blank in it, put together from parts, or
 // without its scheme in other letters or with more text beside it; an alias in the
-// dependencies; a loader of `createRequire` under another name than `require`,
+// dependencies; a loader handed over from another file, which is not followed;
+// a loader of `createRequire` under another name than `require`,
 // and `import()` or
 // `require()` of a name that stands in a constant or is put together from parts;
 // a service id taken from a constant of the SDK (a value import of the SDK is
@@ -2540,6 +2541,13 @@ function hasTypeScriptParser() {
   }
 }
 
+/** Is `node` a call of `createRequire`, which answers a loader? */
+function isCreateRequireCall(ts, node) {
+  if (!node || !ts.isCallExpression(node)) return false;
+  const callee = node.expression;
+  return (ts.isIdentifier(callee) && callee.text === "createRequire") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "createRequire");
+}
+
 /**
  * Says whether `name`, read at `node`, is a name the file declares itself, in a scope around the node, and so not the
  * one the runtime gives: a parameter, a function, a class, a variable or an import. A variable that holds what
@@ -2547,12 +2555,7 @@ function hasTypeScriptParser() {
  */
 function ownNameReader(ts) {
   const known = new Map();
-  const isLoaderMade = (declaration) => {
-    const value = declaration.initializer && unwrapped(ts, declaration.initializer);
-    if (!value || !ts.isCallExpression(value)) return false;
-    const callee = value.expression;
-    return (ts.isIdentifier(callee) && callee.text === "createRequire") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "createRequire");
-  };
+  const isLoaderMade = (declaration) => Boolean(declaration.initializer) && isCreateRequireCall(ts, unwrapped(ts, declaration.initializer));
   const isDeclared = (node) => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
   const namesOf = (scope) => {
     const names = new Set();
@@ -2639,6 +2642,7 @@ function modelUses(rel, text) {
   const sf = parseCodeFile(ts, rel, text, rel);
   const isOwnName = ownNameReader(ts);
   const isLoader = (callee) =>
+    isCreateRequireCall(ts, callee) ||
     (ts.isIdentifier(callee) && callee.text === "require" && !isOwnName(callee, "require")) ||
     (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require" && !isOwnName(callee, "module"));
   const note = (map, key, node) => {
@@ -2659,7 +2663,7 @@ function modelUses(rel, text) {
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) continue;
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) note(uses.modules, node.moduleSpecifier.text, node);
     if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) note(uses.modules, node.moduleReference.expression.text, node);
-    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isLoader(node.expression))) {
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isLoader(unwrapped(ts, node.expression)))) {
       const name = unwrapped(ts, node.arguments[0]);
       if (name && ts.isStringLiteralLike(name)) note(uses.modules, name.text, node);
     }
@@ -2688,7 +2692,9 @@ export function modelFactsOf(pkg, files, readText) {
 function manifestKeyLine(text, field, name) {
   const lines = text.split("\n");
   const keyOf = (key) => new RegExp(`${JSON.stringify(key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:`);
-  const from = Math.max(0, lines.findIndex((line) => keyOf(field).test(line)));
+  // The field of the top object stands at the indentation of the first key; one of the same name below it stands deeper.
+  const top = new RegExp(`^${/\n([ \t]*)"/.exec(text)?.[1] ?? ""}${keyOf(field).source}`);
+  const from = Math.max(0, lines.findIndex((line) => top.test(line)));
   const at = lines.findIndex((line, i) => i >= from && keyOf(name).test(line));
   return (at < 0 ? from : at) + 1;
 }

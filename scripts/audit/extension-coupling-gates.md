@@ -547,12 +547,28 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      test compares it with the pins. Only these providers count: one that core
      does not pin teaches nothing, and an installed package that declares itself
      a provider adds nothing. A refusal names the file, the line and what to do
-     instead. A library is read from a static `import`,
-     `import()` and `require()`. Not read, since nobody writes it today, 28
-     connectors read: a model host in a JSON file, an alias in the dependencies,
-     a loader of `createRequire` under another name than `require`, a computed `import()` or
-     `require()`, and a service id taken from a constant of the SDK. The next
-     stage and the other limits stand at the rule. No pinned package breaks it.
+     instead. The next stage and the other limits stand at the rule. No pinned package breaks it.
+
+     What the check reads:
+
+     **Files.** `package.json`, and every code file (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) under `src/` or published by the manifest's `files`. An entry of `files` with a pattern other than `dir/*`, `dir/**` or `dir/**/*`, or no `files`, counts as everything. Not read: declaration files, `node_modules`, `*.test.*`, `*.spec.*`, `__tests__/`, `tests/` and `test/`.
+
+     **Positions**
+     - a library as a key of `dependencies`, `optionalDependencies` or `peerDependencies`;
+     - a static `import` or `export ... from` of a library or a subpath of it, unless it is of types only;
+     - the same loaded by `import x = require()`, `import()`, `require()`, `module.require()` or a direct `createRequire(...)(...)`, the name written as one plain string;
+     - a string or the start of a template that is an address with a model host (`http`, `https`, `ws`, `wss`);
+     - a string that is as a whole a model host, but for a word without a dot and a host of digits and dots;
+     - a string that is as a whole `llm-provider-adapter` or `llm-skill-delivery-adapter`.
+
+     What is gone when the code runs is not read (a comment, a type, a declaration), nor the plain quoted value of an attribute of a page element.
+
+     **Limits**
+     - A loader handed over from another file is not followed.
+     - A loader of `createRequire` held under another name than `require` is not read, nor `createRequire` imported under another name.
+     - A name or a host that stands in a constant or is put together from parts is not read where it is used, nor a host in a JSON file, an alias in the dependencies or a service id taken from a constant of the SDK.
+     - A provider that core does not pin teaches nothing, and an installed package that declares itself a provider changes nothing.
+     - The line quoted for a manifest entry is found in a manifest written one key a line.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in

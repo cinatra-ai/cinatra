@@ -107,8 +107,11 @@ describe("a connector that uses what a declared model provider names", () => {
   it.each([
     ["an import", PROVIDER["src/index.ts"]],
     ["require()", 'import { createRequire } from "node:module";\nexport const load = () => createRequire(import.meta.url)("@spark/sdk");\nexport const API = "https://api.spark.example";\n'],
-  ])("a provider that loads its library with %s is refused when it does not declare itself", (_how, code) => {
-    expect(namedBy(asPackage({ ...PROVIDER, "src/index.ts": code }))).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"], passing: [] });
+  ])("a provider that loads its library with %s is refused at its manifest and at that load when it does not declare itself", (_how, code) => {
+    const { pkg, files, readText } = asPackage({ ...PROVIDER, "src/index.ts": code });
+    const facts = rules.modelFactsOf(pkg, files, readText);
+    expect(facts).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"] });
+    expect(refusals(rules.connectorModelFindings(undeclared(pkg), files, readText, facts))).toEqual([["package.json", "dependencies @spark/sdk"], HOST, LIBRARY]);
   });
 
   it.each([
@@ -589,13 +592,19 @@ describe("the name require", () => {
     ["a constant of the file", 'const require = (key: string) => key;\nexport const a = require("@spark/sdk");\n'],
     ["a parameter", 'export const read = (require: (key: string) => string) => require("@spark/sdk");\n'],
     ["a name taken out of an object", 'export function read(settings) { const { require } = settings; return require("@spark/sdk"); }\n'],
-    ["an import", 'import { require } from "./settings.js";\nexport const a = require("@spark/sdk");\n'],
     ["a var of the function, written after the call", 'export function read() { const a = require("@spark/sdk"); var require = String; return a; }\n'],
   ])("is not the loader when it is %s", (_what, code) => {
     expect(found(code)).toEqual([]);
   });
 
+  it("is not followed when another file hands it over: such a call is not read, whatever that loader does", () => {
+    expect(found('import { require } from "./loader.js";\nexport const a = require("@spark/sdk");\n')).toEqual([]);
+  });
+
   it.each([
+    ["createRequire called directly", 'import { createRequire } from "node:module";\nexport const a = createRequire(import.meta.url)("@spark/sdk");\n'],
+    ["createRequire of the module called directly", 'import * as module from "node:module";\nexport const a = module.createRequire(import.meta.url)("@spark/sdk");\n'],
+    ["written with a type around it", 'export const a = (require as (name: string) => unknown)("@spark/sdk");\n'],
     ["made with createRequire", 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nexport const a = require("@spark/sdk");\n'],
     ["declared in another function only", 'export const read = (require) => require("x");\nexport const a = require("@spark/sdk");\n'],
     ["declared for the types only", 'declare const require: (name: string) => unknown;\nexport const a = require("@spark/sdk");\n'],
@@ -605,6 +614,12 @@ describe("the name require", () => {
 });
 
 describe("the line of a dependency", () => {
+  it("is the line of the top entry, also when an earlier nested object writes the same names", () => {
+    const manifest = JSON.stringify({ name: "@example-org/report-connector", cinatra: { kind: "connector" }, overrides: { dependencies: { "@spark/sdk": "2" } }, dependencies: { "@spark/sdk": "1" } }, null, 2);
+    const [finding] = rules.connectorModelFindings(JSON.parse(manifest), ["package.json"], () => manifest, { libraries: ["@spark/sdk"], hosts: [] });
+    expect(finding.detail).toMatch(new RegExp(`^line ${manifest.split("\n").findIndex((line) => line.includes('"@spark/sdk": "1"')) + 1}: `));
+  });
+
   it("is found when blanks stand before the colon", () => {
     const manifest = '{\n  "name": "@example-org/report-connector",\n  "cinatra": { "kind": "connector" },\n  "dependencies" : {\n    "zod": "1",\n    "@spark/sdk"  : "1"\n  }\n}\n';
     const [finding] = rules.connectorModelFindings(JSON.parse(manifest), ["package.json"], () => manifest, { libraries: ["@spark/sdk"], hosts: [] });
