@@ -561,12 +561,28 @@ describe("class 5 — a connector that writes an object through the objects prov
   });
 
   it.each([
+    ["the request behind a type in angle brackets", "client.saveObject(<any>{ id: 1 })"],
+    ["the method behind a type", "(client.saveObject as any)({ id: 1 })"],
+    ["the method behind a type in angle brackets", "(<any>client.saveObject)({ id: 1 })"],
+  ])("U-o: the connector's own call passes with %s, and the same call with a typeHint is a write", (_label, call) => {
+    const run = (text) => gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": `export const a = (client: any) => ${text};\n` } }));
+    expect(borderFindings(run(call))).toEqual([]);
+    expect(writes(run(call.replace("id: 1", 'typeHint: "t"'))).map((f) => f.file)).toEqual(["src/client.ts"]);
+  });
+
+  it.each([
     ["an assignment", 'request.typeHint = "t";'],
     ["an assignment behind a type", '(request as any).typeHint = "t";'],
+    ["an assignment behind a type in angle brackets", '(<any>request).typeHint = "t";'],
+    ["an assignment in brackets behind a type in angle brackets", '(<any>request)["typeHint"] = "t";'],
     ["an assignment when it is empty", 'request.typeHint ??= "t";'],
     ["an assignment in brackets", 'request["typeHint"] = "t";'],
     ["an assignment that takes a value apart", "({ kind: request.typeHint } = rawData);"],
     ["Object.assign", 'Object.assign(request, { typeHint: "t" });'],
+    ["Object.assign over two lines", 'Object\n    .assign(request, { typeHint: "t" });'],
+    ["Object.assign with a comment inside", 'Object/* fills it */.assign(request, { typeHint: "t" });'],
+    ["Object.assign with a quoted name", 'Object["assign"](request, { typeHint: "t" });'],
+    ["Object.assign behind a type", '(Object as any).assign(<any>request, { typeHint: "t" });'],
     ["an assignment in a function inside", 'const fill = () => { request.typeHint = "t"; };\n  fill();'],
   ])("U-o: a request that gets its typeHint later by %s is read as a write, also beside another value of its name", (_label, line) => {
     const call = `export const w = (p: any, rawData: any) => {\n  const request: any = { rawData };\n  ${line}\n  return p.saveObject(request);\n};\n`;

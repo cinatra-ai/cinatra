@@ -1311,6 +1311,17 @@ export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
 }
 
+/** Whether the node is only written around a value: brackets, a type, or `!`. */
+const isWrapper = (ts, n) =>
+  ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n);
+
+/** The value itself, without what is only written around it. */
+function unwrapped(ts, node) {
+  let n = node;
+  while (n && isWrapper(ts, n)) n = n.expression;
+  return n;
+}
+
 /**
  * The lines on which the code file `rel` takes `saveObject` off a value: a
  * member access (`provider.saveObject`, `provider?.saveObject`,
@@ -1334,11 +1345,7 @@ export function objectWriteLines(rel, text, label = rel) {
   const ts = loadTypeScriptParser();
   // A name of the program's own, as in refusedRegistrations.
   const sf = parseCodeFile(ts, `/checked${rel.slice(rel.lastIndexOf(".")).toLowerCase()}`, text, label);
-  const unwrap = (node) => {
-    let n = node;
-    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
-    return n;
-  };
+  const unwrap = (node) => unwrapped(ts, node);
   const nameOf = (n) => {
     const key = n && ts.isComputedPropertyName(n) ? unwrap(n.expression) : n;
     if (!key || (key !== n && ts.isIdentifier(key))) return null;
@@ -1355,7 +1362,7 @@ export function objectWriteLines(rel, text, label = rel) {
       }
       if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
       const passes =
-        ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) ||
+        isWrapper(ts, p) ||
         ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isObjectLiteralExpression(p) ||
         (ts.isPropertyAssignment(p) && p.initializer === node);
       if (!passes) return false;
@@ -1364,18 +1371,24 @@ export function objectWriteLines(rel, text, label = rel) {
   };
   let declarationOf;
   let completed;
+  /** The name of the member an access takes, where it is written out: `x.name` or `x["name"]`. */
+  const memberOf = (node) => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    const key = ts.isElementAccessExpression(node) ? unwrap(node.argumentExpression) : null;
+    return key && ts.isStringLiteralLike(key) ? key.text : null;
+  };
+  const isObjectAssign = (callee) => {
+    if (memberOf(callee) !== "assign") return false;
+    const object = unwrap(callee.expression);
+    return ts.isIdentifier(object) && object.text === "Object";
+  };
   /** The declarations whose object gets a `typeHint`, or unread properties, after it is built. */
   const completedDeclarations = () => {
     const found = new Set();
     const collect = (node) => {
       let target = null;
-      if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-        const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
-        const named = ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(key);
-        if (named && key.text === "typeHint" && isAssignmentTarget(node)) target = unwrap(node.expression);
-      } else if (ts.isCallExpression(node) && node.arguments.length > 1 && node.expression.getText(sf) === "Object.assign") {
-        target = unwrap(node.arguments[0]);
-      }
+      if (memberOf(node) === "typeHint" && isAssignmentTarget(node)) target = unwrap(node.expression);
+      else if (ts.isCallExpression(node) && node.arguments.length > 1 && isObjectAssign(unwrap(node.expression))) target = unwrap(node.arguments[0]);
       if (target && ts.isIdentifier(target)) found.add(declarationOf(target));
       ts.forEachChild(node, collect);
     };
@@ -1401,18 +1414,13 @@ export function objectWriteLines(rel, text, label = rel) {
   const lines = [];
   const add = (node) => lines.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
   const visit = (node) => {
-    const member = ts.isPropertyAccessExpression(node)
-      ? node.name
-      : ts.isElementAccessExpression(node)
-        ? unwrap(node.argumentExpression)
-        : null;
-    if (member && (ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(member)) && member.text === OBJECTS_PROVIDER_WRITE_METHOD) {
+    if (memberOf(node) === OBJECTS_PROVIDER_WRITE_METHOD) {
       const receiver = unwrap(node.expression);
       const own = receiver.kind === ts.SyntaxKind.ThisKeyword || receiver.kind === ts.SyntaxKind.SuperKeyword;
       let outer = node;
-      while (ts.isParenthesizedExpression(outer.parent) || ts.isNonNullExpression(outer.parent)) outer = outer.parent;
+      while (isWrapper(ts, outer.parent)) outer = outer.parent;
       const call = ts.isCallExpression(outer.parent) && outer.parent.expression === outer ? outer.parent : null;
-      if (!own && !(call && carriesNoTypeHint(call.arguments[0]))) add(member);
+      if (!own && !(call && carriesNoTypeHint(call.arguments[0]))) add(ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression));
     } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && nameOf(node.propertyName ?? node.name) === OBJECTS_PROVIDER_WRITE_METHOD) {
       add(node);
     } else if (
@@ -1523,11 +1531,7 @@ function connectorWorkInFile(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
-  const unwrap = (node) => {
-    let n = node;
-    while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n)) n = n.expression;
-    return n;
-  };
+  const unwrap = (node) => unwrapped(ts, node);
   const isFetch = (callee) =>
     (ts.isIdentifier(callee) && callee.getText(sf) === "fetch") ||
     (ts.isPropertyAccessExpression(callee) && callee.name.getText(sf) === "fetch") ||
@@ -2381,11 +2385,7 @@ function refusedRegistrations(rel, text) {
   // A name of the program's own, so that the parsed file and the program agree on it.
   // The ending in lower case, the one form the program takes.
   const sf = parseCodeFile(ts, `/checked${rel.slice(rel.lastIndexOf(".")).toLowerCase()}`, text, rel);
-  const bare = (node) => {
-    let n = node;
-    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
-    return n;
-  };
+  const bare = (node) => unwrapped(ts, node);
   let declarationOf;
   /** The id the argument stands for, or null where the rule cannot tell. */
   const idOf = (argument) => {
