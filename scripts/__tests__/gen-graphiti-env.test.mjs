@@ -212,11 +212,17 @@ function settingNames(section) {
 }
 
 const { llm, embedder } = parse(composeText("docker/graphiti/config.yaml"), { merge: true });
+const providerSections = { llm, embedder };
+const PROVIDER_PREFIXES = Object.keys(providerSections).map((section) => `${section.toUpperCase()}__`);
 const generated = readCompose(composeOverrideText()).file.services.graphiti;
 const PROVIDER_NAMES = new Set([
   ...environmentOf(generated).map(([name]) => name),
-  ...settingNames({ llm, embedder }),
+  ...settingNames(providerSections),
 ]);
+
+function isProviderSetting(name) {
+  return PROVIDER_NAMES.has(name) || PROVIDER_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
 
 /** A volume in its short or long form. */
 function mountOf(volume) {
@@ -235,7 +241,7 @@ function graphiti(...texts) {
     expect(problems).toEqual([]);
     return file.services?.graphiti ?? {};
   });
-  const settings = services.flatMap(environmentOf).filter(([name]) => PROVIDER_NAMES.has(name));
+  const settings = services.flatMap(environmentOf).filter(([name]) => isProviderSetting(name));
   const mounts = services.flatMap((service) => (service.volumes ?? []).map(mountOf));
   return {
     settings: Object.fromEntries(settings),
@@ -309,7 +315,7 @@ function providerFaults(text) {
     }
   }
   for (const [name, value] of environmentOf(service)) {
-    if (!PROVIDER_NAMES.has(name)) continue;
+    if (!isProviderSetting(name)) continue;
     if (value === null) faults.push(`${name} is taken from the shell`);
     else if (wordsOf([name, value]).some((word) => VARIABLE.test(word))) faults.push(`${name} reads a variable`);
   }
@@ -1096,11 +1102,27 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     ]);
   });
 
-  const expectedNames = new Set([...GRAPHITI_GENERATED_NAMES, ...settingNames({ llm, embedder })]);
+  const expectedNames = new Set([...GRAPHITI_GENERATED_NAMES, ...settingNames(providerSections)]);
   it.each([...expectedNames])("checks the provider setting %s", (name) => {
     const text = service("    environment:", `      - ${name}`);
     expect(graphiti(text).settings).toEqual({ [name]: null });
     expect(providerFaults(text)).toEqual([`${name} is taken from the shell`]);
+  });
+
+  it.each([
+    ["LLM__PROVIDERS__GEMINI__API_KEY", "${GEMINI_API_KEY:-}"],
+    ["LLM__PROVIDERS__GROQ__MODEL", "${GROQ_MODEL:-}"],
+    ["EMBEDDER__PROVIDERS__VOYAGE__API_KEY", "${VOYAGE_API_KEY:-}"],
+  ])("checks nested provider setting %s", (name, value) => {
+    const text = service("    environment:", `      ${name}: ${value}`);
+    expect.soft(providerFaults(text)).toEqual([`${name} reads a variable`]);
+    expect.soft(graphiti(text).settings).toEqual({ [name]: value });
+  });
+
+  it("allows a semaphore limit from the environment", () => {
+    const text = service("    environment:", "      SEMAPHORE_LIMIT: ${LIMIT:-10}");
+    expect(providerFaults(text)).toEqual([]);
+    expect(graphiti(text).settings).toEqual({});
   });
 
   it("keeps ordinary entries out of provider settings", () => {
