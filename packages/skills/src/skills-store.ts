@@ -1218,6 +1218,7 @@ export async function upsertSkill(input: {
   const legacyPersonal = isPersonal && storedPath && input.ownerUserId &&
     path.resolve(storedPath) === path.join(getSkillsDataRootPath(), "personal", input.ownerUserId, skillSlug, "SKILL.md");
   const skillDiskDir = storedPath && !legacyPersonal
+    && (!packageEdit || path.resolve(storedPath).startsWith(path.resolve(getSkillStoreRootPath()) + path.sep))
     ? path.dirname(storedPath)
     : getSkillDiskDir(packageEdit ? "workspace" : input.type, storagePath, skillSlug, input.ownerUserId);
   const skillFilePath = path.join(skillDiskDir, "SKILL.md");

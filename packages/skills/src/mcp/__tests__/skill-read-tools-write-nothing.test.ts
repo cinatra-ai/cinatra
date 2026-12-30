@@ -123,7 +123,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { createSkillsPrimitiveHandlers } from "../handlers";
 import { OWNER_ONLY_SKILL_ACCESS } from "../../skill-packages";
-import { syncInstalledSkillsToDatabase, updateSkillVisibility, upsertCustomSkill, upsertSkill, writeSkillAccessPolicy } from "../../skills-store";
+import { getExtensionStoreSkillRootPath, upsertRepositoryBackedSkillPackage, syncInstalledSkillsToDatabase, updateSkillVisibility, upsertCustomSkill, upsertSkill, writeSkillAccessPolicy } from "../../skills-store";
 
 const TEAM_SKILL = "custom:acme:house-style";
 const DISK_SKILL = "installed:demo-pack:writing";
@@ -425,6 +425,44 @@ describe("installed skill edits", () => {
     expect(await call("skills_installed_upsert", { skillId: id, content })).toMatchObject({ content });
     expect(row()).toMatchObject({ packageId, sourcePath, accessPolicy, ownerUserId: "admin-1", scope: "admin-1" });
     expect(row().isCustomSkill).not.toBe(true);
+  });
+
+  it.each([
+    { location: "skills data", packageId: "github:vendor/notes", origin: "github" },
+    { location: "extension store", packageId: "verdaccio:@vendor/notes", origin: "extension" },
+  ])("saves owner-only package edits from the $location folder", async ({ packageId, origin }) => {
+    vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", path.join(root, "extensions"));
+    try {
+      const extensionRegistered = origin === "extension";
+      const repositoryPath = extensionRegistered
+        ? path.join(getExtensionStoreSkillRootPath(), "notes", "digest")
+        : path.join(h.storage.dataPath, "workspace", "vendor", "notes");
+      const installed = path.join(repositoryPath, "writing", "SKILL.md");
+      mkdirSync(path.dirname(installed), { recursive: true });
+      writeFileSync(installed, "Short notes.");
+      const { skills } = await upsertRepositoryBackedSkillPackage({
+        packageId, repositoryPath, extensionRegistered,
+        catalogSkillIdPrefix: extensionRegistered ? "@vendor/notes" : undefined,
+        name: "Notes", slug: "notes", description: "Notes", repositoryUrl: "https://example.org/notes",
+      });
+      const skillId = skills[0]!.id;
+      const { accessPolicy } = OWNER_ONLY_SKILL_ACCESS;
+      await writeSkillAccessPolicy(skillId, accessPolicy);
+      const row = () => h.catalog.skills.find((entry) => entry.id === skillId)!;
+      expect(row()).toMatchObject({ level: "personal", sourcePath: installed });
+
+      const content = "Use headings.";
+      const sourcePath = path.join(h.storage.storePath, "workspace", "notes", "writing", "SKILL.md");
+      expect(await call("skills_installed_upsert", { skillId, content })).toMatchObject({ content, sourcePath });
+      expect(row()).toMatchObject({
+        packageId, sourcePath, accessPolicy, isCustom: !extensionRegistered, source: { origin, packageRef: packageId },
+      });
+      expect(readFileSync(installed, "utf8")).toBe("Short notes.");
+      expect(readFileSync(sourcePath, "utf8")).toBe(content);
+      expect(await call("skills_installed_get", { skillId })).toMatchObject({ body: content });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("checks package identity on personal saves", async () => {
