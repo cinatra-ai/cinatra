@@ -413,6 +413,9 @@ function getActorExt(actor: PrimitiveActorContext) {
       (ext["runId"] as string | null | undefined) ?? ctx?.runId ?? null,
     userId: actor.userId ?? null,
     source: actor.source,
+    // The origin the written row keeps (cinatra#6464): the call's own source,
+    // unless the host stamped another on the envelope.
+    storedSource: actor.storedSource ?? actor.source,
   };
 }
 
@@ -2764,7 +2767,7 @@ export function createObjectsPrimitiveHandlers() {
           data: dataForWrite,
           createdBy: actorExt.userId,
           orgId,
-          source: actorExt.source ?? null,
+          source: actorExt.storedSource ?? null,
           runId: actorExt.runId,
           agentId: actorExt.agentId,
           packageVersion: actorExt.packageVersion,
@@ -2994,9 +2997,6 @@ export function createObjectsPrimitiveHandlers() {
             orgId,
             type: input.type,
             runId: input.runId,
-            // cinatra#1456: indexed data.* correlation filter (thread/campaign/
-            // contact seam). Pushed into SQL; per-row object.read still gates below.
-            dataEquals: input.dataEquals,
             // cinatra#1378: the memory-sync preflight's batch key lookup.
             // Pushed into SQL alongside the type filter; per-row object.read
             // still gates below, so this narrows the read and never widens it.
@@ -3078,7 +3078,6 @@ export function createObjectsPrimitiveHandlers() {
             orgId,
             type: input.type,
             runId: input.runId,
-            dataEquals: input.dataEquals, // cinatra#1456 (Graphiti-fallback path)
             limit: input.limit,
             // Sealed-room filter applies on the Graphiti-fallback path too. The
             // user supplied a projectId; the result must stay inside the project
@@ -3130,7 +3129,6 @@ export function createObjectsPrimitiveHandlers() {
           ids: objectIds,
           type: input.type,
           runId: input.runId,
-          dataEquals: input.dataEquals, // cinatra#1456 (Graphiti-ranked path)
           projectId,
         },
         scopeActor,
@@ -3696,7 +3694,7 @@ export function createObjectsPrimitiveHandlers() {
           data: mergedData,
           createdBy: existing.createdBy,
           orgId,
-          source: actorExt.source ?? existing.source,
+          source: actorExt.storedSource ?? existing.source,
           runId: actorExt.runId ?? existing.runId,
           agentId: actorExt.agentId ?? existing.agentId,
           packageVersion: actorExt.packageVersion ?? existing.packageVersion,

@@ -47,12 +47,12 @@ const CINATRA_HOST_ID = "cin-host";
 const CINATRA_CANONICAL = "cinatra-2";
 
 /** The audience-scoped registry as the real reader presents it: the host is the
- *  only installed assistant, so `@cinatra-ai/contact-discovery-agent` MISSES
+ *  only installed assistant, so `@cinatra-ai/contact-finder-agent` MISSES
  *  `byPackageRef` and classifies `agent-dispatch` (an agent template is never
  *  published as an assistant — AC#7 of #1873). */
 const HOST_ONLY_REGISTRY: AudienceScopedAssistantResolver = {
   async byPackageRef(packageRef) {
-    return packageRef === "@cinatra-ai/cinatra-assistant"
+    return packageRef === "@example/helper-assistant"
       ? { assistantUserId: CINATRA_HOST_ID, handle: CINATRA_CANONICAL, packageName: packageRef }
       : null;
   },
@@ -61,7 +61,7 @@ const HOST_ONLY_REGISTRY: AudienceScopedAssistantResolver = {
       ? {
           assistantUserId: CINATRA_HOST_ID,
           handle: CINATRA_CANONICAL,
-          packageName: "@cinatra-ai/cinatra-assistant",
+          packageName: "@example/helper-assistant",
         }
       : null;
   },
@@ -79,11 +79,11 @@ async function route(content: string) {
   });
 }
 
-const AGENT_ONLY = "use @cinatra-ai/contact-discovery-agent to find leads at Acme";
+const AGENT_ONLY = "use @cinatra-ai/contact-finder-agent to find leads at Acme";
 /** The SAME message a reader types with ordinary capitalization (pinned below). */
-const AGENT_ONLY_MIXED_CASE = "Use @Cinatra-AI/Contact-Discovery-Agent to find leads at Acme";
+const AGENT_ONLY_MIXED_CASE = "Use @Cinatra-AI/Contact-Finder-Agent to find leads at Acme";
 /** What the server pre-router must resolve `AGENT_ONLY` to. */
-const AGENT_ONLY_PACKAGE = "@cinatra-ai/contact-discovery-agent";
+const AGENT_ONLY_PACKAGE = "@cinatra-ai/contact-finder-agent";
 
 describe("cinatra#2820 — the canonical scoped-agent-only form streams", () => {
   it("REPRO — a scoped-agent-only message reaches the host stream, not the no-call plan", async () => {
@@ -129,7 +129,7 @@ describe("cinatra#2820 — the canonical scoped-agent-only form streams", () => 
   });
 
   it("an agent ref alongside an unresolved human tag still streams", async () => {
-    const r = await route("@alice use @cinatra-ai/contact-discovery-agent on this");
+    const r = await route("@alice use @cinatra-ai/contact-finder-agent on this");
     expect(r.shouldCallLlm).toBe(true);
     expect(r.hostAssistantUserId).toBe(CINATRA_HOST_ID);
   });
@@ -182,7 +182,7 @@ describe("cinatra#2935 (lifecycle-b W5d) — the turn always answers, and nothin
   });
 
   it("the legacy underscore form streams by the no-mention default", async () => {
-    const LEGACY = "use cinatra_contact-discovery-agent to find leads at Acme";
+    const LEGACY = "use cinatra_contact-finder-agent to find leads at Acme";
     expect(resolveDispatchPlan(await route(LEGACY), undefined)).toMatchObject({
       kind: "stream",
     });
@@ -218,7 +218,7 @@ describe("cinatra#2935 (lifecycle-b W5d) — the turn always answers, and nothin
 
 describe("cinatra#2820 — the guards that must survive the router change", () => {
   it("GUARD — the two-token workaround form is unchanged (still streams)", async () => {
-    const r = await route("@cinatra use @cinatra-ai/contact-discovery-agent to find leads");
+    const r = await route("@cinatra use @cinatra-ai/contact-finder-agent to find leads");
     expect(r.shouldCallLlm).toBe(true);
     expect(r.activeHandle).toBe("cinatra");
     expect(r.hostAssistantUserId).toBe(CINATRA_HOST_ID);
@@ -252,7 +252,7 @@ describe("cinatra#2820 — the guards that must survive the router change", () =
   });
 
   it("GUARD — the legacy underscore slug form still streams (no mention token at all)", async () => {
-    const r = await route("use cinatra_contact_discovery_agent to find leads at Acme");
+    const r = await route("use cinatra_contact_finder_agent to find leads at Acme");
     expect(r).toEqual({ shouldCallLlm: true, hostAssistantUserId: CINATRA_HOST_ID });
     expect(resolveDispatchPlan(r, undefined)).toEqual({
       kind: "stream",

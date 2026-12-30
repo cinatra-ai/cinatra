@@ -33,6 +33,7 @@ import {
   scanOasForArtifactParityFindings,
   type OptionalStepToolReadings,
 } from "./validate-oas-runtime-invariants";
+import { isLlmBridgeUrl } from "../../extensions/check/src/agent-flow.mjs";
 
 const LEGACY_FIELDS = ["componentType"] as const;
 const LEGACY_CINATRA_FIELDS = [
@@ -58,9 +59,12 @@ const KNOWN_GLOBAL_IDS = new Set<string>();
 
 export type ReviewFindingSeverity = "blocker" | "warning" | "suggestion";
 
+/** The sources core itself writes. None starts with `agent-`, so a declared
+ * reviewer lane can never carry one of them. */
+type CoreFindingSource = "deterministic" | "rule-check";
+
 export type ReviewFindingSource =
-  | "deterministic"
-  | "agent-lint-policy"
+  | CoreFindingSource
   // A declared reviewer lane, stamped `agent-<lane>` by the host.
   | `agent-${string}`;
 
@@ -74,14 +78,14 @@ export type ReviewFindingSource =
  * `suggestion` severity but a `blocker` from those sources is rejected
  * or downgraded by `normalizeReviewFindings`.
  *
- * Both `"deterministic"` and `"agent-lint-policy"` are valid blocker sources.
+ * Both `"deterministic"` and `"rule-check"` are valid blocker sources.
  * The endpoint at `/api/oas-lint/scan-all` stamps every finding to
- * `source: "agent-lint-policy"`, so policy findings flow in under the agent
+ * `source: "rule-check"`, so policy findings flow in under the agent
  * identity. The `"deterministic"` source remains valid because some callers
  * run the scanners inline for publish and compile hard-gates.
  */
-export const BLOCKER_AUTHORIZED_SOURCES: ReadonlySet<ReviewFindingSource> = new Set([
-  "agent-lint-policy",
+export const BLOCKER_AUTHORIZED_SOURCES: ReadonlySet<ReviewFindingSource> = new Set<CoreFindingSource>([
+  "rule-check",
   "deterministic",
 ]);
 
@@ -433,15 +437,6 @@ export function scanOasForUntrustedUrls(parsed: Record<string, unknown>): Review
 // ---------------------------------------------------------------------------
 // llm-bridge wiring scan
 // ---------------------------------------------------------------------------
-
-export function isLlmBridgeUrl(url: unknown): boolean {
-  if (typeof url !== "string") return false;
-  if (url === "{{CINATRA_BASE_URL}}/api/llm-bridge") return true;
-  if (url === "/api/llm-bridge") return true;
-  // Accept any URL whose path ends with /api/llm-bridge.
-  if (url.endsWith("/api/llm-bridge")) return true;
-  return false;
-}
 
 function hasAgentIdField(container: unknown): boolean {
   if (!container || typeof container !== "object") return false;

@@ -54,9 +54,9 @@
 //     answers from the run's OWN stated moment. Until it answers this renders
 //     nothing — not a skeleton. A transport failure keeps the last authorized
 //     answer rather than inventing one.
-//  3. NO TIMER. The card re-reads on exactly the events that can change the
-//     answer: mount, a change in the run's wire ref, window focus, and its own
-//     submit landing.
+//  3. A BOUNDED REPEAT. Mount, a change in the run's wire ref, window focus and
+//     its own submit landing start a read. While the wire ref is set and the last
+//     read brought no form, it is repeated, at most five times for one event.
 //
 // ONE ANSWER, TWO DOORS — AND THE WIDGET'S CONTINUE ACTS.
 //
@@ -136,11 +136,11 @@ import {
   type AgentHitlScreenState,
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
-import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
+import { fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
 import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
-import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
+import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, useGateBoxSlot, useGateFieldHold } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
 import { toast } from "@/lib/cinatra-toast";
@@ -372,6 +372,8 @@ async function readHitlScreenThroughBroker(
           headers: { "Content-Type": "application/json", ...auth.headers() },
           body: JSON.stringify({ runId }),
           credentials: auth.credentials,
+          // The next event ends this read, so a request that hangs keeps no later read waiting.
+          signal: ended,
         }),
       ended,
     );
@@ -468,6 +470,8 @@ export type AgentHitlScreenCarry = {
   runId: string;
   /** The last authorized answer, or `null` if none has landed yet. */
   state: AgentHitlScreenState | null;
+  /** The signal that answer was read for (cinatra#7673). */
+  wireRef: string | null;
   /** The gate the buffer below was typed into (`hitlGateKey`), so a buffer that
    *  belongs to a question no longer on screen is dropped exactly as it is
    *  inside one instance's lifetime. */
@@ -479,30 +483,37 @@ export type AgentHitlScreenCarry = {
 /** The box itself — a ref the moving container owns. */
 export type AgentHitlScreenCarrier = { current: AgentHitlScreenCarry | null };
 
-/**
- * The authorized state for one run, re-read on the four events that can change
- * it and on nothing else.
- *
- * `null` until the first read completes — the caller draws nothing while it is
- * null. A failed read is never turned into a state.
- */
+const HITL_READ_RETRY_MS = 3_000;
+const HITL_READ_MAX_RETRIES = 5;
+
+/** Every event starts a read. While the signal is present and the last read brought no form, it is repeated, at most
+ *  five times for one event; not after a failure when the form of this signal, or the form just answered here, is on the
+ *  screen. Keep the last authorized state on failure. */
 export function useAgentHitlScreenState(params: {
   runId: string;
   wireRef: string | null;
+  /** Raised when the answer given on this card was sent. */
   reloadToken: number;
   auth: LifecycleCardAuth | null;
   /** The answer a previous instance of this same card already held for this
    *  same run (cinatra#3193). Seeds the first frame so a card that was MOVED
    *  rather than opened does not blank while it re-reads. */
-  carried?: AgentHitlScreenState | null;
+  carried?: Pick<AgentHitlScreenCarry, "state" | "wireRef"> | null;
   /** Where to put every answer this hook lands, so it outlives the move. */
-  onResolved?: (state: AgentHitlScreenState) => void;
+  onResolved?: (state: AgentHitlScreenState, wireRef: string | null) => void;
 }): AgentHitlScreenState | null {
   const { runId, wireRef, reloadToken, auth, carried, onResolved } = params;
   const [resolved, setResolved] = useState<{ runId: string; state: AgentHitlScreenState } | null>(
-    () => (runId && carried ? { runId, state: carried } : null),
+    () => (runId && carried?.state ? { runId, state: carried.state } : null),
   );
   const [focusToken, setFocusToken] = useState(0);
+  // The read that is open, kept across restarts of the effect below: a server
+  // action cannot be cancelled, so the next read starts when this one has ended.
+  const openRead = useRef<Promise<void>>(Promise.resolve());
+  // The signal whose form is on the screen. A card that was moved brings both along.
+  const formOf = useRef(carried?.state?.state === "asking" ? { runId, wireRef: carried.wireRef } : null);
+  // The last sending a read was started for.
+  const sending = useRef(reloadToken);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -513,22 +524,40 @@ export function useAgentHitlScreenState(params: {
 
   useEffect(() => {
     if (!runId) return;
-    let live = true;
+    // Each start of this effect is one event, and each event has its own further reads.
+    const sent = sending.current !== reloadToken;
+    sending.current = reloadToken;
+    let retries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     // Ends a broker read's wait across the host's renewal (cinatra#4217 fold 3)
     // when this read goes stale.
     const ended = new AbortController();
-    void (async () => {
+    async function read() {
       const state = auth
         ? await readHitlScreenThroughBroker(runId, auth, ended.signal)
         : await getAgentHitlScreenStateAction({ runId }).catch(() => null);
-      // A read that could not be completed is a FAILURE, not a state: the last
-      // authorized answer stands, and an unread card stays silent.
-      if (!live || state === null) return;
-      setResolved({ runId, state });
-      onResolved?.(state);
-    })();
+      if (ended.signal.aborted) return;
+      if (state !== null) {
+        setResolved({ runId, state });
+        onResolved?.(state, wireRef);
+        formOf.current = state.state === "asking" ? { runId, wireRef } : null;
+      }
+      // A failed read leaves the form where it is. When it is the form of this signal, or the one just answered
+      // (for whichever signal it was read), a repeat could only take it away.
+      const formStands = formOf.current?.runId === runId && (sent || formOf.current.wireRef === wireRef);
+      if (wireRef !== null && !formStands && retries < HITL_READ_MAX_RETRIES) {
+        retries += 1;
+        timer = setTimeout(start, HITL_READ_RETRY_MS);
+      }
+    }
+    function start() {
+      openRead.current = openRead.current
+        .then(() => (ended.signal.aborted ? undefined : read()))
+        .catch(() => undefined);
+    }
+    start();
     return () => {
-      live = false;
+      clearTimeout(timer);
       ended.abort();
     };
     // `onResolved` is deliberately NOT a dependency: it is a write-through into
@@ -563,14 +592,6 @@ export function useAgentHitlScreenState(params: {
  * `{ [fieldName]: object }` with the field name beside it, and a card that
  * spread it into its buffer would submit top-level keys with no field name —
  * merging into the wrong inputs, or leaving the setup loop paused for ever.
- *
- * ONE DIFFERENCE (cinatra#3562): on a gate that is not a setup gate, the run
- * panel also reads a `:list-picker` renderer as mid-run, as the stepper does,
- * and its outer Continue lifts the list step's picks into the approval note.
- * This card does not: its Continue lifts no approval note, so a list step
- * here keeps the setup-loop path it had. Moving it belongs with the later
- * work that holds this card's Continues, which do not read a renderer's
- * validity report yet.
  *
  * An output step is one whose binding declares an A2UI mid-run translator
  * (cinatra#5444), never one whose id ends in `:output`. The run panel still
@@ -961,7 +982,6 @@ function HitlContinueControl({
   submitting,
   blocked,
   held = false,
-  awaitsPick = false,
   awaitingRendererValue = false,
   onPress,
 }: {
@@ -969,7 +989,6 @@ function HitlContinueControl({
   blocked: boolean;
   /** The gate's renderer reports its value unsendable: inert, with no credential title. */
   held?: boolean;
-  awaitsPick?: boolean; // cinatra#3035: the gate's kind holds its Continue until a pick, as on the run page
   /** cinatra#3380 — the gate declares a value its renderer must produce and the
    *  renderer has written none yet. Unavailable, with no title: `blocked` keeps
    *  its credential meaning and its sentence. */
@@ -982,7 +1001,7 @@ function HitlContinueControl({
         size="sm"
         className="gap-1.5"
         data-action="submit-hitl-screen"
-        disabled={submitting || blocked || held || awaitingRendererValue || awaitsPick}
+        disabled={submitting || blocked || held || awaitingRendererValue}
         {...(blocked
           ? {
               title:
@@ -1003,13 +1022,11 @@ export function AgentHitlScreenContinue({
   buffered,
   submitting,
   blocked,
-  awaitsPick,
   onContinue,
 }: {
   gate: AgentHitlScreenGate;
   buffered: Record<string, unknown>;
   submitting: boolean;
-  awaitsPick?: boolean;
   /** This host has NO identity to answer with — neither a cookie session nor a
    *  declared credential. The control is drawn and inert rather than firing a
    *  request the server would have to guess the caller of. */
@@ -1020,7 +1037,6 @@ export function AgentHitlScreenContinue({
     <HitlContinueControl
       submitting={submitting}
       blocked={blocked}
-      awaitsPick={awaitsPick}
       // cinatra#3380 — the same rule the run panel and the stepper apply to
       // their mid-run Continue (`hitl-gate-submit.ts`): a gate that declares
       // a value its renderer must produce waits for the renderer to write one.
@@ -1147,7 +1163,7 @@ export function AgentHitlScreenCard({
       const base: AgentHitlScreenCarry =
         carrier.current?.runId === runId
           ? carrier.current
-          : { runId, state: null, gateKey: null, buffered: EMPTY_BUFFER };
+          : { runId, state: null, wireRef: null, gateKey: null, buffered: EMPTY_BUFFER };
       carrier.current = { ...base, ...patch, runId };
     },
     [carrier, runId],
@@ -1235,7 +1251,7 @@ export function AgentHitlScreenCard({
   // or one that supplies its own screen — asks for nothing, because the empty
   // run id short-circuits the read.
   const onResolvedState = useCallback(
-    (next: AgentHitlScreenState) => writeCarry({ state: next }),
+    (next: AgentHitlScreenState, readFor: string | null) => writeCarry({ state: next, wireRef: readFor }),
     [writeCarry],
   );
   const state = useAgentHitlScreenState({
@@ -1243,7 +1259,7 @@ export function AgentHitlScreenCard({
     wireRef: wireRef ?? null,
     reloadToken,
     auth,
-    carried: carriedRef.current?.state ?? null,
+    carried: carriedRef.current,
     onResolved: onResolvedState,
   });
 
@@ -1269,14 +1285,11 @@ export function AgentHitlScreenCard({
   // buffer whose key does not match the gate on screen is not this gate's
   // answer and is not read, and the check below drops it.
   const gateKey = gate === null ? null : hitlGateKey(gate);
-  // cinatra#3035: the mounted renderer reports here when it settles on the floor,
-  // for this gate only: a later gate reads its own hold from its first frame.
-  const [rendererFloored, setRendererFloored] = useGateRendererFloor(gateKey);
   // cinatra#6168: the form drawn for the gate answers the mid-run Continue here.
   const [gateBoxRef, putGateBox] = useGateBoxSlot();
   // cinatra#6168: where the card draws a gate's Continue, the gate's own form
   // reports its hold here (`GateHeldReportContext`), for this gate only.
-  const [fieldsHeld, reportFieldsHeld] = useGateRendererFloor(gateKey);
+  const [fieldsHeld, reportFieldsHeld] = useGateFieldHold(gateKey);
   // THE GATE ON SCREEN, AS OF THE LAST COMMIT (cinatra#3380). A write or a press
   // made for one gate can arrive after the next gate has been committed: a
   // flush that took its time, or a replaced renderer that still calls its
@@ -1349,7 +1362,6 @@ export function AgentHitlScreenCard({
       // (cinatra#5649), for every road into this submit and on both doors.
       const payload = carryGateAnswer({
         reviewTaskId: gate.reviewTaskId,
-        xRenderer: gate.xRenderer,
         schema: gate.inputSchema,
         payload: handedOver,
       });
@@ -1440,17 +1452,23 @@ export function AgentHitlScreenCard({
     [gate, gateKey, auth, cookieSession, runId, answeredRegister, clearBufferOf],
   );
 
+  // Both Continues check the form. Setup sends the staged answer.
+  const readFormForContinue = useCallback(async () => {
+    const box = await readGateBox(gateBoxRef);
+    if (box.kind === "unsendable") {
+      toast.error(GATE_ANSWER_MISSING_TEXT);
+      return null;
+    }
+    return box;
+  }, [gateBoxRef]);
+
   const onContinue = useCallback(
     async (payload: Record<string, unknown>) => {
-      // What stands in the drawn form goes with this press (cinatra#6168).
-      const box = await readGateBox(gateBoxRef);
-      if (box.kind === "unsendable") {
-        toast.error(GATE_ANSWER_MISSING_TEXT);
-        return;
-      }
+      const box = await readFormForContinue();
+      if (box === null) return;
       await submit(withGateBoxAnswer(payload, box), undefined);
     },
-    [submit, gateBoxRef],
+    [submit, readFormForContinue],
   );
 
   // WHERE THE CARD OWNS THE SEND, the setup field's own change STAGES instead of
@@ -1492,6 +1510,7 @@ export function AgentHitlScreenCard({
     const pressedFor = gateKey;
     setSubmitting(true);
     try {
+      if ((await readFormForContinue()) === null) return;
       // ASK THE FIELD FOR ITS VALUE, the way the field's own button asks it.
       //
       // WHAT IS ALREADY STAGED IS NOT THROWN AWAY FIRST. A renderer that emits
@@ -1524,7 +1543,7 @@ export function AgentHitlScreenCard({
       setSubmitting(false);
       setupPressRef.current = false;
     }
-  }, [submit, gateKey, takeSetupAnswer]);
+  }, [submit, gateKey, takeSetupAnswer, readFormForContinue]);
 
   // The grouped-setup form's own submit lands here: the SAME approved envelope
   // the Continue builds, from the buffer the form just wrote.
@@ -1580,7 +1599,6 @@ export function AgentHitlScreenCard({
       <>
         <GateBoxContext.Provider value={isSetupGateTaskId(gate.reviewTaskId) ? null : putGateBox}>
         <GateHeldReportContext.Provider value={cardOwnsSetupSend ? reportFieldsHeld : null}>
-        <RendererFloorReportContext.Provider value={setRendererFloored}>
         <AgentHitlScreenFields
           runId={runId}
           host={host}
@@ -1595,7 +1613,6 @@ export function AgentHitlScreenCard({
           registerFlush={cardOwnsSetupSend ? registerRendererFlush : undefined}
           gateKey={gateKey ?? ""}
         />
-        </RendererFloorReportContext.Provider>
         </GateHeldReportContext.Provider>
         </GateBoxContext.Provider>
         {isMidRun && !isGroupedSetup ? (
@@ -1604,7 +1621,6 @@ export function AgentHitlScreenCard({
             buffered={activeBuffered}
             submitting={submitting}
             blocked={(!cookieSession && auth === null) || withholdRenderer}
-            awaitsPick={!rendererFloored && continueAwaitsAPick(resolveHitlGateEntry(runId, gate), activeBuffered)}
             onContinue={onContinue}
           />
         ) : cardOwnsSetupSend ? (
@@ -1636,8 +1652,6 @@ export function AgentHitlScreenCard({
     onSubmitBuffer,
     registerRendererFlush,
     stageSetupAnswer,
-    rendererFloored,
-    setRendererFloored,
     registryVersion,
     putGateBox,
     fieldsHeld,

@@ -25,14 +25,14 @@ const activeDependentErrorShaped = (dependentName: string) => ({
 
 describe("classifyRemovalFailure", () => {
   it("maps the #1036 system-extension guard to reason=system", () => {
-    const err = new SystemExtensionRemovalError("@cinatra-ai/nango-connector", "uninstall");
+    const err = new SystemExtensionRemovalError("@example/system-connector", "uninstall");
     expect(classifyRemovalFailure(err)).toEqual({ ok: false, reason: "system" });
   });
 
   it("maps a canonical closure refusal to reason=dependents, NAMING the blockers", () => {
     const err = new DependencyClosureError(
       "ARCHIVE_BREAKS_CLOSURE",
-      "Cannot archive/uninstall @cinatra-ai/nango-connector — required by active dependents: a, b.",
+      "Cannot archive/uninstall @example/system-connector — required by active dependents: a, b.",
       ["@cinatra-ai/a", "@cinatra-ai/b"],
     );
     expect(classifyRemovalFailure(err)).toEqual({
@@ -52,7 +52,7 @@ describe("classifyRemovalFailure", () => {
   });
 
   it("maps a fail-CLOSED closure-check outage to reason=error (no blockers known)", () => {
-    const err = new ClosureCheckUnavailableError("@cinatra-ai/nango-connector");
+    const err = new ClosureCheckUnavailableError("@example/system-connector");
     expect(classifyRemovalFailure(err)).toEqual({ ok: false, reason: "error" });
   });
 
@@ -105,6 +105,25 @@ describe("classifyRemovalFailure", () => {
 });
 
 describe("removalFailureCopy", () => {
+  it("explains an unavailable sign-in check without exposing the cause", () => {
+    const result = classifyRemovalFailure({ code: "SIGN_IN_USE_CHECK_FAILED", message: "private" });
+    expect(result).toEqual({ ok: false, reason: "sign-in-check" });
+    expect(removalFailureCopy(result, "archive", "Acme Login")).toBe(
+      "Can't archive Acme Login. We could not check whether anyone needs it to sign in. Nothing was changed. Please try again.",
+    );
+  });
+
+  it("says that the sign-in page uses the extension, how many people need it and what helps", () => {
+    const refusal = (people: number) =>
+      classifyRemovalFailure({ code: "SIGN_IN_METHOD_IN_USE", people });
+    expect(removalFailureCopy(refusal(3), "archive", "Acme Login")).toBe(
+      'Can\'t archive Acme Login. The sign-in page uses it, and 3 people who sign in with it have no password. Each of them must first set one with "Forgot your password?" on the sign-in page.',
+    );
+    expect(removalFailureCopy(refusal(1), "uninstall", "Acme Login")).toBe(
+      'Can\'t uninstall Acme Login. The sign-in page uses it, and 1 person who signs in with it has no password. This person must first set one with "Forgot your password?" on the sign-in page.',
+    );
+  });
+
   it("names a single blocker with singular grammar", () => {
     const r: RemovalActionResult = { ok: false, reason: "dependents", dependents: ["Sales Agent"] };
     const copy = removalFailureCopy(r, "uninstall", "Apollo Connector");

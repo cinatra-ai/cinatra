@@ -626,7 +626,7 @@ export async function buildLlmMcpServerToolForChat(
  * calls this instead of `...ForChat` so the hosted-MCP relay carries the widget
  * OBO token: the MCP transport verifies it to a `delegation: "public_site_widget"`
  * actor → the CLOSED, kind-keyed `delegated-widget` tool policy applies (only the
- * bound kind's `*_content_editor_run`), the write authorizes AS THE END USER
+ * host's own primitives it lists), a call authorizes AS THE END USER
  * against the pinned instance, and platform-admin is floored to `member`. No
  * privilege widening vs. the OLD relay.
  *
@@ -717,68 +717,13 @@ export async function buildLlmMcpServerToolForAgentRun(
 }
 
 /**
- * Issues a client_credentials token with scope "a2a:connect" and audience
- * pointing at /api/a2a on the local server. Used by langgraph-execution.ts
- * to populate `a2a_bearer_token` in graphInput so Python child-agent dispatch
- * via A2A is authenticated correctly.
- */
-export async function buildA2aBearerToken(provider: LlmProvider = "openai"): Promise<string | null> {
-  // When A2A_DEV_BYPASS is set, skip the OAuth exchange entirely.
-  //
-  // WHAT THE RECEIVER NOW ASKS FOR. The receiving endpoints
-  // (verifyA2AAccessToken, verifyLangGraphBridgeToken) no longer decide "local"
-  // from the Host header. They ask src/lib/local-caller-gate.ts: a loopback
-  // SOCKET peer, no forwarded header from the caller, and this boot's local
-  // credential. A sentinel value is accepted only for a caller that clears
-  // those fences, so a dispatch that leaves this machine — a container talking
-  // to the host, which the old host.docker.internal spelling admitted — must
-  // use a real client_credentials grant instead of this flag.
-  if (process.env.A2A_DEV_BYPASS === "true") {
-    return "dev-bypass";
-  }
-
-  const credentials = getLlmMcpCredentials(provider);
-  if (!credentials) return null;
-
-  const serverUrl = getPublicMcpServerUrl();
-  if (!serverUrl) return null;
-
-  const tokenEndpoint = getLocalTokenEndpointUrl(AUTH_BASE_PATH);
-  try {
-    const basicCredentials = Buffer.from(`${credentials.clientId}:${credentials.clientSecret}`).toString("base64");
-    const tokenResponse = await fetch(tokenEndpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "Authorization": `Basic ${basicCredentials}`,
-      },
-      body: new URLSearchParams({
-        grant_type: "client_credentials",
-        scope: "a2a:connect",
-        resource: getLocalMcpServerUrl("/api/a2a"),
-      }),
-    });
-    if (!tokenResponse.ok) {
-      const errorBody = await tokenResponse.text();
-      throw new Error(`A2A token endpoint returned ${tokenResponse.status}: ${errorBody}`);
-    }
-    const tokenData = await tokenResponse.json() as { access_token?: string };
-    if (!tokenData.access_token) throw new Error("A2A token endpoint did not return access_token");
-    return tokenData.access_token;
-  } catch (err) {
-    console.warn(`[mcp-access] A2A token exchange failed — skipping`, err instanceof Error ? err.message : String(err));
-    return null;
-  }
-}
-
-/**
  * Resolve one external-MCP-capable extension record to its injectable tools.
  *
  * First-party extensions ship a toolbox module recorded in the generated
  * manifest loader map (resolved by slug, no package named here); extensions
  * WITHOUT a first-party builder resolve through the `external_mcp_servers`
- * registry by slug (id → label fallback; the registry's connector-scope guard
- * applies and fail-closed drops the tool without an actor frame) — unless the
+ * registry by slug (id → label fallback; its use is decided for the person and
+ * the organization of the actor frame, and without them it is refused) — unless the
  * caller opted out of registry injection (`skipRegistryFallback`).
  *
  * Never throws — a failing extension degrades to "no tools from this
@@ -807,7 +752,7 @@ async function buildToolboxToolsForSlug(
     const registryTool = await buildSingleExternalMcpTool(slug);
     if (registryTool) return [{ tool: registryTool, origin: "byo" }];
     console.warn(
-      `[mcp-access] external-MCP toolbox extension "${slug}" has no first-party builder and no external_mcp_servers row — injecting nothing for it`,
+      `[mcp-access] external-MCP toolbox extension "${slug}" has no first-party builder and no external_mcp_servers row this call may use — injecting nothing for it`,
     );
     return [];
   } catch (err) {

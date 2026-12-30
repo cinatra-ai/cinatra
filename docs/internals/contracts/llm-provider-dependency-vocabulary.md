@@ -29,6 +29,36 @@ a capability need declares `capabilityRequired` (satisfied by any provider the
 capability matrix maps to). `media-transcript-agent` already declares this shape
 — no manifest change was required to satisfy the ratified vocabulary.
 
+### The form of a written `cinatra.llmRequirements`
+
+An agent package may state its need in `package.json` too, as
+`cinatra.llmRequirements`: a list with at least one item. An item holds
+`preferredProvider` (a provider name of 1–64 characters in lowercase kebab case),
+`capabilityRequired` (`media_input`, `function_tools` or `native_mcp`), or both,
+and no other key. The shared extension check gives an advisory finding when a
+written entry has another form, whether or not the package ships a flow. When it
+ships one, the check compares the entry with it and gives an advisory finding too:
+for a missing entry and for one that states other needs, with the list to write (its
+number of items alone when it is longer than 400 signs). The
+order of the items says nothing. When a need in the flow cannot be read, the check
+compares nothing; a packaging step stops on it. The check does not ask whether a provider of that name exists. The
+flow stays the source of truth.
+
+The two packaging steps of the product write the entry from the flow: one item for
+each different need at the root of the flow (`metadata.cinatra.llm`) and at its
+model steps (`data.cinatra_llm`), subflows included, sorted and without
+duplicates. A model name is not copied. A flow that states neither a provider nor a
+capability gets no entry, and an entry that the author wrote is replaced by what
+the flow says. A stated need that cannot be read stops the packaging step, which
+names its place; so does any sign of a template in the settings, since the need is
+not certain before the run then. In step data that is an object, a member name that a
+template fills in can be the one of the settings: it stops the step beside settings and
+above an object. Step data that is written as a text is read only when it is JSON and has
+no sign of a template (`{{`, `{%`, `{#`) at all; any other text adds nothing to the entry
+and stops nothing. Write such data as an object, and its need is in the entry. The entry
+states a need: nothing in the product picks a model from it, and it is no
+dependency on a connector.
+
 ### Rejected: a `kind: "connector"` dependency edge on the provider connector
 
 The epic offered an alternative — model the requirement as a canonical
@@ -95,12 +125,8 @@ mirroring the runtime dispatch so the two cannot drift:
   agent package identity, honoring the existing `softPreflight` (dev-preview)
   escape hatch. The package identity is threaded from the same run-start call
   sites that already thread the #1056 connector deps — the two `run-actions.ts`
-  start paths and the MCP `agent_run` handler (hard preflight), plus the
-  project-dispatch scheduler's dispatch tick (`src/lib/project-dispatch.ts`,
-  threading the same deps via `enqueueDepsForTemplate` under `softPreflight`: the
-  tick has no live session actor, so a missing provider surfaces as a run failure
-  at execution rather than a hard enqueue block) — i.e. exact parity with the
-  #1056 connector gate's coverage.
+  start paths and the MCP `agent_run` handler (hard preflight) — i.e. exact
+  parity with the #1056 connector gate's coverage.
 - `packages/agents/src/run-actions.ts` — the run action results surface the
   actionable preflight error (`LlmProviderNotConfiguredError` and the sibling
   `ConnectorNotConfiguredError`) instead of the generic "enqueue failed", so the
@@ -171,12 +197,17 @@ the readers in `packages/agents/src/llm-provider-policy.ts`
 `defaultCapableProviders`, `wizardEligibleProviders`) answer from those
 ACTIVATED declarations. Core keeps no hand-written copy: a provider whose
 connector is not active satisfies nothing, and agent JSON validation skips its
-model check (OAS-LLM-002) for such a provider. The model:
+model check (OAS-LLM-002) for such a provider. An administrator can make a
+provider the stored default only when `defaultCapableProviders()` holds it. The
+model:
 
 - Leaf schema (the single shared authority for connectors + the publish gate):
   `packages/sdk-extensions/src/llm-provider-contract.ts`. Host-side byte-mirror
   (schema + activated-declaration store + resolvers + enforcement):
   `packages/agents/src/llm-provider-policy.ts`.
+- `provider` accepts any id matching `LLM_PROVIDER_ID_PATTERN` (strict lowercase
+  kebab case, up to 64 characters). Core still offers and calls only providers
+  in `LLM_PROVIDERS`.
 - `capabilities.native_mcp.status` ∈ `"native" | "unsupported" | "dormant"`.
   Only `"native"` satisfies `native_mcp`; `"dormant"` means the translator code
   ships ahead of the declaration flip (the dormant-Gemini ordering) and is

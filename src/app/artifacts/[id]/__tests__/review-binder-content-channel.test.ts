@@ -43,7 +43,7 @@ const actor = { actorType: "human", userId: "u" } as unknown as ActorContext;
 const artifact = {
   artifactId: "art-1",
   title: "The draft",
-  objectType: "@cinatra-ai/blog-post-artifact:post",
+  objectType: "@example/field-note-artifact:post",
   mime: "text/markdown",
   size: Buffer.byteLength(DRAFT, "utf8"),
   createdAt: "2026-08-30T00:00:00.000Z",
@@ -51,8 +51,8 @@ const artifact = {
   ownerLevel: "organization",
   visibility: "organization",
   sourceUrl: null,
-  effectiveIdentity: { kind: "extension", extension: "@cinatra-ai/blog-post-artifact" },
-  presentationIdentity: { kind: "extension", extension: "@cinatra-ai/blog-post-artifact" },
+  effectiveIdentity: { kind: "extension", extension: "@example/field-note-artifact" },
+  presentationIdentity: { kind: "extension", extension: "@example/field-note-artifact" },
 } as unknown as ArtifactSummary;
 
 function bytes(text: string) {

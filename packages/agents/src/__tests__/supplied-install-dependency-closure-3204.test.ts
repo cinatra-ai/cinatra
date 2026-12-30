@@ -46,12 +46,12 @@ vi.mock("../install-target-authz", () => authz);
 
 // THE FIXTURE: an agent pack that declares its pack dependencies. Every name is
 // an existing public package of the organisation.
-const PACK = "@cinatra-ai/web-research-agent";
+const PACK = "@example/desk-research-agent";
 const PACK_VERSION = "1.2.0";
-const SKILL_DEP = "@cinatra-ai/web-research-skill";
-const ARTIFACT_DEP = "@cinatra-ai/markdown-artifact";
-const PEER_DEP = "@cinatra-ai/slide-deck-artifact";
-const AGENT_DEP = "@cinatra-ai/author-agent";
+const SKILL_DEP = "@example/desk-research-skill";
+const ARTIFACT_DEP = "@example/plain-note-artifact";
+const PEER_DEP = "@example/talk-slides-artifact";
+const AGENT_DEP = "@example/flow-author-agent";
 
 type DeclaredEdge = {
   packageName: string;
@@ -137,9 +137,11 @@ vi.mock("@/lib/supplied-package-install", () => road);
 const canonical = vi.hoisted(() => ({
   readInstalledExtensionByIdentity: vi.fn(async () => null as Record<string, unknown> | null),
   listInstalledExtensions: vi.fn(async () => [] as Record<string, unknown>[]),
+  readInstalledExtensionsByPackageNames: vi.fn(async (_names: string[]) => new Map<string, unknown[]>()),
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: vi.fn(async () => []),
+  readInstalledExtensionsByPackageNames: (names: string[]) => canonical.readInstalledExtensionsByPackageNames(names),
   readInstalledExtensionByIdentity: (...a: unknown[]) =>
     canonical.readInstalledExtensionByIdentity(...(a as [])),
   listInstalledExtensions: (...a: unknown[]) => canonical.listInstalledExtensions(...(a as [])),
@@ -209,7 +211,7 @@ import {
 
 const ZIP = Buffer.from("zip").toString("base64");
 const TARGET = { level: "workspace", id: "org-1" } as const;
-const REPO_URL = "https://github.com/cinatra-ai/web-research-agent";
+const REPO_URL = "https://github.com/example/desk-research-agent";
 const PIN = { resolvedSha: "e".repeat(40), contentDigest: "a".repeat(64) };
 
 const ROADS = [
@@ -421,5 +423,31 @@ describe.each(ROADS)("the road stays as it was on $name (green before and after)
     expect(result.ok).toBe(true);
     expect(road.installSuppliedCandidate).toHaveBeenCalledTimes(1);
     expect(batch.installExtensionWithDependencies).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(ROADS)("the dependencies that were not installed (cinatra#7014) on $name", ({ install }) => {
+  it("are named in the answer, and none of them is installed", async () => {
+    const HERE_DEP = "@example/here-artifact";
+    fixture.packageJson = manifestText([
+      edge(PEER_DEP, "artifact", "^1.0.0", { edgeType: "peer" }),
+      edge(ARTIFACT_DEP, "artifact", "^2.0.0", { requirement: "optional" }),
+      edge(HERE_DEP, "artifact", "^3.0.0", { edgeType: "peer" }),
+    ]);
+    // The registry carries what is missing, so nothing but the road itself keeps it out.
+    REGISTRY_CARRIES.set(PEER_DEP, "1.0.0");
+    REGISTRY_CARRIES.set(ARTIFACT_DEP, "2.1.0");
+    const here = { id: "iext-2", packageName: HERE_DEP, status: "active", isDefault: true, ownerLevel: "workspace", organizationId: null };
+    canonical.readInstalledExtensionsByPackageNames.mockImplementationOnce(async (names) =>
+      new Map(names.map((name) => [name, name === HERE_DEP ? [here] : []])));
+
+    const result = await install();
+
+    expect(result.ok && result.notInstalledDependencies).toEqual([
+      { packageName: PEER_DEP, kind: "artifact", edgeType: "peer", requirement: "required", version: "^1.0.0" },
+      { packageName: ARTIFACT_DEP, kind: "artifact", edgeType: "runtime", requirement: "optional", version: "^2.0.0" },
+    ]);
+    expect(batch.installExtensionWithDependencies).not.toHaveBeenCalled();
+    expect(road.installSuppliedCandidate).toHaveBeenCalledTimes(1);
   });
 });

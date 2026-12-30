@@ -1386,6 +1386,13 @@ export const agentRunOptionalStepFailures = cinatraSchema.table("agent_run_optio
   onceIdx: uniqueIndex("agent_run_optional_step_failures_once_idx").on(t.runId, t.executionAttemptId, t.nodeId),
 }));
 
+/** cinatra#6978: the model a run keeps for each provider it uses, one row per run, by provider. Written by
+ * run-model-store.ts. Removed with the run (ON DELETE CASCADE). DDL: agentRunModelSchemaQueries. */
+export const agentRunModels = cinatraSchema.table("agent_run_models", {
+  runId:             text("run_id").primaryKey().references(() => agentRuns.id, { onDelete: "cascade" }),
+  models:            jsonb("models").$type<Record<string, string>>().notNull(),
+});
+
 /** ROUTED ADDITION — the AC-6 rejected-recommendation efficacy row (S3 computed it
  * transiently in summarizeRecommendationEfficacy and DROPPED it). Mirrors
  * run_selected_skill_revisions (the ACCEPTED half). */
@@ -1484,44 +1491,6 @@ export const agentRunHitlPrompts = cinatraSchema.table("agent_run_hitl_prompts",
   dispatchReceipt: jsonb("dispatch_receipt").$type<Record<string, unknown> | null>(),
 }, (t) => ({
   runIdAgentIdx: index("agent_run_hitl_prompts_run_id_agent_idx").on(t.runId, t.agentId),
-}));
-
-// ---------------------------------------------------------------------------
-// agent_run_test_sends — durable per-action idempotency + crash ledger of the
-// former run-scoped test-delivery send primitive (#1625, DESIGN-V3 contract (4)).
-// The primitive is gone (cinatra#4513): nothing reads or writes the table, which
-// stays, with its rows, until a migration drops it.
-//
-// One row per gate-submission send action. The dedupe identity is
-// (run_id, submission_id) where submission_id is the trusted per-resume WayFlow
-// task id (a transport retry of the SAME resume reuses the row; a genuine second
-// send is a NEW gate re-entry ⇒ new task ⇒ new submission_id ⇒ new row). `seq` is
-// the monotonic-per-run ordinal parse_action reads for the maxGateVisits halt
-// guard. `selected_draft_ids` pins the phase-1 plan BEFORE any outbound send so a
-// crash between claim and update reconciles against a durable expected batch
-// (never rerandomized). NO FK-outliving churn concern here — the run FK cascades.
-// ---------------------------------------------------------------------------
-
-export const agentRunTestSends = cinatraSchema.table("agent_run_test_sends", {
-  id:              text("id").primaryKey(),
-  runId:           text("run_id").notNull().references(() => agentRuns.id, { onDelete: "cascade" }),
-  submissionId:    text("submission_id").notNull(),
-  seq:             integer("seq").notNull(),
-  // 'sending' (claimed, outbound in flight) | 'sent' | 'failed'
-  status:          text("status").notNull().default("sending"),
-  recipientEmail:  text("recipient_email"),
-  // The pinned concrete draft-id set resolved at phase-1 (random_initial resolved
-  // ONCE) — the authoritative expected batch for crash reconciliation.
-  selectedDraftIds: jsonb("selected_draft_ids").$type<string[]>().notNull(),
-  // The typed discriminated send result ({ok,...}); null while 'sending'.
-  resultJson:      jsonb("result_json").$type<Record<string, unknown> | null>(),
-  claimedAt:       timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
-  leaseExpiresAt:  timestamp("lease_expires_at", { withTimezone: true }).notNull(),
-  createdAt:       timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt:       timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => ({
-  runSubmissionUniq: uniqueIndex("agent_run_test_sends_run_id_submission_id_uniq").on(t.runId, t.submissionId),
-  runIdIdx:          index("agent_run_test_sends_run_id_idx").on(t.runId),
 }));
 
 // ---------------------------------------------------------------------------

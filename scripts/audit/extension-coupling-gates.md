@@ -92,7 +92,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      scope, taken from the two lock files); an object type id, or a namespace of
      one, that a pinned manifest claims; and a name in a core step-screen kind
      table or in a core `…TOOLS` set that carries a word run of a pinned
-     package name. For names and values that core holds for one extension family
+     package name. The `unused-step-kind` rule refuses any step-screen table key
+     absent from every pinned manifest’s `cinatra.fieldRenderers[].kind`.
+     For names and values that core holds for one extension family
      (cinatra#5354), it has four more rules: `single-family-step-kind-in-core`
      (a kind of a core step-screen kind table that only one extension family
      uses, read from the pinned manifests), `pack-named-core-tool` (a tool that
@@ -100,7 +102,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      that starts with two or more words of a pinned package name),
      `pack-named-core-tool-table` (the same name rule for a key, in any quote
      style, of a table that a core registration loop looks its tool names up
-     in) and `pack-flow-shape-in-core` (a string in core that equals a shape
+     in), `pack-named-value-in-core` (a longer name in core, for example of a job,
+     that starts with the complete short name, of two or more words, of an agent,
+     artifact or skill package)
+     and `pack-flow-shape-in-core` (a string in core that equals a shape
      value, `_shape` or `result_shape` of a passthrough step, that only the flow
      files of one extension family name). For a core page (cinatra#5361),
      `core-page-imports-vendor-named-module` reads a route entry file's
@@ -111,7 +116,33 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      strings); any other form is not judged; it is a rule of its own because a later stage of a rule on main
      is seeded once. `core-app-file-imports-vendor-named-module` reads, the
      same way, the product code files under `src/app` that are no route entry
-     file. Its tests run in the job "Canonical
+     file.
+
+     `vendor-short-name-key-in-core` reads vendor keys in declared identity
+     tables. Without a declared table type, it looks for a computed read in
+     the same file, such as `NAME[id]` or `this.table[id]`, and for one member
+     level: the element access `NAME.inner[id]` or `NAME["inner"][id]` in reading
+     position, where NAME is a variable without a declared type, its initializer
+     is an object literal as written, and the member is written there under a
+     plain identifier, string or number name as an object literal as written. Every
+     declaration of NAME that is so written is read. The
+     table is named `NAME.inner`. On a table read by its own name, string
+     literal indices and tag operands do not establish a vendor lookup. On the
+     member form only what is written at the place counts: one bare string or
+     number literal is a fixed key, every other key (a tag operand, a name of a
+     number or literal type, an asserted literal, a negative number, a
+     calculation) is computed. A
+     plain write and a delete are no read; `+=` and `++` are. Host port names stay
+     exempt on this path. `vendor-connection-key-name-in-core` reuses this
+     reading for connection keys with its own tag handling, and
+     `vendor-outside-system-name-in-core` for the outside system a connector
+     declares (cinatra#7560).
+     Next stage (cinatra#7325): a declared type or a wrapper on either object,
+     deeper levels, spreads, imported objects, aliases, computed destructuring
+     (`const { [id]: value } = NAME.inner`) and computed member names
+     (`["inner"]`, `[-1]`), and a value assigned after the declaration.
+
+     Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is
@@ -171,11 +202,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      unlisted item, a gone or narrowed entry and a widened rule fail, and the
      list is compared with the base. Not held yet: the limits stated in
      `scripts/audit/core-domain-keyed-rule-gate.md`.
+   - `scripts/audit/capability-lookup-gate.mjs` (cinatra#7808). The root
+     Vitest suite checks SDK capability ids against core and pinned pack
+     code. The recorded list may only shrink within a stage. See
+     `scripts/audit/capability-lookup-gate.md` for scope and limits.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
-     job names from `BACKGROUND_JOB_NAMES`. It checks whole
-     strings in core and tool names in the registration inventory. It runs
+     job names from `BACKGROUND_JOB_NAMES`. It checks model ids as whole
+     words in source text, the fixed parts of templates included, JSON keys and JSON string values. Ids made
+     of letters and digits alone must fill the trimmed text. Skill names
+     must fill a whole source string. The inventory supplies tool names. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
      unit tiers)". The list lives in
      `scripts/audit/core-declared-value-gate.recorded.json`. An unlisted
@@ -183,9 +220,19 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 2.
-     A stage 1 base compares only model ids and tool prefixes.
+     also be absent from the base jobs. The list requires stage 4.
+     A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
+   - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
+     string literals, template pieces and regular expressions in core's product
+     code that are core's own package scope or an open name in it, and the uses
+     of a constant that holds one. It runs as a unit test in the job
+     "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
+     workflow step of its own. List:
+     `scripts/audit/core-own-scope-gate.recorded.json`, with a reason for each
+     place. See
+     [core-own-scope-gate.md](core-own-scope-gate.md) for what it reads and
+     its limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
@@ -206,7 +253,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 2. **Connectors own outside hosts, connected systems' paths and vendor SDKs.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
-     URLs in network calls in core's code. It runs as a unit test in the job
+     URLs in network calls in core's code. It also checks direct `fetch` calls
+     under `scripts/` (`fixed-outside-host-in-script`), fixed outside addresses
+     in `.sh` files there (`fixed-outside-host-in-shell-script`) and selected install
+     commands by exact text (`install-script-text`). It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
@@ -215,6 +265,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `new URL` expressions for paths on `instanceUrl`, `serverUrl` or `siteUrl`.
      See “Connected system addresses” in
      [core-outside-system-gate.md](core-outside-system-gate.md).
+   - See [the gate page](core-outside-system-gate.md) for the files, calls,
+     address forms and install commands covered by each rule.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each
@@ -329,7 +381,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      match the change; the Presence-degraded contexts match every path.
      A failed, cancelled, timed-out or missing context fails it. `skippable`
      (all of them) accepts one other conclusion: `skipped`, which their `if:`
-     guard gives when the change needs no runtime jobs.
+     guard gives on every pull request or when the change needs no runtime jobs.
    - The merge road holds a merge on them, not GitHub: the DevOps merge
      waiter merges only on the CI controller's `GREEN`, and the controller
      answers `BLOCKED` for a failed or missing `merge-readiness /
@@ -366,31 +418,33 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      enforce and those whose caller is too old: the shared rules at the commit
      it pins lack a rule that core has had for more than 30 days. The age of the
      pinned commit alone does not count. The day of each rule is in `RULE_DAYS`
-     of `scripts/extensions/lib/conformance-rules.mjs`; a rule without a
-     readable day fails, and so does a pinned commit whose rules cannot be read.
+     of `packages/extensions/check/src/conformance-rules.mjs`. A rule without a
+     readable day fails. An unreadable caller pin or rule file fails the pack
+     unless another caller passes.
      Not caught here: a correction inside a rule the pinned commit already has,
      and a changed list in the SDK. Core's own run over the pinned extensions
-     catches both, because it applies core's current rules. A caller job whose job-level `if:` can keep it from running
-     for a pull request or a push to the default branch does not enforce. The
-     `if` forms read are: none and `true` (runs), `false` (the YAML boolean or
-     the expression; never runs), and a comparison of `github.event_name`
-     with a single-quoted string (`==` or `!=`, either way round), alone or
-     joined by `&&` and `||` when every part is such a comparison, evaluated
-     for `pull_request` and for `push`. The lexical rules are GitHub's: the
-     keywords `true` and `false`, the context name and the compared strings
-     are read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`);
-     white space is free around the operators and inside `${{ }}`; an
-     operator inside a quoted string is no operator. The YAML reader is the
-     `yaml` package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`,
-     `False` and `FALSE` come out as booleans; `no`, `off`, `n` and every
-     quoted spelling are strings. Any other form (another context, an indexed
-     context such as `github['event_name']`, `!`, parentheses, a function,
-     `needs.*`, a literal mixed with a comparison, a string with an escaped
-     quote) is not read and counts as it did before: the job runs (next
-     stage). A caller workflow whose `on:` lacks `pull_request` or `push`
+     catches both, because it applies core's current rules.
+
+     The gate checks for a job-level `if:` key on the job that calls the
+     shared conformance workflow. Only a caller job without that key can
+     enforce. Any `if:` key on that job gives it the `not-enforcing` gap,
+     even if the value is `true` or empty. The gate counts only jobs in
+     workflows that run on every pull request and every push to the default
+     branch (`main`). Neither trigger may have `paths` or `paths-ignore`.
+     `pull_request` must omit `branches` and `branches-ignore` regardless of
+     value, and any `types` list must include `opened`, `synchronize` and
+     `reopened`. Any `push` branch filter must cover main. A `push` with
+     `tags` or `tags-ignore` alone does not cover main. A package passes if
+     at least one such caller job has no `if:` key, sets `enforce: true`
+     (boolean), and uses a current pin, even if another caller job has an
+     `if:` key. If all counted callers are readable and none passes,
+     the gate reports the gaps of the caller with the fewest gaps.
+
+     A caller workflow whose `on:` lacks `pull_request` or `push`
      to the default branch (for example only `workflow_dispatch` or a
-     schedule) is read already: it has no caller (`no-caller`). `needs` and a
-     matrix are not read. One pack that gains a gap while another loses one
+     schedule) is read already: it has no caller (`no-caller`). The gate does
+     not read `needs` or a matrix. Checking a condition on a job the caller
+     needs is a next stage. One pack that gains a gap while another loses one
      in the same change passes, because each count is a number (a stated
      limit); core keeps no list that names a pack. Each count must equal the
      recorded number, and the recorded numbers may not grow against the base.
@@ -407,18 +461,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      no list of known findings. It judges the kind the product treats the
      package as: the install's expected kind, else the manifest's, which the
      store has accepted (it refuses a contradicting or missing kind first).
-     Not yet at install: an agent's tool module and its renderer component,
-     which the product still runs (cinatra#5571, cinatra#5290). Only a package installed while the app runs
+     An agent's tool module and its renderer component are refused (a connector
+     brings the tool; the shared fields draw a step's form). Only a package installed while the app runs
      meets it; the pinned extensions are built into the image and activated
      at boot without it. It also runs the UI imports rule and the program file
      rule over every file of the package, with the TypeScript parser the
-     application already runs. The files a declared
-     tool module or renderer component names are left out of the program file
-     rule only.
+     application already runs.
      It also runs the sharing panels rule and, of the five more role rules below
      (`checkMoreRoleRules`), the three for a HITL declaration, a primitive copy
-     and a screen file (cinatra#5421, cinatra#3828). The `extension_tool` step
-     rule and the UI dependency rule are not yet at install (cinatra#5107).
+     and a screen file (cinatra#5421, cinatra#3828), and the `extension_tool`
+     step rule, which at install reads only the agent's definition file, the one
+     flow the compiler reads. The UI dependency rule is not yet at install
+     (cinatra#5107).
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -474,6 +528,48 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
      that holds no agent definition keeps no `.tsx` or `.jsx` file
      (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
+   - The connector skill rule (`connector.undeclared-skill`, cinatra#7999,
+     `connectorSkillFindings`, run by `checkMoreRoleRules`): a connector ships no
+     `SKILL.md` unless it is `skills/<name>/SKILL.md` and a value of
+     `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
+     `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
+     installation; no pinned package breaks it.
+   - The connector model rule (`connector.asks-model`, cinatra#7999,
+     `connectorModelFindings`): a connector asks no model unless its manifest
+     declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
+     package, in CI and at the installation, and reads there the ids of the two
+     host services that reach a model. Core's tests run it over all pinned
+     extensions together (`connectorModelFindingsTogether`) and read the
+     libraries and hosts too. The rule holds no name of a provider: the libraries
+     are what the declared providers list in `cinatra.serverExternalPackages` and
+     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
+     the rule. No pinned package breaks it.
+   - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
+     `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
+     `checkMoreRoleRules`): what is the same for every assistant is built once, in
+     core's chat. A package with `cinatra.llmProvider`, `cinatra.widgetStream` or an
+     `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
+     and `objects`, declares no `cinatra.views` and no renderer component, and
+     makes no call `x.registerProvider("chat-user-context", ...)`, with the id
+     written whole, as a `const` of the file whose value is the text written whole, as
+     such an `export const` of another file of the package, imported by name over a
+     relative path that names exactly one file, or as
+     the SDK's constant imported by name. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
+     in CI and at the installation; no pinned package breaks it.
+   - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
+     installation refuses in `cinatra/oas.json` of a package of kind `agent`,
+     as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
+     text and the parsed document; `flow.catch-node-or-reserved-name`
+     (OAS-RUNTIME-018) reads every component; `flow.model-step-not-read`
+     (OAS-RUNTIME-016) reads where a model step stands; `flow.visible-input-not-asked`
+     (visible_input_setup_omission) reads the inputs and the start step of the
+     root flow; `flow.review-targets-not-supplied` (OAS-RUNTIME-013, its review
+     step part) reads the steps marked for artifact review. The install roads call
+     the same functions (`packages/extensions/check/src/agent-flow.mjs`,
+     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse. The same
+     reading compares `cinatra.llmRequirements` with the flow (cinatra#7022), as
+     warnings too: `manifest.agent-llm-requirements-missing` and
+     `manifest.agent-llm-requirements-differs`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -893,8 +989,9 @@ with the TypeScript compiler API and refuses a new occurrence of:
 3. **Class 3 (`ceilings`)** — growth of a module the core border ledger
    (`scripts/ci/core-extension-border-baseline.json`) records under
    `pack-type-id-in-core`. Each such module carries a ceiling: its count of
-   top-level value declarations (the names of top-level functions, classes and
-   variables, exported or not). The set of ceilings is derived from that
+   top-level value declarations (the names of top-level functions, classes,
+   enums and variables, exported or not; a `declare` or `const enum`
+   declaration is not counted). The set of ceilings is derived from that
    ledger, not listed: every file it records under that rule which is
    application code in scope, not exempt and present. The floor holds exactly
    those keys. A missing key fails at any count (a module that measures 0 needs
@@ -1012,8 +1109,7 @@ with the TypeScript compiler API and refuses a new occurrence of:
    second ordinary use raises the count; the file of the use holds the
    crossing, not the file of the SDK element). For a surface id: one for each
    element.
-   The floor holds the status card the setup route puts into one connector's
-   status column (cinatra#5637) and the generic schema setup form
+   The floor holds the generic schema setup form
    (cinatra#5468): its page shell, its columns, its custom tab, the route that
    gives the page shell its content, and the two design fixtures that give the
    form a status card. A design fixture is
@@ -1234,13 +1330,15 @@ as `@cinatra-ai/host:objects-integration`.
 - *What passes.* `registerObjectType` and `registerSyncAdapter`; a `saveObject`
   on `this` or `super`; and a call whose request is an object literal, in place
   or a `const` of the same file that gets none later, without `typeHint` (the connector's own client
-  has a method of that name).
+  has a method of that name). A `const` gets one later by an assignment to `typeHint` of that same
+  declaration, by its name or in brackets as a written-out text, or by `Object.assign` on it. A read
+  of the property does not count, and neither does a write to another value of the same name.
 - *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
   per file and only shrinks. Its one entry is the CRM connector's pointer write:
   the type, external id and name of an outside system's record, not authored
   content.
-- *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; and an application MCP tool a
+- *What it does not read.* A method name put together at run time; a `typeHint`
+  written through a second name of the request or by `Object.defineProperty`; a write in another package the connector depends on; and an application MCP tool a
   connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
@@ -1278,7 +1376,8 @@ authority. Or by a content-type display (cinatra#3092): the extension's
 `cinatra.artifact.accepts` declares at least one form, names no key the SDK's
 contract does not name (`file`, `connectorRef`, `dashboard`), and every
 declared form is served — the form is in the application's preview-inline MIME
-allowlist (`src/lib/artifacts/artifact-read.ts`) and a build-map entry of
+allowlist (`src/lib/artifacts/artifact-read.ts`), in a transport class with a
+byte cap (`preview-transport-class-caps-mb.json` beside it) and not able to run script, and a build-map entry of
 `resolution: "required"` in the `detail` slot declares a representation that
 matches it exactly or by type wildcard, which is what the runtime binds as a
 system representation provider for every organization. The report prints each
@@ -1400,7 +1499,11 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). A count above the list fails, so a new mention in a listed file fails; a
+it). The optional `reasons` object pairs each sentence with a sorted list of
+files that have to name a pinned pack. Each file must be on the committed
+list and may have only one reason. A reason excuses no count and
+`--write-baseline` drops it when its last file goes.
+A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's
 and, when a base is named, the base list's; a live count above that is refused
@@ -1596,6 +1699,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals; the file of a display entry (artifact renderer, registry item, chat view) that is there only in other capitals, with the endings the check tries | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -1605,6 +1709,11 @@ own repository runs them on itself. What each rule reads is written beside it.
 | a copy of a design primitive under `src/components/ui/` in an agent, a skill or a workflow | `roles.primitive-copy-in-agent-skill-or-workflow` |
 | a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
 
+A package, or an entry of `cinatra.dependencies`, that names the retired kind
+`workflow` is a warning and refuses nothing (`manifest.kind-retired`,
+`manifest.dependency-kind-retired`, cinatra#7017); the role rules still judge
+such a package, and a row stored earlier is read as before.
+
 **What stands today** is recorded per finding, with the issue that removes it,
 in `scripts/audit/extension-conformance-known-findings.json`. A finding the list
 does not hold fails, and a recorded finding that is gone fails until its entry
@@ -1612,6 +1721,31 @@ is removed. Against the base branch the list only shrinks. Two additions are
 admitted, both only while the two lock files are unchanged: the entries of a
 rule the base does not know, once, and the split of one recorded entry into the
 same crossings (`checkBaselineAgainstBase`).
+
+An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRange`)
+gets a warning that says what to write and refuses nothing
+(`manifest.sdk-abi-range-missing`, cinatra#7023).
+
+**What the manifest says alone** (cinatra#7704,
+`packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with
+functions of its own; the check says it before. The kind rules of the installation do not
+call this file. The form of a name is narrower here than at every installation: an
+installation from a registry refuses a name without a scope. The full form is the one that
+the handlers of a connector and an artifact state; the loader of the extensions folder
+refuses another one for a connector.
+
+| What is refused | Rule |
+|---|---|
+| no `name` or no `version`; a connector or an artifact whose name is not `@<vendor>/<name>` | `manifest.package-identity` |
+| a `cinatra.agentDependencies` that is no map of names to ranges, names the package itself, or names a package that `cinatra.dependencies` does not have as needed | `manifest.agent-dependencies-invalid` |
+| a needed package in `cinatra.dependencies`, no peer, at a Git reference | `manifest.dependency-git-reference` |
+| in `cinatra/config.json` of a connector: an unknown key at the top, in `access` or in `access.scope`; an unknown scope; a `protected` that is not true or false | `manifest.connector-access-config-invalid` |
+| the retired field `cinatra.migrations` | `manifest.migrations-retired` |
+
+Not read yet: the folder that `cinatra.migrationsDir` names, a connector without a start
+file, a connector with `cinatra.visibility`, and that a connector with a fixed scope
+declares that one. The form of a version and of a range is not judged, and neither is the
+form of the name of an agent or a skill.
 
 **Stated limits.**
 
@@ -1735,6 +1869,94 @@ the package's published source files only (its walk skips `dist/`, `build/`,
     (`uiImportFiles` in `scripts/extensions/conformance-gate.mjs` does not
     enter it), while installation requires runtime dependencies to be bundled
     (`src/lib/extension-package-store-core.ts:445`).
+
+## The rules over the source text of a package (cinatra#7012)
+
+Seven rules read the source text of an extension package:
+`imports.core-internal`, `imports.deep-dist`, `imports.undeclared-sdk-subpath`,
+`imports.non-sdk-first-party`, `ctx-ports.undocumented-access`,
+`fs-ban.direct-filesystem-access` and `env-ban.direct-process-env-access`. They
+stand in `packages/extensions/check/src/source-rules.mjs`. The gate
+`scripts/extensions/conformance-gate.mjs` asks them; an installation does not.
+
+They are patterns over a text, not a reading of the code. The gate takes the
+comments out of the text first (`scripts/audit/lib/strip-comments.mjs`, with its
+own limits). The scope of each rule is its pattern: a form that the pattern does
+not match is not read.
+
+**What they read**
+
+- **An import** (`IMPORT_PATTERNS`), with a module name in quotes:
+  `import <names> from "…"` with a blank before the names, before `from` and
+  after it; `import "…"` with a blank; `export <names> from "…"` with a blank
+  before the names and after `from`; `require("…")`; `import("…")`. Names are
+  letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks.
+- **The file system** (`FS_IMPORT_RE`): `fs` or `fs/promises`, with or without
+  `node:`, in quotes after `from` and a blank, in `require(` or in `import(`.
+- **The environment:** the text `process.env`.
+- **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
+  each file it exports from with `export * from "./…"` or
+  `export { … } from "./…"` (`LOCAL_REEXPORT_RE`), one step.
+- **The start file:** the text that `exports` gives for `cinatra.serverEntry`;
+  of an object its `default`, else its first text; without an entry there, the
+  path that `serverEntry` itself names.
+- **The files** of the import, file system and environment rules: those with the
+  ending `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` or `.jsx` under a
+  name in `files` of `package.json`, or under `src/` and `cinatra/` when `files`
+  is missing or empty. A name is compared as it is written, without a slash at
+  its end; an entry with `!` leaves out what lies under its name. Folders named
+  `dist`, `build`, `.next`, `coverage`, `node_modules` and `.git` are not entered.
+
+**Not read today; the next change of these rules reads them**
+
+- A form without the blank that the language does not need:
+  `import{a}from"@/lib/a"`, `import"@/a"`, `export{x}from"./boot"`,
+  `export*from"./boot"`; and one with a blank the pattern does not know:
+  `require ("…")`, `ctx .name`, a line break before `.name` or `.env`.
+- For the four import rules, a name with `$` or a letter outside `a` to `z`, or
+  in quotes, between `import` or `export` and `from`.
+- `import "node:fs"` without a name.
+- A module name in a template without a value; and, for the four import rules, one
+  with a type (`"…" as const`) and one before a second argument or a comma.
+- `ctx?.name`, `ctx!.name`, `(ctx as T).name`; the same three of `process`.
+- `export * as name from "./…"` in the start file.
+- The exact file that a re-export names: its ending is taken off first, so
+  `./boot.cjs` can give `boot.mjs`, and `./boot.service` is looked up as `boot`.
+- The conditions of `exports` in the order of the loader (`import`, `default`,
+  `require`).
+- In `files`: a name with `./` or `/` before it (`./src`), a pattern
+  (`src/**/*.ts`), the order of the entries, and the empty list. The next change
+  takes the list of files that npm publishes, which also reads `.npmignore` and
+  the files of `main` and `bin`.
+
+These are reported today although nothing is wrong, and the next change stops it:
+a text in quotes, in a template or between tags that mentions an import, `ctx.name`
+or `process.env`; `export { type T } from "./…"`, which makes the other file a
+file of ports; and a re-export into a folder that is not entered.
+
+**Not read, without a stage yet**
+
+- A loader under another name (`createRequire(…)("…")`, `const load =
+  createRequire(…)`), `require.resolve`, `import.meta.resolve`,
+  `import.meta.glob`, `new URL("…", import.meta.url)`, `vi.mock("…")`, a module
+  name in a variable, and a module named only by a type reference or in a comment.
+- A relative path that leaves the package, an alias other than `@/`, and the
+  `imports` field of `package.json`.
+- A built file in a folder other than `dist/`, and `"<package>/dist"` itself.
+- `ctx["name"]`, `const { name } = ctx`, `register({ name })`, a context under
+  another name, and a function of another file that is called with it.
+- A file that the start file imports and then exports, and a second step of
+  re-exports.
+- `process["env"]`, `const { env } = process`, `process` under another name,
+  `env` from `node:process`, and `import.meta.env`.
+- `process.getBuiltinModule("fs")`, and packages that read files for the caller.
+- A published source file beside `src/` and `cinatra/` when `files` is missing;
+  a file with another ending, such as `.vue`; a file in a linked folder.
+
+Reported although nothing is wrong, without a stage yet: a `ctx` of another kind in
+the start file or in a file it exports from, such as the second parameter of a
+callback; `env` of another object that is named `process`; a type that names
+`process.env` or the file system; and a subpath with `dist/` that a package declares.
 
 ## An agent asks a person through a surface of catalogue components (cinatra#5850)
 
@@ -2457,6 +2679,71 @@ only shrink. It was empty when the check landed.
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
   another base).
 
+## An agent's confirmation rows do not repeat the approved item (cinatra#7511, first stage)
+
+Core puts the approved item on the confirmation card. An agent whose run has a
+review does not show the text of that item a second time in a row of its own.
+The check `scripts/audit/card-content-row-gate.mjs` reads every pinned agent on
+every change. Findings at the pins are recorded in
+`scripts/audit/card-content-row-gate.recorded.json` (`findings`, each
+`{ item, issue }`, item `<package>: cinatra/oas.json <step> <input>`); the list
+may only shrink.
+
+- **What it reads.** The `cinatra/oas.json` of each pinned agent at its pinned
+  commit, when the agent has a review (an InputMessageNode with a readable
+  artifact review). In it, all of the following, joined by the data edges as the
+  product reads them:
+  - a row of kind text, also without a kind, in `metadata.cinatra.publishRows` of
+    a step that declares `publishes: true`. Its input takes the output `text` of a
+    content read, with no step between;
+  - that read: a passthrough step whose `data` is an object with the tool
+    `artifact_content_read`, no `references`, and an `artifactId` that is one
+    placeholder and nothing else but spaces around it;
+  - the extract step that gives this `artifactId`. It is one of the whole steps in
+    `scripts/audit/card-content-row-gate.steps.json`: the query of the output and
+    the template that writes the text of the step, both character for character,
+    and the review's answer in the input of the template that the entry names.
+    They are the steps of the pinned agents that read one approved item. No query
+    and no template is parsed. An agent that changes one of them is named (see
+    below); its new step is added to that file when it gives the address of the
+    approved item.
+- **What is a finding.** Such a row. The agent removes it. Only an edge from the
+  read to the row proves it.
+- **Named and not judged.** Two kinds of a text or list row are listed on the run as
+  "not read in this stage" and do not fail. First, a row that `text` or `contents`
+  of any content read can reach through steps in between, one or more, of any kind:
+  a template, an extract step, a model, a tool, a sub-flow, also one that takes
+  something else beside the text. What such a step makes of the text is not read. A
+  publishing step, a question to a person and another content read end the way: they
+  give what was done, the person's answer and the item they read. Second, a row that
+  takes `text` or `contents` straight from a content read in another form: an address from an extract step with another
+  query or another template, also one that differs in a space, or from another step
+  or a start value; an answer that takes another way into the extract step; an
+  `artifactId` that is more than one placeholder or is written
+  out; a batch (`references`); `data` written as text. A recorded item in such a
+  form stays on the list. A step is a content read by the value of the key `tool`
+  of its `data`, where the product takes the tool from; the name in an argument of
+  another tool does not count. A text that is JSON only once it is rendered is read
+  with a mark in place of each `{{ }}`, up to its first `}}`.
+- **Not seen in this stage.** A step whose `tool` is a template itself, whole or in
+  part, or whose `data` is a text that is no JSON object with these marks in it, for
+  example one with `{% if %}`, one with a `}}` inside an expression, or one that is
+  a single placeholder: it is no content read here, its row is not named, and
+  a recorded item of it counts as gone. A step that is written into the list `nodes` itself, where the product's
+  own walk does not go. A text the agent files as an item in the same run and
+  shows from that item, when no edge leads from the text to the row, and
+  the record of an
+  item (`artifacts_get`). A flow without a list of data edges, though the run
+  connects it by equal names. Rows of kind artifacts, and agents without a review
+  of their own.
+- **An absent pack.** A pack pinned only for development that is not checked out
+  is named and its recorded items are not judged; a pack of the required lock
+  that is missing is a scanner error.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its test
+  of record `scripts/audit/__tests__/card-content-row-gate.test.mjs`. On a pull
+  request's run the list is compared with the base through the floor base guard
+  (`GITHUB_BASE_REF`; `CARD_CONTENT_ROW_BASE` names another base).
+
 ## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
 
 Core's MCP server stops every write of an agent run to an outside system, and
@@ -2572,6 +2859,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 | `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
+| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, a name moved from `leaving` to `stays`, a new use under `uses`, or a new import under `importers` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
 
 The rules the helper holds for every gate:
 
@@ -2614,8 +2902,8 @@ The rules the helper holds for every gate:
 - **Fail closed**: on a pull request's or a merge group's run a base that cannot be read fails the
   gate with a line that names the reason — a flag-like or malformed reference, a merge
   group's event file that is unreadable or names no base commit,
-  a reference that does not resolve, a floor file that is not on the base, a
-  base copy that does not parse. The guard never passes in silence.
+  a reference that does not resolve, a floor file that is not on the base or
+  cannot be read there, a base copy that does not parse. The guard never passes in silence.
 - **Shrinking passes**: a lowered count, a removed stale item or a removed
   package is never growth.
 - **A base that moved** (cinatra#5743): growth against the base's head is
@@ -2695,12 +2983,15 @@ finding. The gate does not follow the table after its declaration. Code that
 defeats the typing on purpose (a cast to `any` or a mutable type, reflection
 such as `Object.assign` or `Object.defineProperty`) is outside the rule, and
 `Readonly` is shallow: it holds the keys, not the fields of an entry.
-Each finding names the pinned package(s) whose words it carries
-(`blog-idea-selection (@cinatra-ai/blog-connector, …)`), so the ledger keeps such a
-pack in the universe after it leaves the locks and the row stays until the
-kind is gone. A tree with no kind table fails closed. Today's kinds are held in the
-gate's ledger, each naming the issue that removes it; the ledger's `rules`
-list names the rules it ratchets, a rule missing from the base's list is
+Each finding names the pinned packages whose words it carries, so a recorded
+pack stays in the universe after it leaves the locks until its kind is gone.
+A tree with no kind table fails closed. The `unused-step-kind` rule reads the
+same keys and requires each to appear in `cinatra.fieldRenderers[].kind` in
+a manifest pinned by either lock. The ledger records `wayflow-setup-form`,
+which agents installed at runtime declare to identify setup forms, and
+`final-list-review` and `scrape-schema-review`, which no pinned agent declares any more
+(cinatra#5849).
+The ledger's `rules` list names the rules it ratchets. A rule missing from the base's list is
 seeded once in the pull request that adds it, and a listed rule never gains an
 entry against the base. The rule set is append-only: every rule the base
 ratchets (its ledger's list, or for an older ledger the base copy of the gate
@@ -2888,7 +3179,7 @@ SANCTIONED inversion-of-control paths, each with its own guard:
   regime-aware emission (system-only universe ⇒ zero guarded loaders).
 - **The capability registry**: connectors/agents self-register surfaces from
   their `serverEntry` `register(ctx)` (nango-system, llm-provider-surface,
-  crm-list-reader, email-sender-identities, appointment-schedules, transport
+  email-sender-identities, appointment-schedules, transport
   deps, …); the host publishes per-concern `@cinatra-ai/host:*` services
   (`register-host-connector-services.ts` — names NO extension package) and
   resolves extension surfaces at call time with established fail-loud or
@@ -2934,7 +3225,7 @@ SANCTIONED extension→host paths, each grant- or contract-guarded:
   no SDK type import is needed to compile against an older host.
 - **Frozen pure-data contract ids** (queue names, config keys): inlined
   connector-local constants documented as serialization contracts (e.g. the
-  `twenty-pointer-repair` job name), with the host registry
+  `crm-pointer-repair` job name), with the host registry
   (`BACKGROUND_JOB_NAMES`, …) staying the single authority.
 
 ## Scanner correctness (historical)

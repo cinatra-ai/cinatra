@@ -51,6 +51,12 @@ describe("platform-supplied flow inputs", () => {
     expect(PLATFORM_SUPPLIED_RUN_ID_ALIAS).toBe("agent_run_id");
   });
 
+  // red-first-expect: agent-flow-inputs.mjs
+  it("is the list of the shared extension check, which cannot read this module", async () => {
+    const { PLATFORM_FILLED_INPUTS } = await import("../../../extensions/check/src/agent-flow-inputs.mjs");
+    expect([...PLATFORM_FILLED_INPUTS].sort()).toEqual([...SUPPLIED].sort());
+  });
+
   it("EXCLUDES the run token — dispatch writes it, the loader scrubs it", () => {
     // The membership test is the loader boundary, not the dispatch write.
     // `_extract_and_scrub_run_token` POPS the key out of the message text part
@@ -117,11 +123,11 @@ describe("findUnsatisfiableHiddenInputs — the pre-dispatch rule", () => {
     const bad = findUnsatisfiableHiddenInputs({
       properties: { spec: { type: "string" }, packageSlug: hidden() },
       alreadySupplied: { spec: "build me an agent" },
-      packageName: "@cinatra-ai/author-agent",
+      packageName: "@example/flow-author-agent",
       packageVersion: "0.1.1",
     });
     expect(bad).toEqual([
-      { agent: "@cinatra-ai/author-agent@0.1.1", input: "packageSlug" },
+      { agent: "@example/flow-author-agent@0.1.1", input: "packageSlug" },
     ]);
   });
 
@@ -133,7 +139,7 @@ describe("findUnsatisfiableHiddenInputs — the pre-dispatch rule", () => {
           packageSlug: hidden({ default: "" }),
         },
         alreadySupplied: { spec: "s" },
-        packageName: "@cinatra-ai/author-agent",
+        packageName: "@example/flow-author-agent",
         packageVersion: "0.1.2",
       }),
     ).toEqual([]);
@@ -144,7 +150,7 @@ describe("findUnsatisfiableHiddenInputs — the pre-dispatch rule", () => {
       findUnsatisfiableHiddenInputs({
         properties: { packageSlug: hidden() },
         alreadySupplied: { packageSlug: "@acme/new-agent" },
-        packageName: "@cinatra-ai/author-agent",
+        packageName: "@example/flow-author-agent",
       }),
     ).toEqual([]);
   });
@@ -308,12 +314,12 @@ describe("assertUnsatisfiableHiddenInputs — confirm before refuse", () => {
       assertUnsatisfiableHiddenInputs({
         properties: { packageSlug: hidden() },
         alreadySupplied: {},
-        packageName: "@cinatra-ai/author-agent",
+        packageName: "@example/flow-author-agent",
         packageVersion: "0.1.1",
         readOas: async () => oasWithHidden("packageSlug", false),
       });
     await expect(failing()).rejects.toThrow(/"packageSlug"/);
-    await expect(failing()).rejects.toThrow(/@cinatra-ai\/author-agent@0\.1\.1/);
+    await expect(failing()).rejects.toThrow(/@example\/flow-author-agent@0\.1\.1/);
     await expect(failing()).rejects.toThrow(/missing inputs/);
     // The remedy the message offers must be one that actually works.
     await expect(failing()).rejects.toThrow(
@@ -357,7 +363,7 @@ describe("assertUnsatisfiableHiddenInputs — confirm before refuse", () => {
       assertUnsatisfiableHiddenInputs({
         properties: { packageSlug: hidden() },
         alreadySupplied: { packageSlug: "@acme/target" },
-        packageName: "@cinatra-ai/author-agent",
+        packageName: "@example/flow-author-agent",
         packageVersion: "0.1.1",
         readOas: async () => {
           reads += 1;
@@ -367,30 +373,5 @@ describe("assertUnsatisfiableHiddenInputs — confirm before refuse", () => {
     ).resolves.toBeUndefined();
     // Confirm actual mounted inputs, including any additions absent from stored schema.
     expect(reads).toBe(1);
-  });
-});
-
-
-describe("cinatra#3759 — install-only floor never grows", () => {
-  it("has only exact historical package/input tuples and rejects inherited package identities", async () => {
-    const { VISIBLE_UNDEFAULTED_INPUT_BASELINE: floor, isOnVisibleInputInstallBaseline: allowed } = await import("../../../../scripts/extensions/platform-supplied-flow-inputs.mjs");
-    expect(floor).toBeDefined();
-    const ceiling: Record<string, string[]> = {
-      "@cinatra-ai/drupal-agent": ["instanceId", "nodeId", "nodeBundle", "nodeStatus", "instructions"],
-      "@cinatra-ai/wordpress-agent": ["instanceId", "postId", "postType", "postStatus", "instructions"],
-      "@cinatra-ai/project-manager-agent": ["as_of", "configured_provider_id", "project_id"],
-    };
-    for (const [name, titles] of Object.entries(floor ?? {})) {
-      expect(Object.hasOwn(ceiling, name)).toBe(true);
-      expect(Object.isFrozen(titles)).toBe(true);
-      for (const title of titles) expect(ceiling[name]).toContain(title);
-      expect(allowed(name, "new_input")).toBe(false);
-    }
-    expect(Object.isFrozen(floor)).toBe(true);
-    expect(floor).not.toHaveProperty("@cinatra-ai/project-manager-agent");
-    expect(allowed("@cinatra-ai/project-manager-agent", "as_of")).toBe(false);
-    expect(Object.values(floor).flat()).toHaveLength(0);
-    expect(allowed("@other/wordpress-agent", "postId")).toBe(false);
-    expect(allowed("constructor", "postId")).toBe(false);
   });
 });

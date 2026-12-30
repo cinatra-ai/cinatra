@@ -62,7 +62,7 @@ describe("registerArtifactExtensions — descriptor bridge", () => {
         kind: "artifact",
         artifact: {
           accepts: { file: { mimeTypes: ["text/markdown"] } },
-          satisfies: ["@cinatra-ai/marketing-icp-artifact"],
+          satisfies: ["@example/buyer-profile-artifact"],
           skills: { matchers: ["@cinatra-ai/fixture-matcher:skill"] },
           objectTypes: [
             {
@@ -86,7 +86,7 @@ describe("registerArtifactExtensions — descriptor bridge", () => {
     expect(entry?.type).toBe("@cinatra-ai/fixture-thing-artifact:thing");
     expect(entry?.isArtifact?.accepts.file?.mimeTypes).toEqual(["text/markdown"]);
     expect(entry?.isArtifact?.satisfies).toEqual([
-      "@cinatra-ai/marketing-icp-artifact",
+      "@example/buyer-profile-artifact",
     ]);
     // The package-wide matcher/authoring surface is NOT inherited onto the type.
     expect(entry?.isArtifact?.skills).toBeUndefined();
@@ -789,7 +789,7 @@ describe("registerArtifactExtensions — semantic slot registration (S7 listRow)
 // cinatra#1896 / epic #1883 §D8 — the CROSS-NAMESPACE renderer-registration
 // bridge. Registration previously registered semantic renderers ONLY for a
 // pack's self-owned declared types; a meaning-type dashboard pack must render
-// the BASE `@cinatra-ai/dashboard-artifact:dashboard` rows (whose meaning is the
+// the BASE `@acme/board-artifact:board` rows (whose meaning is the
 // pack's, via its eligible assertion) even though the base pack OWNS that type.
 // A well-formed cross-namespace `objectTypes` claim now also registers the pack's
 // `ui.renderers` for the foreign type — keyed by (foreignType, THIS pack, slot),
@@ -797,9 +797,9 @@ describe("registerArtifactExtensions — semantic slot registration (S7 listRow)
 // and never shadows the owner's own renderer, and never REGISTERS the foreign
 // type (the owner is the sole registrar).
 describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatra#1896)", () => {
-  const BASE = "@cinatra-ai/dashboard-artifact:dashboard";
-  const MEANING_PKG = "@cinatra-ai/web-analytics-dashboard-artifact";
-  const BASE_PKG = "@cinatra-ai/dashboard-artifact";
+  const BASE = "@acme/board-artifact:board";
+  const MEANING_PKG = "@acme/tide-report-artifact";
+  const BASE_PKG = "@acme/board-artifact";
   const meaningWinner: EffectiveIdentity = { kind: "extension", extension: MEANING_PKG };
   const baseWinner: EffectiveIdentity = { kind: "extension", extension: BASE_PKG };
 
@@ -825,8 +825,8 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
       {
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
-          { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
-          // CROSS-NAMESPACE: owned by @cinatra-ai/dashboard-artifact, not this pack.
+          { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
+          // CROSS-NAMESPACE: owned by @acme/board-artifact, not this pack.
           { type: BASE, claim: "dedicated", schema: { type: "object" } },
         ],
         ui: {
@@ -842,7 +842,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
     // It did NOT register the foreign BASE type (the owner is the sole registrar).
     expect(objectTypeRegistry.resolve(BASE)).toBeNull();
     // Its own meaning type IS registered.
-    expect(objectTypeRegistry.resolve(`${MEANING_PKG}:web-analytics-dashboard`)).not.toBeNull();
+    expect(objectTypeRegistry.resolve(`${MEANING_PKG}:tide-report`)).not.toBeNull();
     // The cross-namespace renderer resolves for the BASE type when THIS pack wins.
     expect(semanticRendererRegistry.resolve(BASE, meaningWinner)).toMatchObject({
       slot: "detail",
@@ -853,7 +853,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
     // Pack-wide renderers also apply to the pack's own type (inert for dashboard
     // rows, which are base-typed, but consistent with the self-owned model).
     expect(
-      semanticRendererRegistry.resolve(`${MEANING_PKG}:web-analytics-dashboard`, meaningWinner),
+      semanticRendererRegistry.resolve(`${MEANING_PKG}:tide-report`, meaningWinner),
     ).not.toBeNull();
     // The base pack is NOT a winner for this descriptor — a losing/other claimant
     // never reaches the meaning pack's renderer (keyspace isolation).
@@ -879,7 +879,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
       {
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
-          { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
+          { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
           { type: BASE, claim: "dedicated", schema: { type: "object" } },
         ],
         ui: {
@@ -908,7 +908,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
       {
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
-          { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
+          { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
           { type: BASE, claim: "dedicated", schema: { type: "object" } },
         ],
         ui: {
@@ -949,7 +949,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
       {
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
-          { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
+          { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
           // No `:` namespace separator → claimedTypeRegisteringPackage === null → skipped.
           { type: "not-a-namespaced-id", claim: "dedicated", schema: { type: "object" } },
         ],
@@ -964,14 +964,14 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
     // Only the pack's own type carries a renderer; the malformed id is inert.
     expect(semanticRendererRegistry.resolve("not-a-namespaced-id", meaningWinner)).toBeNull();
     const snap = semanticRendererRegistry._snapshot().filter((d) => d.packageName === MEANING_PKG);
-    expect(snap.map((d) => d.objectTypeId).sort()).toEqual([`${MEANING_PKG}:web-analytics-dashboard`]);
+    expect(snap.map((d) => d.objectTypeId).sort()).toEqual([`${MEANING_PKG}:tide-report`]);
   });
 
   it("fs install path: a dependency-declared cross-namespace claim registers the foreign renderer", () => {
     // The real install path: a pack dir whose cross-namespace claim has NO inline
     // schema but declares a cinatra.dependencies entry on the owner — the
     // schema-source rule (validateObjectTypeClaimSchemaSources) is satisfied.
-    writeExt(root, "web-analytics-dashboard-artifact", {
+    writeExt(root, "tide-report-artifact", {
       name: MEANING_PKG,
       version: "0.0.1",
       cinatra: {
@@ -981,7 +981,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
           accepts: { file: { mimeTypes: ["application/json"] } },
           objectTypes: [
             // Own type (inline schema).
-            { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
+            { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
             // CROSS-namespace claim WITHOUT inline schema — sourced via the dep.
             { type: BASE, claim: "dedicated" },
           ],
@@ -1027,20 +1027,20 @@ describe("registerParsedArtifactManifest — explicit declared types (entry 95, 
     const registered = registerParsedArtifactManifest(
       {
         accepts: { file: { mimeTypes: ["text/markdown"] } },
-        skills: { matchers: ["@cinatra-ai/marketing-strategy-artifact:marketing-strategy-matcher"] },
+        skills: { matchers: ["@acme/tide-strategy-artifact:tide-strategy-matcher"] },
         matcherConfidenceThreshold: 0.7,
       } as unknown as SemanticArtifactManifest,
-      "@cinatra-ai/marketing-strategy-artifact",
+      "@acme/tide-strategy-artifact",
     );
     // No object type minted (the no-objectTypes deprecation path).
     expect(registered).toBe(false);
     expect(objectTypeRegistry.listArtifacts()).toHaveLength(0);
     // …but the meaning surface IS in the channel — the matcher runtime can now
     // discover it.
-    const meaning = matcherManifestRegistry.get("@cinatra-ai/marketing-strategy-artifact");
+    const meaning = matcherManifestRegistry.get("@acme/tide-strategy-artifact");
     expect(meaning).not.toBeNull();
     expect(meaning!.matcherSkillIds).toEqual([
-      "@cinatra-ai/marketing-strategy-artifact:marketing-strategy-matcher",
+      "@acme/tide-strategy-artifact:tide-strategy-matcher",
     ]);
     expect(meaning!.matcherConfidenceThreshold).toBe(0.7);
     expect(meaning!.fileMimeTypes).toEqual(["text/markdown"]);
@@ -1058,7 +1058,7 @@ describe("registerParsedArtifactManifest — explicit declared types (entry 95, 
         ],
         objectTypes: [
           {
-            type: "@cinatra-ai/linkedin-artifacts:post-draft",
+            type: "@example/social-note-artifacts:post-draft",
             claim: "dedicated",
             schema: {
               type: "object",
@@ -1068,31 +1068,31 @@ describe("registerParsedArtifactManifest — explicit declared types (entry 95, 
             },
           },
           {
-            type: "@cinatra-ai/linkedin-artifacts:org-post-draft",
+            type: "@example/social-note-artifacts:org-post-draft",
             claim: "dedicated",
             schema: { type: "object" },
           },
         ],
       } as unknown as SemanticArtifactManifest,
-      "@cinatra-ai/linkedin-artifacts",
+      "@example/social-note-artifacts",
     );
     expect(registered).toBe(true);
 
     // AC: zero catch-all — the generic umbrella is NEVER minted.
     expect(
-      objectTypeRegistry.resolve("@cinatra-ai/linkedin-artifacts:artifact"),
+      objectTypeRegistry.resolve("@example/social-note-artifacts:artifact"),
     ).toBeNull();
     const listed = objectTypeRegistry.listArtifacts().map((d) => d.type);
-    expect(listed).not.toContain("@cinatra-ai/linkedin-artifacts:artifact");
+    expect(listed).not.toContain("@example/social-note-artifacts:artifact");
 
     // AC: each declared type IS surfaced as an artifact under its exact objectTypeId.
-    expect(listed).toContain("@cinatra-ai/linkedin-artifacts:post-draft");
-    expect(listed).toContain("@cinatra-ai/linkedin-artifacts:org-post-draft");
+    expect(listed).toContain("@example/social-note-artifacts:post-draft");
+    expect(listed).toContain("@example/social-note-artifacts:org-post-draft");
     expect(listed).toHaveLength(2);
 
     // The per-type validator ENFORCES its inline schema (activation gate is live).
     const postDraft = objectTypeRegistry.resolve(
-      "@cinatra-ai/linkedin-artifacts:post-draft",
+      "@example/social-note-artifacts:post-draft",
     );
     expect(postDraft!.schema.safeParse({ text: "hi" }).success).toBe(true);
     expect(postDraft!.schema.safeParse({ text: 5 }).success).toBe(false);
@@ -1111,19 +1111,19 @@ describe("registerParsedArtifactManifest — explicit declared types (entry 95, 
     // The package-wide matcher surface stripped off the TYPE lives in the
     // channel instead (cinatra#1891 A3) — a declared-type pack is in BOTH the
     // object-type registry AND the meaning-surface channel.
-    const meaning = matcherManifestRegistry.get("@cinatra-ai/linkedin-artifacts");
+    const meaning = matcherManifestRegistry.get("@example/social-note-artifacts");
     expect(meaning).not.toBeNull();
     expect(meaning!.matcherSkillIds).toEqual(["@cinatra-ai/pkg-matcher:skill"]);
     expect(meaning!.matcherConfidenceThreshold).toBe(0.9);
 
     // Provenance reaps every declared type on teardown.
     const removed = objectTypeRegistry.removeByPackage(
-      "@cinatra-ai/linkedin-artifacts",
+      "@example/social-note-artifacts",
     );
-    expect(removed).toContain("@cinatra-ai/linkedin-artifacts:post-draft");
-    expect(removed).toContain("@cinatra-ai/linkedin-artifacts:org-post-draft");
+    expect(removed).toContain("@example/social-note-artifacts:post-draft");
+    expect(removed).toContain("@example/social-note-artifacts:org-post-draft");
     expect(
-      objectTypeRegistry.resolve("@cinatra-ai/linkedin-artifacts:post-draft"),
+      objectTypeRegistry.resolve("@example/social-note-artifacts:post-draft"),
     ).toBeNull();
   });
 
@@ -1231,22 +1231,22 @@ describe("registerParsedArtifactManifest — explicit declared types (entry 95, 
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
           {
-            type: "@cinatra-ai/linkedin-artifacts:post-draft",
+            type: "@example/social-note-artifacts:post-draft",
             claim: "dedicated",
             schema: { type: "object" },
           },
           {
-            type: "@cinatra-ai/linkedin-artifacts:org-post-draft",
+            type: "@example/social-note-artifacts:org-post-draft",
             claim: "dedicated",
             schema: { type: "object" },
           },
         ],
       } as SemanticArtifactManifest,
-      "@cinatra-ai/linkedin-artifacts",
+      "@example/social-note-artifacts",
     );
     expect(objectTypeRegistry.listArtifacts().map((d) => d.type).sort()).toEqual([
-      "@cinatra-ai/linkedin-artifacts:org-post-draft",
-      "@cinatra-ai/linkedin-artifacts:post-draft",
+      "@example/social-note-artifacts:org-post-draft",
+      "@example/social-note-artifacts:post-draft",
     ]);
 
     // Re-register the SAME package now declaring only ONE type. The dropped id
@@ -1256,22 +1256,22 @@ describe("registerParsedArtifactManifest — explicit declared types (entry 95, 
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
           {
-            type: "@cinatra-ai/linkedin-artifacts:post-draft",
+            type: "@example/social-note-artifacts:post-draft",
             claim: "dedicated",
             schema: { type: "object" },
           },
         ],
       } as SemanticArtifactManifest,
-      "@cinatra-ai/linkedin-artifacts",
+      "@example/social-note-artifacts",
     );
     expect(
-      objectTypeRegistry.resolve("@cinatra-ai/linkedin-artifacts:artifact"),
+      objectTypeRegistry.resolve("@example/social-note-artifacts:artifact"),
     ).toBeNull();
     expect(
-      objectTypeRegistry.resolve("@cinatra-ai/linkedin-artifacts:org-post-draft"),
+      objectTypeRegistry.resolve("@example/social-note-artifacts:org-post-draft"),
     ).toBeNull();
     expect(objectTypeRegistry.listArtifacts().map((d) => d.type)).toEqual([
-      "@cinatra-ai/linkedin-artifacts:post-draft",
+      "@example/social-note-artifacts:post-draft",
     ]);
   });
 
@@ -1463,7 +1463,7 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
     objectTypeRegistry.register(hostEmailBodyDef());
     objectTypeRegistry.register(hostSentEmailDef());
 
-    // The email-artifacts pack CLAIMS those cross-namespace ids (with the SAME
+    // The letter-artifacts pack CLAIMS those cross-namespace ids (with the SAME
     // shape the fs manifest carries) PLUS a self-owned type.
     const registered = registerParsedArtifactManifest(
       {
@@ -1481,7 +1481,7 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
           },
           {
             // A SELF-owned type — this one MUST register.
-            type: "@cinatra-ai/email-artifacts:local-thing",
+            type: "@example/letter-artifacts:local-thing",
             claim: "dedicated",
             schema: {
               type: "object",
@@ -1492,11 +1492,11 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
           },
         ],
       } as SemanticArtifactManifest,
-      "@cinatra-ai/email-artifacts",
+      "@example/letter-artifacts",
     );
     // The self-owned type registered; NO umbrella was minted.
     expect(registered).toBe(true);
-    expect(objectTypeRegistry.resolve("@cinatra-ai/email-artifacts:artifact")).toBeNull();
+    expect(objectTypeRegistry.resolve("@example/letter-artifacts:artifact")).toBeNull();
 
     // email:body — host content/identityKey definition PRESERVED (not clobbered
     // to report/no-identityKey).
@@ -1506,7 +1506,7 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
     expect(typeof body!.identityKey).toBe("function");
     expect(body!.identityKey!({ runId: "r1", contactId: "c9" })).toBe("r1:c9");
     // Still host-owned (no bridge provenance attached to it).
-    expect(objectTypeRegistry.getTypesForPackage("@cinatra-ai/email-artifacts")).not.toContain(
+    expect(objectTypeRegistry.getTypesForPackage("@example/letter-artifacts")).not.toContain(
       "@cinatra-ai/email:body",
     );
 
@@ -1516,16 +1516,16 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
     expect(sent!.identityKey!({ idempotencyKey: "idem-42" })).toBe("idem-42");
 
     // The SELF-owned type DID register its enforcing validator under the pack.
-    const local = objectTypeRegistry.resolve("@cinatra-ai/email-artifacts:local-thing");
+    const local = objectTypeRegistry.resolve("@example/letter-artifacts:local-thing");
     expect(local).not.toBeNull();
     expect(local!.schema.safeParse({ k: "ok" }).success).toBe(true);
     expect(local!.schema.safeParse({}).success).toBe(false);
-    expect(objectTypeRegistry.getTypesForPackage("@cinatra-ai/email-artifacts")).toEqual(
-      expect.arrayContaining(["@cinatra-ai/email-artifacts:local-thing"]),
+    expect(objectTypeRegistry.getTypesForPackage("@example/letter-artifacts")).toEqual(
+      expect.arrayContaining(["@example/letter-artifacts:local-thing"]),
     );
   });
 
-  it("the linkedin-artifacts pack claiming host linkedin:post-draft [draftable] leaves the host definition intact (and mints no umbrella) (cinatra#1457)", () => {
+  it("the social-note-artifacts pack claiming host linkedin:post-draft [draftable] leaves the host definition intact (and mints no umbrella) (cinatra#1457)", () => {
     // Host registers the rich draftable member post-draft first (boot order).
     objectTypeRegistry.register(hostLinkedinPostDraftDef());
 
@@ -1550,13 +1550,13 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
           },
         ],
       } as SemanticArtifactManifest,
-      "@cinatra-ai/linkedin-artifacts",
+      "@example/social-note-artifacts",
     );
     // The ONLY declared claim is cross-namespace (registrant @cinatra-ai/linkedin,
     // not the claiming pack) → nothing self-owned registers, and umbrella/derived
     // minting is retired (entry 95, epic #1785) → NO `${pkg}:artifact` umbrella.
     expect(registered).toBe(false);
-    expect(objectTypeRegistry.resolve("@cinatra-ai/linkedin-artifacts:artifact")).toBeNull();
+    expect(objectTypeRegistry.resolve("@example/social-note-artifacts:artifact")).toBeNull();
 
     // linkedin:post-draft — host draftable member definition PRESERVED (the pack
     // never registers a cross-namespace type, so the host def is untouched).
@@ -1571,11 +1571,11 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
     expect(draft!.identityKey!({ runId: "r1" })).toBeNull();
     // Still host-owned — no bridge provenance attaches the claimed id to the pack.
     expect(
-      objectTypeRegistry.getTypesForPackage("@cinatra-ai/linkedin-artifacts"),
+      objectTypeRegistry.getTypesForPackage("@example/social-note-artifacts"),
     ).not.toContain("@cinatra-ai/linkedin:post-draft");
   });
 
-  it("the drupal-artifacts pack registers its OWN pointer type from its claim, under the pack (cinatra#4366)", () => {
+  it("the content-node-artifacts pack registers its OWN pointer type from its claim, under the pack (cinatra#4366)", () => {
     // The pack (310d0f8c) declares the external pointer in its own namespace,
     // so the bridge is its single registrar: there is no host definition of it
     // (the host's `@cinatra-ai/drupal:node` restatement is retired).
@@ -1584,7 +1584,7 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
         accepts: { connectorRef: { resolvedMimeTypes: ["text/html"] } },
         objectTypes: [
           {
-            type: "@cinatra-ai/drupal-artifacts:node-pointer",
+            type: "@example/content-node-artifacts:node-pointer",
             claim: "dedicated",
             dispositions: {
               projection: "artifact-safe",
@@ -1597,10 +1597,10 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
           },
         ],
       } as unknown as SemanticArtifactManifest,
-      "@cinatra-ai/drupal-artifacts",
+      "@example/content-node-artifacts",
     );
     expect(registered).toBe(true);
-    const pointer = objectTypeRegistry.resolve("@cinatra-ai/drupal-artifacts:node-pointer");
+    const pointer = objectTypeRegistry.resolve("@example/content-node-artifacts:node-pointer");
     expect(pointer).not.toBeNull();
     expect(pointer!.dispositions?.mutability).toBe("external");
     expect(pointer!.dispositions?.pinnable).toBe(false);
@@ -1614,10 +1614,10 @@ describe("registerParsedArtifactManifest — cross-namespace claims never clobbe
     });
     expect(pointer!.identityKey).toBeUndefined();
     expect(
-      objectTypeRegistry.getTypesForPackage("@cinatra-ai/drupal-artifacts"),
-    ).toContain("@cinatra-ai/drupal-artifacts:node-pointer");
+      objectTypeRegistry.getTypesForPackage("@example/content-node-artifacts"),
+    ).toContain("@example/content-node-artifacts:node-pointer");
     // No umbrella is minted, and the retired host id is not registered by the pack.
-    expect(objectTypeRegistry.resolve("@cinatra-ai/drupal-artifacts:artifact")).toBeNull();
+    expect(objectTypeRegistry.resolve("@example/content-node-artifacts:artifact")).toBeNull();
     expect(objectTypeRegistry.resolve("@cinatra-ai/drupal:node")).toBeNull();
   });
 

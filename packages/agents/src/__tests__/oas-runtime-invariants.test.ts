@@ -22,7 +22,7 @@ import { dirname } from "node:path";
 
 import { describe, it, expect, vi } from "vitest";
 
-import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
+import { scanOasForRuntimeInvariantFindings, scanOasForVisibleInputContractFindings } from "../validate-oas-runtime-invariants";
 import type { ReviewFinding } from "../validate-agent-json";
 import { compileOasAgentJson } from "../oas-compiler";
 import { KNOWN_BROKEN_AGENTS } from "./__fixtures__/known-broken-agents";
@@ -941,7 +941,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   }
 
   it("flags A2AAgent targeting {{CINATRA_BASE_URL}} as blocker", () => {
-    const oas = flowWithA2a("{{CINATRA_BASE_URL}}/api/a2a/extensions/cinatra-ai/lint-policy-agent");
+    const oas = flowWithA2a("{{CINATRA_BASE_URL}}/api/a2a/extensions/example/flow-lint-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     const code008 = findings.filter((f) => f.code === "OAS-RUNTIME-008");
     expect(code008).toHaveLength(1);
@@ -951,7 +951,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("flags A2AAgent targeting localhost as blocker", () => {
-    const oas = flowWithA2a("http://localhost:3000/api/a2a/extensions/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("http://localhost:3000/api/a2a/extensions/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     const code008 = findings.filter((f) => f.code === "OAS-RUNTIME-008");
     expect(code008).toHaveLength(1);
@@ -959,7 +959,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("flags A2AAgent targeting 127.0.0.1 as blocker", () => {
-    const oas = flowWithA2a("http://127.0.0.1:3000/api/a2a/extensions/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("http://127.0.0.1:3000/api/a2a/extensions/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     expect(findings.filter((f) => f.code === "OAS-RUNTIME-008" && f.severity === "blocker")).toHaveLength(1);
   });
@@ -971,7 +971,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("flags A2AAgent targeting IPv6 loopback ([::1]) as blocker", () => {
-    const oas = flowWithA2a("http://[::1]:3000/api/a2a/extensions/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("http://[::1]:3000/api/a2a/extensions/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     expect(findings.filter((f) => f.code === "OAS-RUNTIME-008" && f.severity === "blocker")).toHaveLength(1);
   });
@@ -981,7 +981,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
     // the Cinatra internal WayFlow proxy at src/app/api/a2a/agents/[...slug],
     // not an /api/a2a/extensions/ path (which mirrors the on-disk layout,
     // not a route).
-    const oas = flowWithA2a("https://otherinstance.example.com/api/a2a/agents/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("https://otherinstance.example.com/api/a2a/agents/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     const code008 = findings.filter((f) => f.code === "OAS-RUNTIME-008");
     expect(code008).toHaveLength(1);
@@ -989,7 +989,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("flags relative /api/a2a/agents/ URLs (no scheme) as blocker", () => {
-    const oas = flowWithA2a("/api/a2a/agents/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("/api/a2a/agents/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     expect(findings.filter((f) => f.code === "OAS-RUNTIME-008" && f.severity === "blocker")).toHaveLength(1);
   });
@@ -1021,7 +1021,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
             component_type: "A2AAgent",
             id: "inline_a2a",
             name: "Inline A2A",
-            agent_url: "{{CINATRA_BASE_URL}}/api/a2a/extensions/cinatra-ai/planner-agent",
+            agent_url: "{{CINATRA_BASE_URL}}/api/a2a/extensions/example/flow-planner-agent",
           },
         },
       },
@@ -1031,7 +1031,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("walks nested $referenced_components (subflow-embedded A2AAgent)", () => {
-    const inner = flowWithA2a("{{CINATRA_BASE_URL}}/api/a2a/extensions/cinatra-ai/planner-agent");
+    const inner = flowWithA2a("{{CINATRA_BASE_URL}}/api/a2a/extensions/example/flow-planner-agent");
     const wrappingFlow = {
       agentspec_version: "26.1.0",
       component_type: "Flow",
@@ -1167,11 +1167,11 @@ const findings014 = (oas: Record<string, unknown>): ReviewFinding[] =>
   );
 
 describe("OAS-RUNTIME-014 — a hidden input nothing can supply (cinatra#3003)", () => {
-  // The exact shape @cinatra-ai/author-agent shipped at 0.1.1: three inputs, no
+  // The exact shape an author agent once shipped at 0.1.1: three inputs, no
   // defaults anywhere, `spec` required, `agent_run_id` + `packageSlug` hidden.
   const AUTHOR_AGENT_0_1_1 = () =>
     flowWithStartMeta({
-      packageName: "@cinatra-ai/author-agent",
+      packageName: "@example/flow-author-agent",
       packageVersion: "0.1.1",
       inputs: [
         { title: "agent_run_id", type: "string" },
@@ -1189,7 +1189,7 @@ describe("OAS-RUNTIME-014 — a hidden input nothing can supply (cinatra#3003)",
     expect(found[0].message).toContain("packageSlug");
     // The message must name the agent as vendor/package@version so an operator
     // reading a failed gate knows which package to fix.
-    expect(found[0].message).toContain("@cinatra-ai/author-agent@0.1.1");
+    expect(found[0].message).toContain("@example/flow-author-agent@0.1.1");
     expect(found[0].location).toContain("packageSlug");
   });
 
@@ -1201,10 +1201,9 @@ describe("OAS-RUNTIME-014 — a hidden input nothing can supply (cinatra#3003)",
   });
 
   it("passes the sibling runtime agents' shape (every hidden input defaulted)", () => {
-    // @cinatra-ai/planner-agent, code-reviewer-agent and security-reviewer-agent
-    // all ship exactly this: oasJson required, the three hidden inputs defaulted.
+    // The planner and the two reviewer agents all ship exactly this: oasJson required, the three hidden inputs defaulted.
     const oas = flowWithStartMeta({
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       packageVersion: "0.1.1",
       inputs: [
         { title: "agent_run_id", type: "string", default: "" },
@@ -1220,7 +1219,7 @@ describe("OAS-RUNTIME-014 — a hidden input nothing can supply (cinatra#3003)",
 
   it("passes the author agent's FIXED shape (0.1.2 — hidden inputs defaulted)", () => {
     const oas = flowWithStartMeta({
-      packageName: "@cinatra-ai/author-agent",
+      packageName: "@example/flow-author-agent",
       packageVersion: "0.1.2",
       inputs: [
         { title: "agent_run_id", type: "string", default: "" },
@@ -1784,26 +1783,19 @@ describe("visible_input_setup_omission — visible inputs omitted from setup", (
     ], required: ["required"], hidden: ["hidden"] })).toEqual([]);
   });
 
-  it("stays within the historical thirteen-pair install ceiling", async () => {
-    const { VISIBLE_UNDEFAULTED_INPUT_BASELINE } = await import("../../../../scripts/extensions/platform-supplied-flow-inputs.mjs");
-    const ceiling: Record<string, string[]> = {
-      "@cinatra-ai/drupal-agent": ["instanceId", "nodeId", "nodeBundle", "nodeStatus", "instructions"],
-      "@cinatra-ai/wordpress-agent": ["instanceId", "postId", "postType", "postStatus", "instructions"],
-      "@cinatra-ai/project-manager-agent": ["as_of", "configured_provider_id", "project_id"],
-    };
-    expect(VISIBLE_UNDEFAULTED_INPUT_BASELINE).toBeDefined();
-    for (const [pkg, titles] of Object.entries(VISIBLE_UNDEFAULTED_INPUT_BASELINE ?? {})) {
-      expect(ceiling).toHaveProperty(pkg);
-      for (const title of titles) {
-        expect(ceiling[pkg]).toContain(title);
-        expect(scan({ packageName: pkg, inputs: [{ title, type: "string" }] })).toEqual([]);
-      }
-      expect(scan({ packageName: pkg, inputs: [{ title: "new_input", type: "string" }] })).toHaveLength(1);
+  // red-first-expect: agent-flow-inputs.mjs
+  it("gives the finding of the shared extension check, whatever the package is called", async () => {
+    const { visibleInputFindings } = await import("../../../extensions/check/src/agent-flow-inputs.mjs");
+    const document = flowWithStartMeta({ inputs: [{ title: "brief", type: "string" }] });
+    for (const name of ["@example-org/first-agent", "@other-org/second-agent", "constructor"]) {
+      const findings = scanOasForVisibleInputContractFindings(document, name);
+      expect(findings).toHaveLength(1);
+      expect(findings).toEqual(visibleInputFindings(document, name));
+      expect(findings[0].message.startsWith(`${name}: `)).toBe(true);
     }
-    expect(scan({ packageName: "@other/wordpress-agent", inputs: [{ title: "postId", type: "string" }] })).toHaveLength(1);
   });
 
-  it("does not extend the install baseline to the scrubbed token or hidden exemptions", () => {
+  it("lets neither the scrubbed token nor the hidden exemptions pass", () => {
     expect(scan({ inputs: [{ title: "__cinatra_run_token__", type: "string" }] })).toHaveLength(1);
     expect(scan({ packageName: "@cinatra-ai/email-drafting-agent", inputs: [{ title: "campaignId", type: "string" }] })).toHaveLength(1);
   });

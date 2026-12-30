@@ -65,11 +65,14 @@ import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   loadLiveRules,
-  CTX_NON_PORT_KEYS,
   NODE_FS_ALLOWLIST,
   PROCESS_ENV_ALLOWLIST,
-  PRIVATE_ORG_REPO_SLUGS,
-  INTERNAL_HOSTNAME_PATTERNS,
+  checkPacklist,
+  checkHygiene,
+  applyConnectorKnownFindingsFloor as applyFloor,
+  staleKnownFinding,
+  partitionAgainstBaseline,
+  findingKey,
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_OBJECT_WRITE_FLOOR,
   OBJECTS_INTEGRATION_ROAD,
@@ -85,8 +88,11 @@ import {
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
+  connectorWorkFindings,
+  declaredServerEntry,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
+  agentFlowFindings,
   AGENT_DEFINITION_PATHS,
   checkMoreRoleRules,
   sharingPanelsImportFindings,
@@ -94,20 +100,23 @@ import {
   checkManifestShape,
   hostPeerValueImportFindings,
   readmeFindings,
+  sdkCopyFindings,
   ScannerError,
   SOURCE_EXTENSIONS,
-  candidateFile,
-  isFileAt,
+  folderTree,
   isInScope,
   resolvePacklist,
   checkManifest,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
+import { manifestValueFindings } from "../../packages/extensions/check/src/manifest-values.mjs";
+import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
+import { contextPortFindings, fsAndEnvFindings, importFindings } from "../../packages/extensions/check/src/source-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
 // exported before.
-export { checkConnectorManifestBorder };
+export { checkConnectorManifestBorder, findingKey };
 
 export const CONFORMANCE_GATE_VERSION = "0.1.0";
 
@@ -161,9 +170,10 @@ const isSourceFile = (rel) => SOURCE_EXTENSIONS.some((ext) => rel.endsWith(ext))
  * no tree entry) and a folder named `node_modules` (what an install puts into
  * a checkout; a committed `node_modules` folder, which core would read, is a
  * stated limit). A link (file or folder) is not followed, as core reads no
- * link entry.
+ * link entry. With `nested`, only the `node_modules` beside package.json is left
+ * out: the folders of an agent are read with a `node_modules` in them.
  */
-function uiImportFiles(root) {
+function uiImportFiles(root, { nested = false } = {}) {
   const out = [];
   (function recurse(dir, prefix) {
     let entries;
@@ -174,7 +184,7 @@ function uiImportFiles(root) {
     }
     for (const e of entries) {
       if (e.isDirectory()) {
-        if (e.name === ".git" || e.name === "node_modules") continue;
+        if (e.name === ".git" || (e.name === "node_modules" && !(nested && prefix))) continue;
         recurse(join(dir, e.name), `${prefix}${e.name}/`);
       } else if (e.isFile()) {
         out.push(`${prefix}${e.name}`);
@@ -251,350 +261,6 @@ function readPackageJson(pkgDir) {
   } catch {
     return null;
   }
-}
-
-// ---------------------------------------------------------------------------
-// 1. Imports — only public SDK entrypoints, no core-internal/deep-dist/
-//    undeclared-peer imports.
-// ---------------------------------------------------------------------------
-
-// Deliberately NARROW, real-import-syntax-anchored patterns — a loose
-// "from" + quoted-string scan false-matched arbitrary prose ("derived from
-// 'x'", a redacted "all fields stripped" placeholder, etc.) during this
-// checker's own fleet spot-check. Each pattern anchors on the actual
-// import/require/export keyword so it cannot cross a statement boundary:
-//   - static import with bindings: `import {a, b as c} from "x"` / `import *
-//     as ns from "x"` / `import type T from "x"` (bindings restricted to
-//     identifier/comma/space/braces/asterisk/"as"/"type" characters only)
-//   - bare side-effect import: `import "x"`
-//   - re-export: `export {a} from "x"` / `export * from "x"`
-//   - `require("x")`
-//   - dynamic `import("x")`
-const IMPORT_PATTERNS = [
-  /\bimport\s+(?:type\s+)?[\w*\s{},]+\s+from\s+["']([^"']+)["']/g,
-  /\bimport\s+["']([^"']+)["']/g,
-  /\bexport\s+(?:type\s+)?[\w*\s{},]*\s*from\s+["']([^"']+)["']/g,
-  /\brequire\(\s*["']([^"']+)["']\s*\)/g,
-  /\bimport\(\s*["']([^"']+)["']\s*\)/g,
-];
-
-function extractImportSpecifiers(fileText) {
-  const specs = [];
-  for (const re of IMPORT_PATTERNS) {
-    for (const m of fileText.matchAll(re)) specs.push(m[1]);
-  }
-  return specs;
-}
-
-function subpathFor(specifier, pkgName) {
-  if (specifier === pkgName) return ".";
-  const prefix = `${pkgName}/`;
-  return specifier.startsWith(prefix) ? `./${specifier.slice(prefix.length)}` : null;
-}
-
-function checkImports(pkgDir, pkg, rules, relFiles) {
-  const findings = [];
-  const ownName = pkg.name;
-
-  for (const rel of relFiles) {
-    const text = stripComments(readFileSync(join(pkgDir, rel), "utf8"));
-    for (const spec of extractImportSpecifiers(text)) {
-      if (spec.startsWith(".") || spec.startsWith("/")) continue; // relative/own-tree
-      if (spec.startsWith("node:")) continue; // node builtins handled by the fs-ban rule
-      if (spec === "@/" || spec.startsWith("@/")) {
-        findings.push({
-          rule: "imports.core-internal",
-          file: rel,
-          detail: `imports core-internal path "${spec}" — extensions may only reach the host through register(ctx) ports.`,
-        });
-        continue;
-      }
-      if (/(^|\/)dist\//.test(spec)) {
-        findings.push({
-          rule: "imports.deep-dist",
-          file: rel,
-          detail: `imports a deep "dist/" path ("${spec}") — only a package's declared subpath exports are a stable contract.`,
-        });
-        continue;
-      }
-      if (spec.startsWith("@cinatra-ai/")) {
-        if (spec === ownName || spec.startsWith(`${ownName}/`)) continue; // own package, fine
-        if (spec.startsWith("@cinatra-ai/sdk-extensions")) {
-          const sub = subpathFor(spec, "@cinatra-ai/sdk-extensions");
-          if (sub === null || !rules.sdkExtensionsExports.includes(sub)) {
-            findings.push({
-              rule: "imports.undeclared-sdk-subpath",
-              file: rel,
-              detail: `imports "${spec}" — not one of @cinatra-ai/sdk-extensions's declared exports (${rules.sdkExtensionsExports.join(", ")}).`,
-            });
-          }
-          continue;
-        }
-        if (spec.startsWith("@cinatra-ai/sdk-ui")) {
-          const sub = subpathFor(spec, "@cinatra-ai/sdk-ui");
-          if (sub === null || !rules.sdkUiExports.includes(sub)) {
-            findings.push({
-              rule: "imports.undeclared-sdk-subpath",
-              file: rel,
-              detail: `imports "${spec}" — not one of @cinatra-ai/sdk-ui's declared exports (${rules.sdkUiExports.join(", ")}).`,
-            });
-          }
-          continue;
-        }
-        // The host-served primitives module (cinatra#3867): the specifier the
-        // SDK declares, EXACTLY — the host serves it (host-shared-primitives-
-        // contract.md); a subpath of it is no such module and is refused below.
-        if (spec === rules.hostDesignPrimitivesModule) continue;
-        // The host-served read-only dashboard composition (cinatra#3092,
-        // cinatra#3828): the SDK's specifier EXACTLY, as the inventory admits
-        // it; its base package and every other subpath are refused below.
-        if (spec === rules.hostDashboardCompositionModule) continue;
-        // Any other @cinatra-ai/* package: cross-extension or undeclared
-        // first-party coupling — the two public SDK entrypoints are the
-        // ONLY first-party code dependency an extension may have.
-        findings.push({
-          rule: "imports.non-sdk-first-party",
-          file: rel,
-          detail: `imports "${spec}" — the only first-party package(s) an extension may depend on are @cinatra-ai/sdk-extensions and @cinatra-ai/sdk-ui (and the host-served modules "${rules.hostDesignPrimitivesModule}" and "${rules.hostDashboardCompositionModule}", exactly).`,
-        });
-        continue;
-      }
-      // Any other bare npm specifier (react, zod, next, etc.) is out of
-      // #979's scope here — that's ordinary dependency hygiene (caught by
-      // npm/pnpm install itself, or knip), not the extension→host BOUNDARY
-      // this checker polices. Only @cinatra-ai/* first-party coupling,
-      // core-internal `@/`, and deep `dist/` paths are boundary concerns.
-    }
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// 3. ctx-port discipline — register(ctx) uses documented ports only.
-// ---------------------------------------------------------------------------
-
-const CTX_ACCESS_RE = /\bctx\.([A-Za-z_$][\w$]*)/g;
-
-/**
- * Resolve `cinatra.serverEntry` (an exports-map key, e.g. "./register") to
- * the on-disk file it points at, the same resolution
- * `runtime-loader.resolveDeclaredServerEntry` performs host-side. Returns
- * null when it can't be resolved (reported as a separate, distinct finding
- * by the caller — a dangling serverEntry is itself a real problem, but not
- * this check's job to report twice).
- */
-function resolveServerEntryFile(pkgDir, pkg) {
-  const entry = pkg?.cinatra?.serverEntry;
-  if (typeof entry !== "string") return null;
-  const target = pkg.exports?.[entry];
-  if (typeof target === "string") {
-    const rel = target.replace(/^\.\//, "");
-    return isFileAt(pkgDir, rel) ? rel : candidateFile(pkgDir, rel.replace(/\.[^./]+$/, ""));
-  }
-  // `target` can also be a CONDITIONAL exports subtree ({types, default, ...})
-  // rather than a bare string — resolveDeclaredServerEntry's host-side
-  // authority handles the full conditions algorithm; this is a lighter mirror
-  // that just takes the conditional entry's "default" (or first string value)
-  // as the best-effort target.
-  if (target && typeof target === "object") {
-    const candidate = target.default ?? Object.values(target).find((v) => typeof v === "string");
-    if (typeof candidate === "string") {
-      const rel = candidate.replace(/^\.\//, "");
-      if (isFileAt(pkgDir, rel)) return rel;
-    }
-  }
-  // Literal-fallback: `serverEntry` not found in (or package has no)
-  // `exports` — treat it as a direct relative path (with a source extension
-  // guessed), the same fallback the host's `resolveDeclaredServerEntry`
-  // applies when an extension omits an exports map entirely.
-  const literal = entry.replace(/^\.\//, "");
-  return candidateFile(pkgDir, literal);
-}
-
-/**
- * ctx-port discipline: register(ctx)/bootstrap(ctx)/destroy(ctx) may only
- * use documented `ExtensionHostContext` ports. SCOPE, deliberately narrow: a
- * static regex scan of ONLY the resolved `cinatra.serverEntry` module (the
- * one file the SDK ABI guarantees receives `ExtensionHostContext` — see
- * `register.ts`'s `ExtensionServerEntry`). Any other `ctx`-named parameter
- * elsewhere in the package (a webhook handler's `WebhookContext`, a devSetup
- * hook's own ctx shape, an MCP tool handler's ctx) is a DIFFERENT type this
- * check must not confuse with the host port surface — scanning the whole
- * source tree for a bare `ctx.` produced exactly that false-positive class
- * during this checker's own fleet spot-check. This is a heuristic, not a
- * type-aware call-graph analysis: a ctx-taking helper imported into
- * serverEntry and called with a RENAMED ctx parameter is not followed. It
- * DOES follow one level of local relative RE-EXPORT from the entry file
- * (`export {bootstrap} from "./bootstrap"` / `export * from "./lifecycle"`)
- * — the `register`/`bootstrap`/`destroy` ABI hooks are commonly split across
- * sibling files and re-exported from the declared serverEntry, and missing
- * that entirely would be a material blind spot on exactly the lifecycle
- * hooks this check exists for.
- */
-const LOCAL_REEXPORT_RE = /\bexport\s+(?:\*|\{[^}]*\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
-
-function checkCtxPorts(pkgDir, rules, pkg) {
-  const findings = [];
-  const entryFile = resolveServerEntryFile(pkgDir, pkg);
-  if (!entryFile) return findings;
-
-  const filesToScan = [entryFile];
-  const entryText = stripComments(readFileSync(join(pkgDir, entryFile), "utf8"));
-  for (const m of entryText.matchAll(LOCAL_REEXPORT_RE)) {
-    const resolved = candidateFile(pkgDir, join(dirname(entryFile), m[1]).replace(/\.[^./]+$/, ""));
-    if (resolved && !filesToScan.includes(resolved)) filesToScan.push(resolved);
-  }
-
-  const seen = new Set();
-  for (const file of filesToScan) {
-    const text = file === entryFile ? entryText : stripComments(readFileSync(join(pkgDir, file), "utf8"));
-    for (const m of text.matchAll(CTX_ACCESS_RE)) {
-      const name = m[1];
-      if (rules.hostPortNames.has(name) || CTX_NON_PORT_KEYS.has(name)) continue;
-      const key = `${file}:${name}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      findings.push({
-        rule: "ctx-ports.undocumented-access",
-        file,
-        detail: `ctx.${name} is not one of the documented host ports (${[...rules.hostPortNames].join(", ")}) — register(ctx) may only use documented ports.`,
-      });
-    }
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// 4. Packaging — the published tarball contains exactly the intended files.
-// ---------------------------------------------------------------------------
-
-const FORBIDDEN_PACK_PATTERNS = [
-  { re: /(^|\/)\.env(\..+)?$|\.env$/, label: "an env file" },
-  { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
-  { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
-  { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
-  { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
-  { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
-  { re: /\.log$/, label: "a log file" },
-  { re: /(^|\/)\.planning(\/|$)/, label: "a .planning working file" },
-];
-
-function checkPacklist(pkgDir, pkg) {
-  const findings = [];
-  // Shared, memoized (`resolvePacklist`) — the SAME list `checkDeclaredLogo`
-  // proves the declared logo against, so the two can never disagree about what
-  // ships. This is the sole reporter of a dry-run failure.
-  const { files, error } = resolvePacklist(pkgDir);
-  if (files === null) {
-    findings.push({
-      rule: "packlist.pack-dry-run-failed",
-      file: "package.json",
-      detail: `\`npm pack --dry-run\` failed: ${error}`,
-    });
-    return findings;
-  }
-  for (const path of files) {
-    for (const { re, label } of FORBIDDEN_PACK_PATTERNS) {
-      if (re.test(path)) {
-        findings.push({
-          rule: "packlist.forbidden-file",
-          file: path,
-          detail: `published tarball contains ${label} ("${path}") — repo-internal files must never leak into the published package.`,
-        });
-      }
-    }
-  }
-  if (!pkg.files && !existsSync(join(pkgDir, ".npmignore"))) {
-    findings.push({
-      rule: "packlist.no-files-allowlist",
-      file: "package.json",
-      severity: "advisory",
-      detail: 'no package.json "files" allowlist and no .npmignore — npm falls back to its default ignore rules, which is how a regression class (repo-internal files leaking into the package) has happened before. Declare "files" explicitly.',
-    });
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// 5. Hygiene for public repos — no private-repo / internal-hostname refs.
-// ---------------------------------------------------------------------------
-
-// A private repository's name is matched as a WHOLE name (cinatra#3867): the
-// match fails when the name goes on — a name character follows, or a dot and a
-// name character (a longer package or repository name: the name followed by
-// "-primitives" or by ".pages"). The one dotted suffix that still ends
-// the name is ".git". Everything else after it ends the name: the end of the
-// text, a slash, a quote, white space, a fragment or query mark, a closing
-// bracket, and also any other punctuation (fail closed).
-const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
-const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
-  slug,
-  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
-}));
-
-function checkHygiene(pkgDir, allRelFiles) {
-  const findings = [];
-  for (const rel of allRelFiles) {
-    let text;
-    try {
-      text = readFileSync(join(pkgDir, rel), "utf8");
-    } catch {
-      continue;
-    }
-    for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {
-      if (re.test(text)) {
-        findings.push({
-          rule: "hygiene.private-repo-reference",
-          file: rel,
-          detail: `references non-public org repo "${slug}" — a public extension repo must not name it.`,
-        });
-      }
-    }
-    for (const pattern of INTERNAL_HOSTNAME_PATTERNS) {
-      if (pattern.test(text)) {
-        findings.push({
-          rule: "hygiene.internal-hostname-reference",
-          file: rel,
-          detail: `matches internal-infra hostname pattern ${pattern} — must not appear in a public repo.`,
-        });
-      }
-    }
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// #981/#982 deny-by-default: node:fs and process.env.
-// ---------------------------------------------------------------------------
-
-// Covers static import/require AND dynamic `await import("node:fs")` — the
-// generic `checkImports` deliberately skips `node:` specifiers (this rule
-// owns them instead), so this must be the ONLY place that catches every
-// import FORM, static or dynamic.
-const FS_IMPORT_RE = /(?:from\s+|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
-
-function checkFsAndEnvBans(pkg, relFiles) {
-  const findings = [];
-  for (const rel of relFiles) {
-    const key = `${pkg.name}:${rel}`;
-    const text = stripComments(readFileSync(join(pkg.__dir, rel), "utf8"));
-    if (FS_IMPORT_RE.test(text) && !NODE_FS_ALLOWLIST.has(key)) {
-      findings.push({
-        rule: "fs-ban.direct-filesystem-access",
-        file: rel,
-        detail: 'imports "node:fs"/"fs" — extension source must not perform direct filesystem logging/IO; use ctx.logger.capture (or the relevant host port) instead (cinatra#981).',
-      });
-    }
-    if (/\bprocess\.env\b/.test(text) && !PROCESS_ENV_ALLOWLIST.has(key)) {
-      findings.push({
-        rule: "env-ban.direct-process-env-access",
-        file: rel,
-        detail: "reads process.env directly — the manifest-declared env-override mapping on the settings/secrets ports is the only channel (cinatra#982).",
-      });
-    }
-  }
-  return findings;
 }
 
 // ---------------------------------------------------------------------------
@@ -760,61 +426,8 @@ function addObjectWrites(pkg, sources, out) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// cinatra#3867 — the floor of the known older findings of connectors
-// (CONNECTOR_KNOWN_FINDINGS_FLOOR, the node:fs and process.env bans).
-//
-// TWO RUNS, TWO ANSWERS FOR A LINE WITH NO FINDING:
-//   - the SINGLE-PACKAGE run (`--package`, the reusable workflow in the
-//     connector's own repository, at a PINNED commit of the application) reads
-//     only the lines of its own package. A line of that package with no finding
-//     is a NOTE ("cured here"), never a failure: the cure's own pull request
-//     must be able to pass while the pinned list still holds the line.
-//   - the FLEET run over the materialized tree
-//     (`checkKnownFindingsFloorOverTree`, the root unit tier of the
-//     application) FAILS on such a line, and on a floored package that is not
-//     materialized: there the list's owner drops the line in the same change.
-// ---------------------------------------------------------------------------
-
-const KNOWN_FINDINGS_FLOOR_RULES = new Set(["fs-ban.direct-filesystem-access", "env-ban.direct-process-env-access"]);
-
-/**
- * Route a package's findings through the floor. Returns `{ findings, floored,
- * cured }`: `findings` are the ones the floor does not hold, `floored` the ones
- * it holds (each with its `floorKey`), `cured` one note per line of THIS
- * package that no finding matches. Lines of other packages are not read. A
- * package of any other kind than connector gets no floor.
- */
 export function applyConnectorKnownFindingsFloor(pkg, findings) {
-  const out = { findings: [], floored: [], cured: [] };
-  if (pkg?.cinatra?.kind !== "connector") {
-    out.findings = [...findings];
-    return out;
-  }
-  const seenKeys = new Set();
-  for (const f of findings) {
-    const floorKey = `${pkg.name}:${f.file}:${f.rule}`;
-    const hard = f.severity !== "advisory" && f.severity !== "info";
-    if (hard && KNOWN_FINDINGS_FLOOR_RULES.has(f.rule) && Object.prototype.hasOwnProperty.call(CONNECTOR_KNOWN_FINDINGS_FLOOR, floorKey)) {
-      seenKeys.add(floorKey);
-      out.floored.push({ ...f, floorKey, detail: `${f.detail} Floored: ${CONNECTOR_KNOWN_FINDINGS_FLOOR[floorKey]}.` });
-    } else {
-      out.findings.push(f);
-    }
-  }
-  const prefix = `${pkg.name}:`;
-  for (const key of Object.keys(CONNECTOR_KNOWN_FINDINGS_FLOOR)) {
-    if (!key.startsWith(prefix) || seenKeys.has(key)) continue;
-    const rest = key.slice(prefix.length);
-    const cut = rest.lastIndexOf(":");
-    out.cured.push({
-      rule: "floor.connector-known-finding-cured",
-      file: rest.slice(0, cut),
-      floorKey: key,
-      detail: `cured here; the application's list drops the line "${key}" at its next pin (CONNECTOR_KNOWN_FINDINGS_FLOOR only shrinks).`,
-    });
-  }
-  return out;
+  return applyFloor(pkg, findings, CONNECTOR_KNOWN_FINDINGS_FLOOR);
 }
 
 /**
@@ -838,14 +451,7 @@ export function checkKnownFindingsFloorOverTree(packageDirs, { sdkRoot = DEFAULT
       continue;
     }
     out.checked.push(pkg.name);
-    for (const note of result.notes) {
-      out.stale.push({
-        rule: "floor.connector-known-finding-stale",
-        file: note.file,
-        floorKey: note.floorKey,
-        detail: `the floor line "${note.floorKey}" matches no finding in the materialized tree — remove it from CONNECTOR_KNOWN_FINDINGS_FLOOR (the floor only shrinks).`,
-      });
-    }
+    for (const note of result.notes) out.stale.push(staleKnownFinding(note));
   }
   for (const name of floorPackages) if (!seen.has(name)) out.unmaterialized.push(name);
   return out;
@@ -902,44 +508,6 @@ function loadBaseline() {
   } catch (err) {
     return { error: `${BASELINE_REL} is not a readable list: ${err?.message ?? err}` };
   }
-}
-
-/**
- * The key of a finding in the known-findings list: `rule::file`, and
- * `rule::file::item` when the rule names the crossing inside the file
- * (cinatra#5424), so that a recorded crossing never covers another one.
- */
-export function findingKey(f) {
-  return f.item === undefined ? `${f.rule}::${f.file}` : `${f.rule}::${f.file}::${f.item}`;
-}
-
-function partitionAgainstBaseline(pkgName, findings, baseline, strict) {
-  const advisory = findings.filter((f) => f.severity === "advisory" || f.severity === "info");
-  const hard = findings.filter((f) => !advisory.includes(f));
-  const recorded = Object.prototype.hasOwnProperty.call(baseline, pkgName) ? baseline[pkgName] : {};
-  const blocking = [];
-  const known = [];
-  const matched = new Set();
-  for (const f of hard) {
-    const key = findingKey(f);
-    if (!strict && Object.prototype.hasOwnProperty.call(recorded, key)) {
-      matched.add(key);
-      known.push({ ...f, detail: `${f.detail} Recorded; removed by ${recorded[key]}.` });
-    } else {
-      blocking.push(f);
-    }
-  }
-  if (!strict) {
-    for (const key of Object.keys(recorded)) {
-      if (matched.has(key)) continue;
-      blocking.push({
-        rule: "baseline.recorded-finding-gone",
-        file: key.slice(key.indexOf("::") + 2).split("::")[0],
-        detail: `the list ${BASELINE_REL} records "${key}" (${recorded[key]}) for this package, but the package no longer has that finding: remove the entry from the list (the list only shrinks).`,
-      });
-    }
-  }
-  return { blocking, known, advisory };
 }
 
 /** The entries of `head` the `base` list does not hold, as `<pkg>: <key>` lines. */
@@ -1249,7 +817,7 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
  * lacks it fails closed.
  */
 export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, env = process.env, headList } = {}) {
-  const { compareFloorWithBase, readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
+  const { compareFloorWithBase, introducesList, readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
   const gate = "extension-conformance-gate";
   const result = compareFloorWithBase({
     gate,
@@ -1284,12 +852,8 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
     }
     result.lines.push(...notices);
   }
-  if (result.status === "unreadable" && result.ref && !readFileAtBase(repoRoot, result.ref, BASELINE_REL).ok) {
-    const scriptAtBase = readFileAtBase(repoRoot, result.ref, SCRIPT_REL);
-    const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(BASELINE_REL) : /is not on the base/.test(scriptAtBase.reason);
-    if (introducing) {
-      return { ok: true, lines: [`[${gate}] the base "${result.ref}" holds neither the list ${BASELINE_REL} nor a script that names it: the introducing change; nothing to compare.`] };
-    }
+  if (result.status === "unreadable" && result.ref && introducesList(repoRoot, result.ref, { list: BASELINE_REL, script: SCRIPT_REL, unnamed: true })) {
+    return { ok: true, lines: [`[${gate}] the base "${result.ref}" holds neither the list ${BASELINE_REL} nor a script that names it: the introducing change; nothing to compare.`] };
   }
   return result;
 }
@@ -1325,34 +889,52 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   if (!pkg) {
     return { infra: true, message: `unreadable/missing package.json under ${packageDir}` };
   }
-  pkg.__dir = packageDir;
   const allFiles = walkAllFiles(packageDir).map((f) => relative(packageDir, f));
-  // Every check below runs over the PUBLISHED-PACKAGE scope (package.json
+  // The import and other source rules run over the PUBLISHED-PACKAGE scope (package.json
   // `files`, or src/+cinatra/ by default) — a repo's dev-only tooling
   // (eslint.config.mjs, tools/, root-level test configs) is real content but
   // outside the extension→host boundary this gate polices. See `isInScope`.
   const inScope = scopedFiles(allFiles, pkg);
   const inScopeSource = inScope.filter(isSourceFile);
-  // Hygiene additionally covers the always-published root README/LICENSE
-  // even when a narrow `files` allowlist would otherwise exclude them.
-  const hygieneScope = [...new Set([...inScope, "README.md", "package.json"].filter((f) => existsSync(join(packageDir, f))))];
+  // cinatra#7012: the private name and internal host rules read the files npm publishes,
+  // whatever their ending. A file with a zero byte is not read as text. Without npm's
+  // list they read nothing, and `checkPacklist` fails the package.
+  // npm's list for this run: made once, here, and handed on. The next run makes its own.
+  const packlist = resolvePacklist(packageDir);
+  const publishedTexts = new Map();
+  for (const rel of packlist.files ?? []) {
+    const bytes = readFileSync(join(packageDir, rel));
+    if (!bytes.includes(0)) publishedTexts.set(rel, bytes.toString("utf8"));
+  }
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.
   let regularFiles;
+  let namedFiles;
   try {
     regularFiles = uiImportFiles(packageDir);
+    namedFiles = uiImportFiles(packageDir, { nested: true });
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
   }
 
+  // The text of a file without its comments, as the rules over the source text read it.
+  const readCode = (rel) => stripComments(readFileSync(join(packageDir, rel), "utf8"));
+
   const findings = [
-    ...checkImports(packageDir, pkg, rules, inScopeSource),
-    ...checkManifest(packageDir, pkg, rules),
-    ...checkCtxPorts(packageDir, rules, pkg),
-    ...checkPacklist(packageDir, pkg),
-    ...checkHygiene(packageDir, hygieneScope),
-    ...checkFsAndEnvBans(pkg, inScopeSource),
+    // cinatra#7010: a file whose path differs from an expected one only in capitals,
+    // among the regular files of the tree and among the published ones. Where npm
+    // gives no list, every file counts as published, as at install.
+    ...fileNameCaseFindings(pkg, namedFiles, {
+      published: packlist.files ?? namedFiles,
+      readme: true,
+    }),
+    ...importFindings(pkg, inScopeSource, readCode, rules),
+    ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
+    ...contextPortFindings(folderTree(packageDir, packlist), pkg, readCode, rules),
+    ...checkPacklist(pkg, packlist, () => existsSync(join(packageDir, ".npmignore"))),
+    ...checkHygiene((rel) => publishedTexts.get(rel), [...publishedTexts.keys()]),
+    ...fsAndEnvFindings(pkg, inScopeSource, readCode, { fs: NODE_FS_ALLOWLIST, env: PROCESS_ENV_ALLOWLIST }),
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // files (`setupPageRuleFiles`): every regular file of the tree, as core
     // reads every file of the pinned commit, and every published regular file
@@ -1364,7 +946,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       setupPageRuleFiles(
         packageDir,
         regularFiles,
-        (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+        (packlist.files ?? inScope).filter((rel) => {
           try {
             return lstatSync(join(packageDir, rel)).isFile();
           } catch {
@@ -1394,15 +976,26 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
+    const published = packlist.files ?? inScope;
+    const packed = new Set(published);
+    const serverEntry = declaredServerEntry(pkg)?.rel;
+    const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel) || rel === serverEntry);
+    findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
+    // The third list is the one of the UI dependency rule, so both say the same of a package.
+    findings.push(...sdkCopyFindings(pkg, published, regularFiles));
+    // cinatra#7704: what package.json and cinatra/config.json say alone.
+    findings.push(...manifestValueFindings(pkg, readText, rules));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
     findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
-    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, resolvePacklist(packageDir).files ?? inScope)));
+    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
+    // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
+    findings.push(...agentFlowFindings(pkg, regularFiles, readText, rules));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
@@ -1433,7 +1026,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // cinatra#3828: a test passes its own list; the command line reads the file.
   const loaded = givenBaseline ? { baseline: givenBaseline } : loadBaseline();
   if (loaded.error) return { infra: true, message: loaded.error };
-  const { blocking, known, advisory } = partitionAgainstBaseline(pkg.name, olderFloor.findings, loaded.baseline, strict);
+  const { blocking, known, advisory } = partitionAgainstBaseline(pkg.name, olderFloor.findings, loaded.baseline, strict, BASELINE_REL);
   for (const f of border.floored) (strict ? blocking : known).push({ rule: f.rule, file: f.file, detail: f.detail });
   for (const f of olderFloor.floored) (strict ? blocking : known).push({ rule: f.rule, file: f.file, detail: f.detail });
 

@@ -6,9 +6,8 @@ export type AuditorSnapshotErrorCode =
   | "malformed_snapshot"
   | "snapshot_conflict"
   | "receipt_mint_failed"
-  /** cinatra#2570 — the run-scoped proposal WRITER is retired. Suggestions are
-   * minted gate-bound by `lifecycle-suggestion-producer-lane`; any call that
-   * still reaches the legacy writer is a resurrected path, not a data problem. */
+  /** cinatra#2570 — the run-scoped proposal WRITER is retired. Any call that
+   * still reaches it is a resurrected path, not a data problem. */
   | "legacy_writer_retired";
 
 export class AuditorSnapshotError extends Error {
