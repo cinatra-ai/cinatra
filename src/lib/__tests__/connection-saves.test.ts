@@ -397,8 +397,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     const taken: string[] = [];
     const takenTwice: string[] = [];
     for (const { key, providerConfigKey } of Object.values(system.connectorDefinitions)) {
-      for (const [screen, { scope, body }] of Object.entries(screens)) {
-        const takers: string[] = [];
+      const takers = new Set<string>();
+      for (const { scope, body } of Object.values(screens)) {
         for (const { packageName, impl } of handlers) {
           empty();
           provider = providerConfigKey;
@@ -410,11 +410,12 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
           try {
             handled = (await (impl as NangoConnectionMaterializer).materialize(asked)).handled;
           } catch {}
-          if (handled) takers.push(packageName);
+          if (handled) takers.add(packageName);
         }
-        if (takers.length > 1) takenTwice.push(`${key} (${screen}): ${takers.join(" and ")}`);
-        taken.push(...takers);
       }
+      // One handler for the key on all screens: not one for the workspace and another one for a person.
+      if (takers.size > 1) takenTwice.push(`${key}: ${[...takers].join(" and ")}`);
+      taken.push(...takers);
     }
     expect(takenTwice).toEqual([]);
     // Every handler that is there takes a key, so none was asked in vain.
