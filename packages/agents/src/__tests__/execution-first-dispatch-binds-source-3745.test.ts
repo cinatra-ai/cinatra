@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 /**
  * cinatra#3745 - the canonical first WayFlow dispatch selects the loader's
@@ -684,7 +684,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     sendTask.mockImplementationOnce(async () => failedAnswer());
     await run();
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
   });
 
   it("a final answer whose valid segment receipt could not be written records no end: its work cannot be claimed yet", async () => {
@@ -710,7 +710,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     await run();
     const answers = vi.mocked(persistSegmentReceipt).mock.results.map((r) => r.value);
     expect(await Promise.all(answers)).toEqual(["dropped"]);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
   });
 
   // red-first-pin: a send that times out records nothing: the runtime may still be executing
@@ -813,7 +813,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     await handleCompleted();
     expect(runSkillAutosaveOnRunCompletion).toHaveBeenCalledTimes(1);
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
     expect(autosaveSettled).toBe(false);
   });
 
@@ -867,9 +867,9 @@ describe("cinatra#6074 - a resume records that its leg ended only when every con
   });
 
   it("a final answer that was applied records the end of the resumed leg", async () => {
-    await resume();
+    await resume({ run: makeRun({ status: "running", resetGeneration: 2 }) });
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 8 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 8, attemptGeneration: 2 }, expect.anything());
   });
 
   it("the leg before it recorded no end: nothing is recorded", async () => {
@@ -1051,8 +1051,83 @@ describe("cinatra#6469 - an answer from before a retry", () => {
 
       expect(sendTask).toHaveBeenCalledTimes(sent);
       expect(moves().filter(([, , to]) => to === "completed")).toEqual([]);
-      expect(recordLegEnded.mock.calls).toEqual([[{ runId: RUN_ID, orgId: "org-1", leg: 7 }, { orgId: "org-1" }]]);
+      expect(recordLegEnded.mock.calls).toEqual([[{ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, { orgId: "org-1" }]]);
       sendTask.mockReset().mockImplementation(async () => { throw new Error("sent (test stop)"); });
     });
+  });
+});
+
+describe("cinatra#6469 - a pause whose answer does not name its conversation", () => {
+  type Sent = { message: { contextId: string } };
+  const moves = () => (storeMock.transitionRunStatus as unknown as { mock: { calls: unknown[][] } }).mock.calls.map(([, from, to]) => [from, to]);
+  /** The runtime's answer at a review step, signed for `signedFor` of what was sent. */
+  const pausesAtTheReview = (signedFor: (sent: Sent) => string, named?: string) => sendTask.mockImplementationOnce(async (sent) => {
+    const attestation = `g1:${createHmac("sha256", "made-up-key").update(`g1\n${signedFor(sent as Sent)}\ntask-1\nreview_notes`).digest("hex")}`;
+    return { id: "task-1", kind: "task", ...(named ? { contextId: named } : {}), status: { state: "input-required" },
+      history: [{ role: "agent", parts: [{ kind: "text", text: "Ready." }], metadata: { cinatra_gate_node: { node: "review_notes", attestation } } }] } as never;
+  });
+  const seam = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", "made-up-key");
+    bindTemplate({ ...makeTemplate(), approvalPolicy: { steps: [{ stepNumber: 1, nodeType: "input_message", requiresApproval: true,
+      hitlOwnedBy: "self", xRenderer: "@example-org/notes-agent:review", artifactReviewTargetsInput: "notes", artifactReviewGateNode: "review_notes" }] } });
+    seam.__cinatraArtifactReviewGateSeam = {
+      decideDeclaredReview: async () => ({ review: true, waived: false, reason: "declared" }),
+      emit: async () => ({ ok: true }), emitFamily: async () => ({ ok: true }), readGate: async () => null, listGates: async () => [] };
+    storeMock.selectWayflowRunStepToolPolicy.mockImplementation(async (input: { contextId: string }) => ({
+      version: 1, contextId: input.contextId, source: "{}",
+      sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64),
+    }));
+    storeMock.bindRunStepToolPolicy.mockResolvedValue(undefined);
+  });
+  afterEach(() => { delete seam.__cinatraArtifactReviewGateSeam; vi.unstubAllEnvs(); });
+
+  const sentContext = (sent: Sent) => sent.message.contextId;
+  it("a run without a conversation: the one that was made for the send counts", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    pausesAtTheReview(sentContext);
+    await run();
+    expect(storeMock.updateAgentRunA2AContextId.mock.calls.map((call: unknown[]) => call[1])).toEqual([sentContext(sendTask.mock.calls[0]![0] as Sent)]);
+    expect(moves()).toContainEqual(["running", "pending_approval"]);
+    expect(moves()).not.toContainEqual(["running", "failed"]);
+  });
+
+  // red-first-pin: a run that has a conversation: that one counts
+  it("a run that has a conversation: that one counts", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ a2aContextId: "ctx-of-the-run" }));
+    pausesAtTheReview(() => "ctx-of-the-run");
+    await run();
+    expect(sentContext(sendTask.mock.calls[0]![0] as Sent)).toBe("ctx-of-the-run");
+    expect(moves()).toContainEqual(["running", "pending_approval"]);
+    expect(moves()).not.toContainEqual(["running", "failed"]);
+  });
+
+  // red-first-pin: an answer that names its conversation: the named one counts, not the one that was sent
+  it("an answer that names its conversation: the named one counts, not the one that was sent", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    pausesAtTheReview(() => "ctx-named", "ctx-named");
+    await run();
+    expect(moves()).toContainEqual(["running", "pending_approval"]);
+    expect(moves()).not.toContainEqual(["running", "failed"]);
+  });
+
+  // red-first-pin: an answer that names another conversation than the one it is signed for fails the run
+  it("an answer that names another conversation than the one it is signed for fails the run", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    pausesAtTheReview(sentContext, "ctx-named");
+    await run();
+    expect(moves()).toContainEqual(["running", "failed"]);
+    expect(moves()).not.toContainEqual(["running", "pending_approval"]);
+  });
+
+  // red-first-pin: a pause signed for another conversation than the one that was sent fails the run
+  it("a pause signed for another conversation than the one that was sent fails the run", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    pausesAtTheReview(() => "ctx-of-another-run");
+    await run();
+    expect(moves()).toContainEqual(["running", "failed"]);
+    expect(moves()).not.toContainEqual(["running", "pending_approval"]);
   });
 });

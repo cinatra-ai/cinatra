@@ -35,7 +35,7 @@ import {
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-access-contract";
 import { readExtensionAccessPolicy, seedExtensionAccessPolicyIfAbsent } from "@cinatra-ai/extensions/permissions-store";
-import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL, readStoredConnectionRecords } from "@/lib/connection-use-gate";
+import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL, isLeftRegistration, readStoredConnectionRecords } from "@/lib/connection-use-gate";
 import {
   deleteNangoConnection,
   getNangoSystem,
@@ -74,7 +74,7 @@ export {
   requireConnectionKeyOwner,
   type ConnectionChange,
 } from "@/lib/extension-capabilities-registry";
-import { ConnectionIdentityConflictError, requireConnectionKeyOwner, savedConnectionId } from "@/lib/extension-capabilities-registry";
+import { ConnectionIdentityConflictError, requireConnectionKeyOwner } from "@/lib/extension-capabilities-registry";
 import "@/lib/register-connection-ownership-readers";
 
 
@@ -90,11 +90,7 @@ export async function findLeftRegistration(connectorKey: string, connectionId: s
   if (connectorKey === EXTERNAL_MCP_CONNECTOR_KEY) return null;
   const row = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
   if (!row) return null;
-  const stored = await readStoredConnectionRecords();
-  const records = stored && Object.hasOwn(stored, connectorKey) ? stored[connectorKey] : undefined;
-  if (!Array.isArray(records)) return null;
-  const ids = records.map(savedConnectionId);
-  return ids.every((id) => id !== undefined && id !== connectionId) ? row.id : null;
+  return isLeftRegistration(await readStoredConnectionRecords(), connectorKey, connectionId) ? row.id : null;
 }
 
 /**

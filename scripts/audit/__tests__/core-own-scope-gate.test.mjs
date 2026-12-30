@@ -225,6 +225,51 @@ describe("the uses of a constant that holds the scope", () => {
     expect(await usesOf({ ...HOLDER, "src/lib/a.ts": `${code}\n` })).toEqual(uses.map((use) => `src/lib/a.ts: ${use}`));
   });
 
+  it.each([
+    ["a module imported as a whole", 'import * as made from "@cinatra-ai/made-up";\nif (scope === made.SCOPE) go();', ["made.SCOPE"]],
+    ["its length", 'import * as made from "@/lib/scope";\nname.slice(made.SCOPE.length + 1);', ["made.SCOPE"]],
+    ["an open name", `import * as made from "./scope";\nuse(${T}\${made.SCOPE}/\${slug}${T}, made.SCOPE + "/");`, [`${T}\${made.SCOPE}/\${slug}${T}`, 'made.SCOPE + "/"']],
+    ["a constant made of it", `import * as made from "./scope";\nconst OWN = ${T}\${made.SCOPE}/${T};\nuse(OWN);`, ["OWN", `${T}\${made.SCOPE}/${T}`]],
+    ["a module kept in a constant", 'async function f() { const made = await import("@cinatra-ai/made-up"); return scope === made.SCOPE; }', ["made.SCOPE"]],
+    ["a module read where it is loaded", 'const own = (await import("@cinatra-ai/made-up")).SCOPE;', ['(await import("@cinatra-ai/made-up")).SCOPE']],
+    ["a name taken out of such a module", 'import * as made from "@cinatra-ai/made-up";\nconst { SCOPE: own } = made;\nuse(own);', ["own"]],
+    ["a full package name", `import * as made from "@cinatra-ai/made-up";\nuse(${T}\${made.SCOPE}/host${T}, made.HOST);`, []],
+    ["an outside package", 'import * as made from "elsewhere";\nuse(made.SCOPE);', []],
+    ["a module imported as a type", 'import type * as made from "@cinatra-ai/made-up";\nuse(made.SCOPE);', []],
+    ["the type of it", 'import * as made from "@cinatra-ai/made-up";\nlet own: typeof made.SCOPE;', []],
+    ["another name of the module", 'import * as made from "@cinatra-ai/made-up";\nuse(made.INNER, made.gone, made);', []],
+    ["a parameter that is spelled like the module", 'import * as made from "@cinatra-ai/made-up";\nconst f = (made) => made.SCOPE;', []],
+    ["a property of a value of the module", 'import * as made from "@cinatra-ai/made-up";\nuse(made.row.SCOPE);', []],
+  ])("reads through the module: %s", async (_what, code, uses) => {
+    expect(await usesOf({ ...HOLDER, "src/lib/a.ts": `${code}\n` })).toEqual(uses.map((use) => `src/lib/a.ts: ${use}`));
+  });
+
+  it.each([
+    ["from the other file", { "b.ts": 'export { SCOPE as OWN } from "./scope";' }],
+    ["from an import", { "b.ts": 'import { SCOPE } from "./scope";\nexport { SCOPE as OWN };' }],
+    ["from an import that has a name of its own", { "b.ts": 'import { SCOPE as mine } from "./scope";\nexport { mine as OWN };' }],
+    ["twice", { "b.ts": 'export { FIRST as OWN } from "./c";', "c.ts": 'export { SCOPE as FIRST } from "./scope";' }],
+    ["from the file that declares it", { "b.ts": 'const HELD = "@cinatra-ai";\nexport { HELD as OWN };' }],
+    ["from the file that declares it, under its own name", { "b.ts": 'const OWN = "@cinatra-ai";\nexport { OWN };' }],
+    ["not: a full package name", { "b.ts": 'export { HOST as OWN } from "./scope";' }, []],
+    ["not: a type", { "b.ts": 'export type { SCOPE as OWN } from "./scope";' }, []],
+    ["not: a name of an outside package", { "b.ts": 'export { SCOPE as OWN } from "elsewhere";' }, []],
+    ["not: another constant", { "b.ts": 'const HELD = "@acme";\nexport { HELD as OWN };' }, []],
+  ])("reads a constant that is passed on under another name, %s", async (_what, files, uses = ["src/lib/a.ts: OWN", "src/lib/a.ts: all.OWN"]) => {
+    const passed = Object.fromEntries(Object.entries(files).map(([name, text]) => [`src/lib/${name}`, `${text}\n`]));
+    expect(await usesOf({ ...HOLDER, ...passed, "src/lib/a.ts": 'import { OWN } from "./b";\nimport * as all from "./b";\nuse(OWN, all.OWN);\n' })).toEqual(uses);
+  });
+
+  it("reads a constant that is declared with one of another file as its value", async () => {
+    const files = { ...HOLDER, "src/lib/b.ts": 'import { SCOPE } from "./scope";\nexport const OWN = SCOPE;\n', "src/lib/a.ts": 'import { OWN } from "./b";\nuse(OWN);\n' };
+    expect(await usesOf(files)).toEqual(["src/lib/a.ts: OWN", "src/lib/b.ts: SCOPE"]);
+  });
+
+  it("does not follow a default export", async () => {
+    const files = { ...HOLDER, "src/lib/b.ts": 'export { SCOPE as default } from "./scope";\n', "src/lib/a.ts": 'import { default as other } from "./c";\nuse(other);\n' };
+    expect(await usesOf(files)).toEqual([]);
+  });
+
   it("reads a folder's own file that imports the file beside the folder", async () => {
     const files = { "src/lib/scope.ts": SCOPE, "src/lib/scope/index.ts": 'import { SCOPE } from "../scope";\nexport * from "../scope";\nexport const own = (one: string) => SCOPE === one;\n' };
     expect(await usesOf(files)).toEqual(["src/lib/scope/index.ts: SCOPE"]);

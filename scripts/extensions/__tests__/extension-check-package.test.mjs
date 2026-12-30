@@ -74,7 +74,7 @@ function forbiddenLoads(rel, code) {
   // `node:crypto` only for the digest of the rules.
   if (rel === join("src", "version.mjs")) allowed.add("node:crypto").add("node:util/types");
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
-  if (rel === join("src", "submission-rules.mjs")) allowed.add("node:util/types");
+  if (rel === join("src", "submission-rules.mjs")) for (const name of ["node:util/types", "@secretlint/core", "@secretlint/core/builtin"]) allowed.add(name);
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
@@ -190,9 +190,9 @@ describe("the extension check package stands alone", () => {
     expect(forbiddenLoads("src/x.mjs", code)).toEqual([]);
   });
 
-  it("pins both parsers to the exact versions core installs", () => {
+  it("pins the parsers and the detector to the exact versions core installs", () => {
     const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies });
-    expect(names.sort()).toEqual(["tar", "typescript"]);
+    expect(names.sort()).toEqual(["@secretlint/core", "tar", "typescript"]);
     for (const name of names) {
       const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", name, "package.json"), "utf8")).version;
       expect(manifest.dependencies[name]).toBe(installed);
@@ -337,6 +337,7 @@ describe("the entry checks a package that has no folder", () => {
     expect(check).toThrow("package.json is not a JSON object");
   });
 
+  // red-first-pin: checks cinatra when it is missing with and without an accepted kind
   const missing = ["manifest.missing"];
   const unknown = ["manifest.kind-missing-or-unknown"];
   const noConfig = ["manifest.connector-missing-access-config"];
@@ -349,7 +350,7 @@ describe("the entry checks a package that has no folder", () => {
     ["an object without a kind", { sdkAbiRange: "^2" }, unknown, noConfig],
     ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], noConfig],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
-    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", license: "MIT", cinatra }), "README.md": readme });
+    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);
     expect(rulesOf(checkExtensionFiles(files, { expectedKind: "connector" }))).toEqual(accepted);
   });

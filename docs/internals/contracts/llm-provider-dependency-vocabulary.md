@@ -36,9 +36,13 @@ An agent package may state its need in `package.json` too, as
 `preferredProvider` (a provider name of 1–64 characters in lowercase kebab case),
 `capabilityRequired` (`media_input`, `function_tools` or `native_mcp`), or both,
 and no other key. The shared extension check gives an advisory finding when a
-written entry has another form, whether or not the package ships a flow. It does
-not ask for the entry, does not compare it with the flow and does not ask whether
-a provider of that name exists. The flow stays the source of truth.
+written entry has another form, whether or not the package ships a flow. When it
+ships one, the check compares the entry with it and gives an advisory finding too:
+for a missing entry and for one that states other needs, with the list to write (its
+number of items alone when it is longer than 400 signs). The
+order of the items says nothing. When a need in the flow cannot be read, the check
+compares nothing; a packaging step stops on it. The check does not ask whether a provider of that name exists. The
+flow stays the source of truth.
 
 The two packaging steps of the product write the entry from the flow: one item for
 each different need at the root of the flow (`metadata.cinatra.llm`) and at its
@@ -51,7 +55,9 @@ not certain before the run then. In step data that is an object, a member name t
 template fills in can be the one of the settings: it stops the step beside settings and
 above an object. Step data that is written as a text is read only when it is JSON and has
 no sign of a template (`{{`, `{%`, `{#`) at all; any other text adds nothing to the entry
-and stops nothing. Write such data as an object, and its need is in the entry. The entry
+and stops nothing. Write such data as an object, and its need is in the entry. The shared
+extension check gives an advisory finding for each model step whose data is a text with
+such a sign (`flow.model-step-data-as-text`). The entry
 states a need: nothing in the product picks a model from it, and it is no
 dependency on a connector.
 

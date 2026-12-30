@@ -81,6 +81,33 @@ describe("what the check refuses in lifecycle code", () => {
     });
   }
 
+  it.each([
+    ["createElement of react", 'import { createElement } from "react";', "createElement"],
+    ["createElement under another name", 'import { createElement as h } from "react";', "h"],
+    ["React as the default import", 'import React from "react";', "React.createElement"],
+    ["React as a namespace", 'import * as R from "react";', "R.createElement"],
+    ["React as a named default", 'import { default as React } from "react";', "React.createElement"],
+  ])("an element made by a call of %s", (_form, source, call) => {
+    for (const tag of ["Table", "PaginatedTable", "table", "pre"]) {
+      const element = /^[a-z]/.test(tag) ? `"${tag}"` : tag;
+      const made = `${source}\nexport const C = () => [${call}(${element}, null, "x"), ${call}(Ui.${tag}), ${call}(${element} as never)];\n`;
+      expect(placesIn(made, CARD), made).toEqual([`<${tag}>`, `<${tag}>`, `<${tag}>`]);
+    }
+    expect(placesIn(`${source}\nexport const C = () => [${call}("div", null, "table"), ${call}(ItemView, { pre: "Table" }), ${call}()];\n`, CARD)).toEqual([]);
+  });
+
+  it("a call of the same name that makes no React element is not one", () => {
+    for (const source of [
+      'const t = document.createElement("table");',
+      'import React from "react";\nconst t = document.createElement("pre");',
+      'import { createElement } from "./xml";\nconst t = createElement("table");',
+      'import { useState } from "react";\nconst t = useState("table");',
+      'import React from "react";\nconst t = React.lazy(Table);',
+    ]) {
+      expect(placesIn(`${source}\n`, CARD), source).toEqual([]);
+    }
+  });
+
   const FILE = "src/lib/lifecycle/a.ts";
   const READERS = ["artifact-representation-text", "artifact-pinned-text", "artifact-content-channel", "artifact-content-substance-reader"];
   const FORMS = {

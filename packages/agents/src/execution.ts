@@ -2433,10 +2433,11 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   // still save a personal skill after this record; it is no produced work a repair claims. A throw records nothing:
   // an unrecordable hold queued a recovery that still owes the withheld write (and that recovery records nothing
   // either), and any other error leaves a write the caller's catch finishes.
-  // The write lands only while the run is still at that leg. `recordExecutionLegEnded` never throws.
+  // The write lands only while the run is still at that leg and no retry has set it back. `recordExecutionLegEnded` never throws.
   if (args.leg !== undefined && taskStateEndsExecutionLeg(args.task.status?.state)) {
     const { recordExecutionLegEnded } = await import("./run-transition");
-    await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg }, args.authority);
+    await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg,
+      attemptGeneration: args.attemptGeneration ?? args.run.resetGeneration ?? 0 }, args.authority);
   }
 }
 
@@ -5760,7 +5761,9 @@ async function runAgentBuilderExecutionJobInner(
       // fromStatus is the literal "running" — NOT run.status — because the
       // in-memory run object loaded at line 137 still has the stale "queued"
       // status (the DB row was just moved to "running" by the CAS at line 760).
-      await handleFirstDispatchTaskState({ runId, run, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
+      // `run` was read before the context above was made. The answer need not name its context (cinatra#6469): what the
+      // runtime signed at a pause is then checked against the one that was sent.
+      await handleFirstDispatchTaskState({ runId, run: { ...run, a2aContextId: dispatchContextId }, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
         attemptGeneration: run.resetGeneration ?? 0,
         reviewWaiver: { executionAttemptId: currentDispatchRun.executionAttemptId } });
     } catch (err) {

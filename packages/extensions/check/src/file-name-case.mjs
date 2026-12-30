@@ -15,7 +15,10 @@
 //   - the three setup page files (any kind but connector);
 //   - README.md and the license file `license` names, where the caller judges them;
 //   - the files `cinatra.logo` and `cinatra.serverEntry` (through `exports`) name;
-//   - SKILL.md in a folder skills/<name>/ of any package, <name> as it is spelled.
+//   - SKILL.md in a folder skills/<name>/ of any package, <name> as it is spelled;
+//   - the entry of an artifact renderer and of a registry item (an artifact) and
+//     of a chat view (any kind), with the endings and the index files the check
+//     tries for it, where none of them is there under its exact name.
 //
 // The folders, each from the package root, reported once for each spelling:
 //   - cinatra/, src/ and skills/ (an agent, or a package that holds
@@ -28,11 +31,12 @@
 // A file that has a finding of its own does not count for its folder.
 //
 // LIMITS: Capitals are the letters A to Z: a name that differs in the capital of
-// another letter is not reported. Not read: the entries for which the check tries
-// endings (an artifact renderer, a registry item, a chat view), which it refuses
-// as unresolved in other capitals; the names an import statement spells and the
-// targets of an exports key; the folder src/ of a package that is no agent; a
-// folder within a package below node_modules.
+// another letter is not reported. For a display entry only the first file is
+// reported that the check would take without regard to capitals. Not read: a name
+// in other capitals beside an entry that has a file, also where the check would
+// try it before that file; the names an import statement spells and the targets of
+// an exports key; the folder src/ of a package that is no agent; a folder within a
+// package below node_modules.
 
 import {
   AGENT_DEFINITION_PATHS,
@@ -45,7 +49,9 @@ import {
   isAgentPack,
   isRolePack,
   isTestFile,
+  isUiEntryContained,
   normalizePackagePath,
+  resolveDisplayEntry,
 } from "./conformance-rules.mjs";
 import { namedLicenseFile } from "./license-declaration.mjs";
 
@@ -75,6 +81,38 @@ function expectedFiles(pkg, present, { isPublished, readme, license }) {
   const server = pkg?.cinatra ? declaredServerEntry(pkg) : null;
   if (server?.rel) names.push([server.rel, "cinatra.serverEntry"]);
   return names;
+}
+
+/** The display entries of the manifest that the check looks up with endings, each without its "./" and with what it is. */
+function displayEntries(pkg) {
+  const values = (group) => (group !== null && typeof group === "object" ? Object.values(group) : []);
+  const { kind, artifact, views } = pkg?.cinatra ?? {};
+  const ui = kind === "artifact" ? artifact?.ui : null;
+  return [
+    ...values(ui?.renderers).map((one) => [one?.entry, "the entry of an artifact renderer"]),
+    ...values(ui?.registryItems).map((one) => [one?.entry, "the entry of a registry item"]),
+    ...values(views?.entries).map((one) => [one?.entry, "the entry of a chat view"]),
+  ].flatMap(([entry, what]) => (isUiEntryContained(entry) ? [[entry.slice(2), what]] : []));
+}
+
+/** What the lookup of a display entry asks of a package with the files `names`: is there such a file, or such a folder. */
+function lookupIn(names) {
+  const folders = new Set();
+  for (const name of names) for (let at = name.indexOf("/"); at !== -1; at = name.indexOf("/", at + 1)) folders.add(name.slice(0, at));
+  return { isFile: (rel) => names.has(rel), exists: (rel) => names.has(rel) || folders.has(rel) };
+}
+
+/** The paths that the display entries name in a package with the files `present` only when capitals are ignored. */
+function misnamedEntries(pkg, present, sameFold) {
+  const entries = displayEntries(pkg);
+  if (entries.length === 0) return [];
+  const exact = lookupIn(present);
+  const folded = lookupIn(new Set(sameFold.keys()));
+  const anyCapitals = { isFile: (rel) => folded.isFile(lower(rel)), exists: (rel) => folded.exists(lower(rel)) };
+  return entries.flatMap(([rel, what]) => {
+    const expected = resolveDisplayEntry(exact, rel) === null ? resolveDisplayEntry(anyCapitals, rel) : null;
+    return expected === null ? [] : [[expected, what]];
+  });
 }
 
 /** The folders a rule reads files by in a package with the files `present`: name, what it is, and which files count. */
@@ -121,7 +159,8 @@ export function fileNameCaseFindings(pkg, files, { published = files, readme = f
   // The files of both lists come first: a file with a finding of its own counts for its folder in neither.
   const judged = new Set();
   for (const { present, sameFold, longest, isPublished } of lists) {
-    for (const [expected, what] of expectedFiles(pkg, present, { isPublished, readme, license })) {
+    const expectedPaths = [...expectedFiles(pkg, present, { isPublished, readme, license }), ...misnamedEntries(pkg, present, sameFold)];
+    for (const [expected, what] of expectedPaths) {
       if (present.has(expected) || expected.length > longest) continue;
       for (const spelled of [...(sameFold.get(lower(expected)) ?? [])].sort()) {
         judged.add(spelled);
