@@ -141,9 +141,11 @@ function readExports(repoRoot) {
       refused.push(`${relative(repoRoot, sf.fileName).split(sep).join("/")}:${sf.getLineAndCharacterOfPosition(s.getStart()).line + 1} gives on all of ${s.moduleSpecifier.getText()}, which is no file of the package (name each export)`);
     }
   }
+  /** Whether a name is a value by its own declaration, also when a type from elsewhere shares it. */
+  const isOwnValue = (symbol) => Boolean(symbol.flags & ts.SymbolFlags.Value);
   /** Whether a name is exported with `type`, or was imported with it and is given on. */
   const isTypeOnly = (symbol) =>
-    symbol?.declarations?.some((d) => ts.isTypeOnlyImportOrExportDeclaration(d) || (ts.isExportSpecifier(d) && !d.parent.parent.moduleSpecifier && isTypeOnly(checker.getExportSpecifierLocalTargetSymbol(d)))) ?? false;
+    symbol !== undefined && !isOwnValue(symbol) && Boolean(symbol.declarations?.some((d) => ts.isTypeOnlyImportOrExportDeclaration(d) || (ts.isExportSpecifier(d) && !d.parent.parent.moduleSpecifier && isTypeOnly(checker.getExportSpecifierLocalTargetSymbol(d)))));
   /** The names a file exports otherwise than by `export type * from`, whose names TypeScript lists with the others. */
   const givenBy = (symbol, seen = new Set()) => {
     if (!symbol || seen.has(symbol)) return [];
@@ -152,7 +154,7 @@ function readExports(repoRoot) {
     return [...(symbol.exports?.keys() ?? []), ...stars.flatMap((s) => givenBy(checker.getSymbolAtLocation(s.moduleSpecifier), seen))];
   };
   const isValue = (symbol) => {
-    if (!(symbol.flags & ts.SymbolFlags.Alias)) return Boolean(symbol.flags & ts.SymbolFlags.Value);
+    if (isOwnValue(symbol) || !(symbol.flags & ts.SymbolFlags.Alias)) return isOwnValue(symbol);
     if (isTypeOnly(symbol)) return false;
     // For a name of another package, which is not looked up, TypeScript answers with a value.
     return Boolean(checker.getAliasedSymbol(symbol).flags & ts.SymbolFlags.Value);

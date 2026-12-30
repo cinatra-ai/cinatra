@@ -480,6 +480,8 @@ describe("what the client package gives core", () => {
     ["one more file, given on under one name", inIndex('export * as prices from "./price";'), "prices of ."],
     ["a file behind another file", inIndex('export * from "./more";', { ...price, "packages/marketplace-mcp-client/src/more.ts": 'export * from "./price";\n' }), "setPrice of ."],
     ["a file given on both as types and whole", inIndex('export type * from "./price";\nexport * from "./price";'), "setPrice of ."],
+    ["a constant with the name of a type that is given on", inIndex('export type { Price } from "./price";\nexport const Price = 1;'), "Price of ."],
+    ["a constant with the name of an imported type, given on in a list", inIndex('import type { Price } from "./price";\nconst Price = 1;\nexport { Price };'), "Price of ."],
     ["two files that give each other on", inIndex('export * from "./price";', { [PRICE]: 'export * from "./index";\nexport const setPrice = 1;\n' }), "setPrice of ."],
     ["a function of another package", inIndex('export { setPrice } from "prices";', {}), "setPrice of ."],
     ["one more entry of the package", { [MANIFEST]: manifest({ ".": "./src/index.ts", "./http-client": "./src/http-client.ts", "./price": "./src/price.ts" }), ...price }, "setPrice of ./price"],
