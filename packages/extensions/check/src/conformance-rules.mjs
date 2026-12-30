@@ -45,6 +45,7 @@ import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
 import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds, templateTextDataPlaces } from "./llm-requirements.mjs";
+import { PINNED_MODEL_FACTS } from "./model-provider-facts.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -2454,8 +2455,12 @@ export function connectorSkillFindings(pkg, files) {
 // The host's own two services that reach a model are MODEL_SERVICES.
 //
 // WHERE: the services are read wherever this check runs. The libraries and hosts
-// need the providers' packages, so they are read only where all connectors stand
-// together: core's tests over the pinned extensions
+// are those of the providers that core pins, and ship with the check
+// (`model-provider-facts.mjs`, written by the manifest generator from the pinned
+// packages; a test compares it with them). So a package gets the same answer on
+// the command line, in the check of a submitted package and at every
+// installation. An installed package that declares itself a provider adds
+// nothing. Core's tests also read them from the pinned providers themselves
 // (scripts/extensions/__tests__/connector-model-rule.test.mjs).
 //
 // WHICH FILES: package.json, and every code file under `src/` or that the
@@ -2464,15 +2469,16 @@ export function connectorSkillFindings(pkg, files) {
 // pattern, or no `files`, counts as everything; a `!` entry takes nothing out).
 // Not read: declaration files, `node_modules`, and tests (`*.test.*`,
 // `*.spec.*`, `__tests__/`, `tests/`, `test/`). Where all connectors
-// stand together every one of these files is parsed; in one package alone only a
-// file that spells a service. One of them that does not parse is an error.
+// stand together, or the facts are given, every one of these files is parsed;
+// without them only a file that spells a service. One of them that does not parse is an error, also at an installation.
 // WHAT IT REFUSES, compared exactly:
 //   - a library as a key of `dependencies`, `optionalDependencies` or
 //     `peerDependencies`;
 //   - a static `import` or `export ... from` of a library or a subpath of it,
 //     unless the declaration or every name in it is marked `type`;
 //   - the same loaded with `import()`, its name written as one plain string, also
-//     with brackets or a type around it (`import("x" as const)`);
+//     with brackets or a type around it (`import("x" as const)`), or with
+//     `import x = require("x")`;
 //   - an address with one of the hosts: a string that is an address as a whole,
 //     or a template that begins with one (http, https, ws, wss);
 //   - one of the hosts as the whole text of a string (`hostname: "api.example.com"`),
@@ -2485,21 +2491,25 @@ export function connectorSkillFindings(pkg, files) {
 // method or constructor without a body (an overload). So do the name of a class
 // field without a value, in quotes or in brackets, and the plain quoted value of
 // an attribute of a page element (a link).
-// `require(...)` is not read by this rule; extension packages are ES modules.
-// NEXT STAGE: a library or host that no pinned provider names; libraries and hosts in an
-// extension's own repository and at the installation; an alias in the
-// dependencies; a host with a blank in it, or put together from parts, or
-// without its scheme in other letters or with more text beside it; an address in JSON or
-// another field of the manifest; code of a bundled package, of an unpublished file
-// outside `src/` that other code loads, or of a file that `main`, `bin`, `browser`
-// or `serverEntry` names and `files` leaves out; a service id taken from a constant of the SDK.
-// LIMITS: an address that no provider writes in its own code cannot be learned (one
-// pinned provider has its address only inside its library); `import()` of a name that stands in a constant or is put together from
-// parts; in one package alone, a service spelled with an escape in its string;
-// every address in a provider's code counts as its host, also one that
-// is no model's; an address that is a setting; the model of a connected MCP
-// client; instruction text in code, which the review judges; a connector that
-// declares a model provider and is none.
+// NEXT STAGE: a load by a call of `require`, `module.require` or what
+// `createRequire` answers: no such call is read, so the rule never has to decide
+// what a name means (the dependency of such a library is refused all the same);
+// a library or host that no pinned provider names; code of a bundled
+// package, of an unpublished file outside `src/` that other code loads, or of a
+// file that `main`, `bin`, `browser` or `serverEntry` names and `files` leaves out.
+// LIMITS: nobody writes it today, 28 connectors read: a host in JSON or another
+// field of the manifest; a host with a blank in it, put together from parts, or
+// without its scheme in other letters or with more text beside it; an alias in the
+// dependencies; `import()` of a name that stands in a constant or is put together from parts;
+// a service id taken from a constant of the SDK (a value import of the SDK is
+// refused on the server entry's imports).
+// Also: a provider that core does not pin teaches nothing; an address that no provider writes in its own code cannot be learned (one
+// pinned provider has its address only inside its library); in one package alone
+// without facts, a service spelled with an escape in its string; every address in
+// a provider's code counts as its host, also one that is no model's; an address
+// that is a setting; the model of a connected MCP client; instruction text in
+// code, which the review judges; a connector that declares a model provider and
+// is none.
 // ---------------------------------------------------------------------------
 
 /** The host services that reach a model: ask it, and hand it skills. */
@@ -2522,10 +2532,19 @@ function addressHostOf(text) {
   return /^(?:https?|wss?):\/\/\S+$/i.test(text) && URL.canParse(text) ? new URL(text).hostname : undefined;
 }
 
-/** What the code file `rel` uses: `modules` it imports as a value or loads with `import()`, `hosts` of its addresses, `texts` it writes as a string of their own, `services` of the host that reach a model. */
+function hasTypeScriptParser() {
+  try {
+    loadTypeScriptParser();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What the code file `rel` uses, each with the line it first stands on: `modules` it imports as a value or loads with `import()`, `hosts` of its addresses, `texts` it writes as a string of their own, `services` of the host that reach a model. */
 function modelUses(rel, text) {
   const ts = loadTypeScriptParser();
-  const uses = { modules: new Set(), hosts: new Set(), texts: new Set(), services: new Set() };
+  const uses = { modules: new Map(), hosts: new Map(), texts: new Map(), services: new Map() };
   const typesOnly = (node) => {
     const clause = ts.isImportDeclaration(node) ? node.importClause : node;
     if (!clause) return false;
@@ -2549,8 +2568,13 @@ function modelUses(rel, text) {
     while (ts.isParenthesizedExpression(name) || ts.isAsExpression(name) || ts.isTypeAssertionExpression(name) || ts.isSatisfiesExpression(name) || ts.isNonNullExpression(name)) name = name.expression;
     return ts.isStringLiteralLike(name);
   };
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const note = (map, key, node) => {
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    if (!(map.get(key) <= line)) map.set(key, line);
+  };
   // A list of its own, no recursion: a packed file joins thousands of calls in one expression, each one level deeper.
-  const open = [parseCodeFile(ts, rel, text, rel)];
+  const open = [sf];
   const add = (node) => void open.push(node);
   while (open.length > 0) {
     const node = open.pop();
@@ -2561,16 +2585,17 @@ function modelUses(rel, text) {
     }
     if (node.parent && isEmptyFieldName(node)) continue;
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) continue;
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) uses.modules.add(node.moduleSpecifier.text);
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) note(uses.modules, node.moduleSpecifier.text, node);
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) note(uses.modules, node.moduleReference.expression.text, node);
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const name = unwrapped(ts, node.arguments[0]);
-      if (name && ts.isStringLiteralLike(name)) uses.modules.add(name.text);
+      if (name && ts.isStringLiteralLike(name)) note(uses.modules, name.text, node);
     }
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
       const host = addressHostOf(node.text);
-      if (host) uses.hosts.add(host);
-      if (ts.isStringLiteralLike(node)) uses.texts.add(node.text);
-      if (ts.isStringLiteralLike(node) && MODEL_SERVICES.includes(node.text)) uses.services.add(node.text);
+      if (host) note(uses.hosts, host, node);
+      if (ts.isStringLiteralLike(node)) note(uses.texts, node.text, node);
+      if (ts.isStringLiteralLike(node) && MODEL_SERVICES.includes(node.text)) note(uses.services, node.text, node);
     }
     ts.forEachChild(node, add);
   }
@@ -2582,36 +2607,57 @@ export function modelFactsOf(pkg, files, readText) {
   if (!declaresModelProvider(pkg)) return NO_MODEL_FACTS;
   const declared = pkg.cinatra.serverExternalPackages;
   const dependsOn = (name) => MODEL_DEPENDENCY_FIELDS.some((field) => isPlainObject(pkg[field]) && hasOwn(pkg[field], name));
-  const hosts = modelRuleFiles(pkg, files).flatMap((rel) => [...modelUses(rel, readText(rel)).hosts]);
+  const hosts = modelRuleFiles(pkg, files).flatMap((rel) => [...modelUses(rel, readText(rel)).hosts.keys()]);
   const libraries = Array.isArray(declared) ? declared.map(textOrEmpty).filter((name) => name !== "" && dependsOn(name)) : [];
   return { libraries, hosts: [...new Set(hosts)].sort() };
 }
 
-/** RULE: a connector that declares no model provider asks no model. `facts` are given, also empty ones, when all connectors stand together; without them one package is read alone, and only for the host's services. */
+/** The line of `package.json` on which `name` stands as a key of `field`. */
+function manifestKeyLine(text, field, name) {
+  const lines = text.split("\n");
+  const keyOf = (key) => new RegExp(`${JSON.stringify(key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:`);
+  // The field of the top object stands at the indentation of the first key; one of the same name below it stands deeper.
+  const top = new RegExp(`^${/\n([ \t]*)"/.exec(text)?.[1] ?? ""}${keyOf(field).source}`);
+  const from = Math.max(0, lines.findIndex((line) => top.test(line)));
+  const at = lines.findIndex((line, i) => i >= from && keyOf(name).test(line));
+  return (at < 0 ? from : at) + 1;
+}
+
+/** RULE: a connector that declares no model provider asks no model. `facts` are given, also empty ones, when the providers' names are at hand; without them one package is read alone, and only for the host's services. */
 export function connectorModelFindings(pkg, files, readText, facts) {
   if (kindOf(pkg) !== CONNECTOR_KIND || declaresModelProvider(pkg)) return [];
-  const refused = (file, what, item) =>
-    finding(MORE_ROLE_RULES.connectorModel, file, `this connector ${what}, with which a model is asked. Work that needs a model is done by an agent with a skill; only a connector that declares cinatra.llmProvider is the connection to one.`, item);
+  const refused = (file, line, what, item) =>
+    finding(MORE_ROLE_RULES.connectorModel, file, `line ${line}: this connector ${what}, with which a model is asked. If this connector is the connection to a model, declare cinatra.llmProvider; otherwise take it out and let an agent with a skill do the work.`, item);
   const together = facts !== undefined;
   const { libraries, hosts } = facts ?? NO_MODEL_FACTS;
   const found = [];
   for (const field of MODEL_DEPENDENCY_FIELDS) {
     for (const name of isPlainObject(pkg[field]) ? Object.keys(pkg[field]) : []) {
-      if (libraries.includes(name)) found.push(refused("package.json", `declares the library ${name} in ${field}`, `${field} ${name}`));
+      if (libraries.includes(name)) found.push(refused("package.json", manifestKeyLine(readText("package.json"), field, name), `declares the library ${name} in ${field}`, `${field} ${name}`));
     }
   }
   // Beside the others every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
   const mayUse = (text) => together || MODEL_SERVICES.some((id) => text.includes(id));
+  // A run without the parser package passes only a file that writes none of the names, and no escape that could hide one.
+  const writesNone = (text) => {
+    const lower = text.toLowerCase();
+    return !text.includes("\\") && !MODEL_SERVICES.some((id) => text.includes(id)) && !libraries.some((name) => text.includes(name)) && !hosts.some((host) => lower.includes(host));
+  };
   for (const rel of modelRuleFiles(pkg, files)) {
     const text = readText(rel);
-    if (!mayUse(text)) continue;
+    if (!mayUse(text) || (writesNone(text) && !hasTypeScriptParser())) continue;
     const uses = modelUses(rel, text);
-    const items = [
-      ...libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
-      ...hosts.filter((host) => uses.hosts.has(host) || (host.includes(".") && !/^[\d.]+$/.test(host) && uses.texts.has(host))).map((host) => `host ${host}`),
-      ...[...uses.services].map((id) => `service ${id}`),
-    ];
-    for (const item of items.sort()) found.push(refused(rel, `uses the ${item}`, item));
+    const items = [];
+    for (const name of libraries) {
+      const lines = [...uses.modules].filter(([spec]) => spec === name || spec.startsWith(`${name}/`)).map(([, line]) => line);
+      if (lines.length) items.push([`library ${name}`, Math.min(...lines)]);
+    }
+    for (const host of hosts) {
+      const lines = [uses.hosts.get(host), host.includes(".") && !/^[\d.]+$/.test(host) ? uses.texts.get(host) : undefined].filter((line) => line !== undefined);
+      if (lines.length) items.push([`host ${host}`, Math.min(...lines)]);
+    }
+    for (const [id, line] of uses.services) items.push([`service ${id}`, line]);
+    for (const [item, line] of items.sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))) found.push(refused(rel, line, `uses the ${item}`, item));
   }
   return found;
 }
@@ -2650,7 +2696,7 @@ export function screenFileFindings(pkg, files) {
 
 /** The five rules, the two connector rules and the assistant rule over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText, PINNED_MODEL_FACTS), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
 }
 
 // ---------------------------------------------------------------------------

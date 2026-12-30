@@ -2393,20 +2393,22 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
 
 // cinatra#5331: the UI imports role rule needs the TypeScript parser. Both
 // workflows that run the checker install it at the version core's own install
-// resolves; without it an agent, a skill or a workflow fails closed (exit 2)
-// and a connector never loads it.
+// resolves; without it an agent, a skill or a workflow fails closed (exit 2),
+// and a connector does so only for a file that writes a name of a model
+// provider, a model service or an escape (cinatra#7999).
 describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   const SCREEN = 'import React from "react";\nexport const V = () => <div />;\n';
-  const fixture = (kind) =>
+  const fixture = (kind, more = {}) =>
     writeFixture({
       "package.json": JSON.stringify({ name: `@example-org/made-up-${kind}`, version: "0.0.1", license: "Apache-2.0", files: ["src"], cinatra: { kind, apiVersion: "cinatra.ai/v1", dependencies: [] } }),
       "README.md": FIXTURE_README,
       "src/view.tsx": SCREEN,
+      ...more,
     });
-  const sparseRun = (kind, withParser) => {
+  const sparseRun = (kind, withParser, more) => {
     const sdkRoot = realpathSync(sdkRootFrom());
     if (withParser) installParser(sdkRoot);
-    const pkgDir = fixture(kind);
+    const pkgDir = fixture(kind, more);
     try {
       return runSparse(sdkRoot, pkgDir);
     } finally {
@@ -2429,6 +2431,21 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   it("a connector runs without the parser package", () => {
     const run = sparseRun("connector", false);
     expect(run.status, run.stderr).not.toBe(2);
+  });
+  // Read inside the test: the list is new with this rule, and the file's other tests run without it.
+  const pinnedFacts = async () => (await import("../../../packages/extensions/check/src/model-provider-facts.mjs")).PINNED_MODEL_FACTS;
+  const expectClosed = (code) => {
+    const run = sparseRun("connector", false, { "src/ask.ts": code });
+    expect(run.status, run.stderr).toBe(2);
+    expect(run.stderr).toMatch(/cannot load the TypeScript parser/);
+  };
+  it("a connector that writes a library of a pinned model provider fails closed with exit 2 without the parser package", async () => {
+    // red-first-expect: Cannot find module
+    expectClosed(`import Client from ${JSON.stringify((await pinnedFacts()).libraries[0])};\nexport default Client;\n`);
+  });
+  it("a connector that writes a host of a pinned model provider fails closed with exit 2 without the parser package", async () => {
+    // red-first-expect: Cannot find module
+    expectClosed(`export const BASE = ${JSON.stringify(`https://${(await pinnedFacts()).hosts[0]}/v1`)};\n`);
   });
   it("both workflows install the parser next to the checker, at the version core's own install resolves", () => {
     const version = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;

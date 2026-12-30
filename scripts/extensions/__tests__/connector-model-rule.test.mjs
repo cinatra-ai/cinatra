@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { PINNED_MODEL_FACTS } from "../../../packages/extensions/check/src/model-provider-facts.mjs";
 import { pinnedPacks } from "../../audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../audit/lib/tool-names-stale-entries.mjs";
 import { optionalPackages, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
@@ -105,9 +106,12 @@ describe("a connector that uses what a declared model provider names", () => {
 
   it.each([
     ["an import", PROVIDER["src/index.ts"]],
-    ["require()", 'import { createRequire } from "node:module";\nexport const load = () => createRequire(import.meta.url)("@spark/sdk");\nexport const API = "https://api.spark.example";\n'],
-  ])("a provider that loads its library with %s is refused when it does not declare itself", (_how, code) => {
-    expect(namedBy(asPackage({ ...PROVIDER, "src/index.ts": code }))).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"], passing: [] });
+    ["import()", 'export const load = () => import("@spark/sdk");\nexport const API = "https://api.spark.example";\n'],
+  ])("a provider that loads its library with %s is refused at its manifest and at that load when it does not declare itself", (_how, code) => {
+    const { pkg, files, readText } = asPackage({ ...PROVIDER, "src/index.ts": code });
+    const facts = rules.modelFactsOf(pkg, files, readText);
+    expect(facts).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"] });
+    expect(refusals(rules.connectorModelFindings(undeclared(pkg), files, readText, facts))).toEqual([["package.json", "dependencies @spark/sdk"], HOST, LIBRARY]);
   });
 
   it.each([
@@ -469,6 +473,50 @@ function pinnedExtensions(base = root, requiredOnly = requiredOnlyTree()) {
   });
 }
 
+describe("the refusal", () => {
+  const facts = { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] };
+  const judged = (all) => rules.connectorModelFindings(asPackage(all).pkg, Object.keys(all), asPackage(all).readText, facts);
+
+  it("names the file, the line and what to do instead", () => {
+    const all = connector(`// made up\n\n${SUMMARY}${REQUEST}export * from "@spark/sdk";\nexport const again = () => fetch("https://api.spark.example");\n`, { manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } });
+    const lineOf = (file, text) => all[file].split("\n").findIndex((line) => line.includes(text)) + 1;
+    const found = judged(all);
+    expect(found.map((f) => [f.file, f.item, Number(/^line (\d+): /.exec(f.detail)?.[1])])).toEqual([
+      ["package.json", "dependencies @spark/sdk", lineOf("package.json", "@spark/sdk")],
+      ["src/index.ts", "host api.spark.example", lineOf("src/index.ts", "https://api.spark.example")],
+      ["src/index.ts", "library @spark/sdk", lineOf("src/index.ts", 'from "@spark/sdk"')],
+    ]);
+    for (const f of found) expect(f.detail).toContain("declare cinatra.llmProvider; otherwise take it out and let an agent with a skill do the work");
+  });
+
+  it("quotes the first place of a host, also one written alone before its address", () => {
+    const code = `// made up\nexport const HOST = "api.spark.example";\nexport const BASE = "https://api.spark.example";\n`;
+    const [finding] = judged(connector(code));
+    expect(finding.detail).toMatch(/^line 2: /);
+  });
+});
+
+describe("the check of one package alone reads the list that ships with it", () => {
+  const files = (all) => Object.entries(all).map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
+  const found = (all) => refusals(checkExtensionFiles(files(all)).findings);
+  const [library] = PINNED_MODEL_FACTS.libraries;
+  const [host] = PINNED_MODEL_FACTS.hosts;
+
+  it("refuses a library and a host of a pinned provider", () => {
+    const code = `import Client from ${JSON.stringify(library)};\nexport const ask = () => [Client, fetch(${JSON.stringify(`https://${host}/v1`)})];\n`;
+    expect(found(connector(code))).toEqual([["src/index.ts", `host ${host}`], ["src/index.ts", `library ${library}`]]);
+  });
+
+  it("is an error for a code file that does not parse, never a pass", () => {
+    // Not the server entry: the rules of that file would stop the run on their own.
+    expect(() => found(connector(NONE, { more: { "src/ask.ts": "export const ask = (;\n" } }))).toThrow("src/ask.ts does not parse");
+  });
+
+  it("refuses nothing that no pinned provider names", () => {
+    expect(found(connector(SUMMARY + REQUEST))).toEqual([]);
+  });
+});
+
 describe("the pinned extensions", () => {
   const REQUIRED = "@example-org/needed-connector";
   const OPTIONAL = "@example-org/further-connector";
@@ -517,7 +565,53 @@ describe("the pinned extensions", () => {
     expect(judge([...tree, connector(SERVICE)].map(asPackage)).findings).toEqual([["@example-org/report-connector", "src/index.ts", "service llm-provider-adapter"]]);
   });
 
+  it("the list that ships with the check is what the pinned providers name", () => {
+    const facts = pinnedExtensions().map(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText));
+    const union = (key) => [...new Set(facts.flatMap((f) => f[key]))].sort();
+    const complete = pinnedExtensions().length === pinnedPacks(root).length;
+    for (const key of ["libraries", "hosts"]) {
+      // With only the required packages on disk the list may hold more than they name, never less.
+      if (complete) expect([...PINNED_MODEL_FACTS[key]]).toEqual(union(key));
+      else expect([...PINNED_MODEL_FACTS[key]]).toEqual(expect.arrayContaining(union(key)));
+    }
+  });
+
   it("no connector asks a model but the declared providers, and what these name is refused in any other connector", () => {
     expect(judge(pinnedExtensions())).toEqual(ACCEPTED);
+  });
+});
+
+describe("a load by a call of require is not read yet", () => {
+  const found = (code, manifest) => refusals(rules.connectorModelFindings(JSON.parse(connector(code, { manifest })["package.json"]), ["package.json", "src/index.ts"], (rel) => connector(code, { manifest })[rel], { libraries: ["@spark/sdk"], hosts: [] }));
+  const CALLS = [
+    ["require()", 'export const a = require("@spark/sdk");\n'],
+    ["module.require()", 'export const a = module.require("@spark/sdk");\n'],
+    ["createRequire()", 'import { createRequire } from "node:module";\nexport const a = createRequire(import.meta.url)("@spark/sdk");\n'],
+  ];
+
+  it.each(CALLS)("passes a file that loads a library by %s, and refuses the dependency it needs", (_how, code) => {
+    expect(found(code)).toEqual([]);
+    expect(found(code, { dependencies: { "@spark/sdk": "1" } })).toEqual([["package.json", "dependencies @spark/sdk"]]);
+  });
+
+  it.each([
+    ["import x = require()", 'import Spark = require("@spark/sdk");\nexport default Spark;\n'],
+    ["import()", 'export const a = import("@spark/sdk");\n'],
+  ])("refuses the same library by %s", (_how, code) => {
+    expect(found(code)).toEqual([["src/index.ts", "library @spark/sdk"]]);
+  });
+});
+
+describe("the line of a dependency", () => {
+  it("is the line of the top entry, also when an earlier nested object writes the same names", () => {
+    const manifest = JSON.stringify({ name: "@example-org/report-connector", cinatra: { kind: "connector" }, overrides: { dependencies: { "@spark/sdk": "2" } }, dependencies: { "@spark/sdk": "1" } }, null, 2);
+    const [finding] = rules.connectorModelFindings(JSON.parse(manifest), ["package.json"], () => manifest, { libraries: ["@spark/sdk"], hosts: [] });
+    expect(finding.detail).toMatch(new RegExp(`^line ${manifest.split("\n").findIndex((line) => line.includes('"@spark/sdk": "1"')) + 1}: `));
+  });
+
+  it("is found when blanks stand before the colon", () => {
+    const manifest = '{\n  "name": "@example-org/report-connector",\n  "cinatra": { "kind": "connector" },\n  "dependencies" : {\n    "zod": "1",\n    "@spark/sdk"  : "1"\n  }\n}\n';
+    const [finding] = rules.connectorModelFindings(JSON.parse(manifest), ["package.json"], () => manifest, { libraries: ["@spark/sdk"], hosts: [] });
+    expect(finding.detail).toMatch(/^line 6: /);
   });
 });
