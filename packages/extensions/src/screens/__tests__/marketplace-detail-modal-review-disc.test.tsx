@@ -156,3 +156,42 @@ describe("extension-detail modal review-author disc on the rose ground (cinatra#
     }
   });
 });
+
+describe("the logo tile of the extension-detail modal (cinatra#4517)", () => {
+  const DECLARED = "data:image/svg+xml;base64,PHN2Zy8+";
+  const LISTING = "https://assets.example/listing.svg";
+  const PUBLISHER = "https://assets.example/publisher.png";
+
+  function tile(card: Partial<MarketplaceCardData>, iconUrl: string | null = null): HTMLElement {
+    const html = renderToStaticMarkup(
+      <MarketplaceDetailModal
+        card={{ ...CARD, ...card }}
+        defaultOpen
+        initialLoad={{ status: "loaded", detail: { ...DETAIL, iconUrl } }}
+      />,
+    );
+    return new JSDOM(html).window.document.querySelector<HTMLElement>('[data-slot="marketplace-modal-tile"]')!;
+  }
+
+  it.each([
+    ["the declared logo before every other", { manifestLogoUrl: DECLARED, iconUrl: LISTING, vendorLogoUrl: PUBLISHER }, LISTING, DECLARED],
+    ["the listing icon before the publisher's logo", { vendorLogoUrl: PUBLISHER }, LISTING, LISTING],
+    ["the publisher's logo when nothing else is there", { vendorLogoUrl: PUBLISHER }, null, PUBLISHER],
+  ])("draws %s, whole at 34px", (_name, card, iconUrl, src) => {
+    const pictures = tile(card, iconUrl).querySelectorAll("img, svg");
+    expect(pictures).toHaveLength(1);
+    expect(pictures[0]!.getAttribute("src")).toBe(src);
+    expect(pictures[0]!.getAttribute("class")).toBe("size-8.5 object-contain");
+  });
+
+  it("shows the first letter of the name without a logo, in the accent, and no kind mark", () => {
+    const empty = tile({});
+    expect(empty.textContent).toBe("R");
+    expect(empty.querySelector("img, svg")).toBeNull();
+    expect(empty.style.color).toBe(ACCENT_PALETTE[deriveExtensionAccent(CARD.packageName)].mark);
+  });
+
+  it("keeps the kind mark for a name without a letter, never an empty tile", () => {
+    expect(tile({ displayName: "42" }).querySelector("svg")).not.toBeNull();
+  });
+});

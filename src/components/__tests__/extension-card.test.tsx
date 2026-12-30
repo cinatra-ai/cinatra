@@ -118,12 +118,15 @@ describe("ExtensionCard listing banner (§IV, shell mode, variant=listing)", () 
     expect(html).not.toContain("<img");
   });
 
-  it("renders the hosted icon image when an icon URL is supplied (fallback chain head)", () => {
+  it.each([
+    ["the card", ExtensionCard],
+    ["the SDK's card", SDKExtensionCard],
+  ])("%s draws the hosted icon whole at 24px when an icon URL is supplied", (_name, Card) => {
     const html = renderToStaticMarkup(
-      <ExtensionCard {...shellProps} iconUrl="https://assets.example/icon.png" />,
+      <Card {...shellProps} iconUrl="https://assets.example/icon.png" />,
     );
     expect(html).toContain('src="https://assets.example/icon.png"');
-    expect(html).toContain("object-cover");
+    expect(html).toContain('class="size-6 object-contain"');
     // Decorative alt (the visible name carries the accessible label).
     expect(html).toContain('alt=""');
     // The emblem is NOT rendered when an icon image is present.

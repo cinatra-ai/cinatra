@@ -69,7 +69,8 @@ import {
 import { getPublicMarketplaceDetailAction } from "@/lib/marketplace-detail-actions";
 import { isRedirectError } from "./is-redirect-error";
 import { MarketplaceModalByline } from "./marketplace-modal-byline";
-import type { MarketplaceCardData } from "./marketplace-card-model";
+import { safeManifestLogoSrc, type MarketplaceCardData } from "./marketplace-card-model";
+import { ExtensionNameLetter } from "@cinatra-ai/sdk-ui/icons";
 
 type LoadStatus = "idle" | "loading" | "loaded" | "notfound" | "error";
 
@@ -365,7 +366,10 @@ function ModalBody({ card, detail }: { card: MarketplaceCardData; detail: Market
   // detail.iconUrl is scheme-guarded at the projection, but the card fallbacks
   // (iconUrl / vendorLogoUrl) come from the browse card model and are NOT
   // scheme-checked — guard the resolved URL so only an http(s) src reaches <img>.
-  const iconUrl = safeHttpUrl(detail.iconUrl ?? card.iconUrl ?? card.vendorLogoUrl);
+  // The logo the extension declares comes first, as on its card.
+  const iconUrl =
+    safeManifestLogoSrc(card.manifestLogoUrl) ??
+    safeHttpUrl(detail.iconUrl ?? card.iconUrl ?? card.vendorLogoUrl);
   // §V: the tab count is the extension's TOTAL review count (the drawing
   // shows "Reviews (128)" over a sample of rows) — the same source as the
   // "{n} reviews for {name}" heading, never the fetched-row count.
@@ -459,7 +463,9 @@ function ModalHero({
     // against the square logo; the price stays pinned to the top (self-start).
     <div data-slot="marketplace-modal-hero" className="flex items-center gap-4.5">
       {/* §V logo tile: 64×64, radius 15, white surface, hairline + soft
-          shadow, the 34px kind emblem in the extension's stable accent. */}
+          shadow. A logo of any shape is drawn whole and centred at 34px; without
+          one the tile shows the first letter of the name in the extension's
+          stable accent (cinatra#4517, §I.2). */}
       <div
         data-slot="marketplace-modal-tile"
         className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-[15px] border border-line bg-surface-strong shadow-sm"
@@ -467,9 +473,13 @@ function ModalHero({
       >
         {iconUrl ? (
           // eslint-disable-next-line @next/next/no-img-element -- sanitized hosted raster URL from the marketplace card model.
-          <img src={iconUrl} alt="" className="size-full object-cover" />
+          <img src={iconUrl} alt="" className="size-8.5 object-contain" />
         ) : (
-          extensionKindEmblem(card.kindSlug, "size-8.5")
+          <ExtensionNameLetter
+            name={card.displayName || detail.displayName}
+            tile="detail"
+            fallback={extensionKindEmblem(card.kindSlug, "size-8.5")}
+          />
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2">

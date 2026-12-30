@@ -2515,7 +2515,10 @@
   box-shadow: var(--shadow-md);
 }
 
-/* The same letter on the connector tiles: 26/56 of the 40px and of the 32px tile. */
+/* The same letter on the other tiles: 26/56 of the 64px, the 40px and the 32px tile. */
+:where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="detail"] {
+  font-size: 30px;
+}
 :where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="card"] {
   font-size: 19px;
 }
