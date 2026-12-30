@@ -480,7 +480,9 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
         const versionDrift = src.version !== version;
         // The row's own version, which the dependency lookup reads, can be behind its source.
-        const rowVersionDrift = rec.version !== undefined && anchored.version !== rec.version;
+        // A version another platform record holds stays where it is, so it is no change to write.
+        const rowVersionDrift = rec.version !== undefined && anchored.version !== rec.version &&
+          !rows.some((r) => r.ownerLevel === "platform" && r.id !== anchored.id && r.version === rec.version);
         const digestDrift = digest !== undefined && src.digest !== digest;
         if (!versionDrift && !rowVersionDrift && !digestDrift) {
           noteDependencies(rec, anchored);
@@ -529,10 +531,12 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // row IS the package's platform lifecycle state. Adopt it as the anchor
       // (provenance switch only; STATUS PRESERVED — an archived platform row
       // stays archived, so adoption can never resurrect a retired package).
-      // Of several platform records: the one that has the image's version, else the default one.
+      // Of several platform records: the live default one, else a live one; with none live,
+      // the default one.
       const platformRows = rows.filter((r) => r.ownerLevel === "platform");
-      const platformRow =
-        platformRows.find((r) => r.version === version) ?? platformRows.find((r) => r.isDefault) ?? platformRows[0];
+      const livePlatformRows = platformRows.filter((r) => r.status === "active" || r.status === "locked");
+      const candidates = livePlatformRows.length > 0 ? livePlatformRows : platformRows;
+      const platformRow = candidates.find((r) => r.isDefault) ?? candidates[0];
       if (platformRow) {
         const live = platformRow.status === "active" || platformRow.status === "locked";
         const written = await sourceSwitchExtension(platformRow.id, anchorSource, {

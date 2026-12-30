@@ -280,34 +280,32 @@ suite("built-in install records at start", () => {
     expect(lines).toContain("@edge-test/two-records");
     expect(lines).toContain(anchor);
     expect(lines).toContain(sibling);
+    // The held record is as the image wants it: the next start writes nothing to it.
+    expect((await start()).refreshed).toEqual([]);
   });
 
-  it("adopts the record that already has the image's version, else the default one", async () => {
-    const older = await installed("@edge-test/pick", { id: "iext_pick_old", fromRegistry: true });
-    const same = await installed("@edge-test/pick", {
-      id: "iext_pick_same",
+  it.each([
+    // [package, the default record's status, the other record's status, which one is taken over]
+    ["@edge-test/both-live", "active", "active", "default"],
+    ["@edge-test/sibling-archived", "active", "archived", "default"],
+    ["@edge-test/default-archived", "archived", "active", "other"],
+    ["@edge-test/none-live", "archived", "archived", "default"],
+  ] as const)("adopts the live default record, else a live one, else the default: %s", async (name, ofDefault, ofOther, taken) => {
+    const short = name.split("/")[1];
+    // The record that is not the default has the image's version and is read first.
+    const other = await installed(name, {
+      id: "iext_o_" + short,
       version: "2.0.0",
       fromRegistry: true,
       isDefault: false,
+      status: ofOther,
     });
-    const notDefault = await installed("@edge-test/pick-default", {
-      id: "iext_default_no",
-      fromRegistry: true,
-      isDefault: false,
-    });
-    const byDefault = await installed("@edge-test/pick-default", {
-      id: "iext_default_yes",
-      version: "1.5.0",
-      fromRegistry: true,
-    });
-    image.records.push(inImage("@edge-test/pick"), inImage("@edge-test/pick-default"));
+    const byDefault = await installed(name, { id: "iext_d_" + short, fromRegistry: true, status: ofDefault });
+    image.records.push(inImage(name));
     const result = await start();
     expect(result.failed).toEqual([]);
-    expect((await sourceOf(same)).type).toBe("bundled");
-    expect((await sourceOf(older)).type).toBe("verdaccio");
-    expect(await row(same)).toEqual(["2.0.0", []]);
-    expect((await sourceOf(byDefault)).type).toBe("bundled");
-    expect((await sourceOf(notDefault)).type).toBe("verdaccio");
+    expect((await sourceOf(taken === "default" ? byDefault : other)).type).toBe("bundled");
+    expect((await sourceOf(taken === "default" ? other : byDefault)).type).toBe("verdaccio");
   });
 
   it("writes no new source to a record archived after the start read it", async () => {
@@ -328,11 +326,13 @@ suite("built-in install records at start", () => {
     const other = await connect();
     await other.query("BEGIN");
     await archiveOn(other, id);
+    const holder = (await other.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
     const run = start();
     await vi.waitFor(
       async () => {
         const waiting = await client.query(
-          "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%installed_extension%'",
+          "SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))",
+          [holder],
         );
         expect(waiting.rowCount).toBeGreaterThan(0);
       },
