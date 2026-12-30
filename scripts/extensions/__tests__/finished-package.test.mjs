@@ -61,7 +61,7 @@ describe("each rule", () => {
 });
 
 describe("a declared library", () => {
-  const asInstalled = (dependencies, files) => {
+  const missingByInstaller = (dependencies, files) => {
     const present = new Set(Object.keys(files).filter((path) => path.startsWith("node_modules/")).map((path) => path.split("/").slice(1, path.startsWith("node_modules/@") ? 3 : 2).join("/")));
     return validateBundledDependencies({ dependencies }, present).missing ?? [];
   };
@@ -73,8 +73,8 @@ describe("a declared library", () => {
     ["has only a neighbour with a longer name", { made: "1" }, LIBRARY, ["made"]],
     ["has only a neighbour in its scope", { "@made/up": "1" }, { "node_modules/@made/other/index.js": "" }, ["@made/up"]],
     ["lies only below another library", { deep: "1" }, { "node_modules/made-up/node_modules/deep/index.js": "" }, ["deep"]],
-  ])("%s: as an installation decides", (_, dependencies, files, missing) => {
-    expect(asInstalled(dependencies, files)).toEqual(missing);
+  ])("%s: as validateBundledDependencies decides", (_, dependencies, files, missing) => {
+    expect(missingByInstaller(dependencies, files)).toEqual(missing);
     expect(own({ pkg: { dependencies }, files })).toEqual(missing.map((name) => [RULES.libraryMissing, "package.json", name]));
   });
 
@@ -159,7 +159,7 @@ describe("an import of the package's own name", () => {
 });
 
 describe("the start file", () => {
-  it.each(["mjs", "cjs", "js", "ts", "tsx", "mts", "cts", "jsx"])("that ends in .%s is taken or refused as the loader decides", (ending) => {
+  it.each(["mjs", "cjs", "js", "ts", "tsx", "mts", "cts", "jsx"])("that ends in .%s is taken or refused as classifyServerEntryArtifact decides", (ending) => {
     const at = `dist/register.${ending}`;
     expect(own({ at })).toEqual(classifyServerEntryArtifact(`./${at}`) === "importable" ? [] : [[RULES.startFileNotBuilt, "package.json"]]);
   });
@@ -200,7 +200,7 @@ describe("the length of a path", () => {
     ["many folders that split in the middle", `${"folder/".repeat(30)}a`, true],
     ["50 signs of two bytes", "\u00e4".repeat(50), true],
     ["51 signs of two bytes", "\u00e4".repeat(51), false],
-  ])("%s: as the packer decides", (_, path, fits) => {
+  ])("%s: as buildNpmLayoutTarball decides", (_, path, fits) => {
     expect(packs(path)).toBe(fits);
     expect(own({ files: { [path]: "" } })).toEqual(fits ? [] : [[RULES.pathTooLong, path]]);
   });

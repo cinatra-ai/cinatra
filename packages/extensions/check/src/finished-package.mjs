@@ -1,6 +1,8 @@
 // What only the finished package shows (cinatra#7704): the files as they are submitted, after
 // the build. A repository holds the sources, so its check does not call these rules. An
-// installation refuses the same with functions of its own, named at each rule.
+// installation refuses the same with functions of its own, named at each rule; the two about
+// imports only for a package with a signed plan. For any other package it is the start of the
+// connector that fails.
 //
 // Read: `dependencies` and `cinatra.dependencyMode` of `package.json`, the start file, and the
 // static `import` and `export … from` of the start file and of each file of the package that
@@ -42,7 +44,7 @@ function libraryFindings(pkg, paths, reached) {
   const declared = isObject(pkg.dependencies) ? Object.keys(pkg.dependencies) : [];
   const missing = pkg.cinatra?.dependencyMode === "closure" ? [] : declared.filter(judged);
   return [
-    ...missing.map((name) => found(RULES.libraryMissing, "package.json", `dependencies names ${name}, and the package does not hold it. An installation loads no library: build it into the start file, or ship it in node_modules/${name}.`, name)),
+    ...missing.map((name) => found(RULES.libraryMissing, "package.json", `dependencies names ${name}, and the package does not hold it. An installation does not fetch it: build it into the start file, or ship it in node_modules/${name}.`, name)),
     ...reached.flatMap(({ file, spec }) => {
       const name = packageOf(spec);
       if (name === null || name === pkg.name || NODE_MODULES.includes(name) || declared.includes(name) || !judged(name)) return [];
