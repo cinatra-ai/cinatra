@@ -6,7 +6,8 @@
 // and random IDs, which are numbered in the order in which they first appear.
 // It doesn't record the headers of the answer, database reads, other roles or people, or two requests in one
 // process. The registration of the built-in assistants is left out.
-// scripts/audit/connector-behaviour.connectors.json lists the connectors this test runs.
+// scripts/audit/connector-behaviour.connectors.json lists the connectors this test runs. The merge queue also runs it with
+// only the required extensions present: then it runs the listed connectors that the required lock names, and no others.
 // To rewrite the recording outside CI, set SUPABASE_DB_URL to a scratch PostgreSQL server
 // and run UPDATE_CONNECTOR_BEHAVIOUR=1 pnpm test:connector-behaviour.
 import type { Metafile } from "esbuild"
@@ -16,11 +17,13 @@ import { request as secureRequest } from "node:https"
 import { createConnection } from "node:net"
 import { connect as connectTls } from "node:tls"
 import { afterAll, beforeAll, expect, it } from "vitest"
+import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs"
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "../../../vitest.placeholder-db-url"
 import { checkInputs } from "./support/connector-behaviour/bundle"
 import { absent, compare, explain, type Rows } from "./support/connector-behaviour/comparison"
 import { credentials, keys, privateValues } from "./support/connector-behaviour/made-up-keys"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
+import { observedOf, unexplained } from "./support/connector-behaviour/present"
 import { checkRaw, leaveOut, numberIds, unusedOf } from "./support/connector-behaviour/recording"
 import { answers } from "./support/connector-behaviour/outside-answers"
 import { answers as inkAnswers } from "./support/connector-behaviour/ink"
@@ -38,7 +41,12 @@ const { "connection service": service, connectors }: {
   "connection service": string; connectors: Record<string, Connector>
 } = JSON.parse(readFileSync("scripts/audit/connector-behaviour.connectors.json", "utf8"))
 const name = "@sample/ink-connector"
-const names = Object.keys(connectors)
+const pinnedIn = (lock: string): string[] =>
+  JSON.parse(readFileSync(lock, "utf8")).packages.map((row: { packageName: string }) => row.packageName)
+const requiredLock = "cinatra-required-extensions.lock.json"
+const listed = Object.keys(connectors)
+const requiredOnly = requiredOnlyTree()
+const names = observedOf(listed, pinnedIn(requiredLock), requiredOnly)
 let run: ReturnType<typeof harness>
 // The sample runs in a harness of its own, so it neither changes nor uses an entry of the connectors.
 let ink: ReturnType<typeof harness>
@@ -52,15 +60,14 @@ let observed: PromiseSettledResult<Awaited<ReturnType<typeof run.observe>>>[]
 
 function checkConnectors(list: string[], connectionService: string) {
   if (!list.length) throw new Error("Empty connector list")
-  const pinned = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"].flatMap(path =>
-    JSON.parse(readFileSync(path, "utf8")).packages.map((row: { packageName: string }) => row.packageName))
+  const pinned = [requiredLock, "cinatra-dev-extensions.lock.json"].flatMap(pinnedIn)
   for (const key of [...list, connectionService]) {
     if (!pinned.includes(key)) throw new Error("Unpinned connector: " + key)
   }
 }
 
 beforeAll(async () => {
-  checkConnectors(names, service)
+  checkConnectors(listed, service)
   run = harness(service, recorded["not compared"], recorded["random ids"], answers)
   ink = harness(service, recorded["not compared"], recorded["random ids"], { ...inkAnswers, [idleAnswer]: {} })
   metafile = await run.setup(names)
@@ -103,13 +110,35 @@ function checkNames(expected: string[], rows: Rows) {
 
 it("matches every listed connector and writes a new record only on request outside CI", () => {
   const update = process.env.UPDATE_CONNECTOR_BEHAVIOUR === "1" && process.env.CI === undefined
+  if (update && requiredOnly) throw new Error("A new record needs every listed connector")
   const actual = Object.fromEntries(names.map((key, index) => [key, value(observed[index])]))
   checkNames(names, actual)
-  expect(run.unused()).toEqual([])
+  expect(unexplained(run.unused(), recorded.connectors, listed, names)).toEqual([])
   if (update) return writeFileSync(file, JSON.stringify({ ...recorded, connectors: actual }, null, 2) + "\n")
-  checkNames(names, recorded.connectors)
-  const differences = compare(recorded.connectors, actual)
+  checkNames(listed, recorded.connectors)
+  const differences = compare(Object.fromEntries(names.map(key => [key, recorded.connectors[key]])), actual)
   if (differences.length) throw new Error(explain(differences))
+})
+
+it("runs all listed connectors, or with only the required extensions those of the required lock, and never none", () => {
+  expect(observedOf(["pen", "ink"], ["ink", "paper"], false)).toEqual(["pen", "ink"])
+  expect(observedOf(["pen", "ink"], ["ink", "paper"], true)).toEqual(["ink"])
+  expect(() => observedOf(["pen"], ["ink"], true)).toThrow("No listed connector is present in this run")
+  expect(() => observedOf([], ["ink"], false)).toThrow("No listed connector is present in this run")
+})
+
+it("explains an unused entry only by the record of a listed connector that is left out", () => {
+  const explained = ["GET https://api.pen.invalid/v1/me", "metadata.value: iv", "metadata.value of pen: lists: []", "pen.id"]
+  const others = ["POST https://api.pen.invalid/v1/me", "GET https://api.pen.invalid/v1", "metadata.key: iv", "pen.empty", "ink.id"]
+  const pen = { person: { save: {
+    requests: [{ method: "GET", address: "https://api.pen.invalid/v1/me?page=1" }],
+    database: [{ table: "metadata", row: { value: "{}" } }, { table: "pen", row: { id: 1, empty: null } }],
+  } } }
+  const all = [...explained, ...others]
+  expect(unexplained(all, { pen, ink: {} }, ["pen", "ink"], ["ink"])).toEqual(others)
+  expect(unexplained(all, { pen, ink: {} }, ["pen", "ink"], ["pen", "ink"])).toEqual(all)
+  // Taken off the list, and still in the record: a new record is written only when nothing is unused.
+  expect(unexplained(all, { pen, ink: {} }, ["ink"], ["ink"])).toEqual(all)
 })
 
 it("rejects empty records and connectors missing from either side", () => {
