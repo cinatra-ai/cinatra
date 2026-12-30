@@ -26,7 +26,7 @@ function read(schema: unknown): Reading {
   return fn(schema);
 }
 
-function payload(args: { schema: unknown; next: unknown; now?: string }): Record<string, unknown> {
+function payload(args: { schema: unknown; next: unknown; now?: string }): Record<string | symbol, unknown> {
   return gateSubmit.buildSchemaFieldGatePayload(args);
 }
 
