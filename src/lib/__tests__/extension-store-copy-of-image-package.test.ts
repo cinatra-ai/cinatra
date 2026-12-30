@@ -240,6 +240,15 @@ async function publish(packageName: string, version: string, source: string) {
     serverEntry: "./register.mjs",
     requestedHostPorts: ["capabilities"],
     sdkAbiRange: "^2",
+    // Only a connector that declares a model provider may use the reserved capability (`connector.asks-model`).
+    llmProvider: {
+      abiVersion: 2,
+      provider: "made-up",
+      capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+      models: { default: "made-up-1", allowed: ["made-up-1"] },
+      defaultCapable: false,
+      wizardEligible: false,
+    },
     dependencies: [],
   };
   await writeFile(path.join(src, "package.json"), JSON.stringify({ name: packageName, version, cinatra }));

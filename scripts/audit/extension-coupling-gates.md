@@ -534,6 +534,16 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
      `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
      installation; no pinned package breaks it.
+   - The connector model rule (`connector.asks-model`, cinatra#7999,
+     `connectorModelFindings`): a connector asks no model unless its manifest
+     declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
+     package, in CI and at the installation, and reads there the ids of the two
+     host services that reach a model. Core's tests run it over all pinned
+     extensions together (`connectorModelFindingsTogether`) and read the
+     libraries and hosts too. The rule holds no name of a provider: the libraries
+     are what the declared providers list in `cinatra.serverExternalPackages` and
+     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
+     the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in
@@ -550,7 +560,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      installation refuses in `cinatra/oas.json` of a package of kind `agent`,
      as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
      text and the parsed document; `flow.catch-node-or-reserved-name`
-     (OAS-RUNTIME-018) reads every component; `flow.visible-input-not-asked`
+     (OAS-RUNTIME-018) reads every component; `flow.model-step-not-read`
+     (OAS-RUNTIME-016) reads where a model step stands; `flow.visible-input-not-asked`
      (visible_input_setup_omission) reads the inputs and the start step of the
      root flow. The install roads call the same functions
      (`packages/extensions/check/src/agent-flow.mjs` and
@@ -1315,13 +1326,15 @@ as `@cinatra-ai/host:objects-integration`.
 - *What passes.* `registerObjectType` and `registerSyncAdapter`; a `saveObject`
   on `this` or `super`; and a call whose request is an object literal, in place
   or a `const` of the same file that gets none later, without `typeHint` (the connector's own client
-  has a method of that name).
+  has a method of that name). A `const` gets one later by an assignment to `typeHint` of that same
+  declaration, by its name or in brackets as a written-out text, or by `Object.assign` on it. A read
+  of the property does not count, and neither does a write to another value of the same name.
 - *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
   per file and only shrinks. Its one entry is the CRM connector's pointer write:
   the type, external id and name of an outside system's record, not authored
   content.
-- *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; and an application MCP tool a
+- *What it does not read.* A method name put together at run time; a `typeHint`
+  written through a second name of the request or by `Object.defineProperty`; a write in another package the connector depends on; and an application MCP tool a
   connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
@@ -2581,10 +2594,16 @@ may only shrink.
     and no template is parsed. An agent that changes one of them is named (see
     below); its new step is added to that file when it gives the address of the
     approved item.
-- **What is a finding.** Such a row. The agent removes it.
-- **Named and not judged.** A text or list row that takes `text` or `contents`
-  straight from a content read in another form is listed on the run as "not read
-  in this stage" and does not fail: an address from an extract step with another
+- **What is a finding.** Such a row. The agent removes it. Only an edge from the
+  read to the row proves it.
+- **Named and not judged.** Two kinds of a text or list row are listed on the run as
+  "not read in this stage" and do not fail. First, a row that `text` or `contents`
+  of any content read can reach through steps in between, one or more, of any kind:
+  a template, an extract step, a model, a tool, a sub-flow, also one that takes
+  something else beside the text. What such a step makes of the text is not read. A
+  publishing step, a question to a person and another content read end the way: they
+  give what was done, the person's answer and the item they read. Second, a row that
+  takes `text` or `contents` straight from a content read in another form: an address from an extract step with another
   query or another template, also one that differs in a space, or from another step
   or a start value; an answer that takes another way into the extract step; an
   `artifactId` that is more than one placeholder or is written
@@ -2597,9 +2616,9 @@ may only shrink.
   part, or whose `data` is a text that is no JSON object with these marks in it, for
   example one with `{% if %}`, one with a `}}` inside an expression, or one that is
   a single placeholder: it is no content read here, its row is not named, and
-  a recorded item of it counts as gone. A text that passes another step on its way to the
-  row. A step that is written into the list `nodes` itself, where the product's
-  own walk does not go. A text the agent files as an item in the same run, and
+  a recorded item of it counts as gone. A step that is written into the list `nodes` itself, where the product's
+  own walk does not go. A text the agent files as an item in the same run and
+  shows from that item, when no edge leads from the text to the row, and
   the record of an
   item (`artifacts_get`). A flow without a list of data edges, though the run
   connects it by equal names. Rows of kind artifacts, and agents without a review

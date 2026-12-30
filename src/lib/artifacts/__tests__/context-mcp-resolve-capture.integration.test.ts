@@ -324,7 +324,7 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#1430 follow-up: MCP context_resolve captu
         parentAgentOas: oasWithSlots([slotFor("slot-dup", "@x/y"), slotFor("slot-dup", "@x/z")]),
         slotId: "slot-dup",
       }),
-    ).rejects.toThrow(/duplicate slotId/);
+    ).rejects.toThrow(/slotId is declared twice/);
   });
 
   it("denial: a foreign-org actor resolves [] and mints NO snapshot for another org's claimed row", async () => {

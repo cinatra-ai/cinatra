@@ -6,7 +6,7 @@
  *   CINATRA_TEST_DB_URL=postgres://postgres:postgres@localhost:5634/postgres \
  *     pnpm --filter @cinatra-ai/agents test:integration run-held-calls-6468
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
@@ -26,13 +26,14 @@ const OWNER = { kind: "extension", packageName: "@acme/made-up-connector", versi
 
 let store: typeof import("@/lib/connector-instance-pending-call-store");
 let dbMod: typeof import("../db");
+let runs: typeof import("../store");
 let admin: Client;
 
-async function seedRun(over: { status?: string; templateId?: string } = {}): Promise<string> {
+async function seedRun(over: { status?: string; templateId?: string; orgId?: string } = {}): Promise<string> {
   const id = `run-${randomUUID()}`;
   await admin.query(
     `INSERT INTO ${RUNS} (id, template_id, org_id, status, input_params, execution_attempt_id) VALUES ($1, $2, $3, $4, '{}', $5)`,
-    [id, over.templateId ?? `tpl-${randomUUID()}`, ORG, over.status ?? "running", ATTEMPT]);
+    [id, over.templateId ?? `tpl-${randomUUID()}`, over.orgId ?? ORG, over.status ?? "running", ATTEMPT]);
   return id;
 }
 
@@ -99,6 +100,11 @@ const OTHER_VISIT: Record<keyof Visit, (runId: string) => Promise<Visit>> = {
 };
 const VISIT_PARTS = Object.keys(OTHER_VISIT) as Array<keyof Visit>;
 
+const AUTHORITY = { orgId: ORG, can: () => true } as never;
+type EndMeta = Parameters<typeof runs.transitionRunStatus>[3];
+const end = (runId: string, to: "stopped" | "failed" | "completed", meta: EndMeta = {}) =>
+  runs.transitionRunStatus(runId, "running", to, { completedAt: new Date(), ...meta }, AUTHORITY);
+
 async function row(id: string): Promise<Record<string, unknown> | undefined> {
   return (await admin.query(`SELECT * FROM ${HOLDS} WHERE id = $1`, [id])).rows[0];
 }
@@ -117,6 +123,7 @@ beforeAll(async () => {
   await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [ORG]);
   store = await import("@/lib/connector-instance-pending-call-store");
   dbMod = await import("../db");
+  runs = await import("../store");
 }, 90_000);
 
 afterAll(async () => {
@@ -301,5 +308,116 @@ describe.skipIf(!HAS_DB)("a held call of an agent run", () => {
   it("is no card of the person's chat", async () => {
     await hold(await seedRun());
     expect(await store.listPendingCallsForViewer({ orgId: ORG, userId: USER })).toEqual([]);
+  });
+});
+
+describe.skipIf(!HAS_DB)("the waiting calls of a run that ends (cinatra#6469)", () => {
+  const closed = { status: "cancelled", args: null };
+  const RECORD = { orgId: ORG, templateId: "tpl", packageVersion: null, createdBy: null, content: "done", contentIsJson: false, contentHash: "hash" };
+
+  it.each<[string, Parameters<typeof end>[1], EndMeta]>([
+    ["stopped", "stopped", {}],
+    ["failed", "failed", { error: "made-up" }],
+    ["completed", "completed", {}],
+    ["completed with a record of its output", "completed", { derivationOutbox: RECORD }],
+  ])("are closed with it when it ends as %s, and only those", async (_name, to, meta) => {
+    const [runId, other] = [await seedRun(), await seedRun()];
+    const [first, second, taken, theirs] = [
+      await hold(runId), await hold(runId, { visit: { stepId: "other_step" } }), await hold(runId, { args: { id: "rec-2" } }), await hold(other)];
+    await store.consumePendingCall(taken, { decidedBy: USER, runId });
+    await end(runId, to, meta);
+    expect(await row(first)).toMatchObject(closed);
+    expect(await row(second)).toMatchObject(closed);
+    expect(await store.consumePendingCall(first, { decidedBy: USER, runId })).toBeNull();
+    // A call that a person already confirmed is being made: its own outcome closes it.
+    expect(await row(taken)).toMatchObject({ status: "executing", args: { id: "rec-2" } });
+    expect(await waiting(other)).toEqual([theirs]);
+  });
+
+  it("are closed with it when its time under an archived organization is over, and only those", async () => {
+    const orgId = `org-${randomUUID()}`;
+    await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`, [orgId]);
+    try {
+      const [runId, other] = [await seedRun({ orgId }), await seedRun({ orgId })];
+      const [id, theirs] = [await hold(runId, { visit: { orgId } }), await hold(other, { visit: { orgId } })];
+      await admin.query(`UPDATE public."organization" SET "archivedAt" = now(), "archiveEpoch" = 1 WHERE id = $1`, [orgId]);
+      await admin.query(
+        `INSERT INTO "${TEST_SCHEMA}"."org_archive_lease" (org_id, archive_epoch, run_id, execution_attempt_id, acquired_at, expires_at)
+         VALUES ($1, 1, $2, $3, now(), now() - interval '1 minute')`, [orgId, runId, ATTEMPT]);
+      const { finalizeExpiredLeaseRun } = await import("../run-transition");
+      expect(await finalizeExpiredLeaseRun(orgId, runId)).toMatchObject({ outcome: "settled", mode: "run-and-lease", won: true });
+      expect(await row(id)).toMatchObject(closed);
+      expect(await waiting(other)).toEqual([theirs]);
+    } finally {
+      await admin.query(`DELETE FROM public."organization" WHERE id = $1`, [orgId]);
+    }
+  });
+
+  it("stay when the run pauses and when the move that would end it is refused, and go when the paused run is stopped", async () => {
+    const runId = await seedRun();
+    const id = await hold(runId);
+    await runs.transitionRunStatus(runId, "running", "pending_approval", undefined, AUTHORITY);
+    await expect(end(runId, "stopped")).rejects.toMatchObject({ code: "stale_from_status" });
+    expect(await waiting(runId)).toEqual([id]);
+    await runs.transitionRunStatus(runId, "pending_approval", "stopped", { completedAt: new Date() }, AUTHORITY);
+    expect(await row(id)).toMatchObject(closed);
+  });
+
+  it("cannot stay behind: a run whose calls cannot be closed is not ended", async () => {
+    const runId = await seedRun();
+    const id = await hold(runId);
+    const fn = `"${TEST_SCHEMA}".refuse_closing_6469`;
+    await admin.query(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'made-up refusal'; END $$`);
+    try {
+      await admin.query(`CREATE TRIGGER refuse_closing_6469 BEFORE UPDATE ON ${HOLDS} FOR EACH ROW EXECUTE FUNCTION ${fn}()`);
+      await expect(end(runId, "stopped")).rejects.toThrow();
+      expect((await admin.query(`SELECT status FROM ${RUNS} WHERE id = $1`, [runId])).rows).toEqual([{ status: "running" }]);
+      expect(await waiting(runId)).toEqual([id]);
+    } finally {
+      await admin.query(`DROP FUNCTION ${fn}() CASCADE`);
+    }
+    await end(runId, "stopped");
+    expect(await row(id)).toMatchObject(closed);
+  });
+
+  it("include a call that is being left while the run ends, and none is left after it", async () => {
+    const runId = await seedRun();
+    const leaving = new Client({ connectionString: DB_URL });
+    await leaving.connect();
+    try {
+      const pid = (await leaving.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+      let written!: () => void;
+      let commit!: () => void;
+      const isWritten = new Promise<void>((done) => { written = done; });
+      const mayCommit = new Promise<void>((done) => { commit = done; });
+      // The store's own transaction, kept open after its last statement.
+      const parked = store.parkRunToolCall(call(runId), {
+        transaction: async (fn: (tx: never) => Promise<unknown>) => {
+          await leaving.query("BEGIN");
+          const result = await fn((async (text: string, values?: readonly unknown[]) =>
+            (await leaving.query(text, values ? [...values] : undefined)).rows) as never);
+          written();
+          await mayCommit;
+          await leaving.query("COMMIT");
+          return result;
+        },
+      } as never);
+      // A call that could not be written ends the test with its own error.
+      await Promise.race([isWritten, parked]);
+      let ended = false;
+      const ending = end(runId, "stopped").finally(() => { ended = true; });
+      // The commit comes only when Postgres says that the end waits for this transaction.
+      await vi.waitFor(async () => {
+        expect(ended, "the run ended without waiting for the call").toBe(false);
+        expect((await admin.query("SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))", [pid])).rows).toHaveLength(1);
+      }, { timeout: 20_000, interval: 20 }).finally(commit);
+      const left = await parked;
+      await ending;
+      if (left.outcome !== "parked") throw new Error(`not parked: ${left.outcome}`);
+      expect(await row(left.id)).toMatchObject(closed);
+    } finally {
+      await leaving.end();
+    }
+    expect(await store.parkRunToolCall(call(runId))).toEqual({ outcome: "run_not_running" });
   });
 });

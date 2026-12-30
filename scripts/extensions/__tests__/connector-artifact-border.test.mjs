@@ -90,7 +90,12 @@ function connector({ name, cinatra, register, extra } = {}) {
 }
 
 const gate = (packageDir, strict = false) => runConformanceGate({ packageDir, sdkRoot: REPO_ROOT, strict });
-const allFindings = (r) => [...(r.blocking ?? []), ...(r.known ?? []), ...(r.advisory ?? [])];
+/** The result of a check that ran to its end: one that failed holds no findings, which is no pass. */
+const ran = (r) => {
+  expect(r.infra, r.message).toBe(false);
+  return r;
+};
+const allFindings = (r) => [...ran(r).blocking, ...r.known, ...r.advisory];
 const borderFindings = (r) => allFindings(r).filter((f) => f.rule.startsWith("border."));
 
 // THE PROMPTING CASE (A4), RETIRED (cinatra#3862 leg 7): a connector that handed
@@ -448,7 +453,7 @@ describe("class 5 — a connector that writes an object through the objects prov
   const RULE = "border.connector-writes-object";
   const CRM = "@cinatra-ai/crm-connector";
   const CRM_FILE = "src/integration/pointer-writer-core.ts";
-  const writes = (r) => r.blocking.filter((f) => f.rule === RULE);
+  const writes = (r) => ran(r).blocking.filter((f) => f.rule === RULE);
 
   // The shape of the retired LinkedIn draft writer: the register file resolves
   // the provider, a leaf file that never names the road writes the draft.
@@ -530,6 +535,66 @@ describe("class 5 — a connector that writes an object through the objects prov
     expect(borderFindings(gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": own } })))).toEqual([]);
     // A package that never names the objects provider is not read at all.
     expect(borderFindings(gate(connector({ extra: { "src/client.ts": "export const a = (c, x) => c.saveObject(x);\n" } })))).toEqual([]);
+  });
+
+  // The connector's own call, with code of the same file beside it that names another `row` or only reads.
+  const OWN_CALL = "export function store(client) {\n  const row = { id: 1 };\n  return client.saveObject(row);\n}\n";
+  it.each([
+    ["a read of the property of a parameter", "export const kind = (row) => row.typeHint;\n"],
+    ["a write to a constant of another function", 'export function fill(request) {\n  const row = request.rows[0];\n  row.typeHint = "note";\n}\n'],
+    ["an Object.assign on a parameter", "export const fill = (row) => Object.assign(row, { seen: true });\n"],
+    ["a variable that names the property", "export const at = (row, typeHint) => row[typeHint];\n"],
+    ["a write in brackets to a parameter", 'export const fill = (row) => { row["typeHint"] = "note"; };\n'],
+    ["a write to a constant of the module", 'const row = { id: 2 };\nrow.typeHint = "note";\nexport { row };\n'],
+  ])("U-o: the connector's own call passes beside %s", (_label, beside) => {
+    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": OWN_CALL + beside } }));
+    expect(r.infra).toBe(false);
+    expect(borderFindings(r)).toEqual([]);
+  });
+
+  it.each([
+    ["is read", "const kind = row.typeHint ?? null;"],
+    ["is compared", 'if (row.typeHint === "note") return null;'],
+    ["is copied into another object", "const other = {}; other.kind = row.typeHint;"],
+    ["picks a member that is written", "const seen = {}; seen[row.typeHint] = true;"],
+    ["is written under a name the variable holds", 'const typeHint = "kind"; row[typeHint] = "note";'],
+  ])("U-o: the connector's own call passes when the property of its request %s", (_label, line) => {
+    const source = `export function store(client) {\n  const row = { id: 1 };\n  ${line}\n  return client.saveObject(row);\n}\n`;
+    const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } }));
+    expect(r.infra).toBe(false);
+    expect(borderFindings(r)).toEqual([]);
+  });
+
+  it.each([
+    ["the request behind a type in angle brackets", "client.saveObject(<any>{ id: 1 })"],
+    ["the method behind a type", "(client.saveObject as any)({ id: 1 })"],
+    ["the method behind a type in angle brackets", "(<any>client.saveObject)({ id: 1 })"],
+  ])("U-o: the connector's own call passes with %s, and the same call with a typeHint is a write", (_label, call) => {
+    const run = (text) => gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": `export const a = (client: any) => ${text};\n` } }));
+    expect(borderFindings(run(call))).toEqual([]);
+    expect(writes(run(call.replace("id: 1", 'typeHint: "t"'))).map((f) => f.file)).toEqual(["src/client.ts"]);
+  });
+
+  it.each([
+    ["an assignment", 'request.typeHint = "t";'],
+    ["an assignment behind a type", '(request as any).typeHint = "t";'],
+    ["an assignment behind a type in angle brackets", '(<any>request).typeHint = "t";'],
+    ["an assignment in brackets behind a type in angle brackets", '(<any>request)["typeHint"] = "t";'],
+    ["an assignment when it is empty", 'request.typeHint ??= "t";'],
+    ["an assignment in brackets", 'request["typeHint"] = "t";'],
+    ["an assignment that takes a value apart", "({ kind: request.typeHint } = rawData);"],
+    ["Object.assign", 'Object.assign(request, { typeHint: "t" });'],
+    ["Object.assign over two lines", 'Object\n    .assign(request, { typeHint: "t" });'],
+    ["Object.assign with a comment inside", 'Object/* fills it */.assign(request, { typeHint: "t" });'],
+    ["Object.assign with a quoted name", 'Object["assign"](request, { typeHint: "t" });'],
+    ["Object.assign behind a type", '(Object as any).assign(<any>request, { typeHint: "t" });'],
+    ["an assignment in a function inside", 'const fill = () => { request.typeHint = "t"; };\n  fill();'],
+  ])("U-o: a request that gets its typeHint later by %s is read as a write, also beside another value of its name", (_label, line) => {
+    const call = `export const w = (p: any, rawData: any) => {\n  const request: any = { rawData };\n  ${line}\n  return p.saveObject(request);\n};\n`;
+    for (const beside of ["", "export const kind = (request: any) => request.typeHint;\n", 'const request = { id: 1 };\nexport { request };\n']) {
+      const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": beside + call } }));
+      expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
+    }
   });
 
   it("U-o: the recorded CRM pointer write is known, and strict fails it", () => {
