@@ -374,9 +374,9 @@ const EMPTY_CONFIGURATION_NEEDS: ConfigurationNeedsSummary = {
  * are AUTHORITATIVE): each required connector's readiness is its OWN probe
  * result, NEVER folded into a facade/consumer connector's readiness. Rationale
  * grounded in the live surface:
- *   - the base dependencies (social-media / *-oauth / email / crm connectors)
- *     register no readiness probe and default to not-connected, so folding
- *     would make every facade perpetually not-ready;
+ *   - most base dependencies (social-media / *-oauth / email / crm connectors)
+ *     have no readiness probe and save no connection of their own, so
+ *     folding would say nothing about a facade;
  *   - the leaf/facade probe already reflects the real chained end-state (a
  *     saved connection cannot exist unless its required base is satisfied);
  *   - the card grid and the setup-page badge are documented lock-step on the

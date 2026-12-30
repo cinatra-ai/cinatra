@@ -11,9 +11,9 @@ import "server-only";
 //
 // The slug-keyed export shapes below are the host↔connector readiness data
 // contract until connectors register their own probes through their
-// `register(ctx)` server entries. A connector without a probe falls back to
-// the registry default (not connected) — adding a bundled connector requires
-// no edit here.
+// `register(ctx)` server entries. A connector without a probe is read from
+// its saved connections (connection-use-gate.ts) — adding a
+// bundled connector requires no edit here.
 
 import {
   getPrimarySavedNangoConnections,
