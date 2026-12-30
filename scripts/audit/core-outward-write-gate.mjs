@@ -559,7 +559,7 @@ export function scan(repoRoot = REPO_ROOT) {
     : (ts.isUnionTypeNode(parent) || ts.isParenthesizedTypeNode(parent)) && isPartOfRead(parent));
   /** True for a type for tasks that is written here, with a name or without one. TypeScript says which members it has. */
   const isTaskTypeAt = (n) => {
-    if (ts.isTypeLiteralNode(n) || ts.isMappedTypeNode(n) || ts.isIntersectionTypeNode(n)) {
+    if (ts.isTypeLiteralNode(n) || ts.isMappedTypeNode(n) || ts.isIntersectionTypeNode(n) || ts.isConditionalTypeNode(n)) {
       return isForTasks(checker.getTypeFromTypeNode(n)) && !hasUnread(n, unseen()) && !isPartOfRead(n);
     }
     if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassLike(n))) return false;

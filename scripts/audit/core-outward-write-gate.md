@@ -82,7 +82,7 @@ Both stand only under `recorded`, and a further place of the same name in a file
   depend on a type parameter: `title: string` does, `title: X`, `title: keyof X` and `title: X[]` do not.
   Only what is written down as a type is read. Not read is one that takes in a part from an outside package or the type of a
   value (`typeof x`), and one that is itself made of a type parameter (`X & { ... }`), see "Next stage".
-  A type without a name is one written in braces (`tasks: { title: string; dueDate: string }[]`) or put together with `&`,
+  A type without a name is one written in braces (`tasks: { title: string; dueDate: string }[]`), put together with `&` or given by a condition (`A extends B ? ... : ...`),
   at a parameter, a result, a variable, a member or as what is given to another type (`useState<{ ... }[]>`), a mapped type
   there, and a class without a name. Of an `A & B` that is read, and of a condition that is decided, the whole counts and not its parts; beside a part that is not
   read, braces that hold a title and a planning field count by themselves
@@ -181,7 +181,7 @@ Each row is one test with the same number.
 | 42 | a title or a planning field whose own type depends on a type parameter / the same one written down | passes / fails |
 | 43 | a type that is itself made of a type parameter / the same one with that part written down | passes / fails |
 | 44 | a type for tasks without a name, at each place where a type can stand, and a class without a name | fails |
-| 45 | other types without a name; one that has neither braces nor `&`, and one that has a title or a planning field only from a part that is not read | passes |
+| 45 | other types without a name, a decided condition that gives no type for tasks among them; one that has neither braces, `&` nor a condition, and one that has a title or a planning field only from a part that is not read | passes |
 
 ## Next stage
 
@@ -236,7 +236,7 @@ Each row is one test with the same number.
   last (`Rows["row"][keyof Row]`).
 - When this was built, 515 of the 6780 declarations in core were not read for one of these reasons, 33 of them only
   because they are made of a type parameter.
-- A type without a name that has neither braces nor `&` is not read: `Record<"title" | "dueDate", string>` or
+- A type without a name that has neither braces, `&` nor a condition is not read: `Record<"title" | "dueDate", string>` or
   `Omit<Props["task"], "id">` at a parameter. Neither is the type TypeScript finds for a value (`const task = { title, dueDate }`),
   nor a member with a `#` before its name.
 - Braces that are given to a type of TypeScript's own count as they stand: `Omit<{ title: string; dueDate: string }, "dueDate">` fails.

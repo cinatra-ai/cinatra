@@ -1395,9 +1395,18 @@ it("45 other types without a name pass, and these forms are not read (stated lim
   ];
   const found = (files) => allTypesIn(files).filter((one) => !one.startsWith("src/lib/parts.ts"));
   expect(found(inFiles(other))).toEqual([]);
+  // A condition that is decided counts as a whole: the first is no type for tasks, the second is one, with the same parts.
+  const decided = [
+    ["export const save = (row: Due extends string ? Due & { title: string } : { id: string }) => row;", "export const save = (row: Due extends object ? Due & { title: string } : { id: string }) => row;"],
+    ["export const save = (row: Due extends string ? { title: string; dueDate: string } : { id: string }) => row;", "export const save = (row: Due extends object ? { title: string; dueDate: string } : { id: string }) => row;"],
+    ["export const rows: (Due extends object ? { title: string; dueDate?: string } & { dueDate?: never } : never)[] = [];", "export const rows: (Due extends object ? { title: string; dueDate?: string } & { id?: never } : never)[] = [];"],
+    ["export const save = (row: (Due extends object ? { title: string; dueDate?: string } : never) & { dueDate?: never }) => row;", "export const save = (row: (Due extends object ? { title: string; dueDate?: string } : never) & { id?: never }) => row;"],
+  ];
+  expect(found(inFiles(decided.map(([other]) => other)))).toEqual([]);
+  expect(found(inFiles(decided.map(([, task]) => task)))).toEqual(decided.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`));
   // The form that is not read, and the same one with that part written so that it is.
   const limits = [
-    // Neither braces nor `&`.
+    // Neither braces, `&` nor a condition.
     ["export const save = (row: Record<'title' | 'dueDate', string>) => row.title;", "export const save = (row: Record<'title' | 'dueDate', string> & { id: string }) => row.title;"],
     ["export const save = (row: Omit<import('./parts').Card['task'], 'id'>) => row.title;", "export const save = (row: Omit<import('./parts').Card['task'], 'id'> & { id: string }) => row.title;"],
     // The braces hold no type for tasks by themselves, and the part beside them is not read.
