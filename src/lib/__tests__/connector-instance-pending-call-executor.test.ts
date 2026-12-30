@@ -468,6 +468,29 @@ describe("decidePendingCall — TOCTOU spine at invoke + execution failures", ()
     expect(recordOutcome).toHaveBeenCalledTimes(1);
   });
 
+  it("reads the row back when a sent call throws and its end cannot be written (cinatra#6324)", async () => {
+    const h = makeDeps({
+      invoke: vi.fn<InvokeFn>(async () => {
+        throw Object.assign(new InvokerError("tool_error", "site 500"), { sent: true });
+      }),
+      recordOutcome: vi.fn<RecordFn>(async () => {
+        throw new Error("db down");
+      }),
+    });
+    h.readPendingCall.mockResolvedValueOnce(row()).mockResolvedValueOnce(row({ status: "executing" }));
+    expect(await DECIDE(h.deps)).toMatchObject({ outcome: "decided", status: "executing" });
+    expect(h.readPendingCall).toHaveBeenCalledTimes(2);
+  });
+
+  it("records a refusal before the call once more when its first record fails (cinatra#6324)", async () => {
+    const h = makeDeps();
+    h.listTools.mockResolvedValue({ tools: [], catalogRevision: "rev-1" } as never);
+    h.recordOutcome.mockRejectedValueOnce(new Error("db down"));
+    expect(await DECIDE(h.deps)).toMatchObject({ status: "failed", failureCode: "error" });
+    expect(h.recordOutcome).toHaveBeenCalledTimes(2);
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
+
   it("ordinary wire failure → pending_call_execution_failed (not toctou)", async () => {
     const h = makeDeps({
       invoke: vi.fn<InvokeFn>(async () => {

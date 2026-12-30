@@ -259,6 +259,25 @@ describe("decidePendingCall on a parked tool call", () => {
     expect(recordOutcome).toHaveBeenCalledTimes(1);
   });
 
+  it("reads the row back when a started tool throws and its end cannot be written", async () => {
+    const readPendingCall = vi.fn(async () => toolRow({ status: "executing" })).mockResolvedValueOnce(toolRow());
+    const { deps } = makeDeps({
+      invokeTool: startedThen(() => { throw new Error("smtp down"); }),
+      recordOutcome: vi.fn(async () => { throw new Error("db down"); }),
+      readPendingCall,
+    });
+    expect(await decide("confirm", deps)).toMatchObject({ outcome: "decided", status: "executing" });
+    expect(readPendingCall).toHaveBeenCalledTimes(2);
+  });
+
+  it("records a refusal before the start once more when its first record fails", async () => {
+    const { deps, invokeTool } = makeDeps({ readToolIdentity: vi.fn(async () => null) });
+    vi.mocked(deps.recordOutcome!).mockRejectedValueOnce(new Error("db down"));
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "error" });
+    expect(deps.recordOutcome).toHaveBeenCalledTimes(2);
+    expect(invokeTool).not.toHaveBeenCalled();
+  });
+
   it("never runs a denied or cancelled call", async () => {
     for (const action of ["deny", "cancel"] as const) {
       const { deps, invokeTool } = makeDeps();

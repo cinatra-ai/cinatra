@@ -510,9 +510,9 @@ async function executeConfirmedCall(
       row.instanceId,
       row.serverId,
     );
-    if (!resolved) return failTerminal("network_error", true);
+    if (!resolved) return await failTerminal("network_error", true);
     if (computeTargetFingerprint(resolved.endpoint) !== row.targetFingerprint) {
-      return failTerminal("target_changed", true);
+      return await failTerminal("target_changed", true);
     }
 
     // §4.2 step 5b — tool-shape consent binding: re-resolve the tool from the
@@ -549,8 +549,8 @@ async function executeConfirmedCall(
       if (entry || !page.nextCursor) break;
       cursor = page.nextCursor;
     }
-    if (budgetExceeded) return failTerminal("catalog_lookup_budget_exceeded", true);
-    if (!entry) return failTerminal("tool_not_found", true);
+    if (budgetExceeded) return await failTerminal("catalog_lookup_budget_exceeded", true);
+    if (!entry) return await failTerminal("tool_not_found", true);
     const currentToolFingerprint = computeToolFingerprint({
       name: entry.name,
       serverId: row.serverId,
@@ -558,7 +558,7 @@ async function executeConfirmedCall(
       rawAnnotations: entry.rawAnnotations,
     });
     if (currentToolFingerprint !== row.toolFingerprint) {
-      return failTerminal("tool_changed", true);
+      return await failTerminal("tool_changed", true);
     }
 
     // §4.2 step 6 — the full TOCTOU spine by construction: the INTACT governed
@@ -643,7 +643,7 @@ async function executeConfirmedCall(
     }
 
     const code = connectorFailureCode(raced.err);
-    return failTerminal(code, TOCTOU_DENIAL_CODES.has(code));
+    return await failTerminal(code, TOCTOU_DENIAL_CODES.has(code));
   } catch (err) {
     // Any unexpected infrastructure failure (fingerprint list read, store
     // write, resolver crash) terminalizes fail-closed — the wire was never
@@ -706,9 +706,9 @@ async function executeConfirmedToolCall(
 
   try {
     const current = await readToolIdentity(frame);
-    if (!current) return failTerminal("tool_not_found", true);
+    if (!current) return await failTerminal("tool_not_found", true);
     if (computeOutwardTargetFingerprint(current.owner) !== row.targetFingerprint) {
-      return failTerminal("target_changed", true);
+      return await failTerminal("target_changed", true);
     }
     if (
       current.declaredOutward === null ||
@@ -716,7 +716,7 @@ async function executeConfirmedToolCall(
       computeOutwardToolFingerprint({ name: row.toolName, declaredOutward: current.declaredOutward }) !==
         row.toolFingerprint
     ) {
-      return failTerminal("tool_changed", true);
+      return await failTerminal("tool_changed", true);
     }
 
     const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
@@ -747,7 +747,7 @@ async function executeConfirmedToolCall(
       });
       return interrupted;
     }
-    if (!raced.ok) return failTerminal(thrown().failureCode, false);
+    if (!raced.ok) return await failTerminal(thrown().failureCode, false);
     answered = true;
     const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
     if (recorded) return decidedFromRow(recorded, false);
