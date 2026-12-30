@@ -216,8 +216,10 @@ describe("page, agent card, start and chat give one answer", () => {
 
   it("nothing saved: the setup is asked for", async () => {
     expect(await met()).toEqual(MISSING);
-    world.records = { mail: [] };
-    expect(await met()).toEqual(MISSING);
+    for (const mail of [[], [null]]) {
+      world.records = { mail };
+      expect(await met()).toEqual(MISSING);
+    }
   });
 
   it("one whose sharing was narrowed to its owner", async () => {

@@ -812,6 +812,17 @@ export async function readStoredConnectionRecords(): Promise<Record<string, unkn
 }
 
 /**
+ * The records that are saved under one key. An empty entry of the list is no record and is left out;
+ * only `isLeftRegistration` counts it, because a registration goes on what the list says without a doubt.
+ * Undefined when nothing is stored under the key, null when the stored value is no list.
+ */
+function savedListOf(records: Record<string, unknown> | undefined, connectorKey: string): SavedNangoConnection[] | null | undefined {
+  if (!records || !Object.hasOwn(records, connectorKey)) return undefined;
+  const saved = records[connectorKey];
+  return Array.isArray(saved) ? saved.filter((entry) => entry != null) : null;
+}
+
+/**
  * Whether a connection left its registration behind: the list of the connector's records was read and does not hold it.
  * An external MCP server never has a saved record, so its registration is never one.
  */
@@ -874,11 +885,8 @@ async function selectConnectionForStart(packageId: string, actor: ActorContext):
   let ownPrimary = authorizedOwn[0];
   const records = authorized.some(row => row.connectorKey !== "externalMcp") ? await readStoredConnectionRecords() : undefined;
   if (ownPrimary && authorizedOwn.length > 1) {
-    const primaryOrder = records?.[ownPrimary.connectorKey];
-    if (Array.isArray(primaryOrder)) {
-      const first = (primaryOrder as (SavedNangoConnection | null)[]).find(record => authorizedOwn.some(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === record?.connectionId));
-      if (first) ownPrimary = authorizedOwn.find(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === first.connectionId) ?? ownPrimary;
-    }
+    const first = savedListOf(records, ownPrimary.connectorKey)?.find(record => authorizedOwn.some(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === record.connectionId));
+    if (first) ownPrimary = authorizedOwn.find(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === first.connectionId) ?? ownPrimary;
   }
   const selected = ownPrimary ?? authorizedShared[0];
   return selected ? { state: "selected", selected, records } : { state: "none" };
@@ -892,9 +900,9 @@ async function savedAddressOf(
   const { getNangoSystem } = await import("@/lib/nango-system");
   const surface = getNangoSystem();
   if (!surface) throw new ConnectionAvailabilityUnknownError();
-  const entries = records?.[identity.connectorKey];
-  if (entries !== undefined && !Array.isArray(entries)) throw new ConnectionAvailabilityUnknownError();
-  const record = (entries as (SavedNangoConnection | null)[] | undefined)?.find(r => r?.connectionId === identity.connectionId);
+  const saved = savedListOf(records, identity.connectorKey);
+  if (saved === null) throw new ConnectionAvailabilityUnknownError();
+  const record = saved?.find(r => r.connectionId === identity.connectionId);
   const providerConfigKey = record?.providerConfigKey || surface.providerConfigKeys[identity.connectorKey];
   return record && providerConfigKey ? { providerConfigKey, connectionId: identity.connectionId } : null;
 }
@@ -1040,9 +1048,9 @@ export async function readStoredConnectionReadiness(
     const { readNangoConnectionByNaturalKey } = await import("@cinatra-ai/extensions/connection-identity-store");
     for (const key of keys) {
       if ((await readConnectionKeyOwner(key)) !== packageId) return UNDECIDED;
-      const saved = records && Object.hasOwn(records, key) ? records[key] : [];
-      if (!Array.isArray(saved)) return UNDECIDED;
-      for (const { connectionId, scope, userId: savedBy } of saved as { connectionId: string; scope?: unknown; userId?: unknown }[]) {
+      const saved = savedListOf(records, key);
+      if (saved === null) return UNDECIDED;
+      for (const { connectionId, scope, userId: savedBy } of saved ?? []) {
         if (scope === "user" && savedBy !== userId) continue;
         if (!(await readNangoConnectionByNaturalKey(key, connectionId))) return UNDECIDED;
       }
