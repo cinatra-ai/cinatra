@@ -41,6 +41,8 @@ let run: ReturnType<typeof harness>
 let metafile: Metafile
 type Sample = Awaited<ReturnType<typeof run.sample>>
 let samples: PromiseSettledResult<Sample>[]
+const saves = ["kept", "kept personal", "kept anew", "kept for all"] as const
+let kept: PromiseSettledResult<Awaited<ReturnType<typeof run.sampleSaves>>>[]
 let observed: PromiseSettledResult<Awaited<ReturnType<typeof run.observe>>>[]
 
 function checkConnectors(list: string[], connectionService: string) {
@@ -60,6 +62,7 @@ beforeAll(async () => {
     "silent connection", "key in the answer"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
   samples = await Promise.allSettled(modes.map(run.sample))
+  kept = await Promise.allSettled(saves.map(run.sampleSaves))
   observed = await real
 })
 afterAll(() => run?.close())
@@ -73,7 +76,7 @@ it("rejects an empty list and an unpinned connector in either role", () => {
 it("runs the code that this run bundled from this tree", () => {
   checkInputs(metafile, names, service)
   expect(() => checkInputs({ ...metafile, inputs: {} }, names, service)).toThrow("Missing bundle input")
-  expect(run.ids).toHaveLength(1 + samples.length + 6 * names.length)
+  expect(run.ids).toHaveLength(1 + samples.length + 3 * kept.length + 6 * names.length)
   run.ids.forEach(run.checkId)
   expect(() => run.checkId("wrong")).toThrow("ran another bundle")
   expect(() => run.checkId()).toThrow("ran another bundle")
@@ -431,6 +434,43 @@ it("names an unused entry of either list when the named value is never text", as
   } finally {
     await idle.close()
   }
+})
+
+const changedLines = (mode: typeof saves[number]) =>
+  compare({ [name]: value(kept[0]) }, { [name]: value(kept[saves.indexOf(mode)]) })
+
+it("reports a connection that is saved in another scope", () => {
+  const differences = changedLines("kept personal")
+  expect(differences).toContainEqual({
+    connector: name, line: "administrator: first save: database: 1: row: value",
+    before: expect.stringMatching(/"ink":\[\{[^}]*"scope":"app"/), after: expect.stringMatching(/"ink":\[\{[^}]*"scope":"user"/),
+  })
+  expect(differences).toContainEqual({
+    connector: name, line: "administrator: first save: database: 3: row: policy: runExecuteVisibility: 1", before: "workspace", after: "owner",
+  })
+  expect(differences.filter(({ line }) => !line.startsWith("administrator: "))).toEqual([])
+})
+
+it("reports a second save under a new connection id, and nothing of the first save", () => {
+  const differences = changedLines("kept anew")
+  expect(differences).toContainEqual({
+    connector: name, line: "administrator: second save: requests: 3: body",
+    before: expect.stringContaining('"connection_id":"ink-main"'), after: expect.stringContaining('"connection_id":"ink-again"'),
+  })
+  expect(differences).toContainEqual({
+    connector: name, line: "administrator: second save: database: 2: row: connection_id", before: absent, after: "ink-again",
+  })
+  expect(differences.filter(({ line }) => !line.startsWith("administrator: second save: "))).toEqual([])
+})
+
+it("reports a member who may suddenly save, and nothing of the administrator", () => {
+  const differences = changedLines("kept for all")
+  expect(differences).toContainEqual({ connector: name, line: "member: first save: answer: status", before: 500, after: 200 })
+  expect(differences).toContainEqual({
+    connector: name, line: "member: first save: database: 2", before: absent,
+    after: expect.objectContaining({ table: "nango_connection", change: "inserted", row: expect.objectContaining({ owner_user_id: "member" }) }),
+  })
+  expect(differences.filter(({ line }) => !line.startsWith("member: first save: "))).toEqual([])
 })
 
 it("reports a missing connector", () => {

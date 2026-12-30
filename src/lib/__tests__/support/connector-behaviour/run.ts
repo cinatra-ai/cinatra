@@ -142,9 +142,17 @@ export function harness(service: string, list: Record<string, string>, idList: R
     }
   }
 
+  const ink = "@sample/ink-connector"
+  const saveInk = { action: "storeInk", body: { token: "<key>" } }
   async function sample(mode: string) {
-    const save = { action: "storeInk", body: { token: "<key>" } }
-    return (await attempt("@sample/ink-connector", save, "administrator", seed, 0, mode)).result
+    return (await attempt(ink, saveInk, "administrator", seed, 0, mode)).result
+  }
+
+  // The three attempts of `observe` that show the scope, the id of a second save, and who may save.
+  async function sampleSaves(mode: string) {
+    const [first, member] = await Promise.all(["administrator", "member"].map(person => attempt(ink, saveInk, person, seed, 0, mode)))
+    const second = await attempt(ink, saveInk, "administrator", first, 1, mode)
+    return { administrator: { "first save": first.result, "second save": second.result }, member: { "first save": member.result } }
   }
 
   async function close() {
@@ -154,7 +162,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
     }
   }
   return {
-    setup, tls, observe, sample, close, ids, checkId,
+    setup, tls, observe, sample, sampleSaves, close, ids, checkId,
     checkList: () => checkUsed({ ...list, ...idList }, used), scratch: () => pool.create(seed.db),
   }
 }

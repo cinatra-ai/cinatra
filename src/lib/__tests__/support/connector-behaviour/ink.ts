@@ -1,6 +1,7 @@
 import { once } from "node:events"
 import { Agent, get, request } from "node:http"
 import { createConnection } from "node:net"
+import { requireExtensionAction } from "@cinatra-ai/sdk-extensions"
 import type { ExtensionHostContext, HostConnectorConfigService, NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions"
 import { credentials as keys } from "./made-up-keys"
 import { headers as requestHeaders } from "./headers"
@@ -26,7 +27,10 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
   ui.registerAction({ id: "storeInk", async handler(input) {
     const credentials = { apiKey: (input as { token: string }).token }
     const providerConfigKey = "ink"
-    const connectionId = "ink-main"
+    // The kept modes also save the connection in core: shared, personal, under a new id at the second save, and without asking who saves.
+    const kept = ["kept", "kept personal", "kept anew", "kept for all"].includes(mode!)
+    if (kept && mode !== "kept for all") await requireExtensionAction(name, "manage")
+    const connectionId = mode === "kept anew" && config.read("ink", null) ? "ink-again" : "ink-main"
     await service.ensureNangoIntegration({ providerConfigKey, provider: "ink", displayName: changed ? "Paper" : "Ink" })
     if (mode === "same" || changed) {
       if (!changed) config.read("ink", null)
@@ -39,6 +43,10 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
       if (!response.ok) throw new Error("Import failed")
     } else {
       await service.importNangoConnection({ providerConfigKey, connectionId, credentials })
+    }
+    if (kept) {
+      const scope = mode === "kept personal" ? "user" as const : "app" as const
+      await service.saveNangoConnectionRecord("ink" as never, { providerConfigKey, connectionId }, { scope, userId: "administrator" })
     }
     const at = new Date().toISOString()
     config.write("ink", {
