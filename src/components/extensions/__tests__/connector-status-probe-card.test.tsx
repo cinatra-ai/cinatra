@@ -18,7 +18,7 @@ import {
   ConnectorConnectionContext,
   useConnectorConnectionState,
   type ConnectorReadinessReading,
-} from "@/components/extensions/connector-connection-state";
+} from "../connector-connection-state";
 
 let container: HTMLDivElement;
 let root: Root;
