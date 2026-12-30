@@ -135,6 +135,87 @@ describe("run-creation call sites — every entry states its dispositions", () =
 });
 
 describe("run-creation call sites — the producers behind them", () => {
+  it("accounts for the start place of every producer", () => {
+    const inheritanceTest = "start-place-of-a-started-run-7660.integration.test.ts";
+    type Coverage =
+      | { status: "stores the start place"; test: string; field?: "startedByRunId" | "parentRunId" }
+      | { status: "stores none yet"; reason: string };
+    const coverage: Record<string, Coverage> = {
+      chat_or_widget_dispatch: {
+        status: "stores the start place",
+        test: inheritanceTest,
+        field: "startedByRunId",
+      },
+      registry_run_action: {
+        status: "stores none yet",
+        reason: "The registry action passes neither a launch scope nor a starting run.",
+      },
+      run_page_pending: {
+        status: "stores none yet",
+        reason: "The pending run is created without the page scope.",
+      },
+      run_page_create_and_trigger: {
+        status: "stores the start place",
+        test: inheritanceTest,
+      },
+      run_page_dev_preview: {
+        status: "stores none yet",
+        reason: "The preview enqueues a new run without passing the page scope.",
+      },
+      agent_as_tool: {
+        status: "stores none yet",
+        reason: "The callback passes the parent permission ceiling without a parent run ID or scope.",
+      },
+      external_a2a_invocation: {
+        status: "stores none yet",
+        reason: "The incoming request supplies an actor but no starting run or launch scope.",
+      },
+      lifecycle_repair: {
+        status: "stores the start place",
+        test: inheritanceTest,
+        field: "parentRunId",
+      },
+      recurring_trigger_tick: {
+        status: "stores the start place",
+        test: "a-scheduled-copy-keeps-the-launch-scope-6436.test.ts",
+      },
+      schedule_confirm: {
+        status: "stores none yet",
+        reason: "Schedule confirmation creates a pending run without a launch scope.",
+      },
+      external_agent_message: {
+        status: "stores none yet",
+        reason: "The local record of the remote task has no starting run or launch scope.",
+      },
+      agent_builder_in_process: {
+        status: "stores none yet",
+        reason: "The in-process executor passes no starting run or launch scope.",
+      },
+    };
+
+    expect(Object.keys(coverage).sort()).toEqual(RUN_PRODUCERS.map((p) => p.key).sort());
+    const inherited: string[][] = [];
+    for (const [producer, row] of Object.entries(coverage)) {
+      if (row.status === "stores none yet") {
+        expect(row.reason.trim(), producer).not.toBe("");
+        continue;
+      }
+      expect(statSync(new URL(row.test, import.meta.url)).isFile(), producer).toBe(true);
+      if (row.field) {
+        expect(row.test).toBe(inheritanceTest);
+        inherited.push([producer, row.field]);
+      }
+    }
+
+    // Read the child cases without loading the database suite.
+    const source = readFileSync(new URL(inheritanceTest, import.meta.url), "utf8");
+    const cases = source.match(/\bconst BY_A_RUN\s*=\s*(\[[\s\S]*?\])\s*as const/);
+    expect(cases).toBeTruthy();
+    const byRun: string[][] = JSON.parse(cases![1].replace(/,\s*\]/g, "]"));
+    expect(inherited).toHaveLength(2);
+    expect(inherited.sort()).toEqual(byRun.sort());
+  });
+
   it("stands for every named run producer", () => {
     expect([...PRODUCERS_BEHIND_CALL_SITES].sort()).toEqual(
       RUN_PRODUCERS.map((p) => p.key).sort(),
