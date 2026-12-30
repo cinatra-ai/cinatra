@@ -277,14 +277,14 @@ function previewedData(value: unknown): unknown {
 
 /**
  * Whether the answer of a tool that ran says of itself that it failed (cinatra#6324): the `isError` mark, or the form
- * this host's own tools give a refusal in, `{ error: "words" }` with or without a `code`, or `{ ok: false, error:
- * { code, message } }`. Nothing is thrown for such an answer, and it is no success.
+ * this host's own tools give a refusal in, `{ error: "words" }` with or without a `code`, `{ ok: false, error:
+ * { code, message } }` or `{ success: false }`. Nothing is thrown for such an answer, and it is no success.
  */
 function answerSaysItFailed(answer: unknown): boolean {
   if (answer === null || typeof answer !== "object" || Array.isArray(answer)) return false;
-  const { isError, ok, error } = answer as { isError?: unknown; ok?: unknown; error?: unknown };
-  if (isError === true || ok === false) return true;
-  if (ok === true) return false;
+  const { isError, ok, success, error } = answer as { isError?: unknown; ok?: unknown; success?: unknown; error?: unknown };
+  if (isError === true || ok === false || success === false) return true;
+  if (ok === true || success === true) return false;
   return typeof error === "string" ? error !== "" : typeof error === "object" && error !== null;
 }
 

@@ -483,6 +483,7 @@ describe("a held chat call, end to end in one process", () => {
     ["words of an error with a code", { error: "not allowed", code: "forbidden" }],
     ["no success and an error object", { ok: false, error: { code: "not_found", message: "no such approval" } }],
     ["no success", { ok: false }],
+    ["no success under the other name", { success: false, message: "the site refused the write" }],
   ])("records a confirmed call that answers with %s as failed", async (_label, answer) => {
     hoisted.answer = answer;
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_14" }))).rejects.toThrow(
@@ -499,6 +500,7 @@ describe("a held chat call, end to end in one process", () => {
     ["empty words of an error", { error: "", runId: "run-1" }],
     ["a success that names an error of something else", { ok: true, error: "the last try failed" }],
     ["a list of errors of its own", { valid: true, errors: [] }],
+    ["a success under the other name that names an error of something else", { success: true, error: "one row was old" }],
   ])("records a confirmed call that answers with %s as executed", async (_label, answer) => {
     hoisted.answer = answer;
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_15" }))).rejects.toThrow(
