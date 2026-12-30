@@ -1,8 +1,13 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
+const copy = vi.hoisted(() => ({
+  id: "copy", orgId: "org", templateId: "copy-template",
+  authPolicy: null as { allowRunSharing: boolean } | null,
+}));
 const tick = vi.hoisted(() => ({
   trigger: { triggerType: "recurring", enabled: true, timezone: "UTC", stoppedAt: null },
-  launch: vi.fn(async () => ({ carrier: { kind: "run", run: { id: "copy", orgId: "org" } } })),
+  launch: vi.fn(async () => ({ carrier: { kind: "run", run: copy } })),
+  template: vi.fn<() => Promise<{ agentAuthPolicy: { allowRunSharing: boolean } } | null>>(),
   carry: vi.fn<() => Promise<void>>(),
   openGate: vi.fn<() => Promise<void>>(),
   advance: vi.fn<() => Promise<void>>(),
@@ -22,7 +27,7 @@ vi.mock("../store", () => ({
   readAgentRunById: vi.fn(async () => ({
     id: "schedule", orgId: "org", templateId: "template", runBy: "owner", status: "completed",
   })),
-  readAgentTemplateById: vi.fn(async () => null),
+  readAgentTemplateById: vi.fn((id: string) => id === copy.templateId ? tick.template() : null),
 }));
 vi.mock("../pm-link-store", () => ({ deletePmLinkByRunId: vi.fn() }));
 vi.mock("../trigger-schedule", () => ({ scheduleTrigger: vi.fn(), cancelTriggerSchedule: vi.fn() }));
@@ -38,6 +43,12 @@ vi.mock("../lifecycle-coordinator", () => ({
   advanceAgentRun: tick.advance,
 }));
 vi.mock("../run-co-owners-store", () => ({ carryCoOwnersToScheduledRun: tick.carry }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  copy.authPolicy = null;
+  tick.template.mockResolvedValue({ agentAuthPolicy: { allowRunSharing: true } });
+});
 
 it("carries the schedule's co-owners once after launch and finishes before the gate opens", async () => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
@@ -57,8 +68,50 @@ it("carries the schedule's co-owners once after launch and finishes before the g
   expect(tick.carry).toHaveBeenCalledExactlyOnceWith({
     scheduleRunId: "schedule", runId: "copy", orgId: "org",
   });
+  expect(tick.template).toHaveBeenCalledOnce();
   expect(tick.launch).toHaveBeenCalledBefore(tick.carry);
   expect(carriedAt).toEqual({ gateOpens: true, runStarts: true });
+});
+
+it("starts without co-owners when the template has switched sharing off", async () => {
+  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
+  tick.template.mockResolvedValue({ agentAuthPolicy: { allowRunSharing: false } });
+  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
+  expect(tick.carry).not.toHaveBeenCalled();
+  expect(tick.advance).toHaveBeenCalledOnce();
+});
+
+it("uses the default policy when the new run's template is missing", async () => {
+  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
+  tick.template.mockResolvedValue(null);
+  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
+  expect(tick.carry).not.toHaveBeenCalled();
+  expect(tick.advance).toHaveBeenCalledOnce();
+});
+
+it("honors the new run's sharing veto even when its template allows sharing", async () => {
+  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
+  copy.authPolicy = { allowRunSharing: false };
+  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
+  expect(tick.carry).not.toHaveBeenCalled();
+  expect(tick.template).not.toHaveBeenCalled();
+  expect(tick.advance).toHaveBeenCalledOnce();
+});
+
+it("warns with only the run ids and starts without co-owners if the policy read fails", async () => {
+  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
+  tick.template.mockRejectedValueOnce(new Error("private details"));
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
+    expect(tick.carry).not.toHaveBeenCalled();
+    expect(tick.advance).toHaveBeenCalledOnce();
+    expect(warn.mock.calls).toEqual([
+      ["[trigger-release] Could not carry co-owners from run schedule to run copy"],
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 const read = vi.hoisted(() => vi.fn());
