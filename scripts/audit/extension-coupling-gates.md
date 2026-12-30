@@ -1709,6 +1709,11 @@ own repository runs them on itself. What each rule reads is written beside it.
 | a copy of a design primitive under `src/components/ui/` in an agent, a skill or a workflow | `roles.primitive-copy-in-agent-skill-or-workflow` |
 | a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
 
+Two limits of `manifest.file-name-case`: it does not name the target of a
+display's `exports` key, and it does not report a folder in other capitals
+within a package below `node_modules` of an agent. A target whose file has the
+name only in other capitals is refused as `manifest.artifact-ui-entry-not-exported`.
+
 A package, or an entry of `cinatra.dependencies`, that names the retired kind
 `workflow` is a warning and refuses nothing (`manifest.kind-retired`,
 `manifest.dependency-kind-retired`, cinatra#7017); the role rules still judge
