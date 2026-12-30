@@ -3,10 +3,12 @@
  * skill, then the settings and secrets, then the install record.
  *
  * The process "ends" after the k-th write (a database statement, a COMMIT or a
- * deleted folder), for every k the uninstall has: nothing of it goes on after
- * that, and the server drops its database sessions. Statements sent in one batch
+ * deleted folder), for every k the uninstall has: no database statement and no
+ * deletion of a folder of it goes on after that, and the server drops its database
+ * sessions. Statements sent in one batch
  * count as one write. Then a second uninstall follows, if the install record is
- * still there. Only the settings, the secrets and the install record are measured.
+ * still there. Measured are the settings, the secrets and the install record, and where the
+ * agent or skill cannot be deleted also its own row.
  *
  * What stands in: the flow runtime's reload call, the query thread and the
  * connector handler (the real one only logs). The agent, skill and artifact
@@ -342,10 +344,10 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     return rows;
   }
 
-  /** `work` while the database refuses to delete a secret. */
-  async function whileSecretsStay(work: () => Promise<unknown>): Promise<string> {
+  /** `work` while the database refuses to delete the keys of one kind. */
+  async function whileKeysStay(prefix: string, work: () => Promise<unknown>): Promise<string> {
     await db.query(`CREATE FUNCTION "${SCHEMA}".refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN IF OLD.key LIKE 'connector_config:ext-secret:%' THEN RAISE EXCEPTION 'refused'; END IF; RETURN OLD; END $$`);
+      BEGIN IF OLD.key LIKE 'connector_config:${prefix}:%' THEN RAISE EXCEPTION 'refused'; END IF; RETURN OLD; END $$`);
     await db.query(`CREATE TRIGGER refuse BEFORE DELETE ON "${SCHEMA}".metadata FOR EACH ROW EXECUTE FUNCTION "${SCHEMA}".refuse()`);
     const outcome = await work().then(() => "success", () => "failure");
     await db.query(`DROP FUNCTION "${SCHEMA}".refuse() CASCADE`);
@@ -387,9 +389,16 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     expect(wrong).toEqual({});
   }, 300_000);
 
+  it.each(["ext", "ext-fixture-prov"])("an uninstall fails too when the keys %s: cannot be deleted, and keeps the install record", async (prefix) => {
+    const ext = await installed("connector");
+    expect(await whileKeysStay(prefix, () => uninstall(ext))).toBe("failure");
+    expect(await settingsOf(ext)).toEqual(["old"]);
+    expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "active" }]);
+  });
+
   it.each(kinds)("%s: an uninstall fails when a secret cannot be deleted, keeps the install record, and a second one finishes", async (kind) => {
     const ext = await installed(kind);
-    expect(await whileSecretsStay(() => uninstall(ext))).toBe("failure");
+    expect(await whileKeysStay("ext-secret", () => uninstall(ext))).toBe("failure");
     expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "active" }]);
     await uninstall(ext);
     expect(await settingsOf(ext)).toEqual([]);
@@ -425,7 +434,8 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
   it.each(kinds)("%s: a force delete goes on when a secret cannot be deleted", async (kind) => {
     const ext = await installed(kind);
     const { extensionRegistry } = await import("@cinatra-ai/extensions");
-    expect(await whileSecretsStay(() => extensionRegistry.forceDelete(kind, refOf(ext), admin, "test"))).toBe("success");
+    expect(await whileKeysStay("ext-secret", () => extensionRegistry.forceDelete(kind, refOf(ext), admin, "test"))).toBe("success");
+    expect(await settingsOf(ext)).toEqual(["old"]);
     expect(await rowsOf(ext)).toEqual([]);
   });
 });

@@ -2348,8 +2348,8 @@ class ExtensionRegistryImpl {
     // it standing, and a second uninstall deletes the settings and the record. The
     // backing goes first: a refused one leaves the settings of a package that stays.
     await handler.uninstall(ref, actor);
-    // Process-local deregistration — fires for the HARD-DELETE branch too, and
-    // before the durable teardown, so that nothing registered writes again.
+    // Process-local deregistration — fires for the HARD-DELETE branch too, before
+    // the settings go.
     fireExtensionCapabilityTeardown(ref.packageName);
     // Durable teardown of this package's org-scoped settings/secrets rows. Fires
     // ONLY in this HARD-DELETE branch — NOT the archive branch above, which

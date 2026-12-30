@@ -47,7 +47,7 @@ export type ExtensionDataTeardownContext = {
 };
 
 export type ExtensionDataTeardownResult = {
-  /** No setting and no secret of the package is left. */
+  /** No deletion of a setting or secret failed. Also true when no hook is wired. */
   dataDeleted: boolean;
 };
 
