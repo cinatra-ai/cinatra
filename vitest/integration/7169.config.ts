@@ -50,9 +50,9 @@ export default defineConfig({
       // SUPABASE_DB_URL from a quiet skip into a hard, self-describing throw.
       CINATRA_CONNECTION_USE_FOR_CALL_REALDB: "1",
       SUPABASE_SCHEMA: TEST_SCHEMA,
-      // Nothing in this tier signs or verifies anything. A fixed placeholder is
-      // what belongs here; it is not a credential and must never be treated as
-      // one.
+      // A suite signs the cookie of its own made-up session with it, and the
+      // authentication library reads it. A fixed placeholder is what belongs
+      // here; it is not a credential and must never be treated as one.
       BETTER_AUTH_SECRET:
         process.env.BETTER_AUTH_SECRET ?? "x7169-placeholder-not-a-credential",
     },

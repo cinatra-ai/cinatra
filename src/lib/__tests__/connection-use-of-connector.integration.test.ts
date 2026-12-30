@@ -3,7 +3,7 @@
 // connections, their sharing, the installed connector and the audit records are
 // real rows in the database that the config of this suite creates
 // (7169.global-setup.ts). The call comes from the frames the host keeps.
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withActorContext } from "@cinatra-ai/llm";
@@ -18,12 +18,9 @@ import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { enforceConnectionUseForCurrentCall, isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 
-/** The session of the browser, which only a test sets: there is no request here. */
-const browser = vi.hoisted(() => ({ session: undefined as unknown }));
-vi.mock("@/lib/auth-session", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  getActorContext: async () => browser.session,
-}));
+/** There is no request here: a test sets the cookie that the browser would send. */
+const browser = vi.hoisted(() => ({ cookie: "" }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ cookie: browser.cookie }) }));
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 if (!DB_URL && process.env.CINATRA_CONNECTION_USE_FOR_CALL_REALDB === "1") {
@@ -274,14 +271,63 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     expect(await records(connection)).toMatchObject([{ decision: "allowed", person: OWNER }]);
   });
 
+  /** Store a session of this person and set its cookie, signed as the application signs it. */
+  async function signIn(userId: string, organizationId: string | null, lifetime = "1 day") {
+    const { auth } = await import("@/lib/auth");
+    const { authCookies, secret } = await auth.$context;
+    const token = randomUUID();
+    await db.query(
+      `INSERT INTO public."session"(id, token, "userId", "activeOrganizationId", "expiresAt", "createdAt", "updatedAt")
+        VALUES ($1, $2, $3, $4, now() + $5::interval, now(), now())`,
+      [randomUUID(), token, userId, organizationId, lifetime],
+    );
+    const signature = createHmac("sha256", secret).update(token).digest("base64");
+    browser.cookie = `${authCookies.sessionToken.name}=${encodeURIComponent(`${token}.${signature}`)}`;
+    return token;
+  }
+
+  /** What a question must leave as it is. */
+  async function standing() {
+    const read = async (table: string) => (await db.query(`SELECT * FROM public."${table}" ORDER BY id`)).rows;
+    return { members: await read("member"), organizations: await read("organization"), sessions: await read("session") };
+  }
+
+  it("refuses a session without an active organization and makes no membership", async () => {
+    const newcomer = randomUUID();
+    await db.query('INSERT INTO public."user"(id, name, email, "emailVerified") VALUES ($1, $1, $2, false)', [newcomer, `${newcomer}@example.test`]);
+    const connection = await connect("workspace");
+    await signIn(newcomer, null);
+    const before = await standing();
+    try {
+      expect(await ask(connection.connectionId, null)).toEqual(REFUSED);
+      expect(await records(connection)).toMatchObject([
+        { decision: "denied", reason: "no_person_or_organization", person: newcomer },
+      ]);
+      expect(await standing()).toEqual(before);
+    } finally {
+      browser.cookie = "";
+    }
+  });
+
+  it("takes nobody from a session that has expired", async () => {
+    const connection = await connect("owner");
+    await signIn(OWNER, OWN, "-1 minute");
+    try {
+      expect(await ask(connection.connectionId, null)).toEqual(REFUSED);
+      expect(await records(connection)).toMatchObject([
+        { decision: "denied", reason: "no_person_or_organization", person: null },
+      ]);
+    } finally {
+      browser.cookie = "";
+    }
+  });
+
   describe("with the owner signed in on the browser", () => {
-    beforeAll(() => {
-      browser.session = {
-        principalType: "HumanUser", principalId: OWNER, organizationId: OWN, authSource: "ui", policyVersion: "test",
-      } satisfies ActorContext;
+    beforeAll(async () => {
+      await signIn(OWNER, OWN);
     });
     afterAll(() => {
-      browser.session = undefined;
+      browser.cookie = "";
     });
 
     it("takes the person of the session where the call stands in no frame", async () => {

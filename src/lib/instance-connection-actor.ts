@@ -381,7 +381,7 @@ type CurrentCaller = ConnectionCall & {
  *  - a call inside an actor frame (a run or a job): that frame;
  *  - a call of the transport alone: what the transport names, and only where it
  *    says that this person is calling;
- *  - a call in neither: the browser session.
+ *  - a call in neither: the browser session, as it is stored.
  * A source that cannot be read throws: no other source answers in its place.
  */
 async function callerOfCurrentCall(): Promise<CurrentCaller> {
@@ -406,9 +406,28 @@ async function callerOfCurrentCall(): Promise<CurrentCaller> {
       refusal: calls ? null : "person_is_not_the_caller",
     };
   }
-  const { getActorContext: readBrowserSession } = await import("@/lib/auth-session");
-  const session = await readBrowserSession();
-  return session ? callerOfActor(session) : { userId: null, organizationId: null, refusal: null };
+  return callerOfBrowserSession();
+}
+
+/**
+ * The person of the browser session. `getAuthSession` is not used here: for a
+ * session without an active organization it makes a membership and sets one, and
+ * the decision would then find what it made itself. This reading creates no
+ * membership and sets no organization, and it does not renew the session. The
+ * library's own housekeeping at every reading of a session stays: it removes an
+ * expired one and makes its signing key where there is none.
+ */
+async function callerOfBrowserSession(): Promise<CurrentCaller> {
+  const [{ auth }, { headers }] = await Promise.all([import("@/lib/auth"), import("next/headers")]);
+  const session = await auth.api.getSession({
+    headers: await headers(),
+    query: { disableRefresh: true, disableCookieCache: true },
+  });
+  if (!session) return { userId: null, organizationId: null, refusal: null };
+  return {
+    userId: session.user.id, organizationId: session.session.activeOrganizationId ?? null,
+    authSource: "ui", refusal: null,
+  };
 }
 
 /** The person an actor acts for. Only a person, or a worker on behalf of one, gets a connection. */
