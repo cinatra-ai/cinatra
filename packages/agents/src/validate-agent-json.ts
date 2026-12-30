@@ -146,58 +146,79 @@ const KNOWN_PREFIX_PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: "aws-access-key", re: /^(AKIA|ASIA)[A-Z0-9]{12,}$/ },
 ];
 
-// JWT-shape detection: three base64url-ish segments separated by dots, where
-// the first two segments begin with the `eyJ` header marker.
+// JWT-shape detection: three base64url parts with a dot between them, the first
+// two beginning with the `eyJ` header mark.
 //
-// Implemented as a linear single-pass scanner rather than a backtracking regex.
-// The previous form `/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/`
-// is polynomial (O(n^2)) on adversarial input such as `"eyJ".repeat(n)`: the
-// unanchored regex retries the unbounded `+` segments at every offset. Because
-// `detectCredentialPattern` runs over untrusted, author-submitted agent
-// OAS/JSON string values (see scanOasForLiteralSecrets -> walkOasForScannableStrings),
-// that quadratic blowup is a reachable ReDoS (js/polynomial-redos).
+// The value comes from authors, so everything here is linear in its length: the
+// text is cut at every character that no token holds, and each piece at its dots.
+// One regex for the shape, without an anchor, is quadratic on a long run of header
+// marks (js/polynomial-redos).
 //
-// This scanner is behaviorally identical to the old regex (verified against the
-// original via a 500k-case fuzz, including the exact matched substring) but
-// runs in O(n): it splits on "." once and checks consecutive segment triples.
-const JWT_FULL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/; // anchored => linear
-const JWT_LEADING_SEGMENT_RE = /^[A-Za-z0-9_-]+/; // leading base64url run
+// A JSON file writes a line end as `\n`: that letter is no part of a token either.
+const JWT_CHARACTERS_RE = /(?<=\\)[nrt](?=\.*eyJ)|[A-Za-z0-9_.-]+/g;
+/** One token and nothing else but dots around it, as in a sentence. */
+const ONE_JWT_RE = /^\.*eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.*$/;
 
-/**
- * Returns `[matchedToken]` when `value` contains a JWT-shaped substring
- * (`eyJ<b64url>.eyJ<b64url>.<b64url>`), else `null`. The single-element tuple
- * mirrors the `RegExpMatchArray` shape the caller relies on (`jwtMatch[0]`).
- */
-function matchJwtShape(value: string): [string] | null {
-  if (value.indexOf("eyJ") === -1) return null;
-  const parts = value.split(".");
-  for (let i = 0; i + 2 < parts.length; i++) {
-    // First segment: take the leftmost `eyJ` header start, then require the
-    // rest of that inter-dot segment to be base64url with >=1 char after `eyJ`.
-    const headerIdx = parts[i].indexOf("eyJ");
-    if (headerIdx === -1) continue;
-    const seg0 = parts[i].slice(headerIdx);
-    if (seg0.length < 4 || !JWT_FULL_SEGMENT_RE.test(seg0)) continue;
-    // Second segment must also start `eyJ` and be entirely base64url.
-    const seg1 = parts[i + 1];
-    if (seg1.length < 4 || !seg1.startsWith("eyJ") || !JWT_FULL_SEGMENT_RE.test(seg1)) {
-      continue;
-    }
-    // Third segment only needs a leading base64url run (regex stops at first
-    // non-base64url char, matching the old `[A-Za-z0-9_-]+`).
-    const tail = parts[i + 2].match(JWT_LEADING_SEGMENT_RE);
-    if (tail === null) continue;
-    return [`${seg0}.${seg1}.${tail[0]}`];
-  }
-  return null;
+/** Whether a piece without separators holds the shape of a token anywhere. */
+function holdsJwtShape(piece: string): boolean {
+  const parts = piece.split(".");
+  return parts.some((part, i) => {
+    const header = part.indexOf("eyJ");
+    const payload = parts[i + 1] ?? "";
+    return header !== -1 && part.length > header + 3 && payload.startsWith("eyJ") && payload.length > 3 && Boolean(parts[i + 2]);
+  });
 }
 
-// Placeholder patterns that short-circuit a scanned value to "no finding".
+/** Stands where a placeholder or a sample was taken out. No key holds it. */
+const TAKEN_OUT = "\0";
+
+/** Where a word begins and ends without the signs at its edges; both are the same
+ *  place in a word of signs only. A line end written as `\n` counts as signs. */
+function withoutSigns(word: string): [from: number, to: number] {
+  const from = /^(?:\\[nrt]|[^A-Za-z0-9])*/.exec(word)?.[0].length ?? 0;
+  let to = word.length;
+  while (to > from) {
+    if (/^\\[nrt]$/.test(word.slice(Math.max(from, to - 2), to))) to -= 2;
+    else if (/[^A-Za-z0-9]/.test(word[to - 1])) to -= 1;
+    else break;
+  }
+  return [from, to];
+}
+
+/** The ways to read a word that stands beside something that was taken out. A sign
+ *  at its edge can belong to the word or to the text around it, so each edge is read
+ *  without its signs, with the innermost one, and with all, in every combination. A
+ *  variable reference is no word to read: `$NAME`, also with signs around it. */
+function readingsBesideTakenOut(word: string): string[] {
+  const [from, to] = withoutSigns(word);
+  if (/^[A-Z0-9_]+$/.test(word.slice(from, to)) && /(?:^|[^$])\$_*$/.test(word.slice(0, from))) return [];
+  const starts = new Set([from, Math.max(0, from - 1), 0]);
+  const ends = new Set([to, Math.min(word.length, to + 1), word.length]);
+  return [...starts].flatMap((start) => [...ends].map((end) => word.slice(start, end)));
+}
+
+/** The value without its samples of a JSON web token, or null when it holds a token.
+ *  A sample is taken out only where it stands alone between separators. What is
+ *  written together with it is judged as one piece, and may be reported. */
+function withoutJwtSamples(value: string): string | null {
+  let found = false;
+  const rest = value.replace(JWT_CHARACTERS_RE, (piece) => {
+    if (!holdsJwtShape(piece)) return piece;
+    if (!ONE_JWT_RE.test(piece) || !isPlaceholderToken(piece)) found = true;
+    return TAKEN_OUT;
+  });
+  return found ? null : rest;
+}
+
+// Placeholders that may stand beside other text. A placeholder excuses only
+// itself (cinatra#8339): it is taken out, and the rest of the value is judged.
+const PLACEHOLDER_IN_TEXT_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>/g; // ${TOKEN}, <API_KEY>
+
+// Placeholder patterns that short-circuit a scanned value to "no finding". Each
+// describes the whole value.
 const PLACEHOLDER_PATTERNS: RegExp[] = [
-  /^\s*\{\{[\s\S]*\}\}\s*$/, // {{var}}
-  /\$\{[A-Z0-9_]+\}/, // ${TOKEN}
+  /^\s*\{\{(?:[^{}]*|\{[^{}]*\})\}\}\s*$/, // {{var}}, {{{var}}}
   /^\$[A-Z0-9_]+$/, // $TOKEN
-  /<[A-Z0-9_]+>/, // <API_KEY>
   /^\s*\*+\s*$/, // ***
   /^\s*REDACTED\s*$/i,
 ];
@@ -262,27 +283,47 @@ function isPlaceholderToken(token: string): boolean {
  */
 export function detectCredentialPattern(value: string): string | null {
   if (typeof value !== "string" || value.length === 0) return null;
-  if (isPlaceholderValue(value)) return null;
+  const marked = value.replace(PLACEHOLDER_IN_TEXT_RE, TAKEN_OUT);
+  if (isPlaceholderValue(marked.replaceAll(TAKEN_OUT, " "))) return null;
 
-  // JWT scan operates on the whole value (its body fragments are not always
-  // word-split friendly).
-  const jwtMatch = matchJwtShape(value);
-  if (jwtMatch && !isPlaceholderToken(jwtMatch[0])) {
-    return "jwt";
-  }
+  const rest = withoutJwtSamples(marked);
+  if (rest === null) return "jwt";
+  if (rest !== value) return detectBesideTakenOut(rest);
 
   // Bearer-token handling: when the value starts with `Bearer `, extract the
-  // suffix and re-evaluate against the same skip list / pattern set.
+  // suffix and re-evaluate against the same skip list / pattern set. A sample
+  // excuses the suffix only when it is its only word.
   const bearerMatch = /^\s*Bearer\s+(\S+)\s*$/i.exec(value);
   if (bearerMatch) {
     const inner = bearerMatch[1];
-    if (isPlaceholderToken(inner)) return null;
+    if (wordsOf(inner).length === 1 && isPlaceholderToken(inner)) return null;
     return detectCredentialPattern(inner);
   }
+  return firstFinding(wordsOf(value));
+}
 
-  // Tokenize, then score each candidate token independently.
-  const tokens = value.split(TOKEN_SPLIT_RE).filter((t) => t.length > 0);
-  for (const token of tokens) {
+function wordsOf(value: string): string[] {
+  return value.split(TOKEN_SPLIT_RE).filter((word) => word.length > 0);
+}
+
+/** The search in a value from which something was taken out: every word is judged,
+ *  and the first and the last one between two places in each of its readings. */
+function detectBesideTakenOut(rest: string): string | null {
+  const parts = rest.split(TAKEN_OUT);
+  for (const [i, part] of parts.entries()) {
+    const words = wordsOf(part).filter((word) => withoutSigns(word)[0] < word.length);
+    for (const [k, word] of words.entries()) {
+      const beside = (k === 0 && i > 0) || (k === words.length - 1 && i < parts.length - 1);
+      const found = firstFinding(beside ? readingsBesideTakenOut(word) : [word]);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/** Judges each word on its own and names the first finding. */
+function firstFinding(words: string[]): string | null {
+  for (const token of words) {
     // Known prefix match — flag immediately regardless of entropy. The
     // KNOWN_PREFIX_PATTERNS regexes already require sufficient length, so
     // short placeholder tokens like `sk-EXAMPLE` (10 chars) won't match.
@@ -349,8 +390,9 @@ function walkOasForScannableStrings(
  *
  * Walks ONLY values under scannable keys (body, data, config, headers,
  * params, system_prompt, prompt_template, message, system, user). Skips
- * placeholders ({{var}}, ${VAR}, <KEY>, ***, REDACTED, anything containing
- * "EXAMPLE" / "redacted" / "placeholder"). Flags known credential prefixes,
+ * placeholders ({{var}}, ${VAR}, <KEY>, $VAR, ***, REDACTED); a placeholder
+ * excuses only itself, never the text beside it. Skips samples (a token with
+ * "EXAMPLE" / "redacted" / "placeholder" in it). Flags known credential prefixes,
  * JWT-shape strings, and high-entropy opaque tokens (Shannon entropy ≥ 4.5
  * bits/char and length ≥ 24).
  */
