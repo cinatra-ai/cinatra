@@ -10,6 +10,7 @@ import { NANGO_CONNECTION_MATERIALIZER_CAPABILITY, NANGO_SYSTEM_CAPABILITY } fro
 // cinatra#5115: the activated `cinatra.llmProvider` declaration of a package
 // lives exactly as long as the package's capability providers (cleared below).
 import { clearActivatedLlmProviderDeclarationForPackage } from "@cinatra-ai/agents/llm-provider-policy";
+import { withFreshConnectorConfig } from "@/lib/connector-config-fresh-scope";
 
 // Generic, host-owned capability-provider registry.
 //
@@ -267,7 +268,8 @@ export async function requireConnectionKeyOwner(
     if (callerPackage !== undefined && callerPackage !== owner) {
       throw new ConnectionKeyOwnershipError(`The connector ${callerPackage} does not own the connection key "${key}".`);
     }
-    if (holdsOneForAll(gateway, key, change) && !change.fromProvider && !(await mayManageConnector?.(owner))) {
+    // What is saved is read as it is stored now: another process can have saved it since this one read it.
+    if (withFreshConnectorConfig(() => holdsOneForAll(gateway, key, change)) && !change.fromProvider && !(await mayManageConnector?.(owner))) {
       throw new ConnectionManagerError(
         `The "${key}" connection serves the whole installation, so only an admin can change it.`,
       );
@@ -275,7 +277,7 @@ export async function requireConnectionKeyOwner(
     const touched = new Set((change.connectionIds ?? []).filter((id): id is string => !!id));
     const { stores } = change;
     if (stores) {
-      for (const saved of gateway?.listSavedNangoConnections?.(key) ?? []) {
+      for (const saved of withFreshConnectorConfig(() => gateway?.listSavedNangoConnections?.(key)) ?? []) {
         const samePerson = stores.scope === "user" && saved.scope === "user" && saved.userId === stores.userId;
         if (!stores.multiple || samePerson) touched.add(saved.connectionId);
       }

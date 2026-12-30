@@ -26,6 +26,8 @@ const world = vi.hoisted(() => ({
   installed: [] as Record<string, unknown>[],
   identities: [] as Record<string, unknown>[],
   saved: {} as Record<string, { connectionId: string; providerConfigKey: string; scope?: "app" | "user"; userId?: string }[]>,
+  /** What this process kept of `saved`, as long as it does not read afresh. */
+  kept: null as null | Record<string, never[]>,
   gatewayCalls: [] as string[],
   softDeleted: [] as string[],
   settingsWritten: 0,
@@ -98,12 +100,16 @@ import {
 import * as gateway from "@/lib/nango-system";
 import { ConnectionKeyOwnershipError, revokeConnection } from "@/lib/connection-identity-seam";
 import { clearUserGoogleOAuthConnection } from "@cinatra-ai/google-oauth-connection/disconnect";
+import { readsConnectorConfigFresh } from "@/lib/connector-config-fresh-scope";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { POST as connectSession } from "@/app/api/nango/connect/session/route";
 import { POST as saveConnection } from "@/app/api/nango/connections/save/route";
 import { POST as webhook } from "@/app/api/nango/webhook/route";
 
 const PROVIDER = { chat: "made-up-chat", googleOAuth: "made-up-google" } as const;
+
+/** The saved connections of a key as the gateway reads them. */
+const savedUnder = (key: string) => ((!readsConnectorConfigFresh() && world.kept) || world.saved)[key] ?? [];
 
 /** The OAuth provider double: answers reads, records every member that would change a connection. */
 function oauthProviderDouble({ states, only, shows, multiple = false }: { states?: true; only?: string; shows?: true; multiple?: boolean } = {}) {
@@ -122,10 +128,10 @@ function oauthProviderDouble({ states, only, shows, multiple = false }: { states
     connectionIds: {},
     connectorDefinitions: { chat: { key: "chat", multiple, ...stated("chat") }, googleOAuth: { key: "googleOAuth", multiple: false, ...stated("googleOAuth") } },
     listSavedNangoConnections: (key: string, opts?: { scope?: string; userId?: string }) =>
-      (world.saved[key] ?? []).filter((c) => !opts?.scope || ((c.scope ?? "app") === opts.scope && (opts.scope !== "user" || c.userId === opts.userId))),
+      savedUnder(key).filter((c) => !opts?.scope || ((c.scope ?? "app") === opts.scope && (opts.scope !== "user" || c.userId === opts.userId))),
     // Without a scope it answers with the one for everybody; with a person's own only where that one serves everybody.
     getPrimarySavedNangoConnection: (key: string, opts?: { scope?: string; userId?: string }) =>
-      (world.saved[key] ?? []).find((c) => (c.scope ?? "app") === (opts?.scope ?? "app")) ?? (!opts?.scope && shows ? world.saved[key]?.[0] ?? null : null),
+      savedUnder(key).find((c) => (c.scope ?? "app") === (opts?.scope ?? "app")) ?? (!opts?.scope && shows ? savedUnder(key)[0] ?? null : null),
     saveNangoConnectionRecord: records("saveNangoConnectionRecord"),
     removeNangoConnectionRecord: records("removeNangoConnectionRecord"),
     clearNangoConnectionRecords: records("clearNangoConnectionRecords"),
@@ -234,6 +240,7 @@ beforeEach(() => {
   world.gatewayCalls = [];
   world.softDeleted = [];
   world.settingsWritten = 0;
+  world.kept = null;
   world.role = "org_admin";
 });
 
@@ -316,7 +323,7 @@ const [APP, MINE, THEIRS] = [{ scope: "app" }, { scope: "user", userId: ME }, { 
 const OTHER_KEY_STATES = { states: true, only: "googleOAuth" } as const;
 // What the gateway says about the key, what is saved under it, and whether a member can save a connection of their own.
 it.each([
-  ["states that it is one for all", { states: true }, [[APP], [MINE], [THEIRS]], false],
+  ["states that it is one for all", { states: true }, [[], [APP], [MINE], [THEIRS]], false],
   ["shows that it is one for all", { shows: true }, [[APP], [MINE], [THEIRS]], false],
   ["states it for another key only", OTHER_KEY_STATES, [[], [APP], [MINE], [THEIRS], [APP, THEIRS]], true],
   ["states it for no key, and has more than the one of the workspace, or nothing", {}, [[], [MINE], [THEIRS], [APP, THEIRS], [APP, MINE]], true],
@@ -355,6 +362,24 @@ it("with the one of the workspace alone, a setup without a person renews it, and
     world.gatewayCalls = [];
     await gateway.saveNangoConnectionRecord("chat", { connectionId: "new", providerConfigKey: PROVIDER.chat, ...owner });
     expect(world.gatewayCalls).toEqual(["saveNangoConnectionRecord"]);
+  }
+});
+
+it("the decision reads what is stored now, not what this process kept", async () => {
+  const saveOwn = () => saveConnection(post({ connectorKey: "chat", providerConfigKey: PROVIDER.chat, connectionId: "new", scope: "user" }));
+  // The one of the installation was saved meanwhile, or one of a connector that is archived now.
+  for (const [which, role, status, error] of [
+    ["one owner", "org_member", 403, 'The "chat" connection serves the whole installation, so only an admin can change it.'],
+    ["owner archived", "org_admin", 409, expect.stringContaining('A saved "chat" connection belongs to another connector')],
+  ] as const) {
+    __resetCapabilityRegistry();
+    registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble({ shows: true }) });
+    arrange(which, MADE_UP[0], MADE_UP[1]);
+    world.role = role;
+    world.kept = { chat: [] };
+    const answer = await saveOwn();
+    expect([answer.status, await answer.json()]).toEqual([status, { error }]);
+    expect(world.gatewayCalls).toEqual([]);
   }
 });
 

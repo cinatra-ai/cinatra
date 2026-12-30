@@ -389,10 +389,9 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     }
   }, 120_000);
 
-  it("the one connection of the installation is replaced by a manager only", async () => {
+  it("the one connection of the installation is replaced by a manager only", async ({ skip }) => {
     const key = "github";
-    // With only the required extensions on disk, its connector may not be there.
-    if (requiredOnly && !due.includes(key)) return;
+    skip(requiredOnly && !due.includes(key), "With only the required extensions on disk, its connector is not there.");
     const { providerConfigKey } = savedToday[key]!;
     kind = savedToday[key]!.kind;
     const ids = async () => ((await readStoredConnectionRecords())?.[key] as { connectionId: string }[]).map((saved) => saved.connectionId);
