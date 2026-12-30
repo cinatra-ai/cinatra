@@ -124,6 +124,9 @@ vi.mock("../verdaccio/client", () => ({
   publishAgentPackageFromGitDir: vi.fn(),
   publishExtensionPackageFromDir: publisher.publishExtensionPackageFromDir,
 }));
+// Where the real publisher asks the registry whether it holds a version (cinatra#8339).
+const askRegistry = vi.hoisted(() => vi.fn(async () => Promise.reject(Object.assign(new Error("no such package"), { statusCode: 404 }))));
+vi.mock("pacote", async (importOriginal) => ({ ...(await importOriginal<object>()), packument: askRegistry }));
 vi.mock("../compiler", () => ({ compileWorkflow: vi.fn() }));
 vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: vi.fn(), WAYFLOW_UNDICI_TIMEOUT_MS: 60_000 }));
 vi.mock("../verdaccio/publish-metadata", () => ({
@@ -253,7 +256,12 @@ function req(primitiveName: string, input: Record<string, unknown>, admin = true
 
 type Handlers = Record<string, (r: ReturnType<typeof req>) => Promise<unknown>>;
 
-async function writeAndPublish(kind: "artifact" | "skill", slug: string, destination?: "private" | "public") {
+async function writeAndPublish(
+  kind: "artifact" | "skill",
+  slug: string,
+  destination?: "private" | "public",
+  beforePublish?: (packageDir: string) => Promise<void>,
+) {
   const handlers = createAgentBuilderPrimitiveHandlers() as unknown as Handlers;
   const packageJson = JSON.stringify({
     name: `@lantern-ns/${slug}`,
@@ -265,6 +273,7 @@ async function writeAndPublish(kind: "artifact" | "skill", slug: string, destina
     req(`${kind}_source_write`, { packageSlug: slug, packageJson, ...(kind === "skill" ? { skillMd: SKILL_MD } : {}) }),
   )) as { written?: boolean; error?: string };
   expect(written.error).toBeUndefined();
+  await beforePublish?.(path.join(tmpRoot, "lantern-ns", slug));
   return (await handlers[`${kind}_source_publish`](
     req(`${kind}_source_publish`, { packageSlug: slug, ...(destination ? { destination } : {}) }),
   )) as { published?: boolean; packageName?: string; packageVersion?: string; error?: string; code?: string };
@@ -344,6 +353,56 @@ describe("cinatra#6400: a package published by the source tools to the own regis
     expect(out.error).toMatch(/record could not be written/);
     expect(out.error).not.toMatch(/not listed|unlisted|not installable|uninstallable|or installable/);
     expect(await judge("@lantern-ns/lantern-shared-artifact")).toBe("unfiltered");
+  });
+});
+
+// The real publisher runs here, so the files are searched as they are before a real publish.
+// red-first-pin: artifact_source_publish refuses a key beside a placeholder in
+// red-first-pin: skill_source_publish refuses a key beside a placeholder in
+// red-first-pin: a package with placeholders alone is published
+describe("cinatra#8339: the source tools publish no package with a key in one of its files", () => {
+  const KEY = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+
+  /** Write a package with the tool, put `text` into one of its files on disk, publish it with the tool. */
+  async function publishWith(kind: "artifact" | "skill", file: string, text: string) {
+    const { publishExtensionPackageFromDir } = await vi.importActual<typeof import("../verdaccio/client")>("../verdaccio/client");
+    publisher.publishExtensionPackageFromDir.mockImplementationOnce(publishExtensionPackageFromDir as never);
+    askRegistry.mockClear();
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 201 }));
+    try {
+      const out = await writeAndPublish(kind, `lantern-keys-${kind}`, "private", async (packageDir) => {
+        const at = path.join(packageDir, file);
+        const before = await fs.readFile(at, "utf8").catch(() => null);
+        await fs.mkdir(path.dirname(at), { recursive: true });
+        await fs.writeFile(at, file === "package.json" ? JSON.stringify({ ...JSON.parse(before!), description: text }) : `${before ?? "# Notes"}\n${text}\n`);
+      });
+      return { out, asked: askRegistry.mock.calls.length, sent: send.mock.calls.length };
+    } finally {
+      send.mockRestore();
+    }
+  }
+
+  it.each([
+    ["artifact", "package.json", "package.json:1"],
+    ["artifact", "docs/notes.md", "docs/notes.md:2"],
+    ["skill", "package.json", "package.json:1"],
+    ["skill", "docs/notes.md", "docs/notes.md:2"],
+    ["skill", "skills/lantern-keys-skill/SKILL.md", "skills/lantern-keys-skill/SKILL.md:6"],
+  ] as const)("%s_source_publish refuses a key beside a placeholder in %s and names only its place", async (kind, file, place) => {
+    const { out, asked, sent } = await publishWith(kind, file, `Send \${TOKEN} ${KEY}`);
+
+    expect(out.error).toContain(`refusing to publish package with 1 credential/forbidden-file blocker (${place})`);
+    expect(out.published).toBeUndefined();
+    expect(JSON.stringify(out)).not.toContain(KEY);
+    expect([asked, sent]).toEqual([0, 0]);
+    expect(state.metadata.size).toBe(0);
+  });
+
+  it.each(["artifact", "skill"] as const)("%s: a package with placeholders alone is published", async (kind) => {
+    const { out, asked, sent } = await publishWith(kind, "docs/notes.md", "Send ${TOKEN} or <TOKEN>");
+
+    expect(out).toMatchObject({ published: true, packageName: `@lantern-ns/lantern-keys-${kind}` });
+    expect([asked, sent]).toEqual([1, 1]);
   });
 });
 
