@@ -1,13 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { DEFAULT_AGENT_AUTH_POLICY, type AgentAuthPolicy } from "../auth-policy-types";
 
 const copy = vi.hoisted(() => ({
   id: "copy", orgId: "org", templateId: "copy-template",
-  authPolicy: null as { allowRunSharing: boolean } | null,
 }));
 const tick = vi.hoisted(() => ({
   trigger: { triggerType: "recurring", enabled: true, timezone: "UTC", stoppedAt: null },
   launch: vi.fn(async () => ({ carrier: { kind: "run", run: copy } })),
-  template: vi.fn<() => Promise<{ agentAuthPolicy: { allowRunSharing: boolean } } | null>>(),
+  template: vi.fn<() => Promise<{ agentAuthPolicy: AgentAuthPolicy | null } | null>>(),
   carry: vi.fn<() => Promise<void>>(),
   openGate: vi.fn<() => Promise<void>>(),
   advance: vi.fn<() => Promise<void>>(),
@@ -46,12 +46,13 @@ vi.mock("../run-co-owners-store", () => ({ carryCoOwnersToScheduledRun: tick.car
 
 beforeEach(() => {
   vi.clearAllMocks();
-  copy.authPolicy = null;
-  tick.template.mockResolvedValue({ agentAuthPolicy: { allowRunSharing: true } });
 });
 
-it("carries the schedule's co-owners once after launch and finishes before the gate opens", async () => {
+it("carries co-owners when runListVisibility is ['workspace'] and allowRunSharing is false", async () => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
+  tick.template.mockResolvedValue({
+    agentAuthPolicy: { ...DEFAULT_AGENT_AUTH_POLICY, runListVisibility: ["workspace"], allowRunSharing: false },
+  });
   let carried = false;
   tick.carry.mockImplementationOnce(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -65,6 +66,7 @@ it("carries the schedule's co-owners once after launch and finishes before the g
     carriedAt.runStarts = carried;
   });
   await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
+  // red-first-expect: to be called once with arguments
   expect(tick.carry).toHaveBeenCalledExactlyOnceWith({
     scheduleRunId: "schedule", runId: "copy", orgId: "org",
   });
@@ -73,15 +75,28 @@ it("carries the schedule's co-owners once after launch and finishes before the g
   expect(carriedAt).toEqual({ gateOpens: true, runStarts: true });
 });
 
-it("starts without co-owners when the template has switched sharing off", async () => {
+// red-first-pin: does not carry co-owners when runListVisibility is exactly ['owner']
+it("does not carry co-owners when runListVisibility is exactly ['owner']", async () => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
-  tick.template.mockResolvedValue({ agentAuthPolicy: { allowRunSharing: false } });
+  tick.template.mockResolvedValue({
+    agentAuthPolicy: { ...DEFAULT_AGENT_AUTH_POLICY, runListVisibility: ["owner"] },
+  });
   await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
   expect(tick.carry).not.toHaveBeenCalled();
   expect(tick.advance).toHaveBeenCalledOnce();
 });
 
-it("uses the default policy when the new run's template is missing", async () => {
+// red-first-pin: does not carry co-owners when the template has no policy and the default applies
+it("does not carry co-owners when the template has no policy and the default applies", async () => {
+  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
+  tick.template.mockResolvedValue({ agentAuthPolicy: null });
+  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
+  expect(tick.carry).not.toHaveBeenCalled();
+  expect(tick.advance).toHaveBeenCalledOnce();
+});
+
+// red-first-pin: does not carry co-owners when the template is missing
+it("does not carry co-owners when the template is missing", async () => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
   tick.template.mockResolvedValue(null);
   await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
@@ -89,16 +104,8 @@ it("uses the default policy when the new run's template is missing", async () =>
   expect(tick.advance).toHaveBeenCalledOnce();
 });
 
-it("honors the new run's sharing veto even when its template allows sharing", async () => {
-  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
-  copy.authPolicy = { allowRunSharing: false };
-  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
-  expect(tick.carry).not.toHaveBeenCalled();
-  expect(tick.template).not.toHaveBeenCalled();
-  expect(tick.advance).toHaveBeenCalledOnce();
-});
-
-it("warns with only the run ids and starts without co-owners if the policy read fails", async () => {
+// red-first-pin: warns with only the run ids and continues the release when the template read fails
+it("warns with only the run ids and continues the release when the template read fails", async () => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
   tick.template.mockRejectedValueOnce(new Error("private details"));
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -119,6 +126,7 @@ vi.mock("../db", () => ({
   db: { execute: read },
 }));
 
+// red-first-pin: returns after a failed read and warns once with only the run ids
 it("returns after a failed read and warns once with only the run ids", async () => {
   const { carryCoOwnersToScheduledRun } =
     await vi.importActual<typeof import("../run-co-owners-store")>("../run-co-owners-store");

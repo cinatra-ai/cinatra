@@ -22,7 +22,7 @@ import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { markTriggerReleased } from "./trigger-gate";
 import { carryCoOwnersToScheduledRun } from "./run-co-owners-store";
-import { resolveEffectivePolicy } from "./auth-policy";
+import { DEFAULT_AGENT_AUTH_POLICY, isExactlyOwner } from "./auth-policy-types";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -332,9 +332,10 @@ export async function runAgentRunTriggerReleaseJob(
         }
         const newRun = launched.carrier.run;
         try {
-          const policy = newRun.authPolicy ??
-            resolveEffectivePolicy(newRun, await readAgentTemplateById(newRun.templateId));
-          if (policy.allowRunSharing === true) {
+          // Match the agent_run co-owner rule in permissions-actions.ts.
+          const template = await readAgentTemplateById(newRun.templateId);
+          const policy = template?.agentAuthPolicy ?? DEFAULT_AGENT_AUTH_POLICY;
+          if (!isExactlyOwner(policy.runListVisibility)) {
             await carryCoOwnersToScheduledRun({
               scheduleRunId: sourceRun.id,
               runId: newRun.id,
