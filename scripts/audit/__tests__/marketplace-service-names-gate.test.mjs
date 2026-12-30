@@ -19,6 +19,8 @@ const RECORDED = "scripts/audit/marketplace-service-names-gate.recorded.json";
 const CLIENT = "packages/marketplace-mcp-client/src/client.ts";
 const HTTP = "packages/marketplace-mcp-client/src/http-client.ts";
 const TYPES = "packages/marketplace-mcp-client/src/types.ts";
+/** Core always has its folder of pages. */
+const APP = { "src/app/layout.tsx": "export default ({ children }) => children;\n" };
 
 const cleanups = [];
 afterEach(() => {
@@ -64,7 +66,7 @@ async function run({ files = {}, record = RECORD } = {}) {
   const { runCheck } = await load();
   const root = mkdtempSync(join(tmpdir(), "marketplace-service-names-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  for (const [rel, text] of Object.entries({ [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), "tsconfig.json": tsconfig(), [RECORDED]: JSON.stringify({ uses: [], importers: [], ...record }), ...files })) {
+  for (const [rel, text] of Object.entries({ ...APP, [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), "tsconfig.json": tsconfig(), [RECORDED]: JSON.stringify({ uses: [], importers: [], ...record }), ...files })) {
     if (text === null) continue;
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
@@ -552,7 +554,6 @@ describe("which files import from a file with such a use", () => {
     ["in a comment only", '// import { approveAction } from "../actions";'],
     ["another file of the same name", 'import { approveAction } from "./actions";', "src/app/market/new/actions.ts"],
     ["a file with a longer name", 'import { approveAction } from "../actions-view";', "src/app/market/actions-view.ts"],
-    ["a package", 'import { approveAction } from "actions";'],
   ])("a file that imports %s passes", async (_, line, other) => {
     expect(await over(`${line}\n`, { more: other && { [other]: "export const approveAction = 1;\n" } })).toMatchObject({ ok: true, findings: [] });
   });
@@ -608,6 +609,7 @@ describe("which files import from a file with such a use", () => {
   });
 
   it.each([
+    ["a package without a use", "@cinatra-ai/made-up", { exports: "./src/index.ts" }],
     ["another file of the package", "@cinatra-ai/made-up", { exports: { ".": INDEX, "./worker": "./src/worker.ts" } }],
     ["the main file, which has no use", "@cinatra-ai/made-up", { main: INDEX }],
     ["a target for types only", "@cinatra-ai/made-up/worker", { exports: { "./worker": { types: "./src/worker.ts", default: INDEX } } }],
@@ -631,8 +633,8 @@ describe("which files import from a file with such a use", () => {
     expect(await over('import { approveAction } from "@/app/market/actions";\nexport const use = (c) => c.approve({ id: "1" });\n', { file })).toMatchObject({ ok: true, findings: [] });
   });
 
-  it("a page that core serves is judged, also in a folder with such a name", async () => {
-    const file = "src/app/market/test/route.ts";
+  it.each(["test", "tests", "dist", "e2e"])("a page that core serves is judged, also below a folder %s", async (folder) => {
+    const file = `src/app/market/${folder}/route.ts`;
     expect(await over('import { approveAction } from "../actions";\nexport const GET = () => approveAction("1");\n', { file })).toMatchObject({ ok: false, findings: [`+ ${file} imports from ${ACTIONS}`] });
   });
 
@@ -673,7 +675,7 @@ describe("against the base branch what has to leave only shrinks", () => {
   async function against(baseRecord, headRecord, { gate = "// the check\n", base = {}, head = {} } = {}) {
     const { runCheck } = await load();
     const repo = makeFloorRepo({
-      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), "tsconfig.json": tsconfig(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], importers: [], ...baseRecord } }), ...base },
+      base: { ...APP, [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), "tsconfig.json": tsconfig(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], importers: [], ...baseRecord } }), ...base },
       head: { [RECORDED]: { uses: [], importers: [], ...headRecord }, ...head },
     });
     cleanups.push(repo.cleanup);
@@ -778,6 +780,15 @@ describe("against the base branch what has to leave only shrinks", () => {
     const record = (...names) => ({ ...RECORD, uses: [{ file: FILE, issue: "cinatra#1", functions: { approve: 1 } }], importers: names.map((n) => ({ file: `src/lib/${n}.ts`, issue: "cinatra#1", imports: [FILE] })) });
     expect((await against(record("a"), record("a"), { base: files("a") })).ok).toBe(true);
     expect((await against({ ...record(), importers: undefined }, record("a"), { base: files("a") })).ok).toBe(true);
+    // Two importers become one: the import goes, and its entry with it.
+    const both = { base: files("a", "b"), head: { "src/lib/b.ts": "export {};\n" } };
+    const less = await against(record("a", "b"), record("a"), both);
+    expect(less.ok).toBe(true);
+    expect(less.text).toContain("does not grow against the base");
+    expect(less.text).toContain("imports from the files with a use 1.");
+    const left = await against(record("a", "b"), record("a", "b"), both);
+    expect(left.ok).toBe(false);
+    expect(left.text).toContain(`- src/lib/b.ts imports from ${FILE}`);
     const more = await against(record("a"), record("a", "b"), { base: files("a"), head: files("b") });
     expect(more.ok).toBe(false);
     expect(more.text).toContain(`src/lib/b.ts imports from ${FILE} (new)`);
