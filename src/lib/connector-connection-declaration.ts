@@ -13,9 +13,11 @@
 //     discovery (src/lib/extension-store-io.ts).
 //
 // NOT READ BY THE PRODUCT YET: the connector list and the connection checks use
-// the hand catalog (packages/connectors-catalog) until the connectors declare the
-// fields. A field that is not declared is `null` here, which is not the same as an
-// empty prefix list, so a later reader can tell "no tools" from "nothing said".
+// the catalog (packages/connectors-catalog). The build adds the connectors that
+// need no hand entry to it, with the tool prefixes their manifests declare; which
+// ones, says scripts/extensions/lib/built-in-connectors.mjs. A field that is not declared
+// is `null` here, which is not the same as an empty prefix list, so a later reader
+// can tell "no tools" from "nothing said".
 
 import { connectorConnectionProblems } from "../../scripts/extensions/lib/connector-connection-fields.mjs";
 
