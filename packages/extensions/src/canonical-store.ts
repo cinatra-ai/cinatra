@@ -664,6 +664,39 @@ export async function _internalUpdateInstalledExtensionStatus(
   });
 }
 
+/**
+ * The `version` column follows the row's own source: one statement that writes only while
+ * the source names `version` and the package has no other platform record. Identity is
+ * unique with its version, so beside another record the column is left as it is; also
+ * when that record commits while this statement runs. Returns null when nothing moved.
+ */
+export async function _internalFollowSourceVersion(
+  id: string,
+  version: string,
+): Promise<InstalledExtension | null> {
+  const db = await getDb();
+  const row = installedExtensionTable;
+  try {
+    return await db.transaction(async (tx) => {
+      const result = await tx
+        .update(row)
+        .set({ version, updatedAt: new Date() })
+        .where(
+          sql`${row.id} = ${id} AND ${row.source}->>'version' = ${version} AND NOT EXISTS (
+            SELECT 1 FROM ${row} AS other WHERE other.id <> ${row.id} AND other.organization_id IS NULL
+              AND other.owner_level = ${row.ownerLevel} AND other.owner_id = ${row.ownerId}
+              AND other.package_name = ${row.packageName})`,
+        )
+        .returning();
+      return result[0] ? hydrateSingleRow(tx, result[0]) : null;
+    });
+  } catch (err) {
+    const code = (err as { code?: unknown; cause?: { code?: unknown } }).cause?.code ?? (err as { code?: unknown }).code;
+    if (code === "23505") return null;
+    throw err;
+  }
+}
+
 export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
