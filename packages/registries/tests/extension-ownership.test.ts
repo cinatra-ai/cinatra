@@ -1,4 +1,4 @@
-// red-first-expect: extensionOwnership is not a function
+// red-first-expect: extensionOwnership) is not a function
 // The one rule that says whose content an extension is.
 import { describe, expect, it } from "vitest";
 import { extensionOwnership } from "../src/index";

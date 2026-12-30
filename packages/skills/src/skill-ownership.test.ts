@@ -1,4 +1,4 @@
-// red-first-expect: skillOwnership is not a function
+// red-first-expect: skillOwnership) is not a function
 // Whether a stored skill was installed or written by a person, for each way a
 // skill gets into the catalog, and whose package it is.
 import { describe, expect, it, vi } from "vitest";
