@@ -2060,7 +2060,7 @@ picture:
   the vendor short-name rules read short names in a condition. Of an `if`, three things are read:
   what it returns, what it assigns with `=`, `??=` or `||=` (`icon = <Mark />`, `row.icon = Mark`), and what it
   hands to a call that is a statement of its own (`rows.push({ icon: <Mark /> })`, `setIcon(<Mark />)`), except to
-  one of `console`. A function written inside the `if` is not read, wherever it stands in what is
+  one of `console`. Arguments that are spread are read too: `rows.push(...icons)`. A function written inside the `if` is not read, wherever it stands in what is
   assigned or handed over: `register({ render: () => <Mark /> })` and `row.render = () => <Mark />` pass.
   A picture that is only asked for is not given, so
   `if (name === "LinkedIn" && mark.blurDataURL) return "available"` and
@@ -2086,7 +2086,7 @@ A picture is one of these, written beside the name or behind a name there:
 - a call of `memo(…)`, `forwardRef(…)` or `useMemo(…)` of React whose first argument is, or returns, one of these
 - a component that `lazy(…)` of React or `dynamic(…)` of `next/dynamic` makes, whatever it draws
 
-It is also read inside a nested object, an array, a condition (`a ? b : c`, `a && b`, `a || b`,
+It is also read inside a nested object, an array, a list that is spread into one (`[...icons]`), a condition (`a ? b : c`, `a && b`, `a || b`,
 `a ?? b`), and a function, method or getter that returns it. Of `a && b` only `b` is read, because a
 picture on the left is only the condition there.
 
@@ -2135,7 +2135,7 @@ that name or function only asks for it: `const has = name === "LinkedIn" && mark
 is compared with `<` or `>`. In an `if` on a name, a text written as JSX
 is refused where it is assigned or handed over, as it is where it is returned, and so is a picture handed to a
 call that only loads or checks it: `preload(mark.src);`. A call of `console` under a name of the program is taken
-for such a call: `console[level](mark.src)`. And `createElement`, `lazy` or `dynamic` beside a name counts as a
+for such a call: `console[level](mark.src)`, `console["debug"](mark.src)`. And `createElement`, `lazy` or `dynamic` beside a name counts as a
 picture also where it is not called: `{ name: "LinkedIn", load: lazy }`.
 
 Path data as text (`"M4.98 3.5…"`) is not read either. The one table that core holds in this form is the
@@ -2159,7 +2159,8 @@ syntax in all files this rule reads):
 - A name that two `export *` of one file both pass on: the first product file is read. One from a file that this
   rule does not read counts as an icon when an icon package stands beside it.
 - The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
-- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
+- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or an object spread
+  into a row (`{ name: "LinkedIn", ...marks }`).
 - A `switch` on a display name that returns a picture.
 - A property of what `useMemo(…)` gives, `useMemo(() => marks, []).site`.
 - In an `if` on a display name: a picture that a function written there gives (`setRows((all) => [...all, <Mark />])`),

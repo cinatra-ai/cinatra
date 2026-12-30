@@ -4766,7 +4766,7 @@ function declaredAs(d, modules, path) {
 }
 
 /** Whether a value written in a row holds a picture: JSX, an image address, a function
- *  that returns one, an object, array or condition with one in it, or a name or a property that stands for
+ *  that returns one, an object, array or condition with one in it, what a list spreads (`...icons`), or a name or a property that stands for
  *  one of these (standsFor). Of `a ? b : c` the branches are read, of `a || b` and `a ?? b` both sides, and of
  *  `a && b` the right one: a picture on the left is only the condition. `seen` holds what the names
  *  read so far stand for, so a circle ends. Of a statement, what it returns is read. `unread` holds the functions
@@ -4775,6 +4775,8 @@ function isPicture(node, seen, modules, unread = new Set()) {
   const n = node && unwrap(node);
   if (!n) return false;
   const holds = (x) => isPicture(x, seen, modules, unread);
+  // `...icons` in a list or in the arguments of a call.
+  if (ts.isSpreadElement(n)) return holds(n.expression);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
