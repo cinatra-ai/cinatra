@@ -55,6 +55,7 @@ import {
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
+import { withFreshConnectorConfig } from "@/lib/connector-config-fresh-scope";
 import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
@@ -1149,6 +1150,14 @@ function readEnvOverride(envByKey: Record<string, string>, key: string): string 
   return process.env[envVar]?.trim() || undefined;
 }
 
+/**
+ * Reads past the cache of the store: the last step of an uninstall deletes these
+ * rows with the install record, which no process's cache hears of.
+ */
+function readStored<T>(storeKey: string): T | null {
+  return withFreshConnectorConfig(() => readConnectorConfigFromDatabase<T | null>(storeKey, null));
+}
+
 function makeSettings(
   packageName: string,
   envByKey: Record<string, string> = {},
@@ -1162,7 +1171,7 @@ function makeSettings(
     get: async <T = unknown>(key: string) => {
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue as unknown as T;
-      return readConnectorConfigFromDatabase<T | null>(await settingsKey(key), null);
+      return readStored<T>(await settingsKey(key));
     },
     set: async <T = unknown>(key: string, value: T) => {
       const orgId = await organizationId();
@@ -1205,7 +1214,7 @@ function makeSecrets(
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue;
       const { storeKey, aad } = await secretMeta(key);
-      const stored = readConnectorConfigFromDatabase<{ ciphertext: string; iv: string } | null>(storeKey, null);
+      const stored = readStored<{ ciphertext: string; iv: string }>(storeKey);
       if (!stored) return null;
       const { decryptSecret } = await import("@/lib/instance-secrets");
       return decryptSecret(stored, aad);

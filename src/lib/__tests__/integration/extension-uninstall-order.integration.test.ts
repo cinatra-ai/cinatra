@@ -390,22 +390,22 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     return rows;
   }
 
-  /** `work` while the database refuses to delete the keys of one kind. */
-  async function whileKeysStay(prefix: string, work: () => Promise<unknown>): Promise<string> {
+  /** `work` while the database refuses to delete some keys: "success", or what the failure says. */
+  async function whileKeysStay(keys: string, work: () => Promise<unknown>): Promise<string> {
     await db.query(`CREATE FUNCTION "${SCHEMA}".refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN IF OLD.key LIKE 'connector_config:${prefix}:%' THEN RAISE EXCEPTION 'refused'; END IF; RETURN OLD; END $$`);
+      BEGIN IF OLD.key LIKE 'connector_config:${keys}' THEN RAISE EXCEPTION 'refused'; END IF; RETURN OLD; END $$`);
     await db.query(`CREATE TRIGGER refuse BEFORE DELETE ON "${SCHEMA}".metadata FOR EACH ROW EXECUTE FUNCTION "${SCHEMA}".refuse()`);
-    const outcome = await work().then(() => "success", () => "failure");
+    const outcome = await outcomeOf(work());
     await db.query(`DROP FUNCTION "${SCHEMA}".refuse() CASCADE`);
     return outcome;
   }
 
-  /** `work` while the database refuses to delete from `table`. */
+  /** `work` while the database refuses to delete from `table`: "success", or what the failure says. */
   async function whileKept(table: string, ext: Extension, work: () => Promise<unknown>): Promise<string> {
     await db.query(`CREATE FUNCTION "${SCHEMA}".refuse_table() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN IF strpos(OLD::text, '${ext.token}') > 0 THEN RAISE EXCEPTION 'refused'; END IF; RETURN OLD; END $$`);
     await db.query(`CREATE TRIGGER refuse_table BEFORE DELETE ON "${SCHEMA}"."${table}" FOR EACH ROW EXECUTE FUNCTION "${SCHEMA}".refuse_table()`);
-    const outcome = await work().then(() => "success", () => "failure");
+    const outcome = await outcomeOf(work());
     await db.query(`DROP FUNCTION "${SCHEMA}".refuse_table() CASCADE`);
     return outcome;
   }
@@ -415,7 +415,25 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     return createExtensionHostContext(ext.packageName, ["settings", "secrets"]);
   }
 
-  const outcomeOf = (work: Promise<unknown>) => work.then(() => "success", () => "failure");
+  const outcomeOf = (work: Promise<unknown>) => work.then(() => "success", (error: Error) => error.message);
+  const settingsStay = ({ packageName }: Extension) => `The stored settings of ${packageName} could not be deleted. Uninstall it again.`;
+  const nothingSaved = ({ packageName }: Extension) => `${packageName} is not installed, so nothing was saved.`;
+
+  /** Uninstalls, and saves a setting and a secret between the first deletion of them and the last step. */
+  async function uninstallWithSaveBetween(ext: Extension) {
+    const holder = (globalThis as unknown as Record<symbol, { hook: (...args: unknown[]) => Promise<unknown> }>)[
+      Symbol.for("cinatra.extensions.dataTeardownHook.v1")
+    ];
+    const host = await hostOf(ext);
+    const { hook } = holder;
+    holder.hook = async (...args) => {
+      const result = await hook(...args);
+      await host.settings.set("late", "blue");
+      await host.secrets.set("late", "s3");
+      return result;
+    };
+    await uninstall(ext).finally(() => { holder.hook = hook; });
+  }
 
   /** Saves once, takes down what was sent, and removes the saved entry again. */
   async function statementsOfSave(ext: Extension, what: "setting" | "secret") {
@@ -473,7 +491,7 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
       if (!(await endsAfter(k, () => uninstall(ext)))) break;
       stops += 1;
       const stopped = (await rowsOf(ext)).length;
-      if (stopped > 0) await uninstall(ext).catch(() => {});
+      if (stopped > 0) await uninstall(ext);
       const after = { rows: (await rowsOf(ext)).length, settings: (await settingsOf(ext)).length };
       if (stopped === 1 || after.rows > 0 || after.settings > 0) wrong[`stopped after write ${k}`] = { stopped, after };
     }
@@ -511,7 +529,7 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     await uninstall(ext);
     const outcomes = await Promise.all([outcomeOf(host.settings.set("color", "blue")), outcomeOf(host.secrets.set("key", "s3"))]);
     expect(await settingsOf(ext)).toEqual([]);
-    expect(outcomes).toEqual(["failure", "failure"]);
+    expect(outcomes).toEqual([nothingSaved(ext), nothingSaved(ext)]);
   });
 
   it("a bundled extension keeps an archived install record after an uninstall, and a setting saved then is refused", async () => {
@@ -519,7 +537,7 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     const host = await hostOf(ext);
     await uninstall(ext);
     expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "archived" }]);
-    expect(await outcomeOf(host.settings.set("color", "blue"))).toBe("failure");
+    expect(await outcomeOf(host.settings.set("color", "blue"))).toBe(nothingSaved(ext));
     expect(await settingsOf(ext)).toEqual([]);
   });
 
@@ -560,16 +578,37 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     expect(await settingsOf(ext)).toEqual([]);
   });
 
+  it("a setting and a secret saved just before the last step of an uninstall are not read again, not even after a new install", async () => {
+    const ext = await installed("connector");
+    const host = await hostOf(ext);
+    const read = async () => [await host.settings.get("late"), await host.secrets.get("late")];
+    await uninstallWithSaveBetween(ext);
+    expect(await settingsOf(ext)).toEqual([]);
+    expect(await read()).toEqual([null, null]);
+    await insertRow(ext);
+    expect(await read()).toEqual([null, null]);
+  });
+
+  it.each(["ext", "ext-secret"])("an uninstall whose last step cannot delete a key %s: says so, keeps the install record, and a second one finishes", async (prefix) => {
+    const ext = await installed("connector");
+    expect(await whileKeysStay(`${prefix}:%:late`, () => uninstallWithSaveBetween(ext))).toBe(settingsStay(ext));
+    expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "active" }]);
+    expect(await settingsOf(ext)).toHaveLength(2);
+    await uninstall(ext);
+    expect(await settingsOf(ext)).toEqual([]);
+    expect(await rowsOf(ext)).toEqual([]);
+  });
+
   it.each(["ext", "ext-fixture-prov"])("an uninstall fails too when the keys %s: cannot be deleted, and keeps the install record", async (prefix) => {
     const ext = await installed("connector");
-    expect(await whileKeysStay(prefix, () => uninstall(ext))).toBe("failure");
+    expect(await whileKeysStay(`${prefix}:%`, () => uninstall(ext))).toBe(settingsStay(ext));
     expect(await settingsOf(ext)).toEqual(["old"]);
     expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "active" }]);
   });
 
   it.each(kinds)("%s: an uninstall fails when a secret cannot be deleted, keeps the install record, and a second one finishes", async (kind) => {
     const ext = await installed(kind);
-    expect(await whileKeysStay("ext-secret", () => uninstall(ext))).toBe("failure");
+    expect(await whileKeysStay("ext-secret:%", () => uninstall(ext))).toBe(settingsStay(ext));
     expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "active" }]);
     await uninstall(ext);
     expect(await settingsOf(ext)).toEqual([]);
@@ -582,7 +621,7 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     "%s: one that cannot be deleted keeps every setting and its install record",
     async (kind, table) => {
       const ext = await installed(kind);
-      expect(await whileKept(table, ext, () => uninstall(ext))).toBe("failure");
+      expect(await whileKept(table, ext, () => uninstall(ext))).toMatch(/refused|^Failed query: delete from .*agent_templates/);
       expect(await backingOf(table, ext)).toBe(1);
       expect(await settingsOf(ext)).toEqual(["old", "old", "old"]);
       expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "active" }]);
@@ -605,7 +644,7 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
   it.each(kinds)("%s: a force delete goes on when a secret cannot be deleted", async (kind) => {
     const ext = await installed(kind);
     const { extensionRegistry } = await import("@cinatra-ai/extensions");
-    expect(await whileKeysStay("ext-secret", () => extensionRegistry.forceDelete(kind, refOf(ext), admin, "test"))).toBe("success");
+    expect(await whileKeysStay("ext-secret:%", () => extensionRegistry.forceDelete(kind, refOf(ext), admin, "test"))).toBe("success");
     expect(await settingsOf(ext)).toEqual(["old"]);
     expect(await rowsOf(ext)).toEqual([]);
   });

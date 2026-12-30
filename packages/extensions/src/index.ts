@@ -2378,10 +2378,10 @@ class ExtensionRegistryImpl {
     // when the extension was never USED (the predicate above routes anything
     // with run history to archive), so there are no run rows and therefore no
     // sandbox jobs or workspaces bound to them — see the FK note above.
-    const { fireExtensionDataTeardown } = await import("./data-teardown-hook");
+    const { fireExtensionDataTeardown, settingsNotDeletedMessage } = await import("./data-teardown-hook");
     const { dataDeleted } = await fireExtensionDataTeardown(ref.packageName);
     if (!dataDeleted) {
-      throw new Error(`The stored settings of ${ref.packageName} could not be deleted. Uninstall it again.`);
+      throw new Error(settingsNotDeletedMessage(ref.packageName));
     }
     await syncCanonicalPackageGlobalTransition(ref.packageName, "uninstall");
   }

@@ -58,6 +58,11 @@ export type ExtensionDataTeardownHook = (
   context?: ExtensionDataTeardownContext,
 ) => ExtensionDataTeardownResult | void | Promise<ExtensionDataTeardownResult | void>;
 
+/** What an uninstall says when a setting or secret cannot be deleted, at whichever of its steps. */
+export function settingsNotDeletedMessage(packageName: string): string {
+  return `The stored settings of ${packageName} could not be deleted. Uninstall it again.`;
+}
+
 const DATA_TEARDOWN_HOOK_SLOT = Symbol.for("cinatra.extensions.dataTeardownHook.v1");
 type HookHolder = { hook: ExtensionDataTeardownHook | null };
 function hookHolder(): HookHolder {

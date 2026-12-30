@@ -28,6 +28,7 @@ import type {
   VersionConstraint,
 } from "./canonical-types";
 import { PLATFORM_OWNER_SENTINEL, findReanchorConflict } from "./canonical-types";
+import { settingsNotDeletedMessage } from "./data-teardown-hook";
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
 const canonicalSchema = pgSchema(schemaName);
@@ -1073,10 +1074,14 @@ export async function _internalDeleteInstalledExtensionsOfPackage(
     const records = table("installed_extension");
     const statements = [`SELECT id FROM ${records} WHERE package_name = ${text(packageName)} ORDER BY id FOR UPDATE`];
     if (change.settings) {
-      for (const prefix of ["ext", "ext-secret", "ext-fixture-prov"]) {
-        const keys = text(`connector_config:${prefix}:${packageName}:`);
-        statements.push(`DELETE FROM ${table("metadata")} WHERE starts_with(key, ${keys})`);
-      }
+      const deletions = ["ext", "ext-secret", "ext-fixture-prov"].map(
+        (prefix) => `DELETE FROM ${table("metadata")} WHERE starts_with(key, ${text(`connector_config:${prefix}:${packageName}:`)});`,
+      );
+      // A refused deletion says what an uninstall says about its first deletion of them.
+      statements.push(`DO ${text(`BEGIN ${deletions.join(" ")}
+        EXCEPTION WHEN OTHERS THEN
+          RAISE EXCEPTION USING MESSAGE = ${text(settingsNotDeletedMessage(packageName))}, DETAIL = SQLERRM;
+        END`)}`);
     }
     if (change.archiveIds.length > 0) {
       statements.push(`UPDATE ${records} SET status = 'archived', updated_at = now() WHERE id IN (${ids(change.archiveIds)})`);

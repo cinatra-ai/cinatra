@@ -43,6 +43,7 @@ import {
   writeConnectorConfigToDatabase,
 } from "@/lib/database";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { withFreshConnectorConfig } from "@/lib/connector-config-fresh-scope";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import { shouldSeedDevFixtures } from "@/lib/install-profile";
 
@@ -190,7 +191,8 @@ async function applySettingFixture(
   result: DevFixtureSeederResult,
 ): Promise<void> {
   const sidecarKey = devFixtureProvenanceKey(ext.packageName, orgId, fixture.key);
-  const prov = readConnectorConfigFromDatabase<FixtureProvenance | null>(sidecarKey, null);
+  // Past the cache, as `ctx.settings.get` reads: an uninstall deletes both rows.
+  const prov = withFreshConnectorConfig(() => readConnectorConfigFromDatabase<FixtureProvenance | null>(sidecarKey, null));
   const current = await ctx.settings.get<unknown>(fixture.key);
   const seededChecksum = checksumOf(fixture.value);
   const currentExists = current !== null && current !== undefined;
