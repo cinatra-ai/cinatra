@@ -242,6 +242,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
       orgId: "org-chat",
       platformRole: "member",
       assistant: "assistant-1",
+      turnRunId: "run-of-this-answer",
     });
 
     await expect(
@@ -256,6 +257,8 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
     const claims = claimsOf(stub.recorded[0]?.authorization ?? "");
     expect(claims.aud).toBe(`${stub.origin}/api/mcp`);
     expect(claims.iss).toBe(`${stub.origin}/api/auth`);
+    // The scripted turn follows the same rule as a real one (cinatra#7964).
+    expect(claims.run).toBe("run-of-this-answer");
   });
 
   it("WIDGET: the dispatch resolves, because the bearer is minted for the local URL the dispatch calls", async () => {
@@ -344,6 +347,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
         orgId: "org-chat",
         platformRole: "member",
         assistant: "assistant-1",
+        turnRunId: undefined,
       });
       await expect(
         dispatch({ name: "agent_run", args: { agent: "@cinatra-ai/blog-pipeline-agent" } }),

@@ -228,7 +228,9 @@ export type RunChatTurnArgs = {
    *  handed to the adapter, and not every adapter passes it on while it streams. */
   signal?: AbortSignal;
   /** Asked before each tool that core runs itself. It rejects when this answer has
-   *  to end, and the tool does not start (cinatra#7964). */
+   *  to end, and the tool does not start (cinatra#7964). Pass it exactly when
+   *  `turnIdentity.runId` is the run of an answer row: the token for the tools that
+   *  the provider calls then names that run. */
   beforeTool?: () => Promise<void>;
   /** Asked once, when all is ready and directly before the model is asked. It rejects when
    *  this answer has to end, and then no model is asked (cinatra#7964). */
@@ -926,6 +928,7 @@ export async function runAssistantTurn(
   // USER against the pinned instance, floored to `member`. `null` = the
   // cookie-session `@cinatra` chat path, byte-identical to before.
   const widgetPrincipal = args.widgetPrincipal ?? null;
+  const answerRunId = args.beforeTool ? args.turnIdentity.runId : undefined;
 
   // Scripted-test-provider short-circuit for the public-site widget path
   // (cinatra#1919 AC3). The deterministic WP/Drupal Playwright UAT app carries
@@ -1072,6 +1075,7 @@ export async function runAssistantTurn(
       orgId: sessionOrgId,
       platformRole,
       assistant: runtimeConfig.assistant,
+      turnRunId: answerRunId,
       onDispatched: (resultText) => dispatchedResults.add(resultText),
     });
     await runScriptedChatAssistantTurn({
@@ -1384,7 +1388,7 @@ export async function runAssistantTurn(
           actor: chatActor,
           catalogState,
           lentActionGrant: turnBoundCard.grant,
-          actorToken: mintTurnActorToken(() => issueChatMcpActorToken(chatActor)),
+          actorToken: mintTurnActorToken(() => issueChatMcpActorToken(chatActor, { turnRunId: answerRunId })),
         };
       }
       resume = { kind: "self_mcp_admitted", admission };
