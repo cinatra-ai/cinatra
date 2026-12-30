@@ -131,6 +131,8 @@
  * functions it calls); a nested definition's own slots and the
  * parent-satisfied hand-down are not read.
  */
+import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -1397,6 +1399,25 @@ describe("a context-resolution marker counts only on a context FlowNode (cinatra
     const sub = components(doc)["context-a-subflow"].$referenced_components as Record<string, Ref>;
     sub["ctx-a-resolve_context"].url = "{{CINATRA_BASE_URL}}/api/llm-bridge";
     expect(wiringProblems(doc, CTX_PKG)).toEqual([unresolved("a")]);
+  });
+
+  it("is answered the same way by the loader itself for a marker repeated on a work node", () => {
+    const doc = agent(["a"], { a: "contextSlotBindings" });
+    components(doc).work.metadata = marker("a");
+    // The loader module needs the standard library only.
+    const program = [
+      "import json, sys",
+      "sys.path.insert(0, sys.argv[1])",
+      "from context_subflow_injection import inject_context_subflows",
+      "try:",
+      "    inject_context_subflows(json.load(sys.stdin), 't')",
+      "    print('mounts')",
+      "except ValueError as refused:",
+      "    print(refused)",
+    ].join("\n");
+    const loader = fileURLToPath(new URL("../../../../docker/wayflow", import.meta.url));
+    const answer = execFileSync("python3", ["-B", "-c", program, loader], { input: JSON.stringify(doc), encoding: "utf8" });
+    expect(answer).toContain("node 'work' carries the context marker of slot 'a' and is no context step");
   });
 
   it("accepts the marker on a context FlowNode, also when an ordinary node repeats it", () => {
