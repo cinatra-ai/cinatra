@@ -131,6 +131,23 @@ describe("the run of an answer", () => {
     expect(texts()).toEqual([["error", null]]);
   });
 
+  it.each([["tool", 3], ["model", 4]] as const)("starts no %s when its log breaks while the database is asked", async (_what, before) => {
+    let says: (order: string) => void = () => {};
+    store.checkAnswer.mockReturnValueOnce(new Promise((resolve) => { says = resolve; }));
+    const starts = vi.fn();
+    const answer = await run(async (...given) => {
+      const asked = given[before]().then(starts);
+      log.xaddRunEvent.mockRejectedValue(new Error("redis away"));
+      given[0]("text", { content: "Half an answer" });
+      await asked;
+    });
+    await expect(answer.ended).resolves.toEqual({ logComplete: false });
+    says("go-on");
+    await vi.advanceTimersByTimeAsync(100);
+    expect([starts.mock.calls, store.checkAnswer.mock.calls]).toEqual([[], [["r-1", { renew: true, left: false }]]]);
+    expect(texts()).toEqual([["error", "Half an answer"]]);
+  });
+
   it("asks for its place once more, and only then its model", async () => {
     let says: (order: string) => void = () => {};
     store.checkAnswer.mockReturnValueOnce(new Promise((resolve) => { says = resolve; }));
