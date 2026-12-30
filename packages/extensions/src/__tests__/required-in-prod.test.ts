@@ -333,6 +333,19 @@ describe("verifyRequiredInProdInstalled — version mismatch reporting", () => {
     expect(res.ok).toBe(true);
   });
 
+  it("a version beside the default one does not satisfy the pin with the bundled version", async () => {
+    primeRequired(["@cinatra-ai/a@^0.1.0"]);
+    const beside = { ...(anchorRow("@cinatra-ai/a", "0.1.0", "active") as object), version: "0.2.0", isDefault: false };
+    mocked.mockResolvedValueOnce([anchorRow("@cinatra-ai/a", "0.1.0"), beside] as never);
+    const res = await verifyRequiredInProdInstalled();
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.mismatched).toEqual([
+        { packageName: "@cinatra-ai/a", requiredRange: "^0.1.0", installedVersion: null },
+      ]);
+    }
+  });
+
   it("a static-bundle anchor with an out-of-range bundled version is a mismatch", async () => {
     primeRequired(["@cinatra-ai/a@^0.1.0"]);
     mocked.mockResolvedValueOnce([anchorRow("@cinatra-ai/a", "0.2.0")] as never);

@@ -199,30 +199,36 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(result.seededLive).toEqual([]);
   });
 
-  it("a version installed beside the default one is never adopted, whichever row is read first (cinatra#7308)", async () => {
+  // Both orders in which the store can return the two rows.
+  const readOrders = [
+    ["the version beside it first", (rows: InstalledExtension[]) => rows],
+    ["the version beside it last", (rows: InstalledExtension[]) => [...rows].reverse()],
+  ] as const;
+
+  it.each(readOrders)("a version installed beside the default one is never adopted, %s (cinatra#7308)", async (_name, order) => {
     const beside = { ...platformNonAnchorRow("active"), id: "iext_beside", version: "9.9.9", isDefault: false };
-    readInstalledExtensionsByPackageName.mockResolvedValue([beside, { ...platformNonAnchorRow("active"), id: "iext_default", isDefault: true }]);
+    readInstalledExtensionsByPackageName.mockResolvedValue(order([beside, { ...platformNonAnchorRow("active"), id: "iext_default", isDefault: true }]));
     await runSeeder();
     expect(sourceSwitchExtension.mock.calls.map(([id]) => id)).toEqual(["iext_default"]);
     expect(installExtensionManifest).not.toHaveBeenCalled();
 
     // Beside a workspace installation: the platform gets a default row of its own.
     sourceSwitchExtension.mockClear();
-    readInstalledExtensionsByPackageName.mockResolvedValue([
+    readInstalledExtensionsByPackageName.mockResolvedValue(order([
       beside,
       row({ id: "iext_workspace", ownerLevel: "workspace", ownerId: "__platform__", organizationId: null, status: "active" }),
-    ]);
+    ]));
     await runSeeder();
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
     expect(installExtensionManifest).toHaveBeenCalledTimes(1);
   });
 
-  it("a version beside the default one keeps its version, also when an earlier start gave it the bundled source", async () => {
+  it.each(readOrders)("a version beside the default one keeps its version, also when an earlier start gave it the bundled source, %s", async (_name, order) => {
     const beside = { ...anchorRow("active"), id: "iext_beside", version: "9.9.9", isDefault: false };
     beside.source = { ...beside.source, version: "0.0.1" } as never;
     const standard = { ...anchorRow("active"), id: "iext_default", isDefault: true };
     standard.source = { ...standard.source, version: "0.0.1" } as never;
-    readInstalledExtensionsByPackageName.mockResolvedValue([beside, standard]);
+    readInstalledExtensionsByPackageName.mockResolvedValue(order([beside, standard]));
     await runSeeder();
     expect(sourceSwitchExtension.mock.calls.map(([id]) => id)).toEqual(["iext_default"]);
 
@@ -233,11 +239,12 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(result.failed).toHaveLength(1);
   });
 
-  it("a restore stamps the declared fields on the built-in record, not on a version beside the default one", async () => {
+  // red-first-pin: a restore stamps the declared fields on the built-in record, not on a version beside the default one, the version beside it last
+  it.each(readOrders)("a restore stamps the declared fields on the built-in record, not on a version beside the default one, %s", async (_name, order) => {
     const { stampRestoredBuiltInConnector } = await import("@/lib/static-bundle-lifecycle");
     const stale = { ...anchorRow("active"), connectorConnectionDeclaration: { old: true } } as InstalledExtension;
     recordConnectionDeclaration.mockClear();
-    await stampRestoredBuiltInConnector([{ ...stale, id: "iext_beside", isDefault: false }, stale]);
+    await stampRestoredBuiltInConnector(order([{ ...stale, id: "iext_beside", isDefault: false }, stale]));
     expect(recordConnectionDeclaration.mock.calls.map(([id]) => id)).toEqual(["iext_anchor"]);
   });
 

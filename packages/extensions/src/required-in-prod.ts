@@ -26,7 +26,7 @@ import { resolve } from "node:path";
 
 import { listInstalledExtensions } from "./canonical-store";
 import type { InstalledExtension } from "./canonical-types";
-import { staticBundleAnchorVersion } from "./static-bundle-anchor";
+import { isBuiltInRecord, staticBundleAnchorVersion } from "./static-bundle-anchor";
 
 const PACKAGE_JSON_PATH = resolve(process.cwd(), "package.json");
 
@@ -254,7 +254,9 @@ export function checkRequiredExtensionVersionPin(
  * version directly; a static-bundle ANCHOR row (bundled-in-image, see
  * static-bundle-anchor.ts) records the bundled version at seed time, which is
  * checked the same way. Any OTHER non-registry source (whose version is
- * unverifiable) counts as a mismatch, never a silent pass.
+ * unverifiable) counts as a mismatch, never a silent pass. So does a version
+ * beside the default one that carries the bundled source: that source names
+ * the version of the built-in record, not its own.
  *
  * `rowsSnapshot` lets a caller that already read the canonical manifest (the
  * boot closure gate) verify against the SAME snapshot its other checks used —
@@ -293,7 +295,9 @@ export async function verifyRequiredInProdInstalled(
       const version =
         row.source.type === "verdaccio"
           ? row.source.version
-          : staticBundleAnchorVersion(row.source);
+          : isBuiltInRecord(row)
+            ? staticBundleAnchorVersion(row.source)
+            : null;
       if (version === null || !satisfiesRequiredVersionRange(version, entry.versionRange)) {
         mismatched.push({
           packageName: entry.packageName,
