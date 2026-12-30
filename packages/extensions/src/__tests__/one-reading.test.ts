@@ -1,3 +1,4 @@
+// red-first-expect: readInstalledExtensionInOneReading is not a function
 // The install row and its edges are read in one transaction that sees one moment.
 import { afterAll, expect, it, vi } from "vitest";
 
