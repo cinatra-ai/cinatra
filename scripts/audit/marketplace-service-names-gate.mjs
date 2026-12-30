@@ -114,7 +114,7 @@ function readNames(repoRoot) {
   return { members, services, fields, refused: [...refused] };
 }
 
-/** The product files of core, by their path in the repository, with each page and route that it serves, whatever its folder is called: without the client package, and without the tests, test helpers, fixtures and declarations that capability-lookup-gate.mjs leaves out too. */
+/** The product files of core, by their path in the repository, with the pages and routes that capability-lookup-gate.mjs reads, too, whatever their folder is called: without the client package, and without the tests, test helpers, fixtures and declarations that capability-lookup-gate.mjs leaves out too. */
 const coreFiles = (repoRoot) =>
   [...new Set([...PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(repoRoot, dir), [], repoRoot)).map((abs) => relative(repoRoot, abs).split(sep).join("/")), ...routeEntryFiles(repoRoot)])]
     .filter((file) => !file.startsWith(CLIENT_DIR) && coreProduct(file));

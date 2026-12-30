@@ -51,7 +51,8 @@ It also reads where core uses a function in `leaving`:
    `testing`, `test-support`, `fixtures`, `mocks` and `e2e` are left out as
    `capability-lookup-gate.mjs` leaves them out; a page or route that core serves is read in
    every folder of `src/app` that is not for test doubles (`__tests__`, `__mocks__`,
-   `__fixtures__`, `__stubs__`). The client package itself is left out. A use is the name of
+   `__fixtures__`, `__stubs__`). The pages under `src/app/design-fixtures` are left out:
+   they only show the design. The client package itself is left out. A use is the name of
    the function anywhere in the code, as a name or as a whole text in quotes:
    `client.x(…)`, `client["x"](…)`, `const { x } = client`, `Pick<Client, "x">`, a
    declaration of that name. A comment, a longer name and a longer text are none.

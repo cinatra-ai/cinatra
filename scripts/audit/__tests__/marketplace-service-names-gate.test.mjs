@@ -532,6 +532,7 @@ describe("which files import from a file with such a use", () => {
     ["its default", 'import actions from "../actions";'],
     ["for its effect", 'import "../actions";'],
     ["a value beside a type", 'import { type Input, approveAction } from "../actions";'],
+    ["its default beside a type", 'import actions, { type Input } from "../actions";'],
     ["and gives it on", 'export { approveAction as go } from "../actions";'],
     ["and gives all of it on", 'export * from "../actions";'],
     ["at run time", 'export const go = async () => (await import("../actions")).approveAction("1");'],
@@ -550,6 +551,8 @@ describe("which files import from a file with such a use", () => {
     ["names that are all types", 'import { type Input, type Output } from "../actions";'],
     ["and gives on its types only", 'export type { Input } from "../actions";'],
     ["and gives on names that are all types", 'export { type Input } from "../actions";'],
+    ["its types only with import and require", 'import type actions = require("../actions");'],
+    ["as a text for another function", 'other("../actions");'],
     ["as a type in place", 'export const of = (x: import("../actions").Input) => x;'],
     ["in a comment only", '// import { approveAction } from "../actions";'],
     ["another file of the same name", 'import { approveAction } from "./actions";', "src/app/market/new/actions.ts"],
@@ -645,6 +648,15 @@ describe("which files import from a file with such a use", () => {
     expect(await run({ files: { [file]: code, [ACTIONS]: "export const approveAction = 1;\n", [PAGE]: line }, record: { ...RECORD, uses: [{ ...uses[0], file }] } })).toMatchObject({ ok: true, findings: [] });
   });
 
+  it.each(["mts", "cts", "mjs", "cjs", "js", "jsx", "ts"])("a file with the ending .%s is judged", async (ending) => {
+    const file = `src/lib/market-view.${ending}`;
+    expect(await over('import "@/app/market/actions";\n', { file })).toMatchObject({ ok: false, findings: [`+ ${file} imports from ${ACTIONS}`] });
+  });
+
+  it("a page that only shows the design is not judged", async () => {
+    expect(await over('import { approveAction } from "@/app/market/actions";\n', { file: "src/app/design-fixtures/market/page.tsx" })).toMatchObject({ ok: true, findings: [] });
+  });
+
   it("a test, and the file itself, are not judged", async () => {
     expect(await over('import { approveAction } from "../actions";\n', { file: "src/app/market/__tests__/page.test.ts" })).toMatchObject({ ok: true, findings: [] });
     expect(await over("", { more: { [ACTIONS]: `${code}export const again = () => import("./actions");\n` } })).toMatchObject({ ok: true, findings: [] });
@@ -661,6 +673,7 @@ describe("which files import from a file with such a use", () => {
   it.each([
     ["no list", { importers: undefined }],
     ["no issue", { importers: [{ file: PAGE, imports: [ACTIONS] }] }],
+    ["no file", { importers: [{ issue: "cinatra#1", imports: [ACTIONS] }] }],
     ["no imports", { importers: [{ file: PAGE, issue: "cinatra#1", imports: [] }] }],
     ["an import that is no text", { importers: [{ file: PAGE, issue: "cinatra#1", imports: [1] }] }],
     ["the same import twice", { importers: [{ file: PAGE, issue: "cinatra#1", imports: [ACTIONS, ACTIONS] }] }],
@@ -792,6 +805,12 @@ describe("against the base branch what has to leave only shrinks", () => {
     const more = await against(record("a"), record("a", "b"), { base: files("a"), head: files("b") });
     expect(more.ok).toBe(false);
     expect(more.text).toContain(`src/lib/b.ts imports from ${FILE} (new)`);
+    // One more import of a file that is recorded already is new, too.
+    const OTHER = "src/lib/other-market.ts";
+    const twoUses = (...imports) => ({ ...record("a"), uses: [FILE, OTHER].map((file) => ({ file, issue: "cinatra#1", functions: { approve: 1 } })), importers: [{ file: "src/lib/a.ts", issue: "cinatra#1", imports }] });
+    const second = await against(twoUses(FILE), twoUses(FILE, OTHER), { base: { ...files("a"), [OTHER]: files()[FILE] }, head: { "src/lib/a.ts": 'import { go } from "./market";\nimport { go as other } from "./other-market";\n' } });
+    expect(second.ok).toBe(false);
+    expect(second.text).toContain(`src/lib/a.ts imports from ${OTHER} (new)`);
   });
 
   it("a base record that holds no fields yet is compared by its other names", async () => {
