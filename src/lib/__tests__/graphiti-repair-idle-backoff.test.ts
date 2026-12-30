@@ -40,6 +40,7 @@ const { processGraphitiProjectionCycle } = vi.hoisted(() => ({
   processGraphitiProjectionCycle: vi.fn(async () => ({
     processed: 0,
     failed: 0,
+    waiting: 0,
     epochBumps: 0,
     journalsAdvanced: 0,
     journalsOpen: 0,
@@ -73,6 +74,7 @@ const NOW = new Date("2026-08-09T12:00:00.000Z").getTime();
 const IDLE_CYCLE = {
   processed: 0,
   failed: 0,
+  waiting: 0,
   epochBumps: 0,
   journalsAdvanced: 0,
   journalsOpen: 0,
@@ -147,6 +149,10 @@ describe("the idle-interval curve (pure)", () => {
         reconciledWork: false,
       }),
     ).toBe(false);
+  });
+
+  it("counts a job that waits for the graph as work", () => {
+    expect(isGraphitiRepairCycleIdle({ processed: 0, failed: 0 }, { ...IDLE_CYCLE, waiting: 1 })).toBe(false);
   });
 
   it("counts reconcile work and an OPEN rebuild journal as work", () => {

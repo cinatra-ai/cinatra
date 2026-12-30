@@ -14,6 +14,13 @@ export default defineConfig({
       // so every test that loads the client resolves it without a stub.
       "@cinatra-ai/metric-contracts": path.join(root, "packages/metric-contracts/src/index.ts"),
       "@cinatra-ai/objects/classifier-signals": path.join(__dirname, "src/classifier-signals.ts"),
+      // The subpaths that the host's objects provider imports.
+      "@cinatra-ai/objects/registry": path.join(__dirname, "src/registry.ts"),
+      "@cinatra-ai/objects/sync-adapters/registry": path.join(__dirname, "src/sync-adapters/registry.ts"),
+      "@cinatra-ai/objects/graphiti-client": path.join(__dirname, "src/graphiti-client.ts"),
+      "@cinatra-ai/objects/graphiti-projection-policy": path.join(__dirname, "src/graphiti-projection-policy.ts"),
+      "@cinatra-ai/objects/graphiti-projector": path.join(__dirname, "src/graphiti-projector.ts"),
+      "@cinatra-ai/objects/mcp-handlers": path.join(__dirname, "src/mcp/handlers.ts"),
       "@cinatra-ai/objects": path.join(__dirname, "src/index.ts"),
       "@cinatra-ai/objects/renderer-types": path.join(__dirname, "src/renderer-types.ts"),
       // Alias host-app paths used by mcp/handlers.ts to local test stubs so

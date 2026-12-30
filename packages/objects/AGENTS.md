@@ -37,13 +37,13 @@ Read:  objects_get / objects_list (no query) → Postgres only
 
 ## Episode identity
 
-Graphiti assigns its own UUIDs — we cannot supply them for new episodes. Our stable object ID is derived via `identityHashToUuid(identityHash, groupId)` and stored as `_cinatra.objectId` in `episode_body`. All lookups scan `_cinatra.objectId`, not `episode.uuid`.
+Graphiti assigns its own UUIDs — we cannot supply them for new episodes. Our stable object ID is derived via `identityHashToUuid(identityHash, groupId)` and stored as `_cinatra.objectId` in `episode_body`. Lookups scan `_cinatra.objectId`, not `episode.uuid`; the removal after a delete goes by the mark of the episode (below).
 
 ## Update and delete pattern
 
 **`objects_update`** merges and persists to Postgres, then enqueues a Graphiti projection via the outbox. The projector **appends a new episode** rather than deleting the old one — preserving Graphiti's temporal trail. Never delete-then-recreate on update.
 
-**`objects_delete`** soft-deletes (`deleted_at`) in Postgres and enqueues a `'delete'` outbox row. The projector calls `deleteEpisode` asynchronously to remove the current episode pointer. Historical extracted facts remain in the graph.
+**`objects_delete`** soft-deletes (`deleted_at`) in Postgres and enqueues a `'delete'` outbox row. The projector then lists the episodes of the row's lanes, recognises those of the row by the mark at the front of their source description (`entryMark`, which the host writes for an adapter's episode too), and calls `deleteEpisode` with the UUID that the graph gave. The graph writes an episode later than it takes it over, so the job repeats the removal and is done with the first one that begins 15 minutes after the delete. A removal that fails is tried again, up to five attempts. With an episode the graph removes the entities that only this episode mentions and the facts that it brought in first. An episode without a complete mark is not taken for one of the row and stays. A rebuild clears the lane of the organization, not the lanes of persons, teams and projects.
 
 ## Atomic outbox CTE pattern
 

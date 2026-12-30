@@ -42,6 +42,7 @@ async function serve(answer: Answer, failAt = "tools/call") {
     const { method, id, params } = JSON.parse(body);
     methods.push(method);
     if (method === "tools/call") tools.push(params.name);
+    if (method === failAt && method === "notifications/initialized") return void answer(id); // It never replies.
     if (method === "notifications/initialized") {
       res.writeHead(202).end();
       return;
@@ -68,6 +69,7 @@ async function serve(answer: Answer, failAt = "tools/call") {
     methods,
     tools,
     async close() {
+      server.closeAllConnections();
       server.close();
       await once(server, "close");
     },
@@ -78,18 +80,21 @@ function setupProjection(operation: "upsert" | "delete") {
   const spies = (["log", "info", "debug", "warn", "error", "trace"] as const).map(
     (method) => vi.spyOn(console, method).mockImplementation(() => {}),
   );
+  const canonicalRow = [{ rowCount: 1, rows: [{
+      id: "obj-1", version: 1, org_id: "org-1", type: "test", source: "agent",
+      data: { name: "Acme Corp" }, created_at: "2026-01-01T00:00:00Z",
+      run_id: null, agent_id: null, graphiti_episode_uuid: null, projected_group_id: null,
+      ...(operation === "delete" ? { projected_group_id: "lane", deleted_at: "2026-01-02T00:00:00Z" } : {}),
+    }] }];
   runPg
     .mockReturnValueOnce([{ rows: [], rowCount: 0 }]) // recovery
     .mockReturnValueOnce([{ rowCount: 1, rows: [{
       id: "ob-1", object_id: "obj-1", object_version: 1, org_id: "org-1",
       operation, attempts: 1, payload_hash: null,
     }] }])
-    .mockReturnValueOnce([{ rowCount: 1, rows: [{
-      id: "obj-1", version: 1, org_id: "org-1", type: "test", source: "agent",
-      data: { name: "Acme Corp" }, created_at: "2026-01-01T00:00:00Z",
-      run_id: null, agent_id: null, graphiti_episode_uuid: operation === "delete" ? "ep-1" : null,
-    }] }])
-    .mockReturnValue([{ rows: [], rowCount: 1 }]);
+    .mockReturnValueOnce(canonicalRow);
+  if (operation === "delete") runPg.mockReturnValueOnce(canonicalRow); // It reads the row again.
+  runPg.mockReturnValue([{ rows: [], rowCount: 1 }]);
 
   return () => {
     // inspect includes Error messages and causes that JSON.stringify would omit.
@@ -101,7 +106,7 @@ function setupProjection(operation: "upsert" | "delete") {
 
 async function expectProjectionFailure(message: string) {
   const inspectCalls = setupProjection("upsert");
-  expect(await processProjectionOutbox()).toEqual({ processed: 0, failed: 1 });
+  expect(await processProjectionOutbox()).toEqual({ processed: 0, failed: 1, waiting: 0 });
   const writes = runPg.mock.calls.slice(3).flatMap(([input]) => input.queries);
   expect(writes).toEqual([
     expect.objectContaining({
@@ -110,7 +115,7 @@ async function expectProjectionFailure(message: string) {
     }),
     expect.objectContaining({
       text: expect.stringMatching(/UPDATE "cinatra"\."objects"[\s\S]*graphiti_projection_error = \$1/),
-      values: [message, "obj-1"],
+      values: [message, "obj-1", 1],
     }),
   ]);
   expect(inspectCalls()).not.toMatch(/unshowable/i);
@@ -176,19 +181,26 @@ it.each<Failure>([
   }
 });
 
-it.each(toolFailures)("keeps $kind reply text out of delete warnings", async ({ answer, expected }) => {
-  const peer = await serve(answer);
+it.each(
+  toolFailures.flatMap((failure) => ["get_episodes", "delete_episode"].map((tool) => ({ ...failure, tool }))),
+)("keeps $kind reply text of $tool out of a failed delete", async ({ answer, expected, tool }) => {
+  const listed = { episodes: [{
+    uuid: "graph-id", name: "Any name", source_description: '[row "obj-1"] any', group_id: "lane", content: "{}",
+  }] };
+  const peer = await serve((id) =>
+    peer.tools.at(-1) === tool
+      ? answer(id)
+      : rpc(id, { result: { content: [{ type: "text", text: JSON.stringify(listed) }] } }),
+  );
   try {
     const inspectCalls = setupProjection("delete");
-    expect(await processProjectionOutbox()).toEqual({ processed: 1, failed: 0 });
-    expect(peer.methods).toContain("tools/call");
-    expect(peer.tools).toContain("delete_episode");
-    expect(console.warn).toHaveBeenCalledTimes(1);
-    expect(console.warn).toHaveBeenCalledWith(
-      "[graphiti-projector] deleteEpisode failed for obj-1:",
-      expect.any(Error),
-    );
-    expect(vi.mocked(console.warn).mock.calls[0][1]).toHaveProperty("message", `Graphiti delete_episode: ${expected}`);
+    expect(await processProjectionOutbox()).toEqual({ processed: 0, failed: 1, waiting: 0 });
+    expect(peer.tools.at(-1)).toBe(tool);
+    const writes = runPg.mock.calls.slice(tool === "get_episodes" ? 3 : 4).flatMap(([input]) => input.queries);
+    expect(writes.map((write) => write.values)).toEqual([
+      [`Graphiti ${tool}: ${expected}`, "ob-1"],
+      [`Graphiti ${tool}: ${expected}`, "obj-1", 1],
+    ]);
     expect(inspectCalls()).not.toMatch(/unshowable/i);
   } finally {
     await peer.close();
@@ -200,6 +212,24 @@ it("hides HTTP 500 reply text during initialize", async () => {
   try {
     await expectProjectionFailure("Graphiti add_memory: HTTP 500");
     expect(peer.methods).toEqual(["initialize"]);
+  } finally {
+    await peer.close();
+  }
+});
+
+it("ends a call at its one time limit when the handshake is not answered", async () => {
+  const limit = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+  const peer = await serve(() => {
+    limit.abort(new Error("the time is over"));
+    return { body: "" };
+  }, "notifications/initialized");
+  try {
+    setupProjection("upsert");
+    const open = new Promise((resolve) => setTimeout(resolve, 3000, "still open"));
+    expect(await Promise.race([processProjectionOutbox(), open])).toEqual({ processed: 0, failed: 1, waiting: 0 });
+    expect(timeout).toHaveBeenCalledWith(120_000);
+    expect(peer.methods).toEqual(["initialize", "notifications/initialized"]);
   } finally {
     await peer.close();
   }

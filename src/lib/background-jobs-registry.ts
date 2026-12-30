@@ -848,6 +848,7 @@ type BindingReconcileDrainCounts = { processed: number; failed: number };
 type ProjectionCycleCounts = {
   processed: number;
   failed: number;
+  waiting: number;
   epochBumps: number;
   journalsAdvanced: number;
   journalsOpen: number;
@@ -859,7 +860,8 @@ type ProjectionCycleCounts = {
  * Deliberately covers the reconcile drain as well as the projection cycle: the
  * loop's non-projection duties are part of "is there work", which is what keeps
  * the backoff from starving them. `journalsOpen` counts too — an open rebuild
- * journal is outstanding work even in a cycle that advanced none of it.
+ * journal is outstanding work even in a cycle that advanced none of it, and so is
+ * a job that waits for the graph.
  */
 export function isGraphitiRepairCycleIdle(
   drain: BindingReconcileDrainCounts,
@@ -870,6 +872,7 @@ export function isGraphitiRepairCycleIdle(
     drain.failed === 0 &&
     cycle.processed === 0 &&
     cycle.failed === 0 &&
+    cycle.waiting === 0 &&
     cycle.epochBumps === 0 &&
     cycle.journalsAdvanced === 0 &&
     cycle.journalsOpen === 0
