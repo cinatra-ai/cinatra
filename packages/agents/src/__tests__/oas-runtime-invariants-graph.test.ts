@@ -44,42 +44,56 @@ function flow(change: { inputs?: Json[]; start?: Json[]; call?: Json; end?: Json
 }
 
 const RULES = ["OAS-RUNTIME-001", "OAS-RUNTIME-002", "OAS-RUNTIME-003", "OAS-RUNTIME-004", "OAS-RUNTIME-005"];
-const found = (document: Json) =>
-  scanOasForRuntimeInvariantFindings(document)
-    .filter((finding) => RULES.includes(finding.code))
-    .map((finding) => [finding.code, finding.location, finding.severity, finding.message]);
+const found = (document: Json) => scanOasForRuntimeInvariantFindings(document).filter((finding) => RULES.includes(finding.code));
 
 const CALL = '$referenced_components.call (Flow "made-up-flow")';
-const says = (code: string, location: string, message: string) => [code, location, "blocker", expect.stringContaining(message)];
+const says = (code: string, location: string, message: string) => ({ code, severity: "blocker", message, location, source: "deterministic" });
 
 const topicEdge = edge("start", "topic", "call", "topic");
-const NO_WAY = "agent_run_id DataFlowEdge does not resolve to a StartNode output backed by a matching Flow input";
+
+// The complete sentences, as an author reads them.
+const notDeclared = (name: string) =>
+  `ApiNode "call" references {{ ${name} }} via url/data/query_params/headers but does not declare ["${name}"] in inputs[]. pyagentspec will reject this at mount: "received a property titled '<name>' but expected only properties with the titles: [...]". Either add the missing input(s) to the ApiNode inputs[], or remove the unmatched {{ ... }} placeholder(s) from the template body. (Filtered placeholders like {{ x | tojson }} are invisible to pyagentspec's regex — use a {# pyagentspec-input-hint: {{ name }} #} comment sentinel to expose the names while preserving the filter; see docs/developing-agents.md.)`;
+const noWay = (flowInputs: string, startInputs: string) =>
+  `ApiNode "call" agent_run_id DataFlowEdge does not resolve to a StartNode output backed by a matching Flow input. The DFE must source from the StartNode (component_ref="start") with source_output "cinatra_run_id" (canonical email-outreach pattern) or "agent_run_id" (legacy variant), and that name must appear in BOTH the Flow root inputs[] AND the StartNode inputs[]. Flow inputs: [${flowInputs}]. StartNode inputs: [${startInputs}].`;
+const noSource = (name: string) =>
+  `EndNode declares output "${name}" but no DataFlowEdge sources it and no same-named Flow input is available via the StartNode. pyagentspec's Flow loader will reject this at mount with: "the flow requires the input descriptor ... because some step requires it but that is not available in the StartStep". Three fixes by preference: (a) wire an explicit DataFlowEdge from the upstream node that actually produces "${name}"; (b) declare "${name}" in Flow inputs + StartNode inputs and add a DataFlowEdge start.${name} → end.${name} for trivial pass-through; (c) if nothing produces the value, drop "${name}" from the EndNode outputs[] AND Flow outputs[]. See docs/developing-agents.md.`;
+const NOT_IN_THE_TEMPLATE =
+  "ApiNode \"call\" declares [\"tone\"] in inputs[] but the template body has no matching bare {{ name }} placeholder for \"tone\". pyagentspec will reject this at mount: \"ApiNode component received a property titled '<name>' \" +\n          \"but expected only properties with the titles: [...]\". Either remove the dead input(s) from inputs[], OR if the value is actually used via a filter (e.g. {{ tone | tojson }}), add a {# pyagentspec-input-hint: {{ tone }} #} comment sentinel to the template body. (Comment sentinels are invisible at render time but match pyagentspec's regex; see docs/developing-agents.md.)";
+const JAVASCRIPT_CONDITION =
+  "Found JS-style ternary inside Jinja placeholder at $.description: \"{{ topic ? 'a' : 'b' }}\". This is broken twice — (a) Jinja conditional syntax uses {{ a if cond else b }}, not the JS `? :` form, so rendering raises a TemplateSyntaxError at runtime; (b) the names inside the ternary are invisible to pyagentspec's placeholder regex, so inputs declared in inputs[] will look \"extra\" and pyagentspec will reject the ApiNode at mount. Rewrite as {{ ' Title: ' + title if title else '' }} and (if the variable is still declared in inputs[]) add a {# pyagentspec-input-hint: {{ name }} #} comment sentinel. See docs/developing-agents.md.";
+const WHOLE_NUMBER =
+  "Property \"score\" at $.outputs[0] declares \"type\":\"number\" with an integer literal default (3). pyagentspec maps \"type\":\"number\" to FloatProperty, and constructing FloatProperty(default_value=3) with an integer literal raises \"Error when initializing: FloatProperty(...)\" at mount. Change \"type\":\"integer\" (preferred when the field semantically holds a count), or supply a float default (e.g. 3.0). Applies to inputs[], outputs[], EndNode passthroughs, and ApiNode inputs/outputs equally — a single missed location is enough to fail the mount. See docs/developing-agents.md.";
+const RUN_NOT_DECLARED =
+  "ApiNode \"call\" references {{ agent_run_id }} in its template body but does not declare \"agent_run_id\" in inputs[]. pyagentspec will reject this at mount with the same \"expected only properties with the titles: [...]\" error as a normal parity break (OAS-RUNTIME-001). Add { \"title\": \"agent_run_id\", \"type\": \"string\" } to the ApiNode inputs[], and ensure a DataFlowEdge sources it from the StartNode (canonical pattern uses start.cinatra_run_id → call.agent_run_id; any bundled flow agent's cinatra/oas.json shows the shape).";
+const RUN_WITHOUT_EDGE =
+  "ApiNode \"call\" declares \"agent_run_id\" in inputs[] but no DataFlowEdge feeds it. The Flow loader will reject this at mount with \"the flow requires the input descriptor ... because some step requires it but that is not available in the StartStep\". Add a DataFlowEdge whose destination_node is \"call\" and destination_input is \"agent_run_id\", sourcing it from the StartNode output (either start.cinatra_run_id — canonical email-outreach pattern — or start.agent_run_id — legacy variant).";
 
 const CASES: Array<[string, Json, unknown[]]> = [
   ["nothing in a flow that is right", flow(), []],
   ["nothing when the call declares no inputs", flow({ call: { inputs: undefined } }), []],
-  ["a placeholder that is not declared", flow({ call: { inputs: [text("agent_run_id")] } }), [says("OAS-RUNTIME-001", CALL, 'does not declare ["topic"] in inputs[]')]],
+  ["a placeholder that is not declared", flow({ call: { inputs: [text("agent_run_id")] } }), [says("OAS-RUNTIME-001", CALL, notDeclared("topic"))]],
   [
     "a declared input without a placeholder",
     flow({ call: { inputs: [text("topic"), text("agent_run_id"), text("tone")] } }),
-    [says("OAS-RUNTIME-001", CALL, 'declares ["tone"] in inputs[] but the template body has no matching')],
+    [says("OAS-RUNTIME-001", CALL, NOT_IN_THE_TEMPLATE)],
   ],
   [
     "a JavaScript condition",
     flow({ root: { description: "{{ topic ? 'a' : 'b' }}" } }),
-    [says("OAS-RUNTIME-002", "$.description", `"{{ topic ? 'a' : 'b' }}"`)],
+    [says("OAS-RUNTIME-002", "$.description", JAVASCRIPT_CONDITION)],
   ],
   [
     "a whole number as the default of a number",
     flow({ root: { outputs: [{ title: "score", type: "number", default: 3 }, { title: "share", type: "number", default: 0.5 }, { title: "count", type: "integer", default: 3 }] } }),
-    [says("OAS-RUNTIME-003", "$.outputs[0]", 'Property "score"')],
+    [says("OAS-RUNTIME-003", "$.outputs[0]", WHOLE_NUMBER)],
   ],
   [
     "agent_run_id that is not declared",
     flow({ call: { inputs: [text("topic")] } }),
-    [says("OAS-RUNTIME-001", CALL, 'does not declare ["agent_run_id"]'), says("OAS-RUNTIME-004", CALL, 'does not declare "agent_run_id" in inputs[]')],
+    [says("OAS-RUNTIME-001", CALL, notDeclared("agent_run_id")), says("OAS-RUNTIME-004", CALL, RUN_NOT_DECLARED)],
   ],
-  ["agent_run_id without an edge", flow({ edges: [topicEdge] }), [says("OAS-RUNTIME-004", CALL, "no DataFlowEdge feeds it")]],
+  ["agent_run_id without an edge", flow({ edges: [topicEdge] }), [says("OAS-RUNTIME-004", CALL, RUN_WITHOUT_EDGE)]],
   [
     "nothing when agent_run_id has a default, an empty one too",
     flow({ edges: [topicEdge], call: { inputs: [text("topic"), text("agent_run_id", { default: "" })] } }),
@@ -90,25 +104,25 @@ const CASES: Array<[string, Json, unknown[]]> = [
     flow({ inputs: [text("topic"), text("agent_run_id")], edges: [topicEdge, edge("start", "agent_run_id", "call", "agent_run_id")] }),
     [],
   ],
-  ["agent_run_id from another output of the start node", flow({ edges: [topicEdge, edge("start", "topic", "call", "agent_run_id")] }), [says("OAS-RUNTIME-004", CALL, NO_WAY)]],
-  ["agent_run_id from another node", flow({ edges: [topicEdge, edge("end", "cinatra_run_id", "call", "agent_run_id")] }), [says("OAS-RUNTIME-004", CALL, NO_WAY)]],
-  ["agent_run_id that the start node does not take", flow({ start: [text("topic")] }), [says("OAS-RUNTIME-004", CALL, NO_WAY)]],
-  ["agent_run_id that the flow does not take", flow({ inputs: [text("topic")], start: [text("topic"), text("cinatra_run_id")] }), [says("OAS-RUNTIME-004", CALL, NO_WAY)]],
+  ["agent_run_id from another output of the start node", flow({ edges: [topicEdge, edge("start", "topic", "call", "agent_run_id")] }), [says("OAS-RUNTIME-004", CALL, noWay("topic, cinatra_run_id", "topic, cinatra_run_id"))]],
+  ["agent_run_id from another node", flow({ edges: [topicEdge, edge("end", "cinatra_run_id", "call", "agent_run_id")] }), [says("OAS-RUNTIME-004", CALL, noWay("topic, cinatra_run_id", "topic, cinatra_run_id"))]],
+  ["agent_run_id that the start node does not take", flow({ start: [text("topic")] }), [says("OAS-RUNTIME-004", CALL, noWay("topic, cinatra_run_id", "topic"))]],
+  ["agent_run_id that the flow does not take", flow({ inputs: [text("topic")], start: [text("topic"), text("cinatra_run_id")] }), [says("OAS-RUNTIME-004", CALL, noWay("topic", "topic, cinatra_run_id"))]],
   [
     "an output of the end node without a source",
     flow({ end: [text("topic"), text("answer")] }),
-    [says("OAS-RUNTIME-005", '$referenced_components.end (Flow "made-up-flow")', 'EndNode declares output "answer"')],
+    [says("OAS-RUNTIME-005", '$referenced_components.end (Flow "made-up-flow")', noSource("answer"))],
   ],
   ["nothing when an edge gives the output", flow({ end: [text("answer")], edges: [topicEdge, edge("start", "cinatra_run_id", "call", "agent_run_id"), edge("call", "body", "end", "answer")] }), []],
   [
     "an output that the flow takes and the start node does not",
     flow({ inputs: [text("topic"), text("cinatra_run_id"), text("tone")], start: [text("topic"), text("cinatra_run_id")], end: [text("tone")] }),
-    [says("OAS-RUNTIME-005", '$referenced_components.end (Flow "made-up-flow")', 'EndNode declares output "tone"')],
+    [says("OAS-RUNTIME-005", '$referenced_components.end (Flow "made-up-flow")', noSource("tone"))],
   ],
   [
     "a fault in a flow that a step contains",
     flow({ components: { step: { component_type: "FlowNode", id: "step", subflow: { ...flow({ end: [text("answer")] }), id: "inner-flow" } } } }),
-    [says("OAS-RUNTIME-005", '$referenced_components.end (Flow "inner-flow")', 'EndNode declares output "answer"')],
+    [says("OAS-RUNTIME-005", '$referenced_components.end (Flow "inner-flow")', noSource("answer"))],
   ],
 ];
 
@@ -133,7 +147,7 @@ describe("the runtime rules OAS-RUNTIME-001 to 005", () => {
   // red-first-pin: finds an output that the flow takes and the start node does not
   // red-first-pin: finds a fault in a flow that a step contains
   it.each(CASES)("finds %s", (_name, document, expected) => {
-    expect(found(document)).toEqual(expected);
+    expect(found(document)).toStrictEqual(expected);
   });
 
   it("reads each case with the functions of the check package", async () => {
@@ -152,7 +166,7 @@ describe("the runtime rules OAS-RUNTIME-001 to 005", () => {
           ...rules.scanEndNodeOutputSources(component),
         ]),
       ];
-      expect(findings.map((finding) => [finding.code, finding.location, finding.severity, finding.message]), name).toEqual(expected);
+      expect(findings, name).toStrictEqual(expected);
     }
   });
 });
