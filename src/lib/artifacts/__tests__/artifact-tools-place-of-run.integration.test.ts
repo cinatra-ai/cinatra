@@ -11,7 +11,12 @@
  * filled, because the rows carry the generic artifact type.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "pg";
+import { z } from "zod";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { MEMORY_CONCEPT_TYPE_ID } from "@/lib/objects/memory-row-promotion";
 
@@ -55,6 +60,8 @@ const TEAM_B = "team-b";
 const PROJECT = "project-p";
 const WORKSPACE = "workspace-1";
 const ARTIFACT_TYPE = "@cinatra-ai/artifact:object";
+/** The artifact type that a run writes here. */
+const NOTE = "@fixture/note-artifact";
 
 /** The "only" rows are open to nobody but the members of that team or project. The starter is one of both teams and of the project. */
 const ROWS = {
@@ -98,6 +105,7 @@ type Handler = (input: unknown) => Promise<{ structuredContent: Result }>;
 
 describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (real DB)", () => {
   let client: Client;
+  let blobs = "";
   let frames: { run<T>(store: unknown, call: () => T): T };
   const tools = new Map<string, Handler>();
 
@@ -139,6 +147,31 @@ describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (
     const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
     await replayStoreSchema(client, buildCreateStoreSchemaQueries(SCHEMA));
 
+    blobs = mkdtempSync(join(tmpdir(), "place-7659-"));
+    process.env.CINATRA_ARTIFACT_DATA_ROOT = blobs;
+    const objectTypeId = `${NOTE}:artifact`;
+    const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+    objectTypeRegistry.register({
+      type: objectTypeId,
+      category: "report",
+      schema: z.record(z.string(), z.unknown()),
+      lifecycle: { sources: ["agent", "user", "import"], mutableBy: ["agent", "user"] },
+      renderers: { listRow: null, card: null, detail: null },
+      isArtifact: { accepts: { file: { mimeTypes: ["text/plain"] } }, skills: { authoring: [`${NOTE}:write`] } },
+      dispositions: { projection: "artifact-safe" },
+    } as never, NOTE);
+    await client.query(
+      `INSERT INTO "${SCHEMA}".artifact_type_claims
+         (id, scope, object_type_id, claim_kind, extension_package, extension_version, status, generation, dispositions)
+       VALUES ('claim', $1, $2, 'dedicated', $3, '1.0.0', 'active', 1, '{"projection":"artifact-safe"}')`,
+      [`org:${ORG}`, objectTypeId, NOTE],
+    );
+    await client.query(
+      `INSERT INTO "${SCHEMA}".projects (id, name, slug, owner_level, owner_id, organization_id)
+       VALUES ($1, $1, $1, 'organization', $2, $2)`,
+      [PROJECT, ORG],
+    );
+
     const server = { registerTool: (name: string, _meta: unknown, handler: Handler) => void tools.set(name, handler) };
     (await import("@/lib/artifacts/mcp")).registerArtifactPrimitives(server as never);
     (await import("@/lib/memory/mcp")).registerMemoryPromotionPrimitives(server as never);
@@ -146,6 +179,23 @@ describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (
       mcpRequestContextStorage: typeof frames;
     });
   });
+
+  /** A run of an agent installed for this owner; its place is the one in the frame. */
+  async function startedRun(frame: { oboCeiling: unknown }, level: string, owner: string, projectId: string | null) {
+    const id = randomUUID();
+    await client.query(
+      `INSERT INTO "${SCHEMA}".agent_templates
+         (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, owner_level, owner_id)
+       VALUES ($1, $2, $1, '', '[]', '{}', 'auto', $3, $4, $5)`,
+      [id, ORG, `@fixture/agent-${id}`, level, owner],
+    );
+    await client.query(
+      `INSERT INTO "${SCHEMA}".agent_runs (id, template_id, org_id, input_params, status, project_id, obo_ceiling)
+       VALUES ($1, $1, $2, '{}', 'running', $3, $4)`,
+      [id, ORG, projectId, JSON.stringify(frame.oboCeiling)],
+    );
+    return { ...frame, runId: id };
+  }
 
   beforeEach(async () => {
     await client.query(`DELETE FROM "${SCHEMA}"."objects"`);
@@ -165,6 +215,7 @@ describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (
   afterAll(async () => {
     await client?.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`).catch(() => {});
     await client?.end().catch(() => {});
+    if (blobs) rmSync(blobs, { recursive: true, force: true });
   });
 
   it.each(PLACES)("%s lists and reads the rows of its place", async (_place, frame, expected) => {
@@ -175,6 +226,24 @@ describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (
     for (const tool of ["artifacts_get", "artifact_assertion_list", "artifact_representation_list"]) {
       expect(await answered((name) => call(frame, tool, { artifactId: artifact(name) })), tool).toEqual(expected);
     }
+  });
+
+  it.each([
+    ["a run of team A", TEAM_RUN, "team", TEAM_A, null],
+    ["an organization agent that a run of team A started", TEAM_RUN, "organization", ORG, null],
+    ["a personal run", PERSONAL_RUN, "user", STARTER, null],
+    ["a run of the organization", runOf(), "organization", ORG, null],
+    ["a run of the project", runOf({ tier: "project", id: PROJECT }), "project", PROJECT, null],
+    ["a run of the organization in the project", runOf({ tier: "project", id: PROJECT }), "organization", ORG, PROJECT],
+    ["a run of the workspace", runOf({ tier: "workspace", id: WORKSPACE }), "workspace", WORKSPACE, null],
+  ] as const)("%s reads back what it wrote", async (_case, place, level, owner, projectId) => {
+    const frame = await startedRun(place, level, owner, projectId);
+    const { artifactId } = await call(frame, "artifact_authoring_emit", {
+      extension: NOTE, content: `Written by ${frame.runId}`, declaredMime: "text/plain", title: "Note",
+    });
+    expect(await call(frame, "artifacts_get", { artifactId })).toMatchObject({ artifact: { artifactId } });
+    const listed = (await call(frame, "artifacts_list", { limit: 100 })) as { artifacts: Array<{ artifactId: string }> };
+    expect(listed.artifacts.map((row) => row.artifactId)).toContain(artifactId);
   });
 
   it("a run of team A that an administrator started deletes only a row of team A", async () => {

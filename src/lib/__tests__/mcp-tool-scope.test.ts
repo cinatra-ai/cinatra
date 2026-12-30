@@ -22,6 +22,9 @@ const readGrants = vi.fn();
 vi.mock("@/lib/auth-session", () => ({
   resolveActorGrantsForUserInOrg: (...args: unknown[]) => readGrants(...args),
 }));
+// The reader that names only the projects of the organization of the call.
+const readProjectGrantsForUserInOrg = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/better-auth-db", () => ({ readProjectGrantsForUserInOrg }));
 
 import { resolveScope } from "../mcp-tool-scope";
 
@@ -103,7 +106,7 @@ describe("the place of a run", () => {
     const place = [{ tier, id: tier === "team" ? "team-1" : "p-1" }, { tier: "organization", id: "org-1" }];
     getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", runId: "run-1", oboCeiling: place });
     expect((await resolveScope()).actor).toMatchObject({ oboCeiling: place, extra: { teamIds, projectGrants } });
-    expect(readGrants).toHaveBeenCalledWith("u-1", "org-1");
+    expect(readGrants).toHaveBeenCalledWith("u-1", "org-1", undefined, readProjectGrantsForUserInOrg);
   });
 
   it("reads no teams or projects for a run of the organization", async () => {

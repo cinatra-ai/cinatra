@@ -33,7 +33,9 @@ async function readGrantsInPlace(place: OboCeilingChain, userId: string, orgId: 
   if (!place.some((part) => part.tier === "team" || part.tier === "project")) return {};
   try {
     const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
-    const { teamIds, projectGrants } = await resolveActorGrantsForUserInOrg(userId, orgId);
+    const { readProjectGrantsForUserInOrg } = await import("@/lib/better-auth-db");
+    const { teamIds, projectGrants } =
+      await resolveActorGrantsForUserInOrg(userId, orgId, undefined, readProjectGrantsForUserInOrg);
     return {
       teamIds: teamIds.filter((id) => names("team", id)),
       projectGrants: projectGrants.filter((grant) => names("project", grant.projectId)),
