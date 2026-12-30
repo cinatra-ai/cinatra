@@ -72,6 +72,7 @@ export function plannedCorePrimitive(name: string): PlannedPrimitive {
     declarationMalformed: false,
     declaredOutward: null,
     outwardStatement: "unstated",
+    onlyReads: false,
     ownerPackage: HOST_PRIMITIVE_OWNER_PACKAGE,
     resolvedVersion: HOST_PRIMITIVE_RELEASE_VERSION,
     capabilityKey: null,

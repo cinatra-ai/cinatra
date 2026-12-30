@@ -154,6 +154,11 @@ export async function importAgentTemplateCore(
      *  before: they run before the runtime is necessarily reachable, and the
      *  `agent-mount-projection` boot phase owns their projection. */
     requireRuntimeMount?: boolean;
+    /** cinatra#7738 — refuse an archive whose package has an install record,
+     *  before any write. For a caller that does not write the files the agent
+     *  runtime mounts: the template would change while runs keep the installed
+     *  flow. */
+    refuseInstalledPackage?: boolean;
   },
 ): Promise<{ templateId: string; upserted: boolean }> {
   // cinatra#2616 — WHO is claiming the package name this import writes.
@@ -482,6 +487,24 @@ export async function importAgentTemplateCore(
           "materialized under the agent runtime mount and the runtime could never mount it. Add a " +
           "`package.json` carrying a scoped `@vendor/slug` name to the archive and upload it again.",
       );
+    }
+
+    // cinatra#7738 — every row counts, of any organization and status: the
+    // runtime mounts one set of files per package name.
+    if (options?.refuseInstalledPackage && effectivePackageName) {
+      const { readInstalledExtensionsByPackageName } = await import(
+        "@cinatra-ai/extensions/canonical-store"
+      );
+      const rows = await readInstalledExtensionsByPackageName(effectivePackageName);
+      if (rows.length > 0) {
+        const live = rows.some((r) => r.status === "active" || r.status === "locked");
+        throw new Error(
+          live
+            ? `"${effectivePackageName}" is already installed. Nothing was changed.`
+            : "This package is archived in the installed-extensions store — restore it from the " +
+                "Archived tab on /configuration/extensions to relist it. Nothing was changed.",
+        );
+      }
     }
 
     // --- Upsert path: if packageName is present, check for an existing template ---

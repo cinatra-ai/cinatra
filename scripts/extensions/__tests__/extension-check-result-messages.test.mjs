@@ -9,12 +9,15 @@ const required = {
   assistant: { [config]: JSON.parse(FIXES["manifest.agent-assistant-config-invalid"].match(/\{.*\}/)[0]) },
   connector: { [config]: { formatVersion: 1, access: { scope: { default: "user" } } } },
 };
+/** The fields that each agent has in its manifest. */
+const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 // A connector or an artifact with a flow definition draws no screen either.
 const DRAFTS = ["connector with oas", "artifact with oas"];
 function check(name, sections) {
   const kind = name.replace(" with oas", "");
-  const settings = kind === "artifact" ? { artifact: { accepts: { dashboard: true } } } : { sdkAbiRange: "^2" };
-  const cinatra = { kind: kind === "assistant" ? "agent" : kind, ...settings };
+  const settings = kind === "artifact" ? { artifact: { accepts: { dashboard: true } } } : { sdkAbiRange: "^2", ...(kind === "connector" ? { uiSurface: "bundled-react", settingsOwner: "person" } : {}) };
+  const agent = ["agent", "assistant"].includes(kind);
+  const cinatra = { ...(agent ? AGENT_FIELDS : {}), kind: agent ? "agent" : kind, ...settings };
   const files = {
     "package.json": { name: "@example-org/sample", version: "0.1.0", license: "MIT", cinatra, ...sections },
     "README.md": "# Example\n\n" + "A description of the extension. ".repeat(8) + "\n\n## Capabilities\n\n- Read\n- Write",
@@ -41,6 +44,7 @@ for (const kind of ["agent", "assistant", "connector", "artifact", "skill", ...D
       const sections = { dependencies: { [name]: "^2" } };
       const entries = check(kind, sections);
       const rules = ["manifest.sdk-copy-in-package"];
+      if (["agent", "assistant"].includes(kind)) rules.push("manifest.agent-top-level-dependencies");
       if (name === "@cinatra-ai/mcp-client") rules.push("manifest.first-party-dependency");
       if (name === "@cinatra-ai/sdk-ui" && ["agent", "assistant", "skill", ...DRAFTS].includes(kind))
         rules.push("roles.ui-dependency-in-agent-skill-or-workflow");

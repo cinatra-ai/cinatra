@@ -169,6 +169,15 @@ import {
   isPlainObject,
   iterFlowComponents,
 } from "../../extensions/check/src/agent-flow-graph.mjs";
+import {
+  readStepToolDeclaration,
+  scanForCinatraLlmInSource,
+  scanForStepToolDeclarations,
+  scanForToolboxIdsInSource,
+  walkApiNodes,
+  walkBridgeApiNodes,
+} from "../../extensions/check/src/agent-flow-model-steps.mjs";
+import type { StepToolDeclaration } from "../../extensions/check/src/agent-flow-model-steps.mjs";
 import type { FlowComponent } from "../../extensions/check/src/agent-flow-graph.mjs";
 import { resolveComponentRef, visibleInputFindings } from "../../extensions/check/src/agent-flow-inputs.mjs";
 import { reviewTargetFindings } from "../../extensions/check/src/agent-flow-review.mjs";
@@ -180,7 +189,8 @@ import {
   scanForJsTernaryPlaceholders,
 } from "../../extensions/check/src/agent-flow-runtime.mjs";
 
-export { CATCH_NODE_KINDS, forEachRunStep, isModelBridgeApiNode, OPTIONAL_RESERVED_PREFIX };
+export { CATCH_NODE_KINDS, forEachRunStep, isModelBridgeApiNode, OPTIONAL_RESERVED_PREFIX, readStepToolDeclaration };
+export type { StepToolDeclaration };
 
 // ---------------------------------------------------------------------------
 // Public entry — one scan per invariant; the wrapper that orchestrates them
@@ -228,223 +238,6 @@ export function scanOasForRuntimeInvariantFindings(
     }
   }
   return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 6 — cinatra_llm in source for every /api/llm-bridge ApiNode
-// (OAS-RUNTIME-006).
-//
-// WayFlow's loader reads source OAS directly. The
-// compile-time `injectCinatraLlmIntoApiNodes` (oas-compiler.ts) only runs
-// during `agent_source_compile` / `agent_source_publish`. If the source
-// OAS lacks `data.cinatra_llm` on a `/api/llm-bridge` ApiNode, the
-// runtime body sent to the bridge has no provider hint → bridge falls
-// through to the OpenAI default route (`dispatch.kind === "passthrough"`).
-// That route depends on the Cinatra MCP tool list being reachable; when
-// the operator's MCP tunnel is down, the bridge returns HTTP 500 with
-// `424 Failed Dependency — Error retrieving tool list from MCP server`.
-//
-// Agents that need a specific provider/capability (e.g. media-transcript
-// → Gemini media_input) MUST declare `data.cinatra_llm` directly in
-// source. Generic OpenAI agents should too — declaring the provider in
-// source makes the dependency on MCP availability explicit and lets the
-// bridge skip the toolbox-resolution path for non-`cinatra-mcp` tools.
-//
-// Architectural rule: source OAS must be runtime-complete.
-// Compiler/publisher transforms can validate, normalize, or backfill for
-// publication, but cannot be the only place required runtime fields appear.
-// ---------------------------------------------------------------------------
-
-function scanForCinatraLlmInSource(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  // The rule only fires when the agent declares top-level
-  // `metadata.cinatra.llm` — that's the trigger for the compile-time
-  // `injectCinatraLlmIntoApiNodes` pass. Without top-level llm, the
-  // agent legitimately uses the bridge's passthrough OpenAI default,
-  // and there's nothing for compile-time to inject. The architectural
-  // rule bans "compile-time is the only place required runtime fields
-  // appear"; if there's no compile-time injection expected, the rule has
-  // nothing to enforce.
-  const topLevelLlm = (parsed.metadata as
-    | { cinatra?: { llm?: unknown } }
-    | undefined)?.cinatra?.llm;
-  if (!isPlainObject(topLevelLlm)) return [];
-
-  const findings: ReviewFinding[] = [];
-  walkBridgeApiNodes(parsed, (node, path) => {
-    const data = isPlainObject(node.data)
-      ? (node.data as Record<string, unknown>)
-      : null;
-    const hasCinatraLlm =
-      data !== null && isPlainObject(data.cinatra_llm);
-    if (hasCinatraLlm) return;
-    const id =
-      typeof node.id === "string" ? node.id : (node.name as string) ?? "<unknown>";
-    findings.push({
-      code: "OAS-RUNTIME-006",
-      severity: "blocker",
-      message:
-        `ApiNode "${id}" at ${path} targets /api/llm-bridge and the agent ` +
-        `declares top-level metadata.cinatra.llm, but the ApiNode does ` +
-        `not carry data.cinatra_llm in source. WayFlow loads source OAS ` +
-        `directly; the compile-time ` +
-        `injectCinatraLlmIntoApiNodes pass only runs during ` +
-        `agent_source_compile/publish and never reaches the runtime body. ` +
-        `Add data.cinatra_llm: { preferredProvider, preferredModel, ` +
-        `capabilityRequired? } to the ApiNode's data block matching the ` +
-        `top-level metadata.cinatra.llm declaration. See ` +
-        `packages/agents/src/__tests__/source-oas-cinatra-llm-injection.test.ts ` +
-        `for the contract.`,
-      location: path,
-      source: "deterministic",
-    });
-  });
-  return findings;
-}
-
-function walkBridgeApiNodes(
-  parsed: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, path: string) => void,
-): void {
-  walkApiNodes(parsed, (node, path) => {
-    const url = node.url;
-    if (typeof url === "string" && url.includes("/api/llm-bridge")) {
-      visit(node, path);
-    }
-  });
-}
-
-/** Every ApiNode of a flow document, nested subflows included, whatever its target. */
-function walkApiNodes(
-  parsed: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, path: string) => void,
-): void {
-  forEachRunStep(parsed, ({ node, path }) => {
-    if (node.component_type === "ApiNode") visit(node, path);
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 7 — toolbox_ids in source for every /api/llm-bridge ApiNode
-// (OAS-RUNTIME-007). Same shape as OAS-RUNTIME-006 for cinatra_llm —
-// `propagateToolboxesIntoApiNodes` (oas-compiler.ts) runs only at
-// compile time, but WayFlow loads source. Without `data.toolbox_ids`
-// in source, the bridge defaults to `["cinatra-mcp"]` and the agent's
-// declared toolbox restriction (e.g. `["web_search"]`) is silently
-// lost — bridge then shapes the full ~130-primitive MCP suite into the
-// LLM call instead of the narrow set the author intended.
-//
-// Only fires when top-level `metadata.cinatra.toolboxes` is declared
-// (the trigger for compile-time propagation). Agents that don't declare
-// toolboxes are passthrough to the default and unaffected.
-// ---------------------------------------------------------------------------
-
-function scanForToolboxIdsInSource(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const topLevel = (parsed.metadata as
-    | { cinatra?: { toolboxes?: unknown } }
-    | undefined)?.cinatra?.toolboxes;
-  if (!Array.isArray(topLevel) || topLevel.length === 0) return [];
-  if (!topLevel.every((t) => typeof t === "string")) return [];
-
-  const findings: ReviewFinding[] = [];
-  walkBridgeApiNodes(parsed, (node, path) => {
-    const data = isPlainObject(node.data)
-      ? (node.data as Record<string, unknown>)
-      : null;
-    const hasToolboxIds =
-      data !== null && Array.isArray(data.toolbox_ids);
-    if (hasToolboxIds) return;
-    const id =
-      typeof node.id === "string" ? node.id : (node.name as string) ?? "<unknown>";
-    findings.push({
-      code: "OAS-RUNTIME-007",
-      severity: "blocker",
-      message:
-        `ApiNode "${id}" at ${path} targets /api/llm-bridge and the agent ` +
-        `declares top-level metadata.cinatra.toolboxes, but the ApiNode ` +
-        `does not carry data.toolbox_ids in source. WayFlow loads source ` +
-        `OAS directly; the compile-time ` +
-        `propagateToolboxesIntoApiNodes pass only runs during ` +
-        `agent_source_compile/publish and never reaches the runtime body. ` +
-        `Without source-side data.toolbox_ids, the bridge defaults to ` +
-        `["cinatra-mcp"] and your declared toolbox restriction is silently ` +
-        `lost. Add data.toolbox_ids: [...] to the ApiNode's data block ` +
-        `matching the top-level metadata.cinatra.toolboxes declaration.`,
-      location: path,
-      source: "deterministic",
-    });
-  });
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 15 — a model-bridge step's declared tool list (OAS-RUNTIME-015).
-//
-// A model-bridge ApiNode may carry `metadata.cinatra.tools`: the list of the
-// application's tools the step uses. The list is read by the step's id and
-// validated with the flow. Names are checked for their form only; which names
-// the application serves is decided where the tools are served. Since
-// cinatra#6459 the run's offer does not read the list: the step is offered every
-// tool, built-in tools and skills included. Two readers still read it: the
-// publish decision's binding of an action to its step
-// (run-action-decision-consumption.ts), and a model step inside an optional step
-// (findOptionalStepToolLimit), which the optional-step check admitted as
-// read-only on exactly its list.
-// ---------------------------------------------------------------------------
-
-export type StepToolDeclaration =
-  | { kind: "undeclared" }
-  | { kind: "declared"; tools: string[] }
-  | { kind: "invalid"; reason: string };
-
-function carriesStepToolKey(node: Record<string, unknown>): boolean {
-  const metadata = node.metadata;
-  if (!isPlainObject(metadata)) return false;
-  const cinatra = metadata.cinatra;
-  if (!isPlainObject(cinatra)) return false;
-  return Object.prototype.hasOwnProperty.call(cinatra, "tools");
-}
-
-/**
- * Reads the tool list a node declares under `metadata.cinatra.tools`.
- * `undeclared`: the node carries no such key. `declared`: a list of distinct,
- * non-empty, lower-case names without whitespace, kept in written order (an
- * empty list declares no tools). `invalid`: anything else, with a short reason.
- */
-export function readStepToolDeclaration(node: unknown): StepToolDeclaration {
-  if (!isPlainObject(node) || !carriesStepToolKey(node)) {
-    return { kind: "undeclared" };
-  }
-  const value = ((node.metadata as Record<string, unknown>).cinatra as Record<
-    string,
-    unknown
-  >).tools;
-  if (!Array.isArray(value)) {
-    return { kind: "invalid", reason: "the value is not a list" };
-  }
-  const seen = new Set<string>();
-  for (const entry of value) {
-    if (typeof entry !== "string") {
-      return { kind: "invalid", reason: "an entry is not a text value" };
-    }
-    if (entry.trim() === "") {
-      return { kind: "invalid", reason: "an entry is empty or blank" };
-    }
-    if (/\s/.test(entry)) {
-      return { kind: "invalid", reason: `the entry "${entry}" contains whitespace` };
-    }
-    if (entry !== entry.toLowerCase()) {
-      return { kind: "invalid", reason: `the entry "${entry}" contains upper-case letters` };
-    }
-    if (seen.has(entry)) {
-      return { kind: "invalid", reason: `the entry "${entry}" is written more than once` };
-    }
-    seen.add(entry);
-  }
-  return { kind: "declared", tools: [...(value as string[])] };
 }
 
 /**
@@ -604,94 +397,6 @@ export function findOptionalDeclarationOnPath(document: unknown, stepId: string)
     }
   }
   return { kind: "none" };
-}
-
-function scanForStepToolDeclarations(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  const idOf = (node: Record<string, unknown>): string =>
-    typeof node.id === "string" ? node.id : (node.name as string) ?? "<unknown>";
-
-  // (a) a model-bridge step whose declaration is not of the accepted form,
-  // and the ids the model-bridge steps carry.
-  const stepsById = new Map<string, Array<{ path: string; declares: boolean }>>();
-  walkBridgeApiNodes(parsed, (node, path) => {
-    const reading = readStepToolDeclaration(node);
-    if (reading.kind === "invalid") {
-      findings.push({
-        code: "OAS-RUNTIME-015",
-        severity: "blocker",
-        message:
-          `ApiNode "${idOf(node)}" at ${path} targets /api/llm-bridge and its ` +
-          `metadata.cinatra.tools declaration is not accepted: ${reading.reason}. ` +
-          `The form is metadata.cinatra.tools: a list of distinct lower-case ` +
-          `tool names of the application.`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-    if (typeof node.id === "string") {
-      const steps = stepsById.get(node.id) ?? [];
-      steps.push({ path, declares: reading.kind === "declared" });
-      stepsById.set(node.id, steps);
-    }
-  });
-
-  // (b) the key on a node that is not a model-bridge step. The top-level
-  // document is not a step and is left as it is read elsewhere.
-  function walkOtherNodes(node: unknown, path: string, isRoot: boolean): void {
-    if (!isPlainObject(node)) return;
-    if (!isRoot && !isModelBridgeApiNode(node) && carriesStepToolKey(node)) {
-      findings.push({
-        code: "OAS-RUNTIME-015",
-        severity: "blocker",
-        message:
-          `Node "${idOf(node)}" at ${path} carries metadata.cinatra.tools; the ` +
-          `key is read on model-bridge steps only (an ApiNode whose url targets ` +
-          `/api/llm-bridge). Declare the tools on the model-bridge step that uses them.`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-    const refs = node.$referenced_components;
-    if (isPlainObject(refs)) {
-      for (const [k, v] of Object.entries(refs)) {
-        walkOtherNodes(v, `${path}.$referenced_components.${k}`, false);
-      }
-    }
-    if (isPlainObject(node.subflow)) {
-      walkOtherNodes(node.subflow, `${path}.subflow`, false);
-    }
-    if (node.component_type === "ParallelFlowNode" && Array.isArray(node.subflows)) {
-      node.subflows.forEach((inlineFlow, index) => {
-        walkOtherNodes(inlineFlow, `${path}.subflows[${index}]`, false);
-      });
-    }
-    if (node.component_type === "PluginCatchExceptionNode" && isPlainObject(node.flow)) {
-      walkOtherNodes(node.flow, `${path}.flow`, false);
-    }
-  }
-  walkOtherNodes(parsed, "$", true);
-
-  // (c) model-bridge steps that share an id while one of them declares: a
-  // declaration is read by the step's id, so each such step needs its own.
-  for (const [id, steps] of stepsById) {
-    if (steps.length < 2 || !steps.some((s) => s.declares)) continue;
-    findings.push({
-      code: "OAS-RUNTIME-015",
-      severity: "blocker",
-      message:
-        `Model-bridge steps share the id "${id}" (${steps
-          .map((s) => s.path)
-          .join(", ")}) and at least one of them declares metadata.cinatra.tools. ` +
-        `A step's declaration is read by its id, so each model-bridge step that ` +
-        `declares tools carries an id of its own.`,
-      location: steps[0]!.path,
-      source: "deterministic",
-    });
-  }
-  return findings;
 }
 
 // ---------------------------------------------------------------------------
@@ -1659,15 +1364,11 @@ export function scanOasForInstallFindings(
  *   OPTIONAL_NOT_READ_ONLY - fail closed, what cannot be proven to only read: the
  *                            node does not declare riskClass "read_only"; a node
  *                            inside it declares another risk class; an agent or a
- *                            tool step (its work is not in this flow); a model step
- *                            without a valid tool list, or listing a tool that
- *                            reads as a write or is not classified as a read by
- *                            core's inventory (the built-in web search counts as a
- *                            read: BUILTIN_READ_TOOLS); a passthrough step whose tool
- *                            cannot be read, reads as a write or is not classified as
- *                            a read by the passthrough route; either step with a tool
- *                            whose registration states that it acts outward, whatever
- *                            its classification says; any other call that is not a GET;
+ *                            tool step (its work is not in this flow); a
+ *                            passthrough tool that cannot be read, reads as a
+ *                            write, lacks a read classification or declares an
+ *                            outward action; a non-GET call outside these routes
+ *                            and the exact model bridge route.
  *   OPTIONAL_WAITS         - a node inside it asks a person (an input message; an
  *                            AgentNode whose values, as the compile merges them,
  *                            ask for approval or hand its questions to a child; a
@@ -1677,7 +1378,10 @@ export function scanOasForInstallFindings(
  *                            edge in its flow;
  *   OPTIONAL_DEFAULTS      - an output a data edge reads has no default, a default
  *                            names an output the step does not have, or a default
- *                            does not validate against its output's schema.
+ *                            does not validate against its output's schema;
+ *   OPTIONAL_STEP_ID       - a call has an id that is optional in one place and
+ *                            ordinary in another. A run knows a step by its id
+ *                            alone. The loader refuses the same pair.
  */
 
 export const OPTIONAL_FAILURE_KINDS = ["could_not_run", "reported_failure"] as const;
@@ -1735,19 +1439,12 @@ export function declaresOptionalStep(document: unknown): boolean {
 }
 
 /**
- * What the optional-step rules read about the tools a step names: the action
- * core's authorization inventory classifies each tool with
- * (src/lib/authz/inventory-augment.ts): a model step's tool by its MCP
- * classification, a passthrough step's tool by the passthrough route's
- * classification. A tool without a classification has no action. And the names of
- * the tools whose own registration states that they act outward (cinatra#6473,
- * `readOutwardToolNames` in src/lib/extension-self-mcp.ts): such a tool is refused
- * whatever its classification says. `null` when the registrations could not be
- * read: then no named tool is proven to only read, and each is refused.
+ * Passthrough tools need a read classification from the route and no
+ * outward declaration at registration (cinatra#6473). A null outward set
+ * means registrations could not be read, so no passthrough tool qualifies.
  */
 export type OptionalStepToolReadings = {
   outwardToolNames: ReadonlySet<string> | null;
-  modelToolAction: (tool: string) => string | undefined;
   passthroughToolAction: (tool: string) => string | undefined;
 };
 
@@ -1762,7 +1459,7 @@ export type OptionalStepToolReadings = {
  */
 export async function readOptionalStepToolReadingsFor(document: unknown): Promise<OptionalStepToolReadings | undefined> {
   if (!declaresOptionalStep(document)) return undefined;
-  const { lookupPrimitiveClassification, PASSTHROUGH_TOOL_CLASSIFICATIONS } = await import("@/lib/authz/inventory-augment");
+  const { PASSTHROUGH_TOOL_CLASSIFICATIONS } = await import("@/lib/authz/inventory-augment");
   const outwardToolNames = await import("@/lib/extension-self-mcp").then((m) => m.readOutwardToolNames()).catch(() => null);
   const declaredReads = new Set<string>();
   const unclassified = [...passthroughToolsOf(document)].filter((tool) =>
@@ -1775,7 +1472,6 @@ export async function readOptionalStepToolReadingsFor(document: unknown): Promis
   }
   return {
     outwardToolNames,
-    modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action ?? (BUILTIN_READ_TOOLS.has(tool) ? "read" : undefined),
     passthroughToolAction: (tool) =>
       Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool)
         ? PASSTHROUGH_TOOL_CLASSIFICATIONS[tool]?.action
@@ -1804,21 +1500,10 @@ function passthroughToolsOf(document: unknown): Set<string> {
 
 /** The actions of a tool that only reads. */
 const READ_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
-/**
- * The built-in tool kinds a model step may name (STEP_BUILTIN_TOOL_TYPES, packages/llm/src/index.ts) that only read.
- * Core's inventory classifies primitives of the tool server, not these (cinatra#6415): the provider's web search reads
- * pages and writes nothing, so it is read as a read, after the inventory. The others (shell, container_skills and
- * sandbox_execution) run code or touch files and stay unclassified, so an optional step cannot name them.
- */
-const BUILTIN_READ_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
-/**
- * Why a tool that is classified as a read is refused for what its registration states, or null (cinatra#6473). Only a
- * model step can name a built-in kind (`builtin`), which needs no registration; a tool registered under that name is
- * judged by its registration on either step.
- */
-function outwardRefusal(tool: string, readings: OptionalStepToolReadings, builtin = false): string | null {
+
+/** Why the tool's outward status rules it out of an optional step, or null if it does not. */
+function outwardRefusal(tool: string, readings: OptionalStepToolReadings): string | null {
   if (readings.outwardToolNames === null) {
-    if (builtin) return null;
     return "names a tool, and what the tools' registrations state could not be read, so it cannot be proven to only read";
   }
   return readings.outwardToolNames.has(tool)
@@ -1936,9 +1621,10 @@ export function readStepDataEdges(document: unknown): StepDataEdge[] {
 /**
  * The node and every component inside it (through the nesting keys; a reference,
  * `{ "$component_ref": id }` or a bare id, resolved in the scopes), each with the
- * scopes its own references resolve in.
+ * scopes its own references resolve in. A component of `without` is left out
+ * with everything only it holds.
  */
-function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: boolean }): Array<{ comp: Obj; scopes: readonly Obj[] }> {
+function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: boolean }, without?: ReadonlySet<Obj>): Array<{ comp: Obj; scopes: readonly Obj[] }> {
   const out: Array<{ comp: Obj; scopes: readonly Obj[] }> = [];
   const seen = new Set<Obj>();
   const visit = (value: unknown, inScopes: readonly Obj[]): void => {
@@ -1955,7 +1641,7 @@ function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: bool
       else if (unresolved) unresolved.found = true;
       return;
     }
-    if (!isObj(value) || seen.has(value)) return;
+    if (!isObj(value) || seen.has(value) || without?.has(value)) return;
     seen.add(value);
     const own = value.$referenced_components;
     const inner = isObj(own) ? [own, ...inScopes] : inScopes;
@@ -2057,25 +1743,10 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
       return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a component of a kind an optional step cannot hold`;
     }
     if (kind !== "ApiNode") continue;
+    // Only the exact bridge route enforces read-only application tools at run time.
+    if (comp.url === LLM_BRIDGE_WRITTEN_URL) continue;
     if (readings === undefined) {
       return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a call, and core's tool readings were not given to this check`;
-    }
-    // A model step is the bridge route in its one exact form; a url that merely ends with the bridge path is any
-    // other call, which only reads when it is a GET.
-    if (comp.url === LLM_BRIDGE_WRITTEN_URL) {
-      const reading = readStepToolDeclaration(comp);
-      if (reading.kind !== "declared") {
-        return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a model step that declares no valid tool list (metadata.cinatra.tools); without one it gets the whole toolbox, so an optional model step lists its tools (an empty list is fine)`;
-      }
-      for (const tool of reading.tools) {
-        const action = readings.modelToolAction(tool);
-        if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
-          return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that core does not classify as a read; an optional step only reads`;
-        }
-        const outward = outwardRefusal(tool, readings, BUILTIN_READ_TOOLS.has(tool));
-        if (outward !== null) return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} ${outward}`;
-      }
-      continue;
     }
     if (isHostPassthroughUrl(comp.url)) {
       const data = isObj(comp.data) ? comp.data : null;
@@ -2137,36 +1808,31 @@ function collectOptionalDeclarations(document: Obj): Array<{ node: Obj; label: s
   return declared;
 }
 
-/**
- * cinatra#6459: the tool list the run keeps enforcing for a model step that lies
- * inside a step declaring `metadata.cinatra.optional` (that step itself
- * included), found the way checkOptionalSteps reads it. That check admits such a
- * model step only on its tool list (an empty list included) and only when every
- * name on it reads, so the run offers and admits the step only the listed tools.
- * Every other model step's list is not read: `undeclared`, the default offer.
- * Fail closed: a model step with this id inside an optional step that has no
- * valid list counts as the empty list, and several such steps give the names
- * common to all of them.
- */
-export function findOptionalStepToolLimit(document: unknown, stepId: string): StepToolDeclaration {
-  if (!isObj(document) || typeof stepId !== "string" || stepId === "" || !declaresOptionalStep(document)) {
-    return { kind: "undeclared" };
+/** The calls the flow uses outside every optional step: each step id with the flow that lists it. */
+function ordinaryCalls(document: Obj, optional: ReadonlySet<Obj>, placed: Map<Obj, Placement[]>): Map<string, string> {
+  const used = subtreeOf(document, [], undefined, optional).map(({ comp }) => comp);
+  const flows = new Set(used);
+  const calls = new Map<string, string>();
+  for (const comp of used) {
+    if (comp.component_type !== "ApiNode" || typeof comp.id !== "string" || calls.has(comp.id)) continue;
+    calls.set(comp.id, quoteId(placed.get(comp)?.find((at) => flows.has(at.flow))?.flow.id));
   }
-  const lists: string[][] = [];
+  return calls;
+}
+
+/** Whether a model step is an optional step or inside one. The compile gives an id one answer (OPTIONAL_STEP_ID). */
+export function isModelStepInsideOptionalStep(document: unknown, stepId: string): boolean {
+  if (!isObj(document) || typeof stepId !== "string" || !stepId || !declaresOptionalStep(document)) return false;
   const placed = placeNodes(document);
   for (const { node } of collectOptionalDeclarations(document)) {
     const places = placed.get(node) ?? [];
     for (const scopes of places.length > 0 ? places.map((at) => at.scopes) : [[]]) {
       for (const { comp } of subtreeOf(node, scopes)) {
-        if (comp.id !== stepId || !isModelBridgeApiNode(comp)) continue;
-        const reading = readStepToolDeclaration(comp);
-        lists.push(reading.kind === "declared" ? reading.tools : []);
+        if (comp.id === stepId && isModelBridgeApiNode(comp)) return true;
       }
     }
   }
-  if (lists.length === 0) return { kind: "undeclared" };
-  const [first, ...rest] = lists;
-  return { kind: "declared", tools: first!.filter((name) => rest.every((list) => list.includes(name))) };
+  return false;
 }
 
 /**
@@ -2186,7 +1852,9 @@ export function checkOptionalSteps(
     return { ok: false, error: "OPTIONAL_MISPLACED: the flow root declares metadata.cinatra.optional; declare it on the step that may fail" };
   }
   const placed = placeNodes(document);
-  for (const { node, label } of collectOptionalDeclarations(document)) {
+  const declarations = collectOptionalDeclarations(document);
+  const ordinary = ordinaryCalls(document, new Set(declarations.map(({ node }) => node)), placed);
+  for (const { node, label } of declarations) {
     const who = `node ${quoteId(typeof node.id === "string" ? node.id : label)}`;
     const shape = readShape(cinatraOf(node)!.optional);
     if (!shape.ok) return { ok: false, error: `OPTIONAL_MALFORMED: ${who} declares metadata.cinatra.optional that ${shape.reason}` };
@@ -2200,6 +1868,12 @@ export function checkOptionalSteps(
     for (const at of places) {
       const error = judge(node, at, readings, shape.value.defaults);
       if (error) return { ok: false, error };
+      for (const { comp } of subtreeOf(node, at.scopes)) {
+        const other = comp.component_type === "ApiNode" && typeof comp.id === "string" ? ordinary.get(comp.id) : undefined;
+        if (other === undefined) continue;
+        const place = comp === node ? `flow ${quoteId(at.flow.id)}` : `node ${quoteId(at.key)}`;
+        return { ok: false, error: `OPTIONAL_STEP_ID: step ${quoteId(comp.id)} is optional in ${place} and ordinary in flow ${other}; a run knows a step by its id alone, so give each of the two its own id` };
+      }
       if (at.root) steps.set(at.key, shape.value);
     }
   }

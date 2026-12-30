@@ -1,5 +1,5 @@
 // Each process sends one action. Record the route answer, ordered HTTP requests
-// (excluding runtime headers), and committed row changes until the process exits.
+// (excluding the headers of the runtime and the version headers of client libraries), and committed row changes until the process exits.
 // This misses work behind timers that don't keep the process alive and programs
 // the connector starts itself.
 // Each child process has a fixed clock. The recorded file lists what is not compared,
@@ -21,7 +21,9 @@ import { checkInputs } from "./support/connector-behaviour/bundle"
 import { absent, compare, explain, type Rows } from "./support/connector-behaviour/comparison"
 import { credentials, keys, privateValues } from "./support/connector-behaviour/made-up-keys"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
-import { checkRaw, checkUsed, leaveOut, numberIds } from "./support/connector-behaviour/recording"
+import { checkRaw, leaveOut, numberIds, unusedOf } from "./support/connector-behaviour/recording"
+import { answers } from "./support/connector-behaviour/outside-answers"
+import { answers as inkAnswers } from "./support/connector-behaviour/ink"
 import { harness, type Connector } from "./support/connector-behaviour/run"
 import { readJson, serve } from "./support/connector-behaviour/service"
 
@@ -38,11 +40,14 @@ const { "connection service": service, connectors }: {
 const name = "@sample/ink-connector"
 const names = Object.keys(connectors)
 let run: ReturnType<typeof harness>
+// The sample runs in a harness of its own, so it neither changes nor uses an entry of the connectors.
+let ink: ReturnType<typeof harness>
+const idleAnswer = "GET https://api.ink.invalid/v1/idle"
 let metafile: Metafile
-type Sample = Awaited<ReturnType<typeof run.sample>>
+type Sample = Awaited<ReturnType<typeof ink.sample>>
 let samples: PromiseSettledResult<Sample>[]
-const saves = ["kept", "kept personal", "kept anew"] as const
-let kept: PromiseSettledResult<Awaited<ReturnType<typeof run.sampleSaves>>>[]
+const saves = ["kept", "kept personal", "kept anew", "kept for all"] as const
+let kept: PromiseSettledResult<Awaited<ReturnType<typeof ink.sampleSaves>>>[]
 let observed: PromiseSettledResult<Awaited<ReturnType<typeof run.observe>>>[]
 
 function checkConnectors(list: string[], connectionService: string) {
@@ -56,16 +61,18 @@ function checkConnectors(list: string[], connectionService: string) {
 
 beforeAll(async () => {
   checkConnectors(names, service)
-  run = harness(service, recorded["not compared"], recorded["random ids"])
+  run = harness(service, recorded["not compared"], recorded["random ids"], answers)
+  ink = harness(service, recorded["not compared"], recorded["random ids"], { ...inkAnswers, [idleAnswer]: {} })
   metafile = await run.setup(names)
+  await ink.setup(names)
   const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext",
-    "silent connection", "key in the answer"]
+    "silent connection", "key in the answer", "account", "account, newer library", "account, other page"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
-  samples = await Promise.allSettled(modes.map(run.sample))
-  kept = await Promise.allSettled(saves.map(run.sampleSaves))
+  samples = await Promise.allSettled(modes.map(ink.sample))
+  kept = await Promise.allSettled(saves.map(ink.sampleSaves))
   observed = await real
 })
-afterAll(() => run?.close())
+afterAll(() => Promise.all([run?.close(), ink?.close()]))
 
 it("rejects an empty list and an unpinned connector in either role", () => {
   expect(() => checkConnectors([], service)).toThrow("Empty connector list")
@@ -76,8 +83,10 @@ it("rejects an empty list and an unpinned connector in either role", () => {
 it("runs the code that this run bundled from this tree", () => {
   checkInputs(metafile, names, service)
   expect(() => checkInputs({ ...metafile, inputs: {} }, names, service)).toThrow("Missing bundle input")
-  expect(run.ids).toHaveLength(1 + samples.length + 2 * kept.length + 6 * names.length)
+  expect(run.ids).toHaveLength(1 + 6 * names.length)
   run.ids.forEach(run.checkId)
+  expect(ink.ids).toHaveLength(1 + samples.length + 3 * kept.length)
+  ink.ids.forEach(ink.checkId)
   expect(() => run.checkId("wrong")).toThrow("ran another bundle")
   expect(() => run.checkId()).toThrow("ran another bundle")
 })
@@ -96,7 +105,7 @@ it("matches every listed connector and writes a new record only on request outsi
   const update = process.env.UPDATE_CONNECTOR_BEHAVIOUR === "1" && process.env.CI === undefined
   const actual = Object.fromEntries(names.map((key, index) => [key, value(observed[index])]))
   checkNames(names, actual)
-  run.checkList()
+  expect(run.unused()).toEqual([])
   if (update) return writeFileSync(file, JSON.stringify({ ...recorded, connectors: actual }, null, 2) + "\n")
   checkNames(names, recorded.connectors)
   const differences = compare(recorded.connectors, actual)
@@ -205,6 +214,23 @@ it("reports an unlisted address even when a private agent's error is caught", ()
 
 it("names an unanswered service request even when its error is caught", () => {
   expect(() => value(samples[4])).toThrow("GET http://connection-service.invalid/unknown")
+})
+
+it("answers a listed outside address, and records the request with its query and its key", () => {
+  const { answer, requests } = value(samples[11])
+  expect(answer).toEqual({ status: 200, body: { result: { name: "Made-up account" } } })
+  expect(requests.at(-1)).toEqual({
+    method: "GET", address: "https://api.ink.invalid/v1/account?fields=name",
+    headers: { "x-api-key": [keys["first key"]], "x-ink": ["blue"], "x-stainless-retry-count": ["0"] }, body: "",
+  })
+})
+
+it("records the same with another version of a client library or of the system it runs on", () => {
+  expect(compare({ [name]: value(samples[11]) }, { [name]: value(samples[12]) })).toEqual([])
+})
+
+it("names an address of a listed outside service that has no answer", () => {
+  expect(() => value(samples[13])).toThrow("No answer for GET https://api.ink.invalid/v1/account/other")
 })
 
 it("reports the table and column without showing the key", () => {
@@ -425,13 +451,13 @@ it("shows whether two rows carry the same random ID, also in a later attempt", (
 it("names an unused entry of either list when the named value is never text", async () => {
   const list = { "metadata.value: iv": "random" }
   const used = leaveOut([{ table: "metadata", row: { value: '{"iv":1}' } }], list)
-  expect(() => checkUsed(list, used)).toThrow("metadata.value: iv")
+  expect(unusedOf(list, used)).toEqual(["metadata.value: iv"])
   const ids = { "metadata.key": "random" }
   const numbered = numberIds([{ table: "metadata", row: { key: "ink" } }], ids, new Map())
-  expect(() => checkUsed(ids, numbered)).toThrow("metadata.key")
-  const idle = harness(service, {}, ids)
+  expect(unusedOf(ids, numbered)).toEqual(["metadata.key"])
+  const idle = harness(service, {}, ids, {})
   try {
-    expect(() => idle.checkList()).toThrow("metadata.key")
+    expect(idle.unused()).toEqual(["metadata.key"])
   } finally {
     await idle.close()
   }
@@ -453,14 +479,26 @@ function savedList(...connections: Record<string, string>[]) {
   return JSON.stringify({ connections: { ...empty, ink: connections } })
 }
 const notification = {
-  id: "ink-again", body: null, href: null, kind: null, title: null, topic: null, payload: null, read_at: null, user_id: null,
+  body: null, href: null, kind: null, title: null, topic: null, payload: null, read_at: null, user_id: null,
   metadata: null, created_at: null, dedupe_key: null, recipient_id: null, source_job_id: null, recipient_kind: null, source_job_name: null,
 }
-const setting = { key: "connector_config:ink", value: JSON.stringify({ color: "blue", at: secondTime }) }
+const setting = (at: string) => ({ key: "connector_config:ink", value: JSON.stringify({ color: "blue", at }) })
+const workspace = ["workspace"]
+// The row of a new connection and the row of who may use it. The number says which random ID of the attempt both carry.
+const connectionRow = (number: number, connectionId: string, owner: string) => ({
+  id: { "random id": number }, created_at: "not compared", deleted_at: null, connection_id: connectionId, connector_key: "ink",
+  owner_user_id: owner, organization_id: "sample", connector_package_id: name,
+})
+const accessRow = (number: number, owner: string) => ({
+  policy: {
+    seededDefault: true, allowRunSharing: false, runDataVisibility: workspace, runListVisibility: workspace, runExecuteVisibility: workspace,
+  },
+  updated_at: "not compared", resource_id: { "random id": number }, resource_kind: "connection", installed_by_user_id: owner,
+})
 
 it("answers the first and the second save of each variant that also saves the connection in core", () => {
   expect(kept.map(result => value(result).administrator).map(attempts => [attempts["first save"].answer, attempts["second save"].answer]))
-    .toStrictEqual([[saved, saved], [saved, saved], [saved, saved]])
+    .toStrictEqual([[saved, saved], [saved, saved], [saved, saved], [saved, saved]])
 })
 
 it("reports a connection that is saved as a personal one: its owner in the list, and who may use it", () => {
@@ -482,7 +520,6 @@ it("reports a second save under a new connection id: the request, the longer lis
   const app = { scope: "app" }
   const sent = (id: string) =>
     JSON.stringify({ provider_config_key: "ink", connection_id: id, credentials: { apiKey: credentials["second key"] } })
-  const workspace = ["workspace"]
   expect(compare({ [name]: value(kept[0]) }, { [name]: value(kept[2]) })).toStrictEqual([
     { connector: name, line: "administrator: second save: requests: 3: body", before: sent("ink-main"), after: sent("ink-again") },
     {
@@ -491,24 +528,85 @@ it("reports a second save under a new connection id: the request, the longer lis
     },
     { connector: name, line: second + "2: table", before: "metadata", after: "nango_connection" },
     { connector: name, line: second + "2: change", before: "updated", after: "inserted" },
-    ...linesOf(second + "2: row: ", "before", setting),
-    ...linesOf(second + "2: row: ", "after", {
-      id: { "random id": 2 }, created_at: "not compared", deleted_at: null, connection_id: "ink-again", connector_key: "ink",
-      owner_user_id: "administrator", organization_id: "sample", connector_package_id: name,
-    }),
+    ...linesOf(second + "2: row: ", "before", setting(secondTime)),
+    ...linesOf(second + "2: row: ", "after", connectionRow(2, "ink-again", "administrator")),
     { connector: name, line: second + "3: table", before: "notifications", after: "extension_access_policy" },
-    ...linesOf(second + "3: row: ", "before", notification),
-    ...linesOf(second + "3: row: ", "after", {
-      policy: {
-        seededDefault: true, allowRunSharing: false, runDataVisibility: workspace, runListVisibility: workspace, runExecuteVisibility: workspace,
-      },
-      updated_at: "not compared", resource_id: { "random id": 2 }, resource_kind: "connection", installed_by_user_id: "administrator",
-    }),
+    ...linesOf(second + "3: row: ", "before", { id: "ink-again", ...notification }),
+    ...linesOf(second + "3: row: ", "after", accessRow(2, "administrator")),
     ...linesOf(second, "after", {
-      4: { table: "metadata", change: "updated", row: setting },
-      5: { table: "notifications", change: "inserted", row: notification },
+      4: { table: "metadata", change: "updated", row: setting(secondTime) },
+      5: { table: "notifications", change: "inserted", row: { id: "ink-again", ...notification } },
     }),
   ])
+})
+
+// What a member's first save does where nobody asks who saves: that of the administrator, with the member as the owner.
+const url = "http://connection-service.invalid"
+const authorization = ["Bearer " + credentials["service key"]]
+const json = { authorization, "content-type": ["application/json"] }
+const letThrough = {
+  answer: saved,
+  requests: [
+    { method: "GET", address: url + "/integrations", headers: { authorization }, body: "" },
+    { method: "POST", address: url + "/integrations", headers: json, body: JSON.stringify({ provider: "ink", unique_key: "ink", display_name: "Ink" }) },
+    {
+      method: "POST", address: url + "/connections", headers: json,
+      body: JSON.stringify({ provider_config_key: "ink", connection_id: "ink-main", credentials: { apiKey: credentials["first key"] } }),
+    },
+  ],
+  database: [
+    { table: "metadata", change: "inserted", row: { key: "connector_config:nango_connections", value: savedList(connection("ink-main", firstTime, { scope: "app" })) } },
+    { table: "nango_connection", change: "inserted", row: connectionRow(1, "ink-main", "member") },
+    { table: "extension_access_policy", change: "inserted", row: accessRow(1, "member") },
+    { table: "metadata", change: "inserted", row: setting(firstTime) },
+    { table: "notifications", change: "inserted", row: { id: "ink", ...notification } },
+  ],
+}
+
+it("refuses a member's save with no request and no row where the connector asks who saves, and lets it through where it does not", () => {
+  const refused = { answer: { status: 403, body: { error: "You do not have permission to change this connector." } }, requests: [], database: [] }
+  expect(kept.map(result => value(result).member["first save"])).toStrictEqual([refused, refused, refused, letThrough])
+})
+
+it("reports a member's save that is no longer refused: the answer, each request and each row, and nothing of the administrator", () => {
+  const line = (at: string, before: unknown, after: unknown) => ({ connector: name, line: "member: first save: " + at, before, after })
+  expect(compare({ [name]: value(kept[0]) }, { [name]: value(kept[3]) })).toStrictEqual([
+    line("answer: status", 403, 200),
+    line("answer: body: error", "You do not have permission to change this connector.", absent),
+    line("answer: body: result", absent, { flag: false }),
+    ...letThrough.requests.map((request, i) => line("requests: " + (i + 1), absent, request)),
+    ...letThrough.database.map((change, i) => line("database: " + (i + 1), absent, change)),
+  ])
+})
+
+it("names a listed answer that was never sent, and only that one", () => {
+  expect(ink.unused().filter(entry => entry.includes("://"))).toEqual([idleAnswer])
+})
+
+it("counts a listed answer as used only when the request was answered", async () => {
+  const server = await serve(run.tls(), undefined, false, { "POST http://ink.invalid/sent": { sent: true }, "POST http://ink.invalid/unsent": {} })
+  const send = (path: string, trailers: Record<string, string>) => new Promise<number | undefined>((resolve, reject) => {
+    const req = request({ port: server.plain, path, method: "POST", headers: { host: "ink.invalid", "transfer-encoding": "chunked", trailer: "x-end" } }, res => {
+      res.resume().on("end", () => resolve(res.statusCode))
+    }).on("error", reject)
+    req.addTrailers(trailers)
+    req.end("ink")
+  })
+  try {
+    // A request that ends with trailers is not answered.
+    expect([await send("/sent", {}), await send("/unsent", { "x-end": "1" })]).toEqual([200, 500])
+    expect(server.errors).toHaveLength(1)
+    expect(server.requests).toHaveLength(2)
+    expect([...server.served]).toEqual(["POST http://ink.invalid/sent"])
+  } finally {
+    server.close()
+  }
+})
+
+it("refuses a listed answer at the address of the connection service", async () => {
+  for (const address of ["http://connection-service.invalid/integrations", "https://connection-service.invalid:8443/"]) {
+    await expect(serve(run.tls(), undefined, false, { ["GET " + address]: {} })).rejects.toThrow("No outside service: connection-service.invalid")
+  }
 })
 
 it("reports a missing connector", () => {

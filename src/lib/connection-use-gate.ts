@@ -622,15 +622,15 @@ function refusalCooldown(runId: string | undefined, ...parts: Array<string | nul
  * connection was made in the organization of the call; one without an
  * organization serves its owner only. Its own setting allows the person: teams
  * and projects are read now, and the platform administrator role adds nothing.
- * `orgRole` is the role the person has in that organization, as just read.
+ * Check membership again with the grants used for this decision.
  */
 export async function enforceConnectionUseForCall(input: {
   identity: NangoConnectionIdentity;
   call: ConnectionCall;
-  orgRole: NonNullable<ActorContext["orgRole"]>;
+  refuseNotMember: () => Promise<never>;
   source: string;
 }): Promise<ConnectionUseDecision> {
-  const { identity, call, orgRole, source } = input;
+  const { identity, call, refuseNotMember, source } = input;
   const { userId, organizationId } = call;
   if (!userId || !organizationId) throw connectionCallMissing();
 
@@ -640,11 +640,12 @@ export async function enforceConnectionUseForCall(input: {
   const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
   // Read on the database itself, so that nothing comes from the cache of the request.
   const grants = await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb);
+  if (!grants.orgRole) return refuseNotMember();
   const actor: ActorContext = {
     principalType: "HumanUser",
     principalId: userId,
     organizationId,
-    orgRole,
+    orgRole: grants.orgRole,
     teamIds: grants.teamIds,
     projectGrants: grants.projectGrants,
     projectIds: grants.projectGrants.map((grant) => grant.projectId),
