@@ -381,7 +381,7 @@ describe("widget-token-broker — long-lived key auth + flag", () => {
     vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
     try {
       const origin = "https://page.test";
-      const siteUrl = { __enc: 1, ...encryptSecret(origin, "connector_config:pages.instances[].siteUrl") };
+      const siteUrl = { __enc: 1, ...encryptSecret(origin, 'connector_config_entry:["pages","instances","siteUrl"]') };
       CONFIG.pages = { instances: [{ id: "one", siteUrl }] };
       expect(isConfiguredOrigin(origin, auth, { forceFresh: true })).toBe(true);
       CONFIG.pages = { instances: [] };

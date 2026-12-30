@@ -52,6 +52,7 @@ describe("ARTIFACT_ALLOWED_CINATRA_KEYS", () => {
         "kind",
         "logo",
         "roles",
+        "secretSettingsFields",
         "vendor",
         "views",
       ].sort(),

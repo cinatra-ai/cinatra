@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { runConformanceGate, CONFORMANCE_GATE_VERSION } from "../conformance-gate.mjs";
 import { loadLiveRules } from "../lib/conformance-rules.mjs";
 import * as conformanceRules from "../lib/conformance-rules.mjs";
+import { KNOWN_KINDS } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import * as clientBundle from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
@@ -1580,13 +1581,23 @@ describe("conformance-gate — the declared connection fields of a connector (ci
     }
   });
 
-  it("checks secret settings fields for a package of every kind", () => {
-    for (const kind of ["agent", "skill"]) {
-      const pkgDir = writeFixture(connectorDeclaring({ kind, secretSettingsFields: { quill: ["a.b"] } }));
+  it.each(KNOWN_KINDS)("takes sound secret settings fields from a package of the kind %s and refuses malformed ones", (kind) => {
+    const check = (extraCinatra) => {
+      const pkgDir = writeFixture(kindLogoFixture(kind, { extraCinatra }));
       const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
       rmSync(pkgDir, { recursive: true, force: true });
-      expect(connectionFieldDetails(result), kind).toHaveLength(1);
-    }
+      expect(result.infra).toBe(false);
+      return { blocking: result.blocking, all: allFindings(result) };
+    };
+    // The bare package of some kinds has findings of its own.
+    const without = check({});
+    expect(check({ secretSettingsFields: { quill: ["ink", "nibs[].tip"] } })).toEqual(without);
+    const refused = check({ secretSettingsFields: { quill: ["a.b"] } });
+    expect(refused.blocking).toHaveLength(without.blocking.length + 1);
+    expect(refused.blocking).toEqual(expect.arrayContaining([...without.blocking, expect.objectContaining({
+      rule: "manifest.connector-connection-fields", detail: expect.stringContaining("cinatra.secretSettingsFields.quill"),
+    })]));
+    expect(refused.all).toHaveLength(without.all.length + 1);
   });
 
   it("a connector that declares its connection fields and keys conforms", () => {

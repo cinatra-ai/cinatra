@@ -22,7 +22,7 @@ const readRow = (key: string) => {
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  // Invented connectors; the two settings of core below find no declaration.
+  // Invented connectors; the two settings of core below find no declaration, but for one case.
   GENERATED_SECRET_SETTINGS: { folio: ["ink"], quill: ["ink"], rack: ["slots[].code"], google_oauth: declared },
 }));
 vi.mock("@/lib/objects-dual-write", () => ({}));
@@ -157,7 +157,7 @@ it("refuses the save and leaves the row when it changes at each of five tries", 
   expect(read("google_oauth", {})).toEqual({ clientId: "dummy-id" });
 });
 
-it("encrypts the Google sign-in secret when no connector of the image declares it, on every way to save", async () => {
+it("encrypts the Google sign-in secret when no connector of the image declares it, also on a save that names no field", async () => {
   const stored = () => rows.get("connector_config:google_oauth")!;
   await saveGoogleOAuthSettings(CLIENT);
   expect(JSON.parse(stored()).clientSecret.__enc).toBe(1);
@@ -172,7 +172,7 @@ it("encrypts the Google sign-in secret when no connector of the image declares i
 
 // red-first-expect: core and the declaration add up
 it("encrypts what core names and what a connector declares for the Google sign-in row", () => {
-  declared.push("clientSecret", "other");
+  declared.push("other");
   try {
     write("google_oauth", { clientId: "id-1", clientSecret: "SYNTHETIC_ONE", other: "SYNTHETIC_TWO" });
     expect(rows.get("connector_config:google_oauth"), "core and the declaration add up").not.toContain("SYNTHETIC");

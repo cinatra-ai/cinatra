@@ -3,7 +3,7 @@
 // writer in core can name fields for its save, and the row of core's own Google
 // sign-in package stands here. The declaration counts at a save
 // alone: a read opens what is stored encrypted and answers the rest as it is
-// stored. The row id and the path are the authenticated data of each value.
+// stored. The row id and the place are the authenticated data of each value.
 
 import { GENERATED_SECRET_SETTINGS } from "@/lib/generated/agent-bindings";
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
@@ -20,9 +20,13 @@ export function secretFieldsFor(id: string): readonly string[] {
   return [...new Set(paths)];
 }
 
-/** Field-scoped AAD binding a sealed value to its row and its path. */
-function aadFor(id: string, path: string): string {
-  return `connector_config:${id}.${path}`;
+/**
+ * Binds a sealed value to its row and its place: `[field]`, or `[list, field]` in an
+ * entry of a list. The second has a start of its own, so no name of a plain field
+ * gives the same text.
+ */
+function aadFor(id: string, steps: readonly string[]): string {
+  return steps.length > 1 ? `connector_config_entry:${JSON.stringify([id, ...steps])}` : `connector_config:${id}.${steps[0]}`;
 }
 
 /** The at-rest encrypted representation of a single secret field. */
@@ -61,29 +65,36 @@ function own(row: Row | null | undefined, key: string): unknown {
   return row && Object.hasOwn(row, key) ? row[key] : undefined;
 }
 
-function wrongForm(id: string, path: string): Error {
-  return new Error(
-    `[connector-config-secret] not saved: the value at ${aadFor(id, path)} was not accepted, it has the wrong form`,
-  );
+function refused(id: string, path: string, reason = "it has the wrong form"): Error {
+  return new Error(`[connector-config-secret] not saved: the value at connector_config:${id}.${path} was not accepted, ${reason}`);
 }
 
 // null removes the stored value; a blank or missing one keeps it, and a value that
-// was stored plain is encrypted then.
-function sealField(id: string, path: string, row: Row, key: string, stored: unknown) {
+// was stored plain is encrypted then. An encrypted value that is given has to open at
+// this place; the stored one is kept as it is.
+function sealField(id: string, steps: readonly string[], row: Row, key: string, stored: unknown) {
   const given = own(row, key);
   if (given === null) {
     delete row[key];
     return;
   }
   const blank = given === undefined || given === "";
-  const value = blank && (isSealed(stored) || typeof stored === "string") ? stored : given;
+  const kept = blank && (isSealed(stored) || typeof stored === "string");
+  const value = kept ? stored : given;
   if (value === undefined || value === "") return;
   if (isSealed(value)) {
+    if (!kept) {
+      try {
+        decryptSecret(value, aadFor(id, steps));
+      } catch {
+        throw refused(id, steps.join("[]."), "it cannot be opened");
+      }
+    }
     row[key] = canonicalSealed(value);
   } else if (typeof value === "string") {
-    row[key] = { __enc: 1, ...encryptSecret(value, aadFor(id, path)) } satisfies SealedSecretField;
+    row[key] = { __enc: 1, ...encryptSecret(value, aadFor(id, steps)) } satisfies SealedSecretField;
   } else {
-    throw wrongForm(id, path);
+    throw refused(id, steps.join("[]."));
   }
 }
 
@@ -101,7 +112,7 @@ function entriesById(list: unknown): Map<string, Row | null> {
  * The value to store for a save: each declared or named field is encrypted. An
  * entry of a list is the same entry as the stored one with its text `id`.
  *
- * @throws when a value has the wrong form or cannot be encrypted; the caller then
+ * @throws when a value has the wrong form, or cannot be opened or encrypted; the caller then
  *   stores nothing.
  */
 export function prepareSealedWrite(
@@ -117,22 +128,22 @@ export function prepareSealedWrite(
   for (const path of new Set([...secretFieldsFor(id), ...named])) {
     const [head, leaf] = path.split("[].");
     if (!leaf) {
-      sealField(id, path, next, head, own(current, head));
+      sealField(id, [head], next, head, own(current, head));
       continue;
     }
     const list = own(next, head);
     if (list === undefined || list === null) continue;
-    if (!Array.isArray(list)) throw wrongForm(id, head);
+    if (!Array.isArray(list)) throw refused(id, head);
     const stored = entriesById(own(current, head));
     const given = entriesById(list);
     next[head] = list.map((entry: unknown) => {
       if (entry === null) return entry;
       const row = asRecord(entry);
-      if (!row) throw wrongForm(id, `${head}[]`);
+      if (!row) throw refused(id, `${head}[]`);
       const copy = { ...row };
       const entryId = own(copy, "id");
       const same = typeof entryId === "string" && given.get(entryId) ? stored.get(entryId) : undefined;
-      sealField(id, path, copy, leaf, own(same, leaf));
+      sealField(id, [head, leaf], copy, leaf, own(same, leaf));
       return copy;
     });
   }
@@ -150,28 +161,28 @@ export function unsealSecretFields(id: string, value: unknown): UnsealResult {
   const root = asRecord(value);
   if (!root) return { value, decryptFailed: false };
   let decryptFailed = false;
-  const open = (row: Row, prefix: string): Row => {
+  const open = (row: Row, list: readonly string[]): Row => {
     const copy = { ...row };
     for (const [key, field] of Object.entries(row)) {
       if (!isSealed(field)) continue;
-      const aad = aadFor(id, prefix + key);
+      const steps = [...list, key];
       try {
-        copy[key] = decryptSecret(field, aad);
+        copy[key] = decryptSecret(field, aadFor(id, steps));
       } catch {
         // Leave the value out without logging its contents.
         delete copy[key];
         decryptFailed = true;
-        console.warn(`[connector-config-secret] dropping unreadable secret at read: ${aad}`);
+        console.warn(`[connector-config-secret] dropping unreadable secret at read: connector_config:${id}.${steps.join("[].")}`);
       }
     }
     return copy;
   };
-  const opened = open(root, "");
+  const opened = open(root, []);
   for (const [head, list] of Object.entries(opened)) {
     if (!Array.isArray(list)) continue;
     opened[head] = list.map((entry: unknown) => {
       const row = asRecord(entry);
-      return row ? open(row, `${head}[].`) : entry;
+      return row ? open(row, [head]) : entry;
     });
   }
   return { value: opened, decryptFailed };

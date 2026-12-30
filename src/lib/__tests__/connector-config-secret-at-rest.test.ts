@@ -35,6 +35,10 @@ vi.mock("@/lib/generated/agent-bindings", () => ({
   },
 }));
 
+/** The text that binds an encrypted value to its row and its place. */
+const bound = (id: string, field: string, inEntry?: string) =>
+  inEntry ? `connector_config_entry:["${id}","${field}","${inEntry}"]` : `connector_config:${id}.${field}`;
+
 /** What a first save of the value stores. */
 const seal = (id: string, value: unknown) => prepareSealedWrite(id, value, null);
 
@@ -96,15 +100,21 @@ describe("connector-config-secret-fields — transform primitives", () => {
   it("a value moved to another row or field is not opened", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { secretKey } = seal("nango", { secretKey: "scoped" }) as Record<string, unknown>;
+    const { colors: [{ tint }] } = seal("palette", { colors: [{ tint: "scoped" }] }) as { colors: [{ tint: unknown }] };
+    expect(unsealSecretFields("palette", { colors: [{ tint }] }).value).toEqual({ colors: [{ tint: "scoped" }] });
     expect(unsealSecretFields("nango", { secretKey }).value).toEqual({ secretKey: "scoped" });
     for (const [id, row, left] of [
       ["palette", { secretKey }, {}],
       ["nango", { other: secretKey }, {}],
       ["nango", { list: [{ secretKey }] }, { list: [{}] }],
+      ["palette", { "colors[].tint": tint }, {}],
+      ["palette", { tint }, {}],
+      ["palette", { other: [{ tint }] }, { other: [{}] }],
+      ["palette", { [JSON.stringify(["colors", "tint"])]: tint }, {}],
     ] as const) {
       expect(unsealSecretFields(id, row)).toEqual({ value: left, decryptFailed: true });
     }
-    expect(warn).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(7);
   });
 
   it("a tampered iv → field absent", () => {
@@ -298,9 +308,9 @@ describe("settings paths", () => {
   });
 
   it.each(["sketch", "shelf"])("a read of %s opens what is stored encrypted where no declaration names it", (id) => {
-    const at = (path: string, text: string) => ({ __enc: 1, ...encryptSecret(text, `connector_config:${id}.${path}`) });
+    const at = (text: string, field: string, inEntry?: string) => ({ __enc: 1, ...encryptSecret(text, bound(id, field, inEntry)) });
     const db = makeFakeDb();
-    const row = { ink: at("ink", "black"), box: [{}, null, { lid: at("box[].lid", "green"), size: 2 }], label: "kept" };
+    const row = { ink: at("black", "ink"), box: [{}, null, { lid: at("green", "box", "lid"), size: 2 }], label: "kept" };
     db.kv.set(`connector_config:${id}`, JSON.stringify(row));
     const opened = { ink: "black", box: [{}, null, { lid: "green", size: 2 }], label: "kept" };
     expect(db.read(id, {})).toEqual(opened);
@@ -332,6 +342,11 @@ describe("settings paths", () => {
     expect(prepareSealedWrite("odd", value, null)).toEqual(value);
   });
 
+  it("binds a plain field to its settings id and its name", () => {
+    const { secretKey } = seal("nango", { secretKey: "blue" }) as { secretKey: { ciphertext: string; iv: string } };
+    expect(decryptSecret(secretKey, "connector_config:nango.secretKey")).toBe("blue");
+  });
+
   it("binds each seal in a list to the path without an index", () => {
     const db = makeFakeDb();
     const colors = [{ tint: "blue" }, { tint: "red" }, { size: 2 }, null];
@@ -339,7 +354,7 @@ describe("settings paths", () => {
     const row = db.rawRow("palette") as { colors: unknown[] };
     expect(row.colors.slice(2)).toEqual(colors.slice(2));
     const first = row.colors.slice(0, 2) as Array<{ tint: { ciphertext: string; iv: string } }>;
-    expect(first.map(({ tint }) => decryptSecret(tint, "connector_config:palette.colors[].tint")))
+    expect(first.map(({ tint }) => decryptSecret(tint, bound("palette", "colors", "tint"))))
       .toEqual(["blue", "red"]);
     db.cache.clear();
     expect(db.read("palette", {})).toEqual({ colors });
@@ -398,6 +413,58 @@ describe("a declared field", () => {
     for (const secretKey of [["first", "second"], [{ inner: "third" }], [], {}, 7, false]) {
       expect(() => db.write("nango", { secretKey, serverUrl: "u" }), JSON.stringify(secretKey)).toThrow("was not accepted");
       expect(db.kv.has("connector_config:nango")).toBe(false);
+    }
+  });
+
+  it("refuses a given encrypted value that does not open there, and leaves the row", () => {
+    const db = makeFakeDb();
+    const first = { nango: { secretKey: "stored" }, palette: { colors: [{ id: "a", tint: "blue" }] } };
+    const row = (id: string, given: unknown) => (id === "nango" ? { secretKey: given } : { colors: [{ id: "a", tint: given }] });
+    const elsewhere = { __enc: 1, ...encryptSecret("other", bound("journal", "ink")) };
+    process.env.CINATRA_ENCRYPTION_KEY = ROTATED_KEY_HEX;
+    const oldKey = { nango: seal("nango", first.nango), palette: seal("palette", first.palette) } as {
+      nango: { secretKey: unknown }; palette: { colors: [{ tint: unknown }] };
+    };
+    process.env.CINATRA_ENCRYPTION_KEY = VALID_KEY_HEX;
+    for (const id of ["nango", "palette"] as const) {
+      const wrong = [
+        { __enc: 1, ciphertext: "made-up-text", iv: "made-up-text" }, { __enc: 1, ciphertext: "", iv: "" },
+        elsewhere, id === "nango" ? oldKey.nango.secretKey : oldKey.palette.colors[0].tint,
+      ];
+      for (const given of wrong) {
+        db.kv.delete(`connector_config:${id}`);
+        expect(() => db.write(id, row(id, given))).toThrow("was not accepted, it cannot be opened");
+        expect(db.kv.has(`connector_config:${id}`)).toBe(false);
+        db.write(id, first[id]);
+        const before = db.kv.get(`connector_config:${id}`);
+        let thrown: unknown;
+        try {
+          db.write(id, row(id, given));
+        } catch (error) {
+          thrown = error;
+        }
+        expect(String(thrown)).toContain(id === "nango" ? "connector_config:nango.secretKey was" : "connector_config:palette.colors[].tint was");
+        expect(inspect(thrown, { depth: null })).not.toContain("made-up-text");
+        expect(db.kv.get(`connector_config:${id}`)).toBe(before);
+        expect(db.read(id, {})).toEqual(first[id]);
+      }
+      // One that opens is stored.
+      const own = seal(id, id === "nango" ? { secretKey: "next" } : { colors: [{ id: "a", tint: "next" }] });
+      db.write(id, own);
+      expect(db.rawRow(id)).toEqual(own);
+    }
+  });
+
+  it("keeps a stored value that no longer opens when the field is blank or missing", () => {
+    const db = makeFakeDb();
+    db.write("nango", { secretKey: "stored" });
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }] });
+    const before = [db.rawRow("nango"), db.rawRow("palette")];
+    process.env.CINATRA_ENCRYPTION_KEY = ROTATED_KEY_HEX;
+    for (const blank of [{}, { secretKey: "" }]) {
+      db.write("nango", blank);
+      db.write("palette", { colors: [{ id: "a", ...("secretKey" in blank && { tint: "" }) }] });
+      expect([db.rawRow("nango"), db.rawRow("palette")]).toEqual(before);
     }
   });
 

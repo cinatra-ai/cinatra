@@ -32,12 +32,17 @@ Google sign-in row, whose connector is not in every image. It keeps the stored v
 the field is blank or missing, encrypts it if it was stored plain, and removes it
 when the field is null. A value that is not text at a declared path, a head of a
 list that is neither a list nor null, or an entry that is neither an object nor
-null refuses the save, and the error names the path. An entry of a
+null refuses the save, and the error names the path. A save that brings an encrypted
+value instead of text is refused when that value does not open at its path. An entry of a
 list is the same entry across saves when it carries the same text `id`; an entry
 without one, or with an `id` that two stored or two saved entries share, has to bring its values
 again. An entry or a list that is left out is removed with its values. A save that
 finds the row changed while it ran reads it again before it writes, and is refused
 when that happens five times.
+
+Each encrypted value is bound to its settings id and its place, a field or a field in
+the entries of a list, so it does not open at another place. The entries of one list
+share their place.
 
 A read asks no declaration. It opens every value that is stored encrypted and
 answers the rest as it is stored. A value that cannot be opened is left out of the

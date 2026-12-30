@@ -271,6 +271,10 @@ export type SemanticArtifactRef = { extension: string; objectTypeId?: string };
 // admitted: the artifact handler and the artifact authoring tools run the SAME
 // `parseDeclaredTables` an agent's declaration meets, so a broken declaration
 // is refused with the same message for either kind.
+//
+// `secretSettingsFields` (cinatra#7395): which fields of a settings row the host
+// encrypts when it stores them. A package of any kind can declare them; the
+// package check and the manifest generator judge the VALUE.
 export const ARTIFACT_ALLOWED_CINATRA_KEYS: ReadonlySet<string> = new Set([
   "kind",
   "apiVersion",
@@ -284,6 +288,7 @@ export const ARTIFACT_ALLOWED_CINATRA_KEYS: ReadonlySet<string> = new Set([
   "fieldRenderers",
   "dashboardContribution",
   "declaredTables",
+  "secretSettingsFields",
 ]);
 
 // ===========================================================================
