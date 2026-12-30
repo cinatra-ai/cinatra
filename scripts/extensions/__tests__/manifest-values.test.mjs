@@ -429,17 +429,19 @@ describe("the folder for migrations", () => {
 });
 
 describe("the start file of a connector", () => {
+  // What reads an uploaded archive before an installation starts. It asks that the field names a
+  // file of the archive; whether that file can run is a later question of the installation.
   const supplied = (files) => resolveSuppliedPackageTree(new Map(bytesOf(files).map(({ path, bytes }) => [path, bytes])));
   const NO_FIELD = 'a package.json "cinatra.serverEntry"';
   const UNRESOLVED = "manifest.server-entry-unresolved";
 
-  it.each([["absent", undefined], ["null", null]])("is missing when the field is %s; an uploaded package is refused, too", async (_, serverEntry) => {
+  it.each([["absent", undefined], ["null", null]])("is missing when the field is %s; an uploaded archive is refused, too", async (_, serverEntry) => {
     const files = packageOf({ cinatra: { serverEntry } });
     expect(ofNew(listed(files))).toEqual(one(START));
     await expect(supplied(files)).rejects.toThrow(NO_FIELD);
   });
 
-  it("is not missing in a connector that names one; an uploaded package installs", async () => {
+  it("is not missing in a connector that names one; an uploaded archive with it is taken in", async () => {
     const files = packageOf();
     expect(ofNew(listed(files))).toEqual([]);
     await expect(supplied(files)).resolves.toBeDefined();
