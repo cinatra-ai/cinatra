@@ -155,6 +155,9 @@ describe("the one entry", () => {
     expect(() => packageFindings(tree, manifest)).toThrow("tools/a.ts does not parse");
     const without = packageFindings(tree, manifest, { unusedRules: new Set(RULES_BY_PART.connectorWork) });
     expect(without.map((f) => f.rule)).toContain("manifest.connector-missing-access-config");
+    // Published code is read by the model rule too, so there the broken file still stops the run.
+    const published = treeOf({ "package.json": JSON.stringify(manifest), "src/a.ts": 'fetch("/api/chat"' });
+    expect(() => packageFindings(published, manifest, { unusedRules: new Set(RULES_BY_PART.connectorWork) })).toThrow("src/a.ts does not parse");
   });
 
   // red-first-expect: expected [] to deeply equal [ 'manifest.package-identity'
