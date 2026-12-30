@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { stopAnswers } = (await import("../stop-answer").catch(() => ({}))) as typeof import("../stop-answer");
 
 const replies: Array<number | "no connection" | "no reply"> = [];
-const fetchStub = vi.fn(async (_url: string, _init: RequestInit) => {
+const fetchStub = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => {
   const reply = replies.shift() ?? 204;
   if (reply === "no connection") throw new TypeError("Failed to fetch");
   if (reply === "no reply") return new Promise<Response>(() => {});

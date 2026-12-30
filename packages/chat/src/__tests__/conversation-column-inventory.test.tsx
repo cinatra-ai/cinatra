@@ -260,7 +260,7 @@ describe.each(SURFACES)("conversation column on %s (#2683)", (surface) => {
   it("6b: Stop tells the server, with the proof of the window and without its cookie", async () => {
     if (surface === "chat") return; // `/chat` mounts its own page: edit-and-resend-thread-switch.test.tsx
     const running = await mountRunningSurface(surface);
-    const asked = vi.fn(async (..._call: [RequestInfo | URL, RequestInit?]) => new Response(null, { status: 204 }));
+    const asked = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", asked);
     fireEvent.click(running.container.querySelector('button[aria-label="Stop generating"]')!);
     const stops = asked.mock.calls.filter(([url]) => String(url).endsWith("/stop"));
