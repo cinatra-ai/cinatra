@@ -519,11 +519,7 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
 });
 
 // The real template publisher runs here, so the files are searched as they are before a real publish.
-// red-first-expect: agent_registry_publish refuses a key in the instructions and names only its places
-// red-first-expect: agent_registry_publish refuses a key in the description and names only its places
-// red-first-expect: agent_registry_publish refuses a key in the release note and names only its places
-// red-first-expect: agent_registry_publish refuses a key in the instructions, the description and the release note and names only its places
-// red-first-expect: agent_registry_publish: a flow with a key in a step is not published
+// red-first-expect: expected true to be undefined
 // red-first-pin: agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden
 // red-first-pin: agent_registry_publish: an agent with placeholders alone is published
 // red-first-pin: agent_registry_publish: a failure of the registry is thrown on
@@ -581,6 +577,7 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
   ])("agent_registry_publish refuses a key in %s and names only its places", async (_where, fields, input, places) => {
     const answer = await publishReal(fields, input);
 
+    expect(answer.out.published).toBeUndefined();
     expect(answer.out.error).toContain(`Publish failed: publishAgentPackage refusing to publish package with ${places}`);
     expect(JSON.stringify(answer.out)).not.toContain(KEY);
     expectNothingPublished(answer);
@@ -592,6 +589,7 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
 
     const answer = await publishReal({});
 
+    expect(answer.out.published).toBeUndefined();
     expect(answer.out.error).toContain("1 credential/forbidden-file blocker (cinatra/oas.json at $referenced_components.post.body.Authorization)");
     expect(JSON.stringify(answer.out)).not.toContain(key);
     expectNothingPublished(answer);
