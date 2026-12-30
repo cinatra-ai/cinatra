@@ -1,5 +1,5 @@
 import { createGunzip } from "node:zlib";
-import { Parser } from "tar";
+import { Header, Parser } from "tar";
 import { FILE_LIST_LIMITS as limits, isPlainPath, PATH_PARTS_LIMIT } from "./list-limits.mjs";
 import { TarballError } from "./tarball-error.mjs";
 
@@ -23,6 +23,18 @@ const SIZE_FIELD = /^([0-7]{10,11})[ \0]+$/;
 const DATA_ERRORS = ["Z_DATA_ERROR", "Z_BUF_ERROR", "Z_NEED_DICT"];
 // The two errors that tar's header reader throws about a number in base 256.
 const HEADER_ERRORS = ["invalid base256 encoding", "parsed number outside of javascript safe integer range"];
+
+// Until the checksum of a block holds, it can be any bytes, also text of a file,
+// and nothing of it is quoted. The library reads and compares the sum, so a block
+// holds here exactly when it holds for the parser.
+function checksumHolds(block) {
+  try {
+    return new Header(block).cksumValid;
+  } catch (error) {
+    if (!HEADER_ERRORS.includes(error?.message)) throw error;
+    return false;
+  }
+}
 
 function broken(path) {
   return new TarballError("invalid-archive", "The gzip tar archive is damaged or incomplete.", path);
@@ -87,9 +99,10 @@ async function scan(input, collect) {
   const parser = new Parser({ strict: true, zstd: false, brotli: false });
   parser.on("error", (error) => { throw error; });
   // Judged here because tar puts its own code on any Error that it hands on: a text
-  // is its own finding about the bytes, an Error is damage only as named above.
+  // is its own finding about the bytes, an Error is a fault of the check. Every
+  // header block it reads has passed `headerBlock`, so a name from it can be quoted.
   parser.warn = (_code, complaint, data) => {
-    if (typeof complaint !== "string" && !HEADER_ERRORS.includes(complaint?.message)) throw complaint;
+    if (typeof complaint !== "string") throw complaint;
     throw broken(data?.header?.path ?? data?.entry?.path ?? current);
   };
   parser.on("nullBlock", () => { closing = true; });
@@ -97,6 +110,7 @@ async function scan(input, collect) {
   // Every header is counted first, then judged by its type and its size.
   function headerBlock() {
     if (block.every((byte) => byte === 0)) return;
+    if (!checksumHolds(block)) throw broken();
     const nul = block.subarray(0, 100).indexOf(0);
     const name = block.toString("utf8", 0, nul === -1 ? 100 : nul);
     if (++count > limits.entries) throw new TarballError("too-many-entries", "Too many entries.", name);

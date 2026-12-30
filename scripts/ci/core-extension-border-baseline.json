@@ -637,11 +637,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/metric-cost-api/src/screens.tsx::apollo, gemini, openai (object keys)",
-      "reason": "standing debt: a closed set of cost sources named by extension; cinatra#5066 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/sdk-extensions/src/access-config.ts::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of extensions in an SDK contract; cinatra#5128 removes it."
     },

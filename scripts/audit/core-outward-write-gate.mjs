@@ -19,7 +19,7 @@
  * (cinatra#8001). So does a table for tasks (TASK_NAMES with one of
  * TASK_FIELDS), as `task table <name>`. Both are read from drizzle and from the `CREATE TABLE` texts of a
  * file. So does each place that declares an operation of TASK_OPERATIONS or takes
- * one out of an object, as `operation <name>`. A type for tasks fails too, as `type <name>`; it cannot be listed.
+ * one out of an object, as `operation <name>`. A type for tasks fails too, as `type <name>`, with a name or without one; it cannot be listed.
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
  * with a kind and a reason. `recorded`: files on main where core writes itself, each with the issue
@@ -545,19 +545,26 @@ export function scan(repoRoot = REPO_ROOT) {
     if (wasSeen(seen, open, symbol)) return false;
     return (symbol.declarations ?? []).filter((d) => !isTypeScripts(d)).some((d) => {
       if (ts.isTypeParameterDeclaration(d)) return !ts.isMappedTypeNode(d.parent); // the key of a mapped type is known
-      if (!(ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d))) return false;
+      if (!(ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassLike(d))) return false;
       if (open && ts.isClassDeclaration(d)) return true; // its members can be values
       const bases = (d.heritageClauses ?? []).filter((h) => h.token === ts.SyntaxKind.ExtendsKeyword).flatMap((h) => h.types);
       const members = ts.isInterfaceDeclaration(d) ? d.members.filter((m) => open || isSignature(m)) : [];
       return [...(ts.isTypeAliasDeclaration(d) ? [d.type] : seen.onTheWay ? [] : bases), ...members].some((part) => hasUnread(part, seen, open));
     });
   };
-  /** The name of a type for tasks that is declared here: an interface, a type or a class. TypeScript says which members it has. */
-  const taskTypeAt = (n) => {
-    if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassDeclaration(n)) || !n.name) return undefined;
-    const symbol = checker.getSymbolAtLocation(n.name);
-    const isForTasks = (t) => forTasks(checker.getPropertiesOfType(t).filter(isField).map((m) => m.name));
-    return waysOf(checker.getDeclaredTypeOfSymbol(symbol)).some(isForTasks) && !takesUnread(symbol) ? n.name.text : undefined;
+  const isForTasks = (type) => waysOf(type).some((t) => forTasks(checker.getPropertiesOfType(t).filter(isField).map((m) => m.name)));
+  /** True for a part of an `A & B` that is read, or of a condition that is decided: there the whole says which members there are. */
+  const isPartOfRead = ({ parent }) => (ts.isIntersectionTypeNode(parent) || ts.isConditionalTypeNode(parent)
+    ? !hasUnread(parent, unseen())
+    : (ts.isUnionTypeNode(parent) || ts.isParenthesizedTypeNode(parent)) && isPartOfRead(parent));
+  /** True for a type for tasks that is written here, with a name or without one. TypeScript says which members it has. */
+  const isTaskTypeAt = (n) => {
+    if (ts.isTypeLiteralNode(n) || ts.isMappedTypeNode(n) || ts.isIntersectionTypeNode(n) || ts.isConditionalTypeNode(n)) {
+      return isForTasks(checker.getTypeFromTypeNode(n)) && !hasUnread(n, unseen()) && !isPartOfRead(n);
+    }
+    if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassLike(n))) return false;
+    const symbol = n.name ? checker.getSymbolAtLocation(n.name) : checker.getTypeAtLocation(n).symbol;
+    return isForTasks(checker.getDeclaredTypeOfSymbol(symbol)) && !takesUnread(symbol);
   };
 
   const imports = [];
@@ -567,6 +574,7 @@ export function scan(repoRoot = REPO_ROOT) {
     const sf = source(rel);
     const found = new Set();
     const members = [];
+    const taskNodes = new Set();
     const take = (symbol, typeOnly) => {
       const name = symbol && nameOf(symbol);
       if (name && NAMED[name] !== rel && !(typeOnly && !isContract(name))) found.add(name);
@@ -583,8 +591,11 @@ export function scan(repoRoot = REPO_ROOT) {
     walk(sf, (n) => {
       const member = propertyTaken(n)?.declarations?.map((d) => memberAt.get(d)).find(Boolean);
       if (member) members.push(member);
-      const taskType = taskTypeAt(n);
-      if (taskType) taskTypes.push(`${rel} type ${taskType}`);
+      // What stands inside a type for tasks is a part of it, not one more.
+      if (!ts.findAncestor(n, (up) => taskNodes.has(up)) && isTaskTypeAt(n)) {
+        taskNodes.add(n);
+        taskTypes.push(`${rel} type ${n.name?.text ?? `without a name in line ${sf.getLineAndCharacterOfPosition(n.getStart()).line + 1}`}`);
+      }
       if (ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isImportClause(n) && n.name) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isNamespaceImport(n)) takeWhole(n.parent.parent.moduleSpecifier, n.parent.isTypeOnly);
