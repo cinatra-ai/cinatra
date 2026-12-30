@@ -27,25 +27,35 @@
 // Ways out: remove it, use it in production code, or tag an export @internal if
 // it exists only for tests. A whole file that only helps tests belongs in a
 // __tests__, tests or test-support folder.
-// Next stage, not read: members of enums and namespaces, and, in a file that only
-// tests use, a re-export of everything (export * and export * as), export
-// namespace, export import, export = , a destructuring export, assignments to
-// module.exports and a tag on a declaration that stands in another file.
-// Next stage, not read in any file: an export that its own file uses inside. knip.json sets
-// ignoreExportsUsedInFile, so such an export passes in both runs, also when no other file imports it. The same holds
-// for what an entry file imports and then exports in a statement of its own, without from.
+// Stated limits (cinatra#7808; the counts are of main when the last stages were measured). Not read:
+// - members of enums and namespaces: none on main was unused or used only by tests;
+// - in a file that only tests use, export * and export * as (1 of 71 such files has one, a one-line pass-on), and export
+//   namespace, export import, export =, a destructuring export and module.exports (none);
+// - a tag on a declaration that stands in another file: tag such a name where it is exported (of 21 relative pass-ons
+//   in those files, none led to a tagged declaration);
+// - an export that its own file uses inside, because knip.json sets ignoreExportsUsedInFile. Of 3,891 such names, 6 had
+//   no other user than their own declaration, 40 were used only as a type, 277 only by names that are reported already,
+//   and 3,568 by live code;
+// - export default of an imported name in an entry file of a core package (none);
+// - a name bound with import x = require(...) and exported apart from it (no such binding in core's packages);
+// - what such an entry file imports and then exports in a statement of its own, without from, as far as the base has it:
+//   38 names on main that production imports from nowhere pass unused. A new one is refused (newApartExports), also one
+//   that moves to another file, so the number can fall and cannot grow. A file that newly becomes an entry keeps its own.
 // An export of a core package counts as used only when code imports it. A package's entry file that passes it on,
-// with export { a } from or export * from, is no use of it: knip.json sets includeEntryExports for core's packages. A page,
-// route, layout or other file that Next.js loads by its name (isLoadedByNext) is one when it passes the export on with
-// export { a } from: the check follows it to its declaration, also through other files. Any other file under src
-// that passes it on is none. An export * in such a page or route is not followed.
+// with export { a } from or export * from, is no use of it: knip.json sets includeEntryExports for core's packages. Knip
+// reads no name that such an entry file exports apart from its import, used or not: an entry file may not export one
+// that its copy on the base did not. Read as entry files: what package.json names (exports, main, bin) and what
+// knip.json lists, without tests and declaration files. A page, route, layout or other file that Next.js loads by its
+// name (isLoadedByNext) is one when it passes the export on with export { a } from: the check follows it to its
+// declaration, also through other files. Any other file under src that passes it on is none. An export * in such a page
+// or route is not followed (none on main has one).
 // Not read: what a test exports that knip.json lists as an entry, and declaration files (withoutOtherEntries); and, as
 // before, what a file exports that knip starts by itself, from a script of package.json or for a test runner.
 // Outside both runs: what the entry files of mcp-client, design, sdk-dashboard, sdk-extensions and sdk-ui pass on, because
 // extensions import it and are not read; the entry files of the extension check, of src and of scripts.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join, matchesGlob, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
@@ -337,6 +347,61 @@ export function newExports(current, base, otherBase, read = readLocal) {
   });
 }
 
+/** The names a file imports and then exports in a statement of its own: import { a } from "./x"; export { a }; */
+export function passedOnApart(file, text) {
+  const { statements } = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  const imported = new Set(statements.filter(ts.isImportDeclaration).flatMap(({ importClause }) => {
+    const { name, namedBindings } = importClause ?? {};
+    const bound = !namedBindings ? [] : ts.isNamespaceImport(namedBindings) ? [namedBindings] : namedBindings.elements;
+    return [...(name ? [name] : []), ...bound.map((one) => one.name)].map((one) => one.text);
+  }));
+  const items = statements.filter((node) => ts.isExportDeclaration(node) && !node.moduleSpecifier)
+    .flatMap((node) => [...node.exportClause.elements]);
+  return new Set(items.filter((item) => imported.has((item.propertyName ?? item.name).text)).map((item) => item.name.text));
+}
+
+/** The entry files of core's packages: of those whose settings in knip.json have includeEntryExports. */
+function coreEntryFiles() {
+  const { workspaces = {} } = existsSync("knip.json") ? JSON.parse(readFileSync("knip.json", "utf8")) : {};
+  const patterns = Object.keys(workspaces).filter((pattern) => pattern !== ".");
+  const folders = new Map();
+  // A folder that knip.json names itself reads its own settings, not those of a pattern that also matches it.
+  for (const pattern of [...patterns.filter((one) => one.includes("*")), ...patterns.filter((one) => !one.includes("*"))]) {
+    for (const folder of globSync(pattern)) folders.set(folder, workspaces[pattern]);
+  }
+  const targets = (value) => typeof value === "string" ? [value]
+    : Object.values(value ?? {}).flatMap(targets);
+  return [...new Set([...folders].flatMap(([folder, { includeEntryExports, entry = [] }]) => {
+    const manifest = join(folder, "package.json");
+    if (!includeEntryExports || !existsSync(manifest)) return [];
+    const { exports, main, bin } = JSON.parse(readFileSync(manifest, "utf8"));
+    const found = (pattern) => globSync(join(folder, pattern));
+    // The list of knip.json is read in its order: a pattern that starts with ! takes files out of what stands before it.
+    const listed = [entry].flat().map((pattern) => pattern.replace(/!$/, "")).reduce((files, pattern) => pattern.startsWith("!")
+      ? files.filter((file) => !matchesGlob(file, join(folder, pattern.slice(1))))
+      : [...files, ...found(pattern)], []);
+    return [...targets([exports, main, bin]).flatMap(found), ...listed]
+      .map((file) => file.replaceAll("\\", "/"))
+      .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !/\.d\.[cm]?ts$/.test(file) && !testPath.test(file));
+  }))];
+}
+
+/**
+ * The names that an entry file of a core package exports apart from their import and that its copy on the base did
+ * not export that way. Knip reads none of them, so the form is refused, whether code imports the name or not.
+ */
+function newApartExports(base, read = readLocal) {
+  return coreEntryFiles().flatMap((file) => {
+    const now = passedOnApart(file, read(file));
+    if (!now.size) return [];
+    const copy = base.copy(file);
+    const before = copy === null ? new Set() : passedOnApart(copy.file, copy.text);
+    return [...now.difference(before)].map((name) => `New export ${JSON.stringify([file, name])} apart from its ` +
+      'import. Write it in one statement with from, as in export { name } from "module", so that the check reads ' +
+      "whether code imports it.");
+  });
+}
+
 function knipVersion(read) {
   const root = parseYaml(read("pnpm-lock.yaml")).importers["."];
   const resolved = root.devDependencies?.knip ?? root.dependencies?.knip;
@@ -481,7 +546,9 @@ function main() {
   runs.forEach(({ record, label, hint, current, doc, base }, index) => {
     const recordChanged = !mode && changesRecord(process.env.GITHUB_EVENT_NAME, runGit, record);
     const { errors, findings, notice } = check(doc, current, base, mode, recordChanged, runs[1 - index].base);
-    if (record === testOnlyPath && base !== null) errors.push(...newExports(current, base, runs[1 - index].base));
+    if (base !== null) {
+      errors.push(...(record === testOnlyPath ? newExports(current, base, runs[1 - index].base) : newApartExports(base)));
+    }
     if (notice) console.log(`[${label}] ${notice}`);
     if (mode === "--write" || (mode === "--init" && !errors.length)) {
       writeFileSync(record, JSON.stringify({ reasons: doc.reasons, findings }, null, 2) + "\n");

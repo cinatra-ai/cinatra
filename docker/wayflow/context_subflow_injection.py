@@ -26,9 +26,8 @@ Fail posture (converged with Codex, 2026-07-10):
   - absent / null / empty ``contextSlots`` → no-op;
   - PRESENT-but-malformed declaration → ``ContextInjectionError`` → the
     agent's mount fails loudly (recorded in /.health failed_agents). Core's
-    reader and the package check refuse the same lists, except: how a slotId
-    is spelled (an empty one included), and one declared twice, are judged
-    here alone; a count beyond JavaScript's safe whole numbers there alone;
+    reader and the package check refuse the same lists; a count beyond
+    JavaScript's safe whole numbers is refused there alone;
   - any error injecting a VALID declaration (id collision anywhere in the
     document, missing/ambiguous owner package, unsupported definition shape,
     no start successors, consumer ambiguity, zero consumers) → mount error.
@@ -41,6 +40,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -53,6 +53,13 @@ AUTHOR_PLACED_PURPOSE_PREFIX = "author-placed-context-resolution-for-"
 LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-"
 
 _SLOT_TOKEN = "__SLOT__"
+# The id goes into titles, step names and a request header, and into the template in place
+# of the token: with one "_" at most between letters and digits it never forms the token.
+_SLOT_ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*")
+_PACKAGE_NAME_RE = re.compile(r"@[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
+
+#: A file form: ``application/pdf``, or a whole family, ``image/*``. Lower case, no parameters.
+_FILE_FORM_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/(?:\*|[a-z0-9][a-z0-9!#$&^_.+-]*)")
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "context_subflow_template.json"
 
 # Tuples: a mode that is a list or an object is no member, where a set would raise.
@@ -143,9 +150,10 @@ def _assert_fully_rendered(value: Any) -> None:
 def _validate_slot_id(slot_id: Any) -> str:
     if not isinstance(slot_id, str) or not slot_id:
         raise ContextInjectionError("contextSlots entry has a missing/empty slotId")
-    if _SLOT_TOKEN in slot_id:
+    if not _SLOT_ID_RE.fullmatch(slot_id):
         raise ContextInjectionError(
-            f"slotId {slot_id!r} contains the reserved template token"
+            f"slotId {slot_id!r} must be letters and digits, start with a letter and "
+            "have single - or _ only between letters or digits"
         )
     return slot_id
 
@@ -234,13 +242,31 @@ def _is_integral_number(value: Any) -> bool:
     return isinstance(value, float) and value.is_integer()
 
 
+def _is_slot_entry(entry: Any) -> bool:
+    """One entry of acceptedArtifactExtensions: a package name, or an object with
+    a package (``artifact``), file forms (``mimeTypes``), or both."""
+    if isinstance(entry, str):
+        return _PACKAGE_NAME_RE.fullmatch(entry) is not None
+    if not isinstance(entry, dict) or not entry or set(entry) - {"artifact", "mimeTypes"}:
+        return False
+    if "artifact" in entry and not (
+        isinstance(entry["artifact"], str) and _PACKAGE_NAME_RE.fullmatch(entry["artifact"])
+    ):
+        return False
+    forms = entry.get("mimeTypes")
+    return "mimeTypes" not in entry or (
+        isinstance(forms, list)
+        and bool(forms)
+        and all(isinstance(form, str) and _FILE_FORM_RE.fullmatch(form) for form in forms)
+    )
+
+
 def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
     """Strictly validate a PRESENT contextSlots value.
 
     The same rules as packages/extensions/check/src/context-slots.mjs (tested
-    on one table), and two that only the loader has: how a slotId is spelled,
-    and none twice. Raises ContextInjectionError on ANY
-    malformation — a present declaration is executable input.
+    on one table). Raises ContextInjectionError on ANY malformation: a present
+    declaration is executable input.
     """
     if not isinstance(raw, list):
         raise ContextInjectionError(
@@ -262,14 +288,11 @@ def _validate_declared_slots(raw: Any, where: str) -> List[Dict[str, Any]]:
             raise ContextInjectionError(f"{loc}: duplicate slotId {slot_id!r}")
         seen.add(slot_id)
         exts = entry.get("acceptedArtifactExtensions")
-        if (
-            not isinstance(exts, list)
-            or not exts
-            or not all(isinstance(e, str) and e for e in exts)
-        ):
+        if not isinstance(exts, list) or not exts or not all(map(_is_slot_entry, exts)):
             raise ContextInjectionError(
                 f"{loc} ({slot_id!r}): acceptedArtifactExtensions must be a non-empty "
-                "array of non-empty strings"
+                "array; each entry is a package name such as @vendor/name, or an object with "
+                "artifact (such a name), mimeTypes (forms such as application/pdf or image/*), or both"
             )
         if entry.get("selectionMode") not in _SELECTION_MODES:
             raise ContextInjectionError(f"{loc}: invalid selectionMode")

@@ -60,7 +60,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readRunStepToolPolicy: async () => h.policy,
   // cinatra#3745: the one read that proves the source current and returns the
   // step's bound policy; it answers as the currency check above does.
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async (...args: unknown[]) => {
     if (!(await h.isRunExecutedSourceCurrent(...(args as [])))) throw new Error("step_tool_run_source_inactive");
     return h.policy;

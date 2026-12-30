@@ -10,12 +10,11 @@ queries used by the admin analytics screens and MCP primitives.
 
 - `createMetricsCostModule` — host module: registers capabilities, starts the subscriber.
 - `startUsageEventSubscriber` — subscribes to usage events and persists priced rows. A `service` event carries its own cost, which is stored as given.
-- `computeLlmCostUsd` — derive the USD cost of an LLM call from its usage. With `provider`, the price the provider's own connector states (`readPricing`) is read before the stored price list.
+- `computeLlmCostUsd` — derive the USD cost of an LLM call from its usage. With `provider`, the price the provider's own connector states (`readPricing`) is read before the stored price list, and a stored price of that provider before one found by the model name alone.
 - `insertUsageEvent` — write a priced usage event.
 - `readCostSummary`, `readCostByProvider`, `readCostByAgent`, `readCostBySkill` — cost rollups.
 - `readCostTimeSeries`, `readRecentEvents` — cost over time and recent activity.
 - `readTokenTimeSeries`, `readTokenByProvider` — token-usage queries.
-- `readSubscriptionCosts` / `writeSubscriptionCosts` — fixed subscription costs.
 - `readBudgetConfig` / `writeBudgetConfig` — budget alert configuration.
 - `readLegacyCosts`, `insertLegacyCostEntry`, `updateLegacyCostEntry`, `deleteLegacyCostEntry` — one-time fixed-cost entries.
 - `readModelPricing`, `upsertModelPricingRows`, `readModelPricingByModel`, `updateModelPricingRow` — model price table access.
@@ -23,7 +22,7 @@ queries used by the admin analytics screens and MCP primitives.
 - `readRecentTraces`, `readTracesByRunId` — OpenTelemetry span queries.
 - `PostgresSpanExporter`, `traces`, `db` — OTel span exporter, table symbol, and database handle.
 - `MetricsCostOverviewScreen`, `MetricsCostPricingScreen`, `MetricsTracesScreen` — analytics screens.
-- Types: `CostSummaryRow`, `CostByProviderRow`, `CostByAgentRow`, `CostBySkillRow`, `CostTimeSeriesRow`, `SubscriptionCosts`, `BudgetConfig`, `LegacyCostEntry`, `ModelPricingRow`, `LiteLlmSyncResult`, `TokenTimeSeriesRow`, `TokenByProviderRow`, `TraceSpanRow`.
+- Types: `CostSummaryRow`, `CostByProviderRow`, `CostByAgentRow`, `CostBySkillRow`, `CostTimeSeriesRow`, `BudgetConfig`, `LegacyCostEntry`, `ModelPricingRow`, `LiteLlmSyncResult`, `TokenTimeSeriesRow`, `TokenByProviderRow`, `TraceSpanRow`.
 
 ## Usage
 

@@ -394,7 +394,9 @@ export interface ExtensionTypeHandler {
     },
   ): Promise<void>;
   update(ref: PackageRef, actor: Actor): Promise<void>;
-  uninstall(ref: PackageRef, actor: Actor): Promise<void>;
+  /** `force`: a force delete, which has already deleted the runs. The caller still
+   *  has to clean up after them, so a step that is new here must not stop it. */
+  uninstall(ref: PackageRef, actor: Actor, options?: { force?: boolean }): Promise<void>;
   archive(ref: PackageRef, actor: Actor): Promise<void>;
   restore(ref: PackageRef, actor: Actor): Promise<void>;
   validate?(spec: unknown): Promise<ValidationResult>;

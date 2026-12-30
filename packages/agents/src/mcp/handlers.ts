@@ -124,7 +124,7 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { personWhoCalls, resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { withRunAccess } from "../run-access";
 import { runAuthorityRefusal } from "../org-write-run-seam";
 import { readReadableRuns } from "../readable-run-ids";
@@ -506,7 +506,8 @@ async function handleAgentBuilderCompile(
     // Best-effort: append external MCP tool names. Failures are logged and skipped
     // inside fetchExternalMcpToolNames — they never block compilation.
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    const externalToolNames = await fetchExternalMcpToolNames();
+    const person = personWhoCalls(request.actor);
+    const externalToolNames = person ? await fetchExternalMcpToolNames({ ...person, authSource: "mcp" }) : [];
     const toolNames = [...primitiveToolNames, ...externalToolNames];
     const result = await compileWorkflow(sourceNl, toolNames, {
       executionProvider: executionProvider ?? "wayflow",
@@ -2355,21 +2356,31 @@ async function handleAgentBuilderImport(
   const { zipBase64, name } = request.input;
   if (!zipBase64 || typeof zipBase64 !== "string") return { error: "zipBase64 is required." };
 
+  // What the common check finds is told and refuses nothing (cinatra#7018).
+  let check: import("../import-check").ImportCheck | undefined;
   try {
+    const { checkImportedArchive } = await import("../import-check");
+    check = await checkImportedArchive(zipBase64);
     // Delegate to importAgentTemplate with redirect: false (MCP handlers must not trigger Next.js redirects) and requireRuntimeMount: false
     // (cinatra#3493: this primitive RESTORES a draft and neither registers nor publishes anything, so it keeps its previous contract on an
     // instance with no agent runtime configured, while the screen’s supplied-install road requires the mount). The upsert-by-packageName path is handled inside importAgentTemplate.
+    // Because it writes no runtime files, it refuses an installed package (cinatra#7738).
     const { importAgentTemplate } = await import("../import-export-actions");
-    const result = await importAgentTemplate(zipBase64, name ?? undefined, { redirect: false, requireRuntimeMount: false });
+    const result = await importAgentTemplate(zipBase64, name ?? undefined, {
+      redirect: false,
+      requireRuntimeMount: false,
+      refuseInstalledPackage: true,
+    });
 
     return {
       templateId: result.templateId,
       upserted: result.upserted,
       detailPath: `/agents/builder/${result.templateId}`,
+      check,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { error: `Import failed: ${message}` };
+    return { error: `Import failed: ${message}`, ...(check && { check }) };
   }
 }
 
@@ -3011,8 +3022,10 @@ async function handleAgentBuilderGitWriteFiles(
   const packageJsonPath = join(agentRoot, "package.json");
   const skillMdPath = join(agentRoot, "skills", packageSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(agentRoot, { recursive: true });
+    // mkdir names the first folder it made, and nothing when the package was there.
+    isNewPackage = (await mkdir(agentRoot, { recursive: true })) !== undefined;
     // cinatra/ dir kept — oas.json (written by handleAgentBuilderGitWrite) needs it.
     await mkdir(join(agentRoot, "cinatra"), { recursive: true }); // INNER pkg dir (oas.json) — not vendor
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
@@ -3022,8 +3035,8 @@ async function handleAgentBuilderGitWriteFiles(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    // Best-effort cleanup so a failed write doesn't leave a partial directory behind.
-    await rm(agentRoot, { recursive: true, force: true }).catch(() => {});
+    // Best-effort cleanup of a new package. A package that existed before is never removed.
+    if (isNewPackage) await rm(agentRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4575,8 +4588,9 @@ async function handleArtifactSourceWrite(
   const packageJsonPath = join(pkgRoot, "package.json");
   const skillMdPath = join(pkgRoot, "skills", packageSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(pkgRoot, { recursive: true });
+    isNewPackage = (await mkdir(pkgRoot, { recursive: true })) !== undefined;
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
     if (typeof skillMd === "string" && skillMd.length > 0) {
       await mkdir(join(pkgRoot, "skills", packageSlug), { recursive: true });
@@ -4584,7 +4598,7 @@ async function handleArtifactSourceWrite(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
+    if (isNewPackage) await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4931,14 +4945,15 @@ async function handleSkillSourceWrite(
   const packageJsonPath = join(pkgRoot, "package.json");
   const skillMdPath = join(pkgRoot, "skills", skillSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(pkgRoot, { recursive: true });
+    isNewPackage = (await mkdir(pkgRoot, { recursive: true })) !== undefined;
     await mkdir(join(pkgRoot, "skills", skillSlug), { recursive: true });
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
     await writeFile(skillMdPath, skillMd, "utf8");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
+    if (isNewPackage) await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
