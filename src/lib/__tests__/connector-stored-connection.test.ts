@@ -400,6 +400,74 @@ describe("page, agent card, start and chat give one answer", () => {
     expect(await met()).toEqual(CONNECTED);
   });
 
+  it("their own that was taken away, an empty entry in the list, and one that is shared: the shared one counts", async () => {
+    save("a", "ada");
+    world.records = { mail: [null] };
+    save("b", "ben", { scope: "app", sharedWith: ["workspace"] });
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  /** Their own ("ada") and shared ones, each "saved" or "gone": taken away and still registered. */
+  function arrange(own: string[], shared: string[], { goneKey, entries, turned }: { goneKey: string; entries: unknown[]; turned: boolean }) {
+    Object.assign(world, { records: { mail: [], letters: [] }, identities: [], shared: {}, installs: [install(PKG, { connectionKeys: ["mail", "letters"] })] });
+    own.forEach((state, n) => save(`own-${n}-${state}`, "ada", { connectorKey: state === "gone" ? goneKey : "mail" }));
+    shared.forEach((state, n) => save(`shared-${n}-${state}`, `other-${n}`, { scope: "app", sharedWith: ["workspace"], connectorKey: state === "gone" ? goneKey : "mail" }));
+    if (turned) world.identities.reverse();
+    for (const [connectorKey, list] of Object.entries(world.records as Record<string, { connectionId: string }[]>)) {
+      const left = list.filter((record) => !record.connectionId.endsWith("gone"));
+      world.records![connectorKey] = turned ? [...left, ...entries] : [...entries, ...left];
+    }
+  }
+  // Those that were taken away stand under the key of the others, then under another one.
+  const PLACES = ["mail", "letters"].flatMap((goneKey) => [false, true].map((turned) => ({ goneKey, turned })));
+  const SEVERAL = { ...UNDECIDED, start: "several are shared", chat: true };
+  const GONE = { ...MISSING, chat: true };
+  it.each<[own: string[], shared: string[], answer: object]>([
+    [[], [], MISSING],
+    [[], ["saved"], CONNECTED],
+    [[], ["gone"], GONE],
+    [[], ["gone", "saved"], CONNECTED],
+    [[], ["gone", "gone"], GONE],
+    [[], ["saved", "saved"], SEVERAL],
+    [["saved"], [], CONNECTED],
+    [["saved"], ["saved"], CONNECTED],
+    [["saved"], ["gone"], CONNECTED],
+    [["saved"], ["saved", "saved"], CONNECTED],
+    [["gone"], [], GONE],
+    [["gone"], ["saved"], CONNECTED],
+    [["gone"], ["gone"], GONE],
+    [["gone"], ["gone", "saved"], CONNECTED],
+    [["gone"], ["saved", "saved"], SEVERAL],
+    [["gone", "saved"], [], CONNECTED],
+    [["gone", "saved"], ["saved"], CONNECTED],
+    [["gone", "saved"], ["saved", "saved"], CONNECTED],
+    [["gone", "gone"], [], GONE],
+    [["gone", "gone"], ["saved"], CONNECTED],
+    [["saved", "saved"], ["saved"], CONNECTED],
+  ])("their own %j beside shared ones %j, with and without an empty entry in the saved lists", async (own, shared, answer) => {
+    for (const place of PLACES) {
+      for (const entries of [[], [null]]) {
+        arrange(own, shared, { ...place, entries });
+        expect(await met(), JSON.stringify({ ...place, entries })).toEqual(answer);
+      }
+    }
+  });
+
+  // Such a record could be that of any of them, so none counts as gone.
+  it.each<[own: string[], shared: string[], answer: object]>([
+    [[], [], UNDECIDED],
+    [["gone"], ["saved"], { ...UNDECIDED, chat: true }],
+    [["saved"], ["gone"], CONNECTED],
+    [[], ["gone", "saved"], SEVERAL],
+  ])("their own %j beside shared ones %j, where a saved record names no connection", async (own, shared, answer) => {
+    for (const place of PLACES) {
+      for (const entry of [{}, { connectionId: "" }]) {
+        arrange(own, shared, { ...place, entries: [entry] });
+        expect(await met(), JSON.stringify({ ...place, entry })).toEqual(answer);
+      }
+    }
+  });
+
   it.each([["nobody", null], ["another person", person("ben")]])("is not known where the acting person is %s", async (_name, actor) => {
     save("a", "ada");
     world.actor = actor;

@@ -822,6 +822,14 @@ function savedListOf(records: Record<string, unknown> | undefined, connectorKey:
   return Array.isArray(saved) ? saved.filter((entry) => entry != null) : null;
 }
 
+/** Whether each entry names a connection, and none of them this one. An entry that names none could be its record. */
+function namesOnlyOthers(saved: readonly ({ connectionId?: unknown } | null)[], connectionId: string): boolean {
+  return saved.every((record) => {
+    const id = record?.connectionId;
+    return typeof id === "string" && id !== "" && id !== connectionId;
+  });
+}
+
 /**
  * Whether a connection left its registration behind: the list of the connector's records was read and does not hold it.
  * An external MCP server never has a saved record, so its registration is never one.
@@ -832,21 +840,21 @@ export function isLeftRegistration(
   connectionId: string,
 ): boolean {
   const saved = records && Object.hasOwn(records, connectorKey) ? records[connectorKey] : undefined;
-  if (connectorKey === "externalMcp" || !Array.isArray(saved)) return false;
-  return saved.every((record: { connectionId?: unknown } | null) => {
-    const id = record?.connectionId;
-    return typeof id === "string" && id !== "" && id !== connectionId;
-  });
+  return connectorKey !== "externalMcp" && Array.isArray(saved) && namesOnlyOthers(saved, connectionId);
 }
 
 /**
  * The rows without the registrations that were left behind, so that such a row does not stand beside a usable one.
- * When the records cannot be read, every row stays.
+ * When the records cannot be read, every row stays. An empty entry of the list is no record here: this only chooses
+ * among the rows and ends no registration.
  */
 export async function rowsNotLeftBehind(rows: readonly NangoConnectionIdentity[]): Promise<NangoConnectionIdentity[]> {
   if (rows.length < 2) return [...rows];
   const records = await readStoredConnectionRecords().catch(() => undefined);
-  return rows.filter((row) => !isLeftRegistration(records, row.connectorKey, row.connectionId));
+  return rows.filter((row) => {
+    const saved = row.connectorKey === "externalMcp" ? undefined : savedListOf(records, row.connectorKey);
+    return !saved || !namesOnlyOthers(saved, row.connectionId);
+  });
 }
 
 /**
