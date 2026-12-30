@@ -22,6 +22,7 @@ import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { markTriggerReleased } from "./trigger-gate";
 import { carryCoOwnersToScheduledRun } from "./run-co-owners-store";
+import { resolveEffectivePolicy } from "./auth-policy";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -330,11 +331,19 @@ export async function runAgentRunTriggerReleaseJob(
           throw new Error("the recurring tick's launch answered with a carrier that is not a run");
         }
         const newRun = launched.carrier.run;
-        await carryCoOwnersToScheduledRun({
-          scheduleRunId: sourceRun.id,
-          runId: newRun.id,
-          orgId: sourceRun.orgId,
-        });
+        try {
+          const policy = newRun.authPolicy ??
+            resolveEffectivePolicy(newRun, await readAgentTemplateById(newRun.templateId));
+          if (policy.allowRunSharing === true) {
+            await carryCoOwnersToScheduledRun({
+              scheduleRunId: sourceRun.id,
+              runId: newRun.id,
+              orgId: sourceRun.orgId,
+            });
+          }
+        } catch {
+          console.warn(`[trigger-release] Could not carry co-owners from run ${sourceRun.id} to run ${newRun.id}`);
+        }
         // Arm the new run as immediate so the gate opens at run-start.
         // We call createOrUpdateRunTrigger directly here (we are inside the worker
         // — no actor context). The setRunTriggerForActor service is for
