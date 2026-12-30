@@ -25,7 +25,7 @@ vi.mock("../src/db", () => ({
   db: { select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => state.rows }) }) }) }) },
 }));
 
-import { runLiteLlmSync } from "../src/litellm-sync";
+import { runPriceListSync } from "../src/price-list-sync";
 import { computeLlmCostUsd } from "../src/pricing";
 
 // red-first-pin: prices usage from the installed provider's list and follows its next update
@@ -36,7 +36,7 @@ it("prices usage from the installed provider's list and follows its next update"
     readPriceList.mockResolvedValue([{
       provider: "acme", model: usage.model, inputPerMillion, outputPerMillion: 9, cachedInputPerMillion: 0.15,
     }]);
-    await runLiteLlmSync();
+    await runPriceListSync();
     expect(state.rows).toEqual([expect.objectContaining({
       modelName: usage.model, source: "litellm", cacheReadPerMillion: "0.15000000",
     })]);

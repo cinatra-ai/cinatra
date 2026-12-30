@@ -24,7 +24,7 @@ vi.mock("../../../packages/metric-cost-api/src/store", () => ({
   },
 }));
 
-import { runLiteLlmSync } from "../../../packages/metric-cost-api/src/litellm-sync";
+import { runPriceListSync } from "../../../packages/metric-cost-api/src/price-list-sync";
 import { chooseModelPriceListProvider, getLlmProviderSurface, listLlmProviderSurfaces } from "@/lib/llm-provider-surfaces";
 import { __resetCapabilityRegistry, registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import {
@@ -190,7 +190,7 @@ describe("a default installation is still priced by the pinned connectors", () =
       const providers = resolveCapabilityProviders("model-price-list");
       expect(providers.map((p) => p.packageName)).toEqual([packageName]);
       expect(chooseModelPriceListProvider()).toBe(providers[0]!.impl);
-      await runLiteLlmSync();
+      await runPriceListSync();
       expect(download).toHaveBeenCalledTimes(1);
       expect(store.rows).toHaveLength(2);
       expect(store.rows).toEqual(expect.arrayContaining([

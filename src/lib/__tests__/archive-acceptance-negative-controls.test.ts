@@ -182,13 +182,13 @@ describe("row 6 negative control — the stripped job is refused by the DISPATCH
     // the unprotected path is `handler.handle(...)`, the last line of
     // dispatchRegisteredJob, reached here directly.
     const real: JobHandler = BACKGROUND_JOB_REGISTRY[
-      "litellm-pricing-sync" as keyof typeof BACKGROUND_JOB_REGISTRY
+      "model-price-list-sync" as keyof typeof BACKGROUND_JOB_REGISTRY
     ];
     expect(real.authority).toBeDefined(); // it IS classified in production.
 
     const handle = vi.fn(async () => {});
     const stripped: JobHandler = Object.assign({}, real, { authority: undefined, handle });
-    const job = { name: "litellm-pricing-sync", data: {}, id: "neg-ctrl-6" } as unknown as Job;
+    const job = { name: "model-price-list-sync", data: {}, id: "neg-ctrl-6" } as unknown as Job;
 
     // The unprotected path: the same stripped entry, dispatched without the
     // validator, runs its handler happily. Nothing about the mutation is

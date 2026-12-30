@@ -98,11 +98,11 @@ vi.mock("@/lib/background-jobs", async () => ({
   enqueueBackgroundJob: h.enqueue,
 }));
 
-import { BACKGROUND_JOB_NAMES, LITELLM_PRICING_SYNC_LOOP_JOB_ID } from "@/lib/background-jobs-names";
+import { BACKGROUND_JOB_NAMES, MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID } from "@/lib/background-jobs-names";
 import { BACKGROUND_JOB_REGISTRY } from "@/lib/background-jobs-registry";
 import { systemLoopPhases } from "@/lib/boot/phases/system-loops";
 import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
-import { runLiteLlmSync } from "../../../packages/metric-cost-api/src/litellm-sync";
+import { runPriceListSync } from "../../../packages/metric-cost-api/src/price-list-sync";
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 const MINUTE = 60_000;
@@ -130,18 +130,18 @@ const installProvider = () =>
 /** One boot: run the real seed phase and answer the job it enqueued, whole. */
 async function boot() {
   h.enqueue.mockClear();
-  const phase = systemLoopPhases().find((p) => p.name === "seed-litellm-pricing-sync");
+  const phase = systemLoopPhases().find((p) => p.name === "seed-model-price-list-sync");
   const reads = readPriceList.mock.calls.length;
   await phase!.run();
   expect(readPriceList).toHaveBeenCalledTimes(reads);
   expect(h.enqueue.mock.calls).toHaveLength(1);
   const [name, data, options] = h.enqueue.mock.calls[0]!;
-  expect([name, data]).toEqual([BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC, {}]);
+  expect([name, data]).toEqual([BACKGROUND_JOB_NAMES.MODEL_PRICE_LIST_SYNC, {}]);
   return options;
 }
 
 const jobDue = (delay: number) => ({
-  jobId: LITELLM_PRICING_SYNC_LOOP_JOB_ID,
+  jobId: MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID,
   delay,
   overwriteIfStale: true,
   skipWorker: true,
@@ -150,9 +150,9 @@ const jobDue = (delay: number) => ({
 
 async function runDueJob(delay: number) {
   const moveToDelayed = vi.fn<(timestamp: number, token?: string) => Promise<void>>(async () => {});
-  const job = { id: LITELLM_PRICING_SYNC_LOOP_JOB_ID, name: BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC, data: {}, token: "token-1", moveToDelayed };
+  const job = { id: MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID, name: BACKGROUND_JOB_NAMES.MODEL_PRICE_LIST_SYNC, data: {}, token: "token-1", moveToDelayed };
   await expect(
-    BACKGROUND_JOB_REGISTRY[BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC].handle(job as never, job.id),
+    BACKGROUND_JOB_REGISTRY[BACKGROUND_JOB_NAMES.MODEL_PRICE_LIST_SYNC].handle(job as never, job.id),
   ).rejects.toThrow(expect.objectContaining({ name: "DelayedError" }));
   expect(moveToDelayed).toHaveBeenCalledExactlyOnceWith(NOW + delay, "token-1");
 }
@@ -208,7 +208,7 @@ describe("the first read of the price list on a new instance", () => {
     expect(readPriceList).toHaveBeenCalledExactlyOnceWith();
     expect(h.table).toEqual([manualRow()]);
     expect([...h.values]).toEqual([]);
-    expect(await runLiteLlmSync()).toEqual({ inserted: 0, updated: 0, skipped: 0, errors: 0 });
+    expect(await runPriceListSync()).toEqual({ inserted: 0, updated: 0, skipped: 0, errors: 0 });
     expect(await boot()).toEqual(jobDue(MINUTE));
   });
 
@@ -216,7 +216,7 @@ describe("the first read of the price list on a new instance", () => {
     installProvider();
     readPriceList.mockResolvedValue([{ ...provided, inputPerMillion: 0, outputPerMillion: 0 }]);
     h.table = [storedRow()];
-    expect(await runLiteLlmSync()).toEqual({ inserted: 0, updated: 0, skipped: 0, errors: 0 });
+    expect(await runPriceListSync()).toEqual({ inserted: 0, updated: 0, skipped: 0, errors: 0 });
     expect(h.table).toEqual([storedRow()]);
     expect([...h.values]).toEqual([]);
     expect(await boot()).toEqual(jobDue(MINUTE));
@@ -226,7 +226,7 @@ describe("the first read of the price list on a new instance", () => {
     installProvider();
     readPriceList.mockResolvedValue([provided, { ...provided, model: "acme-new" }]);
     h.table = [manualRow()];
-    expect(await runLiteLlmSync()).toEqual({ inserted: 1, updated: 0, skipped: 0, errors: 0 });
+    expect(await runPriceListSync()).toEqual({ inserted: 1, updated: 0, skipped: 0, errors: 0 });
     expect(h.table).toEqual([
       manualRow(),
       { id: expect.any(String), provider: "acme", model_name: "acme-new", input: "2.00000000", output: "8.00000000", cache: null, source: "litellm" },
@@ -290,13 +290,13 @@ describe("the first read of the price list on a new instance", () => {
     h.writeValue.mockImplementation(() => {
       throw down;
     });
-    expect(await runLiteLlmSync()).toEqual({ inserted: 1, updated: 0, skipped: 0, errors: 0 });
+    expect(await runPriceListSync()).toEqual({ inserted: 1, updated: 0, skipped: 0, errors: 0 });
     expect(h.table).toEqual([
       { id: expect.any(String), provider: "acme", model_name: "acme-large", input: "2.00000000", output: "8.00000000", cache: null, source: "litellm" },
     ]);
     expect(h.writeValue).toHaveBeenCalledExactlyOnceWith(KEY, RECORD[0]![1]);
     expect(console.warn).toHaveBeenCalledExactlyOnceWith(
-      "[litellm-sync] The price list is stored, but that could not be recorded:",
+      "[price-list-sync] The price list is stored, but that could not be recorded:",
       down,
     );
   });

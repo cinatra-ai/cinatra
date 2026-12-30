@@ -50,10 +50,10 @@ export {
 } from "./store";
 export type { ModelPricingRow } from "./store";
 
-// --- LiteLLM sync ---
+// --- Price list sync ---
 export { hasStoredPriceList } from "./price-list-record";
-export { runLiteLlmSync, runLiteLlmPricingSyncJob } from "./litellm-sync";
-export type { LiteLlmSyncResult } from "./litellm-sync";
+export { runPriceListSync, runPriceListSyncJob } from "./price-list-sync";
+export type { PriceListSyncResult } from "./price-list-sync";
 
 // --- Token usage queries ---
 export {
