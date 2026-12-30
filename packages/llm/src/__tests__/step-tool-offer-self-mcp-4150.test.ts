@@ -134,19 +134,16 @@ beforeEach(() => {
 });
 
 describe("a declared step on an ordinary agent run (cinatra#4150)", () => {
-  // red-first-expect: AssertionError: expected undefined to deeply equal [ ObjectContaining{…} ]
   it("is offered exactly its declared tools from the product's own tool server", async () => {
     const tools = await offeredTools({ kind: "declared", tools: SITE_TOOLS });
     expect(tools).toEqual([self(SITE_TOOLS)]);
   });
 
-  // red-first-expect: AssertionError: expected undefined to deeply equal [ ObjectContaining{…} ]
   it("is not offered a declared name the product does not serve", async () => {
     const tools = await offeredTools({ kind: "declared", tools: [SITE_TOOLS[0]!, "not_served_tool"] });
     expect(tools).toEqual([self([SITE_TOOLS[0]!])]);
   });
 
-  // red-first-expect: AssertionError: expected [ { type: 'mcp', …(3) } ] to deeply equal ArrayContaining{…}
   it("keeps a declared tool of an outside server with that server", async () => {
     const tools = await offeredTools({ kind: "declared", tools: [SITE_TOOLS[0]!, "outside_lookup"] },
       { declaredToolboxIds: ["cinatra-mcp", "outside-toolbox"] });
@@ -165,12 +162,37 @@ describe("a declared step on an ordinary agent run (cinatra#4150)", () => {
     expect(await offeredTools({ kind: "declared", tools: [] })).toBeUndefined();
   });
 
-  // red-first-expect: AssertionError: expected [ { type: 'mcp', …(7) } ] to deeply equal [ ObjectContaining{…} ]
   it("an in-admin CMS editor run keeps its own narrower list: never a served tool outside it", async () => {
     const declared = [...SITE_TOOLS, "artifact_get", "drupal_node_update"];
     const tools = await offeredTools({ kind: "declared", tools: declared }, {}, true);
     // artifact_get is served but outside the editor list; drupal_node_update is on the list but not served.
     expect(tools).toEqual([self(["wordpress_site_tool_write", "wordpress_site_tools_list"])]);
     expect(IN_ADMIN_CMS_MCP_ALLOWED_TOOLS).toContain("drupal_node_update");
+  });
+});
+
+describe("the tools that core itself gives a step (cinatra#5957)", () => {
+  const own = (name: string, answer = "core") => ({
+    name,
+    description: "d",
+    parameters: { type: "object" as const },
+    execute: async () => answer,
+  });
+  const coreTools = { system: "What core tells the step.", tools: [own("made_up_read")] };
+
+  it.each([
+    ["no list", undefined, [self(null)]],
+    ["an empty list", { kind: "declared", tools: [] }, []],
+    ["a list of other tools", { kind: "declared", tools: SITE_TOOLS }, [self(SITE_TOOLS)]],
+  ])("reach a step with %s, beside what its list lets through", async (_name, policy, others) => {
+    expect(await offeredTools(policy, { coreTools })).toEqual([...others, coreTools.tools[0]]);
+    expect(h.calls[0]!.system).toBe("s\n\nWhat core tells the step.");
+  });
+
+  it("take the place of a function tool of the same name", async () => {
+    const tools = await offeredTools(undefined, { coreTools, declaredToolboxIds: [], extraTools: [own("made_up_read", "another"), own("made_up_other")] });
+    const named = (tools as ReturnType<typeof own>[]).filter((tool) => tool.name === "made_up_read");
+    expect(named).toEqual([coreTools.tools[0]]);
+    expect(tools).toHaveLength(2);
   });
 });

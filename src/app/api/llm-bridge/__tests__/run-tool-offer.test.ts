@@ -57,6 +57,11 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// cinatra#5957: this file has no database; nothing was picked as context for the runs here.
+vi.mock("@/lib/artifacts/run-context-selections-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readRunContextAnswers: () => [],
+}));
 // A made-up content-editor agent and its declared `consumes`, in the generated maps.
 const MADE_UP_EDITOR_PACKAGE = "@example/made-up-content-editor-agent";
 const MADE_UP_EDITOR_TOOL = "made_up_content_editor_tool";

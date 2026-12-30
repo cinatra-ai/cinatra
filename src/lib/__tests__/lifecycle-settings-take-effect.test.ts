@@ -170,20 +170,18 @@
  *       or the bare `contextSlotBindings` when that definition declares one slot.
  *       An input of that form that the definition's own data edge feeds (the
  *       author's wiring, which the loader leaves alone) is read too; one with
- *       neither behind it is fed by nothing and is not read. That answer carries refs
- *       only (`contextSlotBindings: [{ slotId, refs }]`, the finalize route), and
- *       no part of the model bridge reads them into the call; the step reads the
- *       content through core's MCP tool `artifact_representation_get`
- *       (src/lib/artifacts/mcp.ts). So the context reaches the step when the
- *       provider call is offered the run's MCP server with that tool, after the
- *       tool policy the model bridge applies to the step is applied by the real
- *       model orchestration (`runSkillAwareDeterministicLlmTask`, its last offer
- *       filter `restrictStepToolOffers`), on each provider way. That policy is
- *       read by the bridge's own reader `readTrustedOptionalStepToolLimit`
- *       (packages/agents/src/agent-run-serde.ts, cinatra#6459): a model step
- *       inside an optional step (`metadata.cinatra.optional`) keeps its own
- *       tool list (a missing or empty list: no tool); every other model step
- *       gets the default offer, whatever it lists.
+ *       neither behind it is fed by nothing and is not read. The bridge gives
+ *       every model step of the run the list of the picked items and the tool
+ *       that reads them (`contextItemsForModelStep`,
+ *       src/lib/artifacts/context-item-tool.ts, cinatra#5957), beside the
+ *       step's own tools. So the context reaches the step when the provider
+ *       call is offered that tool and the tool, called as the model calls it,
+ *       returns the CONTENT of the item. A tool that returns only data about
+ *       the file is a finding. The offer is read behind the real model
+ *       orchestration (`runSkillAwareDeterministicLlmTask`), on each provider
+ *       way, with the step's tool policy read by the bridge's own reader
+ *       `readTrustedOptionalStepToolLimit`
+ *       (packages/agents/src/agent-run-serde.ts, cinatra#6459).
  *
  * STAGE 3 LIMITS.
  *   - Only model steps are read; a consumer that is not a model step (a
@@ -192,8 +190,9 @@
  *     tool at all (src/app/api/llm-bridge/route.ts, `{ kind: "declared", tools:
  *     [] }`); that road is not read here.
  *   - The run's MCP server is the double of (a): it serves every name the step
- *     lists that the run serves, the read tool when the run serves it, and one
- *     action the list does not name.
+ *     lists that the run serves, and one action the list does not name.
+ *   - The reader of the items is a double here; the content, the rights and the
+ *     record are proven in src/lib/artifacts/__tests__/context-item-read*.test.ts.
  *
  * STAGE 4 reads (a) and (c) under the policy the model bridge applies today,
  * the one (f) reads; before it they read the step's list for every model step.
@@ -1078,8 +1077,20 @@ function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { fi
 }
 
 // --- (f) the bound context reaches the model step that consumes it -----------
-/** Core's MCP tool through which a model step reads the content of a bound context ref. */
-const CONTEXT_READ_TOOL = "artifact_representation_get";
+/** The tool through which a model step reads a picked item, and the content of the one item here. */
+const CONTEXT_READ_TOOL = "context_read";
+const PICKED_CONTENT = "The words inside the picked item.";
+vi.mock("@/lib/artifacts/context-item-read", () => ({
+  describePickedContextItems: async () => [{ item: "c1", title: "A picked item", type: "Note", mime: "text/markdown" }],
+  readPickedContextItem: async ({ item }: { item: string }) => ({ status: "text", item, text: PICKED_CONTENT, start: 0, end: 33, total: 33, next: null }),
+}));
+type CoreTools = { tools: LlmTool[]; system: string } | undefined;
+/** What the bridge gives a step; an older product has no such module. */
+const productContextTools = async (): Promise<CoreTools> => {
+  const file = "@/lib/artifacts/context-item-tool";
+  const product = (await import(/* @vite-ignore */ file).catch(() => null)) as { contextItemsForModelStep: (runId: string) => Promise<CoreTools> } | null;
+  return product?.contextItemsForModelStep("run");
+};
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 /** The loader's `_is_flow_definition`: an id, and a component map, a start node or a node list. */
@@ -1142,23 +1153,29 @@ function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[
   walk(flow, true);
   return [...steps].map(([id, slots]) => ({ id, slots: [...slots].sort() })).sort((a, b) => a.id.localeCompare(b.id));
 }
-/** Whether a recorded provider call is offered the run's MCP server with the context read tool. */
-const contextReadOffered = (call: GenerateInput): boolean =>
-  ((call.tools ?? []) as LlmTool[]).some(
-    (t) => t.type === "mcp" && Array.isArray((t as { allowedTools?: unknown }).allowedTools) && (t as { allowedTools: string[] }).allowedTools.includes(CONTEXT_READ_TOOL),
-  );
+/** Why the context does not reach the model with a recorded provider call, or null when it does. */
+async function contextGap(call: GenerateInput | undefined): Promise<string | null> {
+  const tool = ((call?.tools ?? []) as LlmTool[]).find((t) => "name" in t && t.name === CONTEXT_READ_TOOL) as
+    | { execute: (args: Record<string, unknown>) => Promise<unknown> }
+    | undefined;
+  if (!call || !tool) return `the step is not offered ${CONTEXT_READ_TOOL}`;
+  if (!JSON.stringify(await tool.execute({ item: "c1" })).includes(PICKED_CONTENT)) return `${CONTEXT_READ_TOOL} returns no content`;
+  if (!call.system?.includes("A picked item")) return "the step is not told which items were picked";
+  return call.system.includes(PICKED_CONTENT) ? "the content stands in the request before the step asks for it" : null;
+}
 
 /** Findings of (f) for one agent: each consuming model step and provider way on which the bound context cannot be read. */
-async function contextStepFindings(name: string, flow: unknown, served: Served): Promise<{ findings: string[]; steps: number }> {
+async function contextStepFindings(
+  name: string,
+  flow: unknown,
+  served: Served,
+  contextTools: () => Promise<CoreTools> = productContextTools,
+): Promise<{ findings: string[]; steps: number }> {
   const findings: string[] = [];
   const steps = contextConsumerSteps(flow);
   const source = JSON.stringify(flow);
   for (const { id: stepId, slots } of steps) {
     const what = `the context bound to ${slots.join(", ")}`;
-    if (!served(CONTEXT_READ_TOOL)) {
-      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run's server does not serve ${CONTEXT_READ_TOOL}, so ${what} does not reach the step`);
-      continue;
-    }
     let policy: ReturnType<typeof readTrustedOptionalStepToolLimit>;
     try {
       policy = readTrustedOptionalStepToolLimit(source, stepId);
@@ -1171,20 +1188,20 @@ async function contextStepFindings(name: string, flow: unknown, served: Served):
     for (const { provider, way } of WAYS) {
       captured = undefined;
       const injectedSkills = await injectedSetPromise();
+      const coreTools = await contextTools();
       await withActorContext(actor, () =>
         runSkillAwareDeterministicLlmTask({
           provider,
           system: "BASE",
           user: "u",
           injectedSkills,
-          extraTools: [mcpServer([...new Set([...listed, CONTEXT_READ_TOOL, UNLISTED_ACTION])])],
+          extraTools: [mcpServer([...new Set([...listed, UNLISTED_ACTION])])],
           stepToolPolicy: policy as never,
+          coreTools,
         } as never),
       );
-      const call = captured as GenerateInput | undefined;
-      if (!call || !contextReadOffered(call)) {
-        findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the step's tool limit leaves out ${CONTEXT_READ_TOOL}, so ${what} does not reach the step`);
-      }
+      const gap = await contextGap(captured as GenerateInput | undefined);
+      if (gap) findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way ${gap}, so ${what} does not reach the step`);
     }
   }
   return { findings, steps: steps.length };
@@ -1692,7 +1709,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     inputs: [{ title: "notesContextSlotBindings", type: "string" }],
   });
   /** What the run serves the made-up agent: core's read tool, a data tool and a publishing tool of a declared connector. */
-  const CONTEXT_SERVED = new Set([CONTEXT_READ_TOOL, "made_up_records_list", "made_up_post_publish"]);
+  const CONTEXT_SERVED = new Set(["made_up_records_list", "made_up_post_publish"]);
   /** The slot `notes` the made-up agent declares, asked of a person. */
   const NOTES_SLOT = { ...slotOf("notes", "@example/made-up-notes-artifact", "accumulate", 3), selectionMode: "interactive" };
 
@@ -1723,7 +1740,6 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   /** A consuming model step inside an optional step: the step itself declares `metadata.cinatra.optional`. */
   const optionalConsumerStep = (id: string, tools?: unknown) => asOptionalStep(consumerStep(id, tools));
 
-  // red-first-pin: (f) outside an optional step the bound context reaches a consuming step whatever it lists
   it("(f) outside an optional step the bound context reaches a consuming step whatever it lists", async () => {
     const flow = flowOf(
       [
@@ -1732,45 +1748,39 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
         consumerStep("empty-list", []),
         consumerStep("data-tools", ["made_up_records_list"]),
         consumerStep("publishing", ["made_up_post_publish"]),
-        consumerStep("lists-the-read-tool", [CONTEXT_READ_TOOL, "made_up_records_list"]),
+        consumerStep("two-tools", ["made_up_records_list", "made_up_post_publish"]),
       ],
       [NOTES_SLOT],
     );
-    expect(contextConsumerSteps(flow).map((s) => s.id)).toEqual(["data-tools", "empty-list", "lists-the-read-tool", "no-list", "publishing"]);
+    expect(contextConsumerSteps(flow).map((s) => s.id)).toEqual(["data-tools", "empty-list", "no-list", "publishing", "two-tools"]);
     const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
     expect(r.steps).toBe(5);
     expect(r.findings).toEqual([]);
   }, 60_000);
 
-  // red-first-pin: (f) inside an optional step a list without the read tool cancels the bound context and is a finding
-  it("(f) inside an optional step a list without the read tool cancels the bound context and is a finding", async () => {
+  it("(f) inside an optional step the bound context reaches a consuming step whatever it lists", async () => {
     const flow = flowOf(
       [
         optionalConsumerStep("optional-no-list"),
         optionalConsumerStep("optional-empty-list", []),
         optionalConsumerStep("optional-data-tools", ["made_up_records_list"]),
-        optionalConsumerStep("optional-lists-the-read-tool", [CONTEXT_READ_TOOL]),
       ],
       [NOTES_SLOT],
     );
     const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
-    expect(r.steps).toBe(4);
-    expect(r.findings).toEqual(
-      ["optional-data-tools", "optional-empty-list", "optional-no-list"].flatMap((step) =>
-        WAYS.map(
-          ({ way }) =>
-            `${MADE_UP}: ${FLOW_REL} ${step}: on the ${way} way the step's tool limit leaves out ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
-        ),
-      ),
-    );
+    expect(r.steps).toBe(3);
+    expect(r.findings).toEqual([]);
   }, 60_000);
 
-  // red-first-pin: (f) a run that does not serve the read tool cancels the bound context
-  it("(f) a run that does not serve the read tool cancels the bound context", async () => {
-    const unserved = await contextStepFindings(MADE_UP, flowOf([consumerStep("no-list")], [NOTES_SLOT]), () => false);
-    expect(unserved.findings).toEqual([
-      `${MADE_UP}: ${FLOW_REL} no-list: the run's server does not serve ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
-    ]);
+  it("(f) a tool that returns no content does not bring the context to the step", async () => {
+    const aboutTheFile = async (): Promise<CoreTools> => ({
+      system: "A picked item",
+      tools: [{ name: CONTEXT_READ_TOOL, description: "d", parameters: { type: "object" }, execute: async () => ({ item: "c1", mime: "text/markdown", sizeBytes: 33 }) }],
+    });
+    const r = await contextStepFindings(MADE_UP, flowOf([consumerStep("no-list")], [NOTES_SLOT]), () => false, aboutTheFile);
+    expect(r.findings).toEqual(
+      WAYS.map(({ way }) => `${MADE_UP}: ${FLOW_REL} no-list: on the ${way} way ${CONTEXT_READ_TOOL} returns no content, so the context bound to notes does not reach the step`),
+    );
   }, 60_000);
 });
 
@@ -1995,7 +2005,6 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     expect(findings).toEqual([]);
   });
 
-  // red-first-pin: (f) the context bound to a slot reaches every model step of every pinned agent that consumes it
   it("(f) the context bound to a slot reaches every model step of every pinned agent that consumes it", async () => {
     const findings: string[] = [];
     let steps = 0;

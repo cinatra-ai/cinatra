@@ -29,6 +29,11 @@ const { rows, offers, runFor } = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// cinatra#5957: this file has no table of picks; nothing was picked as context for the runs here.
+vi.mock("@/lib/artifacts/run-context-selections-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readRunContextAnswers: () => [],
+}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...(await importOriginal<object>()),
