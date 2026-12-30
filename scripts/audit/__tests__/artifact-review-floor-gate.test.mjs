@@ -97,6 +97,17 @@ test("the live host list names these 5 forms, and the filter drops none of them"
   assert.deepEqual([...readMimeAllowlist(live, src(CAPS_FILE))].sort(), LIVE_LIST);
 });
 
+test("the host list reads the same when it stands on one line", () => {
+  const live = src(CANONICAL_SOURCES.mimeAllowlist);
+  const start = live.indexOf("const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([");
+  const end = live.indexOf("]);", start);
+  assert.ok(start >= 0 && end > start);
+  const names = LIVE_LIST.map((form) => JSON.stringify(form)).join(", ");
+  const oneLine = `${live.slice(0, start)}const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([${names}${live.slice(end)}`;
+  assert.deepEqual(floorGate.readListedForms(oneLine), LIVE_LIST);
+  assert.deepEqual([...readMimeAllowlist(oneLine, src(CAPS_FILE))], LIVE_LIST);
+});
+
 test("a listed form without a byte cap, or able to run script, is not counted as served (cinatra#4847)", () => {
   const live = src(CANONICAL_SOURCES.mimeAllowlist);
   const doctored = live.replace('  "text/plain",\n', '  "text/plain",\n  "font/woff2",\n  "text/html",\n');

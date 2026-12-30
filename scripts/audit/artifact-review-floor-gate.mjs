@@ -168,7 +168,7 @@ export function isScriptCapableForm(mime) {
 /** Every form the host list names, served or not. */
 export function readListedForms(text) {
   const m = stripComments(text).match(
-    /const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set\(\[([\s\S]*?)\n\]\);/,
+    /const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set\(\[([\s\S]*?)\s*\]\);/,
   );
   if (!m) throw new InfraError("could not read PREVIEW_INLINE_MIME_ALLOWLIST");
   const body = m[1];
