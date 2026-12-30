@@ -28,6 +28,7 @@ vi.mock("@cinatra-ai/mcp-server/delegated-chat-admission", async (importOriginal
 vi.mock("@/lib/delegated-chat-admission-store", () => ({ loadDelegatedChatAdmissionSnapshot: async () => ({}) }));
 vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: async () => "member" }));
 
+import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { callHostPrimitive, readCallerBoundToolPlan, __resetHostSelfPrimitiveHandlers } from "@/lib/extension-self-mcp";
 import { _resetExtensionMcpForTests, listExtensionMcpTools, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
 import {
@@ -90,6 +91,29 @@ const throws = async () => {
   throw new Error("the site is down");
 };
 
+/** Installs `version` of the extension; `label` is what its registration's handler notes when it runs. */
+function installRecords(version: string, label: string) {
+  registerExtensionMcpTool(
+    "@acme/records",
+    {
+      name: OWN, outward: {},
+      handler: async () => {
+        hoisted.ran.push(label);
+        return hoisted.end();
+      },
+    } as never,
+    { resolvedVersion: version },
+  );
+  register(
+    OWN,
+    { kind: "extension-default", packageName: "@acme/records", version, registration: listExtensionMcpTools()[0] },
+    async () => {
+      hoisted.ran.push("captured");
+      return { structuredContent: { ok: true } };
+    },
+  );
+}
+
 beforeEach(() => {
   hoisted.ran.length = 0;
   hoisted.refused = false;
@@ -97,25 +121,7 @@ beforeEach(() => {
   hoisted.tools.clear();
   _resetExtensionMcpForTests();
   __resetHostSelfPrimitiveHandlers();
-  registerExtensionMcpTool(
-    "@acme/records",
-    {
-      name: OWN, outward: {},
-      handler: async () => {
-        hoisted.ran.push("registration");
-        return hoisted.end();
-      },
-    } as never,
-    { resolvedVersion: "1.0.0" },
-  );
-  register(
-    OWN,
-    { kind: "extension-default", packageName: "@acme/records", registration: listExtensionMcpTools()[0] },
-    async () => {
-      hoisted.ran.push("captured");
-      return { structuredContent: { ok: true } };
-    },
-  );
+  installRecords("1.0.0", "registration");
   register(HOST, { kind: "host", packageName: "@cinatra-ai/host" }, async () => {
     hoisted.ran.push("host");
     return hoisted.end();
@@ -154,6 +160,24 @@ describe.each(["session", "chat"] as const)("a confirmed %s call of an extension
     expect(end).toMatchObject({ status: "failed", failureCode: "error" });
     expect(hoisted.ran).toEqual([]);
   });
+
+  it.each([["the next version", "2.0.0"], ["a replacement at the same version", "1.0.0"]])(
+    "is told as not executed, with neither function run, when %s takes over between the check and the call",
+    async (_label, version) => {
+      const updatedAfterTheRead = (async (name: string) => {
+        const plan = await readCallerBoundToolPlan(name);
+        _resetExtensionMcpForTests();
+        installRecords(version, "replacement");
+        bumpActivationGeneration("hot-update", "@acme/records");
+        return plan;
+      }) as typeof readCallerBoundToolPlan;
+      const end = await confirm(OWN, surface, {
+        hostPrimitives: { callHostPrimitive, readCallerBoundToolPlan: updatedAfterTheRead },
+      });
+      expect(end).toMatchObject({ status: "failed", failureCode: "error" });
+      expect(hoisted.ran).toEqual([]);
+    },
+  );
 });
 
 it("leaves a call that nobody confirmed on the captured function (cinatra#6324)", async () => {

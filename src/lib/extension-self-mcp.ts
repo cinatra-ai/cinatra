@@ -273,7 +273,9 @@ export async function callHostPrimitive(
       "@/lib/connector-instance-pending-call-store"
     );
     const confirmed = outwardHoldReleaseAwaits(primitiveName);
-    const starts = () => markOutwardHoldReleaseStarted(primitiveName);
+    // What serves the call when that line is reached: the planned target, or the one a dispatch below is pinned to.
+    let runs = captured.planned.dispatchTarget;
+    const starts = () => markOutwardHoldReleaseStarted(primitiveName, runs);
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.
@@ -321,6 +323,7 @@ export async function callHostPrimitive(
       }
       const decision = evaluateDelegatedChatAdmission(identity, admissionSnapshot);
       chatTarget = identity.dispatchTarget;
+      runs = identity.dispatchTarget;
       chatSnapshot = admissionSnapshot;
       if (!decision.allowed) {
         throw new Error(
@@ -354,6 +357,7 @@ export async function callHostPrimitive(
         );
       }
       const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+      runs = pinned;
       handler = (pinnedInput: unknown) => dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, starts);
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
@@ -395,6 +399,7 @@ export async function callHostPrimitive(
           const pinned = outwardOwner;
           if (pinned && pinned.kind !== "host") {
             const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+            runs = pinned;
             handler = (pinnedInput: unknown) => dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, starts);
           }
         }

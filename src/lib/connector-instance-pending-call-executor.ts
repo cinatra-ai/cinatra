@@ -67,6 +67,7 @@ import {
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
+import type { PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
 import type { callHeldRunPrimitive, callHostPrimitive, readCallerBoundToolPlan, RunToolRegistration } from "@/lib/extension-self-mcp";
 import {
   verifyPendingCallDecisionToken,
@@ -169,7 +170,7 @@ export type PendingCallExecutorDeps = {
     surface: string;
     session: PendingCallDecisionSession;
     actor: ActorContext;
-  }) => Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null>;
+  }) => Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown; target?: PrimitiveDispatchTarget } | null>;
   invokeTool?: (input: {
     toolName: string;
     args: Record<string, unknown>;
@@ -695,7 +696,7 @@ async function executeConfirmedToolCall(
   const frame = { toolName: row.toolName, surface: row.surface, session, actor: ctx.actor };
   // cinatra#6324: the call may have run once the line that starts its tool's handler was reached; before it, nothing
   // ran. From there on, a call that does not end with a stored success is told as outcome unknown.
-  const release = { pendingCallId: row.id, toolName: row.toolName, args };
+  const release: Parameters<typeof runWithOutwardHoldRelease>[0] = { pendingCallId: row.id, toolName: row.toolName, args };
   let timedOut = false;
   const failureCode = () => (wasOutwardHoldReleaseStarted(release) ? OUTCOME_UNKNOWN : "error");
 
@@ -714,6 +715,8 @@ async function executeConfirmedToolCall(
       return failTerminal("tool_changed", true);
     }
 
+    // What was checked above is what may run; the dispatch refuses anything else (cinatra#6324).
+    release.checked = current.target;
     const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
       (result) => ({ ok: true as const, result }),
       (err: unknown) => ({ ok: false as const, err }),
@@ -806,12 +809,12 @@ async function inFrame<T>(input: HeldToolCallFrameInput, fn: () => Promise<T>): 
 async function readPlannedToolIdentity(
   host: HostPrimitives,
   input: HeldToolCallFrameInput & { toolName: string },
-): Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null> {
+): Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown; target: PrimitiveDispatchTarget } | null> {
   return inFrame(input, async () => {
     const plan = await host.readCallerBoundToolPlan(input.toolName);
     if (!plan) return null;
     const { kind, packageName, version, name } = plan.dispatchTarget;
-    return { owner: { kind, packageName, version, name }, declaredOutward: plan.declaredOutward };
+    return { owner: { kind, packageName, version, name }, declaredOutward: plan.declaredOutward, target: plan.dispatchTarget };
   });
 }
 
