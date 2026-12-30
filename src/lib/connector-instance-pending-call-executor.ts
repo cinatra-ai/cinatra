@@ -47,6 +47,8 @@ import { InvokerError } from "@/lib/connector-instance-mcp-transport";
 import {
   CONFIRMATION_POLICY_VERSION,
   computeOutwardTargetFingerprint,
+  registrationMarkOf,
+  pendingToolCallOwner,
   computeOutwardToolFingerprint,
   computeTargetFingerprint,
   computeToolFingerprint,
@@ -59,6 +61,7 @@ import {
   type PendingCallStatus,
   type PendingCallStoreDeps,
   runWithOutwardHoldRelease,
+  wasOutwardHoldReleaseRefused,
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
@@ -160,7 +163,7 @@ export type PendingCallExecutorDeps = {
     surface: string;
     session: PendingCallDecisionSession;
     actor: ActorContext;
-  }) => Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null>;
+  }) => Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown; generation?: number } | null>;
   invokeTool?: (input: {
     toolName: string;
     args: Record<string, unknown>;
@@ -668,7 +671,10 @@ async function executeConfirmedToolCall(
   try {
     const current = await readToolIdentity(frame);
     if (!current) return failTerminal("tool_not_found", true);
-    if (computeOutwardTargetFingerprint(current.owner) !== row.targetFingerprint) {
+    if (
+      computeOutwardTargetFingerprint(current.owner) !== row.targetFingerprint ||
+      registrationMarkOf(current.owner) !== (row.registrationMark ?? null)
+    ) {
       return failTerminal("target_changed", true);
     }
     if (
@@ -680,9 +686,27 @@ async function executeConfirmedToolCall(
       return failTerminal("tool_changed", true);
     }
 
-    const settled = runWithOutwardHoldRelease({ pendingCallId: row.id, toolName: row.toolName, args }, () =>
-      invokeTool({ ...frame, args }),
-    ).then(
+    // The release is bound to the registration parked and checked here (the
+    // park's fingerprints and the generation of the map just read): if the
+    // activation changes before the run, the run reads another registration
+    // and the boundary refuses it, so the replacement never runs under this
+    // confirmation.
+    const release = {
+      pendingCallId: row.id,
+      toolName: row.toolName,
+      args,
+      toolFingerprint: row.toolFingerprint,
+      targetFingerprint: row.targetFingerprint,
+      generation: current.generation ?? null,
+    };
+    // What the record says of a run that was thrown out of: a refusal of the
+    // boundary (the registration changed after the check above; nothing ran),
+    // else the error of the run.
+    const thrown = () =>
+      wasOutwardHoldReleaseRefused(release)
+        ? { failureCode: "tool_changed", toctou: true }
+        : { failureCode: "error", toctou: false };
+    const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
       (result) => ({ ok: true as const, result }),
       (err: unknown) => ({ ok: false as const, err }),
     );
@@ -702,14 +726,14 @@ async function executeConfirmedToolCall(
         try {
           await (outcome.ok
             ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
-            : record("failed", { failureCode: "error" }));
+            : record("failed", thrown()));
         } catch (lateErr) {
           console.error("[pending-call-executor] late tool outcome record failed", lateErr);
         }
       });
       return interrupted;
     }
-    if (!raced.ok) return failTerminal("error", false);
+    if (!raced.ok) return failTerminal(thrown().failureCode, thrown().toctou);
     const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
     if (recorded) return decidedFromRow(recorded, false);
     const now = await d.readRow(row.id, d.storeDeps);
@@ -772,12 +796,12 @@ async function inFrame<T>(input: HeldToolCallFrameInput, fn: () => Promise<T>): 
 async function readPlannedToolIdentity(
   host: HostPrimitives,
   input: HeldToolCallFrameInput & { toolName: string },
-): Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null> {
+): Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown; generation: number } | null> {
   return inFrame(input, async () => {
     const plan = await host.readCallerBoundToolPlan(input.toolName);
     if (!plan) return null;
-    const { kind, packageName, version, name } = plan.dispatchTarget;
-    return { owner: { kind, packageName, version, name }, declaredOutward: plan.declaredOutward };
+    const owner = pendingToolCallOwner(plan.dispatchTarget, input.toolName);
+    return { owner, declaredOutward: plan.declaredOutward, generation: plan.generation };
   });
 }
 

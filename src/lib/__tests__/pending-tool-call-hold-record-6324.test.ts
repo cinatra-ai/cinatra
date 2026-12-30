@@ -26,16 +26,21 @@ const hostPrimitives = {
 
 import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema";
 import {
+  registrationMarkOf,
   ARGS_MAX_BYTES,
   computeArgsDigest,
   computeOutwardTargetFingerprint,
   computeOutwardToolFingerprint,
   parkPendingToolCall,
+  pendingToolCallOwner,
   readPendingCall,
+  redactArgsPreview,
   runWithOutwardHoldRelease,
   takeOutwardHoldRelease,
+  wasOutwardHoldReleaseRefused,
   type ConnectorInstancePendingCallRecord,
   type PendingCallStoreQuery,
+  type PendingCallTransaction,
 } from "@/lib/connector-instance-pending-call-store";
 import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
 
@@ -59,6 +64,13 @@ describe("the hold record schema", () => {
       `ALTER TABLE "cinatra"."connector_instance_pending_call" ADD COLUMN IF NOT EXISTS call_kind text`,
     );
     expect(ddl.join("\n")).not.toMatch(/call_kind[^,)]*(NOT NULL|CHECK|DEFAULT)/);
+  });
+
+  it("adds the mark of a held call's registry entry as a nullable column", () => {
+    const ddl = connectorInstancePendingCallSchemaQueries("cinatra").map((q) => q.text.replace(/\s+/g, " ").trim());
+    expect(ddl).toContain(
+      `ALTER TABLE "cinatra"."connector_instance_pending_call" ADD COLUMN IF NOT EXISTS registration_mark text`,
+    );
   });
 
   it("adds the five run columns as nullable columns with no database check (cinatra#6468)", () => {
@@ -144,18 +156,285 @@ describe("parkPendingToolCall", () => {
   });
 });
 
+// The preview of a parked call is kept when the call is over, and is what the person is shown.
+describe("the preview of a call", () => {
+  it.each([
+    "password", "smtpPass", "pwd", "db_pwd", "privateKey", "private-key", "accessKey", "access_key_id",
+    "secretKey", "signingKey", "clientKey", "apiKey", "API key", "passphrase", "credential", "idToken",
+    "Authorization", "bearer", "jwt",
+  ])("hides the value of the field %s", (name) => {
+    const preview = redactArgsPreview({ to: "a@example.com", nested: [{ [name]: "value-1" }] });
+    expect(preview).not.toContain("value-1");
+    expect(preview).toContain("[redacted]");
+    expect(preview).toContain("a@example.com");
+  });
+
+  it("keeps ordinary fields, so the person can read what they confirm", () => {
+    const args = { rootPath: "/blog", sessionTitle: "Keynote", cookieNotice: "We use cookies", monkey: "see" };
+    expect(JSON.parse(redactArgsPreview(args))).toEqual(args);
+  });
+});
+
+// A load with no verified install: the row of a held chat call keeps the mark
+// of the registry entry it was held against, so nothing can be thrown away.
+describe("the mark of an unverified load's registry entry", () => {
+  /** The mark one park writes into its row. */
+  async function parkedMark(owner: Record<string, unknown>): Promise<unknown> {
+    let written: readonly unknown[] = [];
+    const query = (async (text: string, values?: readonly unknown[]) => {
+      if (text.includes("count(*)")) return [{ n: 0 }];
+      if (!text.trimStart().startsWith("INSERT")) return [];
+      expect(text).toContain("registration_mark");
+      written = values ?? [];
+      return [{ id: values?.[0], expires_at: "2026-12-18T12:15:00.000Z" }];
+    }) as unknown as PendingCallStoreQuery;
+    const parked = await parkPendingToolCall(
+      { toolName: "mail_send", args: ARGS, owner: owner as never, declaredOutward: OUTWARD, surface: "chat", userId: "u1", orgId: "org1" },
+      { query, audit: vi.fn() },
+    );
+    expect(parked.outcome).toBe("parked");
+    return written.at(-1);
+  }
+
+  it("is the same for one entry, another for another, and stays after many parks", async () => {
+    const entry = {};
+    const first = await parkedMark({ ...OWNER, registration: entry });
+    expect(typeof first).toBe("string");
+    for (let i = 0; i < 1001; i++) await parkedMark({ ...OWNER, registration: {} });
+    expect(await parkedMark({ ...OWNER, registration: entry })).toBe(first);
+    expect(await parkedMark({ ...OWNER, registration: {} })).not.toBe(first);
+  });
+
+  /** The chat call rows, answering the park's statements by the columns each one names. */
+  function cardTable() {
+    const rows: Array<Record<string, unknown>> = [];
+    const matching = (text: string, values: readonly unknown[]) => {
+      const where = text.slice(text.indexOf("WHERE"));
+      const equals = [...where.matchAll(/(\w+) = \$(\d+)/g)];
+      const kind = /call_kind = '(\w+)'/.exec(where)?.[1];
+      const differs = /\(([\w, ]+)\)\s+IS DISTINCT FROM\s+\(([^)]+)\)/.exec(where);
+      const columns = differs?.[1].split(",").map((column) => column.trim()) ?? [];
+      const others = differs?.[2].split(",").map((param) => values[Number(/\$(\d+)/.exec(param)![1]) - 1]) ?? [];
+      return rows.filter((row) =>
+        row.status === "pending" &&
+        !where.includes("expires_at <= now()") &&
+        (kind === undefined || row.call_kind === kind) &&
+        equals.every(([, column, n]) => row[column] === values[Number(n) - 1]) &&
+        (!differs || columns.some((column, i) => row[column] !== others[i])));
+    };
+    const query = (async (text: string, values: readonly unknown[] = []) => {
+      if (text.includes("count(*)")) return [{ n: 0 }];
+      if (text.trimStart().startsWith("INSERT")) {
+        const columns = text.slice(text.indexOf("(") + 1, text.indexOf(")")).split(",").map((column) => column.trim());
+        const row: Record<string, unknown> = Object.fromEntries(columns.slice(0, 19).map((column, i) => [column, values[i]]));
+        rows.push({ ...row, status: "pending", call_kind: values[20], registration_mark: values[21] });
+        return [{ id: values[0], expires_at: "2026-12-18T12:15:00.000Z" }];
+      }
+      if (text.trimStart().startsWith("UPDATE")) {
+        const hit = matching(text, values);
+        for (const row of hit) row.status = "expired";
+        return hit.map((row) => ({ id: row.id, connector_key: row.connector_key, instance_id: row.instance_id, status: "expired", failure_code: null }));
+      }
+      if (text.trimStart().startsWith("SELECT id, expires_at")) {
+        return matching(text, values).map((row) => ({ id: row.id, expires_at: "2026-12-18T12:15:00.000Z" }));
+      }
+      return [];
+    }) as unknown as PendingCallStoreQuery;
+    const park = async (call: { owner?: Record<string, unknown>; args?: Record<string, unknown>; userId?: string; toolName?: string } = {}) => {
+      const parked = await parkPendingToolCall(
+        { toolName: call.toolName ?? "mail_send", args: call.args ?? ARGS, owner: { ...OWNER, registration: entry, ...call.owner } as never,
+          declaredOutward: OUTWARD, surface: "chat", userId: call.userId ?? "u1", orgId: "org1" },
+        transaction ? { query, transaction, audit: vi.fn() } : { query, audit: vi.fn() },
+      );
+      if (parked.outcome !== "parked") throw new Error(parked.outcome);
+      return parked;
+    };
+    const entry = {};
+    const statusOf = (id: string) => rows.find((row) => row.id === id)?.status;
+    // Transactions that run beside each other: every statement yields first, and an advisory lock is one owner per
+    // key until its transaction ends, as the database grants it.
+    const locks = new Map<string, Promise<void>>();
+    let transaction: PendingCallTransaction | undefined;
+    const concurrent = () => {
+      transaction = async (fn) => {
+        const releases: Array<() => void> = [];
+        const tx = (async (text: string, values: readonly unknown[] = []) => {
+          await new Promise((resolve) => setImmediate(resolve));
+          if (!text.includes("pg_advisory_xact_lock")) return query(text, values);
+          const key = `${text}${JSON.stringify(values)}`;
+          const before = locks.get(key) ?? Promise.resolve();
+          let release!: () => void;
+          locks.set(key, before.then(() => new Promise<void>((resolve) => { release = resolve; })));
+          await before;
+          await Promise.resolve();
+          releases.push(() => release());
+          return [];
+        }) as PendingCallStoreQuery;
+        try {
+          return await fn(tx);
+        } finally {
+          for (const release of releases.reverse()) release();
+        }
+      };
+    };
+    return { rows, park, statusOf, concurrent };
+  }
+
+  it.each([
+    ["a newer version", { version: "9.0.0" }],
+    ["another kind of owner", { kind: "extension-versioned" }],
+    ["another package", { packageName: "@acme/other" }],
+  ])("expires the card of the same call once it is made against %s", async (_label, owner) => {
+    const { park, statusOf } = cardTable();
+    const old = await park();
+    const renewed = await park({ owner });
+    expect(renewed).toMatchObject({ reused: false });
+    expect(statusOf(old.id)).toBe("expired");
+    expect(statusOf(renewed.id)).toBe("pending");
+  });
+
+  // cinatra#6324: the same call made at the same moment against two registrations. The one that comes second has to
+  // see the first one's card, whatever owner or version each of them names.
+  it.each([
+    ["two versions", { version: "9.0.0" }],
+    ["two packages", { packageName: "@acme/other" }],
+  ])("leaves one pending card when the same call is parked against %s at once", async (_label, owner) => {
+    const { rows, park, concurrent } = cardTable();
+    concurrent();
+    const [first, second] = await Promise.all([park(), park({ owner })]);
+    expect(first.id).not.toBe(second.id);
+    expect(rows.filter((row) => row.status === "pending")).toHaveLength(1);
+  });
+
+  it("parks different calls beside each other without one waiting for the other for good", async () => {
+    const { rows, park, concurrent } = cardTable();
+    concurrent();
+    await Promise.all([
+      park(),
+      park({ args: { to: "c@example.com", body: "hi" } }),
+      park({ owner: { version: "9.0.0" } }),
+      park({ args: { to: "c@example.com", body: "hi" }, owner: { version: "9.0.0" } }),
+    ]);
+    expect(rows.filter((row) => row.status === "pending")).toHaveLength(2);
+  });
+
+  it("leaves every other card pending", async () => {
+    const { rows, park, statusOf } = cardTable();
+    const old = await park();
+    // A connector instance's own card is that instance's call, whatever its tool is named.
+    const instance = { ...rows[0], id: "cipc_instance", call_kind: "connector_instance", connector_key: "wordpress", instance_id: "site-1" };
+    rows.push(instance);
+    const others = [
+      await park({ args: { to: "c@example.com", body: "hi" } }),
+      await park({ userId: "u2" }),
+      await park({ toolName: "mail_draft" }),
+    ];
+    expect(await park()).toMatchObject({ id: old.id, reused: true });
+    await park({ owner: { version: "9.0.0" } });
+    expect(statusOf("cipc_instance")).toBe("pending");
+    for (const other of others) expect(statusOf(other.id)).toBe("pending");
+    expect(statusOf(old.id)).toBe("expired");
+  });
+
+  it("does not reuse a pending row that another registration made", async () => {
+    // One dedup key's rows, answered as the database answers the park's statements.
+    const rows: Array<{ id: unknown; made: unknown[]; status: string }> = [];
+    const query = (async (text: string, values: readonly unknown[] = []) => {
+      const live = rows.filter((r) => r.status === "pending");
+      if (text.includes("count(*)")) return [{ n: live.length }];
+      if (text.includes("IS DISTINCT FROM")) {
+        const stale = live.filter((r) => r.made.some((value, i) => value !== values[8 + i]));
+        for (const r of stale) r.status = "expired";
+        return stale.map((r) => ({ id: r.id, connector_key: "k", instance_id: "i", status: "expired", failure_code: null }));
+      }
+      if (text.trimStart().startsWith("SELECT id, expires_at")) {
+        return live.map((r) => ({ id: r.id, expires_at: "2026-12-18T12:15:00.000Z" }));
+      }
+      if (!text.trimStart().startsWith("INSERT")) return [];
+      rows.push({ id: values[0], made: [values[9], values[10], values[21]], status: "pending" });
+      return [{ id: values[0], expires_at: "2026-12-18T12:15:00.000Z" }];
+    }) as unknown as PendingCallStoreQuery;
+    const park = async (owner: Record<string, unknown>) => {
+      const parked = await parkPendingToolCall(
+        { toolName: "mail_send", args: ARGS, owner: owner as never, declaredOutward: OUTWARD, surface: "chat", userId: "u1", orgId: "org1" },
+        { query, audit: vi.fn() },
+      );
+      if (parked.outcome !== "parked") throw new Error(parked.outcome);
+      return parked;
+    };
+
+    const entry = {};
+    const first = await park({ ...OWNER, registration: entry });
+    expect(await park({ ...OWNER, registration: entry })).toMatchObject({ id: first.id, reused: true });
+    // A replaced handler, or the same entry after a restart: a new record.
+    const replaced = await park({ ...OWNER, registration: {} });
+    expect(replaced).toMatchObject({ reused: false });
+    expect(replaced.id).not.toBe(first.id);
+    // Another install of the same version: a new record.
+    const installed = await park({ ...OWNER, installId: "i1", digest: "d1", registration: {} });
+    expect(installed).toMatchObject({ reused: false });
+    expect(await park({ ...OWNER, installId: "i2", digest: "d1", registration: {} })).toMatchObject({ reused: false });
+    expect(rows.filter((r) => r.status === "pending")).toHaveLength(1);
+  });
+
+  it("is none for a verified install and for an owner without a registry entry", async () => {
+    expect(await parkedMark(OWNER)).toBeNull();
+    expect(await parkedMark({ ...OWNER, installId: "i1", digest: "d1", registration: {} })).toBeNull();
+  });
+});
+
 describe("the single-use release", () => {
+  const REGISTRATION = { owner: OWNER, declaredOutward: OUTWARD, generation: 3 };
+  const RELEASE = {
+    pendingCallId: "cipc_1",
+    toolName: "mail_send",
+    args: ARGS,
+    toolFingerprint: computeOutwardToolFingerprint({ name: "mail_send", declaredOutward: OUTWARD }),
+    targetFingerprint: computeOutwardTargetFingerprint(OWNER),
+    generation: 3,
+  };
+
   it("lets exactly the released call through, once", async () => {
-    await runWithOutwardHoldRelease({ pendingCallId: "cipc_1", toolName: "mail_send", args: ARGS }, async () => {
-      expect(takeOutwardHoldRelease("mail_send", { to: "b@example.com", body: "hi" })).toBeNull();
-      expect(takeOutwardHoldRelease("other_tool", ARGS)).toBeNull();
-      expect(takeOutwardHoldRelease("mail_send", { body: "hi", to: "a@example.com" })).toBe("cipc_1");
-      expect(takeOutwardHoldRelease("mail_send", ARGS)).toBeNull();
+    await runWithOutwardHoldRelease(RELEASE, async () => {
+      expect(takeOutwardHoldRelease("mail_send", { to: "b@example.com", body: "hi" }, REGISTRATION)).toEqual({ kind: "none" });
+      expect(takeOutwardHoldRelease("other_tool", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+      expect(takeOutwardHoldRelease("mail_send", { body: "hi", to: "a@example.com" }, REGISTRATION))
+        .toEqual({ kind: "released", pendingCallId: "cipc_1" });
+      expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
     });
   });
 
   it("releases nothing outside its scope", () => {
-    expect(takeOutwardHoldRelease("mail_send", ARGS)).toBeNull();
+    expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+  });
+
+  // cinatra#6324 review finding 1: the release is bound to the registration.
+  it.each([
+    ["another owner version", { ...REGISTRATION, owner: { ...OWNER, version: "2.0.0" } }],
+    ["another declaration", { ...REGISTRATION, declaredOutward: { subject: "recipient" } }],
+    ["no declaration", { ...REGISTRATION, declaredOutward: null }],
+    ["no owner", { ...REGISTRATION, owner: null }],
+    ["another generation", { ...REGISTRATION, generation: 4 }],
+  ])("refuses the released call on %s and uses the release up", async (_label, registration) => {
+    const release = { ...RELEASE };
+    await runWithOutwardHoldRelease(release, async () => {
+      expect(takeOutwardHoldRelease("mail_send", ARGS, registration)).toEqual({ kind: "registration_changed", pendingCallId: "cipc_1" });
+      expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+    });
+    expect(wasOutwardHoldReleaseRefused(release)).toBe(true);
+  });
+
+  it.each([
+    ["no arguments", {}],
+    ["other arguments", { to: "b@example.com", body: "hi" }],
+    ["arguments that are no record", null],
+  ])("refuses a call of the released tool on another registration with %s", async (_label, args) => {
+    const release = { ...RELEASE };
+    await runWithOutwardHoldRelease(release, async () => {
+      expect(takeOutwardHoldRelease("mail_send", args, { ...REGISTRATION, declaredOutward: null }))
+        .toEqual({ kind: "registration_changed", pendingCallId: "cipc_1" });
+    });
+    expect(wasOutwardHoldReleaseRefused(release)).toBe(true);
   });
 });
 
@@ -175,9 +454,13 @@ describe("decidePendingCall on a parked tool call", () => {
 
   function makeDeps(overrides: Partial<PendingCallExecutorDeps> = {}) {
     const taken: Array<string | null> = [];
+    const take = (input: { toolName: string; args: Record<string, unknown> }) => {
+      const result = takeOutwardHoldRelease(input.toolName, input.args, { owner: OWNER, declaredOutward: OUTWARD });
+      return result.kind === "released" ? result.pendingCallId : null;
+    };
     const invokeTool = vi.fn<NonNullable<PendingCallExecutorDeps["invokeTool"]>>(async (input) => {
-      taken.push(takeOutwardHoldRelease(input.toolName, input.args));
-      taken.push(takeOutwardHoldRelease(input.toolName, input.args));
+      taken.push(take(input));
+      taken.push(take(input));
       return { sent: true };
     });
     const deps: PendingCallExecutorDeps = {
@@ -201,6 +484,59 @@ describe("decidePendingCall on a parked tool call", () => {
 
   const decide = (action: "confirm" | "deny" | "cancel", deps: PendingCallExecutorDeps) =>
     decidePendingCall({ pendingCallId: "cipc_t1", action, token: "t", session: SESSION, actor: ACTOR }, deps);
+
+  // A dev or legacy load has no verified install to store: the row keeps the
+  // mark of the registry entry it was held against.
+  it("runs a call only on the registry entry whose mark the row keeps", async () => {
+    const parkedAgainst = {};
+    const replacement = {};
+    let mark: string | null = null;
+    const query = vi.fn(async (text: string, values?: readonly unknown[]) => {
+      if (text.includes("count(*)")) return [{ n: 0 }];
+      if (!text.trimStart().startsWith("INSERT")) return [];
+      mark = values!.at(-1) as string;
+      return [{ id: "cipc_t9", expires_at: "2026-12-18T12:15:00.000Z" }];
+    }) as unknown as PendingCallStoreQuery;
+    await parkPendingToolCall(
+      {
+        toolName: "mail_send", args: ARGS, owner: { ...OWNER, registration: parkedAgainst },
+        declaredOutward: OUTWARD, surface: "chat", userId: "u1", orgId: "org1",
+      },
+      { query, audit: vi.fn() },
+    );
+    const confirmOn = async (registration: object, registrationMark: string | null = mark) => {
+      const { deps, invokeTool } = makeDeps({
+        verifyToken: vi.fn(() => ({ pendingCallId: "cipc_t9", userId: "u1", orgId: "org1", sessionId: "s1", act: "confirm", jti: "j" })) as never,
+        readPendingCall: vi.fn(async () => toolRow({ id: "cipc_t9", registrationMark })),
+        consumePendingCall: vi.fn(async () => toolRow({ id: "cipc_t9", status: "executing", decidedBy: "u1", registrationMark })),
+        readToolIdentity: vi.fn(async () => ({ owner: { ...OWNER, registration }, declaredOutward: OUTWARD })),
+      });
+      await decidePendingCall({ pendingCallId: "cipc_t9", action: "confirm", token: "t", session: SESSION, actor: ACTOR }, deps);
+      return { invokeTool, recorded: deps.recordOutcome };
+    };
+
+    const replaced = await confirmOn(replacement);
+    expect(replaced.invokeTool).not.toHaveBeenCalled();
+    expect(replaced.recorded).toHaveBeenCalledWith(
+      "cipc_t9", expect.objectContaining({ status: "failed", failureCode: "target_changed" }), undefined,
+    );
+    // A row without the mark binds no entry of this load.
+    const unbound = await confirmOn(parkedAgainst, null);
+    expect(unbound.invokeTool).not.toHaveBeenCalled();
+    expect(unbound.recorded).toHaveBeenCalledWith(
+      "cipc_t9", expect.objectContaining({ failureCode: "target_changed" }), undefined,
+    );
+    expect((await confirmOn(parkedAgainst)).invokeTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("builds the owner from a dispatch target with the verified install and the registry entry", () => {
+    const registration = {};
+    const target = { kind: "extension-default", packageName: "@acme/mail-agent", version: "1.2.0" };
+    expect(
+      pendingToolCallOwner({ ...target, loadedIdentity: { installId: "i1", digest: "d1", generation: 3 }, registration }, "mail_send"),
+    ).toEqual({ ...target, name: "mail_send", installId: "i1", digest: "d1", registration });
+    expect(pendingToolCallOwner(target, "mail_send")).toEqual({ ...target, name: "mail_send" });
+  });
 
   it("runs the parked arguments once, under a release that is used up by the first call", async () => {
     const { deps, invokeTool, taken } = makeDeps();
@@ -349,5 +685,32 @@ describe("decidePendingCall on a parked tool call", () => {
     });
     expect(await decide("confirm", deps)).toMatchObject({ outcome: "decided", alreadyDecided: true });
     expect(invokeTool).not.toHaveBeenCalled();
+  });
+});
+
+// Last in the file: it loads the store anew, which other cases must not see.
+describe("the mark of a tool of the host", () => {
+  it("marks a tool of the host with the process, so a later process refuses its card", async () => {
+    const host = { ...OWNER, kind: "host" };
+    const key = Symbol.for("@cinatra-ai/host:core-tool-process-mark/v1");
+    const held = globalThis as unknown as Record<symbol, unknown>;
+    const first = held[key];
+    const mark = registrationMarkOf(host);
+    expect(typeof mark).toBe("string");
+    expect(registrationMarkOf({ ...host, registration: {} })).toBe(mark);
+    try {
+      // Another copy of the module in this process reads the same mark.
+      vi.resetModules();
+      const copy = await import("@/lib/connector-instance-pending-call-store");
+      expect(copy.registrationMarkOf(host)).toBe(mark);
+      // A later process draws another one.
+      delete held[key];
+      vi.resetModules();
+      const later = await import("@/lib/connector-instance-pending-call-store");
+      expect(later.registrationMarkOf(host)).not.toBe(mark);
+    } finally {
+      held[key] = first ?? mark;
+      vi.resetModules();
+    }
   });
 });

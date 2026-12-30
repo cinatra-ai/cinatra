@@ -100,6 +100,13 @@ export function connectorInstancePendingCallSchemaQueries(
       ADD COLUMN IF NOT EXISTS call_kind text`,
     },
     {
+      // cinatra#6324: the mark of the registry entry a chat call of a load with
+      // no verified install was held against. NULLABLE (additive, no migration
+      // artifact): every other row leaves it NULL.
+      text: `ALTER TABLE "${q}"."connector_instance_pending_call"
+      ADD COLUMN IF NOT EXISTS registration_mark text`,
+    },
+    {
       // cinatra#6468: the record also holds a tool call of an agent run. These
       // five say which run, which AI step, which visit of that step and which
       // attempt the call belongs to; the tool, the arguments, the call's id and

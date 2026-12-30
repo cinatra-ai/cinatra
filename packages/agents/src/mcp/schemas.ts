@@ -12,7 +12,8 @@ import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
 /**
  * One tool's registration data. `outward: {}` states that the tool acts outward
  * on a person's behalf (it publishes, or answers a person's pending gate): on an
- * agent run's frame it is served only with the person's recorded decision
+ * agent run's frame it is served only with the person's recorded decision, and
+ * a chat call of it is held until the person confirms it (cinatra#6324)
  * (src/lib/authz/mcp-boundary.ts). The registry hands it to the registration.
  * `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
  */
@@ -755,6 +756,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Delete an agent run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
   "agent_creation_request_propose": {
+    // A chat call is held until the person confirms it (cinatra#6324).
     outward: {},
     description:
       "Chat authoring entry for the agent-creation workflow. Captures the agent " +
@@ -810,6 +812,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Propose a new agent", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_creation_request_edit": {
+    // Re-files a rejected request with new content into the admins' approval
+    // list: it acts on the person's behalf, so a chat call is held until the
+    // person confirms it (cinatra#6324).
+    outward: {},
     description:
       "Author re-snapshots a REJECTED agent creation request and resubmits. Reruns the review and " +
       "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset). " +
