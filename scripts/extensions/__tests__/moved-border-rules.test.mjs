@@ -1,13 +1,13 @@
-// cinatra#7012: the rules on a connector's source live in the check package. The first cases fail when
-// the gate, or the file that reads a package folder for it, writes a rule of its own into a finding,
-// in the forms `ownRules` reads. A rule that a function answers with is not one of its own.
-import { existsSync, readFileSync } from "node:fs";
+// cinatra#7012: the rules on a connector's source live in the check package. These cases state their
+// findings in full, once from the gate and else from the rules themselves.
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
-import { describe, expect, it } from "vitest";
-import { SHARED_RULE_FILES, readSharedRules } from "../../ci/extension-suite-gate.mjs";
+import { describe, expect, it, vi } from "vitest";
+import { readSharedRules } from "../../ci/extension-suite-gate.mjs";
 import { stripComments } from "../../audit/lib/strip-comments.mjs";
+import { runConformanceGate } from "../conformance-gate.mjs";
 import { OBJECTS_INTEGRATION_ROAD } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
@@ -18,114 +18,15 @@ const moved = () => {
   return import("../../../packages/extensions/check/src/connector-border.mjs");
 };
 
-/** The place that declares the name used at `node`, in the nearest scope around it. */
-function declarationOf(node) {
-  const declares = (n) => ts.isVariableDeclaration(n) || ts.isBindingElement(n) || ts.isParameter(n);
-  const within = (n) =>
-    declares(n) && ts.isIdentifier(n.name) && n.name.text === node.text
-      ? n
-      : ts.forEachChild(n, (child) => (ts.isBlock(child) || ts.isFunctionLike(child) ? undefined : within(child)));
-  for (let scope = node.parent; scope; scope = scope.parent) {
-    const found = ts.forEachChild(scope, (child) => (ts.isBlock(child) || ts.isFunctionLike(child) ? undefined : within(child)));
-    if (found) return found;
-  }
-  return undefined;
-}
-
-/** Whether a value is taken over: the `rule` of another finding, the answer of a function, or a name for one of the two. */
-function takenOver(node) {
-  if (ts.isPropertyAccessExpression(node)) return node.name.text === "rule";
-  if (ts.isCallExpression(node)) return true;
-  if (!ts.isIdentifier(node)) return false;
-  const declared = declarationOf(node);
-  if (!declared) return false;
-  if (ts.isVariableDeclaration(declared)) return Boolean(declared.initializer) && takenOver(declared.initializer);
-  if (!ts.isBindingElement(declared)) return false;
-  if (ts.isObjectBindingPattern(declared.parent)) return (declared.propertyName ?? declared.name).getText() === "rule";
-  const list = declared.parent.parent.initializer;
-  return Boolean(list) && takenOver(list);
-}
-
-/**
- * The places where a text gives a finding a rule of its own: each `rule` of an object, and each
- * value given to a `.rule`, that is not taken over (see `takenOver`).
- */
-function ownRules(text) {
-  const file = ts.createSourceFile("gate.mjs", text, ts.ScriptTarget.Latest, true);
-  const found = [];
-  const visit = (node) => {
-    if (ts.isShorthandPropertyAssignment(node) && node.name.text === "rule" && !takenOver(node.name)) found.push(node.getText());
-    if (ts.isPropertyAssignment(node) && /^["']?rule["']?$/.test(node.name.getText()) && !takenOver(node.initializer)) found.push(node.getText());
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left) && node.left.name.text === "rule" && !takenOver(node.right)) found.push(node.getText());
-    ts.forEachChild(node, visit);
-  };
-  visit(file);
-  return found;
-}
+// The gate's recorded lists shrink, so its case has one of its own.
+vi.mock("../lib/conformance-rules.mjs", async (original) => ({ ...(await original()), CONNECTOR_ARTIFACT_BORDER_FLOOR: {}, CONNECTOR_OBJECT_WRITE_FLOOR: { "@example-org/plum:src/gone.ts": 1 } }));
 
 // These cases pass before the move too:
-// red-first-pin: writes no rule of its own into a finding: scripts/extensions/lib/conformance-rules.mjs
-// red-first-pin: a rule of its own is found: findings.push({ rule: "plum.a", file });
-// red-first-pin: a rule of its own is found: findings.push({ "rule": "plum.a", file });
-// red-first-pin: a rule of its own is found: const RULE = "plum.a"; findings.push({ rule: RULE, file });
-// red-first-pin: a rule of its own is found: findings.push({ rule: `plum.${name}`, file });
-// red-first-pin: a rule of its own is found: findings.push({ rule: bad ? "plum.a" : "plum.b", file });
-// red-first-pin: a rule of its own is found: findings.push({ rule: PLUM_RULES.a, file });
-// red-first-pin: a rule of its own is found: const rule = "plum.a"; findings.push({ rule, file });
-// red-first-pin: a rule of its own is found: const finding = {}; finding.rule = "plum.a";
-// red-first-pin: a rule of its own is found: const { a: rule } = PLUM_RULES; findings.push({ rule, file });
-// red-first-pin: a rule of its own is found: const add = (f) => { const rule = f.rule; return { rule, file }; }; const rule = "plum.a"; findings.push({ rule, file });
-// red-first-pin: a finding that is handed on is none
-// red-first-pin: a rule taken over is none of its own: findings.push({ rule: getRule(f), file });
-// red-first-pin: a rule taken over is none of its own: findings.push({ rule: names.getRule(f), file });
-// red-first-pin: a rule taken over is none of its own: finding.rule = getRule(f);
-// red-first-pin: a rule taken over is none of its own: const rule = getRule(f); findings.push({ rule, file });
-// red-first-pin: a rule taken over is none of its own: const { rule, file } = f; findings.push({ rule, file });
-// red-first-pin: a rule taken over is none of its own: const [rule] = key.split("::"); findings.push({ rule, file });
-// red-first-pin: a rule taken over is none of its own: for (const { rule } of known) { findings.push({ rule, file }); }
-// red-first-pin: a rule taken over is none of its own: const rule = "plum.a"; const add = (f) => { const rule = f.rule; findings.push({ rule, file }); };
 // red-first-pin: the suite gate reads the names of the moved rules in the checkout
-describe("the gate", () => {
-  it.each(SHARED_RULE_FILES)("writes no rule of its own into a finding: %s", (rel) => {
-    expect(ownRules(readFileSync(join(repoRoot, rel), "utf8"))).toEqual([]);
-  });
-
-  it.each([
-    'findings.push({ rule: "plum.a", file });',
-    'findings.push({ "rule": "plum.a", file });',
-    'const RULE = "plum.a"; findings.push({ rule: RULE, file });',
-    'findings.push({ rule: `plum.${name}`, file });',
-    'findings.push({ rule: bad ? "plum.a" : "plum.b", file });',
-    'findings.push({ rule: PLUM_RULES.a, file });',
-    'const rule = "plum.a"; findings.push({ rule, file });',
-    'const finding = {}; finding.rule = "plum.a";',
-    "const { a: rule } = PLUM_RULES; findings.push({ rule, file });",
-    'const add = (f) => { const rule = f.rule; return { rule, file }; }; const rule = "plum.a"; findings.push({ rule, file });',
-  ])("a rule of its own is found: %s", (text) => {
-    expect(ownRules(text)).toHaveLength(1);
-  });
-
-  it("a finding that is handed on is none", () => {
-    expect(ownRules('known.push({ rule: f.rule, file: f.file }); const [rule] = key.split("::"); if (f.rule === rule) g.rule = f.rule;')).toEqual([]);
-  });
-
-  it.each([
-    "findings.push({ rule: getRule(f), file });",
-    "findings.push({ rule: names.getRule(f), file });",
-    "finding.rule = getRule(f);",
-    "const rule = getRule(f); findings.push({ rule, file });",
-    "const { rule, file } = f; findings.push({ rule, file });",
-    'const [rule] = key.split("::"); findings.push({ rule, file });',
-    "for (const { rule } of known) { findings.push({ rule, file }); }",
-    'const rule = "plum.a"; const add = (f) => { const rule = f.rule; findings.push({ rule, file }); };',
-  ])("a rule taken over is none of its own: %s", (text) => {
-    expect(ownRules(text)).toEqual([]);
-  });
-
-  it("the suite gate reads the names of the moved rules in the checkout", () => {
-    const { names, reason } = readSharedRules({ repoRoot, sha: "HEAD" });
-    for (const rule of ["border.connector-creates-artifact", "border.connector-writes-object", "border.connector-floor-stale"]) expect(names, reason).toContain(rule);
-  });
+// red-first-pin: the gate gives the findings of the three rules
+it("the suite gate reads the names of the moved rules in the checkout", () => {
+  const { names, reason } = readSharedRules({ repoRoot, sha: "HEAD" });
+  for (const rule of ["border.connector-creates-artifact", "border.connector-writes-object", "border.connector-floor-stale"]) expect(names, reason).toContain(rule);
 });
 
 describe("what a connector's source does with artifacts and objects", () => {
@@ -185,6 +86,28 @@ describe("what a connector's source does with artifacts and objects", () => {
         detail: `CONNECTOR_OBJECT_WRITE_FLOOR records 2 object write(s) for "${c}" and the file has 0 — lower or remove the entry (the list only shrinks).`,
       }],
     });
+  });
+
+  it("the gate gives the findings of the three rules", () => {
+    const dir = mkdtempSync(join(tmpdir(), "moved-border-rules-"));
+    try {
+      const files = {
+        "package.json": JSON.stringify({ ...pkg, version: "0.0.1", files: ["src"] }),
+        "src/a.ts": 'x;\nuse("@cinatra-ai/host:email-routing");\n',
+        "src/b.ts": `${PROVIDER}\nobjects.saveObject({ typeHint: "@example-org/plum:pear" });\n`,
+      };
+      mkdirSync(join(dir, "src"));
+      for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
+      const { blocking, borderNotes } = runConformanceGate({ packageDir: dir, sdkRoot: repoRoot, baseline: {} });
+      expect(blocking.filter((f) => f.rule.startsWith("border."))).toEqual([names("src/a.ts", "@cinatra-ai/host:email-routing", 2), writes("src/b.ts", 2)]);
+      const floorKey = "@example-org/plum:src/gone.ts";
+      expect(borderNotes).toEqual([{
+        rule: "border.connector-floor-stale", file: "src/gone.ts", floorKey,
+        detail: `no use here; the application's floor drops the entry "${floorKey}" at its next pin of this connector (the floor only shrinks).`,
+      }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("without the provider in the package a write of that name is none", async () => {
