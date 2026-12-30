@@ -2310,24 +2310,37 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //   - A capability id is read in ONE POSITION: the first argument of a call of
 //     `registerProvider` on an object, `x.registerProvider(...)`, also with
 //     `?.`. There it is read written whole; as a name of a `const` of the file
-//     whose value is the text written whole; or as the SDK's constant imported
-//     by its name (also under another name) from `@cinatra-ai/sdk-extensions`
-//     or a subpath of it. Which declaration a name stands for is the parser's
-//     own scope reading of that one file. The id, the name and the call are read
-//     through parentheses, type assertions, `satisfies` and `!`. Any other form
-//     passes.
+//     whose value is the text written whole; as such a `const` of another file of
+//     the package, declared there with `export const` and imported by its name
+//     (also under another name) over a relative path that names exactly one file of
+//     the package (`onlyFileNamed`), read as Node reads it; or as the SDK's constant
+//     imported the same way from `@cinatra-ai/sdk-extensions` or a subpath of it.
+//     Which declaration a name stands for is the parser's own scope reading of that
+//     one file. The id, the name and the call are read through parentheses, type
+//     assertions, `satisfies` and `!`. Any other form passes.
 // WHICH FILES: every code file of the package, whoever loads it, but declaration
 // files, `node_modules`, and what its name or folder marks as a test:
 // `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
-// or `test/`. A code file that does not parse is an error.
+// or `test/`. These are left out as the place of a registration; a `const` that a
+// read file imports from one of them is read. A code file that does not parse is an
+// error.
 // Limits: a role that needs the jobs or objects port (a CRM, say) is refused
 // too, because no manifest field names such a role yet; another capability id
 // passes, whatever its provider does; the id of a `registerAction` is not
 // judged by its meaning; a package without one of the three marks is not an
 // assistant here.
 // Not read yet: an id behind a member, a `let` or `var`, a name taken out of a
-// value or got by `require`, a `const` of another file or of another name; an id
-// put together from texts; `registerProvider` in brackets or under another name;
+// value or got by `require`, a `const` whose value is another name; a `const` of
+// another file that is exported apart from its declaration, passed on by a file in
+// between or taken as the default; an import over the package's own name or its
+// `imports`; a path that names no file exactly and can name two (`./ids` for `ids.ts`
+// beside `ids.tsx`, `ids.json` or `ids/index.ts`), that names the folder itself or
+// ends in a slash (`"."`, `"./"`, `"./ids/"`), that holds two slashes in a row, a
+// space, a letter outside ASCII or a code of an address (`%20`), that leads to a
+// folder with a `package.json` of its own, or that leaves the package and comes back
+// by the name of its folder; an id put together from texts; arguments
+// spread from a list, `registerProvider(...args)`; `registerProvider` in brackets or
+// under another name;
 // a test the package publishes; reading the capability instead of registering it.
 // ---------------------------------------------------------------------------
 
@@ -2397,8 +2410,36 @@ function declarationReader(ts, sf) {
   };
 }
 
-/** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. */
-function refusedRegistrations(rel, text) {
+/** The folder of the package in the address of a path. No real folder has this name. */
+const PACKAGE_FOLDER = "/the-package-under-check/";
+
+/**
+ * The file of the package a relative import of the file `from` names, or null when it names none or can
+ * name more than one. The path is read as an address, as Node reads it: a query or a fragment is no part
+ * of the file's name. A file named with its ending is that file, also beside its source. Between two
+ * others the rule does not choose, so the endings here are every one a bundler looks for, `.css` and
+ * `.json` too.
+ */
+function onlyFileNamed(files, from, spec) {
+  // What the import itself writes: a code, a space or a letter outside ASCII is not read.
+  const [written] = spec.split(/[?#]/);
+  if (!/^\.\.?\//.test(written) || /%|[^!-~]/.test(written)) return null;
+  // The folders of `from` are names on a disk, so they are encoded for the address and decoded after it.
+  const { pathname } = new URL(written, `file://${PACKAGE_FOLDER}${from.split("/").map(encodeURIComponent).join("/")}`);
+  const address = decodeURIComponent(pathname);
+  if (!address.startsWith(PACKAGE_FOLDER)) return null;
+  const path = address.slice(PACKAGE_FOLDER.length);
+  if (files.has(path)) return path;
+  // `./x.js` names the source `./x.ts` or `./x.tsx` before the build.
+  const built = /^(.*\.[mc]?)jsx?$/.exec(path);
+  const sources = built ? [`${built[1]}ts`, `${built[1]}tsx`] : [];
+  const endings = [...RUNTIME_EXTENSIONS, ".css", ".json"];
+  const named = [...sources, ...endings.map((ext) => path + ext), ...endings.map((ext) => `${path}/index${ext}`), `${path}/package.json`].filter((p) => files.has(p));
+  return named.length === 1 ? named[0] : null;
+}
+
+/** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. `readImported(spec)` gives another file of the package, `{ rel, text }`, or null. */
+function refusedRegistrations(rel, text, readImported) {
   const ts = loadTypeScriptParser();
   // A name of the program's own, so that the parsed file and the program agree on it.
   // The ending in lower case, the one form the program takes.
@@ -2407,6 +2448,19 @@ function refusedRegistrations(rel, text) {
     let n = node;
     while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
     return n;
+  };
+  /** The text of a `const` declaration whose value is written whole, or null. */
+  const constText = (declared) => {
+    const written = ts.isIdentifier(declared.name) && (declared.parent.flags & ts.NodeFlags.Const) !== 0 ? bare(declared.initializer) : null;
+    return written && ts.isStringLiteralLike(written) ? written.text : null;
+  };
+  /** The text of `export const <name>` of another file of the package, or null. */
+  const importedText = (spec, name) => {
+    const file = readImported(spec);
+    if (file === null) return null;
+    const exported = parseCodeFile(ts, file.rel, file.text, file.rel).statements.filter((s) => ts.isVariableStatement(s) && s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+    const declared = exported.flatMap((s) => [...s.declarationList.declarations]).find((d) => ts.isIdentifier(d.name) && d.name.text === name);
+    return declared ? constText(declared) : null;
   };
   let declarationOf;
   /** The id the argument stands for, or null where the rule cannot tell. */
@@ -2417,16 +2471,14 @@ function refusedRegistrations(rel, text) {
     declarationOf ??= declarationReader(ts, sf);
     const declared = declarationOf(value);
     if (!declared) return null;
-    if (ts.isVariableDeclaration(declared)) {
-      const written = ts.isIdentifier(declared.name) && (declared.parent.flags & ts.NodeFlags.Const) !== 0 ? bare(declared.initializer) : null;
-      return written && ts.isStringLiteralLike(written) ? written.text : null;
-    }
+    if (ts.isVariableDeclaration(declared)) return constText(declared);
     const specifier = ts.isImportSpecifier(declared) ? declared.parent.parent.parent.moduleSpecifier : null;
     if (!specifier || !ts.isStringLiteralLike(specifier)) return null;
     const from = specifier.text;
     const imported = (declared.propertyName ?? declared.name).text;
     const sdk = from === "@cinatra-ai/sdk-extensions" || from.startsWith("@cinatra-ai/sdk-extensions/");
-    return sdk && hasOwn(ASSISTANT_SDK_ID_CONSTANTS, imported) ? ASSISTANT_SDK_ID_CONSTANTS[imported] : null;
+    if (sdk) return hasOwn(ASSISTANT_SDK_ID_CONSTANTS, imported) ? ASSISTANT_SDK_ID_CONSTANTS[imported] : null;
+    return importedText(from, imported);
   };
   const found = [];
   const visit = (node) => {
@@ -2460,8 +2512,13 @@ export function assistantChatFindings(pkg, files, readText) {
   }
   const isTest = (rel) => isTestFile(rel) || /(?:^|\/)(?:tests?|__tests__)\//.test(rel);
   const read = files.filter((rel) => CODE_FILE_RE.test(rel) && !DECLARATION_FILE_RE.test(rel) && !isTest(rel));
+  const all = new Set(files);
   for (const rel of [...new Set(read)].sort()) {
-    const uses = new Map(refusedRegistrations(rel, readText(rel)).reverse().map(({ id, line }) => [id, line]));
+    const readImported = (spec) => {
+      const target = onlyFileNamed(all, rel, spec);
+      return target !== null && CODE_FILE_RE.test(target) ? { rel: target, text: readText(target) } : null;
+    };
+    const uses = new Map(refusedRegistrations(rel, readText(rel), readImported).reverse().map(({ id, line }) => [id, line]));
     for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `registers the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
   }
   return found;
