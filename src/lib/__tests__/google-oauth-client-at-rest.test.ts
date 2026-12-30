@@ -29,7 +29,7 @@ vi.mock("@/lib/nango-system", () => ({
   deleteNangoConnection: async () => {},
   clearNangoConnectionRecords: async () => {},
 }));
-vi.mock("@/lib/connection-identity-seam", () => ({ requireConnectionKeyOwner: async () => {} }));
+vi.mock("@/lib/connection-identity-seam", () => ({ requireConnectionKeyOwner: async () => {}, revokeConnection: async () => {} }));
 
 import { getGoogleOAuthSettings, saveGoogleOAuthSettings } from "@cinatra-ai/google-oauth-connection";
 import { clearGoogleOAuthConnection } from "@cinatra-ai/google-oauth-connection/disconnect";
