@@ -548,6 +548,10 @@ async function decideForCurrentCall(
   const { readNangoConnectionByNaturalKey } = await import("@cinatra-ai/extensions/connection-identity-store");
   const identity = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
   if (!identity) return refuse("no_recorded_owner");
+  // The key does not say whose the saved connection is. A connector is answered only for one
+  // saved for its own package, so never for one of the application, which the gate below does
+  // not tie to a connector.
+  if (ask && identity.connectorPackageId !== ask.askingPackage) return refuse("connection_of_another_package");
   await recording(gate.enforceConnectionUseForCall({ identity, call, refuseNotMember, source }));
   // Read again, last: the connection may have changed hands while the person was checked.
   const standing = await readNangoConnectionByNaturalKey(connectorKey, connectionId);

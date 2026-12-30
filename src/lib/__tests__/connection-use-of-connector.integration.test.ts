@@ -103,7 +103,7 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
       },
       change,
     );
-    await recordExtensionConnectorConnectionDeclaration(connector.id, { connectionKeys: [KEY] }, change);
+    await recordExtensionConnectorConnectionDeclaration(connector.id, { connectionKeys: [KEY, "externalMcp"] }, change);
     // The template that the run rows of the run cases belong to.
     await db.query(
       `INSERT INTO "${SCHEMA}".agent_templates (id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
@@ -178,6 +178,25 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     expect(await use(connection.connectionId, PACKAGE)).toEqual({ got: "made-up-value", reads: 1 });
     expect(await use(connection.connectionId, "@example/other-connector")).toEqual({ got: "refused", reads: 0, message: REFUSED.message });
     expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "connector_does_not_own_key" });
+  });
+
+  it.each([
+    ["of the application", "@cinatra-ai/host:external-mcp", "externalMcp"],
+    ["saved for another connector", "@example/earlier-connector", KEY],
+  ])("does not read with a connection %s that the person may use", async (_name, connectorPackageId, connectorKey) => {
+    const connection = await insertNangoConnection({
+      organizationId: OWN, connectorPackageId, connectorKey, connectionId: randomUUID(), ownerUserId: OWNER,
+    });
+    let reads = 0;
+    const question = () =>
+      withConnectionForCurrentCall(
+        { connectorKey, connectionId: connection.connectionId, source: "asking-connector" },
+        async () => (reads += 1),
+        PACKAGE,
+      );
+    await expect(mcpRequestContextStorage.run(frame(OWNER), question)).rejects.toMatchObject({ connectionUseDenied: true });
+    expect(reads).toBe(0);
+    expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "connection_of_another_package" });
   });
 
   it("throws away what was read when the connection ends during the read", async () => {

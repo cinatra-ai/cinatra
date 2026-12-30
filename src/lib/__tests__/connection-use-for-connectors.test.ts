@@ -30,11 +30,17 @@ vi.mock("@cinatra-ai/agents", () => ({
 vi.mock("@/lib/authz/audit", () => ({ logDeniedAuditEventStrictWithCooldown: audit }));
 
 const OWN = "@example/mail-connector";
-const stored = { id: "record", connectorKey: "key", organizationId: "home", ownerUserId: "owner" };
+const stored = { id: "record", connectorKey: "key", connectorPackageId: OWN, organizationId: "home", ownerUserId: "owner" };
 const question = { connectorKey: "key", connectionId: "connection", source: "test" };
 const SECRET = "made-up-value-that-was-read";
 const read = vi.fn(async () => SECRET);
 const reasons = () => audit.mock.calls.map(([event]) => event.metadata.reason);
+const runs = () => audit.mock.calls.map(([event]) => event.runId);
+/** One decision as the gate is asked for it: the person and organization of the frame. */
+const DECIDED = expect.objectContaining({
+  identity: stored, source: "test", call: expect.objectContaining({ userId: "owner", organizationId: "home" }),
+});
+const decisions = () => vi.mocked(gate.enforceConnectionUseForCall).mock.calls.map(([input]) => input);
 
 beforeEach(() => {
   audit.mockReset();
@@ -42,12 +48,21 @@ beforeEach(() => {
   grants.mockReset().mockResolvedValue({ orgRole: "member", projectGrants: [], teamIds: [] });
   identity.mockReset().mockResolvedValue(stored);
   declarers.mockReset().mockResolvedValue([OWN]);
-  vi.spyOn(gate, "enforceConnectionUseForCall").mockResolvedValue({ allowed: true, asOwner: true });
+  vi.spyOn(gate, "enforceConnectionUseForCall").mockClear().mockResolvedValue({ allowed: true, asOwner: true });
 });
 
 it("hands out what was read, after a decision on each side of the read", async () => {
+  let decidedBeforeRead = 0;
+  read.mockImplementationOnce(async () => {
+    decidedBeforeRead = decisions().length;
+    return SECRET;
+  });
   await expect(withConnectionForCurrentCall(question, read, OWN)).resolves.toBe(SECRET);
-  expect(identity).toHaveBeenCalledTimes(4);
+  expect([decidedBeforeRead, decisions().length, read.mock.calls.length]).toEqual([1, 2, 1]);
+  expect(decisions()).toEqual([DECIDED, DECIDED]);
+  expect(identity.mock.calls).toEqual(Array(4).fill(["key", "connection"]));
+  expect(declarers.mock.calls).toEqual([["key"], ["key"]]);
+  expect(grants.mock.calls.map((call) => call.slice(0, 2))).toEqual([["owner", "home"], ["owner", "home"]]);
   expect(reasons()).toEqual([]);
 });
 
@@ -64,6 +79,17 @@ it.each([
 });
 
 it.each([
+  ["of the application", "@cinatra-ai/host:external-mcp"],
+  ["saved for another connector", "@example/earlier-connector"],
+])("refuses before the read a connection %s, whoever declares its key", async (_name, connectorPackageId) => {
+  identity.mockResolvedValue({ ...stored, connectorPackageId });
+  await expect(withConnectionForCurrentCall(question, read, OWN)).rejects.toMatchObject({ connectionUseDenied: true });
+  expect(read).not.toHaveBeenCalled();
+  expect(decisions()).toEqual([]);
+  expect(reasons()).toEqual(["connection_of_another_package"]);
+});
+
+it.each([
   ["the connection went to another person", () => identity.mockResolvedValue({ ...stored, ownerUserId: "successor" }), "connection_changed"],
   ["the connection has another record", () => identity.mockResolvedValue({ ...stored, id: "successor" }), "connection_changed"],
   ["the connection has ended", () => identity.mockResolvedValue(null), "no_recorded_owner"],
@@ -76,7 +102,10 @@ it.each([
     change();
     return SECRET;
   }, OWN).catch((failure: unknown) => failure);
-  expect(error).toMatchObject({ connectionUseDenied: true });
+  expect(error).toMatchObject({ connectionUseDenied: true, statusCode: 403 });
+  expect((error as Error).message).toBe(
+    "This connection is not open to this call. Its owner or an administrator of the organization can give access.",
+  );
   expect(reasons()).toEqual([reason]);
   const said = JSON.stringify([error, String((error as Error).stack), audit.mock.calls, spies.flatMap((s) => s.mock.calls)]);
   expect(said).not.toContain(SECRET);
@@ -86,6 +115,9 @@ it.each([
 it("passes an error of the read through", async () => {
   const failure = new Error("made-up read failure");
   await expect(withConnectionForCurrentCall(question, async () => Promise.reject(failure), OWN)).rejects.toBe(failure);
+  // Passed through only for a call that was decided for.
+  expect(decisions()).toEqual([DECIDED]);
+  expect(reasons()).toEqual([]);
 });
 
 it("names the asking connector itself, whatever the connector passes", async () => {
@@ -96,7 +128,7 @@ it("names the asking connector itself, whatever the connector passes", async () 
     OWN,
   );
   const bound = provider!.impl as { withConnectionForCurrentCall: (...args: unknown[]) => Promise<unknown> };
-  await bound.withConnectionForCurrentCall(question, read, "@example/other-connector");
+  await expect(bound.withConnectionForCurrentCall(question, read, "@example/other-connector")).resolves.toBe("value");
   expect(member).toHaveBeenCalledWith(question, read, OWN);
 });
 
@@ -107,8 +139,9 @@ it("names the run on the record where a lookup about it fails", async () => {
   } finally {
     delete (frame as { delegatedActor?: unknown }).delegatedActor;
   }
+  expect(read).not.toHaveBeenCalled();
   expect(reasons()).toEqual(["decision_failed"]);
-  expect(JSON.stringify(audit.mock.calls)).toContain("run-made-up");
+  expect(runs()).toEqual(["run-made-up"]);
 });
 
 it.each([
@@ -126,8 +159,10 @@ it.each([
   } finally {
     actorFrame.value = undefined;
   }
+  expect(read).not.toHaveBeenCalled();
   expect(reasons()).toEqual(["call_not_answered", "call_not_answered"]);
-  const said = audit.mock.calls.map((call) => JSON.stringify(call));
-  expect(said[0]).toContain("run-one");
-  expect(said[1]).toContain("run-two");
+  expect(runs()).toEqual(["run-one", "run-two"]);
+  // The record of a second run is not held back as a repeat of the first.
+  const [first, second] = audit.mock.calls.map(([event]) => event.deniedCooldown);
+  expect(first).not.toEqual(second);
 });
