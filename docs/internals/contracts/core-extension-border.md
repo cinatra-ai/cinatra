@@ -26,8 +26,8 @@ judges the declaration of every package. Core takes the declarations of the
 packages built into the image; those of several packages for one id add up. A
 declaration of a package that is installed later is checked and not used yet.
 
-The declaration counts at a save alone. The save turns the settings into plain JSON
-once, before it judges them, and stores what it judged. It encrypts each declared path, each
+A save turns the settings into plain JSON once, before it judges them, and stores what
+it judged, also when it has to try again. It encrypts each declared path, each
 path that a writer in core names for its save, and the client secret of core's own
 Google sign-in row, whose connector is not in every image. The manifest generator puts
 that field into the map of the declarations and judges them together. The save keeps the stored value when
@@ -48,8 +48,9 @@ Each encrypted value is bound to its settings id and its place, a field or a fie
 the entries of a list, so it does not open at another place. The entries of one list
 share their place.
 
-The answer of a read asks no declaration. It opens every value that is stored encrypted and
-answers the rest as it is stored. A value that cannot be opened is left out of the
+A read opens every value that is stored encrypted, whether a declaration names its place or
+not. A declared path that holds something other than text or null counts as missing. The rest is
+answered as it is stored. A value that cannot be opened, or that counts as missing, is left out of the
 answer, and a warning names its path. A process keeps a row that it has read for some
 seconds as it is stored, once all declared fields of the row are encrypted, blank or
 missing. A save, a read and that check take the same walk over the places of a row.

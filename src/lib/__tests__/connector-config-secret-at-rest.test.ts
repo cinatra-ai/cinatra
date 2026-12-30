@@ -13,11 +13,15 @@ import {
 
 import { decryptSecret, encryptSecret } from "@/lib/instance-secrets";
 
-vi.mock("@/lib/generated/agent-bindings", () => ({
+const { inTree } = vi.hoisted(() => ({
+  inTree: (map: Record<string, string[]> = {}) => ({ nango: map.nango ?? [], google_oauth: map.google_oauth ?? [] }),
+}));
+
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
   GENERATED_SECRET_SETTINGS: {
-    nango: ["secretKey"],
+    // The connection service and Google are in every image: their paths are the real ones of this tree.
+    ...inTree(((await importOriginal<object>()) as { GENERATED_SECRET_SETTINGS?: Record<string, string[]> }).GENERATED_SECRET_SETTINGS),
     github_oauth: ["personalAccessToken"],
-    google_oauth: ["clientSecret"],
     linkedin: ["clientSecret"],
     wordpress: ["instances[].applicationPassword"],
     wordpress_widget_auth: ["apiKey", "webhookSecret"],
@@ -64,8 +68,9 @@ afterEach(() => {
 // =============================================================================
 
 describe("connector-config-secret-fields — transform primitives", () => {
-  it("image: nango has secretKey; an arbitrary connector has none", () => {
+  it("this tree declares the secrets of nango and google_oauth; an arbitrary connector has none", () => {
     expect(secretFieldsFor("nango")).toEqual(["secretKey"]);
+    expect(secretFieldsFor("google_oauth")).toEqual(["clientSecret"]);
     expect(secretFieldsFor("anthropic_connection")).toEqual([]);
   });
 
@@ -290,12 +295,13 @@ describe("settings paths", () => {
   });
 
   it.each([
-    ["shelf", { box: [{ lid: "text" }, "text", null], label: 1 }],
-    ["shelf", { box: true }],
-    ["shelf", { box: { part: "text" } }],
-    ["palette", { colors: "text" }],
-    ["palette", { colors: ["text", { tint: 7 }, { tint: ["text"] }] }],
-  ])("a read of %s answers what is not encrypted as it is stored: %j", (id, stored) => {
+    ["sketch", { box: [{ lid: "text" }, "text", null], label: 1 }],
+    ["sketch", { box: { part: "text" } }],
+    ["shelf", { lid: true, tint: 7 }],
+    ["shelf", { box: null }],
+    ["palette", { colors: "text", tint: 7, other: [{ tint: 7, colors: true }] }],
+    ["palette", { colors: ["text", { shade: 7, tint: null }, { tint: "" }] }],
+  ])("a read of %s answers what is not encrypted and no declared secret as it is stored: %j", (id, stored) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const db = makeFakeDb();
     db.kv.set(`connector_config:${id}`, JSON.stringify(stored));
@@ -304,15 +310,15 @@ describe("settings paths", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it.each(["sketch", "shelf"])("a read of %s opens what is stored encrypted where no declaration names it", (id) => {
+  it("a read opens what is stored encrypted where no declaration names it", () => {
+    const id = "sketch";
     const at = (text: string, field: string, inEntry?: string) => ({ __enc: 1, ...encryptSecret(text, bound(id, field, inEntry)) });
     const db = makeFakeDb();
     const row = { ink: at("black", "ink"), box: [{}, null, { lid: at("green", "box", "lid"), size: 2 }], label: "kept" };
     db.kv.set(`connector_config:${id}`, JSON.stringify(row));
     const opened = { ink: "black", box: [{}, null, { lid: "green", size: 2 }], label: "kept" };
     expect(db.read(id, {})).toEqual(opened);
-    // The declared field `box` of the shelf holds a list here, so that row is read again each time.
-    expect(db.cache.get(id)).toEqual(id === "shelf" ? undefined : row);
+    expect(db.cache.get(id)).toEqual(row);
     expect(db.read(id, {})).toEqual(opened);
   });
 
@@ -672,6 +678,25 @@ function rowWith(path: string, secret: unknown): Record<string, unknown> {
   const [head, leaf] = path.split("[].");
   return leaf ? { [head]: [{ [leaf]: secret, label: "kept" }] } : { [head]: secret, label: "kept" };
 }
+
+describe("a declared field that holds no text", () => {
+  // red-first-expect: counts as missing
+  it.each(DECLARED)("%s %s: counts as missing at a read, and the read says so without the value", (id, path) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const [head, leaf] = path.split("[].");
+    const without = leaf ? { [head]: [{ label: "kept" }] } : { label: "kept" };
+    for (const value of [7, true, false, 0, {}, [], ["no-text"], { nested: "no-text" }, [{ [head]: "no-text" }], { __enc: 1, iv: "no-text" }]) {
+      warn.mockClear();
+      const stored = rowWith(path, value);
+      expect(unsealSecretFields(id, stored), `counts as missing: ${JSON.stringify(value)}`).toEqual({ value: without, decryptFailed: true });
+      expect(warn.mock.calls).toEqual([[expect.stringContaining(`connector_config:${id}.${path}`)]]);
+      expect(inspect(warn.mock.calls, { depth: null })).not.toContain("no-text");
+      const db = makeFakeDb();
+      db.kv.set(`connector_config:${id}`, JSON.stringify(stored));
+      expect([db.read(id, {}), db.read(id, {})]).toEqual([without, without]);
+    }
+  });
+});
 
 describe("declared fields are encrypted and never printed", () => {
   it.each(DECLARED)("%s %s: stored sealed, and no log or error carries the value", (id, path) => {

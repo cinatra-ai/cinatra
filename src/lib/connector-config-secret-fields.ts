@@ -1,8 +1,8 @@
 // Encrypts the secret fields of connector_config:<id> rows. A connector of the image
 // declares them in cinatra.secretSettingsFields, as `field` or `list[].field`; the
 // generated map holds them, with the field of core's own Google sign-in row. A writer
-// in core can name fields for its save. The declaration counts at a save
-// alone: a read opens what is stored encrypted and answers the rest as it is
+// in core can name fields for its save. A read opens what is stored encrypted,
+// leaves out a declared field that is neither text nor null, and answers the rest as it is
 // stored. The row id and the place are the authenticated data of each value.
 
 import { GENERATED_SECRET_SETTINGS } from "@/lib/generated/agent-bindings";
@@ -138,21 +138,17 @@ function entriesById(list: unknown): Map<string, Row | null> {
 }
 
 /**
- * The value to store for a save: each declared or named field is encrypted. An
- * entry of a list is the same entry as the stored one with its text `id`.
+ * Answers, for the row that is stored, the value to store for a save: each declared or
+ * named field is encrypted. An entry of a list is the same entry as the stored one with
+ * its text `id`.
  *
- * The settings are turned into plain JSON once, before anything is judged, and the
- * answer is made of that alone: storing it writes what was judged here.
+ * The settings are turned into plain JSON here, once. Every answer is made of that alone,
+ * so a save that has to try again does not ask the object of the caller again.
  *
- * @throws when a value has the wrong form, or cannot be opened or encrypted, or when an
+ * @throws, itself or its answer, when a value has the wrong form, or cannot be opened or encrypted, or when an
  *   encrypted value is given at a place that is not a secret one; the caller then stores nothing.
  */
-export function prepareSealedWrite(
-  id: string,
-  incoming: unknown,
-  currentRaw: unknown,
-  named: readonly string[] = [],
-): unknown {
+export function sealedSave(id: string, incoming: unknown, named: readonly string[] = []): (currentRaw: unknown) => unknown {
   const text = JSON.stringify(incoming) as string | undefined;
   const plain: unknown = text === undefined ? undefined : JSON.parse(text);
   const { paths, isSecret, isList } = secretPaths(id, named);
@@ -161,21 +157,28 @@ export function prepareSealedWrite(
     if (paths.length > 0 && plain !== undefined && plain !== null) {
       throw new Error(`[connector-config-secret] not saved: the settings connector_config:${id} were not accepted, they have the wrong form`);
     }
-    return plain;
+    return () => plain;
   }
-  const current = asRecord(currentRaw);
-  const storedEntry = (head: string, entry: Row): Row | null | undefined => {
-    const entryId = own(entry, "id");
-    if (typeof entryId !== "string" || !entriesById(own(root, head)).get(entryId)) return undefined;
-    return entriesById(own(current, head)).get(entryId);
+  return (currentRaw) => {
+    const current = asRecord(currentRaw);
+    const storedEntry = (head: string, entry: Row): Row | null | undefined => {
+      const entryId = own(entry, "id");
+      if (typeof entryId !== "string" || !entriesById(own(root, head)).get(entryId)) return undefined;
+      return entriesById(own(current, head)).get(entryId);
+    };
+    return mapPlaces(root, paths, (steps, value, entry) => {
+      const [head, leaf] = steps;
+      if (isSecret(steps)) return sealField(id, steps, value, entry ? own(storedEntry(head, entry), leaf) : own(current, head));
+      if (isList(steps) && !isEntryList(value)) throw refused(id, head);
+      if (isSealed(value)) throw refused(id, steps.join("[]."), "an encrypted value has no place there");
+      return value;
+    });
   };
-  return mapPlaces(root, paths, (steps, value, entry) => {
-    const [head, leaf] = steps;
-    if (isSecret(steps)) return sealField(id, steps, value, entry ? own(storedEntry(head, entry), leaf) : own(current, head));
-    if (isList(steps) && !isEntryList(value)) throw refused(id, head);
-    if (isSealed(value)) throw refused(id, steps.join("[]."), "an encrypted value has no place there");
-    return value;
-  });
+}
+
+/** `sealedSave` for one stored row. */
+export function prepareSealedWrite(id: string, incoming: unknown, currentRaw: unknown, named?: readonly string[]): unknown {
+  return sealedSave(id, incoming, named)(currentRaw);
 }
 
 /** Whether a stored row can be kept in the cache: every declared value is encrypted, blank or missing. */
@@ -205,24 +208,31 @@ export function hasSealedField(stored: unknown): boolean {
 
 export interface UnsealResult {
   value: unknown;
-  /** A stored value could not be decrypted and is left out. */
+  /** A stored secret could not be decrypted, or a declared one is no text; it is left out. */
   decryptFailed: boolean;
 }
 
-/** Opens every encrypted field of a row and of the entries of its lists. */
+/**
+ * Opens every encrypted field of a row and of the entries of its lists. A declared field that
+ * holds neither text, null nor an encrypted value counts as missing. Every reader of a row with
+ * declared fields takes this answer.
+ */
 export function unsealSecretFields(id: string, value: unknown): UnsealResult {
   const root = asRecord(value);
   if (!root) return { value, decryptFailed: false };
+  const { isSecret } = secretPaths(id);
   let decryptFailed = false;
+  // Leave a value out without logging its contents.
+  const drop = (steps: readonly string[]) => {
+    decryptFailed = true;
+    console.warn(`[connector-config-secret] dropping unreadable secret at read: connector_config:${id}.${steps.join("[].")}`);
+  };
   const opened = mapPlaces(root, [], (steps, field) => {
-    if (!isSealed(field)) return field;
+    if (!isSealed(field)) return field === null || typeof field === "string" || !isSecret(steps) ? field : drop(steps);
     try {
       return decryptSecret(field, aadFor(id, steps));
     } catch {
-      // Leave the value out without logging its contents.
-      decryptFailed = true;
-      console.warn(`[connector-config-secret] dropping unreadable secret at read: connector_config:${id}.${steps.join("[].")}`);
-      return undefined;
+      return drop(steps);
     }
   });
   return { value: opened, decryptFailed };

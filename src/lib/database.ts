@@ -41,6 +41,7 @@ import { kickAnthropicSkillReconcileDrain } from "@/lib/skill-lifecycle-store";
 import {
   isSealedRow,
   prepareSealedWrite,
+  sealedSave,
   secretFieldsFor,
   unsealSecretFields,
   // cinatra#2581: body-logging default for the `openai_connection` row.
@@ -781,9 +782,10 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
 // A value that a blank field keeps must still be stored when the row is written, so
 // the row is written only if it has not changed since it was read.
 function writeSealedRow(cacheKey: string, connectorId: string, value: unknown, named?: readonly string[]) {
+  const save = sealedSave(connectorId, value, named);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const raw = readRawMetadataStringInternal(cacheKey);
-    const next = prepareSealedWrite(connectorId, value, raw === null ? null : safeParseJson<unknown>(raw, null), named);
+    const next = save(raw === null ? null : safeParseJson<unknown>(raw, null));
     const saved =
       raw === null
         ? writeMetadataValueIfAbsentInternal(cacheKey, next)

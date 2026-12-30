@@ -67,11 +67,14 @@ vi.mock("@/lib/nango-system", () => ({
 }));
 vi.mock("@/lib/connection-identity-seam", () => ({ requireConnectionKeyOwner: async () => {} }));
 
-import { getGoogleOAuthSettings, saveGoogleOAuthSettings } from "@cinatra-ai/google-oauth-connection";
+import { SIGN_IN_CLIENT_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import { getGoogleOAuthSettings, getGoogleOAuthStatus, saveGoogleOAuthSettings } from "@cinatra-ai/google-oauth-connection";
 import { clearGoogleOAuthConnection } from "@cinatra-ai/google-oauth-connection/disconnect";
 
 import { readConnectorConfigFromDatabase as read, writeConnectorConfigToDatabase as write } from "@/lib/database";
 import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
+import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import "@/lib/register-google-oauth-provider";
 import { provisionConnectorServiceSecret } from "@/lib/dev-instance-provisioning/provision-connector-service-secret";
 
 const CLIENT = { clientId: "id-1", clientSecret: "SYNTHETIC_CLIENT_SECRET" };
@@ -142,6 +145,20 @@ it("keeps the secret of a row that another writer created during a blank save", 
   afterRead.run = () => rows.set(key, created);
   write("google_oauth", { clientId: "next-id", clientSecret: "" });
   expect(JSON.parse(rows.get(key)!)).toEqual({ clientId: "next-id", clientSecret: JSON.parse(created).clientSecret });
+});
+
+it("asks the object of the caller once, and keeps the secret of the row that came in between", () => {
+  const key = "connector_config:google_oauth";
+  const sealed = (text: string) => ({ __enc: 1, ...encryptSecret(text, `${key}.clientSecret`) });
+  const between = sealed("dummy2");
+  rows.set(key, JSON.stringify({ clientId: "dummy-id", clientSecret: sealed("dummy") }));
+  afterRead.run = () => rows.set(key, JSON.stringify({ clientId: "between-id", clientSecret: between }));
+  let asked = 0;
+  // Blank keeps the stored secret, null removes it.
+  write("google_oauth", { clientId: "next-id", get clientSecret() { return (asked += 1) === 1 ? "" : null; } });
+  expect(compareAndSwap).toHaveBeenCalledTimes(2);
+  expect(asked).toBe(1);
+  expect(JSON.parse(rows.get(key)!)).toEqual({ clientId: "next-id", clientSecret: between });
 });
 
 it("refuses the save and leaves the row when it changes at each of five tries", () => {
@@ -261,6 +278,21 @@ describe("the stored Google OAuth client", () => {
     expect(rows.get("connector_config:google_oauth")).toContain("id-1");
     expect(rows.get("connector_config:google_oauth")).not.toContain(CLIENT.clientSecret);
     expect(await getGoogleOAuthSettings()).toMatchObject(CLIENT);
+  });
+
+  it("is not configured and no sign-in client while the stored secret is no text", async () => {
+    const signIn = resolveCapabilityProviders(SIGN_IN_CLIENT_CAPABILITY).map(({ impl }) => impl as { readClient: () => Promise<unknown> });
+    expect(signIn).toHaveLength(1);
+    const answers = async (clientSecret: unknown) => {
+      rows.set("connector_config:google_oauth", JSON.stringify({ clientId: "id-1", clientSecret }));
+      globalThis.__cinatraConnectorConfigCache?.clear();
+      const settings = await getGoogleOAuthSettings();
+      return [settings.clientId, settings.clientSecret, (await getGoogleOAuthStatus()).status, await signIn[0].readClient()];
+    };
+    expect(await answers(CLIENT.clientSecret)).toEqual(["id-1", CLIENT.clientSecret, "connected", CLIENT]);
+    for (const clientSecret of [7, true, {}, [CLIENT.clientSecret], { nested: CLIENT.clientSecret }]) {
+      expect(await answers(clientSecret), JSON.stringify(clientSecret)).toEqual(["id-1", undefined, "incomplete", null]);
+    }
   });
 
   // Breaks when a disconnect only blanks the row: a write without a secret keeps the sealed one.
