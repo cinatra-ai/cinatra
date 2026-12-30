@@ -205,6 +205,13 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["a model that a placeholder fills in", '{"cinatra_llm": {"preferredProvider": "gemini", "preferredModel": {{ model }}}, "items": {{ items }}}'],
     ["a placeholder that does not end", `{${SETTINGS}, "items": {{ items`],
     ["text that is no JSON", `{${SETTINGS}, "items": }`],
+    ["a name that a placeholder writes", `{"{{ 'cinatra_llm' }}": {"preferredProvider": "openai"}}`],
+    ["a whole name that a placeholder writes", `{{{ '"cinatra_llm"' }}: {"preferredProvider": "openai"}}`.replace("{{{", "{ {{")],
+    ["a name that a placeholder ends", '{"cinatra_{{ x }}": {"preferredProvider": "openai"}, "n": 1}'],
+    ["a name that a placeholder picks, above a value that one fills in", '{"{{ name }}": {{ value }}, "n": 1}'],
+    ["a name that a condition picks", '{"{% if a %}x{% else %}cinatra_llm{% endif %}": {"preferredProvider": "openai"}}'],
+    ["two names that placeholders write", `{"{{ 'cinatra_llm' }}": {"preferredProvider": "openai"}, "{{ name }}": 1}`],
+    ["a name that a placeholder writes, beside text that is no JSON", `{"{{ 'cinatra_llm' }}": {"preferredProvider": "openai"}, "n": {{ a }}{{ b }}}`],
   ])("the settings in a text with %s are refused", (_, text) => {
     expect(() => llmRequirementsFromFlow(flow({ ask: model(text) })), text).toThrow("$.$referenced_components.ask.data");
   });
@@ -236,6 +243,9 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["a statement with a longer name", '{"n": {% if cinatra_llm_ready %}1{% else %}2{% endif %}}'],
     ["a statement that looks the name up", '{"n": {% if inputs["cinatra_llm"] %}1{% else %}2{% endif %}}'],
     ["a part that does not end", '{"n": {{ a'],
+    ["a name that a placeholder writes above a text", '{"{{ field }}": "{{ value }}", "prompt": "p"}'],
+    ["names deeper in it that placeholders write", '{"vars": {"{{ a }}": {"x": 1}, "{{ b }}": {{ b }}}, "n": [{"{{ c }}": {}}]}'],
+    ["a name that a placeholder writes beside text that is no JSON", '{"vars": {"{{ a }}": {"x": 1}}, "n": {{ a }}{{ b }}}'],
   ])("a text without settings and with %s states none", (_, text) => {
     expect(llmRequirementsFromFlow(flow({ ask: model(text) }))).toEqual([]);
   });
@@ -253,7 +263,30 @@ describe("the need that a flow states (cinatra#7022)", () => {
     expect(() => llmRequirementsFromFlow(flow({ ask: model(`{"about": "cinatra_llm"${more}}`) }))).toThrow("$.$referenced_components.ask.data");
     expect(llmRequirementsFromFlow(flow({ ask: model(`{"about": "x"${more}}`) }))).toEqual([]);
     for (const open of ["{{ ", "{# ", "{% ", '{{ "', "{{ {"]) expect(() => llmRequirementsFromFlow(flow({ ask: model(`{${SETTINGS}, "n": ${open.repeat(50_000)}`) })), open).toThrow("$.$referenced_components.ask.data");
+    // A quoted text and the comments in the settings that do not end are walked once, too.
+    for (const data of [`{${SETTINGS}, "n": "${'\\"'.repeat(50_000)}`, { cinatra_llm: { ...OPENAI, note: "{# ".repeat(50_000) } }]) expect(() => llmRequirementsFromFlow(flow({ ask: model(data) }))).toThrow("$.$referenced_components.ask.data");
     expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it.each(["{{", "{%", "{#"])("a part that begins with %s and does not end is answered at once, wherever it stands", (open) => {
+    for (const before of ["", " ", "  ", "{", '{"n": 1, ', "{# note #}", "{{ a }}", "{{ a }} "]) {
+      expect(llmRequirementsFromFlow(flow({ ask: model(`${before}${open} unfinished`) })), before).toEqual([]);
+      expect(() => llmRequirementsFromFlow(flow({ ask: model(`${before}${open} ${SETTINGS}`) })), before).toThrow("$.$referenced_components.ask.data");
+    }
+  });
+
+  it("a name that a template fills in is refused in an object beside settings or above an object", () => {
+    const read = (data: unknown) => llmRequirementsFromFlow(flow({ ask: model(data) }));
+    for (const name of ["{{ 'cinatra_llm' }}", "{{ name }}", "cinatra_{% if a %}llm{% endif %}", "cinatra{# note #}_llm"]) {
+      for (const data of [{ [name]: OPENAI }, { [name]: "x", cinatra_llm: OPENAI }]) expect(() => read(data), JSON.stringify(data)).toThrow("Write the name out");
+      expect(read({ [name]: "{{ value }}", vars: { [name]: OPENAI } }), name).toEqual([]);
+      expect(read({ cinatra_llm: OPENAI, vars: { [name]: OPENAI } }), name).toEqual([OPENAI]);
+    }
+  });
+
+  it.each(["{#", "{#-", "{#\n"])("a comment sign %j at the very end of a text is a comment", (end) => {
+    expect(llmRequirementsFromFlow(flow({ ask: model(`{${SETTINGS}, "n": {{ a }}}${end}`) }))).toEqual([OPENAI]);
+    expect(() => llmRequirementsFromFlow(flow({ ask: model(`{"{{ name }}": ${JSON.stringify(OPENAI)}}${end}`) }))).toThrow("Write the name out");
   });
 
   it("the refusal says what to write", () => {
