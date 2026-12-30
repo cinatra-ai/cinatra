@@ -218,6 +218,24 @@ describe("OrchestratorStepperPanel - a paused step's choice surface (cinatra#626
     expect(continues()).toHaveLength(1);
   });
 
+  // red-first-pin: a read that is accepted shows the wait
+  it("a read that is accepted shows the wait, and then the next question", async () => {
+    hitlActions.readListAgain.mockResolvedValueOnce({ ok: true });
+    stream.surfaces = publishedChoiceSurface(true);
+    const { OrchestratorStepperPanel } = await import("../orchestrator-stepper-panel");
+    const view = render(<OrchestratorStepperPanel {...baseProps()} />);
+    await waitFor(() => expect(surfaceRegion()).toBeNull());
+    expect(continues()).toHaveLength(0);
+    expect(document.body.textContent).toContain("Processing response");
+
+    reviewTaskId = "wayflow-task-quills-2";
+    stream.interrupt = pausedStep();
+    stream.surfaces = publishedChoiceSurface();
+    view.rerender(<OrchestratorStepperPanel {...baseProps()} />);
+    await waitFor(() => expect(surfaceRegion()?.querySelectorAll('[role="radio"]').length).toBe(2));
+    expect(continues()).toHaveLength(1);
+  });
+
   it("a paused step with no published surface keeps its own screen", async () => {
     await mount();
     await waitFor(() => expect(continues()).toHaveLength(1));

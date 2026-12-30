@@ -526,9 +526,9 @@ describe("cinatra#7457: reading an empty list again", () => {
 
   /** The read is refused, once and for this reason. */
   async function expectRefused(why: string | RegExp, id = task) {
-    world.refusals = [];
+    const before = world.refusals.length;
     expect(await readListAgain(id)).toEqual({ ok: false });
-    expect(world.refusals).toEqual([typeof why === "string" ? why : expect.stringMatching(why)]);
+    expect(world.refusals.slice(before)).toEqual([typeof why === "string" ? why : expect.stringMatching(why)]);
   }
   const NO_LIST = "No list to read";
 
@@ -595,6 +595,7 @@ describe("cinatra#7457: reading an empty list again", () => {
   });
 
   it("shows a failed read and refuses pending approval alone without history", async () => {
+    // red-first-expect: promise resolved
     await pause([], true, { noHistory: true, pendingApproval: { candidates: [] } });
     expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
     open();
@@ -602,6 +603,13 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(button("Try again")).toBeDefined();
     age();
     await expectRefused(NO_LIST);
+    expect(world.sent).toEqual([]);
+    // No row was offered, so a pick sent past the screen is refused.
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    const selected = [{ id: "q-2", title: "Swan" }];
+    await expect(
+      approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) }),
+    ).rejects.toThrow(/not one of the step's rows/);
     expect(world.sent).toEqual([]);
   });
 
@@ -676,6 +684,67 @@ describe("cinatra#7457: reading an empty list again", () => {
     await act(async () => deliver());
     await waitFor(() => expect(card()?.textContent ?? "").toContain("Swan"));
     expect(world.sent).toEqual([RETRY]);
+  });
+
+  const approvePick = (selected: { id: string; title: string }[]) =>
+    approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) });
+  const answered = () => {
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+  };
+
+  it("reads no rows from a record without the signed choice marker", async () => {
+    await pause([{ candidates: rows.candidates }]);
+    delete world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE];
+    world.gates[task]!.values = { ...world.gates[task]!.values, candidates: rows.candidates };
+    answered();
+
+    await expect(approvePick([{ id: "q-2", title: "Swan" }])).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  it("checks picks against the signed rows when the node's claim can no longer be read", async () => {
+    await pause([{ candidates: rows.candidates }]);
+    delete world.claims["task-1"];
+    answered();
+
+    await expect(approvePick([{ id: "unknown", title: "Swan" }])).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+
+    expect(await approvePick([{ id: "q-2", title: "Swan" }])).toEqual({ ok: true });
+    expect(world.sent).toEqual([JSON.stringify({ selected: [{ id: "q-2", title: "Swan" }] })]);
+  });
+
+  it.each(["unknown", "q-2"])("checks pick %s against the rows named output", async (id) => {
+    await pause([{ output: rows.candidates }], true, { rowsFrom: "output" });
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    const selected = [{ id, title: "Swan" }];
+    const userResponse = JSON.stringify({ selected });
+    const result = approveReviewTask(task, { approved: true, selected, userResponse });
+    if (id === "unknown") {
+      await expect(result).rejects.toThrow(/not one of the step's rows/);
+      expect(world.sent).toEqual([]);
+    } else {
+      expect(await result).toEqual({ ok: true });
+      expect(world.sent).toEqual([userResponse]);
+    }
+  });
+
+  it("refuses a pick when the signed message holds no readable list", async () => {
+    await pause([{ candidates: "unreadable" }]);
+    const selected = [{ id: "q-2", title: "Swan" }];
+    await expect(approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) })).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  it("a list that is too large to be shown offers no rows to pick", async () => {
+    const big = { id: "q-2", title: "Swan", detail: "x".repeat(1_100_000) };
+    await pause([{ candidates: [big] }]);
+    open();
+    await waitFor(() => expect(alertText()).toContain("This list could not be read."));
+    answered();
+
+    await expect(approvePick([{ id: "q-2", title: "Swan" }])).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
   });
 
   const row = { id: "q-2", title: "Swan" };
@@ -783,8 +852,8 @@ describe("cinatra#7457: reading an empty list again", () => {
     onItsWay.open();
     expect(await first).toEqual({ ok: true });
     expect(world.sent).toEqual([RETRY]);
-    // Only the second tab was refused.
-    expect(world.refusals).toHaveLength(1);
+    // Only the two reads of the second tab were refused.
+    expect(world.refusals).toHaveLength(2);
     expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-2" });
     expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
   });

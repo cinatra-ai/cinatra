@@ -91,6 +91,17 @@ function isA2UiFrameAboveBound(message: A2UiMessage): boolean {
 }
 
 /**
+ * The choice surface of a paused step. A list whose surface has a frame above the byte bound gives the surface of a
+ * failed read, and `tooLarge` says so. The screen and the check of a pick both call this (cinatra#7457).
+ */
+export function buildA2UiChoiceSurface(surfaceId: string, choice: ChoiceStepPause): { surface: A2UiMessage[]; tooLarge: boolean } {
+  const surface = translateChoiceStepToA2Ui(surfaceId, choice);
+  return surface.some(isA2UiFrameAboveBound)
+    ? { surface: translateChoiceStepToA2Ui(surfaceId, { declaration: choice.declaration, rows: null }), tooLarge: true }
+    : { surface, tooLarge: false };
+}
+
+/**
  * Publish a single A2UI message to the Redis channel for `runId`.
  *
  * Dual-write: durably appends to the unified Redis Streams event log
@@ -270,12 +281,7 @@ export class A2UiAdapter implements AgentUIAdapter {
     // on below. A surface with a frame above the byte bound (cinatra#5680) is
     // refused whole, and the step shows its error surface (a failed read).
     if (choice) {
-      this.publishInOrder(() => {
-        const surface = translateChoiceStepToA2Ui(surfaceId, choice);
-        return surface.some(isA2UiFrameAboveBound)
-          ? translateChoiceStepToA2Ui(surfaceId, { declaration: choice.declaration, rows: null })
-          : surface;
-      }, "choice surface");
+      this.publishInOrder(() => buildA2UiChoiceSurface(surfaceId, choice).surface, "choice surface");
       return;
     }
 
