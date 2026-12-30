@@ -359,9 +359,15 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     expect(beside(connector(code))).toEqual([HOST]);
   });
 
-  it.each(["spark.4models", "4.spark", "api.spark.4m"])("is refused with the host %s without a scheme, which has a part that begins with a digit", (host) => {
+  it.each(["spark.4models", "4.spark", "api.spark.4m", "10-20.30-40"])("is refused with the host %s without a scheme, which has digits in it", (host) => {
     const provider = { ...PROVIDER, "src/index.ts": `${PROVIDER["src/index.ts"]}\nexport const more = "https://${host}/v1";\n` };
     expect(beside(connector(`export const options = { hostname: "${host}" };\n`), provider)).toEqual([["src/index.ts", `host ${host}`]]);
+  });
+
+  // red-first-pin: passes with a number with dots, also when a provider has it as its host
+  it("passes with a number with dots, also when a provider has it as its host", () => {
+    const { pkg, files, readText } = asPackage(connector('export const versions = ["1.2.3", "1.5"];\n'));
+    expect(rules.connectorModelFindings(pkg, files, readText, { libraries: [], hosts: ["1.2.3", "1.5"] })).toEqual([]);
   });
 
   // red-first-pin: passes with a text that is not as a whole a host of the provider's addresses

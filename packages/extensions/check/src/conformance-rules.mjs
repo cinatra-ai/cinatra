@@ -2369,7 +2369,7 @@ export function connectorSkillFindings(pkg, files) {
 //   - an address with one of the hosts: a string that is an address as a whole,
 //     or a template that begins with one (http, https, ws, wss);
 //   - one of the hosts as the whole text of a string (`hostname: "api.example.com"`),
-//     but for a word without a dot (`localhost`) and a host made of numbers. A
+//     but for a word without a dot (`localhost`) and a host of digits and dots only. A
 //     provider's hosts are still learned from its addresses only;
 //   - a string that is as a whole one of MODEL_SERVICES.
 // What is gone when the code runs is no use and passes: a comment, a type, an
@@ -2500,7 +2500,7 @@ export function connectorModelFindings(pkg, files, readText, facts) {
     const uses = modelUses(rel, text);
     const items = [
       ...libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
-      ...hosts.filter((host) => uses.hosts.has(host) || (host.includes(".") && /[a-z]/.test(host) && uses.texts.has(host))).map((host) => `host ${host}`),
+      ...hosts.filter((host) => uses.hosts.has(host) || (host.includes(".") && !/^[\d.]+$/.test(host) && uses.texts.has(host))).map((host) => `host ${host}`),
       ...[...uses.services].map((id) => `service ${id}`),
     ];
     for (const item of items.sort()) found.push(refused(rel, `uses the ${item}`, item));
