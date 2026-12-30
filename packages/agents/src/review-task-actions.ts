@@ -46,7 +46,7 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // kernel guard instead of directly on the module `db` (owner ruling 2026-07-26,
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
-import { readWayflowSubmittedValues, requireGivenAnswer } from "./hitl-gate-submit";
+import { readWayflowSubmittedValues, requireGivenAnswer, withStoredFieldName } from "./hitl-gate-submit";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -135,7 +135,8 @@ export function assertSetupValuesMatchDeclaredObjectTypes(
 
 /**
  * The values to resume a paused gate with, or `GateAnswerMissingError`
- * (`requireGivenAnswer`, cinatra#5649). Used by the approve core below and by
+ * (`requireGivenAnswer`, cinatra#5649), the text and
+ * the names of its fields completed (`withStoredFieldName`, cinatra#8711). Used by the approve core below and by
  * the `agent_run_resume` tool. The question (its schema and the renderer that
  * draws it) is read from the gate row the pause wrote, else from the run's latest
  * interrupt when that names this gate. A gate
@@ -158,7 +159,8 @@ export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: 
       // Neither can be read: the gate cannot be read as a question.
     }
   }
-  return gate ? (requireGivenAnswer(gate.schema, values, gate.xRenderer) as T) : values;
+  const named = withStoredFieldName(gate?.schema, values, gate?.xRenderer);
+  return gate ? (requireGivenAnswer(gate.schema, named, gate.xRenderer) as T) : named;
 }
 
 /**
@@ -1102,9 +1104,8 @@ export async function approveReviewTaskInternal(
     }
     const claimRef = { runId: run.id, orgId: run.orgId, token: claim.token };
 
-    // Extract structured submission payload: a named single text answer under
-    // its field (cinatra#4244), else parsed userResponse JSON, else values minus
-    // userResponse, else null. The resume text above is unchanged by this.
+    // What is recorded: the fields the sender names, else the text as it is, else
+    // the values (cinatra#8711). The resume text above is unchanged by this.
     const submittedValues = readWayflowSubmittedValues(values);
 
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).

@@ -1779,9 +1779,9 @@ async function handleAgentBuilderRunMessagesList(
 // ---------------------------------------------------------------------------
 
 async function handleAgentBuilderRunResume(
-  request: PrimitiveRequest<{ runId?: string; userResponse?: string; approvalNote?: string }>,
+  request: PrimitiveRequest<{ runId?: string; userResponse?: string; approvalNote?: string; answeredFields?: Record<string, unknown> }>,
 ): Promise<unknown> {
-  const { runId, userResponse, approvalNote } = request.input;
+  const { runId, userResponse, approvalNote, answeredFields } = request.input;
   if (!runId || typeof runId !== "string") return { error: "runId is required." };
   try {
     const actor = request.actor as PrimitiveActorContext;
@@ -1946,9 +1946,9 @@ async function handleAgentBuilderRunResume(
       });
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
       // cinatra#5649: a question that has fields is not resumed without its answer.
-      let answer: { userResponse?: unknown; approvalNote?: unknown };
-      try { answer = await requireAnswerToPausedGate(run.id, `wayflow-${run.a2aTaskId}`, { userResponse, approvalNote }); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
-      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(answer.userResponse, answer.approvalNote);
+      let answer: { userResponse?: unknown; approvalNote?: unknown; answeredFields?: unknown };
+      try { answer = await requireAnswerToPausedGate(run.id, `wayflow-${run.a2aTaskId}`, { userResponse, approvalNote, answeredFields }); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(answer);
 
       // cinatra#6390: a declared decision is checked first, before the claim.
       // cinatra#4245: claim, token and message, fence, prompt, send, answer, settle.

@@ -868,12 +868,12 @@ function HitlApprovalCard({
   // because those paths emit no userResponse.
   // The person's answer goes into the text the run resumes with first
   // (cinatra#5649), so the envelope is wrapped around it and not the marker.
-  const withAnswer = (payload: unknown): unknown =>
+  const withAnswer = (payload: unknown, own?: Record<string, unknown>): unknown =>
     interruptContext
       ? carryGateAnswer({
           reviewTaskId: interruptContext.reviewTaskId,
           schema: interruptContext.schema,
-          payload,
+          payload, own,
         })
       : payload;
   const withAttachmentEnvelope = (handedOver: unknown): unknown => {
@@ -1101,7 +1101,7 @@ function HitlApprovalCard({
       approved: true,
       approvedAt: new Date().toISOString(),
     };
-    nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
+    nextBuffered = withAnswer(nextBuffered, answered) as Record<string, unknown>;
     // Renderer-specific approvalNote lifts (setup-form /
     // scrape-schema-review / final-list-review) — snapshot exactly what was
     // approved at this gate for the downstream continuation. Shared with
@@ -1645,7 +1645,7 @@ function HitlApprovalCard({
                           interruptContext.xRenderer,
                           nextBuffered,
                         );
-                        approvalPayload = withAnswer(approvalPayload) as Record<string, unknown>;
+                        approvalPayload = withAnswer(approvalPayload, nextBuffered) as Record<string, unknown>;
                         if (groupedLift) {
                           approvalPayload = { ...approvalPayload, ...groupedLift };
                         }

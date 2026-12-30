@@ -198,17 +198,14 @@ describe("agent-run resume + WayFlow text-only envelope", () => {
     expect(call?.message?.parts?.[0]?.text).toBe(envelope);
   });
 
-  it("envelope userResponse: writeHitlPrompt submittedValues round-trips {text, attachments}", async () => {
-    const env = { text: "see attached", attachments: [REF] };
+  it("envelope userResponse: writeHitlPrompt records the named fields, without the files", async () => {
     await approveReviewTaskInternal("wayflow-task-r1", "actor-1", {
-      userResponse: JSON.stringify(env),
+      userResponse: JSON.stringify({ text: "see attached", attachments: [REF] }),
+      answeredFields: { comment: "see attached" },
     });
     expect(storeMock.writeHitlPrompt).toHaveBeenCalledTimes(1);
-    const arg = storeMock.writeHitlPrompt.mock.calls[0]?.[0] as unknown as {
-      submittedValues?: { text?: string; attachments?: typeof env.attachments };
-    };
-    expect(arg?.submittedValues?.text).toBe("see attached");
-    expect(arg?.submittedValues?.attachments).toEqual([REF]);
+    const arg = storeMock.writeHitlPrompt.mock.calls[0]?.[0] as unknown as { submittedValues?: unknown };
+    expect(arg?.submittedValues).toEqual({ comment: "see attached" });
   });
 
   it("bare approval (no userResponse, no note): sendTask text is the canonical marker", async () => {

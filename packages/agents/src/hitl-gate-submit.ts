@@ -392,14 +392,8 @@ export function withContextSelectorEnvelope(
     | undefined;
   const selectedRefs = Array.isArray(vals["selectedRefs"]) ? vals["selectedRefs"] : [];
   if (!slotMeta || typeof slotMeta.slotId !== "string") return payload;
-  return {
-    ...payload,
-    userResponse: JSON.stringify({
-      slotId: slotMeta.slotId,
-      resolutionMode: slotMeta.resolutionMode,
-      selectedRefs,
-    }),
-  };
+  const answeredFields = { slotId: slotMeta.slotId, resolutionMode: slotMeta.resolutionMode, selectedRefs };
+  return { ...payload, userResponse: JSON.stringify(answeredFields), answeredFields };
 }
 
 // ---------------------------------------------------------------------------
@@ -556,6 +550,7 @@ export function buildChatGateSubmitPayload(args: {
       // WayFlow resume-text contract — without userResponse the server
       // forwards only "[Approved by operator]" to the flow.
       userResponse: wrapped.userResponse,
+      ...(Object.keys(obj).length > 0 ? { answeredFields: obj } : {}),
     },
     payloadFieldName: undefined,
   };
@@ -1310,8 +1305,7 @@ export function readSchemaFieldGateForm(gate: {
  *    When the gate asks for exactly one field, declared as a string, and the
  *    answer is a string, that text is the resume text verbatim (the
  *    convention the idea-selection renderer follows for its one output), JSON-
- *    looking or not, and `userResponseFieldName` names the field so the
- *    server records the answer under it (`readWayflowSubmittedValues`). Any
+ *    looking or not. Any
  *    other answer - a list, a number, a boolean, an object, or several
  *    fields - is sent as one JSON object of the declared fields that were
  *    answered (a blank text or an empty list is not an answer), the
@@ -1323,7 +1317,10 @@ export function readSchemaFieldGateForm(gate: {
  *    flow as `null`): the payload is refused with `NonFiniteAnswerError`.
  *  - No declared field answered: no resume text, so the flow receives the
  *    approval marker, as the Continue-only card sent for this gate.
- *  - A `userResponse` the answer already carries is kept as it is.
+ *  - `answeredFields` names the fields that were answered, with their values.
+ *    The server records those (`readWayflowSubmittedValues`, cinatra#8711).
+ *  - A `userResponse` the answer already carries is kept as it is, unless the
+ *    gate asks for a field of that name: then it is that field's answer.
  *  - A schema that is not read as `fields` adds no resume text.
  */
 export function buildSchemaFieldGatePayload(args: {
@@ -1337,11 +1334,8 @@ export function buildSchemaFieldGatePayload(args: {
     approved: true,
     approvedAt: args.now ?? new Date().toISOString(),
   };
-  if (typeof answer.userResponse === "string") return payload;
-  const reading = readSchemaFieldGate(args.schema);
-  if (reading.kind !== "fields") return payload;
-  // A read-only fact is shown, never asked: it is no answer and does not count as a field the gate asks for.
-  const asked = reading.fields.filter((name) => !isFactProperty(reading.renderSchema.properties, name));
+  const asked = askedFields(args.schema);
+  if (typeof answer.userResponse === "string" && !asked.includes("userResponse")) return payload;
   const answered = Object.create(null) as Record<string, unknown>;
   for (const name of asked) {
     const value = ownValue(answer, name);
@@ -1353,20 +1347,43 @@ export function buildSchemaFieldGatePayload(args: {
   }
   const names = Object.keys(answered);
   if (names.length === 0) return payload;
-  if (asked.length === 1) {
-    const only = asked[0]!;
-    const declared = ownValue(reading.renderSchema.properties as Record<string, unknown>, only) as
-      | { type?: unknown }
-      | undefined;
-    const value = ownValue(answered, only);
-    if (declared?.type === "string" && typeof value === "string") {
-      payload.userResponse = value;
-      payload.userResponseFieldName = only;
-      return payload;
-    }
-  }
-  payload.userResponse = JSON.stringify(answered);
+  const text = oneTextField(args.schema);
+  const value = text === null ? undefined : ownValue(answered, text);
+  payload.userResponse = typeof value === "string" ? value : JSON.stringify(answered);
+  payload.answeredFields = answered;
   return payload;
+}
+
+/** The fields a gate asks for. A read-only fact is shown, never asked: it is no answer and does not count. */
+function askedFields(schema: unknown): string[] {
+  const reading = readSchemaFieldGate(schema);
+  return reading.kind === "fields" ? reading.fields.filter((name) => !isFactProperty(reading.renderSchema.properties, name)) : [];
+}
+
+/** The one field a gate asks for, when that is a text; the text the run resumes with is then its answer, word for word. */
+function oneTextField(schema: unknown): string | null {
+  const [only, ...more] = askedFields(schema);
+  if (only === undefined || more.length > 0) return null;
+  const sub = ownValue((schema as { properties: Record<string, unknown> }).properties, only) as { type?: unknown };
+  return sub.type === "string" ? only : null;
+}
+
+/**
+ * The values given to properties that the gate's schema declares, for a sender
+ * that builds its own words (cinatra#8711). `approved` counts only as the
+ * person's own value: where `values` carry the approval's stamp, it is read
+ * from what the person gave before it (`own`).
+ */
+function declaredAnswers(schema: unknown, values: Record<string, unknown>, own?: Record<string, unknown>): Record<string, unknown> | null {
+  if (readSchemaFieldGate(schema).kind === "not-object" || !isPlainSchemaObject((schema as Record<string, unknown>).properties)) return null;
+  const properties = (schema as { properties: Record<string, unknown> }).properties;
+  const named = Object.create(null) as Record<string, unknown>;
+  for (const name of Object.keys(properties)) {
+    const value = ownValue(name === "approved" && values.approvedAt !== undefined ? own ?? {} : values, name);
+    if (name === "approvedAt" || isBlankRendererValue(value) || isFactProperty(properties, name)) continue;
+    setOwn(named, name, value);
+  }
+  return Object.keys(named).length === 0 ? null : named;
 }
 
 // ---------------------------------------------------------------------------
@@ -1585,10 +1602,13 @@ export type GateBoxAnswer =
  * out. The approval's own keys are never the form's to write.
  */
 export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: GateBoxAnswer): Record<string, unknown> {
-  if (answer.kind === "words") return { ...buffered, userResponse: answer.words };
-  if (answer.kind !== "fields") return buffered;
+  if (answer.kind !== "words" && answer.kind !== "fields") return buffered;
+  // The form's answer is named anew where it is put into words (`carryGateAnswer`).
+  const { answeredFields: _named, ...others } = buffered;
+  void _named;
+  if (answer.kind === "words") return { ...others, userResponse: answer.words };
   const isForms = (name: string) => !APPROVAL_BOOKKEEPING_KEYS.has(name);
-  const kept = Object.entries(buffered).filter(([name]) => !isForms(name) || !answer.names.includes(name));
+  const kept = Object.entries(others).filter(([name]) => !isForms(name) || !answer.names.includes(name));
   const given = Object.entries(answer.values).filter(([name]) => isForms(name));
   return Object.fromEntries([...kept, ...given]);
 }
@@ -1600,13 +1620,20 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  * `userResponse` the run would receive the approval marker in place of a
  * chosen "reject" or a typed value.
  *
- *  - A setup question, and a payload that already carries its words
- *    (`userResponse`, or an `approvalNote`), is returned as it is.
+ *  - A setup question is returned as it is.
+ *  - A payload that already carries its words (`userResponse`, or an
+ *    `approvalNote`) keeps them. Only where the drawn form asks for a field
+ *    named `userResponse` beside another one, that text is one answer of
+ *    several and all of them are put into words.
  *  - A value that is not an object, given to a question that asks for one value
  *    or declares no field, is the answer itself: a typed text word for word.
  *  - Any other payload keeps its keys and gains the approval with the answer of
  *    the fields the question declares (`buildSchemaFieldGatePayload`).
  *  - Nothing answered: the payload as it is.
+ *
+ * What is sent names the answered fields with their values (`answeredFields`,
+ * cinatra#8711), unless the sender did. `own` holds the values before the
+ * surface put its approval over them: a declared `approved` is read from there.
  *
  * `attachments` join an answer that is put into words here. A payload that
  * cannot be put into words (a number that is not finite) is returned as it is,
@@ -1617,12 +1644,18 @@ export function carryGateAnswer(args: {
   schema: unknown;
   payload: unknown;
   attachments?: ReadonlyArray<LlmAttachmentRef>;
+  own?: Record<string, unknown>;
   now?: string;
 }): unknown {
-  const { reviewTaskId, schema, payload, attachments = [] } = args;
-  if (isSetupGateTaskId(reviewTaskId)) return payload;
+  const { reviewTaskId, schema, attachments = [] } = args;
+  if (isSetupGateTaskId(reviewTaskId)) return args.payload;
+  const named = isPlainSchemaObject(args.payload) && !isPlainSchemaObject(args.payload.answeredFields)
+    ? declaredAnswers(schema, args.payload, args.own) : null;
+  const payload = named === null ? args.payload : { ...(args.payload as Record<string, unknown>), answeredFields: named };
   const given = isPlainSchemaObject(payload) ? payload : {};
-  if (isText(given.userResponse) || isText(given.approvalNote)) return payload;
+  const asked = askedFields(schema);
+  const oneOfSeveral = named !== null && asked.length > 1 && asked.includes("userResponse") && !namesItsComponent(schema);
+  if ((isText(given.userResponse) && !oneOfSeveral) || isText(given.approvalNote)) return payload;
   const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
     attachments.length === 0 ? sent : { ...sent, userResponse: wrapUserResponseWithAttachments(words, attachments).userResponse };
   if (asksForOneValue(schema) || declaresNoField(schema)) {
@@ -1630,8 +1663,8 @@ export function carryGateAnswer(args: {
     const words = typeof payload === "string" ? payload : JSON.stringify(payload);
     return attach({ approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words }, words);
   }
-  const { userResponse: _blank, ...answer } = given;
-  void _blank;
+  const { userResponse, ...rest } = given;
+  const answer = oneOfSeveral ? { ...rest, userResponse } : rest;
   let built: Record<string, unknown>;
   try {
     built = buildSchemaFieldGatePayload({ schema, next: answer, now: args.now });
@@ -1639,7 +1672,27 @@ export function carryGateAnswer(args: {
     return payload;
   }
   // What the payload already holds is kept, a declared `approved` included.
-  return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : payload;
+  return isText(built.userResponse) ? attach({ ...built, ...answer, userResponse: built.userResponse }, built.userResponse) : payload;
+}
+
+/**
+ * The server's own part in the naming (cinatra#8711), read from the stored
+ * question. A text that names no field answers the one text field that the
+ * question asks for and its form draws, so a caller that sends a text alone is
+ * recorded under that field. Named fields without a text, as the resume tool
+ * can send them, are put into the text the form would send.
+ */
+export function withStoredFieldName<T>(schema: unknown, values: T, xRenderer?: unknown): T {
+  if (!isPlainSchemaObject(values)) return values;
+  const { userResponse: text, answeredFields: named } = values;
+  const only = namesItsComponent(schema, xRenderer) ? null : oneTextField(schema);
+  if (isPlainSchemaObject(named)) {
+    if (isText(text) || Object.keys(named).length === 0) return values;
+    const word = only === null ? undefined : ownValue(named, only);
+    return { ...values, userResponse: isText(word) ? word : JSON.stringify(named) };
+  }
+  if (only === null || !isAnswerText(text)) return values;
+  return { ...values, answeredFields: { [only]: text } };
 }
 
 /**
@@ -1700,65 +1753,42 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
 
 /**
  * What the WayFlow continue road records as the submitted values of a gate
- * answer (cinatra#4244). The resume text itself (`userResponse`) goes to the
- * flow verbatim; this reading only decides what is recorded beside it.
+ * answer (cinatra#4244, cinatra#8711). The resume text itself (`userResponse`)
+ * goes to the flow verbatim; this reading only decides what is recorded beside
+ * it, and it never reads the content of that text.
  *
- *  1. A NAMED SINGLE TEXT ANSWER. A schema-drawn gate that asks for one text
- *     field sends that text verbatim as `userResponse` and names its field in
- *     `userResponseFieldName`. When the values carry that field as an own key
- *     whose value IS the resume text, the answer is recorded under that field
- *     alone - even when the text reads as JSON (`42`, `{"tone":"warm"}`), which
- *     the reading below would otherwise take for the submitted values. A name
- *     whose value is not the resume text is not believed.
- *  2. Otherwise, as before: a `userResponse` that parses as a JSON object is the
- *     submitted values; one that is not JSON leaves the values without
- *     `userResponse`; no `userResponse` leaves the values themselves; nothing
- *     left is `null`.
+ *  1. The sender names the answered fields with their values in
+ *     `answeredFields`: those are recorded, exactly. They are believed when the
+ *     text is what they are sent as: one of their texts word for word, or all
+ *     of them as one JSON object.
+ *  2. A text that names no fields is recorded as the text it is, under
+ *     `userResponse`.
+ *  3. No text: the values themselves; nothing left is `null`.
  *
- * It lives here, beside `buildSchemaFieldGatePayload` that names the field, and
+ * It lives here, beside `buildSchemaFieldGatePayload` that names the fields, and
  * not in a module of its own: a new module would add a first-party module to
  * every locked route of the route-graph ratchet. The server imports it from
  * this pure module.
  */
 export function readWayflowSubmittedValues(values: unknown): Record<string, unknown> | null {
-  const valuesObj =
-    values !== null && typeof values === "object" && !Array.isArray(values)
-      ? (values as Record<string, unknown>)
-      : null;
-  if (!valuesObj) return null;
-  const own = (key: string): unknown =>
-    Object.prototype.hasOwnProperty.call(valuesObj, key) ? valuesObj[key] : undefined;
-  const userResponseRaw = own("userResponse");
-  if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
-    const fieldName = own("userResponseFieldName");
-    if (
-      typeof fieldName === "string" &&
-      fieldName !== "userResponse" &&
-      fieldName !== "userResponseFieldName" &&
-      own(fieldName) === userResponseRaw
-    ) {
-      const recorded: Record<string, unknown> = {};
-      Object.defineProperty(recorded, fieldName, {
-        value: userResponseRaw,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-      return recorded;
-    }
-    try {
-      const parsed = JSON.parse(userResponseRaw);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-      return null;
-    } catch {
-      const { userResponse: _u, ...rest } = valuesObj;
-      void _u;
-      return Object.keys(rest).length > 0 ? rest : null;
-    }
-  }
-  const { userResponse: _u, ...rest } = valuesObj;
+  if (!isPlainSchemaObject(values)) return null;
+  const text = ownValue(values, "userResponse");
+  const named = ownValue(values, "answeredFields");
+  if (isText(text)) return isPlainSchemaObject(named) && isSentAs(named, text) ? { ...named } : { userResponse: text };
+  const { userResponse: _u, answeredFields: _n, ...rest } = values;
   void _u;
+  void _n;
   return Object.keys(rest).length > 0 ? rest : null;
+}
+
+/**
+ * Whether these answers are sent as this text, alone or with files packed around
+ * it (`wrapUserResponseWithAttachments`): files are no part of an answer. A
+ * declared `approved` is recorded, and is no part of the words.
+ */
+function isSentAs(named: Record<string, unknown>, text: string): boolean {
+  const words = Object.fromEntries(Object.entries(named).filter(([name]) => name !== "approved"));
+  return [...Object.values(named), JSON.stringify(named), JSON.stringify(words)].some(
+    (sent) => typeof sent === "string" && (sent === text || text.startsWith(`{"text":${JSON.stringify(sent)},"attachments":[`)),
+  );
 }

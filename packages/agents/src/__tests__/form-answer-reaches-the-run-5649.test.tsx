@@ -36,6 +36,7 @@ const flow = vi.hoisted(() => ({
     status: { state: "completed" },
     contextId: "ctx-1",
   })),
+  record: vi.fn(async (_row: { submittedValues?: Record<string, unknown> | null }) => "captured-prompt"),
   claim: vi.fn(async () => ({ kind: "claimed", token: "tok", generation: 1, expiresAt: new Date(0) })),
 }));
 const gateRow = vi.hoisted(() => ({
@@ -92,7 +93,7 @@ vi.mock("../store", () => ({
 }));
 vi.mock("../agent-run-hitl-prompts", () => ({
   readDurableHitlGateForContinue: async () => gateRow.current,
-  captureHitlPromptForContinue: async () => "captured-prompt",
+  captureHitlPromptForContinue: flow.record,
   recordSuccessfulContinue: async () => {},
   continueBindingDigest: () => "",
   continueGateDigest: () => "",
@@ -133,7 +134,7 @@ vi.mock("../server-actions", () => ({
 vi.mock("../agent-ui-override-registry", () => ({ agentUIOverrideRegistry: { resolve: () => null } }));
 vi.mock("../use-ag-ui-run-stream", () => ({
   useAgUiRunStream: () => ({
-    status: "pending_approval",
+    status: gateRow.current ? "pending_approval" : "completed",
     error: null,
     presentationHint: null,
     isLive: true,
@@ -197,6 +198,7 @@ import { carryGateAnswer, GATE_ANSWER_MISSING_TEXT } from "../hitl-gate-submit";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { resumeMessageFromInput } from "../mcp/resume-message";
 import { requireAnswerToPausedGate } from "../review-task-actions";
 
 const MARKER = "[Approved by operator]";
@@ -206,6 +208,8 @@ const ABSENT = "@cinatra-test/pack-agent:absent-review";
  *  declares an output translator. */
 const ABSENT_OUTPUT = "@cinatra-test/pack-agent:output";
 const LIST = "@cinatra-test/pack-agent:list-picker";
+/** A component that writes a verdict of its own under the name of the approval. */
+const VERDICT = "@cinatra-test/pack-agent:verdict";
 /** A component whose values the surfaces also send as a note. */
 const FINAL_LIST = "@cinatra-test/pack-agent:final-list-review";
 const TASK = "wayflow-task-1";
@@ -304,6 +308,8 @@ async function type(value: string) {
   fireEvent.change(box()!, { target: { value } });
 }
 
+/** What is recorded as the answer of the step. */
+const recorded = () => flow.record.mock.calls[0]?.[0]?.submittedValues;
 const sentText = () => flow.sendTask.mock.calls[0]?.[0]?.message?.parts?.[0]?.text;
 
 beforeEach(() => {
@@ -333,6 +339,16 @@ beforeEach(() => {
     renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
       <Button type="button" onClick={() => void onChange({ listIds: ["L1"], listNames: ["One"] })}>
         Pick one
+      </Button>
+    )) as never,
+  });
+  fieldRendererRegistry.register({
+    id: VERDICT,
+    priority: 100,
+    condition: strict(VERDICT),
+    renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+      <Button type="button" onClick={() => void onChange({ approved: false, userResponse: "Not yet" })}>
+        Say no
       </Button>
     )) as never,
   });
@@ -586,6 +602,112 @@ describe.each(SURFACES.filter(([name]) => name !== "stepper"))("%s: a question d
     await pressPageContinue();
     expect(flow.sendTask).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("This is not a JSON object");
+  });
+});
+
+// cinatra#8711: the sender says which fields were answered; the text is never read for it.
+const TYPED = ["anna@example.com", "42", '{"a":1}', '{"userResponse":"x"}'];
+const oneField = (name: string) => ({ type: "object", properties: { [name]: text }, required: [name] });
+const TWO_FIELDS = { type: "object", properties: { userResponse: text, note: text }, required: ["userResponse"] };
+
+describe.each(SURFACES)("%s: the record of a step holds the fields that were answered", (_name, draw) => {
+  it.each(["userResponse", "address"].flatMap((name) => TYPED.map((typed) => [name, typed])))(
+    "one field named %s: %s",
+    async (name, typed) => {
+      ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, oneField(name!));
+      draw();
+      await fill({ [name!]: typed! });
+      await pressContinue();
+      expect(recorded()).toEqual({ [name!]: typed });
+      expect(sentText()).toBe(typed);
+    },
+  );
+
+  it.each(TYPED)("userResponse and a second field: %s", async (typed) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, TWO_FIELDS);
+    draw();
+    await fill({ userResponse: typed, note: "second" });
+    await pressContinue();
+    expect(recorded()).toEqual({ userResponse: typed, note: "second" });
+    expect(sentText()).toBe(JSON.stringify({ userResponse: typed, note: "second" }));
+  });
+
+  it("a declared approved keeps the person's own value", async () => {
+    ask(VERDICT, { type: "object", properties: { approved: { type: "boolean" }, userResponse: text }, "x-renderer": VERDICT });
+    draw();
+    await waitFor(() => expect(document.body.textContent).toContain("Say no"));
+    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Say no")!);
+    await pressPageContinue();
+    expect(recorded()).toEqual({ approved: false, userResponse: "Not yet" });
+    expect(sentText()).toBe("Not yet");
+  });
+});
+
+describe("the resume route and the resume tool: the record of a step holds the fields that were answered", () => {
+  /** The tool's own two readings, as its handler calls them. */
+  const tool = async (input: Record<string, unknown>) =>
+    resumeMessageFromInput(await requireAnswerToPausedGate(RUN.id, TASK, input));
+
+  it.each(["userResponse", "address"].flatMap((name) => TYPED.map((typed) => [name, typed])))(
+    "a text alone answers the one text field, named %s: %s",
+    async (name, typed) => {
+      ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, oneField(name!));
+      expect(await tool({ userResponse: typed })).toMatchObject({ resumeText: typed, submittedValues: { [name!]: typed } });
+      expect(await approveReviewTask(TASK, { userResponse: typed })).toEqual({ ok: true });
+      expect(recorded()).toEqual({ [name!]: typed });
+    },
+  );
+
+  it.each(TYPED)("named fields are recorded and sent as the form sends them: %s", async (typed) => {
+    const answeredFields = { userResponse: typed, note: "second" };
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, TWO_FIELDS);
+    const sent = { resumeText: JSON.stringify(answeredFields), submittedValues: answeredFields };
+    expect(await tool({ answeredFields })).toMatchObject(sent);
+    expect(await tool({ answeredFields, userResponse: sent.resumeText })).toMatchObject(sent);
+    expect(await approveReviewTask(TASK, { answeredFields })).toEqual({ ok: true });
+    expect(recorded()).toEqual(answeredFields);
+    expect(sentText()).toBe(sent.resumeText);
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, oneField("address"));
+    expect(await tool({ answeredFields: { address: typed } })).toMatchObject({ resumeText: typed, submittedValues: { address: typed } });
+  });
+
+  it("an answer that names no fields is recorded as the text it is", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, TWO_FIELDS);
+    const userResponse = '{"note":"second"}';
+    expect((await tool({ userResponse })).submittedValues).toEqual({ userResponse });
+  });
+});
+
+describe("an answered step on the run page", () => {
+  it.each(TYPED)("shows the typed text again: %s", async (typed) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, oneField("userResponse"));
+    SURFACES[1]![1]();
+    await fill({ userResponse: typed });
+    await pressContinue();
+    const submittedValues = recorded() as Record<string, unknown>;
+    cleanup();
+    // The question is answered: the run asks nothing any more.
+    gateRow.current = null;
+    render(
+      <OrchestratorStepperPanel
+        runId={RUN.id}
+        initialStatus="completed"
+        initialError={null}
+        agUiEnabled={false}
+        agentPackageName="@cinatra-test/pack-agent"
+        inputParams={{}}
+        stepperSteps={[{ index: 1, stepNumber: 0, label: "Ask", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID }]}
+        submissionMap={[[1, { submittedValues, schemaSnapshot: oneField("userResponse"), stepKey: "step-0" }]]}
+        agentId="cinatra-test/pack-agent"
+        lgThreadId={null}
+        templateId="tpl-1"
+        templateName="Pack Agent"
+      />,
+    );
+    const step = () => document.querySelector('[data-rail-replay="open"] button');
+    await waitFor(() => expect(step()).not.toBeNull());
+    fireEvent.click(step()!);
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>("#field-userResponse")?.value).toBe(typed));
   });
 });
 

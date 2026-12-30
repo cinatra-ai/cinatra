@@ -10,31 +10,21 @@
 // userResponse wins over approvalNote when both are present; renderers needing
 // the approval note delivered to WayFlow must embed it inside the JSON payload.
 //
-// Payload extraction: the MCP input has no structured `valuesObj`, so on a parse
-// failure (or a JSON value that is no object) submittedValues stays null.
-export function resumeMessageFromInput(
-  userResponse: unknown,
-  approvalNote: unknown,
-): { resumeText: string; trimmedNote: string; submittedValues: Record<string, unknown> | null } {
+// What is recorded is read by the same function as there: the fields the answer
+// names, else the text as it is (cinatra#8711).
+import { readWayflowSubmittedValues } from "../hitl-gate-submit";
+
+export function resumeMessageFromInput(answer: {
+  userResponse?: unknown;
+  approvalNote?: unknown;
+  answeredFields?: unknown;
+}): { resumeText: string; trimmedNote: string; submittedValues: Record<string, unknown> | null } {
+  const { userResponse, approvalNote, answeredFields } = answer;
   const trimmedNote = typeof approvalNote === "string" ? approvalNote.trim() : "";
-  let resumeText: string;
-  if (typeof userResponse === "string" && userResponse.trim().length > 0) {
-    resumeText = userResponse;
-  } else if (trimmedNote.length > 0) {
-    resumeText = trimmedNote;
-  } else {
-    resumeText = "[Approved by operator]";
-  }
-  let submittedValues: Record<string, unknown> | null = null;
-  if (typeof userResponse === "string" && userResponse.trim().length > 0) {
-    try {
-      const parsed = JSON.parse(userResponse);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        submittedValues = parsed as Record<string, unknown>;
-      }
-    } catch {
-      // No structured fallback in MCP path — leave null.
-    }
-  }
-  return { resumeText, trimmedNote, submittedValues };
+  const given = typeof userResponse === "string" && userResponse.trim().length > 0;
+  return {
+    resumeText: given ? userResponse : trimmedNote || "[Approved by operator]",
+    trimmedNote,
+    submittedValues: given ? readWayflowSubmittedValues({ userResponse, answeredFields }) : null,
+  };
 }

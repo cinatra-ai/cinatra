@@ -2365,7 +2365,7 @@ export function AgenticRunPanel({
           nextBuffered = carryGateAnswer({
             reviewTaskId: effectiveHitlContext.reviewTaskId,
             schema: effectiveHitlContext.inputSchema,
-            payload: nextBuffered,
+            payload: nextBuffered, own: answered,
           }) as Record<string, unknown>;
           if (!isSetupGateTaskId(effectiveHitlContext.reviewTaskId)) {
             nextBuffered = applyAttachmentEnvelopeUserResponseOnly(

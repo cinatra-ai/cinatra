@@ -294,16 +294,15 @@ export const CHOICE_RETRY_RECORD_KEY = "choiceRetryRecord";
  * cinatra#6050: what Try again sends for the paused step: the declared value as
  * the text the run resumes with, word for word. The server's check of a choice
  * answer reads it under `CHOICE_RETRY_ANSWER_KEY`; the answer is recorded under
- * `CHOICE_RETRY_RECORD_KEY` alone (`readWayflowSubmittedValues` takes the one
- * key `userResponseFieldName` names).
+ * `CHOICE_RETRY_RECORD_KEY` alone (`readWayflowSubmittedValues` takes what
+ * `answeredFields` names).
  */
 export function choiceRetryPayload(retryValue: string): Record<string, unknown> {
   return {
     approved: true,
     approvedAt: new Date().toISOString(),
     userResponse: retryValue,
-    userResponseFieldName: CHOICE_RETRY_RECORD_KEY,
-    [CHOICE_RETRY_RECORD_KEY]: retryValue,
+    answeredFields: { [CHOICE_RETRY_RECORD_KEY]: retryValue },
     [CHOICE_RETRY_ANSWER_KEY]: retryValue,
   };
 }

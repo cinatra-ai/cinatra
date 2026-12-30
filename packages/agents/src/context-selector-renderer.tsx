@@ -215,16 +215,12 @@ export function ContextSelectorRenderer({
   // new selectedRefs over a STALE userResponse string, and userResponse-wins
   // precedence sent the obsolete payload to WayFlow.
   const emit = (nextSelected: ContextSelectorCandidate[]) => {
-    const userResponse = JSON.stringify({
+    const answeredFields = {
       slotId: v.slotMeta?.slotId,
       resolutionMode: v.slotMeta?.resolutionMode,
       selectedRefs: nextSelected,
-    });
-    onChange?.({
-      ...v,
-      selectedRefs: nextSelected,
-      userResponse,
-    });
+    };
+    onChange?.({ ...v, selectedRefs: nextSelected, userResponse: JSON.stringify(answeredFields), answeredFields });
   };
 
   const handleToggle = (ref: ContextSelectorCandidate) => {

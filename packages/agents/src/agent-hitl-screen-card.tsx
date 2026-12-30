@@ -1363,7 +1363,7 @@ export function AgentHitlScreenCard({
       const payload = carryGateAnswer({
         reviewTaskId: gate.reviewTaskId,
         schema: gate.inputSchema,
-        payload: handedOver,
+        payload: handedOver, own: activeBuffered,
       });
       setSubmitting(true);
       // THE RUN PANEL BESIDE THIS CARD IS TOLD AT THE PRESS (cinatra#4375,

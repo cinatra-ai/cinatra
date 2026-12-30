@@ -220,7 +220,7 @@ describe("buildSchemaFieldGatePayload (cinatra#4244)", () => {
       approved: true,
       approvedAt: NOW,
       userResponse: "Warm and plain.",
-      userResponseFieldName: "brandVoice",
+      answeredFields: { brandVoice: "Warm and plain." },
     });
   });
 
@@ -317,13 +317,13 @@ describe("buildSchemaFieldGatePayload (cinatra#4244)", () => {
     for (const text of ["42", '{"tone":"warm"}', "true", "[1]", "null", "Warm."]) {
       const sent = payload({ schema: BRAND_SCHEMA, next: { brandVoice: text }, now: NOW });
       expect(sent.userResponse, text).toBe(text);
-      expect(sent.userResponseFieldName, text).toBe("brandVoice");
+      expect(sent.answeredFields, text).toEqual({ brandVoice: text });
     }
     const several = payload({
       schema: { type: "object", properties: { title: { type: "string" }, body: { type: "string" } } },
       next: { title: "T", body: "B" },
       now: NOW,
     });
-    expect(several.userResponseFieldName).toBeUndefined();
+    expect(several.answeredFields).toEqual({ title: "T", body: "B" });
   });
 });
