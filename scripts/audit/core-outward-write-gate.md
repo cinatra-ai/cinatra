@@ -75,7 +75,7 @@ Both stand only under `recorded`, and a further place of the same name in a file
   as for a table. TypeScript says which members it has, those it takes from another type or from another file of
   core among them, with the options of the product's `tsconfig.json`. Of a type that is one of several (`A | B`),
   each is read by itself. A member counts when it can hold a value: a method, a member whose type is only ever a
-  function signature, a `static` member and one that is never there (`dueDate?: never`) do not. Neither does a member of one of TypeScript's
+  function signature, a `static` member and one that is never there or only `null` (`dueDate?: never`) do not. Neither does a member of one of TypeScript's
   own types (`name` of an `Error`), nor one whose type is `any` or comes from an outside package.
   Only what is written down as a type is read: one that takes in a part from an outside package or the type of a
   value (`typeof x`) is not, see "Next stage". The failure names a type as `type <name>`. It cannot be put on the list, so nothing is compared with the base branch.
@@ -188,8 +188,11 @@ Each row is one test with the same number.
 - Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
   clear, the type is not read. What a member holds (`{ icon: React.ReactNode; kind: (typeof KINDS)[number] }`) is no
   such part. When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member
-  counts and those beside it do not. With a computed key (`Props[keyof Props]`), with `infer`, and as an argument of a
-  generic type of core that does one of these, each member counts. When this was built, 490 of the 6775
+  counts and those beside it do not. When `Props` itself is not read, this holds for a member that `Props` writes
+  itself as an interface or a class. An element (`Rows[number]`, `Rows[0]`) counts as a whole. With another key
+  (`Props[keyof Props]`), with `infer`, and as an argument of a generic type of core that takes members out with a key or
+  `infer`, each member counts. What a type parameter can be (`X extends React.ElementType`) counts only where the
+  type is put together from `X`, not where a member holds one. When this was built, 487 of the 6775
   declarations in core were not read for one of these reasons.
 - A generic type that is itself a choice (`type T<X> = X extends string ? A : B`) is read by the members that both
   answers have; one that is made with it is read by its own.

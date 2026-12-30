@@ -962,6 +962,17 @@ it("36 each written form of such a type is read", () => {
     "type Props = { row: Due & { title: string }; note: Due; icon: React.ReactNode }; export type T = Props['row' | 'note'];",
     "type Props = { list: { row: Due & { title: string }; icon: React.ReactNode }; icon: React.ReactNode }; export type T = Props['list']['row'];",
     "type Props = { row: Due & { icon: React.ReactNode } }; export type T = Props['row'] & { title: string };",
+    "interface Props extends React.HTMLAttributes<HTMLElement> { row: Due & { title: string } } export type T = Props['row'];",
+    "class Props extends React.Component { row!: Due & { title: string }; } export type T = Props['row'];",
+    "type Props = Record<'row', Due & { title: string }>; export type T = Props['row'];",
+    // An element is taken as a whole.
+    "type Props = { rows: (Due & { title: string; icon: React.ReactNode })[] }; export type T = Props['rows'][number];",
+    "type Props = { rows: { task: Due & { title: string }; icon: React.ReactNode }[] }; export type T = Props['rows'][number]['task'];",
+    "export type T = Parameters<(from: { task: Due & { title: string }; icon: React.ReactNode }) => void>[0]['task'];",
+    // What a type parameter can be counts only where the type is put together from it.
+    "export type T<X extends React.ReactNode = React.ReactNode> = { title: string; dueDate: string; icon: X };",
+    "export interface T<X extends React.ElementType> { title: string; dueDate: string; as?: X }",
+    "export interface T<K extends keyof typeof dated> { title: string; dueDate: string; key: K }",
     // The same holds for a type that is handed on as a whole.
     "type With<X> = X & { title: string }; export type T = With<Due & { icon: React.ReactNode }>;",
     "export type T = Awaited<Promise<Due & { title: string; icon: React.ReactNode }>>;",
@@ -991,6 +1002,7 @@ export type Functions = { title: string; assignee: (id: string) => void; dueDate
 export interface Reads { name: () => string; deadline: number }
 export type Neither = { title: string; dueDate?: never; dueAt?: undefined; deadline: Never };
 export type Without = Task & { dueDate?: never };
+export type Empty = { title: string; dueDate: null };
 export class Clock { static deadline = 1; name = "clock"; startDate() { return 1; } }
 export class Marks { static title = "marks"; static deadline = 1; }
 export type MarksClass = typeof Marks;
@@ -1060,6 +1072,13 @@ it("38 a type that takes in a part from an outside package is not read (a stated
     "type Of<X> = X extends { of: infer Y } ? Y : never; type Via<X> = Of<X>; export type T = Via<{ of: Dated }> & { title: string };",
     "type Row<X extends { row: unknown }> = X['row']; export type T = Row<{ row: Dated }> & { title: string };",
     "type Page<X> = { body: X }; export type T = Page<Dated>['body'] & { title: string };",
+    "interface Page<X> { body: X } type Dates = Page<Dated>; export type T = Dates['body'] & { title: string };",
+    "export type T<X extends Dated> = X & { title: string };",
+    "type Props = { rows: Dated[] }; export type T = Props['rows'][number] & { title: string };",
+    "interface Rows { [at: number]: Dated } export type T = Rows[number] & { title: string };",
+    "type Props = Record<'row', { of: Dated }>; export type T = Props['row']['of'] & { title: string };",
+    "type Props = Record<'row', Dated>; export type T = Props['row'] & { title: string };",
+    "interface Saves { save(task: Dated): void } export type T = Parameters<Saves['save']>[0] & { title: string };",
     "export type T = (Due extends object ? Dated : never) & { title: string };",
     "type With<X = Dated> = X & { title: string }; export type T = With;",
     // What core writes here is one for tasks only together with the outside part.
@@ -1087,6 +1106,9 @@ it("39 a type that takes in the type of a value is not read (a stated limit), an
     ["class Made { dueDate = ''; }", "InstanceType<typeof Made> & { title: string }", "Made & { title: string }"],
     ["", "(typeof import('./parts'))['dated'] & { title: string }", "import('./parts').Due & { title: string }"],
     ["class Held { of = dated; }", "Held['of'] & { title: string }", "{ of: Due }['of'] & { title: string }"],
+    ["interface Saves { save(task: typeof dated): void }", "Parameters<Saves['save']>[0] & { title: string }", "Parameters<(task: Due) => void>[0] & { title: string }"],
+    ["declare function rows(): { row: Due }[];", "ReturnType<typeof rows>[number]['row'] & { title: string }", "ReturnType<() => { row: Due }[]>[number]['row'] & { title: string }"],
+    ["const KEYS = { row: 1 };", "{ row: Due }[keyof typeof KEYS] & { title: string }", "{ row: Due }[keyof { row: 1 }] & { title: string }"],
     ["class Held { of = dated; }", "Held[keyof Held] & { title: string }", "{ of: Due }[keyof { of: Due }] & { title: string }"],
   ].map(([value, made, written]) => [`${value} export type T = ${made};`, `${value} export type T = ${written};`]);
   forms.push(

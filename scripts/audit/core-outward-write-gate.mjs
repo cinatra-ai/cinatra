@@ -455,6 +455,16 @@ export function scan(repoRoot = REPO_ROOT) {
     const apart = (n) => ts.isIndexedAccessTypeNode(n) || ts.isInferTypeNode(n) || (ts.isTypeReferenceNode(n) && takesApart(declared(checker.getSymbolAtLocation(n.typeName)), seen)) || Boolean(ts.forEachChild(n, apart));
     return (symbol.declarations ?? []).filter((d) => !isTypeScripts(d)).some((d) => (ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d)) && apart(d));
   };
+  /** The same for the member that a written key takes out of a type. */
+  const memberUnread = (object, member, seen, open) => {
+    const written = member?.declarations ?? [];
+    if (!written.length) return hasUnread(object, seen, true);
+    // What an interface or a class writes itself does not depend on its bases.
+    const owner = ts.isTypeReferenceNode(object) && !object.typeArguments && declared(checker.getSymbolAtLocation(object.typeName));
+    const isOwn = owner && written.every((d) => owner.declarations?.includes(d.parent));
+    const types = written.flatMap((d) => [d.type, ...(d.parameters ?? []).map((p) => p.type)]);
+    return (!isOwn && hasUnread(object, seen)) || types.some((type) => !type || hasUnread(type, seen, open));
+  };
   /**
    * True when a written type takes in a part that this check does not read, or when that is not clear: a part from
    * outside the repository, or the type of a value (`typeof`), through as many names, bases and arguments as there are.
@@ -469,11 +479,12 @@ export function scan(repoRoot = REPO_ROOT) {
       const type = checker.getTypeFromTypeNode(node);
       if (type.flags & ts.TypeFlags.Any && type !== checker.getAnyType()) return true;
     }
-    const keys = ts.isIndexedAccessTypeNode(node) ? namesOfKey(node.indexType) : undefined;
-    if (keys) {
+    if (ts.isIndexedAccessTypeNode(node)) {
       const from = checker.getTypeFromTypeNode(node.objectType);
-      const taken = keys.flatMap((key) => checker.getPropertyOfType(from, key)?.declarations ?? [undefined]);
-      return hasUnread(node.objectType, seen) || taken.some((member) => !member?.type || hasUnread(member.type, seen, open));
+      const keys = namesOfKey(node.indexType);
+      if (keys) return keys.some((key) => memberUnread(node.objectType, checker.getPropertyOfType(from, key), seen, open));
+      // An element of a list is taken as a whole.
+      return hasUnread(node.objectType, seen, open || !(checker.isArrayType(from) || checker.isTupleType(from))) || hasUnread(node.indexType, seen);
     }
     if (ts.isConditionalTypeNode(node)) {
       const opens = open || holdsInfer(node.extendsType);
@@ -482,25 +493,26 @@ export function scan(repoRoot = REPO_ROOT) {
     const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : ts.isImportTypeNode(node) ? node.qualifier : undefined;
     const symbol = name && declared(checker.getSymbolAtLocation(name));
     if (symbol && takesUnread(symbol, seen, open)) return true;
-    const opens = open || ts.isIndexedAccessTypeNode(node) || (node.typeArguments?.length > 0 && takesApart(symbol));
+    const opens = open || (node.typeArguments?.length > 0 && takesApart(symbol));
     return Boolean(ts.forEachChild(node, (child) => hasUnread(child, seen, opens)));
   };
   const takesUnread = (symbol, seen = { true: new Set(), false: new Set() }, open = false) => {
     if (seen[open].has(symbol)) return false;
     seen[open].add(symbol);
     return (symbol.declarations ?? []).filter((d) => !isTypeScripts(d)).some((d) => {
+      if (ts.isTypeParameterDeclaration(d)) return [d.constraint, d.default].some((type) => type && hasUnread(type, seen, open));
       if (!(ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d))) return false;
       if (open && ts.isClassDeclaration(d)) return true; // its members can be values
       const bases = (d.heritageClauses ?? []).filter((h) => h.token === ts.SyntaxKind.ExtendsKeyword).flatMap((h) => h.types);
       const members = ts.isInterfaceDeclaration(d) ? d.members.filter((m) => open || isSignature(m)) : [];
-      return [...(d.typeParameters ?? []), ...(ts.isTypeAliasDeclaration(d) ? [d.type] : bases), ...members].some((part) => hasUnread(part, seen, open));
+      return [...(ts.isTypeAliasDeclaration(d) ? [d.type] : bases), ...members].some((part) => hasUnread(part, seen, open));
     });
   };
   /** The name of a type for tasks that is declared here: an interface, a type or a class. TypeScript says which members it has. */
   const taskTypeAt = (n) => {
     if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassDeclaration(n)) || !n.name) return undefined;
     const symbol = checker.getSymbolAtLocation(n.name);
-    const isForTasks = (t) => !t.getConstructSignatures().length && forTasks(checker.getPropertiesOfType(t).filter(isField).map((m) => m.name));
+    const isForTasks = (t) => forTasks(checker.getPropertiesOfType(t).filter(isField).map((m) => m.name));
     return waysOf(checker.getDeclaredTypeOfSymbol(symbol)).some(isForTasks) && !takesUnread(symbol) ? n.name.text : undefined;
   };
 
