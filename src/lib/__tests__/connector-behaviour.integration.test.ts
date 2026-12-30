@@ -1,5 +1,5 @@
 // Each process sends one action. Record the route answer, ordered HTTP requests
-// (excluding runtime headers), and committed row changes until the process exits.
+// (excluding the headers of the runtime and the version headers of client libraries), and committed row changes until the process exits.
 // This misses work behind timers that don't keep the process alive and programs
 // the connector starts itself.
 // Each child process has a fixed clock. The recorded file lists what is not compared,
@@ -22,6 +22,7 @@ import { absent, compare, explain, type Rows } from "./support/connector-behavio
 import { credentials, keys, privateValues } from "./support/connector-behaviour/made-up-keys"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
 import { checkRaw, checkUsed, leaveOut, numberIds } from "./support/connector-behaviour/recording"
+import { answers } from "./support/connector-behaviour/outside-answers"
 import { harness, type Connector } from "./support/connector-behaviour/run"
 import { readJson, serve } from "./support/connector-behaviour/service"
 
@@ -56,10 +57,10 @@ function checkConnectors(list: string[], connectionService: string) {
 
 beforeAll(async () => {
   checkConnectors(names, service)
-  run = harness(service, recorded["not compared"], recorded["random ids"])
+  run = harness(service, recorded["not compared"], recorded["random ids"], answers)
   metafile = await run.setup(names)
   const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext",
-    "silent connection", "key in the answer"]
+    "silent connection", "key in the answer", "account", "account, newer library", "account, other page"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
   samples = await Promise.allSettled(modes.map(run.sample))
   kept = await Promise.allSettled(saves.map(run.sampleSaves))
@@ -205,6 +206,23 @@ it("reports an unlisted address even when a private agent's error is caught", ()
 
 it("names an unanswered service request even when its error is caught", () => {
   expect(() => value(samples[4])).toThrow("GET http://connection-service.invalid/unknown")
+})
+
+it("answers a listed outside address, and records the request with its query and its key", () => {
+  const { answer, requests } = value(samples[11])
+  expect(answer).toEqual({ status: 200, body: { result: { name: "Made-up account" } } })
+  expect(requests.at(-1)).toEqual({
+    method: "GET", address: "https://api.ink.invalid/v1/account?fields=name",
+    headers: { "x-api-key": [keys["first key"]], "x-ink": ["blue"], "x-stainless-retry-count": ["0"] }, body: "",
+  })
+})
+
+it("records the same with another version of a client library or of the system it runs on", () => {
+  expect(compare({ [name]: value(samples[11]) }, { [name]: value(samples[12]) })).toEqual([])
+})
+
+it("names an address of a listed outside service that has no answer", () => {
+  expect(() => value(samples[13])).toThrow("No answer for GET https://api.ink.invalid/v1/account/other")
 })
 
 it("reports the table and column without showing the key", () => {
@@ -429,7 +447,7 @@ it("names an unused entry of either list when the named value is never text", as
   const ids = { "metadata.key": "random" }
   const numbered = numberIds([{ table: "metadata", row: { key: "ink" } }], ids, new Map())
   expect(() => checkUsed(ids, numbered)).toThrow("metadata.key")
-  const idle = harness(service, {}, ids)
+  const idle = harness(service, {}, ids, {})
   try {
     expect(() => idle.checkList()).toThrow("metadata.key")
   } finally {
@@ -551,6 +569,15 @@ it("reports a member's save that is no longer refused: the answer, each request 
     ...letThrough.requests.map((request, i) => line("requests: " + (i + 1), absent, request)),
     ...letThrough.database.map((change, i) => line("database: " + (i + 1), absent, change)),
   ])
+})
+
+it("names an outside answer that no connector asks for", async () => {
+  const idle = harness(service, {}, {}, { "GET https://idle.invalid/": {} })
+  try {
+    expect(() => idle.checkList()).toThrow("Unused entry in the lists of this test: GET https://idle.invalid/")
+  } finally {
+    await idle.close()
+  }
 })
 
 it("reports a missing connector", () => {

@@ -6,8 +6,10 @@ import type { ExtensionHostContext, HostConnectorConfigService, NormalizedExtens
 import { credentials as keys } from "./made-up-keys"
 import { headers as requestHeaders } from "./headers"
 import { connect, freshDatabase } from "./database"
+import { libraryHeaders } from "./library-headers"
 
 const name = "@sample/ink-connector"
+export const answers = { "GET https://api.ink.invalid/v1/account": { name: "Made-up account" } }
 export const record: NormalizedExtensionRecord = {
   packageName: name, scope: "sample", kind: "connector", version: "1.0.0", sourceDir: "", serverEntry: "./register",
   hasOas: false, hasMcpModule: false, hasSetupPage: false, hasSettingsPage: false, uiSurface: null,
@@ -71,6 +73,17 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
           resolve()
         }).on("error", reject)
       }).catch(() => undefined)
+    }
+    const account = "https://api.ink.invalid/v1/account"
+    if (mode?.startsWith("account")) {
+      const version = mode === "account, newer library" ? "2.0.0" : "1.0.0"
+      const response = await fetch(account + (mode === "account, other page" ? "/other" : "?fields=name"), {
+        headers: {
+          "x-api-key": credentials.apiKey, "x-ink": "blue", "x-stainless-retry-count": "0",
+          ...Object.fromEntries([...libraryHeaders].map(header => [header, version])),
+        },
+      })
+      return await response.json()
     }
     if (mode === "unknown") {
       await fetch(url + "/unknown", { headers }).then(response => response.json()).catch(() => undefined)

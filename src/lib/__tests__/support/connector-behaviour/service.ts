@@ -6,6 +6,7 @@ import { TLSSocket } from "node:tls"
 import type { Duplex } from "node:stream"
 import type { AddressInfo } from "node:net"
 import { credentials } from "./made-up-keys"
+import { libraryHeaders } from "./library-headers"
 
 type Body = Record<string, unknown>
 
@@ -26,10 +27,15 @@ export function emptyState() {
   return { integrations: Array<Body>(), connections: new Map<string, Body>() }
 }
 
+// The answers of outside services, by method and address without the query.
+export type Answers = Record<string, unknown>
+export const hostsOf = (answers: Answers) => [...new Set(Object.keys(answers).map(key => new URL(key.split(" ")[1]).hostname))]
+export const answerKey = (method: string, address: string) => method + " " + address.split("?")[0]
+
 const ignored = new Set(["host", "connection", "content-length", "user-agent",
   "accept-encoding", "accept-language", "sec-fetch-mode", "transfer-encoding"])
 
-export async function serve(tls: ServerOptions, state = emptyState(), refuse = false) {
+export async function serve(tls: ServerOptions, state = emptyState(), refuse = false, outside: Answers = {}) {
   const requests: Record<string, unknown>[] = []
   const errors: string[] = []
   const refused = { error: { message: "The connection service refused the key." } }
@@ -88,7 +94,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
     const origin = site(req)
     const address = origin + req.url!
     const headers = Object.fromEntries(Object.entries(req.headersDistinct).filter(([key, values]) =>
-      !ignored.has(key) && !(key === "accept" && values?.length === 1 &&
+      !ignored.has(key) && !libraryHeaders.has(key) && !(key === "accept" && values?.length === 1 &&
         (values[0] === "*/*" || values[0] === "application/json, text/plain, */*"))))
     const request = { method, address, headers, body: "" as string | { base64: string } }
     requests.push(request)
@@ -101,6 +107,12 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
       if (method === "GET" && address === "https://api.openai.com/v1/models") {
         res.writeHead(200, { "content-type": "application/json" })
         res.end(JSON.stringify({ data: [{ id: "gpt-5.5" }] }))
+        return
+      }
+      const key = answerKey(method, address)
+      if (Object.hasOwn(outside, key)) {
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(JSON.stringify(outside[key]))
         return
       }
       if (origin !== "http://connection-service.invalid") throw new Error()

@@ -8,7 +8,8 @@ import { bundle, checkInputs, support } from "./bundle"
 import { credentials } from "./made-up-keys"
 import { changes, connect, databases, installTriggers, type Database } from "./database"
 import { checkRaw, checkUsed, leaveOut, numberIds, redact } from "./recording"
-import { readJson, serve, type emptyState } from "./service"
+import { answers as inkAnswers } from "./ink"
+import { answerKey, hostsOf, readJson, serve, type Answers, type emptyState } from "./service"
 
 type Action = { action: string; body: Record<string, string> }
 export type Connector = { save: Action; disconnect: Action }
@@ -30,7 +31,9 @@ function queue() {
   }
 }
 
-export function harness(service: string, list: Record<string, string>, idList: Record<string, string>) {
+export function harness(service: string, list: Record<string, string>, idList: Record<string, string>, answers: Answers) {
+  const outside = { ...answers, ...inkAnswers }
+  const hosts = hostsOf(outside)
   const used = new Set<string>()
   const clock = Date.parse("2026-01-02T03:04:05.678Z")
   const runId = randomUUID()
@@ -61,7 +64,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
         NODE_ENV: "development", PATH, HOME, TZ, BETTER_AUTH_URL,
         BETTER_AUTH_SECRET: credentials["session secret"], CINATRA_ENCRYPTION_KEY: credentials["encryption key"],
         CINATRA_RUNTIME_MODE, REDIS_URL, SUPABASE_SCHEMA, SUPABASE_DB_URL: db.url,
-        CONNECTOR_BEHAVIOUR_DATABASE: db.name, CONNECTION_SERVICE: service, BLOCKED: blocked,
+        CONNECTOR_BEHAVIOUR_DATABASE: db.name, CONNECTION_SERVICE: service, OUTSIDE_HOSTS: hosts.join(), BLOCKED: blocked,
         NODE_EXTRA_CA_CERTS: cert, NODE_COMPILE_CACHE: join(out, "cc"), ...env,
       },
     })
@@ -89,7 +92,8 @@ export function harness(service: string, list: Record<string, string>, idList: R
   async function setup(names: string[]) {
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
       "-subj", "/CN=test", "-addext", "subjectAltName=DNS:api.openai.com,DNS:connection-service.invalid",
-      "-keyout", key, "-out", cert], { stdio: "pipe" })
+      "-keyout", key, "-out", cert,
+    ].map(arg => arg.startsWith("subjectAltName=") ? [arg, ...hosts].join(",DNS:") : arg), { stdio: "pipe" })
     const metafile = await bundle(out, runId)
     checkInputs(metafile, names, service)
     seed = { db: await pool.create() }
@@ -102,7 +106,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
     return enqueue(async () => {
       const db = await pool.create(from.db)
       await connect(db, client => client.query("DELETE FROM recording.changes"))
-      const server = await serve(tls(), structuredClone(from.state), index === 2)
+      const server = await serve(tls(), structuredClone(from.state), index === 2, outside)
       try {
         const answer = await child(db, {
           CLOCK: String(from === seed ? clock : clock + 3_600_000),
@@ -114,6 +118,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
         const result = { answer, requests: server.requests, database }
         checkRaw(result)
         const known = new Map(from.ids)
+        server.requests.forEach(({ method, address }) => used.add(answerKey(String(method), String(address))))
         const entries = [...leaveOut(database, list), ...numberIds(database, idList, known)]
         if (!ink) entries.forEach(entry => used.add(entry))
         return { db, state: server.state, ids: known, result }
@@ -162,6 +167,6 @@ export function harness(service: string, list: Record<string, string>, idList: R
   }
   return {
     setup, tls, observe, sample, sampleSaves, close, ids, checkId,
-    checkList: () => checkUsed({ ...list, ...idList }, used), scratch: () => pool.create(seed.db),
+    checkList: () => checkUsed({ ...list, ...idList, ...outside }, used), scratch: () => pool.create(seed.db),
   }
 }
