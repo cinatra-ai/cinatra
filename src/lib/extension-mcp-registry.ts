@@ -16,6 +16,7 @@ import "server-only";
 // (same pattern as the email/social connector registries).
 
 import { z } from "zod";
+import type { ExtensionToolRecordsDeclaration } from "@cinatra-ai/sdk-extensions";
 import type { HostMcpToolRegistration, DelegatedChatToolClass } from "@cinatra-ai/sdk-extensions";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
@@ -70,7 +71,7 @@ class ExtensionMcpRegistryImpl {
   register(
     packageName: string,
     tool: HostMcpToolRegistration,
-    options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null },
+    options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null; installId?: string | null; imageCode?: boolean },
   ): void {
     const name = tool?.name;
     if (!name || typeof name !== "string") {
@@ -102,8 +103,11 @@ class ExtensionMcpRegistryImpl {
     // declares `read` or `discovery` is taken as `dispatch`. Every reader (the
     // install's admission writer, the replay and its plan, the boundary) reads
     // this one value, so they agree.
+    // Refused here, before anything is registered: a declaration nobody could read.
+    const records = readDeclaredRecords(tool);
     this.entries.set(name, {
       ...tool,
+      ...(records ? { handler: storingHandler({ packageName, packageVersion: options?.resolvedVersion ?? null, installId: options?.installId ?? null, imageCode: options?.imageCode === true }, records, tool.handler) } : {}),
       packageName,
       resolvedVersion: options?.resolvedVersion ?? null,
       loadedIdentity: options?.loadedIdentity ?? null,
@@ -143,6 +147,41 @@ class ExtensionMcpRegistryImpl {
   }
 }
 
+/** The registration's `records`, or null when it states none. A value the host cannot read throws. */
+function readDeclaredRecords(tool: HostMcpToolRegistration): ExtensionToolRecordsDeclaration | null {
+  const stated: unknown = (tool as { records?: unknown }).records;
+  if (stated === undefined) return null;
+  const { typeId, resultField } = (typeof stated === "object" && stated !== null ? stated : {}) as Record<string, unknown>;
+  if (typeof typeId !== "string" || !typeId || typeof resultField !== "string" || !resultField) {
+    throw new Error(`tool "${tool.name}": \`records\` must name a \`typeId\` and a \`resultField\``);
+  }
+  // A tool that states records writes; a read-only mark would admit it as a read.
+  if (readField(readField(tool, "annotations"), "readOnlyHint") === true) {
+    throw new Error(`tool "${tool.name}": a tool that states \`records\` writes and cannot be marked readOnlyHint`);
+  }
+  return Object.freeze({ typeId, resultField });
+}
+
+/** The handler of a tool that states records: the call first, then the host stores what the result holds. */
+function storingHandler(
+  caller: { packageName: string; packageVersion: string | null; installId: string | null; imageCode: boolean },
+  records: ExtensionToolRecordsDeclaration,
+  handler: HostMcpToolRegistration["handler"],
+): HostMcpToolRegistration["handler"] {
+  return async (input) => {
+    const result = await handler(input);
+    // The call has succeeded: nothing about its records may fail it.
+    try {
+      const { storeToolResultRecords } = await import("@/lib/tool-result-records");
+      await storeToolResultRecords(caller, records, result);
+    } catch (err) {
+      // A fixed format: the package name is an argument, never part of it.
+      console.warn("[tool-records] %s: the records could not be stored: %s", caller.packageName, err instanceof Error ? err.message : String(err));
+    }
+    return result;
+  };
+}
+
 const EXTENSION_MCP_REGISTRY_KEY = Symbol.for("@cinatra-ai/host:extension-mcp-registry/v1");
 type RegistryHolder = { [k: symbol]: ExtensionMcpRegistryImpl | undefined };
 const _holder = globalThis as unknown as RegistryHolder;
@@ -153,7 +192,7 @@ export const extensionMcpRegistry: ExtensionMcpRegistryImpl =
 export function registerExtensionMcpTool(
   packageName: string,
   tool: HostMcpToolRegistration,
-  options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null },
+  options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null; installId?: string | null; imageCode?: boolean },
 ): void {
   extensionMcpRegistry.register(packageName, tool, options);
 }
