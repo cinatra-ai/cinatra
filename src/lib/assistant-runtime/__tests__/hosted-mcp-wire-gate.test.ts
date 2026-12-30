@@ -90,7 +90,7 @@ const state = vi.hoisted(() => ({
 const answers = vi.hoisted(() => ({
   claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), storedEnd: vi.fn(), requestAnswerStop: vi.fn(),
 }));
-vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CLAIM_MS: 30_000, CONVERSATION_SLOT: "conversation", ...answers }));
+vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({ ...(await importOriginal<object>()), ...answers }));
 vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
 vi.mock("@/lib/register-host-connector-services", () => ({}));
 vi.mock("@/app/api/chat/chat-user-context", () => ({
@@ -1311,10 +1311,10 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     const spoke = door();
     const answer = await startAnswer({
       threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
-      produce: (send, stopSignal, turnIdentity, beforeTool) =>
+      produce: (send, stopSignal, turnIdentity, beforeTool, beforeModel) =>
         (turnOver = runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
           ...turnArgs((event, data) => { send(event, data); if (event === "text") spoke.open(); }, surfaces()[0]),
-          stopSignal, turnIdentity, beforeTool,
+          stopSignal, turnIdentity, beforeTool, beforeModel,
         })),
     });
     if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);

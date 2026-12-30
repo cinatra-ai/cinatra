@@ -273,7 +273,7 @@ describe.each(SURFACES)("conversation column on %s (#2683)", (surface) => {
         Authorization: "Bearer cit_site", "Content-Type": "application/json", "X-Cinatra-Widget-Assistant": "wordpress",
         "X-Cinatra-Widget-Origin": "https://blog.example.com", "X-Cinatra-Widget-User-Token": "cwu_user",
       },
-      body: JSON.stringify({ answer: question!.answer!.messageId }),
+      body: JSON.stringify({ answer: question?.answer?.messageId }),
     }]]);
   });
 

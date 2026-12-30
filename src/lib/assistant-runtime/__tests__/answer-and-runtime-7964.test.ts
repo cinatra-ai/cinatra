@@ -5,9 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn() }));
 vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
   within: (await importOriginal<typeof import("@/lib/assistant-answer-store")>()).within,
-  ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store,
+  ANSWER_LEASE_MS: 20_000, ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store,
 }));
-vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
+const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
+vi.mock("@cinatra-ai/a2a", () => log);
 
 vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/llm-provider-surfaces")>()),
@@ -30,6 +31,8 @@ vi.mock("@/lib/chat-mcp-actor-token", () => ({ issueChatMcpActorToken: vi.fn() }
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("@/lib/artifacts/attachment-resolver-ports", () => ({ buildAttachmentResolverPorts: () => ({}) }));
 
+/** What happens while the skills get ready: the last step before the model that can take long. */
+let getsReady: () => Promise<void> = async () => {};
 /** What the provider does with a question. */
 let provider: (input: {
   signal?: AbortSignal;
@@ -49,7 +52,10 @@ vi.mock("@cinatra-ai/llm", () => {
     BoundDefaultProviderUnavailableError: class extends Error {},
     selectSkillDeliveryAdapter: () => ({
       provider: "openai",
-      deliver: async () => ({ tools: [{ type: "function", name: "shell" }], systemContext: "", exposure: [] }),
+      deliver: async () => {
+        await getsReady();
+        return { tools: [{ type: "function", name: "shell" }], systemContext: "", exposure: [] };
+      },
     }),
     resolveChatExternalMcpTools: async () => [],
     buildLlmMcpServerToolForChat: async () => ({ type: "mcp", name: "cinatra", serverLabel: "cinatra" }),
@@ -68,25 +74,57 @@ async function ask() {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
     threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
-    produce: (send, stopSignal, turnIdentity, beforeTool) =>
+    produce: (send, stopSignal, turnIdentity, beforeTool, beforeModel) =>
       runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
         messages: [{ role: "user", content: "Start the agent" }],
         actorContext: { actorType: "user", userId: "u-1" } as never,
-        userId: "u-1", platformRole: "member", sessionOrgId: null, send, stopSignal, turnIdentity, beforeTool,
+        userId: "u-1", platformRole: "member", sessionOrgId: null, send, stopSignal, turnIdentity, beforeTool, beforeModel,
       }),
   });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
   return answer;
 }
 
-describe("an answer of the real runtime whose page goes away", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
-    store.checkAnswer.mockResolvedValue("go-on");
-    store.endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
+beforeEach(() => {
+  vi.resetAllMocks();
+  getsReady = async () => {};
+  store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
+  store.checkAnswer.mockResolvedValue("go-on");
+  store.endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
+  log.xaddRunEvent.mockResolvedValue("1-0");
+  log.expireRunStream.mockResolvedValue(undefined);
+});
+
+describe("an answer of the real runtime asks for its place", () => {
+  it("once, when all is ready, and directly before its model", async () => {
+    const steps: string[] = [];
+    getsReady = async () => { steps.push("ready"); };
+    store.checkAnswer.mockImplementation(async () => { steps.push("look"); return "go-on"; });
+    provider = async (input) => { steps.push("model"); input.onTextDelta("The answer."); };
+    await (await ask()).ended;
+    expect(steps).toEqual(["ready", "look", "model"]);
+    expect(store.checkAnswer.mock.calls).toEqual([["r-1", { renew: true, left: false }]]);
+    expect(store.endAnswer.mock.calls.map(([end]) => [end.reason, end.content.content])).toEqual([["done", "The answer."]]);
   });
 
+  it.each([["ended", "error", "RUN_ERROR"], ["stop", "stopped", "RUN_FINISHED"]])("and asks no model when it lost it while it got ready: %s", async (order, reason, end) => {
+    getsReady = async () => { store.checkAnswer.mockResolvedValue(order); };
+    provider = vi.fn(async () => {});
+    await (await ask()).ended;
+    expect(provider).not.toHaveBeenCalled();
+    expect(log.xaddRunEvent.mock.calls.map(([, event]) => event.type)).toEqual(["RUN_STARTED", end]);
+    expect(store.endAnswer.mock.calls).toEqual([[{ runId: "r-1", reason, content: null }]]);
+  });
+
+  it("again after a broken connection, and then asks its model", async () => {
+    store.checkAnswer.mockRejectedValueOnce(new Error("database away"));
+    provider = async (input) => { input.onTextDelta("The answer."); };
+    await (await ask()).ended;
+    expect(store.endAnswer.mock.calls.map(([end]) => [end.reason, end.content.content])).toEqual([["done", "The answer."]]);
+  });
+});
+
+describe("an answer of the real runtime whose page goes away", () => {
   it.each(["that listens to the signal", "that does not listen"])("is given to its end by a provider %s, with its agent", async (kind) => {
     let pageHasGone = (): void => {};
     const until = new Promise<void>((resolve) => { pageHasGone = resolve; });

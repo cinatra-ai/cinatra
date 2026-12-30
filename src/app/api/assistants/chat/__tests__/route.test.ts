@@ -98,6 +98,7 @@ vi.mock("@/lib/chat-thread-store", () => ({
 // cinatra#7964: the run of an answer claims its place and writes its end here.
 vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
   within: (await importOriginal<typeof import("@/lib/assistant-answer-store")>()).within,
+  ANSWER_LEASE_MS: 20_000,
   ANSWER_RENEW_MS: 3_000,
   CONVERSATION_SLOT: "conversation",
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),
@@ -683,7 +684,21 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
 // the right id would have found nothing frozen.
 // ---------------------------------------------------------------------------
 describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)", () => {
+  /** What the runtime was given to ask whether its answer still has its place (cinatra#7964):
+   *  one connection breaks before a tool, and one before its model. */
+  const asks = async ({ beforeTool, beforeModel }: { beforeTool: () => Promise<void>; beforeModel: () => Promise<void> }) => {
+    const said: string[] = [];
+    for (const look of [beforeTool, beforeModel]) {
+      checkAnswer.mockRejectedValueOnce(new Error("database away"));
+      await look().then(() => said.push("goes on"), (err: Error) => said.push(err.message));
+    }
+    return said;
+  };
+  const ASKED = ["The tool did not start: the state of this answer is not known.", "goes on"];
+
   it("hands the DURABLE thread id to the @cinatra runtime as its session", async () => {
+    let said: string[] = [];
+    runChatTurn.mockImplementation(async (args) => { said = await asks(args); });
     const res = await POST(
       chatReq({ threadId: "th-durable", messages: [{ role: "user", content: "hi" }] }),
     );
@@ -691,13 +706,14 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     await readSse(res);
     expect(runChatTurn).toHaveBeenCalledTimes(1);
     expect(runChatTurn.mock.calls[0][0].sessionId).toBe("th-durable");
-    // Its tools ask first whether the answer still has its place (cinatra#7964).
-    expect(runChatTurn.mock.calls[0][0].beforeTool).toBeTypeOf("function");
     // With `signal` alone the provider goes on after "Stop" (cinatra#7836).
     expect(runChatTurn.mock.calls[0][0].stopSignal).toBeInstanceOf(AbortSignal);
+    expect(said).toEqual(ASKED);
   });
 
   it("hands the DURABLE thread id to a SELECTED assistant's runtime as its session", async () => {
+    let said: string[] = [];
+    runAssistantTurn.mockImplementation(async (_cfg, args) => { said = await asks(args); });
     const res = await POST(
       chatReq({
         threadId: "th-durable",
@@ -709,8 +725,8 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     await readSse(res);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     expect(runAssistantTurn.mock.calls[0][1].sessionId).toBe("th-durable");
-    expect(runAssistantTurn.mock.calls[0][1].beforeTool).toBeTypeOf("function");
     expect(runAssistantTurn.mock.calls[0][1].stopSignal).toBeInstanceOf(AbortSignal);
+    expect(said).toEqual(ASKED);
   });
 
   it("freezes the creating human's scopes on the new thread's own insert", async () => {

@@ -624,6 +624,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     stopSignal,
     turnIdentity,
     beforeTool,
+    beforeModel,
   ) =>
     runAssistantTurn(runtimeConfig, {
       messages,
@@ -638,6 +639,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
       send,
       stopSignal,
       beforeTool,
+      beforeModel,
       // cinatra#2240 — the harness-bound turn/run identity keys this turn's
       // durable skill-delivery record.
       turnIdentity,
@@ -854,7 +856,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // on the historical @cinatra binding, which names no assistant principal.
   let producerAssistantUserId: string | null = null;
   if (parsed.data.assistant === undefined) {
-    runProducer = (send, stopSignal, turnIdentity, beforeTool) =>
+    runProducer = (send, stopSignal, turnIdentity, beforeTool, beforeModel) =>
       runChatTurn({
         messages,
         actorContext,
@@ -864,6 +866,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         send,
         stopSignal,
         beforeTool,
+        beforeModel,
         // cinatra#2240 — keys this turn's durable skill-delivery record.
         turnIdentity,
         // cinatra#2815 S3: the DURABLE thread identifier, so assigned-skill
@@ -901,7 +904,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     }
     producerAssistantUserId = assistantUserId;
     const runtimeConfig = resolved.runtimeConfig;
-    runProducer = (send, stopSignal, turnIdentity, beforeTool) =>
+    runProducer = (send, stopSignal, turnIdentity, beforeTool, beforeModel) =>
       runAssistantTurn(runtimeConfig, {
         messages,
         actorContext,
@@ -911,6 +914,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         send,
         stopSignal,
         beforeTool,
+        beforeModel,
         // cinatra#2240 — keys this turn's durable skill-delivery record.
         turnIdentity,
         // cinatra#2815 S3: the DURABLE thread identifier, so assigned-skill

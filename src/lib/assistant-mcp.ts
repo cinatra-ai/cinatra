@@ -17,7 +17,7 @@ import {
   type AssistantThread,
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
-import { claimAnswer, CONVERSATION_SLOT, endAnswer, type EndReason } from "@/lib/assistant-answer-store";
+import { claimAnswer, CONVERSATION_SLOT, type EndReason } from "@/lib/assistant-answer-store";
 import { closeAnswer, fromLog, keepAnswer } from "@/lib/assistant-runtime/answer-run";
 import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
 import {
@@ -179,7 +179,7 @@ const TOOL_META = {
   },
   assistant_thread_get: {
     description:
-      "Read one assistant thread you can access: its metadata and its turns (one turn per assistant run: { turnId, runId, role, status: 'running'|'completed'|'error', createdAt, text? }). text is recovered from the durable per-run event log for recent turns when still retained. Use this to poll a turn started by assistant_send. An inaccessible or unknown thread returns NOT_FOUND. Read-only.",
+      "Read one assistant thread you can access: its metadata and its turns (one turn per assistant run: { turnId, runId, role, status: 'running'|'completed'|'error', stopped?, createdAt, text? }). text is recovered from the durable per-run event log for recent turns when still retained. stopped: true means that somebody stopped the answer: its text is cut, or missing when it had none yet. Use this to poll a turn started by assistant_send. An inaccessible or unknown thread returns NOT_FOUND. Read-only.",
     inputSchema: getSchema,
     // Not a read: a turn still marked running gets its missed end status stored (handleThreadGet).
     annotations: { title: "Read an assistant thread", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
@@ -486,7 +486,8 @@ function streamRefFor(runId: string): string {
   return `cinatra:a2a:events:${runId}`;
 }
 
-type RecoveredTerminal = { kind: "final"; text: string } | { kind: "error" } | null;
+/** `stopped`: somebody stopped the answer, so its text is cut (cinatra#7964). */
+type RecoveredTerminal = (({ kind: "final"; text: string } | { kind: "error" }) & { stopped: boolean }) | null;
 
 /** Read the turn's TERMINAL frame from the durable stream, when retained.
  *  Doubles as the read-time reconciliation source: the terminal frame is
@@ -498,11 +499,12 @@ async function recoverTurnTerminal(runId: string): Promise<RecoveredTerminal> {
     const entries = await readRecentRunEventsReverse(runId, 50);
     for (const { event } of entries) {
       if (event.channel !== EVENT_CHANNEL) continue;
+      const stopped = event.stopped === true;
       if (event.type === "final_message" && typeof event.content === "string") {
-        return { kind: "final", text: event.content };
+        return { kind: "final", text: event.content, stopped };
       }
       if (event.type === "turn_error") {
-        return { kind: "error" };
+        return { kind: "error", stopped };
       }
     }
   } catch (err) {
@@ -738,9 +740,6 @@ async function driveTurn(args: {
       activeOrganizationId: caller.orgId,
       platformRole: caller.platformRole,
     });
-    // The reads before this stop the whole process while they wait, so no renewal can have
-    // seen that the answer was closed.
-    await keeping.beforeTool();
     const answering = runAssistantTurn(runtimeConfig, {
       messages,
       actorContext: userCtx.actorContext,
@@ -754,6 +753,9 @@ async function driveTurn(args: {
       turnIdentity: { turnId, runId },
       stopSignal: signal,
       beforeTool: keeping.beforeTool,
+      // The reads before the model stop the whole process while they wait, so no renewal can
+      // have seen that the answer was closed.
+      beforeModel: keeping.beforeModel,
       send: (event, data) => {
         if (order()) return;
         const d = (data ?? {}) as Record<string, unknown>;
@@ -776,7 +778,7 @@ async function driveTurn(args: {
         toolResults.map((r) => `- ${r.name}: ${r.resultLabel}`).join("\n");
     }
   } catch (err) {
-    // The look before the assistant starts fails when an order was given: see below.
+    // What fails after an order does not count: see below.
     if (!order()) {
       const generic = sanitize(`driveTurn(${runId})`, err, "the assistant turn failed unexpectedly");
       await finalizeTurn(runId, keeping, { error: generic });
@@ -837,12 +839,13 @@ async function finalizeTurn(
   const isError = "error" in terminal;
   const closed = await closeAnswer({ runId, reason, content: null });
   keeping.stop();
+  const stopped = closed === "stopped" ? { stopped: true } : {};
   try {
     await fromLog(xaddRunEvent(
       runId,
       isError || !closed
-        ? { channel: EVENT_CHANNEL, type: "turn_error", message: isError ? terminal.error : NOT_COMPLETE }
-        : { channel: EVENT_CHANNEL, type: "final_message", content: terminal.text },
+        ? { channel: EVENT_CHANNEL, type: "turn_error", message: isError ? terminal.error : NOT_COMPLETE, ...stopped }
+        : { channel: EVENT_CHANNEL, type: "final_message", content: terminal.text, ...stopped },
     ));
   } catch (err) {
     sanitize(`finalizeTurn(${runId}) stream`, err, "");
@@ -938,17 +941,20 @@ async function handleThreadGet(input: unknown) {
   );
   const texts = new Map<string, string | null>();
   const reconciledStatus = new Map<string, "completed" | "error">();
+  // The row and the frame both know of a "Stop": the frame can be gone, and the row was read
+  // before it.
+  const stopped = new Set(turns.filter((t) => t.stopped).map((t) => t.id));
   for (const t of turns) {
     if (!recoverable.has(t.id)) continue;
     const terminal = await recoverTurnTerminal(t.runId as string);
     if (!terminal) continue;
     if (terminal.kind === "final") texts.set(t.id, terminal.text);
+    if (terminal.stopped) stopped.add(t.id);
     if (t.status === "running") {
-      const repaired = terminal.kind === "final" ? ("completed" as const) : ("error" as const);
-      reconciledStatus.set(t.id, repaired);
+      const reason: EndReason = terminal.stopped ? "stopped" : terminal.kind === "final" ? "done" : "error";
+      reconciledStatus.set(t.id, reason === "error" ? "error" : "completed");
       // Only while the answer still runs, which its row knows (cinatra#7964).
-      void endAnswer({ runId: t.runId as string, reason: terminal.kind === "final" ? "done" : "error", content: null })
-        .catch((err) => sanitize(`reconcile(${t.id})`, err, ""));
+      void closeAnswer({ runId: t.runId as string, reason, content: null });
     }
   }
 
@@ -973,6 +979,7 @@ async function handleThreadGet(input: unknown) {
       runId: t.runId,
       role: t.role,
       status: reconciledStatus.get(t.id) ?? t.status,
+      ...(stopped.has(t.id) ? { stopped: true } : {}),
       createdAt: t.createdAt,
       updatedAt: t.updatedAt,
       ...(texts.has(t.id) ? { text: texts.get(t.id) } : {}),
