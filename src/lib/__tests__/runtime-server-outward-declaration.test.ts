@@ -248,7 +248,7 @@ describe("the runtime server hands the boundary the outward declaration of the p
     });
     // What the confirmation is checked against: without them every confirmed call is refused.
     expect(park.mock.calls[0]![0].declaredOutward).toEqual({ subject: null });
-    expect(park.mock.calls[0]![0].owner).toBeTruthy();
+    expect(park.mock.calls[0]![0].owner).toMatchObject({ kind: "host", packageName: "@cinatra-ai/host", name });
     expect(result.content?.[0]?.text).toMatch(new RegExp(`^pending_confirmation: .*pending call ${parkedId} `));
     expect(result.isError).toBeUndefined();
 
@@ -331,6 +331,48 @@ describe("the runtime server hands the boundary the outward declaration of the p
     await expect(callInChat()).rejects.toThrow(text);
     thrown = new Error("the store is down");
     await expect(callInChat()).rejects.toThrow("the store is down");
+  });
+
+  // A tool with an output schema may answer text only as an error, so its stopped call is one.
+  it("answers a stopped call of a tool with an output schema as an error, its own stop and one its handler met", async () => {
+    vi.spyOn(pendingCallStoreModule, "parkPendingToolCall").mockResolvedValue({
+      outcome: "parked", id: `cipc_${"a".repeat(32)}`, expiresAt: "2099-01-01T00:00:00.000Z", reused: false,
+      argsHash: "b".repeat(64), argsBytes: 2,
+    });
+    const name = "agent_creation_request_edit";
+    const handled: string[] = [];
+    const stop = Object.defineProperty(new Error("pending_confirmation: a call of the handler's own"),
+      Symbol.for("@cinatra-ai/host:held-call/v1"), { value: true });
+    const callInChat = async (statement: Record<string, unknown>) => {
+      const runtime = await createMcpRuntimeServer({
+        name: "outward-chat-output-schema-test",
+        version: "0.0.0",
+        toolPolicyMode: "delegated-chat",
+        delegatedChatAdmissionSnapshot: createDelegatedChatAdmissionSnapshot({
+          rawRecords: coreDelegatedChatAdmissionRecords(), activationGeneration: 1, admissionGeneration: 1,
+        }),
+        registerCapabilities: (toolServer) => {
+          (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+            name,
+            { title: name, description: name, inputSchema: { id: z.string() }, outputSchema: { ok: z.boolean() }, ...statement },
+            async () => { handled.push(name); throw stop; });
+        },
+      });
+      const entry = (runtime as unknown as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> })
+        ._registeredTools[name]!;
+      const chatFrame = {
+        orgId: "org-1", userId: "user-1", platformRole: "member", delegatedRestricted: true,
+        delegatedActor: { delegation: "chat", userId: "user-1", orgId: "org-1", platformRole: "member" },
+      } as McpRequestContext;
+      return (await mcpRequestContextStorage.run(chatFrame, () => entry.handler({ id: "acr_1" }, {}))) as ToolResult;
+    };
+
+    const own = await callInChat({ outward: {} });
+    expect(own.content?.[0]?.text).toMatch(/^pending_confirmation: /);
+    expect(own.isError).toBe(true);
+    expect(handled).toEqual([]);
+    await expect(callInChat({})).rejects.toBe(stop);
+    expect(handled).toEqual([name]);
   });
 
   it("answers a tool whose registration declares a value the host cannot read with the named reason on a run's frame", async () => {
@@ -501,7 +543,7 @@ describe("a ctx.mcp.registerTool registration's outward declaration rides the re
     const config = extensionRegistryModule.buildReplayedExtensionToolConfig(TOOL, registration, {
       ownerPackage: REGISTERED_PACKAGE,
       resolvedVersion: REGISTERED_VERSION,
-      dispatchTarget: { kind: "extension-default", packageName: REGISTERED_PACKAGE, version: REGISTERED_VERSION, name: TOOL },
+      dispatchTarget: { kind: "extension-default", packageName: REGISTERED_PACKAGE, version: REGISTERED_VERSION, name: TOOL, registration },
     });
     const runtime = await createMcpRuntimeServer({
       name: "outward-chat-replay-test",
@@ -532,6 +574,8 @@ describe("a ctx.mcp.registerTool registration's outward declaration rides the re
     expect(park.mock.calls[0]![0].args).toEqual(parked);
     expect(park.mock.calls[0]![0].declaredOutward).toEqual({ subject: null });
     expect(park.mock.calls[0]![0].owner).toMatchObject({ packageName: REGISTERED_PACKAGE, version: REGISTERED_VERSION });
+    // Without the entry itself, no card of a load with no verified install could be confirmed.
+    expect((park.mock.calls[0]![0].owner as { registration?: unknown }).registration).toBe(registration);
   });
 
   it("plans `outward: {}` as outward and answers a call on a run's frame with the named reason, without invoking the handler", async () => {

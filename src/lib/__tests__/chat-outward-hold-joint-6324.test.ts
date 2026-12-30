@@ -83,7 +83,10 @@ vi.mock("@/lib/mcp-server", () => {
   const replayedHandlers = async (registered: { inputSchema?: unknown }) => {
     const registry = await import("@/lib/extension-mcp-registry");
     const name = "agent_creation_request_edit";
-    const handler = async (input: unknown) => ({ structuredContent: { ok: true, input } });
+    const handler = async (input: unknown) => {
+      hoisted.runs += 1;
+      return { structuredContent: { ok: true, input } };
+    };
     const handlers = new Map();
     (registry.createSelfPrimitiveRecordingServer(handlers).registerTool as unknown as (...a: unknown[]) => unknown)(
       name,
@@ -397,6 +400,7 @@ describe("a held chat call, end to end in one process", () => {
       /could not be prepared \(arguments_unreadable\)/,
     );
     expect(hoisted.parks).toHaveLength(0);
+    expect(hoisted.runs).toBe(0);
   });
 
   it.each([
@@ -409,6 +413,7 @@ describe("a held chat call, end to end in one process", () => {
     );
     expect(hoisted.parks).toHaveLength(1);
     expect(hoisted.parks[0]!.args).toEqual(parked);
+    expect(hoisted.runs).toBe(0);
   });
 
   // A tool of the host has no identity that follows its code, so its card is

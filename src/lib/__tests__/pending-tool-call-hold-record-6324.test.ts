@@ -47,13 +47,25 @@ import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector
 // cinatra#6324 step 2 — the chat's pending-call record holds a plain tool call
 // (a tool whose registration declares an outward effect), not only a
 // destructive connector call; the executor runs the parked arguments once,
-// under a single-use release. Nothing parks such a row yet.
+// under a single-use release.
 
 const SESSION = { userId: "u1", orgId: "org1", sessionId: "s1" };
 const ACTOR = { principalType: "HumanUser", principalId: "u1" } as never;
 const OWNER = { kind: "extension", packageName: "@acme/mail-agent", version: "1.2.0", name: "mail_send" };
 const OUTWARD = { subject: null };
 const ARGS = { to: "a@example.com", body: "hi" };
+
+/** The row one INSERT of the store writes: each column it names with the value its VALUES list gives it. */
+function insertedRow(text: string, values: readonly unknown[]): Record<string, unknown> {
+  const columns = text.slice(text.indexOf("(") + 1, text.indexOf(")")).split(",").map((column) => column.trim());
+  const list = text.slice(text.indexOf("VALUES"), text.indexOf("ON CONFLICT"));
+  const items = list.slice(list.indexOf("(") + 1, list.lastIndexOf(")")).split(",").map((item) => item.trim());
+  expect(items).toHaveLength(columns.length);
+  return Object.fromEntries(columns.map((column, i) => {
+    const param = /^\$(\d+)(::\w+)?$/.exec(items[i]!)?.[1];
+    return [column, param ? values[Number(param) - 1] : items[i]!.replace(/^'(.*)'$/, "$1")];
+  }));
+}
 
 describe("the hold record schema", () => {
   it("adds the call kind as a nullable column with no database check (additive, no migration)", () => {
@@ -105,19 +117,23 @@ describe("parkPendingToolCall", () => {
     );
     expect(parked).toMatchObject({ outcome: "parked", reused: false });
     const insert = calls.find((c) => c.text.trimStart().startsWith("INSERT"))!;
-    expect(insert.text).toContain("call_kind");
-    const v = insert.values;
-    expect(v[1]).toBe("@acme/mail-agent");
-    expect(v[2]).toBe("tool:1.2.0");
-    expect(v[3]).toBe("tool:extension");
-    expect(v[4]).toBe("mail_send");
-    expect(JSON.parse(v[5] as string)).toEqual(ARGS);
-    expect(v[6]).toBe(computeArgsDigest(ARGS).hash);
-    expect(v[9]).toBe(computeOutwardToolFingerprint({ name: "mail_send", declaredOutward: OUTWARD }));
-    expect(v[10]).toBe(computeOutwardTargetFingerprint(OWNER));
-    expect(v[11]).toBe("outward");
-    expect(v[12]).toBe("chat");
-    expect(v[20]).toBe("tool");
+    const row = insertedRow(insert.text, insert.values);
+    expect(row).toMatchObject({
+      connector_key: "@acme/mail-agent",
+      instance_id: "tool:1.2.0",
+      server_id: "tool:extension",
+      tool_name: "mail_send",
+      args_hash: computeArgsDigest(ARGS).hash,
+      tool_fingerprint: computeOutwardToolFingerprint({ name: "mail_send", declaredOutward: OUTWARD }),
+      target_fingerprint: computeOutwardTargetFingerprint(OWNER),
+      derived_class: "outward",
+      surface: "chat",
+      user_id: "u1",
+      org_id: "org1",
+      status: "pending",
+      call_kind: "tool",
+    });
+    expect(JSON.parse(row.args as string)).toEqual(ARGS);
   });
 
   it("refuses arguments over the cap before any write", async () => {
@@ -147,8 +163,15 @@ describe("parkPendingToolCall", () => {
       causation: null, context: null, status: "denied", failure_code: null, result_summary: null, decided_by: null,
       decided_at: null, consumed_at: null, executing_deadline: null, executed_at: null,
       expires_at: "2026-12-18T12:15:00.000Z", created_at: "2026-12-18T12:00:00.000Z", updated_at: "2026-12-18T12:00:00.000Z" };
+    // Answers with the columns the statement names, as the database does.
     const reader = (row: Record<string, unknown>) =>
-      (async (text: string) => (text.trimStart().startsWith("SELECT") ? [row] : [])) as unknown as PendingCallStoreQuery;
+      (async (text: string) => {
+        if (!text.trimStart().startsWith("SELECT")) return [];
+        const columns = text.slice(text.indexOf("SELECT") + 6, text.indexOf("FROM")).split(",").map((c) => c.trim());
+        return [Object.fromEntries(columns.map((column) => [column, row[column]]))];
+      }) as unknown as PendingCallStoreQuery;
+    expect((await readPendingCall("cipc_1", { query: reader({ ...base, registration_mark: "m1" }), audit: vi.fn() }))
+      ?.registrationMark).toBe("m1");
     expect((await readPendingCall("cipc_1", { query: reader({ ...base, call_kind: "tool" }), audit: vi.fn() }))?.callKind)
       .toBe("tool");
     expect((await readPendingCall("cipc_1", { query: reader(base), audit: vi.fn() }))?.callKind)
@@ -170,7 +193,7 @@ describe("the preview of a call", () => {
   });
 
   it("keeps ordinary fields, so the person can read what they confirm", () => {
-    const args = { rootPath: "/blog", sessionTitle: "Keynote", cookieNotice: "We use cookies", monkey: "see" };
+    const args = { rootPath: "/blog", sessionTitle: "Keynote", cookieNotice: "We use cookies", monkey: "see", oauthProvider: "google" };
     expect(JSON.parse(redactArgsPreview(args))).toEqual(args);
   });
 });
@@ -180,12 +203,11 @@ describe("the preview of a call", () => {
 describe("the mark of an unverified load's registry entry", () => {
   /** The mark one park writes into its row. */
   async function parkedMark(owner: Record<string, unknown>): Promise<unknown> {
-    let written: readonly unknown[] = [];
+    let written: unknown;
     const query = (async (text: string, values?: readonly unknown[]) => {
       if (text.includes("count(*)")) return [{ n: 0 }];
       if (!text.trimStart().startsWith("INSERT")) return [];
-      expect(text).toContain("registration_mark");
-      written = values ?? [];
+      written = insertedRow(text, values ?? []).registration_mark;
       return [{ id: values?.[0], expires_at: "2026-12-18T12:15:00.000Z" }];
     }) as unknown as PendingCallStoreQuery;
     const parked = await parkPendingToolCall(
@@ -193,7 +215,7 @@ describe("the mark of an unverified load's registry entry", () => {
       { query, audit: vi.fn() },
     );
     expect(parked.outcome).toBe("parked");
-    return written.at(-1);
+    return written;
   }
 
   it("is the same for one entry, another for another, and stays after many parks", async () => {
@@ -211,40 +233,45 @@ describe("the mark of an unverified load's registry entry", () => {
     const matching = (text: string, values: readonly unknown[]) => {
       const where = text.slice(text.indexOf("WHERE"));
       const equals = [...where.matchAll(/(\w+) = \$(\d+)/g)];
-      const kind = /call_kind = '(\w+)'/.exec(where)?.[1];
+      const literals = [...where.matchAll(/(\w+) = '(\w+)'/g)];
+      const absent = [...where.matchAll(/(\w+) IS NULL/g)].map(([, column]) => column!);
       const differs = /\(([\w, ]+)\)\s+IS DISTINCT FROM\s+\(([^)]+)\)/.exec(where);
       const columns = differs?.[1].split(",").map((column) => column.trim()) ?? [];
       const others = differs?.[2].split(",").map((param) => values[Number(/\$(\d+)/.exec(param)![1]) - 1]) ?? [];
       return rows.filter((row) =>
-        row.status === "pending" &&
         !where.includes("expires_at <= now()") &&
-        (kind === undefined || row.call_kind === kind) &&
+        literals.every(([, column, value]) => row[column!] === value) &&
+        absent.every((column) => row[column] === undefined || row[column] === null) &&
         equals.every(([, column, n]) => row[column] === values[Number(n) - 1]) &&
         (!differs || columns.some((column, i) => row[column] !== others[i])));
     };
     const query = (async (text: string, values: readonly unknown[] = []) => {
       if (text.includes("count(*)")) return [{ n: 0 }];
       if (text.trimStart().startsWith("INSERT")) {
-        const columns = text.slice(text.indexOf("(") + 1, text.indexOf(")")).split(",").map((column) => column.trim());
-        const row: Record<string, unknown> = Object.fromEntries(columns.slice(0, 19).map((column, i) => [column, values[i]]));
-        rows.push({ ...row, status: "pending", call_kind: values[20], registration_mark: values[21] });
+        rows.push(insertedRow(text, values));
         return [{ id: values[0], expires_at: "2026-12-18T12:15:00.000Z" }];
       }
       if (text.trimStart().startsWith("UPDATE")) {
         const hit = matching(text, values);
-        for (const row of hit) row.status = "expired";
-        return hit.map((row) => ({ id: row.id, connector_key: row.connector_key, instance_id: row.instance_id, status: "expired", failure_code: null }));
+        const set = text.slice(text.indexOf("SET"), text.indexOf("WHERE"));
+        const status = /status = '(\w+)'/.exec(set)?.[1];
+        for (const row of hit) {
+          if (status) row.status = status;
+          if (/\bargs = NULL\b/.test(set)) row.args = null;
+        }
+        return hit.map((row) => ({ id: row.id, connector_key: row.connector_key, instance_id: row.instance_id, status: row.status, failure_code: null }));
       }
       if (text.trimStart().startsWith("SELECT id, expires_at")) {
         return matching(text, values).map((row) => ({ id: row.id, expires_at: "2026-12-18T12:15:00.000Z" }));
       }
       return [];
     }) as unknown as PendingCallStoreQuery;
-    const park = async (call: { owner?: Record<string, unknown>; args?: Record<string, unknown>; userId?: string; toolName?: string } = {}) => {
+    const audit = vi.fn();
+    const park = async (call: { owner?: Record<string, unknown>; args?: Record<string, unknown>; userId?: string; toolName?: string; declaredOutward?: unknown } = {}) => {
       const parked = await parkPendingToolCall(
         { toolName: call.toolName ?? "mail_send", args: call.args ?? ARGS, owner: { ...OWNER, registration: entry, ...call.owner } as never,
-          declaredOutward: OUTWARD, surface: "chat", userId: call.userId ?? "u1", orgId: "org1" },
-        transaction ? { query, transaction, audit: vi.fn() } : { query, audit: vi.fn() },
+          declaredOutward: (call.declaredOutward ?? OUTWARD) as never, surface: "chat", userId: call.userId ?? "u1", orgId: "org1" },
+        transaction ? { query, transaction, audit } : { query, audit },
       );
       if (parked.outcome !== "parked") throw new Error(parked.outcome);
       return parked;
@@ -277,7 +304,7 @@ describe("the mark of an unverified load's registry entry", () => {
         }
       };
     };
-    return { rows, park, statusOf, concurrent };
+    return { rows, park, statusOf, concurrent, audit };
   }
 
   it.each([
@@ -285,12 +312,13 @@ describe("the mark of an unverified load's registry entry", () => {
     ["another kind of owner", { kind: "extension-versioned" }],
     ["another package", { packageName: "@acme/other" }],
   ])("expires the card of the same call once it is made against %s", async (_label, owner) => {
-    const { park, statusOf } = cardTable();
+    const { rows, park, statusOf, audit } = cardTable();
     const old = await park();
     const renewed = await park({ owner });
     expect(renewed).toMatchObject({ reused: false });
-    expect(statusOf(old.id)).toBe("expired");
+    expect(rows.find((row) => row.id === old.id)).toMatchObject({ status: "expired", args: null });
     expect(statusOf(renewed.id)).toBe("pending");
+    expect(JSON.stringify(audit.mock.calls)).toContain(old.id);
   });
 
   // cinatra#6324: the same call made at the same moment against two registrations. The one that comes second has to
@@ -329,51 +357,39 @@ describe("the mark of an unverified load's registry entry", () => {
       await park({ userId: "u2" }),
       await park({ toolName: "mail_draft" }),
     ];
+    // The same call's card in another organization or on another surface, a held call of an agent run, and a card
+    // that is already decided.
+    const apart = [
+      { id: "cipc_org", org_id: "org2" },
+      { id: "cipc_surface", surface: "session" },
+      { id: "cipc_run", run_id: "run-1" },
+      { id: "cipc_decided", status: "executed" },
+    ].map((change) => ({ ...rows[0], ...change }));
+    rows.push(...apart);
     expect(await park()).toMatchObject({ id: old.id, reused: true });
     await park({ owner: { version: "9.0.0" } });
     expect(statusOf("cipc_instance")).toBe("pending");
+    expect(apart.map((row) => row.status)).toEqual(["pending", "pending", "pending", "executed"]);
     for (const other of others) expect(statusOf(other.id)).toBe("pending");
     expect(statusOf(old.id)).toBe("expired");
   });
 
+  // The statement's own comparison decides here: without the column of the declaration, of the target or of the
+  // mark, the old card stays and a case fails.
   it("does not reuse a pending row that another registration made", async () => {
-    // One dedup key's rows, answered as the database answers the park's statements.
-    const rows: Array<{ id: unknown; made: unknown[]; status: string }> = [];
-    const query = (async (text: string, values: readonly unknown[] = []) => {
-      const live = rows.filter((r) => r.status === "pending");
-      if (text.includes("count(*)")) return [{ n: live.length }];
-      if (text.includes("IS DISTINCT FROM")) {
-        const stale = live.filter((r) => r.made.some((value, i) => value !== values[8 + i]));
-        for (const r of stale) r.status = "expired";
-        return stale.map((r) => ({ id: r.id, connector_key: "k", instance_id: "i", status: "expired", failure_code: null }));
-      }
-      if (text.trimStart().startsWith("SELECT id, expires_at")) {
-        return live.map((r) => ({ id: r.id, expires_at: "2026-12-18T12:15:00.000Z" }));
-      }
-      if (!text.trimStart().startsWith("INSERT")) return [];
-      rows.push({ id: values[0], made: [values[9], values[10], values[21]], status: "pending" });
-      return [{ id: values[0], expires_at: "2026-12-18T12:15:00.000Z" }];
-    }) as unknown as PendingCallStoreQuery;
-    const park = async (owner: Record<string, unknown>) => {
-      const parked = await parkPendingToolCall(
-        { toolName: "mail_send", args: ARGS, owner: owner as never, declaredOutward: OUTWARD, surface: "chat", userId: "u1", orgId: "org1" },
-        { query, audit: vi.fn() },
-      );
-      if (parked.outcome !== "parked") throw new Error(parked.outcome);
-      return parked;
-    };
-
-    const entry = {};
-    const first = await park({ ...OWNER, registration: entry });
-    expect(await park({ ...OWNER, registration: entry })).toMatchObject({ id: first.id, reused: true });
+    const { rows, park } = cardTable();
+    const first = await park();
+    expect(await park()).toMatchObject({ id: first.id, reused: true });
     // A replaced handler, or the same entry after a restart: a new record.
-    const replaced = await park({ ...OWNER, registration: {} });
+    const replaced = await park({ owner: { registration: {} } });
     expect(replaced).toMatchObject({ reused: false });
     expect(replaced.id).not.toBe(first.id);
     // Another install of the same version: a new record.
-    const installed = await park({ ...OWNER, installId: "i1", digest: "d1", registration: {} });
-    expect(installed).toMatchObject({ reused: false });
-    expect(await park({ ...OWNER, installId: "i2", digest: "d1", registration: {} })).toMatchObject({ reused: false });
+    expect(await park({ owner: { installId: "i1", digest: "d1", registration: {} } })).toMatchObject({ reused: false });
+    expect(await park({ owner: { installId: "i2", digest: "d1", registration: {} } })).toMatchObject({ reused: false });
+    // Another declaration of the same owner: a new record.
+    const owner = { installId: "i2", digest: "d1", registration: {} };
+    expect(await park({ owner, declaredOutward: { subject: "recipient" } })).toMatchObject({ reused: false });
     expect(rows.filter((r) => r.status === "pending")).toHaveLength(1);
   });
 
@@ -494,7 +510,7 @@ describe("decidePendingCall on a parked tool call", () => {
     const query = vi.fn(async (text: string, values?: readonly unknown[]) => {
       if (text.includes("count(*)")) return [{ n: 0 }];
       if (!text.trimStart().startsWith("INSERT")) return [];
-      mark = values!.at(-1) as string;
+      mark = insertedRow(text, values!).registration_mark as string;
       return [{ id: "cipc_t9", expires_at: "2026-12-18T12:15:00.000Z" }];
     }) as unknown as PendingCallStoreQuery;
     await parkPendingToolCall(
@@ -690,7 +706,7 @@ describe("decidePendingCall on a parked tool call", () => {
 
 // Last in the file: it loads the store anew, which other cases must not see.
 describe("the mark of a tool of the host", () => {
-  it("marks a tool of the host with the process, so a later process refuses its card", async () => {
+  it("marks a tool of the host with the process, so a later process has another mark", async () => {
     const host = { ...OWNER, kind: "host" };
     const key = Symbol.for("@cinatra-ai/host:core-tool-process-mark/v1");
     const held = globalThis as unknown as Record<symbol, unknown>;

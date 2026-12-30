@@ -177,6 +177,9 @@ describe("the chat hold of an outward tool call", () => {
     ["a chat delegation without the restricted flag", { orgId: "org-1", userId: "user-1", delegatedActor: { delegation: "chat" } }],
   ])("does not hold a call on %s", async (_label, ctx) => {
     expect(isHeldOutwardChatCall({ primitiveName: TOOL, ctx, delegatedRestricted: false, declaresOutward: true } as never)).toBe(false);
+    // And the boundary itself parks nothing for it, whatever the other rules decide.
+    await call({ ctx, delegatedRestricted: "delegatedRestricted" in ctx });
+    expect(park.fn).not.toHaveBeenCalled();
   });
 
   it("does not read an empty run id as no run: the call is refused, never run unheld", async () => {
