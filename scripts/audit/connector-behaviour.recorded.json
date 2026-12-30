@@ -1335,7 +1335,11 @@
           "answer": {
             "status": 303,
             "body": {
-              "redirect": "/connectors/cinatra-ai/google-calendar-connector/setup?notice=disconnected"
+              "redirect": {
+                "to": "/connectors/cinatra-ai/google-calendar-connector/setup?notice=disconnected",
+                "history": "replace",
+                "status": 307
+              }
             }
           },
           "requests": [
@@ -1735,7 +1739,11 @@
           "answer": {
             "status": 303,
             "body": {
-              "redirect": "/not-authorized"
+              "redirect": {
+                "to": "/not-authorized",
+                "history": "replace",
+                "status": 307
+              }
             }
           },
           "requests": [],
@@ -1747,7 +1755,11 @@
           "answer": {
             "status": 303,
             "body": {
-              "redirect": "/sign-in"
+              "redirect": {
+                "to": "/sign-in",
+                "history": "replace",
+                "status": 307
+              }
             }
           },
           "requests": [],
