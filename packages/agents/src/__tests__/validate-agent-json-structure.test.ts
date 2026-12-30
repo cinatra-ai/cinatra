@@ -1,5 +1,6 @@
 // The build of a flow document as the authoring roads refuse it (cinatra#7021):
 // the exact sentence for each fault, and none of them for a sound flow.
+import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { validateOasAgentJson } from "../validate-agent-json";
@@ -85,5 +86,12 @@ describe("the build of a flow document", () => {
   // red-first-pin: tells of two end nodes
   it.each(CASES)("tells of %s", (_name, document, expected) => {
     expect(structureErrors(document)).toEqual(expected);
+  });
+
+  it("reads each case with the function of the check package", async () => {
+    const place = new URL("../../../extensions/check/src/agent-flow-structure.mjs", import.meta.url);
+    expect(existsSync(place), "the function stands in the check package").toBe(true);
+    const { flowStructureErrors } = await import("../../../extensions/check/src/agent-flow-structure.mjs");
+    for (const [name, document, expected] of CASES) expect(flowStructureErrors(document), name).toEqual(expected);
   });
 });
