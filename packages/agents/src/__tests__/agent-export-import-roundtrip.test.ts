@@ -952,14 +952,17 @@ describe("agent_import reports what the common check finds", () => {
     expect(state.createCalls[0]!.status ?? "draft").toBe("draft");
   });
 
+  // A migrations folder is refused in an agent only, so each kind has one finding that no other kind has.
   it.each([
-    ["connector", "connector", "manifest.connector-missing-access-config"],
-    ["no-such-kind", "no-such-kind", "manifest.kind-missing-or-unknown"],
-    [undefined, "agent", "readme.section-contract"],
-  ])("judges a package of the kind %j as %s", async (kind, checkedAs, rule) => {
-    const check = await checkOf(manifest({ kind }));
+    ["connector", "connector", ["manifest.connector-missing-access-config"]],
+    ["no-such-kind", "no-such-kind", ["manifest.kind-missing-or-unknown"]],
+    ["agent", "agent", ["roles.migrations-dir-declared-in-agent"]],
+    [undefined, "agent", ["roles.migrations-dir-declared-in-agent"]],
+  ])("judges a package of the kind %j as %s", async (kind, checkedAs, rules) => {
+    const check = await checkOf(manifest({ kind, migrationsDir: "migrations" }));
+    const telling = ["manifest.connector-missing-access-config", "manifest.kind-missing-or-unknown", "roles.migrations-dir-declared-in-agent"];
     expect(check.checkedAs).toBe(checkedAs);
-    expect(check.findings?.map((finding) => finding.rule)).toContain(rule);
+    expect(check.findings?.map((finding) => finding.rule).filter((rule) => telling.includes(rule))).toEqual(rules);
   });
 
   it("lists each required dependency that is not installed", async () => {
