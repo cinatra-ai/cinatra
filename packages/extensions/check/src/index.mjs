@@ -33,7 +33,7 @@ export { FILE_LIST_LIMITS, fileListFindings, isPlainPath } from "./list-limits.m
 export { fileNameCaseFindings } from "./file-name-case.mjs";
 export { licenseDeclarationFindings };
 export { manifestValueFindings } from "./manifest-values.mjs";
-export { finishedPackageFindings, NODE_MODULES } from "./finished-package.mjs";
+export { finishedPackageFindings } from "./finished-package.mjs";
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 
@@ -114,7 +114,7 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
       ...checkMoreRoleRules(pkg, regular, readText),
       ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
       ...agentFlowFindings(pkg, regular, readText, rules),
-      ...(finished ? finishedPackageFindings(pkg, tree.paths, readText) : []),
+      ...(finished ? finishedPackageFindings(pkg, tree.paths) : []),
     ],
   };
 }

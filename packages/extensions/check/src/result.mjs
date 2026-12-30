@@ -10,8 +10,6 @@ export const FIXES = Object.freeze({
   "files.total-too-large": "Reduce the combined size of the files to at most 128 MiB.",
   "files.unsafe-path": "Use a relative path with plain names separated by single forward slashes and no drive prefix, dot segments, backslashes or control characters.",
   "files.path-too-long": "Shorten the folders or the name of the file, so that its path takes at most 100 bytes, or has a folder of at most 147 bytes with at most 100 bytes behind it.",
-  "imports.library-not-in-package": "Build the library into the start file or ship it in node_modules of the package.",
-  "imports.own-name-unresolved": "Add the imported path to exports in package.json and point it at a file of the package, or import the file by its relative path.",
   "manifest.library-not-in-package": "Build the library into the start file and take it out of dependencies, or ship it in node_modules of the package.",
   "manifest.start-file-not-built": "Build the start file and point cinatra.serverEntry at the built file, for example ./register.mjs.",
   "install.lifecycle-script": "Delete the named install script from the listed package.json.",

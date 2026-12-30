@@ -1736,17 +1736,13 @@ repository does not run them: it reads the sources, before the build.
 | Refused | Rule |
 |---|---|
 | a name in `dependencies` whose library is not in `node_modules` of the package | `manifest.library-not-in-package` |
-| a static import of a library that is not in the package, from the start file or a file it reaches | `imports.library-not-in-package` |
-| a static import of the package's own name that leads through `exports` to no file | `imports.own-name-unresolved` |
 | a start file that does not end in `.mjs`, `.cjs` or `.js` | `manifest.start-file-not-built` |
 | a path that the header of a package file has no room for | `files.path-too-long` |
 
-With `cinatra.dependencyMode: "closure"` the declared libraries come from a signed plan that is
-made when the package is published. The files do not show it, so they are not judged; an import of
-a library that is not declared is. Not read either: `import()` and `require()`, which a bundle can
-hold in a part that never runs, a relative path that leads to no file, and what a library that is
-in the package lets an import reach. An import is resolved as Node does it: the exact file, and in
-`exports` the first condition that fits.
+Only `node_modules` at the root of the package counts for a library, as at an installation. With
+`cinatra.dependencyMode: "closure"` the declared libraries come from a signed plan that is made
+when the package is published. The files do not show it, so they are not judged. What a file of the
+package imports is not read.
 
 **What the manifest says alone** (cinatra#7704,
 `packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with

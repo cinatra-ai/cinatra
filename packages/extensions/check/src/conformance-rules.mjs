@@ -366,8 +366,6 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-30": [
     "files.path-too-long",
-    "imports.library-not-in-package",
-    "imports.own-name-unresolved",
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-missing",
     "flow.model-step-data-as-text",
@@ -1226,8 +1224,6 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
 export const FINISHED_PACKAGE_RULES = Object.freeze({
   libraryMissing: "manifest.library-not-in-package",
   startFileNotBuilt: "manifest.start-file-not-built",
-  importedLibraryMissing: "imports.library-not-in-package",
-  ownNameUnresolved: "imports.own-name-unresolved",
   pathTooLong: "files.path-too-long",
 });
 
@@ -3048,7 +3044,7 @@ function loaderExportsTarget(exportsMap, key) {
   return typeof target === "string" && target.startsWith("./") ? target : null;
 }
 
-/** `cinatra.serverEntry` as the loader resolves it: `{ rel }` (a path of the package), `{ problem }`, or null without one. */
+/** `cinatra.serverEntry` as the loader resolves it: `{ rel, written }` (a path of the package, and as the manifest writes it), `{ problem }`, or null without one. */
 export function declaredServerEntry(pkg) {
   const entry = pkg.cinatra?.serverEntry;
   if (absent(entry)) return null;
@@ -3058,7 +3054,7 @@ export function declaredServerEntry(pkg) {
   if (target === null) return { problem: 'its exports key has no target the loader takes (a "./" path, or one under import, default or require)' };
   const rel = target.replace(/^\.\//, "");
   if (rel.startsWith("/") || rel.split(/[\\/]/).includes("..")) return { problem: `${JSON.stringify(target)} leaves the package` };
-  return { rel: normalizePackagePath(rel) };
+  return { rel: normalizePackagePath(rel), written: target };
 }
 
 /** A relative path without `.` and empty parts, `..` applied; null when it leaves the package. */
@@ -3238,14 +3234,6 @@ export function runtimeModuleSpecifiers(rel, text) {
   };
   walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return [...found].sort();
-}
-
-/** The specifiers that `text` (the code file `rel`) loads before it runs: `import` and `export … from`, a type-only one aside. */
-export function staticModuleSpecifiers(rel, text) {
-  const ts = loadTypeScriptParser();
-  const loads = (node) =>
-    (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) || (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier !== undefined);
-  return [...new Set(parseCodeFile(ts, rel, text, rel).statements.filter(loads).map((node) => node.moduleSpecifier.text))].sort();
 }
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
