@@ -3169,7 +3169,8 @@ export function sdkCopyFindings(pkg, shipped) {
  * import or re-export that is not type-only as a whole (`import { type X }` still loads the
  * module), `import x = require()`, `import()` and `require()`. The form is `require` for the
  * calls and for the static imports of a `.cts` file, which TypeScript builds into calls, and
- * `import` for the others.
+ * `import` for the others. A name `require` or `module` that the file itself gives to something
+ * else, such as a parameter, loads nothing.
  */
 export function runtimeLoads(rel, text) {
   const ts = loadTypeScriptParser();
@@ -3178,9 +3179,15 @@ export function runtimeLoads(rel, text) {
   const take = (node, form) => {
     if (node && ts.isStringLiteralLike(node)) found.set(JSON.stringify([node.text, form]), { spec: node.text, form });
   };
+  const sf = parseCodeFile(ts, rel, text, rel);
+  let declarationOf = null;
+  const isNodes = (name) => {
+    declarationOf ??= declarationReader(ts, sf);
+    return !namesSomethingElse(ts, declarationOf, name);
+  };
   const isRequire = (callee) =>
-    (ts.isIdentifier(callee) && callee.text === "require") ||
-    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
+    (ts.isIdentifier(callee) && callee.text === "require" && isNodes(callee)) ||
+    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require" && isNodes(callee.expression));
   const visit = (node) => {
     if (ts.isImportDeclaration(node)) {
       if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier, statically);
@@ -3193,8 +3200,40 @@ export function runtimeLoads(rel, text) {
       else if (isRequire(node.expression)) take(node.arguments[0], "require");
     }
   };
-  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
+  walkTree(ts, sf, visit);
   return [...found.keys()].sort().map((key) => found.get(key));
+}
+
+/**
+ * Whether the file gives the name `require` or `module` at `identifier` to something of its own: a parameter,
+ * a part of another value, a function, a class, an import, or a variable that is not made with `createRequire`.
+ * A name that is only declared (`declare const require`), or gets its value later, stays Node's.
+ */
+function namesSomethingElse(ts, declarationOf, identifier) {
+  const at = declarationOf(identifier);
+  if (at === undefined || ts.getCombinedModifierFlags(at) & ts.ModifierFlags.Ambient) return false;
+  if (!ts.isVariableDeclaration(at)) {
+    return [ts.isParameter, ts.isBindingElement, ts.isFunctionLike, ts.isClassLike, ts.isImportSpecifier, ts.isImportClause, ts.isNamespaceImport].some((is) => is(at));
+  }
+  if (at.initializer === undefined) return false;
+  let made = false;
+  walkTree(ts, at.initializer, (node) => {
+    if (!ts.isIdentifier(node)) return;
+    const from = declarationOf(node);
+    made ||= node.text === "createRequire" || (from !== undefined && ts.isImportSpecifier(from) && from.propertyName?.text === "createRequire");
+  });
+  return !made;
+}
+
+/** The path in an address of a module, as Node reads it: without query and fragment, decoded. Null for one that Node refuses. */
+function pathOfAddress(address) {
+  const [path] = address.split(/[?#]/);
+  if (/%2f|%5c/i.test(path)) return null;
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return null; // a "%" that is no code of a character
+  }
 }
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
@@ -3208,24 +3247,25 @@ function ownNameTarget(pkg, spec, form) {
   // A map without a key that starts with "." is the value of ".".
   const map = isPlainObject(pkg.exports) && Object.keys(pkg.exports).some((key) => key.startsWith(".")) ? pkg.exports : { ".": pkg.exports };
   const { target } = nodePackageExportsResolve(map, `.${spec.slice(pkg.name.length)}`, form === "require" ? NODE_REQUIRE_CONDITIONS : NODE_IMPORT_CONDITIONS);
-  try {
-    return target === undefined ? null : normalizePackagePath(decodeURIComponent(target));
-  } catch {
-    return null; // a "%" that is no code of a character names no file
-  }
+  const path = target === undefined ? null : pathOfAddress(target);
+  return path === null ? null : normalizePackagePath(path);
 }
 
 /**
  * The file of the package that a file `from` loads by `spec` in the `form` "import" or "require", or
  * null: a relative path, or the package's own name through `exports`. `files` answers `has(path)`.
+ * Node reads a relative path as an address for `import`, and as it is written for `require`.
  */
 export function packageFileOf(pkg, files, from, spec, form) {
   let path = null;
-  if (/^\.\.?(\/|$)/.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
+  const relative = /^\.\.?(\/|$)/.test(spec);
+  const name = relative && form === "import" ? pathOfAddress(spec) : spec;
+  if (name === null) return null;
+  if (relative) path = normalizePackagePath(`${from}/../${name}`);
   else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`))) path = ownNameTarget(pkg, spec, form);
   if (path === null) return null;
   // A path that ends in "/", "." or ".." names a folder, so its index file is loaded and no file beside the folder.
-  if (/(^|\/)\.{0,2}$/.test(spec)) return RUNTIME_EXTENSIONS.map((ext) => `${path === "" ? "" : `${path}/`}index${ext}`).find((p) => files.has(p)) ?? null;
+  if (/(^|\/)\.{0,2}$/.test(name)) return RUNTIME_EXTENSIONS.map((ext) => `${path === "" ? "" : `${path}/`}index${ext}`).find((p) => files.has(p)) ?? null;
   // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
   const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
   return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;

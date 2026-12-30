@@ -298,6 +298,57 @@ describe("the file that an import below the server entry names", () => {
     }
   });
 
+  // [the name as written, the file it names as an address, the file it names as it is written]
+  it.each([
+    ["./helper.mjs?v=1", "helper.mjs", "helper.mjs?v=1"],
+    ["./helper.mjs#part", "helper.mjs", "helper.mjs#part"],
+    ["./my%20helper.mjs", "my helper.mjs", "my%20helper.mjs"],
+    ["./lib/?v=1", "lib/index.mjs", "lib/?v=1.mjs"],
+  ])("is looked up by the address %j for an import, and by the name as written for require", (spec, address, written) => {
+    const capital = (name) => name.replace(/[a-z](?=[^/]*$)/, (letter) => letter.toUpperCase());
+    const files = (form, name) => loading(FORMS[form](spec), { [`src/${name}`]: code });
+    for (const [form, exact, other] of [["import", address, written], ["import()", address, written], ["require", written, address]]) {
+      expect(named(inList(files(form, capital(exact)))), form).toEqual([[`src/${capital(exact)}`, `src/${exact}`]]);
+      expect(named(inList(files(form, exact))), form).toEqual([]);
+      expect(named(inList(files(form, capital(other)))), form).toEqual([]);
+    }
+  });
+
+  it("an address that Node refuses names no file", () => {
+    for (const spec of ["./lib%2Fhelper.mjs", "./lib%5Chelper.mjs", "./%helper.mjs"]) {
+      for (const name of ["src/lib/Helper.mjs", "src/lib\\Helper.mjs", "src/%Helper.mjs"]) expect(named(inList(loading(FORMS.import(spec), { [name]: code }))), spec).toEqual([]);
+    }
+  });
+
+  // [what the name is, the text of the server entry]
+  it.each([
+    ["a parameter", 'export function run(require: (name: string) => void) { require("./helper"); }'],
+    ["a parameter of a function around it", 'export const run = (require) => () => { require("./helper"); };'],
+    ["a part of a parameter", 'export function run({ require }) { require("./helper"); }'],
+    ["a function", 'require("./helper");\nfunction require(name: string) { return name; }'],
+    ["a variable", 'const require = (name: string) => name;\nrequire("./helper");'],
+    ["a named import", 'import { require } from "helper";\nrequire("./helper");'],
+    ["a default import", 'import require from "helper";\nrequire("./helper");'],
+    ["a parameter called module", 'export function run(module) { module.require("./helper"); }'],
+  ])("a require that is %s of the file loads nothing", (_, entry) => {
+    expect(named(inList(loading(entry, { "src/Helper.ts": code })))).toEqual([]);
+  });
+
+  it.each([
+    ["is Node's own", 'require("./helper");'],
+    ["is Node's own beside a parameter of that name", 'export function run(require) { return require; }\nrequire("./helper");'],
+    ["is made with createRequire", 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire("./helper");'],
+    ["is made with createRequire under another name", 'import { createRequire as make } from "node:module";\nconst require = make(import.meta.url);\nrequire("./helper");'],
+    ["is made with createRequire of the module", 'import * as node from "node:module";\nconst require = node.createRequire(import.meta.url);\nrequire("./helper");'],
+    ["is only declared", 'declare const require: (name: string) => unknown;\nrequire("./helper");'],
+    ["is a declared function", 'declare function require(name: string): unknown;\nrequire("./helper");'],
+    ["is that of the module", 'module.require("./helper");'],
+  ])("a require that %s loads the file", (_, entry) => {
+    expect(named(inList(loading(entry, { "src/Helper.ts": code })))).toEqual([["src/Helper.ts", "src/helper.ts"]]);
+    // In a file that is JavaScript, where the names of the module are known to the parser.
+    if (!/declare|: /.test(entry)) expect(named(inList(loading('import "./other.cjs";', { "src/other.cjs": `${entry}\nmodule.exports = {};\n`, "src/Helper.ts": code })))).toEqual([["src/Helper.ts", "src/helper.ts"]]);
+  });
+
   it("is looked up at the target of the form in which the package's own name is loaded", () => {
     const both = { exports: { "./helper": { import: "./lib/one.mjs", require: "./lib/two.cjs" } } };
     const files = (load, one, two) => loading(load(`${NAME}/helper`), { [one]: code, [two]: code }, both);
