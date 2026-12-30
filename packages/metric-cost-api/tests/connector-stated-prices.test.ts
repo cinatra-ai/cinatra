@@ -202,24 +202,47 @@ describe("a model that two providers price differently, with no connector statem
 
 describe("a statement that is absent or malformed leaves the next source in charge", () => {
   const good = { model: MODEL, inputPerMillion: 3, outputPerMillion: 5, asOf: "2026-12-23" };
-  it.each<[string, () => unknown]>([
-    ["no entry for the model", () => [{ ...good, model: "another-model" }]],
-    ["not an array", () => ({ [MODEL]: good })],
-    ["a price that is text", () => [{ ...good, inputPerMillion: "3" }]],
-    ["a negative price", () => [{ ...good, outputPerMillion: -1 }]],
-    ["a price that is not finite", () => [{ ...good, outputPerMillion: Infinity }]],
-    ["no date", () => [{ ...good, asOf: undefined }]],
-    ["a batch rate of zero", () => [{ ...good, batchMultiplier: 0 }]],
-    ["only one of the two text rates", () => [{ ...good, outputPerMillion: undefined }]],
-    ["two entries for the model", () => [good, { ...good, inputPerMillion: 4 }]],
-    ["a null entry", () => [null]],
-    ["a reader that throws", () => { throw new Error("not connected"); }],
-  ])("%s", async (_name, readPricing) => {
-    states(readPricing);
+  const next = async () => {
     expect(await computeLlmCostUsd(CALL)).toBeNull(); // unknown cost, never 0
     state.rows = [stored("litellm", "9")];
     expect(await computeLlmCostUsd(CALL)).toBe(9);
     expect(await computeLlmCostUsd({ ...CALL, batch: true })).toBe(9);
     expect(computeImageCostUsd({ provider: PROVIDER, model: MODEL, images: 1, inputTokens: 1 })).toBeNull();
+  };
+
+  it.each<[string, () => unknown]>([
+    ["no entry for the model", () => [{ ...good, model: "another-model" }]],
+    ["a null entry", () => [null]],
+    ["no statement at all", () => undefined],
+  ])("%s", async (_name, readPricing) => {
+    states(readPricing);
+    await next();
+    // Nothing is said about this model: a price entered under another provider's name still counts.
+    state.rows = [stored("manual", "8", "a-provider")];
+    expect(await computeLlmCostUsd(CALL)).toBe(8);
+  });
+
+  it.each<[string, () => unknown]>([
+    ["not an array", () => ({ [MODEL]: good })],
+    ["a price that is text", () => [{ ...good, inputPerMillion: "3" }]],
+    ["a negative price", () => [{ ...good, outputPerMillion: -1 }]],
+    ["a price that is not finite", () => [{ ...good, outputPerMillion: Infinity }]],
+    ["no date", () => [{ ...good, asOf: undefined }]],
+    ["a date that is no date", () => [{ ...good, asOf: "soon" }]],
+    ["a day that does not exist", () => [{ ...good, asOf: "2026-02-30" }]],
+    ["a date with a time", () => [{ ...good, asOf: "2026-12-23T00:00:00.000Z" }]],
+    ["a batch rate of zero", () => [{ ...good, batchMultiplier: 0 }]],
+    ["only one of the two text rates", () => [{ ...good, outputPerMillion: undefined }]],
+    ["two entries for the model", () => [good, { ...good, inputPerMillion: 4 }]],
+    ["a reader that throws", () => { throw new Error("not connected"); }],
+  ])("%s, and no price entered for another provider either", async (_name, readPricing) => {
+    states(readPricing);
+    await next();
+    state.rows = [stored("manual", "8", "a-provider")];
+    expect(await computeLlmCostUsd(CALL)).toBeNull();
+    state.rows.push(stored("litellm", "6", "a-spelling"));
+    expect(await computeLlmCostUsd(CALL)).toBe(6);
+    state.rows.push(stored("manual", "2"));
+    expect(await computeLlmCostUsd(CALL)).toBe(2);
   });
 });
