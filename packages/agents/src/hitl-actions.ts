@@ -22,6 +22,8 @@ export async function approveReviewTask(
   values?: unknown,
   fieldName?: string,
   schemaSnapshot?: Record<string, unknown> | null,
+  /** The fields that were answered, with their values, beside the values (cinatra#8711). */
+  answeredFields?: Record<string, unknown>,
 ): Promise<GateApproveOutcome> {
   // cinatra#3219 — THE STALE-GATE REFUSAL LEAVES HERE AS DATA.
   //
@@ -39,7 +41,7 @@ export async function approveReviewTask(
   //
   // Every other failure still throws, so nothing real is swallowed.
   try {
-    await _approveReviewTask(taskId, values, fieldName, schemaSnapshot);
+    await _approveReviewTask(taskId, values, fieldName, schemaSnapshot, answeredFields);
     return { ok: true };
   } catch (err) {
     if (err instanceof GateAnswerMissingError) return { ok: false, answerMissing: true };

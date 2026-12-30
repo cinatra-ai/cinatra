@@ -151,6 +151,7 @@ import {
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
   readSchemaFieldGate,
+  splitGateAnswer,
 } from "./hitl-gate-submit";
 import { readPassthroughStepRefusal } from "./run-status";
 // `resolveFieldLabel` joins it for cinatra#3532 fix leg 3: the answered step
@@ -1145,8 +1146,9 @@ function HitlApprovalCard({
       nextBuffered = withDeclaredRendererValues(renderSchema, answered, nextBuffered);
     }
     let didApprove = false;
+    const { values, answeredFields } = splitGateAnswer(nextBuffered);
     try {
-      const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, nextBuffered, undefined, interruptContext.schema as Record<string, unknown> | undefined));
+      const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, values, undefined, interruptContext.schema as Record<string, unknown> | undefined, answeredFields));
       if (!outcome.ok) {
         // The run moved on before the click landed. Draw the blocked state and
         // stop: the submitted values were never recorded, so nothing is
@@ -1190,8 +1192,9 @@ function HitlApprovalCard({
     onApproved?.();
     setIsApproving(true);
     const schema = interruptContext.schema as Record<string, unknown> | undefined;
+    const { values, answeredFields } = splitGateAnswer(send.payload);
     try {
-      const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, send.payload, undefined, schema));
+      const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, values, undefined, schema, answeredFields));
       if (!outcome.ok) {
         onApproveRejected?.();
         setGateBlocked(outcome.blocked);
@@ -1354,13 +1357,15 @@ function HitlApprovalCard({
     // resolves here we mirror the envelope rather than drop a
     // pending chat-prompt attachment.
     const wrappedPayload = withAttachmentEnvelope(payload);
+    const { values, answeredFields } = splitGateAnswer(wrappedPayload);
     try {
       const outcome = readApproveOutcome(
         await approveReviewTask(
           interruptContext.reviewTaskId,
-          wrappedPayload,
+          values,
           payloadFieldName,
           interruptContext.schema as Record<string, unknown> | undefined,
+          answeredFields,
         ),
       );
       if (!outcome.ok) {
@@ -1656,7 +1661,8 @@ function HitlApprovalCard({
                         // chat-prompt attachment could otherwise be dropped.
                         const wrappedApprovalPayload =
                           withAttachmentEnvelope(approvalPayload) as Record<string, unknown>;
-                        const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, wrappedApprovalPayload, undefined, interruptContext.schema as Record<string, unknown> | undefined));
+                        const { values, answeredFields } = splitGateAnswer(wrappedApprovalPayload);
+                        const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, values, undefined, interruptContext.schema as Record<string, unknown> | undefined, answeredFields));
                         if (!outcome.ok) {
                           // Same rollback as handleContinue: this path called
                           // `onApproved?.()` above, so the card is unmounted

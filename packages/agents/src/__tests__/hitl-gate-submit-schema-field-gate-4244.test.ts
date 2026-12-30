@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { ANSWERED_FIELDS } from "../gate-keys-not-from-run-inputs";
 import * as gateSubmit from "../hitl-gate-submit";
 
 type Reading =
@@ -220,7 +221,7 @@ describe("buildSchemaFieldGatePayload (cinatra#4244)", () => {
       approved: true,
       approvedAt: NOW,
       userResponse: "Warm and plain.",
-      answeredFields: { brandVoice: "Warm and plain." },
+      [ANSWERED_FIELDS]: { brandVoice: "Warm and plain." },
     });
   });
 
@@ -317,13 +318,13 @@ describe("buildSchemaFieldGatePayload (cinatra#4244)", () => {
     for (const text of ["42", '{"tone":"warm"}', "true", "[1]", "null", "Warm."]) {
       const sent = payload({ schema: BRAND_SCHEMA, next: { brandVoice: text }, now: NOW });
       expect(sent.userResponse, text).toBe(text);
-      expect(sent.answeredFields, text).toEqual({ brandVoice: text });
+      expect(sent[ANSWERED_FIELDS], text).toEqual({ brandVoice: text });
     }
     const several = payload({
       schema: { type: "object", properties: { title: { type: "string" }, body: { type: "string" } } },
       next: { title: "T", body: "B" },
       now: NOW,
     });
-    expect(several.answeredFields).toEqual({ title: "T", body: "B" });
+    expect(several[ANSWERED_FIELDS]).toEqual({ title: "T", body: "B" });
   });
 });

@@ -4,13 +4,18 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { resumeMessageFromInput } from "../resume-message";
+import { readGateAnswer } from "../../hitl-gate-submit";
+import { resumeMessageFromInput as message } from "../resume-message";
+
+const GATE = { xRenderer: "", schema: { type: "object", properties: { a: { type: "number" }, b: { type: "string" } } } };
+/** The message of an answer, read as the tool reads it; no question can be read unless one is given. */
+const resumeMessageFromInput = (values: unknown, answeredFields?: unknown, gate: typeof GATE | null = null) =>
+  message(readGateAnswer({ gate, values, answeredFields }));
 
 describe("resumeMessageFromInput", () => {
-  it("sends userResponse unchanged and records the fields it is named for", () => {
-    const userResponse = '{"a":1}';
-    expect(resumeMessageFromInput({ userResponse, approvalNote: " note ", answeredFields: { a: 1 } })).toEqual({
-      resumeText: userResponse,
+  it("sends the named fields as the text of the form and records them", () => {
+    expect(resumeMessageFromInput({ approvalNote: " note " }, { a: 1 }, GATE)).toEqual({
+      resumeText: '{"a":1}',
       trimmedNote: "note",
       submittedValues: { a: 1 },
     });
@@ -39,7 +44,7 @@ describe("resumeMessageFromInput", () => {
   it("is what agent_run_resume sends", () => {
     const source = readFileSync(path.resolve(__dirname, "../handlers.ts"), "utf8");
     expect(source).toMatch(/= resumeMessageFromInput\(answer\);/);
-    expect(source).toContain("{ userResponse, approvalNote, answeredFields }");
+    expect(source).toContain("{ userResponse, approvalNote }, answeredFields");
     expect(source).not.toMatch(/resumeText = "\[Approved by operator\]"/);
   });
 });

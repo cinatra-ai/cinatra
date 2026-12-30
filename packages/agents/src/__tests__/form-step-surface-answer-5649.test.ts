@@ -43,7 +43,8 @@ import {
   buildSchemaFieldGatePayload,
   hitlRendererFieldName,
   readSchemaFieldGate,
-  readWayflowSubmittedValues,
+  readGateAnswer,
+  splitGateAnswer,
   setupFieldRendererValue,
 } from "../hitl-gate-submit";
 
@@ -282,7 +283,8 @@ describe("where the generic form asks exactly catalogue fields, the form surface
       const generic = payloadOf(row.schema, await genericAnswer(row, edits));
       const surface = payloadOf(row.schema, await surfaceAnswer(form, model, edits));
       expect(surface, `${row.name}: ${JSON.stringify(edits)}`).toEqual(generic);
-      if (generic !== "held") expect(readWayflowSubmittedValues(surface)).toEqual(readWayflowSubmittedValues(generic));
+      const record = (sent: unknown) => readGateAnswer({ gate: { schema: row.schema, xRenderer: "" }, ...splitGateAnswer(sent) }).submittedValues;
+      if (generic !== "held") expect(record(surface)).toEqual(record(generic));
     }
   });
 

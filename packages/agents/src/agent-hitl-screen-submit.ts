@@ -146,6 +146,8 @@ export async function submitAgentHitlScreenForActor(input: {
   reviewTaskId: string;
   /** The reviewer's answer, in the shape the run panel submits. */
   values?: unknown;
+  /** The fields that were answered, with their values (cinatra#8711). */
+  answeredFields?: Record<string, unknown>;
   /** Set on a single-field setup gate, exactly as the panel sets it. */
   fieldName?: string;
   /** The principal the write is grounded on (audit + org-authority mint). */
@@ -186,6 +188,7 @@ export async function submitAgentHitlScreenForActor(input: {
       // the cookie-bound action. Omitting it would make that gate a NO-OP.
       who.actor,
       who.roleHints,
+      input.answeredFields,
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

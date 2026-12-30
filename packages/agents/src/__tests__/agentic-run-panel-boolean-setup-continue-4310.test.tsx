@@ -233,6 +233,8 @@ describe("AgenticRunPanel — a per-field boolean setup question (cinatra#4310)"
       REVIEW_TASK_ID,
       { [FIELD]: false },
       FIELD,
+      undefined,
+      undefined,
     );
     await settle();
     expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1);
@@ -250,6 +252,8 @@ describe("AgenticRunPanel — a per-field boolean setup question (cinatra#4310)"
       REVIEW_TASK_ID,
       { [FIELD]: true },
       FIELD,
+      undefined,
+      undefined,
     );
     await settle();
     expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1);
@@ -329,6 +333,8 @@ describe("AgenticRunPanel — a boolean asked on a mid-run gate (cinatra#4310)",
     expect(hitlActions.approveReviewTask).toHaveBeenLastCalledWith(
       MID_RUN_TASK_ID,
       expect.objectContaining({ approved: true }),
+      undefined,
+      undefined,
       undefined,
     );
     const payload = (hitlActions.approveReviewTask.mock.calls[0] as unknown[])[1] as Record<string, unknown>;

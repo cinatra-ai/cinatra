@@ -66,12 +66,15 @@ const storeMock = vi.hoisted(() => ({
   readRunPauseSteps: vi.fn(async () => null),
 }));
 
-const gateMock = vi.hoisted(() => ({ readDurableHitlGateForContinue: vi.fn() }));
+const gateMock = vi.hoisted(() => ({
+  readDurableHitlGateForContinue: vi.fn(),
+  capture: vi.fn(async (_row: { submittedValues?: unknown }) => "captured-prompt"),
+}));
 // Stubbed whole, not over the original: loading the original pulls the a2a barrel in ahead of the leaf mock below.
 vi.mock("../agent-run-hitl-prompts", () => ({
   readDurableHitlGateForContinue: gateMock.readDurableHitlGateForContinue,
   writeHitlPrompt: vi.fn(async () => undefined),
-  captureHitlPromptForContinue: vi.fn(async () => "captured-prompt"),
+  captureHitlPromptForContinue: gateMock.capture,
   updateHitlPromptExcluded: vi.fn(async () => undefined),
   readHitlPromptsForRun: vi.fn(async () => []),
   readAllHitlPromptsForRun: vi.fn(async () => []),
@@ -228,12 +231,12 @@ function pausedRun() {
   };
 }
 
-async function resume(userResponse?: string): Promise<unknown> {
+async function resume(answer: string | Record<string, unknown> = {}): Promise<unknown> {
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
   const handlers = createAgentBuilderPrimitiveHandlers();
   return handlers.agent_run_resume({
     primitiveName: "agent_run_resume",
-    input: { runId: "run-1", ...(userResponse === undefined ? {} : { userResponse }) },
+    input: { runId: "run-1", ...(typeof answer === "string" ? { userResponse: answer } : answer) },
     actor: ACTOR,
     mode: "deterministic",
   } as never);
@@ -318,5 +321,58 @@ describe("agent_run_resume at a step that declares a decision (cinatra#6390)", (
   it("sends exactly one declared answer", async () => {
     await resume(JSON.stringify({ decision: "reject", note: "Wrong rows" })).catch(() => undefined);
     expect(sendTaskSpy).toHaveBeenCalledTimes(1);
+  });
+
+  // cinatra#8711: what the tool records is the fields it was given, never read out of a text.
+  describe("the fields that were answered", () => {
+    const asks = (...names: string[]) =>
+      gateMock.readDurableHitlGateForContinue.mockResolvedValue({
+        runId: "run-1",
+        reviewTaskId: "wayflow-task-1",
+        xRenderer: "",
+        inputSchema: { type: "object", properties: Object.fromEntries(names.map((n) => [n, { type: "string" }])) },
+        values: {},
+        materializedAt: "2026-12-19T00:00:00.000Z",
+      });
+    beforeEach(() => {
+      storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@cinatra-ai/made-up-agent", sourceType: "internal", agentAuthPolicy: null });
+    });
+    const sentText = () => (sendTaskSpy.mock.calls[0]?.[0] as { message: { parts: { text: string }[] } }).message.parts[0]!.text;
+    const recorded = () => gateMock.capture.mock.calls[0]?.[0]?.submittedValues;
+
+    it.each(["anna@example.com", "42", '{"a":1}', '{"userResponse":"x"}'])("one text field, named or as a text alone: %s", async (typed) => {
+      for (const name of ["userResponse", "address", "answeredFields"]) {
+        for (const answer of [{ userResponse: typed }, { answeredFields: { [name]: typed } }]) {
+          sendTaskSpy.mockClear();
+          gateMock.capture.mockClear();
+          asks(name);
+          await resume(answer);
+          expect(sentText()).toBe(typed);
+          expect(recorded()).toEqual({ [name]: typed });
+        }
+      }
+    });
+
+    it("several fields are sent as one object and recorded by name", async () => {
+      const answeredFields = { userResponse: "42", note: "second" };
+      asks("userResponse", "note");
+      await resume({ answeredFields });
+      expect(sentText()).toBe(JSON.stringify(answeredFields));
+      expect(recorded()).toEqual(answeredFields);
+    });
+
+    it("an answer given twice is refused with a sentence, and the run still waits", async () => {
+      asks("address");
+      const answer = (await resume({ userResponse: "42", answeredFields: { address: "42" } })) as { error?: string };
+      expect(answer.error).toMatch(/either answeredFields or userResponse, not both/);
+      expect(pauseClaimFake.claimPause).not.toHaveBeenCalled();
+      expect(sendTaskSpy).not.toHaveBeenCalled();
+      expect(gateMock.capture).not.toHaveBeenCalled();
+    });
+
+    it("the tool says so in its own description", async () => {
+      const { AGENT_BUILDER_TOOL_META } = await import("../mcp/schemas");
+      expect(AGENT_BUILDER_TOOL_META.agent_run_resume!.description).toMatch(/either as answeredFields or as userResponse, never both/);
+    });
   });
 });

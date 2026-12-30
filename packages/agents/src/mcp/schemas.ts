@@ -154,11 +154,11 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_run_resume": {
     outward: {},
-    description: "Resume a pending_approval agent run. Enqueues the resume job immediately. Use agent_run_get to poll until status changes from 'pending_approval'.",
+    description: "Resume a pending_approval agent run. Enqueues the resume job immediately. Use agent_run_get to poll until status changes from 'pending_approval'. Give the answer to the paused step once: either as answeredFields or as userResponse, never both.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the pending_approval run to resume."),
       userResponse: z.string().optional().describe("Optional structured-form response to send to WayFlow as the resume message — typically JSON.stringify of the renderer's payload. Wins over approvalNote when both are present. Passed through unchanged to preserve formatting. REQUIRED for a setup-input gate (a run paused before execution because required inputs were missing): pass JSON.stringify of an object of the missing input fields, e.g. JSON.stringify({ seedUrls: [\"https://...\"] }) — it is merged into the run's inputParams."),
-      answeredFields: z.record(z.string(), z.unknown()).optional().describe("The fields of the paused step that this answer fills in, by their names in the step's schema, with the values given. They are recorded as the answer of the step. Without userResponse they are also the resume message: the text itself for a step with one text field, otherwise the JSON object. With userResponse it must be one of these texts or JSON.stringify of these fields. Not for a setup-input gate."),
+      answeredFields: z.record(z.string(), z.unknown()).optional().describe("The fields of the paused step that this answer fills in, by their names in the step's schema, with the values given. They are recorded as the answer of the step. They are also the resume message: the text itself for a step with one text field, otherwise the JSON object. Give either answeredFields or userResponse, never both: a call with both is refused and resumes nothing. Not for a setup-input gate."),
       approvalNote: z.string().optional().describe("Optional free-text note used as the resume message when userResponse is absent. Trimmed before sending. Falls back to '[Approved by operator]' when both userResponse and approvalNote are missing or empty."),
     }),
     annotations: { title: "Resume an agent run", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },

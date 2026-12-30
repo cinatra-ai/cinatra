@@ -18,6 +18,7 @@
 // gates at RUNTIME by payload shape; this excludes phantom gateSteps at COMPILE
 // time by the same "only real runtime pauses consume a slot" invariant.
 import { z } from "zod";
+import { ANSWERED_FIELDS } from "./gate-keys-not-from-run-inputs";
 
 export interface RendererGateStepShape {
   xRenderer?: string;
@@ -294,15 +295,15 @@ export const CHOICE_RETRY_RECORD_KEY = "choiceRetryRecord";
  * cinatra#6050: what Try again sends for the paused step: the declared value as
  * the text the run resumes with, word for word. The server's check of a choice
  * answer reads it under `CHOICE_RETRY_ANSWER_KEY`; the answer is recorded under
- * `CHOICE_RETRY_RECORD_KEY` alone (`readWayflowSubmittedValues` takes what
- * `answeredFields` names).
+ * `CHOICE_RETRY_RECORD_KEY` alone (`readGateAnswer` takes the fields that
+ * are named beside the values).
  */
 export function choiceRetryPayload(retryValue: string): Record<string, unknown> {
   return {
     approved: true,
     approvedAt: new Date().toISOString(),
     userResponse: retryValue,
-    answeredFields: { [CHOICE_RETRY_RECORD_KEY]: retryValue },
+    [ANSWERED_FIELDS]: { [CHOICE_RETRY_RECORD_KEY]: retryValue },
     [CHOICE_RETRY_ANSWER_KEY]: retryValue,
   };
 }

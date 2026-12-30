@@ -44,6 +44,8 @@ export const runtime = "nodejs";
 const ResumeBodySchema = z.object({
   reviewTaskId: z.string().min(1),
   values: z.unknown().optional(),
+  /** The fields that were answered, with their values, beside the answer (cinatra#8711). */
+  answeredFields: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function OPTIONS(req: Request): Promise<Response> {
@@ -77,7 +79,7 @@ export async function POST(req: Request): Promise<Response> {
     });
   }
 
-  const { reviewTaskId, values } = parsed.data;
+  const { reviewTaskId, values, answeredFields } = parsed.data;
   const actorId = authed.subject;
   // The A2A Bearer authenticates only the caller CLASS — it does NOT prove this
   // principal may approve THIS reviewTaskId's
@@ -117,6 +119,7 @@ export async function POST(req: Request): Promise<Response> {
       undefined,
       actorContext,
       roleHints,
+      answeredFields,
     );
     return new Response(JSON.stringify({ ok: true }), {
       status: 200,

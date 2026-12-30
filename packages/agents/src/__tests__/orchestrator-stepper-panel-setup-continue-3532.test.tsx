@@ -473,6 +473,7 @@ describe("OrchestratorStepperPanel — a setup field whose renderer draws no con
       { callToAction: "Book a meeting" },
       "callToAction",
       { type: "string" },
+      undefined,
     );
   });
 
@@ -549,6 +550,7 @@ describe("OrchestratorStepperPanel — a setup field whose renderer draws no con
       { callToAction: "Book a meting" },
       "callToAction",
       { type: "string" },
+      undefined,
     );
 
     // The send failed; the reader fixes the typo and presses again.
@@ -561,6 +563,7 @@ describe("OrchestratorStepperPanel — a setup field whose renderer draws no con
       { callToAction: "Book a meeting" },
       "callToAction",
       { type: "string" },
+      undefined,
     );
   });
 
@@ -943,6 +946,7 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
         },
         "accountScope",
         { type: "string" },
+        undefined,
       ),
     );
   });
@@ -1078,6 +1082,7 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
       { accountScope: JSON.stringify({ type: "list", listIds: ["two"], listNames: ["View two"] }) },
       "accountScope",
       { type: "string" },
+      undefined,
     );
   });
 
@@ -1408,6 +1413,7 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
       { accountScope: JSON.stringify({ type: "list", listIds: ["one"], listNames: ["View one"] }) },
       "accountScope",
       { type: "string" },
+      undefined,
     );
   });
 

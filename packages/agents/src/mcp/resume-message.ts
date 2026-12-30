@@ -10,21 +10,25 @@
 // userResponse wins over approvalNote when both are present; renderers needing
 // the approval note delivered to WayFlow must embed it inside the JSON payload.
 //
-// What is recorded is read by the same function as there: the fields the answer
-// names, else the text as it is (cinatra#8711).
-import { readWayflowSubmittedValues } from "../hitl-gate-submit";
+// What is recorded is read by the same function as there (`readGateAnswer`,
+// cinatra#8711): the fields the answer names, else the text as it is.
+import type { readGateAnswer } from "../hitl-gate-submit";
 
-export function resumeMessageFromInput(answer: {
-  userResponse?: unknown;
-  approvalNote?: unknown;
-  answeredFields?: unknown;
-}): { resumeText: string; trimmedNote: string; submittedValues: Record<string, unknown> | null } {
-  const { userResponse, approvalNote, answeredFields } = answer;
+/** The tool takes the answer once: as named fields or as a text. */
+export const RESUME_ANSWER_TWICE =
+  "Give the answer once: either answeredFields or userResponse, not both. Nothing was sent and the run still waits.";
+
+export function resumeMessageFromInput(answer: ReturnType<typeof readGateAnswer>): {
+  resumeText: string;
+  trimmedNote: string;
+  submittedValues: Record<string, unknown> | null;
+} {
+  const { userResponse, approvalNote } = (answer.values ?? {}) as { userResponse?: unknown; approvalNote?: unknown };
   const trimmedNote = typeof approvalNote === "string" ? approvalNote.trim() : "";
   const given = typeof userResponse === "string" && userResponse.trim().length > 0;
   return {
     resumeText: given ? userResponse : trimmedNote || "[Approved by operator]",
     trimmedNote,
-    submittedValues: given ? readWayflowSubmittedValues({ userResponse, answeredFields }) : null,
+    submittedValues: given ? answer.submittedValues : null,
   };
 }

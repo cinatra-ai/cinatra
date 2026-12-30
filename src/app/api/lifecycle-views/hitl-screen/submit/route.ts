@@ -78,6 +78,9 @@ const requestSchema = z
      *  the merge itself is bounded against the template's declared inputs by
      *  the same core the in-app submit goes through. */
     values: z.unknown().optional(),
+    /** The fields that were answered, with their values, beside the answer. The
+     *  core checks them against the question the run stored (cinatra#8711). */
+    answeredFields: z.record(z.string(), z.unknown()).optional(),
     /** Set on a single-field setup gate, exactly as the panel sets it. */
     fieldName: z.string().min(1).max(512).optional(),
   })
@@ -103,10 +106,10 @@ export async function POST(request: Request): Promise<Response> {
 
   // A payload too large to be an answer is refused HERE rather than carried to
   // the merge, so an oversized body cannot reach a database round trip.
-  if (body.values !== undefined) {
+  if (body.values !== undefined || body.answeredFields !== undefined) {
     let serialized: string;
     try {
-      serialized = JSON.stringify(body.values) ?? "";
+      serialized = JSON.stringify([body.values, body.answeredFields]);
     } catch {
       return Response.json({ error: "Invalid HITL screen submit" }, { status: 400 });
     }
@@ -130,6 +133,7 @@ export async function POST(request: Request): Promise<Response> {
     reviewTaskId: body.reviewTaskId,
     ...(body.values !== undefined ? { values: body.values } : {}),
     ...(body.fieldName !== undefined ? { fieldName: body.fieldName } : {}),
+    ...(body.answeredFields !== undefined ? { answeredFields: body.answeredFields } : {}),
     actorId,
     who: {
       actor: caller.actorCtx.actor,

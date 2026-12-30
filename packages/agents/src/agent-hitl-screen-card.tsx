@@ -176,6 +176,7 @@ import {
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
   wrapPrimitiveSetupPayload,
+  splitGateAnswer,
 } from "./hitl-gate-submit";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
 import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
@@ -413,6 +414,7 @@ async function submitHitlScreenThroughBroker(input: {
   runId: string;
   reviewTaskId: string;
   values: unknown;
+  answeredFields: Record<string, unknown> | undefined;
   fieldName: string | undefined;
   auth: LifecycleCardAuth;
 }): Promise<boolean> {
@@ -425,6 +427,7 @@ async function submitHitlScreenThroughBroker(input: {
         reviewTaskId: input.reviewTaskId,
         ...(input.values !== undefined ? { values: input.values } : {}),
         ...(input.fieldName !== undefined ? { fieldName: input.fieldName } : {}),
+        ...(input.answeredFields !== undefined ? { answeredFields: input.answeredFields } : {}),
       }),
       credentials: input.auth.credentials,
     });
@@ -1360,11 +1363,11 @@ export function AgentHitlScreenCard({
       if (!auth && !cookieSession) return;
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit and on both doors.
-      const payload = carryGateAnswer({
+      const { values, answeredFields } = splitGateAnswer(carryGateAnswer({
         reviewTaskId: gate.reviewTaskId,
         schema: gate.inputSchema,
         payload: handedOver, own: activeBuffered,
-      });
+      }));
       setSubmitting(true);
       // THE RUN PANEL BESIDE THIS CARD IS TOLD AT THE PRESS (cinatra#4375,
       // cinatra#4011). Inside a conversation this card owns the question
@@ -1396,7 +1399,8 @@ export function AgentHitlScreenCard({
         landed = await submitHitlScreenThroughBroker({
           runId,
           reviewTaskId: gate.reviewTaskId,
-          values: payload,
+          values,
+          answeredFields,
           fieldName: payloadFieldName,
           auth,
         });
@@ -1406,7 +1410,7 @@ export function AgentHitlScreenCard({
         landed = true;
         try {
           const outcome = readApproveOutcome(
-            await approveReviewTask(gate.reviewTaskId, payload, payloadFieldName),
+            await approveReviewTask(gate.reviewTaskId, values, payloadFieldName, undefined, answeredFields),
           );
           // cinatra#3219 — a gate that is no longer pending arrives as a typed
           // outcome now, not a throw. It settles the same way "already
@@ -1449,7 +1453,7 @@ export function AgentHitlScreenCard({
       // outcome of one request.
       setReloadToken((n) => n + 1);
     },
-    [gate, gateKey, auth, cookieSession, runId, answeredRegister, clearBufferOf],
+    [gate, gateKey, activeBuffered, auth, cookieSession, runId, answeredRegister, clearBufferOf],
   );
 
   // Both Continues check the form. Setup sends the staged answer.

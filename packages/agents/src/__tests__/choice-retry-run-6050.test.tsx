@@ -144,9 +144,9 @@ vi.mock("@cinatra-ai/a2a", () => ({
 }));
 // The session read of the action is stood in for; the approve core is the real one.
 vi.mock("../actions", () => ({
-  approveReviewTask: async (...args: [string, unknown?, string?, (Record<string, unknown> | null)?]) => {
+  approveReviewTask: async (...args: [string, unknown?, string?, (Record<string, unknown> | null)?, Record<string, unknown>?]) => {
     const { approveReviewTaskInternal } = await import("../review-task-actions");
-    await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3]);
+    await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3], undefined, undefined, args[4]);
   },
   rejectReviewTask: vi.fn(async () => undefined),
 }));

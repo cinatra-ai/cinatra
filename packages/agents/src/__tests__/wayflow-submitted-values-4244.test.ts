@@ -2,12 +2,13 @@
  * cinatra#4244 - what the WayFlow continue road records as the submitted
  * values of a gate answer, while the resume text goes to the flow verbatim.
  *
- * The sender names the answered fields with their values in `answeredFields`
- * (cinatra#8711). The server records those and never reads them out of the
- * text. A text that names no fields is recorded as the text it is.
+ * The sender names the answered fields with their values beside the values of
+ * the answer (cinatra#8711). The server records those when the stored question
+ * declares them and the received answer holds them. A text that names no fields
+ * is recorded as the text it is.
  *
  * The reader lives in hitl-gate-submit.ts, beside the payload builder that
- * names the field. A module of its own would add a first-party module to every
+ * names the fields. A module of its own would add a first-party module to every
  * locked route of the route-graph ratchet.
  *
  * Run:
@@ -17,69 +18,115 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { readGateAnswer } from "../hitl-gate-submit";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { wrapUserResponseWithAttachments } from "../wayflow-user-response-envelope";
 
-type Reader = (values: unknown) => Record<string, unknown> | null;
-
-async function reader(): Promise<Reader> {
-  const mod = (await import("../hitl-gate-submit").catch(() => ({}))) as {
-    readWayflowSubmittedValues?: Reader;
-  };
-  if (typeof mod.readWayflowSubmittedValues !== "function") {
-    throw new Error("readWayflowSubmittedValues is not exported");
-  }
-  return mod.readWayflowSubmittedValues;
-}
-
 const STAMP = { approved: true, approvedAt: "2026-11-12T00:00:00.000Z" };
+const FILE = { artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload" as const };
 
-describe("readWayflowSubmittedValues (cinatra#4244)", () => {
-  it("records the named fields of a text, whatever the text looks like", async () => {
-    const read = await reader();
+/** A stored question with these fields, all of them text unless a type is given. */
+const question = (...fields: Array<string | [string, string]>) => ({
+  xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+  schema: {
+    type: "object",
+    properties: Object.fromEntries(fields.map((f) => (typeof f === "string" ? [f, { type: "string" }] : [f[0], { type: f[1] }]))),
+  },
+});
+const recorded = (gate: Parameters<typeof readGateAnswer>[0]["gate"], values: unknown, answeredFields?: unknown) =>
+  readGateAnswer({ gate, values, answeredFields }).submittedValues;
+
+describe("readGateAnswer: what is recorded (cinatra#4244, cinatra#8711)", () => {
+  it("records the named fields of a text, whatever the text looks like", () => {
     for (const text of ["42", '{"tone":"warm"}', "null", "Warm."]) {
-      for (const name of ["brandVoice", "userResponse"]) {
-        expect(read({ ...STAMP, userResponse: text, answeredFields: { [name]: text } }), text).toEqual({ [name]: text });
+      for (const name of ["brandVoice", "userResponse", "answeredFields"]) {
+        expect(recorded(question(name), { ...STAMP, userResponse: text }, { [name]: text }), text).toEqual({ [name]: text });
       }
     }
-    const fields = { approved: false, tags: ["a"], count: 2 };
-    expect(read({ ...STAMP, userResponse: JSON.stringify(fields), answeredFields: fields })).toEqual(fields);
-    expect(read({ ...STAMP, userResponse: '{"tags":["a"],"count":2}', answeredFields: fields })).toEqual(fields);
   });
 
-  it("records a named answer to a field called __proto__ as an own key", async () => {
-    const read = await reader();
-    const out = read(JSON.parse('{"userResponse":"warm","answeredFields":{"__proto__":"warm"}}'))!;
+  it("keeps a field of the form named answeredFields apart from the named fields", () => {
+    const fields = { answeredFields: "mine", note: "second" };
+    const values = { ...fields, ...STAMP, userResponse: JSON.stringify(fields) };
+    expect(recorded(question("answeredFields", "note"), values, fields)).toEqual(fields);
+    // Unnamed, that field is a value of the answer and names nothing.
+    expect(recorded(question("answeredFields", "note"), { ...STAMP, answeredFields: { note: "second" }, userResponse: "ok" })).toEqual({ userResponse: "ok" });
+  });
+
+  it("records the named fields in whichever order the text and the values hold them", () => {
+    const gate = question("title", ["tags", "array"], ["size", "object"]);
+    const named = { title: "T", tags: ["a", "b"], size: { width: 1, height: 2 } };
+    const text = '{"size":{"height":2,"width":1},"tags":["a","b"],"title":"T"}';
+    expect(recorded(gate, { ...STAMP, userResponse: text }, named)).toEqual(named);
+    // The order of a list is part of its value.
+    expect(recorded(gate, { ...STAMP, userResponse: '{"tags":["b","a"]}' }, { tags: ["a", "b"] })).toEqual({ userResponse: '{"tags":["b","a"]}' });
+  });
+
+  it("records a declared approved as it was named, beside the words", () => {
+    const gate = question(["approved", "boolean"], "userResponse", ["count", "number"]);
+    expect(recorded(gate, { ...STAMP, userResponse: "Not yet" }, { approved: false, userResponse: "Not yet" })).toEqual({ approved: false, userResponse: "Not yet" });
+    expect(recorded(gate, { ...STAMP, userResponse: '{"count":2}' }, { count: 2, approved: false })).toEqual({ approved: false, count: 2 });
+  });
+
+  it("records a named answer to a field called __proto__ as an own key", () => {
+    const gate = JSON.parse('{"xRenderer":"","schema":{"type":"object","properties":{"__proto__":{"type":"string"}}}}');
+    const out = recorded(gate, { userResponse: "warm" }, JSON.parse('{"__proto__":"warm"}'))!;
     expect(Object.getOwnPropertyDescriptor(out, "__proto__")?.value).toBe("warm");
   });
 
-  it("records the fields of a text that has files packed around it: files are no part of an answer", async () => {
-    const read = await reader();
-    const ref = { artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload" as const };
+  it("records the fields of a text that has files packed around it: files are no part of an answer", () => {
     for (const text of ["42", '{"tone":"warm"}']) {
-      const { userResponse, wrapped } = wrapUserResponseWithAttachments(text, [ref]);
+      const { userResponse, wrapped } = wrapUserResponseWithAttachments(text, [FILE]);
       expect(wrapped).toBe(true);
-      expect(read({ userResponse, answeredFields: { address: text } })).toEqual({ address: text });
+      expect(recorded(question("address"), { userResponse }, { address: text })).toEqual({ address: text });
+      expect(recorded(question("address"), { userResponse })).toEqual({ address: text });
     }
   });
 
-  it("records a text that names no fields as the text it is", async () => {
-    const read = await reader();
-    for (const text of ["plain", "42", '{"tags":["a"]}']) {
-      expect(read({ note: "x", ...STAMP, userResponse: text }), text).toEqual({ userResponse: text });
+  it("reads a text as packed with files only when the whole of it is", () => {
+    const whole = wrapUserResponseWithAttachments("yes", [FILE]).userResponse;
+    for (const text of ['{"text":"yes","attachments":[', whole.slice(0, -1), `${whole}x`, '{"text":"yes","attachments":[]}', '{"text":"yes","attachments":[null]}', JSON.stringify({ ...JSON.parse(whole), more: 1 })]) {
+      expect(recorded(question("address"), { userResponse: text }, { address: "yes" }), text).toEqual({ userResponse: text });
+      expect(recorded(question("address"), { userResponse: text }), text).toEqual({ address: text });
     }
-    // Fields that are not what the text says are not believed.
-    expect(read({ ...STAMP, userResponse: '{"a":1}', answeredFields: { brandVoice: "other" } })).toEqual({ userResponse: '{"a":1}' });
-    // No text: the values themselves.
-    expect(read({ ...STAMP })).toEqual({ ...STAMP });
-    expect(read(null)).toBeNull();
+  });
+
+  it("records the text as it is when the named fields are not what was answered", () => {
+    const gate = question("brandVoice", "note");
+    const text = '{"brandVoice":"warm"}';
+    // Another value, a field the question does not declare, and a part the text says and the names leave out.
+    for (const named of [{ brandVoice: "other" }, { brandVoice: "warm", extra: "x" }, { note: "n" }]) {
+      expect(recorded(gate, { ...STAMP, userResponse: text }, named), JSON.stringify(named)).toEqual({ userResponse: text });
+    }
+    // A value left in the card is not recorded beside words typed after it.
+    expect(recorded(gate, { ...STAMP, note: "old", userResponse: "stop" }, { note: "old" })).toEqual({ userResponse: "stop" });
+    // A declared field that was given beside the component's own words is recorded with them.
+    expect(recorded(gate, { ...STAMP, note: "n", brandVoice: "warm", userResponse: "warm" }, { note: "n", brandVoice: "warm" })).toEqual({ note: "n", brandVoice: "warm" });
+  });
+
+  it("puts named fields without a text into the text the form would send", () => {
+    expect(readGateAnswer({ gate: question("address"), values: undefined, answeredFields: { address: "42" } })).toEqual({ values: { userResponse: "42" }, submittedValues: { address: "42" } });
+    const two = { userResponse: "u", note: "n" };
+    expect(readGateAnswer({ gate: question("userResponse", "note"), values: {}, answeredFields: two })).toEqual({ values: { userResponse: JSON.stringify(two) }, submittedValues: two });
+  });
+
+  it("records a text that names no fields as the text it is", () => {
+    const gate = question("brandVoice", "note");
+    for (const text of ["plain", "42", '{"tags":["a"]}']) {
+      expect(recorded(gate, { note: "x", ...STAMP, userResponse: text }), text).toEqual({ userResponse: text });
+    }
+    // No question can be read, and no text: the values themselves.
+    expect(recorded(null, { ...STAMP })).toEqual({ ...STAMP });
+    expect(recorded(null, null)).toBeNull();
   });
 });
 
-describe("approveReviewTaskInternal uses the reader (cinatra#4244)", () => {
-  it("reads the submitted values through readWayflowSubmittedValues", () => {
-    const src = readFileSync(join(__dirname, "..", "review-task-actions.ts"), "utf8");
-    expect(src).toMatch(/submittedValues\s*=\s*readWayflowSubmittedValues\(\s*values\s*\)/);
-    expect(src).toMatch(/import \{ readWayflowSubmittedValues, requireGivenAnswer, withStoredFieldName \} from "\.\/hitl-gate-submit";/);
+describe("the approve core and the resume tool use the one reading (cinatra#8711)", () => {
+  it("both through requireAnswerToPausedGate", () => {
+    const core = readFileSync(join(__dirname, "..", "review-task-actions.ts"), "utf8");
+    expect(core.match(/readGateAnswer\(\{/g)).toHaveLength(1);
+    expect(core).toContain("requireAnswerToPausedGate(run.id, reviewTaskId, values, answeredFields)");
+    expect(readFileSync(join(__dirname, "..", "mcp", "handlers.ts"), "utf8")).toContain("{ userResponse, approvalNote }, answeredFields)");
   });
 
   it("adds no module of its own for the reader or the gate's hold context", () => {

@@ -46,7 +46,7 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // kernel guard instead of directly on the module `db` (owner ruling 2026-07-26,
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
-import { readWayflowSubmittedValues, requireGivenAnswer, withStoredFieldName } from "./hitl-gate-submit";
+import { readGateAnswer } from "./hitl-gate-submit";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -134,15 +134,15 @@ export function assertSetupValuesMatchDeclaredObjectTypes(
 // ---------------------------------------------------------------------------
 
 /**
- * The values to resume a paused gate with, or `GateAnswerMissingError`
- * (`requireGivenAnswer`, cinatra#5649), the text and
- * the names of its fields completed (`withStoredFieldName`, cinatra#8711). Used by the approve core below and by
- * the `agent_run_resume` tool. The question (its schema and the renderer that
- * draws it) is read from the gate row the pause wrote, else from the run's latest
- * interrupt when that names this gate. A gate
- * neither of them holds cannot be read as a question and keeps its values.
+ * The answer of a paused gate, read against the question the server stored
+ * (`readGateAnswer`): the values to resume with and what is recorded, or
+ * `GateAnswerMissingError` (cinatra#5649, cinatra#8711). Used by the approve core
+ * below and by the `agent_run_resume` tool. The question (its schema and the
+ * renderer that draws it) is read from the gate row the pause wrote, else from the
+ * run's latest interrupt when that names this gate. A gate neither of them holds
+ * cannot be read as a question and keeps its values.
  */
-export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
+export async function requireAnswerToPausedGate(runId: string, reviewTaskId: string, values: unknown, answeredFields?: unknown): Promise<ReturnType<typeof readGateAnswer>> {
   let gate: { schema: unknown; xRenderer: string } | null = null;
   try {
     const stored = await readDurableHitlGateForContinue(runId, reviewTaskId);
@@ -159,8 +159,7 @@ export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: 
       // Neither can be read: the gate cannot be read as a question.
     }
   }
-  const named = withStoredFieldName(gate?.schema, values, gate?.xRenderer);
-  return gate ? (requireGivenAnswer(gate.schema, named, gate.xRenderer) as T) : named;
+  return readGateAnswer({ gate, values, answeredFields });
 }
 
 /**
@@ -187,6 +186,8 @@ export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: 
  *                       caller already enforced run access itself.
  * @param roleHints    - Optional role hints forwarded to enforceRunAccess so
  *                       the actor's org is taken from the token (not run.orgId).
+ * @param answeredFields - Optional. The fields that were answered, with their
+ *                       values (cinatra#8711). Read on the wayflow- path.
  */
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -278,6 +279,7 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
+  answeredFields?: Record<string, unknown>,
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
   // caller-class-only authenticated entry point (the A2A resume route), so it
@@ -1008,7 +1010,8 @@ export async function approveReviewTaskInternal(
     // A question that has fields is never resumed as an approval without its
     // answer (cinatra#5649): refused here, before the gate is claimed, nothing
     // is recorded or sent and the question stays open.
-    values = await requireAnswerToPausedGate(run.id, reviewTaskId, values);
+    const answer = await requireAnswerToPausedGate(run.id, reviewTaskId, values, answeredFields);
+    values = answer.values;
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
@@ -1104,9 +1107,8 @@ export async function approveReviewTaskInternal(
     }
     const claimRef = { runId: run.id, orgId: run.orgId, token: claim.token };
 
-    // What is recorded: the fields the sender names, else the text as it is, else
-    // the values (cinatra#8711). The resume text above is unchanged by this.
-    const submittedValues = readWayflowSubmittedValues(values);
+    // What is recorded (cinatra#8711). The resume text above is unchanged by this.
+    const { submittedValues } = answer;
 
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //

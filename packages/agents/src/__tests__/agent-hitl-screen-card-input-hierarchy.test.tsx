@@ -514,6 +514,8 @@ describe("§I — the shipped fallback renderer, drawn inside the region", () =>
       "setup-run-2930",
       { idea: "How small teams keep research organised" },
       "idea",
+      undefined,
+      undefined,
     );
   });
 });
@@ -625,6 +627,8 @@ describe("§I — the setup takeover only happens where the card can answer", ()
       "setup-run-2930",
       { idea: "typed, never flushed" },
       "idea",
+      undefined,
+      undefined,
     );
   });
 
@@ -739,7 +743,7 @@ describe("§I — the setup takeover only happens where the card can answer", ()
       fireEvent.click(card.querySelector<HTMLButtonElement>(CONTINUE)!);
       await new Promise((r) => setTimeout(r, 0));
     });
-    expect(approveReviewTask).toHaveBeenCalledWith("setup-run-2930", { idea: "an answer" }, "idea");
+    expect(approveReviewTask).toHaveBeenCalledWith("setup-run-2930", { idea: "an answer" }, "idea", undefined, undefined);
   });
 
   it("a step during the run whose values hold a run input named like the hint draws its own screen", async () => {
@@ -797,6 +801,8 @@ describe("§I — the setup takeover only happens where the card can answer", ()
       "setup-run-2930",
       { idea: { title: "A title", body: "A body" } },
       "idea",
+      undefined,
+      undefined,
     );
   });
 });

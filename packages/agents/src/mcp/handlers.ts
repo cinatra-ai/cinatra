@@ -41,7 +41,7 @@ import {
 import { readAgentRunInput, type AgentRunInput } from "../agent-run-input";
 import { startKeyFlow } from "../run-start-creation-preflight";
 import { answerLaterStart, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
-import { resumeMessageFromInput } from "./resume-message";
+import { RESUME_ANSWER_TWICE, resumeMessageFromInput } from "./resume-message";
 // The `agent_run` create → decide → dispatch sequence (chat-hitl S9b).
 import { createAgentRunForLaunchFrame } from "../actions";
 import { enqueueBackgroundJob } from "@/lib/background-jobs";
@@ -1783,6 +1783,7 @@ async function handleAgentBuilderRunResume(
 ): Promise<unknown> {
   const { runId, userResponse, approvalNote, answeredFields } = request.input;
   if (!runId || typeof runId !== "string") return { error: "runId is required." };
+  if (answeredFields !== undefined && userResponse !== undefined) return { error: RESUME_ANSWER_TWICE };
   try {
     const actor = request.actor as PrimitiveActorContext;
     // resolve role hints once for this handler and
@@ -1946,8 +1947,8 @@ async function handleAgentBuilderRunResume(
       });
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
       // cinatra#5649: a question that has fields is not resumed without its answer.
-      let answer: { userResponse?: unknown; approvalNote?: unknown; answeredFields?: unknown };
-      try { answer = await requireAnswerToPausedGate(run.id, `wayflow-${run.a2aTaskId}`, { userResponse, approvalNote, answeredFields }); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+      let answer: Awaited<ReturnType<typeof requireAnswerToPausedGate>>;
+      try { answer = await requireAnswerToPausedGate(run.id, `wayflow-${run.a2aTaskId}`, { userResponse, approvalNote }, answeredFields); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
       const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(answer);
 
       // cinatra#6390: a declared decision is checked first, before the claim.

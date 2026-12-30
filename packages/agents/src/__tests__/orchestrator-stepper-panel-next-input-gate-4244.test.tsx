@@ -251,6 +251,7 @@ describe("OrchestratorStepperPanel - the next input gate after a Continue (cinat
       expect.objectContaining({ approved: true }),
       undefined,
       CONFIRM_SCHEMA,
+      undefined,
     );
 
     // The run moves on and parks on its next gate; the stream hands the page
@@ -280,6 +281,7 @@ describe("OrchestratorStepperPanel - the next input gate after a Continue (cinat
       }),
       undefined,
       BRAND_SCHEMA,
+      { [BRAND_FIELD]: "Warm and plain." },
     );
     await settle();
     expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1);

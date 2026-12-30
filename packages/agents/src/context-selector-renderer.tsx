@@ -15,6 +15,7 @@ import { Separator } from "@/components/ui/separator";
 import type {
   FieldRendererProps,
 } from "./field-renderer-registry";
+import { ANSWERED_FIELDS } from "./gate-keys-not-from-run-inputs";
 import { humanizeFieldName } from "./humanize-field-name";
 
 // ---------------------------------------------------------------------------
@@ -215,12 +216,12 @@ export function ContextSelectorRenderer({
   // new selectedRefs over a STALE userResponse string, and userResponse-wins
   // precedence sent the obsolete payload to WayFlow.
   const emit = (nextSelected: ContextSelectorCandidate[]) => {
-    const answeredFields = {
+    const answered = {
       slotId: v.slotMeta?.slotId,
       resolutionMode: v.slotMeta?.resolutionMode,
       selectedRefs: nextSelected,
     };
-    onChange?.({ ...v, selectedRefs: nextSelected, userResponse: JSON.stringify(answeredFields), answeredFields });
+    onChange?.({ ...v, selectedRefs: nextSelected, userResponse: JSON.stringify(answered), [ANSWERED_FIELDS]: answered });
   };
 
   const handleToggle = (ref: ContextSelectorCandidate) => {

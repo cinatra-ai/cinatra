@@ -171,6 +171,8 @@ describe("POST /api/a2a/resume", () => {
         tokenScopes: ["run.approveHitl"],
       }),
       expect.objectContaining({ actorOrganizationId: "org-1" }),
+      // No fields were named beside the values.
+      undefined,
     );
   });
 

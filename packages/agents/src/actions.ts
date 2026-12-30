@@ -265,6 +265,7 @@ export async function approveReviewTask(
   values?: unknown,
   fieldName?: string,
   schemaSnapshot?: Record<string, unknown> | null,
+  answeredFields?: Record<string, unknown>,
 ): Promise<void> {
   "use server";
   // Core logic lives in approveReviewTaskInternal so the external
@@ -314,6 +315,7 @@ export async function approveReviewTask(
     schemaSnapshot,
     actor.actorContext,
     actor.roleHints,
+    answeredFields,
   );
 }
 

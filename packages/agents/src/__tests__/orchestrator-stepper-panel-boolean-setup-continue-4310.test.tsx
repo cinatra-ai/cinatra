@@ -248,6 +248,7 @@ describe("OrchestratorStepperPanel — a per-field boolean setup question (cinat
       { [FIELD]: false },
       FIELD,
       SCHEMA,
+      undefined,
     );
     await settle();
     expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1);
@@ -266,6 +267,7 @@ describe("OrchestratorStepperPanel — a per-field boolean setup question (cinat
       { [FIELD]: true },
       FIELD,
       SCHEMA,
+      undefined,
     );
     await settle();
     expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1);
@@ -354,6 +356,7 @@ describe("OrchestratorStepperPanel — a boolean asked on a mid-run gate (cinatr
       expect.objectContaining({ approved: true }),
       undefined,
       SCHEMA,
+      undefined,
     );
     const payload = (hitlActions.approveReviewTask.mock.calls[0] as unknown[])[1] as Record<string, unknown>;
     expect(Object.keys(payload).sort()).toEqual(["approved", "approvedAt"]);

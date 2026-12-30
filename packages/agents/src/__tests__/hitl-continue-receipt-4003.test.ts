@@ -47,7 +47,7 @@ vi.mock("../execution", () => ({handleWayflowTaskState:(...args:unknown[])=>port
 import { approveReviewTaskInternal } from "../review-task-actions";
 const answer = {slotId:"draftContext",resolutionMode:"accumulate",selectedRefs:[]};
 const task = (state:string,id="next-task",contextId="context") => ({id,contextId,kind:"task",status:{state}});
-async function submit(){return approveReviewTaskInternal("wayflow-old-task","reader",{userResponse:JSON.stringify(answer),answeredFields:answer});}
+async function submit(){return approveReviewTaskInternal("wayflow-old-task","reader",{userResponse:JSON.stringify(answer)},undefined,undefined,undefined,undefined,answer);}
 beforeEach(()=>{
   vi.clearAllMocks(); ports.rows.length=0;ports.events.length=0;ports.status="pending_approval";
   ports.gate={runId:run.id,reviewTaskId:"wayflow-old-task",xRenderer:"context-selector",inputSchema:{type:"object",properties:{slotId:{type:"string"},resolutionMode:{type:"string"},selectedRefs:{type:"array"}}},values:{slotMeta:{slotId:"draftContext"}},materializedAt:"2026-10-08T00:00:00.000Z"};

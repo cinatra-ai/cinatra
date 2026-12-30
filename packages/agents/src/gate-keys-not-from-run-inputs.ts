@@ -152,3 +152,10 @@ function mapGateSchema(schema: Record<string, unknown>, writing: boolean): Recor
   }
   return result;
 }
+
+/**
+ * The place of the answered fields, with their values, in what a run surface is
+ * about to send (cinatra#8711). It is a symbol, so no field of a form can have
+ * its name. `splitGateAnswer` takes it out before the request.
+ */
+export const ANSWERED_FIELDS: unique symbol = Symbol("answeredFields");

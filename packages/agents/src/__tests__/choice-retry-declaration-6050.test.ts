@@ -16,7 +16,7 @@ vi.mock("@/lib/auth-session", () => ({ requireAuthSession: ports.session, isPlat
 vi.mock("../store", () => ({ readAgentRunById: ports.run, readAllHitlPromptsForRun: ports.prompts }));
 
 import { __resetRegistryCacheForTests, compileOasAgentJson } from "../oas-compiler";
-import { buildSchemaFieldGatePayload, readSchemaFieldGate, readWayflowSubmittedValues } from "../hitl-gate-submit";
+import { buildSchemaFieldGatePayload, readGateAnswer, readSchemaFieldGate, splitGateAnswer } from "../hitl-gate-submit";
 import { CHOICE_RETRY_ANSWER_KEY, CHOICE_RETRY_RECORD_KEY, choiceDeclarationSchema, choiceRetryPayload, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
 import { buildSubmissionMapByStepIndex } from "../run-actions";
 
@@ -262,12 +262,13 @@ describe("cinatra#6050: a recorded Try again takes no step's place", () => {
   const shown = async () =>
     (await buildSubmissionMapByStepIndex("run", "agent", policy, places)).map(([index, entry]) => [index, entry.stepKey]);
   // What the two roads record of an answer, made by the code that records it.
-  const retryRecord = () => readWayflowSubmittedValues(choiceRetryPayload(RETRY));
-  const formRecord = (field: string, value: string) =>
-    readWayflowSubmittedValues(buildSchemaFieldGatePayload({
-      schema: { type: "object", properties: { [field]: { type: "string" } }, required: [field] },
-      next: { [field]: value },
-    }));
+  const record = (schema: unknown, payload: Record<string, unknown>) =>
+    readGateAnswer({ gate: { schema, xRenderer: "" }, ...splitGateAnswer(payload) }).submittedValues;
+  const retryRecord = () => record({ type: "object", properties: { selectionJson: { type: "string" } } }, choiceRetryPayload(RETRY));
+  const formRecord = (field: string, value: string) => {
+    const schema = { type: "object", properties: { [field]: { type: "string" } }, required: [field] };
+    return record(schema, buildSchemaFieldGatePayload({ schema, next: { [field]: value } }));
+  };
 
   it("the step shows the answer given after it, and the next step its own", async () => {
     const pick = row("task-3", { selected: [{ id: "q-2", title: "Swan" }] });
@@ -295,9 +296,12 @@ describe("cinatra#6050: a recorded Try again takes no step's place", () => {
     const reading = readSchemaFieldGate(schema);
     expect(reading.kind === "fields" ? reading.fields : reading.kind).toEqual(["note"]);
     const payload = buildSchemaFieldGatePayload({ schema, next: { [CHOICE_RETRY_RECORD_KEY]: RETRY, note: "ink it" } });
-    expect(isChoiceRetryRecord(readWayflowSubmittedValues(payload))).toBe(false);
-    const only = buildSchemaFieldGatePayload({ schema: { type: "object", properties: { [CHOICE_RETRY_RECORD_KEY]: { type: "string" } } }, next: { [CHOICE_RETRY_RECORD_KEY]: RETRY } });
-    expect(isChoiceRetryRecord(readWayflowSubmittedValues(only))).toBe(false);
+    expect(isChoiceRetryRecord(record(schema, payload))).toBe(false);
+    const alone = { type: "object", properties: { [CHOICE_RETRY_RECORD_KEY]: { type: "string" } } };
+    const only = buildSchemaFieldGatePayload({ schema: alone, next: { [CHOICE_RETRY_RECORD_KEY]: RETRY } });
+    expect(isChoiceRetryRecord(record(alone, only))).toBe(false);
+    // Nor does an answer that only names the reserved key, without the press that carries the retry's own.
+    expect(isChoiceRetryRecord(readGateAnswer({ gate: { schema, xRenderer: "" }, values: { userResponse: RETRY }, answeredFields: { [CHOICE_RETRY_RECORD_KEY]: RETRY } }).submittedValues)).toBe(false);
   });
 
   it("a Try again is told from the answer of any form by its record, not by a field name", () => {

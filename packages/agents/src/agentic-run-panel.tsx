@@ -116,6 +116,7 @@ import {
   withGateBoxAnswer,
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
+  splitGateAnswer,
 } from "./hitl-gate-submit";
 import { readPassthroughStepRefusal } from "./run-status";
 import {
@@ -1363,9 +1364,10 @@ export function AgenticRunPanel({
         payload: args.payload,
         attachments: pendingAttachmentsRef.current,
       });
+      const { values, answeredFields } = splitGateAnswer(sent);
       try {
         const outcome = readApproveOutcome(
-          await approveReviewTask(args.reviewTaskId, sent, args.payloadFieldName),
+          await approveReviewTask(args.reviewTaskId, values, args.payloadFieldName, undefined, answeredFields),
         );
         if (!outcome.ok) {
           // cinatra#3219 — the gate moved on under this submit. It is a

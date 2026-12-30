@@ -276,6 +276,8 @@ describe("AgenticRunPanel — a setup field whose renderer draws no control (cin
         "setup-run-3532",
         { callToAction: "Book a meeting: https://cal.example/intro" },
         "callToAction",
+        undefined,
+        undefined,
       ),
     );
   });
@@ -317,6 +319,8 @@ describe("AgenticRunPanel — a setup field whose renderer draws no control (cin
         "setup-run-3532",
         { callToAction: "Book a meeting" },
         "callToAction",
+        undefined,
+        undefined,
       ),
     );
   });
@@ -344,6 +348,8 @@ describe("AgenticRunPanel — a setup field whose renderer draws no control (cin
       "setup-run-3532",
       { callToAction: "Book a meeting" },
       "callToAction",
+      undefined,
+      undefined,
     );
   });
 
@@ -364,6 +370,8 @@ describe("AgenticRunPanel — a setup field whose renderer draws no control (cin
       "setup-run-3532",
       { callToAction: "Book a meeting" },
       "callToAction",
+      undefined,
+      undefined,
     );
   });
 
@@ -618,6 +626,8 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
           }),
         },
         "accountScope",
+        undefined,
+        undefined,
       ),
     );
   });
@@ -755,6 +765,8 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
       "setup-run-3532",
       { accountScope: JSON.stringify({ type: "list", listIds: ["two"], listNames: ["View two"] }) },
       "accountScope",
+      undefined,
+      undefined,
     );
   });
 
@@ -1116,6 +1128,8 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
       "setup-run-3532",
       { accountScope: JSON.stringify({ type: "list", listIds: ["one"], listNames: ["View one"] }) },
       "accountScope",
+      undefined,
+      undefined,
     );
   });
 
@@ -1379,6 +1393,8 @@ describe("AgenticRunPanel — a run input named like the drawing hint is no hint
         "setup-run-3532",
         { callToAction: "Book a call" },
         "callToAction",
+        undefined,
+        undefined,
       ),
     );
   });
