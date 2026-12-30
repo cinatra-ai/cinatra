@@ -60,6 +60,8 @@ const CALL = { provider: PROVIDER, model: MODEL, inputTokens: 1_000_000, outputT
 const states = (readPricing: () => unknown) => {
   state.surfaces[PROVIDER] = { providerId: PROVIDER, readPricing };
 };
+// Where PROVIDER has a row, the other providers sort before it by name, so the
+// order by name alone never picks PROVIDER's row by chance.
 const stored = (source: string, input: string, provider = PROVIDER) => ({
   provider, modelName: MODEL, source,
   inputCostPerMillion: input, outputCostPerMillion: "0", cacheReadPerMillion: null,
@@ -108,9 +110,9 @@ describe("a call is priced from what the model's connector states", () => {
     state.rows = [stored("litellm", "9")];
     expect(await computeLlmCostUsd(CALL)).toBe(3);
     // Entered for another provider's model of the same name: not this one's price.
-    state.rows = [stored("manual", "8", "other-provider")];
+    state.rows = [stored("manual", "8", "a-provider")];
     expect(await computeLlmCostUsd(CALL)).toBe(3);
-    state.rows = [stored("litellm", "9", "other-provider"), stored("manual", "7")];
+    state.rows = [stored("litellm", "9", "a-provider"), stored("manual", "7")];
     expect(await computeLlmCostUsd(CALL)).toBe(7);
   });
 
@@ -130,13 +132,13 @@ describe("a call is priced from what the model's connector states", () => {
   it("never applies a stated batch rate to a price entered for another provider", async () => {
     states(() => [{ model: MODEL, batchMultiplier: 0.5, asOf: "2026-12-23" }]);
     const batch = () => computeLlmCostUsd({ ...CALL, batch: true });
-    state.rows = [stored("manual", "8", "other-provider")];
+    state.rows = [stored("manual", "8", "a-provider")];
     expect(await batch()).toBeNull();
-    state.rows = [stored("manual", "8", "other-provider"), stored("litellm", "6", "other-spelling")];
+    state.rows = [stored("manual", "8", "a-provider"), stored("litellm", "6", "a-spelling")];
     expect(await batch()).toBe(3);
     state.rows.push(stored("litellm", "4"));
     expect(await batch()).toBe(2);
-    state.rows = [stored("manual", "8", "other-provider"), stored("manual", "2")];
+    state.rows = [stored("manual", "8", "a-provider"), stored("manual", "2")];
     expect(await batch()).toBe(1);
   });
 
@@ -166,18 +168,18 @@ describe("a call is priced from what the model's connector states", () => {
 
 describe("a model that two providers price differently, with no connector statement", () => {
   it.each(["generate", "batch"])("takes the row of the call's provider for a %s call", async (operation) => {
-    state.rows = [stored("litellm", "9", "other-provider"), stored("litellm", "4")];
+    state.rows = [stored("litellm", "9", "a-provider"), stored("litellm", "4")];
     record({ operation });
     expect(await recorded(1)).toEqual({ [operation]: "4.00000000" });
   });
 
   it("takes a price entered for the call's provider before another provider's price", async () => {
-    state.rows = [stored("manual", "9", "other-provider"), stored("manual", "4")];
+    state.rows = [stored("manual", "9", "a-provider"), stored("manual", "4")];
     expect(await computeLlmCostUsd(CALL)).toBe(4);
   });
 
   it("takes the provider's list price before a price entered for another provider", async () => {
-    state.rows = [stored("manual", "9", "other-provider"), stored("litellm", "4")];
+    state.rows = [stored("manual", "9", "a-provider"), stored("litellm", "4")];
     expect(await computeLlmCostUsd(CALL)).toBe(4);
   });
 
@@ -193,7 +195,7 @@ describe("a model that two providers price differently, with no connector statem
     const call = { ...CALL, provider };
     const rows = [stored("litellm", "9", "z-spelling"), stored("litellm", "8", "a-spelling")];
     for (state.rows of [rows, rows.toReversed()]) expect(await computeLlmCostUsd(call)).toBe(8);
-    state.rows = [...rows, stored("manual", "7", "other-provider")];
+    state.rows = [...rows, stored("manual", "7", "b-provider")];
     expect(await computeLlmCostUsd(call)).toBe(7);
   });
 });
