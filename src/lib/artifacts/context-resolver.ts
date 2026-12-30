@@ -185,6 +185,9 @@ export function expandAcceptedViaSatisfies(
 // What a slot accepts (cinatra#7743)
 // ---------------------------------------------------------------------------
 
+/** Every character that `String.trim` takes off, as the writer does with a form (`normalizeMime`); btrim alone takes off spaces only. */
+const WHITE_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+
 /**
  * The SQL condition "this slot accepts this item". The one place that says it:
  * the resolver below and the snapshot capture that runs before it both use it.
@@ -209,7 +212,6 @@ export function slotAcceptsItemSql(
 ): string {
   const ofPackage = (named: string[]) =>
     `${item.extension} = ANY(${ph(expandAcceptedViaSatisfies(named, installed))}::text[])`;
-  const form = `btrim(lower(split_part(${item.form}, ';', 1)))`;
   const alternatives: string[] = [];
   const packages = entries.filter((entry) => typeof entry === "string");
   if (packages.length > 0) alternatives.push(ofPackage(packages));
@@ -217,6 +219,7 @@ export function slotAcceptsItemSql(
     if (typeof entry === "string") continue;
     const named = entry.artifact === undefined ? [] : [entry.artifact];
     const forms = ph(entry.mimeTypes);
+    const form = `btrim(lower(split_part(${item.form}, ';', 1)), ${ph(WHITE_SPACE)}::text)`;
     alternatives.push(
       [
         `(${form} = ANY(${forms}::text[]) OR split_part(${form}, '/', 1) || '/*' = ANY(${forms}::text[]))`,

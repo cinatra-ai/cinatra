@@ -175,6 +175,7 @@ beforeAll(async () => {
   await add("loose pdf with two meanings", "@example/loose-artifact:loose", "application/pdf", pdf(4), VOICE, IDEA);
   await add("loose pdf that is a secret", "@example/loose-artifact:loose", "application/pdf", pdf(5), VOICE, SECRET);
   await add("loose pdf that is a secret and private", "@example/loose-artifact:loose", "application/pdf", pdf(6), SECRET, PRIVATE);
+  await add("loose pdf without a meaning", "@example/loose-artifact:loose", "application/pdf", pdf(8));
   // Data without a file: the search takes a snapshot of it, which is stored as JSON.
   items["row of data"] = "row-7743";
   sql(
@@ -262,9 +263,23 @@ describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
     expect(await offers({ artifact: IDEA, ...asJson })).not.toContain("row of data");
   });
 
-  it("the form is compared as a media type: letter case and parameters do not count -7743", async () => {
-    sql(`UPDATE "${SCHEMA}"."resource" SET mime = 'Text/Markdown; charset=utf-8'
-         WHERE id IN (SELECT resource_id FROM "${SCHEMA}"."representation" WHERE artifact_id = $1)`, [items["idea as text"]]);
+  it("an item without a meaning is offered to no slot, whatever its form -7743", async () => {
+    const [stored] = sql(`SELECT res.mime FROM "${SCHEMA}"."representation" rep JOIN "${SCHEMA}"."resource" res ON res.id = rep.resource_id
+                          WHERE rep.artifact_id = $1`, [items["loose pdf without a meaning"]]).rows;
+    expect(stored).toEqual({ mime: "application/pdf" });
+    expect(await offers(anyPdf, { mimeTypes: ["application/*"] }, "@example/loose-artifact")).not.toContain("loose pdf without a meaning");
+  });
+
+  const white = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((sign) => sign.trim() === "").join("");
+  it.each([
+    ["letter case and parameters", "Text/Markdown; charset=utf-8"],
+    ["a tab before the parameters", "text/markdown\t; charset=utf-8"],
+    ["every white space the writer takes off", `${white}text/markdown${white};${white}charset=utf-8`],
+  ])("the form is compared as the writer compares it: %s -7743", async (_name, stored) => {
+    const { mimeAcceptedByAccepts } = await import("@/lib/artifacts/upload-artifact-type-map");
+    expect(mimeAcceptedByAccepts(["text/markdown"], stored)).toBe(true);
+    sql(`UPDATE "${SCHEMA}"."resource" SET mime = $2
+         WHERE id IN (SELECT resource_id FROM "${SCHEMA}"."representation" WHERE artifact_id = $1)`, [items["idea as text"], stored]);
     expect(await offers({ artifact: IDEA, mimeTypes: ["text/markdown"] })).toEqual(["idea as text"]);
     expect(await offers({ artifact: IDEA, mimeTypes: ["text/*"] })).toEqual(["idea as text"]);
     expect(await offers({ artifact: IDEA, mimeTypes: ["text/mark"] })).toEqual([]);
