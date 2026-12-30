@@ -47,19 +47,39 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+type CreationAsked = { create: { input: {
+  withinCreateTx: (tx: unknown, run: { id: string; orgId: string }) => Promise<void>;
+} } };
+
 // red-first-expect: is not a function
-it("copies the co-owners in the transaction that creates the new run", async () => {
+it("copies the co-owners in the run's creation, before its gate opens and before it starts", async () => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
-  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
-  const [[asked]] = tick.launch.mock.calls as unknown as [[{ create: { input: {
-    withinCreateTx: (tx: unknown, run: { id: string; orgId: string }) => Promise<void>;
-  } } }]];
-  expect(tick.carry).not.toHaveBeenCalled();
   const tx = {};
-  await asked.create.input.withinCreateTx(tx, { id: "copy", orgId: "org" });
+  // As creation does: the companion write is awaited before the run is answered.
+  tick.launch.mockImplementationOnce((async ({ create }: CreationAsked) => {
+    await create.input.withinCreateTx(tx, { id: copy.id, orgId: copy.orgId });
+    return { carrier: { kind: "run", run: copy } };
+  }) as never);
+  let carried = false;
+  tick.carry.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    carried = true;
+  });
+  const after: Record<string, unknown> = {};
+  tick.openGate.mockImplementationOnce((async (runId: string) => {
+    after.gate = { runId, carried };
+  }) as never);
+  tick.advance.mockImplementationOnce((async ({ run }: { run: { id: string } }) => {
+    after.start = { runId: run.id, carried };
+  }) as never);
+  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
   expect(tick.carry).toHaveBeenCalledExactlyOnceWith(
     { scheduleRunId: "schedule", runId: "copy", orgId: "org" }, tx,
   );
+  expect(after).toEqual({
+    gate: { runId: "copy", carried: true },
+    start: { runId: "copy", carried: true },
+  });
   // The rule is asked in the transaction that copies, not here.
   expect(tick.template).not.toHaveBeenCalled();
 });
@@ -73,13 +93,14 @@ vi.mock("../db", () => ({
 it("returns after a failed read and warns once with only the run ids", async () => {
   const { carryCoOwnersToScheduledRun } =
     await vi.importActual<typeof import("../run-co-owners-store")>("../run-co-owners-store");
-  read.mockRejectedValueOnce(new Error("failed for private-user-id"));
+  const execute = vi.fn().mockRejectedValue(new Error("failed for private-user-id"));
+  read.mockImplementationOnce(async (body: (tx: unknown) => Promise<void>) => body({ execute }));
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     await expect(carryCoOwnersToScheduledRun({
       scheduleRunId: "source-123", runId: "copy-456", orgId: "org",
     })).resolves.toBeUndefined();
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls).toEqual([
       ["[trigger-release] Could not carry co-owners from run source-123 to run copy-456"],
     ]);
