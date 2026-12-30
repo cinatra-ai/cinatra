@@ -1,0 +1,93 @@
+// What one run of the extension check finds (run-check.mjs). Not exported by the
+// package; the worker of a run calls it.
+
+import { isUint8Array } from "node:util/types";
+import { loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
+import { checkExtensionFiles } from "./index.mjs";
+import { fileListFindings } from "./list-limits.mjs";
+import { lastOfEachPath } from "./package-files.mjs";
+import { readPackageTarball } from "./read-tarball.mjs";
+import { checkSubmissionFiles, SearchError } from "./submission-rules.mjs";
+import { TarballError } from "./tarball-error.mjs";
+
+// What V8 says of a stack that has run out; other range errors say other things.
+const STACK_OUT = "Maximum call stack size exceeded";
+
+const oneError = (rule, detail) => ({ rule, severity: "error", detail });
+
+// A run's findings are stored and shown, and no search for secrets has run over a
+// file that cannot be read: a parser's message, which quotes the file, stays out.
+const NO_JSON = "not valid JSON: ";
+const atLine = (line) => (line ? ` at line ${line}` : "");
+const jsonLine = (message) => /\(line (\d+) column \d+\)(?=\)?$| \(the product reads)/.exec(message)?.[1];
+
+// A file name can hold control characters.
+const printable = (name) => JSON.stringify(name).slice(1, -1);
+
+/** A sentence of ours for a ScannerError: the file and, where known, the line. */
+function unreadableSentence(message) {
+  if (message === "the file list holds no package.json" || message === "package.json is not a JSON object") return message;
+  if (message.startsWith("package.json does not parse (")) return `package.json does not parse as JSON${atLine(jsonLine(message))}.`;
+  const code = /^(.*?) does not parse \(.* at (\d+):\d+\); the check fails closed$/s.exec(message);
+  if (code) return `${printable(code[1])} does not parse${atLine(code[2])}.`;
+  const json = /^(.*) is no valid JSON; the check fails closed\.$/s.exec(message);
+  if (json) return `${printable(json[1])} is no valid JSON.`;
+  return "A file of the package cannot be read.";
+}
+
+const withoutQuotedText = (finding) =>
+  finding.detail.startsWith(NO_JSON) ? { ...finding, detail: `not valid JSON${atLine(jsonLine(finding.detail))}.` } : finding;
+
+/** A list in another form is a fault of the caller, and is not read as other bytes. */
+function requireFileList(files) {
+  if (!Array.isArray(files)) throw new TypeError("The files must be given as a list.");
+  for (const file of files) {
+    if (typeof file?.path !== "string") throw new TypeError("A path in the file list is no text.");
+    if (!isUint8Array(file.bytes)) throw new TypeError(`The content of ${file.path} is no Uint8Array.`);
+  }
+  return files;
+}
+
+/**
+ * The findings of one run, in the form of the rules and without text quoted from
+ * a file that does not parse. `checks` stands in for the
+ * three functions of the check in a test: a fault of one of them is thrown on.
+ */
+export async function findingsOf(input, checks) {
+  return (await ruleFindings(input, checks)).map(withoutQuotedText);
+}
+
+async function ruleFindings({ bytes, files }, checks = {}) {
+  const { loadParser = loadTypeScriptParser, checkFiles = checkExtensionFiles, checkSubmission = checkSubmissionFiles } = checks;
+  if ((bytes === undefined) === (files === undefined)) throw new TypeError("Give the bytes of a tarball or a list of files.");
+  let data = files;
+  if (files === undefined) {
+    try {
+      data = await readPackageTarball(bytes);
+    } catch (error) {
+      if (!(error instanceof TarballError)) throw error;
+      return [oneError(`archive.${error.code}`, error.message)];
+    }
+  }
+  // One list for the whole run: every check judges the same entries.
+  data = [...lastOfEachPath(requireFileList(data)).values()];
+  // Loaded by itself, so that what fails here is no fault of the package.
+  loadParser();
+  try {
+    // The run is of a submitted package, not of a repository.
+    const { findings, endedEarly } = checkFiles(data, { finished: true });
+    // No rule about the package ran, so none for a submission runs either.
+    if (endedEarly) return findings;
+    return [...findings, ...(await checkSubmission(data)).findings];
+  } catch (error) {
+    // A finding made from a package that cannot be read can quote the text of a file
+    // (a byte that is no UTF-8 does not stop the check): only those about the limits
+    // of the list, which name paths, stay.
+    const listed = () => fileListFindings(data.map(({ path, bytes }) => ({ path, size: bytes.length })));
+    const unreadable = (message) => [...listed(), oneError("check.package-unreadable", message)];
+    if (error instanceof RangeError && error.message === STACK_OUT) return unreadable("A file is nested too deeply to be checked.");
+    // A search for tokens that failed says nothing about the package.
+    if (error instanceof ScannerError && !(error instanceof SearchError)) return unreadable(unreadableSentence(error.message));
+    throw error;
+  }
+}

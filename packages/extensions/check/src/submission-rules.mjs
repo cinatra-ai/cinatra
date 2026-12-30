@@ -46,6 +46,9 @@ import { recommendedRules } from "@secretlint/core/builtin";
 import { CODE_FILE_RE, isTestFile, ScannerError, SUBMISSION_RULES } from "./conformance-rules.mjs";
 import { isPlainPath } from "./list-limits.mjs";
 
+/** The search for tokens failed: a fault of the check, not of the package. */
+export class SearchError extends ScannerError {}
+
 const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepare"];
 
 // The first four bytes of WebAssembly, ELF, Mach-O and Java class files.
@@ -150,7 +153,7 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
       file = (await search(".npmrc", path, 1)).length ? `(${entry})` : path;
     } catch {
       // The reason can quote the text, so it is left out.
-      throw new ScannerError(`the search for tokens failed in ${entry}; the check fails closed.`);
+      throw new SearchError(`the search for tokens failed in ${entry}; the check fails closed.`);
     }
     const finding = (rule, detail, line) => (line === undefined ? { rule, file, severity, detail } : { rule, file, line, severity, detail });
     const say = (told) => found.push({ path, finding: told });
