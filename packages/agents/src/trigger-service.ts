@@ -42,6 +42,7 @@ import {
   readAgentRunById,
   readAgentTemplateById,
 } from "./store";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 // cinatra#1939 wave 2 (§2a): the acting owner/org-admin member session grounds
 // the trigger's run-status flips. A member mint fail-closes for a non-member
 // principal (e.g. a cross-org platform admin) — the design's deliberate
@@ -573,6 +574,16 @@ function timeRefusal(scheduledAtMs: number): string | null {
   return scheduledAtMs - Date.now() < 1000 ? "scheduledAt must be in the future" : null;
 }
 
+/** Is this the run's own person, acting in the app or in a chat? */
+function startsAsOwnPerson(actor: TriggerActorContext, runBy: string | null | undefined): boolean {
+  if (!runBy || actor.userId !== runBy) return false;
+  const frame = mcpRequestContextStorage.getStore();
+  // The app's own actions run outside a tool request.
+  if (!frame) return actor.source === "ui";
+  if (frame.runId || frame.runAttempt || frame.verifiedRunScopeId || frame.a2aActorContext) return false;
+  return frame.delegatedActor?.delegation === "chat" && frame.delegatedActor.userId === runBy && frame.userIsCaller === true;
+}
+
 /**
  * Configure a trigger for `runId` on behalf of `actor`.
  *
@@ -888,6 +899,10 @@ export async function setRunTriggerForActor(
           jobSchedulerId: null,
         };
         if (args.triggerType === "immediate") {
+          // A start is the person's own when they make it in the app or in a chat. Any other keeps a
+          // time on the row, and the run is then read as one that its schedule started (cinatra#7169).
+          const kept = existing?.triggerType === "immediate" ? existing.scheduledAt : null;
+          next.scheduledAt = kept ?? (startsAsOwnPerson(actor, run.runBy) ? null : (existing?.scheduledAt ?? new Date()));
           return startNow(next, existing, runNow, actor, authority);
         }
         const installed = await installSchedule(next, existing, runNow, authority);

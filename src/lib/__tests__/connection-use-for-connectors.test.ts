@@ -54,6 +54,7 @@ beforeEach(() => {
 it("hands out what was read, after a decision on each side of the read", async () => {
   let decidedBeforeRead = 0;
   read.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
     decidedBeforeRead = decisions().length;
     return SECRET;
   });

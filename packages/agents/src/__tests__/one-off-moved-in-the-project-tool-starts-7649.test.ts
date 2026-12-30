@@ -98,6 +98,7 @@ vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({ mintTriggerReleaseA
 vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: async () => false }));
 vi.mock("../recommendation-hold", () => ({ maybeHoldRunForRecommendation: async () => ({ held: false }) }));
 
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
 import { setRunTriggerForActor } from "../trigger-service";
 
@@ -212,5 +213,23 @@ describe("a one-off that has started its run, when its release job comes once mo
     state.task = task;
     await runAgentRunTriggerReleaseJob({ runId: RUN }, state.jobs[0]!.id);
     expect([state.trigger?.releasedAt, state.run.status, waiting()]).toEqual([released, "running", []]);
+    expect(state.starts).toEqual([`${RUN} ${OLD_TIME}`]);
+  });
+});
+
+describe("a run on a schedule that is started at once", () => {
+  const chat = { delegatedActor: { delegation: "chat", userId: "user-1" }, userIsCaller: true };
+  it.each([
+    ["by its person in the app", { userId: "user-1", source: "ui" }, undefined, true],
+    ["by its person in a chat", { userId: "user-1", source: "agent" }, chat, true],
+    ["by an administrator in the app", { userId: "admin-2", role: "admin", source: "ui" }, undefined, false],
+    ["by an outside client of its person", { userId: "user-1", source: "mcp" }, { userIsCaller: true }, false],
+    ["by another run of its person", { userId: "user-1", source: "agent" }, { ...chat, runId: "run-other" }, false],
+    ["by a chat token whose caller is not the person", { userId: "user-1", source: "agent" }, { ...chat, userIsCaller: false }, false],
+  ])("is read as its person's own start only when they make it: %s -7169", async (_name, actor, frame, own) => {
+    const start = () => setRunTriggerForActor(actor, { runId: RUN, triggerType: "immediate" });
+    const result = frame ? await mcpRequestContextStorage.run(frame as never, start) : await start();
+    expect(result).toMatchObject({ ok: true });
+    expect([state.trigger?.triggerType, state.trigger?.scheduledAt ?? null]).toEqual(["immediate", own ? null : new Date(OLD_TIME)]);
   });
 });

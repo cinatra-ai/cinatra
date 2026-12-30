@@ -323,22 +323,25 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
   /** A run row as its creation left it, and the call its running attempt makes. */
   async function runCall(
     person: string,
-    over: { humanPresent?: boolean | null; status?: string; attempt?: string; trigger?: string } = {},
+    over: { humanPresent?: boolean | null; status?: string; attempt?: string; trigger?: string; startedByOther?: boolean; noAttempt?: boolean } = {},
   ) {
     const [runId, attempt] = [randomUUID(), randomUUID()];
     await db.query(
       `INSERT INTO "${SCHEMA}".agent_runs (id, template_id, run_by, org_id, status, input_params, human_present, execution_attempt_id)
         VALUES ($1, $2, $3, $4, $5, '{}', $6, $7)`,
-      [runId, "made-up-template", person, OWN, over.status ?? "running", over.humanPresent === undefined ? true : over.humanPresent, attempt],
+      [runId, "made-up-template", person, OWN, over.status ?? "running", over.humanPresent === undefined ? true : over.humanPresent, over.noAttempt ? null : attempt],
     );
     if (over.trigger) {
       await db.query(`INSERT INTO "${SCHEMA}".agent_run_triggers (run_id, trigger_type) VALUES ($1, $2)`, [runId, over.trigger]);
+    }
+    if (over.startedByOther) {
+      await db.query(`UPDATE "${SCHEMA}".agent_run_triggers SET scheduled_at = now() WHERE run_id = $1`, [runId]);
     }
     return frame(person, {
       runId,
       delegatedActor: {
         delegation: "agent_run", userId: person, orgId: OWN, platformRole: "member", runId, oboCeiling: [],
-        executionAttemptId: over.attempt ?? attempt,
+        executionAttemptId: over.noAttempt ? undefined : (over.attempt ?? attempt),
       },
     });
   }
@@ -350,6 +353,8 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     ["a run of a colleague does not use one that is not shared", "owner", MEMBER, {}, "not_visible"],
     ["a run that no person started does not", "owner", OWNER, { humanPresent: null }, "run_not_started_by_person"],
     ["a run with an immediate trigger does", "owner", OWNER, { trigger: "immediate" }, null],
+    ["a run that another than its person started at once does not", "owner", OWNER, { trigger: "immediate", startedByOther: true }, "run_on_a_schedule"],
+    ["a run and a token that both name no attempt do not", "owner", OWNER, { noAttempt: true }, "call_not_answered"],
     ["a run scheduled for a time does not", "owner", OWNER, { trigger: "scheduled" }, "run_on_a_schedule"],
     ["a run on a recurring schedule does not", "owner", OWNER, { trigger: "recurring" }, "run_on_a_schedule"],
     ["a run that has ended does not", "owner", OWNER, { status: "completed" }, "call_not_answered"],

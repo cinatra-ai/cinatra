@@ -451,7 +451,8 @@ async function callerOfRun(
   // A schedule lets the run go later, when nobody starts it.
   const { readRunTriggerByRunId } = await import("@cinatra-ai/agents/trigger-store");
   const trigger = await readRunTriggerByRunId(run.id);
-  if (trigger && trigger.triggerType !== "immediate") return refused("run_on_a_schedule");
+  // An immediate row with a time on it was not started by its person.
+  if (trigger && (trigger.triggerType !== "immediate" || trigger.scheduledAt)) return refused("run_on_a_schedule");
   if (transport.userIsCaller !== true) return refused("person_is_not_the_caller");
   return { userId: actor.userId, organizationId: actor.orgId, refusal: null, ofRun: true, runId: actor.runId };
 }

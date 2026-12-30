@@ -607,6 +607,17 @@ describe("deleteRunTriggerForActor decides on the run status the CLAIM hands it"
     expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
   });
 
+  it("still removes the row of an immediate start whose run is going", async () => {
+    triggerStore.readRunTriggerByRunId.mockResolvedValue({ ...FIRED_ONE_OFF, triggerType: "immediate" });
+    store.readAgentRunById.mockReset();
+    store.readAgentRunById.mockResolvedValue({ ...RUN, status: "running" });
+
+    const result = await deleteRunTriggerForActor(owner, { runId: RUN_ID });
+
+    expect(result.ok).toBe(true);
+    expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(RUN_ID);
+  });
+
   it("still removes a one-off whose run is still going when the claim is granted", async () => {
     store.readAgentRunById.mockReset();
     store.readAgentRunById.mockResolvedValue({ ...RUN, status: "running" });
