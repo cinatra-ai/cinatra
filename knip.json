@@ -226,6 +226,7 @@
     "@ag-ui/core",
     "@a2ui/web_core",
     "libnpmpublish",
+    "@secretlint/core",
     "@types/katex"
   ],
   "ignoreExportsUsedInFile": true

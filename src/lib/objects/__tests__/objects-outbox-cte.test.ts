@@ -13,7 +13,7 @@ import {
 
 const sampleInput = {
   id: "art-1",
-  type: "@cinatra-ai/dashboard-artifact:dashboard",
+  type: "@example/chart-board-artifact:dashboard",
   parentId: null,
   parentType: null,
   dataJson: JSON.stringify({ dashboardId: "art-1" }),
@@ -85,7 +85,7 @@ FROM upserted`;
     expect(text).toBe(EXPECTED_INSERT);
     expect(values).toEqual([
       "art-1",
-      "@cinatra-ai/dashboard-artifact:dashboard",
+      "@example/chart-board-artifact:dashboard",
       null,
       null,
       JSON.stringify({ dashboardId: "art-1" }),

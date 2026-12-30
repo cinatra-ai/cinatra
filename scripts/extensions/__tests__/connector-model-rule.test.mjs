@@ -1,0 +1,493 @@
+// cinatra#7999: a connector asks no model. What belongs to a model is read from
+// the connectors that declare a model provider, so no provider is named here.
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { runConformanceGate } from "../conformance-gate.mjs";
+import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { pinnedPacks } from "../../audit/lib/assert-extensions-cloned.mjs";
+import { pinnedExtensionsNotOnDisk } from "../../audit/lib/tool-names-stale-entries.mjs";
+import { optionalPackages, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const RULE = "connector.asks-model";
+
+const README = `# Report Connector
+
+Reads the reports of a made-up service, so that an agent can work with them. It lists the reports that a person may see and hands the text of one report over. It changes nothing at the service and it writes nothing itself.
+
+## Capabilities
+
+- List the reports that a person may see.
+- Read the text of one report.
+`;
+
+/** A made-up connector: the code of `src/index.ts`, more of its manifest, more of its `cinatra` block, more files. */
+const connector = (code, { manifest = {}, block = {}, more = {} } = {}) => ({
+  "package.json": JSON.stringify({
+    name: "@example-org/report-connector",
+    version: "0.1.0",
+    license: "MIT",
+    files: ["src", "cinatra"],
+    ...manifest,
+    cinatra: { kind: "connector", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", ...block },
+  }),
+  "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
+  "README.md": README,
+  "src/index.ts": code,
+  ...more,
+});
+
+const NONE = "export {};\n";
+/** A declaration of a model provider as the manifest check asks for it. */
+const llmProvider = {
+  abiVersion: 2,
+  provider: "made-up",
+  capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+  models: { default: "made-up-1", allowed: ["made-up-1"] },
+  defaultCapable: false,
+  wizardEligible: false,
+};
+const DOCS = "https://docs.spark.example/start";
+/** A made-up connection to a model: a library, a host, a general library, a link in a page, a comment and a test. */
+const PROVIDER = connector('import { Spark } from "@spark/sdk";\nconst API = "https://api.spark.example";\nexport const list = () => [new Spark(), fetch(`${API}/v1/models`)];\n', {
+  manifest: { name: "@example-org/spark-connector", dependencies: { "@spark/sdk": "^1.0.0", zod: "^4.0.0" } },
+  block: { llmProvider: { ...llmProvider, provider: "spark" }, serverExternalPackages: ["@spark/sdk"] },
+  more: {
+    "src/page.tsx": `// ${DOCS}\nexport const Page = () => <a href="${DOCS}">Help</a>;\n`,
+    "src/index.test.ts": 'export const OTHER = "https://test.example/v1";\n',
+  },
+});
+
+const asPackage = (all) => ({ pkg: JSON.parse(all["package.json"]), files: Object.keys(all), readText: (rel) => all[rel] });
+const refusals = (findings) => findings.filter((f) => f.rule === RULE).map((f) => [f.file, f.item]);
+
+/** The same manifest without its declaration of a model provider. */
+const undeclared = (pkg) => ({ ...pkg, cinatra: Object.fromEntries(Object.entries(pkg.cinatra).filter(([key]) => key !== "llmProvider")) });
+
+/** What a declared provider names, and which of it is not refused when the same package does not declare itself. */
+function namedBy({ pkg, files, readText }) {
+  const facts = rules.modelFactsOf(pkg, files, readText);
+  const items = rules.connectorModelFindings(undeclared(pkg), files, readText, facts).map((f) => f.item);
+  // A library is a dependency of its provider, so its manifest is refused however the code loads it.
+  const libraryPasses = (name) => !items.some((item) => item === `library ${name}` || item.endsWith(`ependencies ${name}`));
+  return { ...facts, passing: [...facts.libraries.filter(libraryPasses), ...facts.hosts.filter((host) => !items.includes(`host ${host}`))] };
+}
+
+/** What the rule refuses in `all`, a connector that stands beside the made-up provider, or beside these providers. */
+const beside = (all, ...providers) => refusals(rules.connectorModelFindingsTogether([...(providers.length ? providers : [PROVIDER]), all].map(asPackage)));
+
+const LIBRARY = ["src/index.ts", "library @spark/sdk"];
+const HOST = ["src/index.ts", "host api.spark.example"];
+
+// The violation as it is written every day.
+const SUMMARY = `import { Spark } from "@spark/sdk";
+export async function summary(text: string) {
+  const answer = await new Spark().ask({ input: "Summarize: " + text });
+  return answer.text;
+}
+`;
+const REQUEST = `export const summary = (text: string) =>
+  fetch("https://api.spark.example/v1/ask", { method: "POST", body: JSON.stringify({ input: text }) });
+`;
+const SERVICE = `export const adapter = (ctx: any) => ctx.capabilities.resolveProviders("llm-provider-adapter")[0]?.impl.createAdapter();
+`;
+
+describe("a connector that uses what a declared model provider names", () => {
+  it("the provider's facts are its external library and the host it calls, no general library, link, comment or test", () => {
+    const { pkg, files, readText } = asPackage(PROVIDER);
+    expect(rules.modelFactsOf(pkg, files, readText)).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"] });
+    expect(rules.modelFactsOf(undeclared(pkg), files, readText)).toEqual({ libraries: [], hosts: [] });
+  });
+
+  it.each([
+    ["an import", PROVIDER["src/index.ts"]],
+    ["require()", 'import { createRequire } from "node:module";\nexport const load = () => createRequire(import.meta.url)("@spark/sdk");\nexport const API = "https://api.spark.example";\n'],
+  ])("a provider that loads its library with %s is refused when it does not declare itself", (_how, code) => {
+    expect(namedBy(asPackage({ ...PROVIDER, "src/index.ts": code }))).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"], passing: [] });
+  });
+
+  it.each([
+    ["a summary with a library", SUMMARY, LIBRARY],
+    ["a summary with a request", REQUEST, HOST],
+    ["a subpath of a library", 'import { files } from "@spark/sdk/files";\nexport default files;\n', LIBRARY],
+    ["a library passed on", 'export { Spark } from "@spark/sdk";\n', LIBRARY],
+    ["a library passed on whole", 'export * from "@spark/sdk";\n', LIBRARY],
+    ["a library loaded for its effect", 'import "@spark/sdk";\n', LIBRARY],
+    ["a value beside a type", 'import { type Options, Spark } from "@spark/sdk";\nexport default Spark;\n', LIBRARY],
+    ["a default beside a type", 'import Spark, { type Options } from "@spark/sdk";\nexport default Spark;\n', LIBRARY],
+    ["an address that ends in a value", "export const ask = (path: string) => fetch(`https://api.spark.example${path}`);\n", HOST],
+    ["an address with a value in its path", "export const ask = (id: string) => fetch(`https://api.spark.example/v1/ask/${id}`);\n", HOST],
+    ["an address held in a constant", 'const BASE = "https://api.spark.example";\nexport default BASE;\n', HOST],
+    ["an address with upper-case letters", 'export const ask = () => fetch("https://API.Spark.Example/v1/ask");\n', HOST],
+    ["a socket", 'export const open = () => new WebSocket("wss://api.spark.example/v1/live");\n', HOST],
+  ])("is refused: %s", (_what, code, finding) => {
+    expect(beside(connector(code))).toEqual([finding]);
+  });
+
+  it.each([
+    ["the name", 'export const ask = async () => new (await import("@spark/sdk")).Spark();\n'],
+    ["a subpath", "export const ask = () => import(`@spark/sdk/client`);\n"],
+    ["the name with a type", 'export const ask = () => import("@spark/sdk" as const);\n'],
+    ["the name in brackets with another type", 'export const ask = () => import(("@spark/sdk" satisfies string));\n'],
+  ])("is refused with a library that is loaded with import(), by %s", (_what, code) => {
+    expect(beside(connector(code))).toEqual([LIBRARY]);
+  });
+
+  it.each(rules.SOURCE_EXTENSIONS)("is refused with a library that a file with the ending %s loads with import()", (ending) => {
+    const file = `dist/a${ending}`;
+    const code = 'export const load = () => import("@spark/sdk");\n';
+    expect(beside(connector(NONE, { manifest: { files: ["dist"] }, more: { [file]: code } }))).toEqual([[file, "library @spark/sdk"]]);
+  });
+
+  // red-first-pin: passes with an import() of another module, or one that is only a type
+  it("passes with an import() of another module, or one that is only a type", () => {
+    const code = `export type Sdk = typeof import("@spark/sdk");
+export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib")];
+`;
+    expect(beside(connector(code))).toEqual([]);
+  });
+
+  it("is refused with a host whose letters an address writes in another form", () => {
+    const provider = Object.fromEntries(Object.entries(PROVIDER).map(([path, text]) => [path, text.replaceAll("api.spark.example", "api.fünke.example")]));
+    expect(beside(connector('export const ask = () => fetch("https://api.fünke.example/v1/ask");\n'), provider)).toEqual([["src/index.ts", "host api.xn--fnke-0ra.example"]]);
+  });
+
+  it.each(["dependencies", "optionalDependencies", "peerDependencies"])("is refused with a library in %s", (field) => {
+    expect(beside(connector(NONE, { manifest: { [field]: { "@spark/sdk": "^1.0.0" } } }))).toEqual([["package.json", `${field} @spark/sdk`]]);
+  });
+
+  it("is refused in every file it ships, each fault once", () => {
+    const all = connector(SUMMARY + REQUEST + REQUEST.replace("summary", "again"), {
+      manifest: { files: ["src", "cinatra", "lib"] },
+      more: { "lib/ask.mjs": REQUEST.replace(": string", "") },
+    });
+    expect(beside(all)).toEqual([["lib/ask.mjs", "host api.spark.example"], HOST, LIBRARY]);
+  });
+
+  it.each([
+    ["dist", ["dist/ask.mjs"]],
+    ["dist/*", ["dist/ask.mjs"]],
+    ["dist/**", ["dist/ask.mjs"]],
+    ["dist/**/*", ["dist/ask.mjs"]],
+    [".//dist//", ["dist/ask.mjs"]],
+    // Any other pattern counts as everything.
+    ["dist/*/*", ["dist/ask.mjs", "tools/ask.mjs"]],
+    ["dist/**/*.mjs", ["dist/ask.mjs", "tools/ask.mjs"]],
+    ["*", ["dist/ask.mjs", "tools/ask.mjs"]],
+  ])("reads what `files` publishes with the entry %s", (entry, read) => {
+    const ask = SERVICE.replace(": any", "");
+    const all = connector(NONE, { manifest: { files: [entry] }, more: { "dist/ask.mjs": ask, "tools/ask.mjs": ask } });
+    expect(beside(all)).toEqual(read.map((file) => [file, "service llm-provider-adapter"]));
+  });
+
+  it("is read to its end in a packed file, where thousands of calls stand in one expression", () => {
+    const calls = Array.from({ length: 20_000 }, (_, index) => `f(${index})`);
+    const packed = (first, last) => connector(NONE, { manifest: { files: ["dist"] }, more: { "dist/index.js": `${[first, ...calls, last].join(",")};\n` } });
+    const [service, address] = ['ask("llm-provider-adapter")', 'fetch("https://api.spark.example/v1")'];
+    const refused = [["dist/index.js", "host api.spark.example"], ["dist/index.js", "service llm-provider-adapter"]];
+    expect(beside(packed("f()", "f()"))).toEqual([]);
+    expect(beside(packed(service, address))).toEqual(refused);
+    expect(beside(packed(address, service))).toEqual(refused);
+  });
+
+  it("reads a folder below another that an entry writes with two slashes", () => {
+    const all = connector(NONE, { manifest: { files: ["dist//web"] }, more: { "dist/web/ask.mjs": SERVICE.replace(": any", "") } });
+    expect(beside(all)).toEqual([["dist/web/ask.mjs", "service llm-provider-adapter"]]);
+  });
+
+  it("a provider that joins is covered beside the first, with nothing changed here", () => {
+    const joined = Object.fromEntries(Object.entries(PROVIDER).map(([path, text]) => [path, text.replaceAll("spark", "ember")]));
+    const both = connector(SUMMARY + REQUEST + (SUMMARY + REQUEST).replaceAll("spark", "ember"));
+    const first = [HOST, LIBRARY];
+    const second = [["src/index.ts", "host api.ember.example"], ["src/index.ts", "library @ember/sdk"]];
+    expect(beside(both, PROVIDER)).toEqual(first);
+    for (const order of [[PROVIDER, joined], [joined, PROVIDER]]) expect(beside(both, ...order).sort()).toEqual([...first, ...second].sort());
+  });
+
+  it("a provider may name neither a library nor a host, and then adds nothing to the rule", () => {
+    const code = "export const ask = (address: string) => fetch(address);\n";
+    const plain = connector(code, { block: { llmProvider } });
+    expect(namedBy(asPackage(plain))).toEqual({ libraries: [], hosts: [], passing: [] });
+    expect(beside(connector(code), plain)).toEqual([]);
+    expect(beside(connector(SUMMARY + REQUEST), plain, PROVIDER)).toEqual([HOST, LIBRARY]);
+  });
+
+  it("a file with an address that does not parse is an error beside the providers, also when they name no host, and is not read in one package alone", () => {
+    const broken = connector('export const ask = () => fetch("https://api.spark.example/v1/ask";\n');
+    const hostless = { ...PROVIDER, "src/index.ts": 'import { Spark } from "@spark/sdk";\nexport default Spark;\n' };
+    const nameless = connector(NONE, { block: { llmProvider } });
+    expect(namedBy(asPackage(hostless))).toEqual({ libraries: ["@spark/sdk"], hosts: [], passing: [] });
+    for (const provider of [PROVIDER, hostless, nameless]) expect(() => beside(broken, provider)).toThrow("src/index.ts does not parse");
+    const { pkg, files, readText } = asPackage(broken);
+    expect(rules.connectorModelFindings(pkg, files, readText)).toEqual([]);
+  });
+
+  it("is refused with an address whose slashes are escaped, and a provider that writes its own so is fine", () => {
+    const escaped = 'export const BASE = "https:\\/\\/api.spark.example\\/v1";\n';
+    expect(beside(connector(escaped))).toEqual([HOST]);
+    expect(namedBy(asPackage({ ...PROVIDER, "src/index.ts": escaped }))).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"], passing: [] });
+  });
+
+  it("passes when the connector declares a model provider itself", () => {
+    const own = (block) => beside(connector(SUMMARY + REQUEST + SERVICE, { block, manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } }));
+    expect(own({ llmProvider })).toEqual([]);
+    expect(own({})).toEqual([["package.json", "dependencies @spark/sdk"], HOST, LIBRARY, ["src/index.ts", "service llm-provider-adapter"]]);
+  });
+
+  it("passes with a general library that the provider uses too", () => {
+    expect(beside(connector('import { z } from "zod";\nexport default z;\n', { manifest: { dependencies: { zod: "^4.0.0" } } }))).toEqual([]);
+  });
+
+  it("passes with an external package that the provider lists and does not depend on", () => {
+    const provider = { ...PROVIDER, "package.json": PROVIDER["package.json"].replace('["@spark/sdk"]', '["@spark/sdk","sharp"]') };
+    expect(beside(connector('import sharp from "sharp";\nexport default sharp;\n', { manifest: { dependencies: { sharp: "^1.0.0" } } }), provider)).toEqual([]);
+  });
+
+  it("passes with a library that is a development dependency only", () => {
+    expect(beside(connector(NONE, { manifest: { devDependencies: { "@spark/sdk": "^1.0.0" } } }))).toEqual([]);
+  });
+
+  // Every folder but `scripts` is published here, so only the name of the file or of its folder keeps it from being read.
+  it.each([
+    ["a test beside the code", "src/index.test.ts"],
+    ["a spec beside the code", "src/index.spec.ts"],
+    ["a file in __tests__", "src/__tests__/helper.ts"],
+    ["a file in tests", "tests/helper.ts"],
+    ["a file in test", "test/helper.ts"],
+    ["a type declaration", "src/spark.d.ts"],
+    ["an installed package", "src/node_modules/helper/index.js"],
+    ["a tool that is not published", "scripts/ask.mjs"],
+  ])("does not read %s", (_what, file) => {
+    const manifest = { files: ["src", "cinatra", "tests", "test", "lib"] };
+    const code = 'import { Spark } from "@spark/sdk";\nexport default Spark;\n';
+    expect(beside(connector(NONE, { manifest, more: { [file]: code } }))).toEqual([]);
+    expect(beside(connector(NONE, { manifest, more: { "lib/ask.mjs": code } }))).toEqual([["lib/ask.mjs", "library @spark/sdk"]]);
+  });
+
+  it.each([
+    ["the whole import", 'import type { Spark } from "@spark/sdk";\nexport type Client = Spark;\n'],
+    ["a default import", 'import type Spark from "@spark/sdk";\nexport type Client = Spark;\n'],
+    ["the module as a whole", 'import type * as sdk from "@spark/sdk";\nexport type Client = sdk.Spark;\n'],
+    ["each name", 'import { type Options, type Spark } from "@spark/sdk";\nexport type Both = [Options, Spark];\n'],
+    ["a type passed on", 'export type { Options } from "@spark/sdk";\n'],
+    ["each name passed on", 'export { type Options } from "@spark/sdk";\n'],
+    ["all types passed on", 'export type * from "@spark/sdk";\n'],
+  ])("passes with an import of types only: %s", (_what, code) => {
+    expect(beside(connector(code, { manifest: { devDependencies: { "@spark/sdk": "^1.0.0" } } }))).toEqual([]);
+  });
+
+  // The text stands in the code and is gone when it runs.
+  it.each([
+    ["a comment", (text) => `// "${text}"\nexport const x = 1;\n`],
+    ["the type of a constant", (text) => `export const x = (id: string) => { const own: "${text}" | string = id; return own; };\n`],
+    ["a type alias", (text) => `export type Id = "${text}";\n`],
+    ["an interface", (text) => `export interface Row { id: "${text}" }\n`],
+    ["an export of types only", (text) => `type Id = string;\nexport type { Id as "${text}" };\n`],
+    ["a type in a mixed export", (text) => `type Id = string;\nconst x = 1;\nexport { x, type Id as "${text}" };\n`],
+    ["types passed on whole under a name", (text) => `export type * as "${text}" from "./names";\n`],
+    ["an import of types only", (text) => `import type { "${text}" as Id } from "./names";\nexport type Own = Id;\n`],
+    ["a type in a mixed import", (text) => `import { x, type "${text}" as Id } from "./names";\nexport const own = (id: Id) => [x, id];\n`],
+    ["the module of an import of types only", (text) => `import type { Id } from "${text}";\nexport type Own = Id;\n`],
+    ["the module of a type import with require", (text) => `import type names = require("${text}");\nexport type Own = names.Id;\n`],
+    ["a module that is only declared", (text) => `declare module "${text}" {\n  export const x: string;\n}\nexport const own = 1;\n`],
+    ["an enum that is only declared", (text) => `declare enum Id { Own = "${text}" }\nexport type Own = Id;\n`],
+    ["the name of an interface's member", (text) => `export interface Row { "${text}": string }\n`],
+    ["the name of a type's member", (text) => `export type Row = { "${text}"(): void };\n`],
+    ["the name of an abstract method", (text) => `export abstract class Own { abstract "${text}"(): void }\n`],
+    ["the name of an abstract field", (text) => `export abstract class Own { abstract "${text}": string }\n`],
+    ["the name of an abstract getter", (text) => `export abstract class Own { abstract get "${text}"(): string }\n`],
+    ["the name of a field that is only declared", (text) => `export class Own { declare "${text}": string }\n`],
+    ["the name of a field without a value", (text) => `export class Own { "${text}"?: string }\n`],
+    ["the name of a field in brackets", (text) => `export class Own { ["${text}"]?: string }\n`],
+    ["the name of a static field in brackets", (text) => `export class Own { static ["${text}"]: string }\n`],
+    ["the name of a field in brackets and backticks", (text) => `export class Own { [\`${text}\`]?: string }\n`],
+    ["the name of a field in brackets with a type beside it", (text) => `export class Own { [("${text}" as const)]?: string }\n`],
+    ["the name of a field of a class without a name", (text) => `export const Own = class { ["${text}"]?: string };\n`],
+    ["the name of an interface's member in brackets", (text) => `export interface Row { ["${text}"]: string }\n`],
+    ["the name of a type's member in brackets", (text) => `export type Row = { ["${text}"](): void };\n`],
+    ["the name of an abstract member in brackets", (text) => `export abstract class Own { abstract ["${text}"]: string }\n`],
+    ["the name of a declared field in brackets", (text) => `export class Own { declare ["${text}"]: string }\n`],
+    ["the name of a declared enum's member", (text) => `declare enum Id { "${text}" }\nexport type Own = Id;\n`],
+    ["the name of a declared enum's member in brackets", (text) => `declare enum Id { ["${text}"] = 1 }\nexport type Own = Id;\n`],
+    ["the name of an optional method in brackets", (text) => `export class Own { ["${text}"]?(): void }\n`],
+    ["the name of an optional method", (text) => `export class Own { "${text}"?(): void }\n`],
+    ["a class that is only declared", (text) => `declare class Own { "${text}"(): void }\nexport type Row = Own;\n`],
+    ["an overload of a method", (text) => `export class Own {\n  read(row: { "${text}": string }): void;\n  read(row: object) { return row; }\n}\n`],
+    ["an overload of a constructor", (text) => `export class Own {\n  constructor({ "${text}": id }: Row);\n  constructor(row: object) { void row; }\n}\ntype Row = Record<string, string>;\n`],
+    ["an overload of a function", (text) => `export function read({ "${text}": id }: Row): void;\nexport function read(row: object) { return row; }\ntype Row = Record<string, string>;\n`],
+  ])("passes with a service or an address in %s", (_what, code) => {
+    for (const text of ["llm-provider-adapter", "https://api.spark.example"]) expect(beside(connector(code(text))), text).toEqual([]);
+  });
+
+  it.each([
+    ["a method", 'export class Own { "llm-provider-adapter"() {} }\n'],
+    ["a method with an overload", 'export class Own {\n  "llm-provider-adapter"(id: string): void;\n  "llm-provider-adapter"(id: unknown) { return id; }\n}\n'],
+    ["a field with a value", 'export class Own { "llm-provider-adapter" = 1 }\n'],
+    ["a field with a value and its name in brackets", 'export class Own { ["llm-provider-adapter"] = 1 }\n'],
+    ["a call in the brackets of a field without a value", 'export class Own { [use("llm-provider-adapter")]?: object }\n'],
+    ["the value of an enum's member", 'export enum Id { Own = "llm-provider-adapter" }\n'],
+    ["the value of a field", 'export class Own { id = "llm-provider-adapter" }\n'],
+    ["a decorator of a field without a value", 'export class Own { @use("llm-provider-adapter") adapter?: object }\n'],
+    ["a decorator of a field that is only declared", 'export class Own { @use("llm-provider-adapter") declare adapter: object }\n'],
+    ["a method of an abstract class", 'export abstract class Own { read() { return "llm-provider-adapter"; } }\n'],
+    ["a default value beside an overload", 'export function read(id: string): void;\nexport function read(id = "llm-provider-adapter") { return id; }\n'],
+  ])("is refused with a service in what is kept: %s", (_what, code) => {
+    expect(beside(connector(code))).toEqual([["src/index.ts", "service llm-provider-adapter"]]);
+  });
+
+  it("is refused with a service whose name also stands as a type in the same file", () => {
+    const all = connector(`${SERVICE}type Id = string;\nexport { type Id as "llm-provider-adapter" };\n`);
+    expect(beside(all)).toEqual([["src/index.ts", "service llm-provider-adapter"]]);
+  });
+
+  it.each([
+    ["the website", "https://spark.example/pricing"],
+    ["the documentation", DOCS],
+    ["another page with the address in its query", "https://www.example.com/?next=https://api.spark.example/v1"],
+  ])("passes with a string that is a link to %s", (_what, link) => {
+    expect(beside(connector(`export const LINK = "${link}";\n`))).toEqual([]);
+  });
+
+  it("passes with the provider's host in a link of a page, as the plain value of an attribute", () => {
+    const page = (value) => connector(NONE, { more: { "src/help.tsx": `export const Help = () => <a href=${value}>Help</a>;\n` } });
+    expect(beside(page('"https://api.spark.example/start"'))).toEqual([]);
+    expect(beside(page('{"https://api.spark.example/start"}'))).toEqual([["src/help.tsx", "host api.spark.example"]]);
+  });
+
+  it.each([
+    ["a sentence that begins with an address", 'export const TEXT = "https://api.spark.example/v1 is not called here";\n'],
+    ["a library whose name only begins the same", 'import { x } from "@spark/sdk-colors";\nexport default x;\n'],
+    ["a request to another host", 'export const read = () => fetch("https://api.example.com/v1");\n'],
+    ["a host that is a setting", "export const read = (host: string) => fetch(`https://${host}/v1`);\n"],
+  ])("passes with %s", (_what, code) => {
+    expect(beside(connector(code))).toEqual([]);
+  });
+
+  it("is not looked for in a package of another kind", () => {
+    expect(beside(connector(SUMMARY, { block: { kind: "artifact" }, manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } }))).toEqual([]);
+  });
+});
+
+/** What the rule refuses, by the check of a list of files. */
+const listed = (all) =>
+  refusals(checkExtensionFiles(Object.entries(all).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings);
+
+/** What the rule refuses, by the check of an extension repository. */
+function repository(all) {
+  const packageDir = mkdtempSync(join(tmpdir(), "connector-model-"));
+  try {
+    for (const [path, text] of Object.entries(all)) {
+      mkdirSync(dirname(join(packageDir, path)), { recursive: true });
+      writeFileSync(join(packageDir, path), text);
+    }
+    const result = runConformanceGate({ packageDir, sdkRoot: root, strict: true });
+    expect(result.infra).toBe(false);
+    // Nothing else is wrong with the made-up connector.
+    expect(result.blocking.filter((f) => f.rule !== RULE)).toEqual([]);
+    return refusals(result.blocking);
+  } finally {
+    rmSync(packageDir, { recursive: true, force: true });
+  }
+}
+
+describe.each([
+  ["a list of files", listed],
+  ["an extension repository", repository],
+])("a connector that asks a model through the host, read by the check of %s", (_road, refused) => {
+  it.each(["llm-provider-adapter", "llm-skill-delivery-adapter"])("is refused with the service %s", (id) => {
+    expect(refused(connector(SERVICE.replace("llm-provider-adapter", id)))).toEqual([["src/index.ts", `service ${id}`]]);
+  });
+
+  it("passes when the manifest declares a model provider", () => {
+    expect(refused(connector(SERVICE, { block: { llmProvider } }))).toEqual([]);
+  });
+
+  it.each([
+    ["the settings of a log", 'export const register = (ctx: any) => ctx.capabilities.registerProvider("llm-provider-surface", { impl: { providerId: "made-up" } });\n'],
+    ["tools for a model", 'export const register = (ctx: any) => ctx.capabilities.registerProvider("llm-toolbox", { impl: {} });\n'],
+    ["the SDK's types of a model provider", 'import type { LlmTool } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";\nexport type Tool = LlmTool;\n'],
+    ["the id in a type", 'export type Id = "llm-provider-adapter";\n'],
+  ])("passes with %s", (_what, code) => {
+    expect(refused(connector(code))).toEqual([]);
+  });
+});
+
+/** The files below `dir`, with `/` between the names on every system. Installed packages are not entered: they are most of the disk. */
+const filesBelow = (dir, prefix = "") =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory()) return ["node_modules", ".git"].includes(entry.name) ? [] : filesBelow(join(dir, entry.name), `${prefix}${entry.name}/`);
+    return entry.isFile() ? [`${prefix}${entry.name}`] : [];
+  });
+
+/**
+ * Every pinned extension of the tree at `base`, read from its folder. One that is not on disk fails the test. Only an
+ * optional one may be absent, and only in the run with only the required extensions.
+ */
+function pinnedExtensions(base = root, requiredOnly = requiredOnlyTree()) {
+  const names = pinnedPacks(base).map((pack) => pack.name);
+  const missing = pinnedExtensionsNotOnDisk(base, names);
+  const mayBeAbsent = requiredOnly ? optionalPackages(base) : [];
+  expect(missing.filter((name) => !mayBeAbsent.includes(name)), "Missing pinned extensions").toEqual([]);
+  return names.filter((name) => !missing.includes(name)).map((name) => {
+    const dir = join(base, "extensions", name.slice(1));
+    const files = filesBelow(dir);
+    return { pkg: JSON.parse(readFileSync(join(dir, "package.json"), "utf8")), files, readText: (rel) => readFileSync(join(dir, rel), "utf8") };
+  });
+}
+
+describe("the pinned extensions", () => {
+  const REQUIRED = "@example-org/needed-connector";
+  const OPTIONAL = "@example-org/further-connector";
+  const TREE = [REQUIRED, OPTIONAL];
+  const RED = "Missing pinned extensions";
+  it.each([
+    ["with only the required ones", "every one is there", true, TREE, TREE],
+    ["with only the required ones", "an optional one is absent", true, [REQUIRED], [REQUIRED]],
+    ["with only the required ones", "a required one is absent", true, [OPTIONAL], RED],
+    ["with all of them", "an optional one is absent", false, [REQUIRED], RED],
+    ["with all of them", "a required one is absent", false, [OPTIONAL], RED],
+  ])("in the run %s, when %s", (_run, _what, requiredOnly, onDisk, result) => {
+    const base = mkdtempSync(join(tmpdir(), "connector-model-tree-"));
+    try {
+      const pin = (packageName) => ({ packageName, resolvedSha: "a".repeat(40) });
+      const files = {
+        "package.json": { cinatra: { extensions: [`${REQUIRED}@1.0.0`], devExtensions: { [OPTIONAL]: "https://example.invalid/x.git" } } },
+        "cinatra-required-extensions.lock.json": { packages: [pin(REQUIRED)] },
+        "cinatra-dev-extensions.lock.json": { packages: [pin(OPTIONAL)] },
+        ...Object.fromEntries(onDisk.map((name) => [`extensions/${name.slice(1)}/package.json`, { name }])),
+      };
+      for (const [path, value] of Object.entries(files)) {
+        mkdirSync(dirname(join(base, path)), { recursive: true });
+        writeFileSync(join(base, path), JSON.stringify(value));
+      }
+      const read = () => pinnedExtensions(base, requiredOnly).map(({ pkg }) => pkg.name).sort();
+      if (result === RED) expect(read).toThrow(RED);
+      else expect(read()).toEqual([...result].sort());
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  /** What the rule says of packages that stand together: what each declared provider names is refused without its declaration, and the findings. */
+  const judge = (packages) => {
+    const providers = packages.filter(({ pkg }) => pkg.cinatra?.kind === "connector" && pkg.cinatra.llmProvider);
+    return { passing: providers.flatMap((provider) => namedBy(provider).passing), findings: rules.connectorModelFindingsTogether(packages).map((f) => [f.package, f.file, f.item]) };
+  };
+  const ACCEPTED = { passing: [], findings: [] };
+
+  it.each([
+    ["no provider names a library or a host", [connector(NONE, { block: { llmProvider } }), connector(REQUEST)]],
+    ["no connector declares a model provider", [connector(REQUEST)]],
+  ])("a tree is fine in which %s, and the host's services are still refused in it", (_what, tree) => {
+    expect(judge(tree.map(asPackage))).toEqual(ACCEPTED);
+    expect(judge([...tree, connector(SERVICE)].map(asPackage)).findings).toEqual([["@example-org/report-connector", "src/index.ts", "service llm-provider-adapter"]]);
+  });
+
+  it("no connector asks a model but the declared providers, and what these name is refused in any other connector", () => {
+    expect(judge(pinnedExtensions())).toEqual(ACCEPTED);
+  });
+});

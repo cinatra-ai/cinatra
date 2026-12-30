@@ -2433,10 +2433,11 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   // still save a personal skill after this record; it is no produced work a repair claims. A throw records nothing:
   // an unrecordable hold queued a recovery that still owes the withheld write (and that recovery records nothing
   // either), and any other error leaves a write the caller's catch finishes.
-  // The write lands only while the run is still at that leg. `recordExecutionLegEnded` never throws.
+  // The write lands only while the run is still at that leg and no retry has set it back. `recordExecutionLegEnded` never throws.
   if (args.leg !== undefined && taskStateEndsExecutionLeg(args.task.status?.state)) {
     const { recordExecutionLegEnded } = await import("./run-transition");
-    await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg }, args.authority);
+    await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg,
+      attemptGeneration: args.attemptGeneration ?? args.run.resetGeneration ?? 0 }, args.authority);
   }
 }
 
@@ -4304,6 +4305,8 @@ export async function runAgentBuilderExecutionJob(
   // run's writers record inside this frame carries it (producerAttemptForRun), never a later read of the run row.
   const next: McpRequestContext = {
     ...(prev ?? {}),
+    // The run is no call of the person in whose request its job was started (cinatra#7169).
+    ...(prev?.personOfCall ? { personOfCall: null } : {}),
     projectContext: { projectId: probeRun.projectId ?? null },
     runAttempt: { runId, resetGeneration: probeRun.resetGeneration ?? 0 },
   };

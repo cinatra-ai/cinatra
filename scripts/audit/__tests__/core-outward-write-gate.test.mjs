@@ -783,3 +783,112 @@ it("30 a file with a table that does not parse fails, never passes", () => {
   expect(r.ok).toBe(false);
   expect(text(r)).toContain(`${FILE} does not parse`);
 }, 120_000);
+
+// A table made by SQL text, as the schema files of core write it (cinatra#8001).
+const ddl = (statement, before = "") => `${before}export function queries(schemaName: string) {\n  const q = schemaName.replaceAll('"', '""');\n  return [{ text: \`${statement}\` }];\n}\n`;
+const LEASES = 'CREATE TABLE IF NOT EXISTS "${q}"."project_leases" (\n    org_id text NOT NULL,\n    holder_id text NOT NULL\n  )';
+const TASKS = 'CREATE TABLE IF NOT EXISTS "${q}"."project_tasks" (\n    id text PRIMARY KEY,\n    title text NOT NULL,\n    due_date timestamptz\n  )';
+/** What each source gives, one file each, in their order. */
+const placesOf = (sources) => {
+  const all = found(Object.fromEntries(sources.map((source, i) => [`src/lib/text-${i}.ts`, `${source}\nexport {};\n`])));
+  return sources.map((_, i) => all.filter((k) => k.startsWith(`src/lib/text-${i}.ts `)).map((k) => k.slice(k.indexOf(" ") + 1)));
+};
+
+it("31 a table of a project tool, or one for tasks, that core makes by SQL text fails", () => {
+  for (const name of ["agent_run_pm_links", "project_instances", "project_leases", "project_dispatch_attempts"]) {
+    const r = check({ [FILE]: ddl(LEASES.replace("project_leases", name)) });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain(`+ ${FILE} table ${name}`);
+  }
+  const tasks = check({ [FILE]: ddl(TASKS) });
+  expect(tasks.ok, text(tasks)).toBe(false);
+  expect(text(tasks)).toContain(FAILS);
+  expect(text(tasks)).toContain(`+ ${FILE} task table project_tasks`);
+}, 120_000);
+
+it("32 each written form of such a text is read", () => {
+  const statements = {
+    // The name: with and without a schema, in quotes and not, held by a constant of the file.
+    'CREATE TABLE project_leases (id text)': ["table project_leases"],
+    'create table Project_Leases (id text)': ["table project_leases"],
+    'CREATE UNLOGGED TABLE "project_leases" (id text)': ["table project_leases"],
+    'CREATE TEMP TABLE IF NOT EXISTS ${q}.project_leases(id text)': ["table project_leases"],
+    'CREATE TABLE cinatra."project_leases"\n(id text)': ["table project_leases"],
+    'CREATE TABLE "${schemaName.replaceAll(\'"\', \'""\')}"."project_leases" (id text)': ["table project_leases"],
+    'CREATE TABLE "${q}"."${LEASES}" (id text)': ["table project_leases"],
+    'CREATE TABLE "${q}".${LEASES} (id text)': ["table project_leases"],
+    'CREATE TABLE /* one row each */ "${q}" . "project_leases" -- the lease\n (id text)': ["table project_leases"],
+    '/* off /* old */ still off */ CREATE TABLE project_leases (id text) /* the lease */': ["table project_leases"],
+    'DO $$ BEGIN\n  IF true THEN CREATE TABLE project_leases (id text); END IF;\nEND $$': ["table project_leases"],
+    'CREATE TABLE notes (id text); CREATE TABLE project_leases (id text); CREATE TABLE project_leases (id text)': ["table project_leases", "table project_leases #2"],
+    // The columns.
+    'CREATE TABLE tasks (name text, "dueDate" date)': ["task table tasks"],
+    'CREATE TABLE tasks (name text, dueDate date)': ["task table tasks"],
+    'CREATE TABLE tasks (id text, price numeric(10, 2) DEFAULT 1,\n -- who does it\n "assignee_id" text, CHECK (id IN (\'a\', \'b\')), "title" text)': ["task table tasks"],
+    'CREATE TABLE tasks (note text DEFAULT \'it\'\'s (open\', title text, due_at timestamptz)': ["task table tasks"],
+    'CREATE TABLE tasks (note text DEFAULT E\'it\\\\\'s (open\', title text, due_at timestamptz)': ["task table tasks"],
+    'CREATE TABLE tasks (${COLUMNS})': ["task table tasks"],
+    'CREATE TABLE "${q}"."${tableName(1)}" (title text, deadline date)': ["task table ${tableName(1)}"],
+  };
+  const before = 'const LEASES = "project_leases";\nconst COLUMNS = "id text, title text, start_date date" as const;\ndeclare function tableName(n: number): string;\n';
+  expect(placesOf(Object.keys(statements).map((statement) => ddl(statement, before)))).toEqual(Object.values(statements));
+  const fields = ["due_date", "due_at", "due_on", "deadline", "start_date", "assignee", "assignees", "assignee_id", "assignee_ids", "depends_on"];
+  expect(placesOf(fields.map((f) => ddl(`CREATE TABLE tasks (title text, ${f} text)`)))).toEqual(fields.map(() => ["task table tasks"]));
+  // The text itself: in quotes, a plain template, a tagged one, and one given to a call.
+  const written = ['export const a = "CREATE TABLE project_leases (id text)";', "export const a = 'CREATE TABLE project_leases (id text)';", "export const a = `CREATE TABLE project_leases (id text)`;", "export const a = (sql: any) => sql`CREATE TABLE ${sql.raw(1)}.project_leases (id text)`;", "export const a = (db: any, s: string) => db.query(`CREATE TABLE ${s}.project_leases (id text)`);", 'export const a = "CREATE\\n\\tTABLE project_leases (id text)";'];
+  expect(placesOf(written)).toEqual(written.map(() => ["table project_leases"]));
+}, 120_000);
+
+it("33 other SQL text and other tables pass", () => {
+  const right = [
+    "CREATE TABLE teams (id text, name text, title text, status text)",
+    "CREATE TABLE windows (start_date date, due_date date)",
+    "CREATE TABLE labels (name_of_task text, due_dates text, assignee_name text)",
+    "CREATE TABLE project_settings (id text)",
+    'CREATE TABLE "Project_Leases" (id text)',
+    "CREATE TABLE notes (id text REFERENCES project_leases (title, due_date), CONSTRAINT title CHECK (due_date > 1))",
+    "CREATE TABLE notes (title text, kind text CHECK (kind IN ('name', 'due_date')), day date DEFAULT date(1, due_date))",
+    "CREATE TABLE notes (title text /* , due_date date */)\n -- CREATE TABLE project_leases (id text)",
+    "/* off /* old */ CREATE TABLE project_leases (id text) */ SELECT 1",
+    "CREATE TABLE notes (title text /* /* a */ /* b */ , due_date date */)",
+    "CREATE TABLE notes (title text); SELECT count(id, due_date)",
+    "-- the CREATE TABLE of project_leases (above) stays\nALTER TABLE project_leases ADD COLUMN IF NOT EXISTS title text",
+    'CREATE INDEX IF NOT EXISTS leases_idx ON "${q}"."project_leases" (title, due_date)',
+    "DROP TABLE IF EXISTS project_leases; INSERT INTO project_leases (title, due_date) VALUES (1, 2)",
+    "INSERT INTO notes (body) VALUES ('CREATE TABLE project_leases (id text)')",
+    'CREATE TABLE "${q}"."${LEASES}" (id text)',
+  ];
+  // The constant of another function is not the one this text names.
+  const before = 'export function other() { const LEASES = "project_leases"; return LEASES; }\ndeclare const LEASES: string;\n';
+  expect(placesOf([...right.map((statement) => ddl(statement, before)), "// CREATE TABLE project_leases (id text)\n/** CREATE TABLE project_leases (id text) */", 'throw new Error("the store did not create table project_leases");', ddl(TASKS)])).toEqual([...right, 1, 2].map(() => []).concat([["task table project_tasks"]]));
+}, 120_000);
+
+it("34 a table made by SQL text can only be recorded, and against the base branch its count only shrinks", () => {
+  const both = `${ddl(LEASES)}${ddl(TASKS).replace("queries", "more")}`;
+  const imports = ["table project_leases", "task table project_tasks"];
+  const entry = { file: FILE, imports, issue: "cinatra#1" };
+  const recorded = check({ [FILE]: both }, { recorded: [entry] });
+  expect(recorded.ok, text(recorded)).toBe(true);
+  const allowed = check({ [FILE]: both }, { allowed: [{ ...ALLOWED, imports }] });
+  expect(allowed.ok).toBe(false);
+  expect(text(allowed)).toContain("can only be recorded");
+  // A table declared through drizzle and by text in one file is two places.
+  const twoWays = check({ [FILE]: `${table("project_leases")}${ddl(LEASES)}` }, { recorded: [TABLE] });
+  expect(text(twoWays)).toContain(`+ ${FILE} table project_leases #2`);
+  const run = (before, after, names) => {
+    const record = { recorded: [{ ...entry, imports: names }] };
+    const f = makeFloorRepo({ base: { ...coreFiles({ [FILE]: before }, record), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: after }, record) });
+    roots.push(f.root);
+    return gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+  };
+  for (const [before, after, names] of [[both, both, imports], [both, ddl(LEASES), [imports[0]]]]) {
+    const held = run(before, after, names);
+    expect(held.ok, text(held)).toBe(true);
+  }
+  for (const [before, grown] of [[ddl(LEASES), imports[1]], [ddl(TASKS), imports[0]]]) {
+    const added = run(before, both, imports);
+    expect(added.ok, text(added)).toBe(false);
+    expect(text(added)).toContain("GREW");
+    expect(text(added)).toContain(`${FILE} ${grown}`);
+  }
+}, 120_000);
