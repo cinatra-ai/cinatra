@@ -44,8 +44,8 @@ vi.mock("@/lib/database", () => ({
 // stubbed alongside the legacy read.
 vi.mock("@/lib/assistant-thread-store", () => ({
   listAssistantThreadIdsWithDurableContent: () => listAssistantThreadIdsWithDurableContent(),
-  listAssistantThreadSummariesForOwnerInOrg: (o: string, u: string) =>
-    listAssistantThreadSummariesForOwnerInOrg(o, u),
+  listAssistantThreadSummariesForOwnerInOrg: (...a: unknown[]) =>
+    listAssistantThreadSummariesForOwnerInOrg(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
   reconstructThreadPayload: (...a: unknown[]) => reconstructThreadPayload(...a),
 }));
@@ -53,9 +53,6 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
   loadChatThreadForActorAccess: (i: unknown) => loadChatThreadForActorAccess(i),
-}));
-vi.mock("@/lib/chat-thread-access", () => ({
-  evaluateChatThreadAccess: () => true,
 }));
 
 import { GET, POST } from "../route";
@@ -209,7 +206,7 @@ describe("GET /api/assistants/threads (list) — #134 org-scoped listing contrac
     expect(res.status).toBe(200);
     const list = (await res.json()) as Array<{ id: string }>;
     expect(list.map((t) => t.id)).toEqual(["mine-old"]);
-    expect(listAssistantThreadSummariesForOwnerInOrg).toHaveBeenCalledWith("org-1", "user-self");
+    expect(listAssistantThreadSummariesForOwnerInOrg).toHaveBeenCalledWith("org-1", "user-self", 200, { forOwner: true });
   });
 
   it("a platform admin bypasses org scope and sees ownerless legacy rows (quarantine visibility), newest first", async () => {
