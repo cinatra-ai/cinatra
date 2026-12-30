@@ -2,6 +2,7 @@
 // pinned extensions loaded. Three claims: a key of the connect flow can be saved by the requests that the screens
 // send, with a connection that has only the fields of one kind of credential; such a save leaves the saved
 // connections of the other keys as they were; and a key that does not exist is refused and stores nothing.
+// Besides, one connector at most takes part in the save of a key (a save handler), and core never does.
 // A key of the connect flow is one with `usesConnectUI` in the connection service's own definitions; the save
 // request refuses every other one, whatever a screen says. One of them that the request answers as it does a key
 // that does not exist is left out: its connector saves in a way of its own. No key of the table below
@@ -19,6 +20,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import { readStoredConnectionRecords } from "@/lib/connection-use-gate";
 import type { requireNangoSystem as RequireSystem } from "@/lib/nango-system";
+import type { NangoConnectionMaterializer } from "@cinatra-ai/sdk-extensions";
+import { NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
 import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
@@ -385,6 +388,34 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
         expect(await storedBeside(key), `The other connections after the save of ${key}`).toEqual(others);
       }
     }
+  }, 120_000);
+
+  it("no key has more than one save handler, and core registers none", async () => {
+    const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
+    const handlers = resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY);
+    expect(handlers.map(({ packageName }) => packageName).filter((name) => !pinned.some((pack) => pack.name === name))).toEqual([]);
+    const taken: string[] = [];
+    const takenTwice: string[] = [];
+    for (const { key, providerConfigKey } of Object.values(system.connectorDefinitions)) {
+      for (const scope of ["app", "user"] as const) {
+        const takers: string[] = [];
+        for (const { packageName, impl } of handlers) {
+          empty();
+          provider = providerConfigKey;
+          kind = savedToday[key]?.kind ?? "API_KEY";
+          const asked = { connectorKey: key, providerConfigKey, connectionId, siteUrl, scope, userId: "probe" };
+          // A handler says when a key is not its own. One that fails has taken it.
+          const { handled } = await (impl as NangoConnectionMaterializer).materialize(asked).catch(() => ({ handled: true }));
+          if (handled) takers.push(packageName);
+        }
+        if (takers.length > 1) takenTwice.push(`${key} (${scope}): ${takers.join(" and ")}`);
+        taken.push(...takers);
+      }
+    }
+    expect(takenTwice).toEqual([]);
+    // Every handler that is there takes a key, so none was asked in vain.
+    expect([...new Set(taken)].sort()).toEqual([...new Set(handlers.map(({ packageName }) => packageName))].sort());
+    if (!requiredOnly) expect(handlers).not.toEqual([]);
   }, 120_000);
 
   const refusals = (["card", "button"] as const).flatMap((screen) => kinds.map((given) => [screen, given] as const));
