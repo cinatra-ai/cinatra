@@ -6,13 +6,14 @@
 // PATH inside each test's temp folder, so no real package manager is needed;
 // one case also runs the real one when it is installed.
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { checkDeclaredLogo, checkManifest, loadLiveRules, resolvePacklist } from "../lib/conformance-rules.mjs";
+import { runConformanceGate } from "../conformance-gate.mjs";
+import { PRIVATE_ORG_REPO_SLUGS, checkDeclaredLogo, checkManifest, loadLiveRules, resolvePacklist } from "../lib/conformance-rules.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const ORIGINAL_PATH = process.env.PATH;
@@ -51,20 +52,30 @@ const FAKE_NPM = [
   'const path = require("node:path");',
   'const config = JSON.parse(fs.readFileSync(path.join(__dirname, "fake-npm.json"), "utf8"));',
   'fs.appendFileSync(path.join(__dirname, "runs.jsonl"), JSON.stringify({ env: process.env, args: process.argv.slice(2), cwd: process.cwd() }) + "\\n");',
-  "setTimeout(() => process.stdout.write(config.report), config.sleepMs);",
+  'const home = process.argv.find((a) => a.startsWith("--pack-destination="))?.slice("--pack-destination=".length);',
+  "setTimeout(() => {",
+  "  for (const [name, text] of Object.entries(config.archives ?? {})) fs.writeFileSync(path.join(home, name), text);",
+  "  if (config.archives) return;",
+  '  const stage = path.join(home, "stage");',
+  "  for (const rel of config.ships) {",
+  '    const to = path.join(stage, "package", rel);',
+  "    fs.mkdirSync(path.dirname(to), { recursive: true });",
+  '    fs.writeFileSync(to, fs.existsSync(rel) ? fs.readFileSync(rel) : "");',
+  "  }",
+  '  require("node:child_process").execFileSync("tar", ["-czf", path.join(home, "made-up-1.0.0.tgz"), "-C", stage, "package"]);',
+  "}, config.sleepMs);",
   "",
 ].join("\n");
 
 /**
  * Put a made-up `npm` first on PATH. Each run appends what it received (its
  * environment, its arguments, its folder) to the returned record file, then
- * waits `sleepMs` and prints a dry-run report that lists `ships`.
+ * waits `sleepMs` and writes an archive that holds `ships`, or the files `archives` (name -> text) in its place.
  */
-function fakeNpm({ ships = [], sleepMs = 0, output } = {}) {
+function fakeNpm({ ships = [], sleepMs = 0, archives } = {}) {
   const bin = tempDir("packlist-bin-");
   const record = join(bin, "runs.jsonl");
-  const report = output ?? JSON.stringify([{ files: ships.map((path) => ({ path })) }]);
-  writeFileSync(join(bin, "fake-npm.json"), JSON.stringify({ report, sleepMs }));
+  writeFileSync(join(bin, "fake-npm.json"), JSON.stringify({ ships, archives, sleepMs }));
   writeFileSync(join(bin, "npm"), FAKE_NPM);
   chmodSync(join(bin, "npm"), 0o755);
   process.env.PATH = `${bin}${delimiter}${ORIGINAL_PATH}`;
@@ -90,7 +101,7 @@ describe("the packlist run's environment (cinatra#6387)", () => {
     const npm = fakeNpm({ ships: ["package.json", "index.js"] });
     const dir = pkgFolder({ "package.json": JSON.stringify({ name: "made-up", version: "1.0.0" }), "index.js": "" });
 
-    expect(resolvePacklist(dir)).toEqual({ files: ["package.json", "index.js"], error: null });
+    expect(resolvePacklist(dir)).toEqual({ files: ["index.js", "package.json"], error: null });
 
     const [run] = npm.runs();
     expect(run.env.CINATRA_PACKLIST_TEST_MARKER).toBeUndefined();
@@ -132,11 +143,67 @@ describe("the packlist run's time limit (cinatra#6387)", () => {
     30_000,
   );
 
-  it("output that does not parse is a failure like any other", () => {
-    fakeNpm({ output: "not a report" });
+});
+
+describe("a run that ends well and gives no list of files (cinatra#7012)", () => {
+  it.each([
+    ["no archive", { archives: {} }, /wrote 0 archives/],
+    ["two archives", { archives: { "a-1.0.0.tgz": "", "b-1.0.0.tgz": "" } }, /wrote 2 archives/],
+    ["an archive that is none", { archives: { "made-up-1.0.0.tgz": "text" } }, /tar/],
+    ["an archive without package.json", { ships: ["README.md"] }, /no package\.json/],
+  ])("%s fails the package", (_, npm, message) => {
+    fakeNpm(npm);
     const dir = pkgFolder({ "package.json": JSON.stringify({ name: "made-up", version: "1.0.0" }) });
-    expect(resolvePacklist(dir).files).toBeNull();
+    const { files, error } = resolvePacklist(dir);
+    expect(files).toBeNull();
+    expect(error).toMatch(message);
+    expect(runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT }).blocking.map((f) => f.rule)).toContain("packlist.pack-dry-run-failed");
   });
+});
+
+describe("the published files that the name rules read, by the real package manager (cinatra#7012)", () => {
+  const PRIVATE = `${PRIVATE_ORG_REPO_SLUGS[0]}\n`;
+  /** What the check finds in a package with these files, each published when it stands in assets/. */
+  const over = (files, prepare = () => {}) => {
+    process.env.PATH = ORIGINAL_PATH;
+    const dir = pkgFolder({ "package.json": JSON.stringify({ name: "made-up", version: "1.0.0", files: ["assets", "linked"] }), ...files });
+    prepare(dir);
+    const { infra, blocking } = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+    expect(infra).toBe(false);
+    const of = (family) => blocking.filter((f) => f.rule.startsWith(family)).map((f) => f.file);
+    return { listed: resolvePacklist(dir).files, packlist: of("packlist."), named: of("hygiene.") };
+  };
+  const ID = ["0d1f2a3b", "1111", "4222", "8333", "444455556666"].join("-");
+  const OTHER = ID.replace("0d", "2f");
+
+  it("a name is listed as it is, whatever it looks like", () => {
+    const names = [`${ID}.png`, `notes-${ID}.md`, `npm_${"a1B2".repeat(9)}.txt`, `${ID}/a.md`, `${OTHER}/a.md`, "a b.md", "gr\u00fc\u00dfe-\u65e5\u672c.md", `${"long-".repeat(30)}name.md`, "two\nlines.md"].map((name) => `assets/${name}`);
+    const { listed, packlist, named } = over(Object.fromEntries(names.map((name) => [name, PRIVATE])));
+    expect(listed).toEqual([...names, "package.json"].sort());
+    expect(packlist).toEqual([]);
+    expect(named.sort()).toEqual([...names].sort());
+  }, 60_000);
+
+  it("a masked name does not take in what npm leaves out, and a file beside a folder of that kind is no failure", () => {
+    const left = `assets/${OTHER}.md`;
+    const { listed, packlist, named } = over({ [`assets/${ID}/in/a.md`]: "text", [`assets/${OTHER}/in`]: "text", [`assets/${ID}.md`]: "text", [left]: PRIVATE, "assets/.npmignore": `${OTHER}.md\n` });
+    expect(listed).toEqual([`assets/${ID}.md`, `assets/${ID}/in/a.md`, `assets/${OTHER}/in`, "package.json"]);
+    expect({ packlist, named }).toEqual({ packlist: [], named: [] });
+  }, 60_000);
+
+  it("a link is not published and so not read, nor is a file below a linked folder", () => {
+    const links = (dir) => {
+      symlinkSync("../LEGAL", join(dir, "assets/NOTICE"));
+      symlinkSync("gone", join(dir, "assets/dangling.md"));
+      symlinkSync("texts", join(dir, "linked"));
+      symlinkSync("../texts", join(dir, `assets/${ID}`));
+    };
+    expect(over({ LEGAL: PRIVATE, "texts/a.md": PRIVATE, "assets/plain.md": "text" }, links)).toEqual({ listed: ["assets/plain.md", "package.json"], packlist: [], named: [] });
+  }, 60_000);
+
+  it.skipIf(process.getuid?.() === 0)("a published file that cannot be read fails the package", () => {
+    expect(over({ "assets/a.md": "text" }, (dir) => chmodSync(join(dir, "assets/a.md"), 0o000))).toMatchObject({ listed: null, packlist: ["package.json"] });
+  }, 60_000);
 });
 
 describe("a package-manager configuration file in the package folder (cinatra#6387)", () => {
@@ -150,8 +217,7 @@ describe("a package-manager configuration file in the package folder (cinatra#63
 
     const [a, b] = npm.runs();
     // npm reads no project configuration in global mode.
-    expect(a.args).toEqual(["pack", "--dry-run", "--json", "--ignore-scripts", "--location=global"]);
-    expect(b.args).toEqual(a.args);
+    for (const run of [a, b]) expect(run.args).toEqual(["pack", "--ignore-scripts", "--location=global", `--pack-destination=${run.env.HOME}`]);
     const shape = (env) => Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v.split(env.HOME).join("<home>")]));
     expect(shape(b.env)).toEqual(shape(a.env));
     expect(b.cwd).not.toBe(a.cwd);
@@ -208,7 +274,7 @@ describe("a package whose tree the dry run would load from outside its folder (c
     // A leading "/" is npm's package root, not a path outside the folder.
     const pkg = { name: "made-up", version: "1.0.0", files: ["/lib", "./bin"], main: "./lib/index.js", bin: "/bin/tool.js" };
     const dir = pkgFolder({ "package.json": JSON.stringify(pkg), "lib/index.js": "" });
-    expect(resolvePacklist(dir).files).toEqual(["package.json", "lib/index.js"]);
+    expect(resolvePacklist(dir).files).toEqual(["lib/index.js", "package.json"]);
     expect(npm.runs()).toHaveLength(1);
   });
 });
