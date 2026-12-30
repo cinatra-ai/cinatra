@@ -207,8 +207,12 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
     const row = container.querySelector<HTMLElement>('[data-testid="connection-actions"]')!;
     const buttons = [...row.querySelectorAll("button")];
     expect(buttons.map((b) => b.textContent?.trim())).toEqual(names);
-    // One flex row, not a stack; every button has its glyph and can be pressed.
-    expect(row.className).toContain("flex");
+    // One flex row in the order of the page: the buttons stand in it directly, no class
+    // turns or reverses it, and no button has an order or a full width of its own.
+    expect([...row.children]).toEqual(buttons);
+    expect([...row.classList].sort()).toEqual(["flex", "flex-wrap", "gap-2", "justify-end", "pt-2"]);
+    expect(buttons.flatMap((b) => [...b.classList]).filter((name) => /(^|:)-?(order|w|basis)-/.test(name))).toEqual([]);
+    // Every button has its glyph and can be pressed.
     expect(buttons.every((b) => b.querySelector("svg") && !b.disabled)).toBe(true);
   });
 

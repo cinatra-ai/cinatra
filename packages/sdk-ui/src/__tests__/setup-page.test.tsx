@@ -148,8 +148,7 @@ describe("SetupPage draws every component and field kind", () => {
     expect(buttons.map((b) => b.textContent)).toEqual(drawn.map(([name]) => name));
     buttons.forEach((b, i) => expect(b.querySelector("svg")!.classList).toContain(drawn[i][1]));
     // As drawn: 8px between the buttons, and the narrower space beside an icon that stands first.
-    expect(row.classList).toContain("justify-end");
-    expect(row.classList).toContain("gap-2");
+    expect([...row.classList].sort()).toEqual(["flex", "flex-wrap", "gap-2", "justify-end", "pt-2"]);
     buttons.forEach((b) => expect(b.querySelector("svg")!.getAttribute("data-icon")).toBe("inline-start"));
   });
 

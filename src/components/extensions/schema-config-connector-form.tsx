@@ -844,28 +844,49 @@ function ConnectionActionsRow({
   // The order is the same regardless of the declared order.
   const connect = actions.find((a) => a.role === "connect");
   const disconnect = actions.find((a) => a.role === "disconnect");
+  // One action of the row runs at a time: the buttons follow the answers, so a
+  // late answer of one must not undo what the other has done meanwhile. The ref
+  // holds a second click that comes before the row is drawn again.
+  const running = useRef(false);
+  const [pending, setPending] = useState(false);
+  const run = async (field: NamedActionField, origin: HTMLElement | null) => {
+    if (running.current) return;
+    const inputs = collectFormInputs(origin);
+    running.current = true;
+    setPending(true);
+    const result = await invokeAction(installId, field.actionId, inputs);
+    running.current = false;
+    setPending(false);
+    if (onActionResult(result)) setConnected(field.role === "connect");
+  };
   return (
     <div data-testid="connection-actions" className="flex flex-wrap justify-end gap-2 pt-2">
       {disconnect && connected ? (
         <DisconnectButton
           field={disconnect}
-          installId={installId}
-          onDisconnected={() => setConnected(false)}
-          onActionResult={onActionResult}
+          pending={pending}
+          run={run}
         />
       ) : null}
       {connect ? (
         <ConnectButton
           field={connect}
-          installId={installId}
           saves={connected && disconnect !== undefined}
-          onConnected={() => setConnected(true)}
-          onActionResult={onActionResult}
+          pending={pending}
+          run={run}
         />
       ) : null}
     </div>
   );
 }
+
+type RowButtonProps = {
+  field: NamedActionField;
+  /** True while an action of the row runs, this one or the other. */
+  pending: boolean;
+  /** Runs the action with the inputs of the form that `origin` stands in. */
+  run: (field: NamedActionField, origin: HTMLElement | null) => Promise<void>;
+};
 
 /**
  * Connect (role:"connect") — indigo primary + the joined plug. Saves the form
@@ -873,28 +894,12 @@ function ConnectionActionsRow({
  */
 function ConnectButton({
   field,
-  installId,
   saves,
-  onConnected,
-  onActionResult,
-}: {
-  field: NamedActionField;
-  installId: string;
-  saves: boolean;
-  onConnected: () => void;
-  onActionResult: (result: ActionResult) => boolean;
-}) {
-  const [pending, setPending] = useState(false);
-  const run = useCallback(async (e: React.MouseEvent<HTMLButtonElement>) => {
-    // Scope the input scan to THIS button's own form (see collectFormInputs).
-    const origin = e.currentTarget;
-    setPending(true);
-    const r = await invokeAction(installId, field.actionId, collectFormInputs(origin));
-    setPending(false);
-    if (onActionResult(r)) onConnected();
-  }, [installId, field.actionId, onConnected, onActionResult]);
+  pending,
+  run,
+}: RowButtonProps & { saves: boolean }) {
   return (
-    <Button type="button" data-testid="connector-connect" onClick={run} disabled={pending}>
+    <Button type="button" data-testid="connector-connect" onClick={(e) => void run(field, e.currentTarget)} disabled={pending}>
       {saves ? <SaveIcon data-icon="inline-start" /> : <PlugConnected data-icon="inline-start" />}
       {saves ? "Save" : field.label}
     </Button>
@@ -907,30 +912,16 @@ function ConnectButton({
  * connector?", connector-neutral body); `field.confirm` is intentionally NOT
  * used (the dialog is the sole confirmation path, per the vocabulary precedence).
  */
-function DisconnectButton({
-  field,
-  installId,
-  onDisconnected,
-  onActionResult,
-}: {
-  field: NamedActionField;
-  installId: string;
-  onDisconnected: () => void;
-  onActionResult: (result: ActionResult) => boolean;
-}) {
+function DisconnectButton({ field, pending, run }: RowButtonProps) {
   const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState(false);
   // The confirm button lives in a PORTAL (outside the form), so it cannot
   // resolve its own form via closest(). Anchor the input scan to the TRIGGER,
   // which is inside this form. (See collectFormInputs.)
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const confirm = useCallback(async () => {
-    setPending(true);
-    const r = await invokeAction(installId, field.actionId, collectFormInputs(triggerRef.current));
-    setPending(false);
+  const confirm = async () => {
+    await run(field, triggerRef.current);
     setOpen(false);
-    if (onActionResult(r)) onDisconnected();
-  }, [installId, field.actionId, onDisconnected, onActionResult]);
+  };
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
       {/* asChild trigger (not a bare Button) so Radix owns the trigger ref and
@@ -942,6 +933,7 @@ function DisconnectButton({
           type="button"
           variant="destructive"
           data-testid="connector-disconnect"
+          disabled={pending}
         >
           <Unplug data-icon="inline-start" />
           {field.label}

@@ -4811,6 +4811,7 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
           await expect(form).toHaveAttribute("data-connected", "", { timeout: 5_000 });
         });
         await expect(root.locator('[data-testid="connector-disconnect"]')).toBeEnabled();
+        await expect(root.locator('[data-testid="connector-disconnect"]')).toHaveText("Disconnect");
         await expect(root.locator('[data-testid="connector-connect"]')).toHaveText("Save");
         // The connect DISPATCH carried THIS connector's own configuration —
         // the real collectFormInputs scan, scoped to this form.

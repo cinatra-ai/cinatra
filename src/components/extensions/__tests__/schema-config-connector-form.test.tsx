@@ -604,8 +604,7 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     expect(container.querySelectorAll('[data-testid="connection-actions"]')).toHaveLength(1);
     expect(drawn()).toEqual(buttons);
     // As drawn: 8px between the buttons, and the narrower space beside an icon that stands first.
-    expect(rowOfButtons().classList).toContain("justify-end");
-    expect(rowOfButtons().classList).toContain("gap-2");
+    expect([...rowOfButtons().classList].sort()).toEqual(["flex", "flex-wrap", "gap-2", "justify-end", "pt-2"]);
     const icons = [...rowOfButtons().querySelectorAll("button svg")];
     expect(icons.map((icon) => icon.getAttribute("data-icon"))).toEqual(buttons.map(() => "inline-start"));
     // No other action stands on the page: every button beside the tabs is one of the row.
@@ -679,6 +678,85 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     await press("connector-disconnect-confirm");
     expect(urls.some((url) => url.includes("/api/extensions/i9/actions/clearConnection"))).toBe(true);
     expect(drawn()).toEqual(NOT_CONNECTED);
+  });
+
+  /** The host answers only when told: `answers[i]` answers the i-th action. */
+  function heldAnswers() {
+    const urls: string[] = [];
+    const answers: Array<(body: object, status?: number) => Promise<void>> = [];
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      urls.push(String(url).split("/").at(-1)!);
+      return new Promise<Response>((resolve) => {
+        answers.push((body, status = 200) =>
+          act(async () => {
+            resolve(new Response(JSON.stringify(body), { status }));
+            await new Promise((done) => setTimeout(done, 0));
+          }));
+      });
+    }));
+    return { urls, answers };
+  }
+  const off = () => [...rowOfButtons().querySelectorAll("button")].map((button) => button.disabled);
+  const question = () => document.body.querySelector('[role="alertdialog"]');
+
+  // Catches: a disconnect that starts while Save runs, so that the late answer of Save brings its buttons back.
+  it.each([
+    ["succeeds", { result: { banner: "saved" } }, 200],
+    ["fails", { error: "No." }, 500],
+  ])("while Save runs, neither button starts anything; both can be pressed once it %s", async (_how, body, status) => {
+    const { urls, answers } = heldAnswers();
+    await mount(true);
+    await press("connector-connect");
+    expect(off()).toEqual([true, true]);
+    await press("connector-disconnect");
+    expect(question()).toBeNull();
+    await press("connector-connect");
+    expect(urls).toEqual(["saveConnection"]);
+    await answers[0](body, status);
+    expect(drawn()).toEqual(CONNECTED);
+    expect(off()).toEqual([false, false]);
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
+    await answers[1]({ result: { banner: "cleared" } });
+    expect(urls).toEqual(["saveConnection", "clearConnection"]);
+    expect(drawn()).toEqual(NOT_CONNECTED);
+    expect(off()).toEqual([false]);
+  });
+
+  // Catches: a Save that starts while the disconnect runs, after Escape has closed the question.
+  it.each([
+    ["succeeds", { result: { banner: "cleared" } }, 200, NOT_CONNECTED],
+    ["fails", { error: "No." }, 500, CONNECTED],
+  ])("while a disconnect runs, neither button starts anything; the row can be used once it %s", async (_how, body, status, after) => {
+    const { urls, answers } = heldAnswers();
+    await mount(true);
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
+    await act(async () => {
+      question()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(question()).toBeNull();
+    expect(off()).toEqual([true, true]);
+    await press("connector-connect");
+    await press("connector-disconnect");
+    expect(question()).toBeNull();
+    expect(urls).toEqual(["clearConnection"]);
+    await answers[0](body, status);
+    expect(drawn()).toEqual(after);
+    expect(off()).toEqual(after.map(() => false));
+  });
+
+  // Catches: two actions of two clicks that come before the row is drawn again.
+  it("starts one action for two clicks at once", async () => {
+    const { urls } = heldAnswers();
+    await mount(false);
+    const connect = rowOfButtons().querySelector("button")!;
+    await act(async () => {
+      connect.click();
+      connect.click();
+    });
+    expect(urls).toEqual(["saveConnection"]);
+    expect(off()).toEqual([true]);
   });
 
   // Catches: buttons that change beside a message that the person reads as an error.
