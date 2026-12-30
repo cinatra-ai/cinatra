@@ -2419,3 +2419,77 @@ def test_stored_context_flow_matches_mount() -> None:
     ]["$referenced_components"]["ctx-detail-context_select_gate"]
     step["metadata"]["cinatra"]["renderer"] = "@example/picker:context-selector"
     assert mounted == fixture["stored"]
+
+
+def _run_twice_flow() -> Dict[str, Any]:
+    """An agent with one slot that runs one embedded agent twice and hands its pick down."""
+    child = _slim_spec([_slot("detail")], package_name="@example/made-up-child-agent")
+    names = {name: f"child-{name}" for name in child["$referenced_components"]}
+    text = json.dumps(child)
+    for name, renamed in names.items():
+        text = text.replace(f'"$component_ref": "{name}"', f'"$component_ref": "{renamed}"')
+    child = json.loads(text)
+    child["id"] = child["name"] = "child"
+    # The handed-down input is a string, so the step of the embedded agent reads a string.
+    next(i for i in child["$referenced_components"]["work"]["inputs"] if i["title"] == "contextSlotBindings")["type"] = "string"
+    child["$referenced_components"] = {
+        names[name]: {**component, "id": names[name]} for name, component in child["$referenced_components"].items()
+    }
+    for edge in child["control_flow_connections"] + child["data_flow_connections"]:
+        edge["name"] = "child_" + edge["name"]
+
+    doc = _slim_spec([_slot(_PLACED_SLOT)], package_name="@example/made-up-agent")
+    doc["metadata"]["cinatra"]["parentSatisfiedContextSlots"] = [
+        {"parentSlotId": _PLACED_SLOT, "childPackage": "@example/made-up-child-agent", "childSlotId": "detail"}
+    ]
+    given = [{"title": t, "type": "string"} for t in ("brief", "cinatra_run_id", "projectId")]
+    refs = doc["$referenced_components"]
+    refs["start"]["inputs"] = given
+    doc["inputs"] = copy.deepcopy(given)
+    refs["child"] = child
+    for call in ("first-call", "second-call"):
+        refs[call] = {"component_type": "FlowNode", "id": call, "name": call, "subflow": {"$component_ref": "child"}}
+        doc["nodes"].append({"$component_ref": call})
+        doc["data_flow_connections"].append(_data("start", "brief", call, "brief"))
+        doc["data_flow_connections"][-1]["name"] += f"_{call}"
+    doc["control_flow_connections"] = [
+        _control("start", "work"), _control("work", "first-call"), _control("first-call", "second-call"), _control("second-call", "end"),
+    ]
+    return doc
+
+
+def test_one_agent_run_by_two_nodes_gets_the_pick_at_both(application, monkeypatch, tmp_path):
+    pytest.importorskip("wayflowcore")
+    import agent_loader as al
+    from wayflowcore.agentserver.server import A2AServer  # type: ignore
+    from wayflowcore.agentspec import AgentSpecLoader  # type: ignore
+    from wayflowcore.executors.executionstatus import (  # type: ignore
+        FinishedStatus,
+        UserMessageRequestStatus,
+    )
+
+    monkeypatch.setattr(
+        A2AServer, "serve_agent", getattr(A2AServer.serve_agent, "__wrapped__", A2AServer.serve_agent)
+    )
+    al._patch_serve_agent_flow_validation()
+    base_url, calls = application
+    raw = json.dumps(_run_twice_flow()).encode("utf-8")
+    oas = tmp_path / "oas.json"
+    oas.write_bytes(raw)
+    mounted = al._mount_one_sync(
+        AgentSpecLoader(), "vendor", "twice", oas, hashlib.sha256(raw).hexdigest(), base_url
+    )
+    conversation = mounted.server.agent.start_conversation(
+        inputs={"brief": "b", "cinatra_run_id": "run-1", "projectId": ""}
+    )
+    assert isinstance(conversation.execute(), UserMessageRequestStatus)
+    conversation.append_user_message(
+        json.dumps({"slotId": _PLACED_SLOT, "resolutionMode": "accumulate", "selectedRefs": [_PICKED]})
+    )
+    assert isinstance(conversation.execute(), FinishedStatus)
+
+    # One look-up and one pick for the run; the agent's own step and both calls of the embedded one read it.
+    assert [path for path, _ in calls].count("/api/context-resolve") == 1
+    worked = [body["user"] for path, body in calls if path == "/api/llm-bridge"]
+    assert len(worked) == 3
+    assert all(_PICKED["artifactId"] in user and _OTHER["artifactId"] not in user for user in worked)

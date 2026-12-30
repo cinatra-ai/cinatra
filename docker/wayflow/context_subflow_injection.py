@@ -961,8 +961,9 @@ def _hand_down_to_child(
     child_definition: Dict[str, Any],
     line: Dict[str, Any],
     def_label: str,
-) -> Dict[str, Any]:
-    """Wire the parent's resolved pick into ONE embedded agent's slot.
+) -> List[Dict[str, Any]]:
+    """Wire the parent's resolved pick into ONE embedded agent's slot, at every
+    node of this definition that runs that agent.
 
     The parent's injected context node already produced the FINALIZED selection
     for its own slot — the pinned references the context-selection road settled
@@ -991,30 +992,33 @@ def _hand_down_to_child(
         and isinstance(comp, dict)
         and _component_ref(comp.get("subflow")) == child_id
     ]
-    if len(holders) != 1:
+    if not holders:
         raise ContextInjectionError(
             f"{def_label}: parent-satisfied line for {line['childPackage']} "
-            f"slot {child_slot!r} resolves {len(holders)} nodes running that "
-            "agent — exactly one is required to hand a pick down"
+            f"slot {child_slot!r} resolves no node running that agent — there is "
+            "none to hand a pick down to"
         )
     destination_input = f"{child_slot}ContextSlotBindings"
-    edge_name = f"parent_satisfied_{child_slot}_to_{holders[0]}"
-    # THE SAME REFUSAL THE CONSUMER EDGES TAKE: an input that already has a
-    # source would end up fed by both the author's own wiring and the finalized
-    # selection, and which one the runtime keeps is not something a mount may
-    # leave open. A duplicate generated edge name is the same fault twice.
     existing = definition.get("data_flow_connections")
-    if isinstance(existing, list):
-        for edge in existing:
+    edges: List[Dict[str, Any]] = []
+    # One agent run by several nodes declares one input, so each of them is fed.
+    for holder in holders:
+        edge_name = f"parent_satisfied_{child_slot}_to_{holder}"
+        # THE SAME REFUSAL THE CONSUMER EDGES TAKE: an input that already has a
+        # source would end up fed by both the author's own wiring and the
+        # finalized selection, and which one the runtime keeps is not something a
+        # mount may leave open. A duplicate generated edge name is the same fault
+        # twice.
+        for edge in existing if isinstance(existing, list) else []:
             if not isinstance(edge, dict):
                 continue
             if (
-                _component_ref(edge.get("destination_node")) == holders[0]
+                _component_ref(edge.get("destination_node")) == holder
                 and edge.get("destination_input") == destination_input
             ):
                 raise ContextInjectionError(
                     f"{def_label}: input '{destination_input}' on component "
-                    f"'{holders[0]}' already has a data-flow edge — refusing to "
+                    f"'{holder}' already has a data-flow edge — refusing to "
                     "hand the parent's pick down over existing wiring"
                 )
             if edge.get("name") == edge_name:
@@ -1022,14 +1026,17 @@ def _hand_down_to_child(
                     f"{def_label}: data-flow edge '{edge_name}' already exists "
                     "— refusing to hand the same pick down twice"
                 )
-    return {
-        "component_type": "DataFlowEdge",
-        "name": edge_name,
-        "source_node": {"$component_ref": f"context_{line['parentSlotId']}"},
-        "source_output": "contextSlotBindings",
-        "destination_node": {"$component_ref": holders[0]},
-        "destination_input": destination_input,
-    }
+        edges.append(
+            {
+                "component_type": "DataFlowEdge",
+                "name": edge_name,
+                "source_node": {"$component_ref": f"context_{line['parentSlotId']}"},
+                "source_output": "contextSlotBindings",
+                "destination_node": {"$component_ref": holder},
+                "destination_input": destination_input,
+            }
+        )
+    return edges
 
 
 def _receive_in_child(
@@ -1281,7 +1288,7 @@ def _inject_into_definition(
     # THE PARENT HANDS ITS PICK DOWN (item 0.29). Drawn after the injection, so
     # the source node it names exists.
     for line, child_definition in hand_down or []:
-        dfc.append(_hand_down_to_child(definition, child_definition, line, def_label))
+        dfc.extend(_hand_down_to_child(definition, child_definition, line, def_label))
         report.append(
             {
                 "slot": line["parentSlotId"],
