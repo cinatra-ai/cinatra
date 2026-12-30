@@ -38,6 +38,7 @@ that is not checked out fails the check.
 | a `<PaginatedTable>` element | lifecycle code |
 | a `<table>` element | lifecycle code |
 | a `<pre>` element | lifecycle code |
+| one of these four made by a call: `createElement(Table, …)`, `createElement("table")`, `React.createElement(Ui.Table)`, with `createElement` or React imported from `react` under any name | lifecycle code |
 | an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader`, by the last part of the path, except a module of `packages/sdk-extensions` (static, with or without a file ending, dynamic `import()`, `require()`, `import x = require()` or re-export; an import written as type-only is not one, see below) | lifecycle code |
 | an import of a module whose path goes through `result-renderers`, by a file outside `packages/agents/src/result-renderers/` (same forms) | lifecycle code |
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
@@ -216,8 +217,10 @@ Not read, and so not caught:
 - rows passed to a form on a screen;
 - rows or content drawn without one of the elements above (a self-made list of
   blocks, a table inside an HTML string);
-- an element under another name (an alias), or made by a `createElement` call
-  (next stage);
+- an element under another name (an alias);
+- an element made by a call in another form: `createElement` taken out of React by the file
+  (`const { createElement } = React`), handed on by another module, or with an element that a
+  condition or a variable chooses; and `document.createElement`, which makes no React element;
 - an import whose path is not written as one plain string (a joined or built
   path, or a string in parentheses);
 - content read through another module than the four named, or through a
