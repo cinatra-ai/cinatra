@@ -276,13 +276,14 @@ describe("the strict pass", () => {
 
   it.each([[null], [undefined], [7]])("refuses %s, which is no file", (value) => expect(content.sanitizeSvgToDataUri(value)).toBeNull());
 
-  it("the hint of the check carries the sentence and stays a hint", () => {
+  it("the finding of the check carries the sentence and refuses the package", () => {
     const files = { "package.json": JSON.stringify({ name: "@example-org/made-up-connector", version: "0.1.0", cinatra: { kind: "connector", logo: "./logo.svg" } }), "logo.svg": svg("<title>Salt & Pepper</title>") };
     const { findings } = checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) })));
-    const [hint] = findings.filter((f) => f.rule === "manifest.logo-not-shown");
-    expect(hint).toMatchObject({ file: "logo.svg", severity: "advisory" });
-    expect(hint.detail).toMatch(/\. The application shows one <svg> document/);
-    expect(hint.detail).toContain('Line 1: an "&" starts none of &amp;, &lt;, &gt;, &quot; and &apos;.');
+    const [finding] = findings.filter((f) => f.rule === "manifest.logo-not-shown");
+    expect(finding.file).toBe("logo.svg");
+    expect(finding.severity).toBeUndefined();
+    expect(finding.detail).toMatch(/\. The application shows one <svg> document/);
+    expect(finding.detail).toContain('Line 1: an "&" starts none of &amp;, &lt;, &gt;, &quot; and &apos;.');
   });
 
   it("the error of the generator carries the sentence", () => {
@@ -299,7 +300,7 @@ describe("the strict pass", () => {
 describe("the bytes of a file, on every road that reads them", () => {
   const PKG = { name: "@example-org/made-up-connector", version: "0.1.0", cinatra: { kind: "connector", logo: "./logo.svg" } };
   const titled = (...middle) => Buffer.concat([Buffer.from(`<svg xmlns="${SVG}"><title>a`), Buffer.from(middle), Buffer.from("b</title></svg>")]);
-  const hintOf = (findings) => findings.find((f) => f.rule === "manifest.logo-not-shown")?.detail ?? null;
+  const findingOf = (findings) => findings.find((f) => f.rule === "manifest.logo-not-shown")?.detail ?? null;
   /** What each road says of a logo with these bytes; null is a logo that is shown. */
   const roads = (bytes) => {
     const dir = mkdtempSync(join(tmpdir(), "logo-content-reader-"));
@@ -307,8 +308,8 @@ describe("the bytes of a file, on every road that reads them", () => {
       writeFileSync(join(dir, "logo.svg"), bytes);
       writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
       return {
-        list: hintOf(checkExtensionFiles([{ path: "package.json", bytes: Buffer.from(JSON.stringify(PKG)) }, { path: "logo.svg", bytes: new Uint8Array(bytes) }]).findings),
-        folder: hintOf(checkManifest(dir, PKG, builtInRules())),
+        list: findingOf(checkExtensionFiles([{ path: "package.json", bytes: Buffer.from(JSON.stringify(PKG)) }, { path: "logo.svg", bytes: new Uint8Array(bytes) }]).findings),
+        folder: findingOf(checkManifest(dir, PKG, builtInRules())),
         host: resolveDeclaredLogoInPackage(dir, "./logo.svg").error,
       };
     } finally {

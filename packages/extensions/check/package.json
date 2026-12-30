@@ -9,8 +9,11 @@
   "exports": {
     ".": "./src/index.mjs",
     "./rules": "./src/conformance-rules.mjs",
+    "./result": "./src/result.mjs",
+    "./submission": "./src/submission-rules.mjs",
     "./tarball": "./src/read-tarball.mjs",
-    "./assistant-declaration": "./src/assistant-declaration.mjs"
+    "./assistant-declaration": "./src/assistant-declaration.mjs",
+    "./version": "./src/version.mjs"
   },
   "engines": {
     "node": ">=22"

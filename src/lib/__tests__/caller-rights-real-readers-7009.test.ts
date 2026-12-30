@@ -27,6 +27,7 @@ function tables() {
     userOrgs: [{ organizationId: "studio" }],
     owned: [{ projectId: "a", ownerLevel: "user", ownerId: "bea" }],
     currentOrgs: [{ organizationId: "studio" }],
+    orgRole: [{ role: "owner" }],
     explicit: [{ project_id: "b", role: "write", principal_level: "user" }],
     coOwner: [{ project_id: "c" }],
     names: [{
@@ -50,6 +51,7 @@ function identify(sql: string): Query {
   if (text.includes("from teammember ") && text.includes("join team ")) return "teams";
   if (text.includes("from public.teammember ")) return "userTeams";
   if (text.includes("from public.member ")) return "userOrgs";
+  if (/^select role from member /.test(text)) return "orgRole";
   if (text.includes("from member ")) return "currentOrgs";
   if (text.includes("from cinatra.projects ") && text.includes("where id = any")) return "listed";
   if (text.includes("from cinatra.projects ")) return "owned";
@@ -118,7 +120,7 @@ afterEach(() => {
   expect(unexpected).toEqual([]);
 });
 
-type Rights = Pick<ActorContext, "platformRole" | "teamIds" | "projectIds" | "projectGrants"> & {
+type Rights = Pick<ActorContext, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectIds" | "projectGrants"> & {
   roles?: string[];
 };
 const grants: ProjectGrant[] = [
@@ -128,19 +130,21 @@ const grants: ProjectGrant[] = [
 ];
 const roleOnly = { platformRole: "member" } satisfies Rights;
 const projects = { projectIds: ["a", "b", "c"], projectGrants: grants };
-const teams = { teamIds: ["art"] };
+const organization = { orgRole: "org_owner" } as const;
+const teams: Pick<Rights, "teamIds" | "teamRoles"> = { teamIds: ["art"], teamRoles: { art: "member" } };
 const names = { roles: ["developer"] };
-const member = { ...roleOnly, ...teams, ...projects, ...names };
+const member = { ...roleOnly, ...organization, ...teams, ...projects, ...names };
 const admin = { ...member, platformRole: "platform_admin", roles: ["platform_admin", "developer"] } satisfies Rights;
-const noGrants = { ...roleOnly, ...teams, projectGrants: [], ...names };
+const noGrants = { ...roleOnly, ...organization, ...teams, projectGrants: [], ...names };
 
-async function checkRights(expected: Rights, frame: McpRequestContext = caller) {
+/** The request carries an administrator role, which a person's own call never takes over. */
+async function checkRights(expected: Rights, frame: McpRequestContext = { ...caller, orgRole: "org_admin" }) {
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
   await expect(mcpRequestContextStorage.run(frame, () => tools.projects_create!({
     name: "Sample", ownerLevel: "user", ownerId: caller.userId,
   }))).rejects.toBe(stopped);
   const actor = access.mock.calls[0]![1];
-  const keys = ["platformRole", "teamIds", "projectIds", "projectGrants", "roles"];
+  const keys = ["platformRole", "orgRole", "teamIds", "teamRoles", "projectIds", "projectGrants", "roles"];
   const rights = Object.fromEntries(Object.entries(actor).filter(([key]) => keys.includes(key)));
   expect(rights, "caller rights").toStrictEqual(expected);
   if (failure) expect(seen, "caller rights").toContain(failure);
@@ -186,10 +190,11 @@ it.each([
 // red-first-expect: caller rights
 it.each([
   ["some", undefined, member],
-  ["none", undefined, { ...roleOnly, ...projects, ...names }],
+  ["none", undefined, { ...roleOnly, ...organization, ...projects, ...names }],
   ["rejects", "teams", roleOnly],
   ["throws", "teams", roleOnly],
-  ["probe fails", "probe", member],
+  // Without the role column the teams are read, and no role in them is known.
+  ["probe fails", "probe", { ...roleOnly, ...organization, teamIds: teams.teamIds, ...projects, ...names }],
 ] as const)("teams %s", async (name, query, expected) => {
   if (name === "none") rows.teams = rows.userTeams = [];
   failure = query;
@@ -205,6 +210,7 @@ it.each([
   ["user organizations", "userOrgs", roleOnly],
   ["owned projects", "owned", roleOnly],
   ["current organizations", "currentOrgs", roleOnly],
+  ["organization role", "orgRole", roleOnly],
   ["explicit access", "explicit", roleOnly],
   ["co-owner", "coOwner", roleOnly],
   ["throws", "explicit", roleOnly],
@@ -218,7 +224,7 @@ it.each([
 // red-first-expect: caller rights
 it.each([
   ["some", member],
-  ["none", { ...roleOnly, ...teams, ...projects }],
+  ["none", { ...roleOnly, ...organization, ...teams, ...projects }],
   ["rejects", roleOnly],
   ["throws", roleOnly],
 ] as const)("role names %s", async (name, expected) => {
@@ -266,7 +272,9 @@ describe.each(["projects", "extensions"])("%s: the organization of a call", (gro
       actor = dispatch.mock.calls[0]![1] as unknown as Record<string, unknown>;
     }
     expect(actor.orgId).toBe(orgId ?? undefined);
-    expect(actor.orgRole).toBe(orgId ? "org_admin" : undefined);
+    // The project tools read the role that is stored for the organization of the call (cinatra#7765).
+    const orgRole = group === "projects" ? "org_owner" : "org_admin";
+    expect(actor.orgRole, "caller rights").toBe(orgId ? orgRole : undefined);
     // Every direct call read the sign-in for the role, twice where that changed the session.
     expect(getSession).toHaveBeenCalledTimes(delegatedActor ? 0 : snapshots.length);
     expect(joinDefault).toHaveBeenCalledTimes(joins ? 1 : 0);

@@ -65,7 +65,7 @@ const seed = `
   INSERT INTO cinatra.project_access VALUES ('of-the-workspace', 'read', 'workspace', '__workspace__', NULL, NULL, NULL);
   INSERT INTO cinatra.project_co_owners VALUES ('studio-co-owned', 'bea'), ('office-co-owned', 'bea');
 `;
-/** Each kind of project of an organization, with the role a person has on it through a tool. */
+/** Each kind of project of an organization, with the role a member has on it through a tool. */
 const kinds = {
   personal: "owner", "of-team": "read", "of-organization": "read",
   "shared-person": "write", "shared-team": "write", "shared-organization": "write", "co-owned": "admin",
@@ -148,7 +148,11 @@ describe.skipIf(!enabled)("the rights of a caller with two organizations", () =>
     "of-the-workspace": "read",
     [`${organization}-without-organization`]: "read",
     ...Object.fromEntries(Object.entries(kinds).map(([kind, role]) => [`${organization}-${kind}`, role])),
-    ...(organization === "office" && { "office-team-without-organization": "read" }),
+    // She administers the office and its team, so she administers their projects, as on a page.
+    ...(organization === "office" && {
+      "office-without-organization": "admin", "office-of-organization": "admin",
+      "office-of-team": "admin", "office-team-without-organization": "admin",
+    }),
   });
 
   describe.each([

@@ -19,6 +19,7 @@ import {
   upsertExternalMcpServer,
 } from "@/lib/external-mcp-registry";
 import { decideExternalMcpServerUse } from "@/lib/external-mcp-server-use";
+import { fetchExternalMcpToolNames } from "../../../packages/agents/src/external-mcp-caller";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 import { POST } from "@/app/api/external-mcp/proxy/[serverId]/route";
 
@@ -70,6 +71,15 @@ vi.mock("@/lib/fetch-with-timeout", async (original) => ({
   fetchWithTimeout: async (url: string, init: RequestInit) => {
     h.contacts.push({ url, authorization: new Headers(init.headers).get("authorization") });
     return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
+  },
+}));
+
+// What an agent is compiled with is read from the server itself. This one never lists a tool.
+vi.mock("undici", async (original) => ({
+  ...(await original<object>()),
+  fetch: async (url: string | URL, init: RequestInit) => {
+    h.contacts.push({ url: String(url), authorization: new Headers(init.headers).get("authorization") });
+    return new Response(null, { status: 404 });
   },
 }));
 
@@ -176,6 +186,13 @@ async function nameServer(idOrLabel: string, call?: Parameters<typeof buildSingl
   } finally {
     h.session = frame;
   }
+}
+
+/** The addresses and keys that were used to read the tool names an agent is compiled with. */
+async function compileFor(userId: string, organizationId: string | null) {
+  h.contacts.length = 0;
+  expect(await fetchExternalMcpToolNames({ userId, organizationId })).toEqual([]);
+  return [...new Set(h.contacts.map(({ url, authorization }) => `${url} ${authorization}`))];
 }
 
 /** The tool for a server that is contacted directly, with its key. */
@@ -348,6 +365,34 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
         ? { status: 200, contacts: [{ url: moved.serverUrl, authorization: `Bearer ${key}` }] }
         : { status: 403, contacts: [] });
     });
+
+  it.each([
+    ["contacted directly", null], ["reached through the proxy route", ["find"]],
+  ])("the tool names of an agent are read from a server only for the one who may use it: a server %s", async (_how, allowedCatalogTools) => {
+    const { server, connectionId, key } = await register(true, "organization", { allowedCatalogTools });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const contact = [`${server.serverUrl} Bearer ${key}`];
+    for (const [who, organizationId, open] of [
+      [MEMBER, OWN, true], [OUTSIDER, OTHER, false], [FORMER, OWN, false], [MEMBER, null, false], [OWNER, OTHER, false],
+    ] as const) {
+      expect(await compileFor(who, organizationId), `${who} in ${organizationId}`).toEqual(open ? contact : []);
+    }
+    h.keys.delete(connectionId);
+    expect(await compileFor(MEMBER, OWN), "without its saved key").toEqual([]);
+    h.keys.set(connectionId, key!);
+    expect(await compileFor(OWNER, OWN)).toEqual(contact);
+    await inAnotherProcess(() => upsertExternalMcpServer({ ...server, scope: "user", userId: OWNER }));
+    expect(await compileFor(OWNER, OWN), "registered for one person by now").toEqual([]);
+  });
+
+  it("the registrations are listed once for all servers of an agent, also when the kept list runs out meanwhile", async () => {
+    const servers = [await register(true, "organization"), await register(true, "organization")];
+    onTestFinished(() => servers.forEach(({ server }) => deleteExternalMcpServer(server.id)));
+    const slots = globalThis as unknown as Record<string, unknown>;
+    h.beforeKey = async () => { slots.__cinatraExternalMcpServerCache = null; };
+    expect(await compileFor(MEMBER, OWN)).toEqual(servers.map(({ server, key }) => `${server.serverUrl} Bearer ${key}`));
+    expect(slots.__cinatraExternalMcpServerCache, "listed again").toBeNull();
+  });
 
   it("binds the key to the registration that was decided", async () => {
     const { server, key } = await register(true, "organization");

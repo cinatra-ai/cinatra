@@ -114,7 +114,7 @@ function deps(over: Partial<RegenerateSegmentDeps> = {}): RegenerateSegmentDeps 
 }
 
 const RUN_ROW = { id: RUN, orgId: "org-1", sourceType: "lifecycle_repair", templateId: "tpl-1" };
-const PACKAGE = "@cinatra-ai/blog-pipeline-agent";
+const PACKAGE = "@example/letter-series-agent";
 
 async function resolve(d: RegenerateSegmentDeps, run = RUN_ROW, lifecycleConfig: unknown = LIFECYCLE) {
   return resolveRegenerateSegment({ run, lifecycleConfig, packageName: PACKAGE }, d);

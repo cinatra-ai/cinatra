@@ -56,7 +56,7 @@ if (typeof globalThis.window !== "undefined" &&
 
 const RUN_ID = "2315b02a-cda3-488c-ad1f-a634dce702b6";
 const CARD_REF = "sched-run-ref-3044";
-const PACKAGE = "@cinatra-ai/blog-idea-generator-agent";
+const PACKAGE = "@example/letter-idea-agent";
 const PROSE = "Starting the blog idea generator for you now.";
 
 /** The exact sentence the pictures caught above the pending card. */

@@ -64,6 +64,9 @@ const state = vi.hoisted(() => ({
   streamReportsErrorThenResolves: false,
   /** The provider answered (a text delta) and THEN the turn failed. */
   streamFailsAfterProviderResponded: false,
+  /** The provider's first output, and what happens just before it (cinatra#7836). */
+  firstOutput: "text" as "text" | "core tool call",
+  beforeFirstOutput: () => {},
   /**
    * Splice a personal-delta member into the resolved injected set. The
    * assistant's own ports factory wires no `resolvePersonalDelta` yet, so this
@@ -221,6 +224,10 @@ vi.mock("@cinatra-ai/llm", () => ({
       (input.onTextDelta as (d: string) => void)?.("partial");
       throw new Error("stream aborted mid-answer");
     }
+    state.beforeFirstOutput();
+    if (state.firstOutput === "core tool call") {
+      (input.onToolCall as (c: unknown) => void)?.({ id: "1", name: "change_schedule", arguments: {} });
+    }
     (input.onTextDelta as (d: string) => void)?.("Hi");
     (input.onStepEnd as (step: number) => void)?.(1);
   }),
@@ -273,6 +280,8 @@ beforeEach(() => {
   state.streamFailsAfterStepStartBeforeEgress = false;
   state.streamReportsErrorThenResolves = false;
   state.streamFailsAfterProviderResponded = false;
+  state.firstOutput = "text";
+  state.beforeFirstOutput = () => {};
   state.personalDeltaSkillId = null;
   state.dropCatalogMembers = false;
 });
@@ -554,6 +563,26 @@ describe("the record never OVERCLAIMS", () => {
       expect(record.rows.every((r) => r.outcome === "delivered")).toBe(true);
     });
   });
+
+  it.each(["text", "core tool call"] as const)(
+    "a turn that a person stops just before the provider's first output (%s) IS recorded",
+    async (firstOutput) => {
+      // The output shows that the request reached the provider with the skills,
+      // although the stop keeps it from the person.
+      const stop = new AbortController();
+      state.firstOutput = firstOutput;
+      state.beforeFirstOutput = () => stop.abort(new Error("stopped"));
+      state.deliveryResult.exposure = bundleSkillIds().map((skillId) => ({
+        skillId, deliveryMode: "openai_shell", invocationAttributable: true,
+      }));
+      const send = vi.fn();
+      await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), { ...makeArgs(send), stopSignal: stop.signal });
+      expect(send.mock.calls.filter(([event]) => event === "text" || event === "tool_call")).toEqual([]);
+      const record = onlyRecord();
+      expect(record.rows.length).toBeGreaterThan(0);
+      expect(record.rows.every((r) => r.outcome === "delivered")).toBe(true);
+    },
+  );
 
   it("a turn that returns before dispatch (dead public MCP ingress) writes NO record", async () => {
     // Delivery preparation succeeded, but the turn is refused at the
