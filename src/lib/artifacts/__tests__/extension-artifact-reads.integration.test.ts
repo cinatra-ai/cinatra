@@ -833,4 +833,41 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     const got = await extensionArtifactGet(ctx, { artifactId: "post-1", objectType: POST_TYPE });
     expect(got.objectType).toBe(POST_TYPE);
   });
+
+  it("a run of a team lists and reads only the items of this team (cinatra#7659)", async () => {
+    const reads = await import("@/lib/artifacts/extension-artifact-reads");
+    const owners = { "place-team-a": ["team", "team-a"], "place-team-b": ["team", "team-b"], "place-org": ["organization", ORG] };
+    for (const [id, [level, owner]] of Object.entries(owners)) {
+      await seedArtifact({ id, type: POST_TYPE, orgId: ORG, createdAt: "2026-08-28T10:00:00Z", text: id });
+      await admin.query(
+        `UPDATE "${q(SCHEMA)}"."objects" SET owner_level = $2, owner_id = $3, visibility = $4 WHERE id = $1`,
+        [id, level, owner, level],
+      );
+    }
+    // The person behind the run is in both teams. The limit is the one the route hands on.
+    const person = {
+      principalType: "HumanUser", principalId: PERSON, organizationId: ORG, authSource: "a2a", policyVersion: "v2",
+      platformRole: "member", orgRole: "member", teamIds: ["team-a", "team-b"], projectIds: [], projectGrants: [],
+    } as const;
+    const place = [{ tier: "team", id: "team-a" }, { tier: "organization", id: ORG }];
+    const ctx = await readCtx([{
+      packageName: POST_PKG, kind: "artifact", edgeType: "runtime",
+      versionConstraint: { kind: "semver-range", range: "^1.0.0" }, requirement: "required",
+    }]);
+    const answered = async (actor: object) => {
+      const as = { ...ctx, actor: actor as never };
+      const listed = (await reads.extensionArtifactsList(as, { limit: 50 })).artifacts.map((item) => item.artifactId);
+      const read: string[] = [];
+      for (const artifactId of Object.keys(owners)) {
+        const got = await reads.extensionArtifactGet(as, { artifactId }).catch(() => null);
+        const text = await reads.extensionArtifactContentRead(as, { artifactId }).catch(() => null);
+        expect(text === null).toBe(got === null);
+        if (got) read.push(artifactId);
+      }
+      return { listed: listed.filter((id) => id.startsWith("place-")).sort(), read };
+    };
+    expect(await answered({ ...person, oboCeiling: place })).toEqual({ listed: ["place-team-a"], read: ["place-team-a"] });
+    // The same person without the limit of a run reaches all three.
+    expect((await answered(person)).read).toEqual(Object.keys(owners));
+  });
 });
