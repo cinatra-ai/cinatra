@@ -174,7 +174,6 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
   it("commits the run and its co-owners together, through the real creation", async () => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const { createAgentRunPendingInput } = await import("../store");
-    const { mintTriggerReleaseAuthority } = await import("@/lib/org-write/agent-run-authority-mint");
     // The creation asks the agent's scope, so this one is the organization's.
     const templateId = await seedTemplate(`${tag}-owned`, OPEN);
     await c.query(`UPDATE ${templates} SET owner_level = 'organization', owner_id = $2 WHERE id = $1`, [templateId, orgId]);
@@ -192,7 +191,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
         );
         seenBeforeCommit = await runs(id);
       },
-    }, mintTriggerReleaseAuthority(orgId));
+    }, { orgId, can: () => true } as never);
     expect(seenBeforeCommit).toBe(0);
     expect(await runs(created.id)).toBe(1);
     const expected = [{ user_id: member, granted_by: owner }];
