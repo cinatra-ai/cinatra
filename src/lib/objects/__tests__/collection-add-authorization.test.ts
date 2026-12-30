@@ -64,6 +64,7 @@ const actorPrivateRow = rowOf({
 });
 
 describe("authorizeCollectionAdd — the triple condition", () => {
+  // red-first-pin: a run adds only a row inside its own place, not one it may merely read
   it("allows when all three conjuncts hold", () => {
     const scope: CollectionScope = { kind: "organization", orgId: ORG };
     const decision = authorizeCollectionAdd({

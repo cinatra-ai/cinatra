@@ -52,7 +52,7 @@ export default defineConfig({
       "src/lib/artifacts/__tests__/extension-artifact-reads.integration.test.ts",
       "src/lib/artifacts/__tests__/context-slot-file-form-7743.integration.test.ts",
       // The SQL form and the row form of the ownership rules, the reading rule of a run included.
-      "src/lib/__tests__/integration/scope-vantage-lockstep.test.ts",
+      "src/lib/__tests__/integration/scope-vantage-lockstep.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {
