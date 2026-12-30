@@ -22,7 +22,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -30,6 +30,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { loadUpgradeMatrix } from "../../../lib/upgrade-matrix.mjs";
+
+import { assertRefusal, refusalVerdict } from "./refusal-verdict.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..", "..", "..");
@@ -62,14 +64,45 @@ function assertPathEndsWithRefusal(script, [service, from, to], env = {}) {
     { ...env, UPGRADE_LEDGER_FILE: ledger, PATH: `${dir}:${process.env.PATH}` },
   );
   assert.equal(r.status, 3, `${why} must refuse: ${r.stdout}`);
-  const { status, stdout: verdict } = runNode([RESOLVE, service, from, to]);
-  assert.equal(status, 3, `${why}: the resolver refuses`);
-  assert.notEqual(verdict, "", `${why}: the resolver prints a verdict`);
+  const verdict = refusalVerdict([service, from, to]);
   const refusal = `ERROR: matrix refuses ${service}: ${from} -> ${to} (fail-closed; see verdict above). No mutation was performed.\n`;
   assert.equal(r.stdout.slice(-(verdict + refusal).length), verdict + refusal, `${why}: the refusal must be the last thing the path says`);
   assert.ok(!existsSync(calls), `${why}: a refused path must not call docker`);
   assert.ok(!existsSync(ledger), `${why}: a refusal must never touch the ledger`);
 }
+
+test("a refusal is the resolver's verdict on this hop, not an empty or unrelated line", () => {
+  const hop = ["platform-redis", "8", "99"];
+  const good = { serviceId: "platform-redis", from: "8", to: "99", supported: false, reason: "unsupported" };
+  const text = (over = {}) => `${JSON.stringify({ ...good, ...over })}\n`;
+  assertRefusal(3, text(), hop);
+  assertRefusal(3, text({ reason: "explicitly-unsupported" }), hop);
+  for (const [status, out] of [
+    [0, text()], [1, text()], [null, text()],
+    [3, ""], [3, "\n"], [3, " \t\n"], [3, "null\n"], [3, "{}\n"], [3, "[]\n"],
+    [3, "platform-redis 8 -> 99 is refused\n"],
+    [3, `note\n${text()}`], [3, `${text()}note\n`],
+    [3, text({ serviceId: "other-redis" })], [3, text({ from: "7" })], [3, text({ to: "9" })], [3, text({ to: undefined })],
+    [3, text({ supported: true })], [3, text({ supported: undefined })], [3, text({ supported: "false" })],
+    [3, text({ reason: undefined })], [3, text({ reason: "" })], [3, text({ reason: "unknown-service:platform-redis" })],
+  ]) {
+    assert.throws(() => assertRefusal(status, out, hop), assert.AssertionError, `accepted: ${status} ${JSON.stringify(out)}`);
+  }
+});
+
+test("the reading of a refusal prints the verdict when it is run, also through a symlinked checkout", () => {
+  const hop = ["platform-redis", "8", "99"];
+  const link = join(mkdtempSync(join(tmpdir(), "uf-link-")), "checkout");
+  symlinkSync(REPO_ROOT, link);
+  for (const root of [REPO_ROOT, link]) {
+    const helper = join(root, "scripts/ci/works-after/__tests__/refusal-verdict.mjs");
+    const r = runNode([helper, ...hop]);
+    assert.equal(r.status, 0, `${root}: ${r.stderr}`);
+    assert.equal(r.stdout, refusalVerdict(hop), `${root}: prints the verdict`);
+    const supported = runNode([helper, "platform-redis", "7", "8"]);
+    assert.deepEqual([supported.status, supported.stdout], [1, ""], `${root}: a supported hop is no refusal`);
+  }
+});
 
 // ── fixture candidate defaults ───────────────────────────────────────────────
 // An arm declares each candidate image as an OVERRIDABLE default:

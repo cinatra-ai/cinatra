@@ -177,9 +177,9 @@ node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >/dev/null \
 # proves little: a path that ignores the refusal ends with 3 too, over the missing
 # verdict or the missing volume. So its output has to END with the refusal: the
 # resolver's verdict for this hop, then the line that names the hop.
-rc=0; node "$RESOLVE" platform-redis 8 99 >"${WORK}/refusal.expected" || rc=$?
-[ "$rc" -eq 3 ] || fail "platform-redis 8 -> 99 (unlisted) resolved rc=${rc}, expected fail-closed 3."
-[ -s "${WORK}/refusal.expected" ] || fail "platform-redis 8 -> 99: the resolver refuses without a verdict."
+node "${WORKS_AFTER_LIB_DIR}/__tests__/refusal-verdict.mjs" platform-redis 8 99 >"${WORK}/refusal.expected" \
+  || fail "platform-redis 8 -> 99 (unlisted): the resolver has to refuse it with a verdict (reason above)."
+[ -s "${WORK}/refusal.expected" ] || fail "platform-redis 8 -> 99 (unlisted): the reading of the refusal printed no verdict."
 echo "ERROR: matrix refuses platform-redis: 8 -> 99 (fail-closed; see verdict above). No mutation was performed." >>"${WORK}/refusal.expected"
 rc=0
 UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
