@@ -110,8 +110,9 @@ export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templa
  * throws. A pick is checked against the rows of the gate's signed message, which
  * its record marks; a record without that message offered no row (the screen
  * offers only Try again there), so no pick fits it. When the record is missing
- * and the node is verified, the number of picks is checked, not the rows. A list that is too large to be shown
- * offers no rows to pick.
+ * and the node is verified, the rows are those of the surface the pause published
+ * to the run log; a pick is refused when that surface cannot be read. A list
+ * that is too large to be shown offers no rows to pick.
  *
  * `afterStop`: the resume of a stopped run, which answers whatever the run's
  * last task waits at. A task with no gate record never paused (a run stopped
@@ -152,16 +153,22 @@ export async function choiceAnswerRefusalForPause(input: {
   if (!choice) return null;
   const listed = readChoiceRows(signed?.message, choice.declaration);
   // A record that holds no list offered none, so no pick fits. Without a record (the
-  // park only logs one it could not write) the rows on the screen cannot be told here.
-  let rows = listed.state === "rows" ? listed.rows : gate === null ? undefined : [];
-  if (listed.state === "rows") {
-    // The screen's own building of the surface decides whether the list was shown.
-    const { buildA2UiChoiceSurface } = await import("@cinatra-ai/agent-ui-protocol/server");
+  // park only logs one it could not write) the published surface says what was offered.
+  let offered: Array<{ id: string; title: string }> | null = listed.state === "rows" ? listed.rows : [];
+  if (gate === null || listed.state === "rows") {
+    const { buildA2UiChoiceSurface, readPublishedChoiceRows } = await import("@cinatra-ai/agent-ui-protocol/server");
     const { a2uiGateSurfaceId } = await import("@cinatra-ai/agent-ui-protocol");
     const surfaceId = a2uiGateSurfaceId(run.id, `wayflow-${taskId}`);
-    if (buildA2UiChoiceSurface(surfaceId, { declaration: choice.declaration, rows: listed.rows }).tooLarge) rows = [];
+    if (gate === null) offered = await readPublishedChoiceRows(run.id, surfaceId).catch(() => null);
+    // The screen's own building of the surface decides whether the list was shown.
+    else if (listed.state === "rows" && buildA2UiChoiceSurface(surfaceId, { declaration: choice.declaration, rows: listed.rows }).tooLarge) offered = [];
   }
-  const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
+  const answer = { resumeText, values };
+  const refusal = choiceAnswerRefusal(choice.declaration, answer, offered ?? []);
+  // A pick that only the unread rows speak against: the choice cannot be checked here.
+  if (refusal !== null && offered === null && choiceAnswerRefusal(choice.declaration, answer) === null) {
+    return CHOICE_STEP_UNKNOWN_REFUSAL;
+  }
   if (refusal === null) return null;
   return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;
 }

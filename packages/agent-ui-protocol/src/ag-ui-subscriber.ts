@@ -113,6 +113,26 @@ export async function readLatestAgUiInterrupt(
   return null;
 }
 
+/**
+ * The rows the newest choice surface `surfaceId` of the run offers, as the run log holds them (none for a surface
+ * without a picker), or null when the log holds no data model of that surface (cinatra#7457).
+ */
+export async function readPublishedChoiceRows(
+  runId: string,
+  surfaceId: string,
+): Promise<Array<{ id: string; title: string }> | null> {
+  const events = await readRecentRunEventsReverse(runId, 300, { maxA2uiEntryBytes: A2UI_FRAME_MAX_BYTES });
+  for (const { event } of events) {
+    const { channel, ...message } = event as Record<string, unknown>;
+    if (channel !== "a2ui") continue;
+    const frame = readA2UiFrame(message, runId);
+    if (frame?.surfaceId !== surfaceId || frame.kind !== "updateDataModel") continue;
+    const rows = (frame.message as { updateDataModel: { value?: { rows?: unknown } } }).updateDataModel.value?.rows;
+    return Array.isArray(rows) ? (rows as Array<{ id: string; title: string }>) : null;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // AG-UI subscriber backed by the unified Redis Streams event log
 // (packages/a2a/src/event-log.ts). Using the durable stream avoids the race

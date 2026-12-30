@@ -33,6 +33,7 @@ export {
   subscribeToAgUiEventsWithId,
   subscribeToRunStreamWithId,
   readLatestAgUiInterrupt,
+  readPublishedChoiceRows,
   type AgUiSubscribeOptions,
   type LatestAgUiInterrupt,
   type RunStreamItem,

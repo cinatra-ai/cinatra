@@ -26,8 +26,8 @@ beforeEach(() => { h.xadd.mockClear(); h.publish.mockClear(); });
 
 const RUN = "run-b";
 const SURFACE = `${RUN}:hitl:t1`;
-// The run log entry as the publisher writes it; every text here is ASCII, so its length is its bytes.
-const entryBytes = (m: A2UiMessage) => JSON.stringify({ ...(m as object), channel: "a2ui" }).length;
+// The run log entry as the publisher writes it, in UTF-8 bytes.
+const entryBytes = (m: A2UiMessage) => Buffer.byteLength(JSON.stringify({ ...(m as object), channel: "a2ui" }));
 
 function dataFrameOfEntryBytes(n: number): A2UiMessage {
   const make = (pad: string) =>
@@ -50,6 +50,23 @@ function rowsOfEntryBytes(n: number) {
   const rowsWith = (title: string) => [{ id: "p-1", title }];
   const base = entryBytes(translateChoiceStepToA2Ui(SURFACE, { declaration, rows: rowsWith("") })[2]);
   return rowsWith("x".repeat(n - base));
+}
+
+/**
+ * Rows within the surface reader's bounds whose data model frame has a run log entry of exactly `n` UTF-8 bytes: rows
+ * of 2000 three-byte characters, then ASCII rows up to the exact size.
+ */
+function shownRowsOfEntryBytes(n: number) {
+  const rows: Array<{ id: string; title: string }> = [];
+  const bytes = () => entryBytes(translateChoiceStepToA2Ui(SURFACE, { declaration, rows })[2]);
+  while (bytes() < n - 8000) rows.push({ id: `p-${rows.length}`, title: "\u20ac".repeat(2000) });
+  for (;;) {
+    const row = { id: `p-${rows.length}`, title: "" };
+    rows.push(row);
+    const left = n - bytes();
+    row.title = "x".repeat(left <= 2000 ? left : Math.min(2000, left - 500));
+    if (left <= 2000) return rows;
+  }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -79,7 +96,7 @@ describe("cinatra#5680 — the A2UI publisher bounds a frame's bytes", () => {
   });
 
   it("a choice step whose frames are within the bound publishes its picker surface", async () => {
-    const rows = rowsOfEntryBytes(A2UI_FRAME_MAX_BYTES);
+    const rows = shownRowsOfEntryBytes(A2UI_FRAME_MAX_BYTES);
     const { messages, adapter } = choiceAdapter();
     adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows });
     await flush();

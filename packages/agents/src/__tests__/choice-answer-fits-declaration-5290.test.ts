@@ -91,12 +91,18 @@ vi.mock("@/lib/auth-session", async (orig) => ({
 vi.mock("../wayflow-run-token-carrier", () => ({ mintResumeRunTokenMetadata: vi.fn(async () => ({ token: "t" })) }));
 
 const sendTask = vi.hoisted(() => vi.fn());
+/** The run log as the pause's published choice surface leaves it. */
+const runLog = vi.hoisted(() => ({ events: [] as Array<Record<string, unknown>>, fails: false }));
 vi.mock("@cinatra-ai/a2a", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
   resolveRunIdByWayflowTaskId: vi.fn(async () => null),
   resolveLatestWayflowGateTaskId: vi.fn(async () => null),
   resolveWayflowGateNodeClaim: vi.fn(async () => null),
+  readRecentRunEventsReverse: async () => {
+    if (runLog.fails) throw new Error("the run log cannot be read");
+    return runLog.events.map((event, i) => ({ id: `${i}-0`, event })).reverse();
+  },
   rememberLatestWayflowGateTask: vi.fn(async () => undefined),
   rememberAnsweredGateSubmission: vi.fn(async () => undefined),
 }));
@@ -155,6 +161,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  runLog.events = [];
+  runLog.fails = false;
   row.status = "pending_approval";
   gate.values = { stepNumber: 2 };
   gate.node = null;
@@ -444,11 +452,67 @@ describe("a paused step that cannot be identified in a flow that declares a choi
     await expectRefused({ approved: true }, /0 picked, the step asks for at least 1/);
   });
 
-  it("with a missing record and a verified node, a pick goes on: the rows on the screen cannot be told here", async () => {
+  /** The record is missing, the node is verified, and the run log holds the surface the pause published. */
+  async function publishedWithoutRecord(rows: Array<{ id: string; title: string }> | null) {
     useStep({ selection: "one", minSelected: 1 });
     gate.absent = true;
     gate.node = "pick-quills";
+    const { buildA2UiChoiceSurface } = await import("@cinatra-ai/agent-ui-protocol/server");
+    const { a2uiGateSurfaceId } = await import("@cinatra-ai/agent-ui-protocol");
+    const { surface } = buildA2UiChoiceSurface(a2uiGateSurfaceId("run-5290", "wayflow-task-5290"), {
+      declaration: { selection: "one", minSelected: 1, question: "Which quill?", rowsFrom: "quills", emptyText: "None.", submitLabel: "Pick" },
+      rows,
+    } as never);
+    runLog.events = surface.map((message) => ({ ...message, channel: "a2ui" }));
+  }
+
+  it("with a missing record, a pick of a row the published surface offers goes on", async () => {
+    await publishedWithoutRecord([{ id: "q1", title: "Quill one" }]);
     await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id: "q1", title: "Quill one" }]));
     expect(sendTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("with a missing record, a pick of a row the published surface does not offer is refused", async () => {
+    await publishedWithoutRecord([{ id: "q1", title: "Quill one" }]);
+    await expectRefused(answer([{ id: "q9", title: "Quill nine" }]), /not one of the step's rows/);
+  });
+
+  it("with a missing record and a published failed read, no pick fits", async () => {
+    await publishedWithoutRecord(null);
+    await expectRefused(answer([{ id: "q1", title: "Quill one" }]), /not one of the step's rows/);
+  });
+
+  it.each(["holds no surface", "cannot be read"])("with a missing record and a run log that %s, a pick is refused", async (how) => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.absent = true;
+    gate.node = "pick-quills";
+    runLog.fails = how === "cannot be read";
+    await expectRefused(answer([{ id: "q1", title: "Quill one" }]), /cannot be identified, so the answer cannot be checked/);
+  });
+
+  it.each([
+    { what: "a row id of 128 characters", id: "q".repeat(128), title: "Quill", sends: 1 },
+    { what: "a row id of 129 characters", id: "q".repeat(129), title: "Quill", sends: 0 },
+    { what: "a title of 2000 characters", id: "q1", title: "Q".repeat(2000), sends: 1 },
+    { what: "a title of 2001 characters", id: "q1", title: "Q".repeat(2001), sends: 0 },
+  ])("a pick from a list with $what is sent $sends times, as the screen shows its rows", async ({ id, title, sends }) => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.rows = [{ id, title }];
+    const picked = answer([{ id, title }]);
+    if (sends === 0) await expectRefused(picked, /not one of the step's rows/);
+    else await approveReviewTaskInternal("wayflow-task-5290", "reader-a", picked);
+    expect(sendTask).toHaveBeenCalledTimes(sends);
+  });
+
+  it.each([
+    { length: 200, sends: 1 },
+    { length: 201, sends: 0 },
+  ])("a pick from a list of $length rows is sent $sends times, as the screen shows its rows", async ({ length, sends }) => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.rows = Array.from({ length }, (_, i) => ({ id: `q${i}`, title: `Quill ${i}` }));
+    const picked = answer([{ id: "q0", title: "Quill 0" }]);
+    if (sends === 0) await expectRefused(picked, /not one of the step's rows/);
+    else await approveReviewTaskInternal("wayflow-task-5290", "reader-a", picked);
+    expect(sendTask).toHaveBeenCalledTimes(sends);
   });
 });

@@ -7,6 +7,7 @@ import {
   A2UI_FRAME_MAX_BYTES,
   a2uiGateSurfaceId,
   a2uiSerialisedBytes,
+  A2UI_SURFACE_BOUNDS,
   type A2UiMessage,
 } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID, type MidRunTranslator } from "./a2ui-translator";
@@ -90,13 +91,25 @@ function isA2UiFrameAboveBound(message: A2UiMessage): boolean {
   return a2uiSerialisedBytes(JSON.stringify(a2uiLogEntry(message)), A2UI_FRAME_MAX_BYTES) > A2UI_FRAME_MAX_BYTES;
 }
 
+/** True when the number of rows, a row id or a row text is past what the surface reader shows. */
+function isListAboveReaderBounds(rows: unknown): boolean {
+  if (!Array.isArray(rows)) return false;
+  const { items, idLength, textLength } = A2UI_SURFACE_BOUNDS;
+  const longer = (value: unknown, most: number) => typeof value === "string" && value.length > most;
+  return rows.length > items || rows.some((row) => {
+    const { id, title, detail } = (row ?? {}) as Record<string, unknown>;
+    return longer(id, idLength) || longer(title, textLength) || longer(detail, textLength);
+  });
+}
+
 /**
- * The choice surface of a paused step. A list whose surface has a frame above the byte bound gives the surface of a
- * failed read, and `tooLarge` says so. The screen and the check of a pick both call this (cinatra#7457).
+ * The choice surface of a paused step. A list past the surface reader's bounds, or whose surface has a frame above the
+ * byte bound, gives the surface of a failed read, and `tooLarge` says so. The screen and the check of a pick both call
+ * this (cinatra#7457).
  */
 export function buildA2UiChoiceSurface(surfaceId: string, choice: ChoiceStepPause): { surface: A2UiMessage[]; tooLarge: boolean } {
   const surface = translateChoiceStepToA2Ui(surfaceId, choice);
-  return surface.some(isA2UiFrameAboveBound)
+  return isListAboveReaderBounds(choice.rows) || surface.some(isA2UiFrameAboveBound)
     ? { surface: translateChoiceStepToA2Ui(surfaceId, { declaration: choice.declaration, rows: null }), tooLarge: true }
     : { surface, tooLarge: false };
 }

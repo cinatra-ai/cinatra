@@ -368,7 +368,7 @@ describe("rejectReviewTask — actor-aware HITL authorization (cinatra#2485 B)",
 
 // red-first-pin: hands the session's person to the approval core
 describe("readListAgain (cinatra#7457)", () => {
-  it("hands the session's person to the approval core, which checks that person's right", async () => {
+  it("hands the session's person to the approval core", async () => {
     approveReviewTaskInternalMock.mockClear();
     const { readListAgain } = await import("../actions");
     await readListAgain("task-7457");
