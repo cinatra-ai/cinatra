@@ -5,6 +5,7 @@ import { credentials } from "./made-up-keys"
 import { signIn } from "./headers"
 import { connect, freshDatabase } from "./database"
 import * as ink from "./ink"
+import { pageAnswer } from "./page-answer"
 import type { Step } from "./steps"
 
 async function main() {
@@ -104,19 +105,13 @@ async function main() {
   return { status: response.status, body: await response.text() }
 }
 
-/** What a function of a connector's own page ends with: a value, or a move to another page. Any other error ends the run. */
+/** Calls a function of a connector's own page with a form, as the page does. */
 async function callFunction(name: string, step: Extract<Step, { function: string }>) {
   const { functions } = await import("connector-functions")
   const form = new FormData()
   for (const [field, value] of Object.entries(step.form ?? {})) form.set(field, value)
-  try {
-    const result = await (await functions[name]())(form)
-    return { status: 200, body: JSON.stringify({ result: result ?? null }) }
-  } catch (error) {
-    const digest = String((error as { digest?: unknown }).digest)
-    if (!digest.startsWith("NEXT_REDIRECT;")) throw error
-    return { status: 303, body: JSON.stringify({ redirect: digest.split(";").slice(2, -2).join(";") }) }
-  }
+  const run = await functions[name]()
+  return pageAnswer(() => run(form))
 }
 
 declare const __CONNECTOR_RUN_ID__: string

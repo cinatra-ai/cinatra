@@ -5,7 +5,8 @@
 // Each child process has a fixed clock. The recorded file lists what is not compared,
 // and random IDs, which are numbered in the order in which they first appear.
 // It doesn't record the headers of the answer, database reads, other roles or people, or two requests in one
-// process. The registration of the built-in assistants is left out.
+// process. It keeps no order between a request and a row change, or between two headers of one request, and not that
+// a page was refreshed or a cookie set. The registration of the built-in assistants is left out.
 // scripts/audit/connector-behaviour.connectors.json lists the connectors this test runs. The merge queue also runs it with
 // only the required extensions present: then it runs the listed connectors that the required lock names, and no others.
 // To rewrite the recording outside CI, set SUPABASE_DB_URL to a scratch PostgreSQL server
@@ -24,6 +25,7 @@ import { absent, compare, explain, type Rows } from "./support/connector-behavio
 import { credentials, keys, privateValues } from "./support/connector-behaviour/made-up-keys"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
 import { observedOf, unexplained } from "./support/connector-behaviour/present"
+import { pageAnswer } from "./support/connector-behaviour/page-answer"
 import { checkRaw, leaveOut, numberIds, unusedOf } from "./support/connector-behaviour/recording"
 import { answers } from "./support/connector-behaviour/outside-answers"
 import { answers as inkAnswers } from "./support/connector-behaviour/ink"
@@ -393,6 +395,93 @@ it.each([
   ['{"number":"1.0"}', "1.0"], ['{"number":"1.0"}', '{"object":1.0}'],
 ])("never takes the object %s for something else", (first, second) => {
   expect(readJson(first)).not.toEqual(readJson(second))
+})
+
+/** The answer of a page function as a run keeps it: written in the child, read and compared here. */
+const pageRun = async (run: () => unknown) => {
+  const { status, body } = await pageAnswer(run)
+  return { [name]: { status, body: readJson(body) } }
+}
+const cause = (text: string) => new Error("ink", { cause: text })
+const holes = (list: unknown[], ...at: number[]) => {
+  for (const index of at) delete list[index]
+  return list
+}
+it.each<[string, unknown, unknown]>([
+  ["a field that is undefined and none", { status: "connected", error: undefined }, { status: "connected" }],
+  ["undefined and null", undefined, null],
+  ["undefined and null in a field", { a: undefined }, { a: null }],
+  ["undefined and null in a list", [undefined], [null]],
+  ["undefined and nothing in a list", [undefined], holes([0], 0)],
+  ["undefined and its written form", undefined, { "not JSON": "undefined" }],
+  ["NaN and null", NaN, null],
+  ["NaN and Infinity", NaN, Infinity],
+  ["Infinity and -Infinity", Infinity, -Infinity],
+  ["0 and -0", 0, -0],
+  ["a number and its written form", NaN, { "not JSON": "number", text: "NaN" }],
+  ["a large integer and a number", BigInt(1), 1],
+  ["a date and its text", new Date(0), "1970-01-01T00:00:00.000Z"],
+  ["two dates", new Date(0), new Date(1)],
+  ["an invalid date and null", new Date(NaN), null],
+  ["a map and an empty object", new Map([["a", 1]]), {}],
+  ["two maps", new Map([["a", 1]]), new Map([["a", 2]])],
+  ["maps in another order", new Map([["a", 1], ["b", 1]]), new Map([["b", 1], ["a", 1]])],
+  ["a map with undefined and one with null", new Map([["a", undefined]]), new Map([["a", null]])],
+  ["a set and an empty object", new Set([1]), {}],
+  ["two sets", new Set([1]), new Set([2])],
+  ["a function in a field and none", { a() {} }, {}],
+  ["a function and null in a list", [() => 1], [null]],
+  ["a symbol in a field and none", { a: Symbol("ink") }, {}],
+  ["an error and an empty object", new Error("ink"), {}],
+  ["two errors", new Error("ink"), new Error("pen")],
+  ["an error and one of another kind", new Error("ink"), new TypeError("ink")],
+  ["an error with a cause and without", cause("a"), new Error("ink")],
+  ["errors with another cause", cause("a"), cause("b")],
+  ["an error with a field and without", Object.assign(new Error("ink"), { code: 1 }), new Error("ink")],
+  ["an object without a prototype and one with it", Object.create(null), {}],
+  ["the number 1 and the text", 1, "1"],
+])("keeps %s apart in what a page function returns", async (_, one, other) => {
+  for (const wrap of [(value: unknown) => value, (value: unknown) => ({ list: [{ value }] })]) {
+    const [first, second, again] = await Promise.all([one, other, one].map(value => pageRun(() => wrap(value))))
+    expect(compare(first, again)).toEqual([])
+    expect(compare(first, second)).not.toEqual([])
+    expect(compare(second, first)).not.toEqual([])
+  }
+})
+
+const itself: { a?: unknown } = {}
+itself.a = itself
+it.each<[string, unknown, string]>([
+  ["an object of a class of its own", new (class Ink { color = "blue" })(), "no written form"],
+  ["an address", new URL("http://ink.invalid"), "no written form"],
+  ["bytes", new Uint8Array(1), "no written form"],
+  ["a date with a field", Object.assign(new Date(0), { a: 1 }), "no written form"],
+  ["a field named by a symbol", { [Symbol("ink")]: 1 }, "hidden field: Symbol(ink)"],
+  ["a hidden field", Object.defineProperty({}, "ink", { value: 1 }), "hidden field: ink"],
+  ["a list with a named field", Object.assign([1], { ink: 1 }), "named field"],
+  ["a value that holds itself", itself, "holds itself"],
+])("ends the run for %s, which it cannot write", async (_, value, message) => {
+  await expect(pageRun(() => value)).rejects.toThrow(message)
+  await expect(pageRun(() => ({ a: [value] }))).rejects.toThrow(message)
+})
+
+it("writes plain values as they are, and the same value in two places twice", async () => {
+  const pen = { a: 1 }
+  const plain = { text: "a", yes: true, none: null, number: -1.5, list: [pen, pen, []], number2: { number: 1 }, "": {} }
+  expect(await pageAnswer(() => plain)).toEqual({ status: 200, body: JSON.stringify({ result: plain }) })
+})
+
+it("keeps where, how and with which status a page function leads on, and ends the run on any other error", async () => {
+  const leads = (digest: unknown) => () => { throw Object.assign(new Error("ink"), { digest }) }
+  const lines = async (digest: string) => compare(await pageRun(leads("NEXT_REDIRECT;push;/ink?a=1;2;307;")), await pageRun(leads(digest))).map(({ line }) => line)
+  expect(await pageRun(leads("NEXT_REDIRECT;push;/ink?a=1;2;307;"))).toEqual(
+    { [name]: { status: 303, body: { redirect: { to: "/ink?a=1;2", history: "push", status: 307 } } } })
+  expect(await lines("NEXT_REDIRECT;push;/ink?a=1;2;307;")).toEqual([])
+  expect(await lines("NEXT_REDIRECT;push;/ink?a=1;307;")).toEqual(["body: redirect: to"])
+  expect(await lines("NEXT_REDIRECT;replace;/ink?a=1;2;307;")).toEqual(["body: redirect: history"])
+  expect(await lines("NEXT_REDIRECT;push;/ink?a=1;2;308;")).toEqual(["body: redirect: status"])
+  for (const digest of [undefined, "NEXT_HTTP_ERROR_FALLBACK;404", "NEXT_REDIRECTED;push;/ink;307;"]) await expect(pageRun(leads(digest))).rejects.toThrow("ink")
+  await expect(pageRun(() => { throw null })).rejects.toBe(null)
 })
 
 it("numbers list positions from one and explains removals and changed values", () => {
