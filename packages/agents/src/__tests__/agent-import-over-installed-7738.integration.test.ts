@@ -15,6 +15,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
+import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const DB_URL = process.env.SUPABASE_DB_URL;
@@ -149,8 +150,32 @@ async function stateOf(packageName: string) {
   return { templates, versions, installs, files };
 }
 
+// What the common check says beside a refusal of one of these archives (cinatra#7018).
+const refusedCheck = {
+  state: "checked",
+  checkedAs: "agent",
+  findings: [
+    {
+      rule: "manifest.sdk-abi-range-missing",
+      severity: "warning",
+      file: "package.json",
+      message: `the agent does not state the version of the SDK it works with: cinatra.sdkAbiRange is missing, so every version takes it. Write "sdkAbiRange": "^${SDK_EXTENSIONS_ABI_VERSION.split(".")[0]}" into the cinatra block, the major version of the present SDK.`,
+    },
+    {
+      rule: "readme.section-contract",
+      severity: "error",
+      file: "README.md",
+      message:
+        'The package has no README.md at its root. Write one by the README contract: one H1, a description paragraph, an optional "## Works with" list and a "## Capabilities" list.',
+    },
+  ],
+  missingDependencies: [],
+  sdkVersion: { declared: null, host: SDK_EXTENSIONS_ABI_VERSION, admitsHost: true },
+};
+
 const refusal = (packageName: string) => ({
   error: `Import failed: "${packageName}" is already installed. Nothing was changed.`,
+  check: refusedCheck,
 });
 
 beforeAll(async () => {
@@ -235,6 +260,7 @@ describe.skipIf(!HAS_DB)("agent_import over an installed agent (real DB and stor
     expect(await agentImport(await archive(packageName, "Imported"))).toEqual({
       error:
         "Import failed: This package is archived in the installed-extensions store — restore it from the Archived tab on /configuration/extensions to relist it. Nothing was changed.",
+      check: refusedCheck,
     });
     expect(await stateOf(packageName)).toEqual(archived);
   }, 180_000);

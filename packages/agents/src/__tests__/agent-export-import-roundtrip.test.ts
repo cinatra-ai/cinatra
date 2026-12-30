@@ -507,6 +507,29 @@ describe("agent_export -> agent_import round trip", () => {
 
     expect(await runImport(exported.zipBase64 as string)).toEqual({
       error: `Import failed: "${PACKAGE_NAME}" is already installed. Nothing was changed.`,
+      check: {
+        state: "checked",
+        checkedAs: "agent",
+        findings: [
+          { rule: "manifest.missing", severity: "error", file: "package.json", message: "no cinatra manifest block." },
+          {
+            rule: "manifest.license-text-not-confirmed",
+            severity: "warning",
+            file: "LICENSE",
+            message:
+              "package.json names the license MIT. This file is not the standard text of MIT, so the check cannot confirm the license. It can when a file named LICENSE holds the unchanged text of MIT. This is a hint and refuses nothing.",
+          },
+          {
+            rule: "readme.section-contract",
+            severity: "error",
+            file: "README.md",
+            message:
+              'The package has no README.md at its root. Write one by the README contract: one H1, a description paragraph, an optional "## Works with" list and a "## Capabilities" list.',
+          },
+        ],
+        missingDependencies: [],
+        sdkVersion: { declared: null, host: SDK_EXTENSIONS_ABI_VERSION, admitsHost: true },
+      },
     });
     expect([state.createCalls, state.updateCalls, state.versionCalls]).toEqual([[], [], []]);
   });
