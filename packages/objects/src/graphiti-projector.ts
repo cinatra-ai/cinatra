@@ -420,8 +420,9 @@ function resolveClaimedRowProjection(row: CanonicalRow): ClaimedRowProjection | 
 
 /**
  * How long after a delete an entry of the row is expected at the latest: five minutes
- * for a hand-over that had read the living row before (at most two calls of two minutes
- * each, see `graphiti-client.ts`), ten for the queue of the graph. The graph states no limit for its queue, so the ten minutes
+ * for a hand-over that had read the living row before (at most two calls: the first ends
+ * within three minutes, the second sends nothing after two, see `graphiti-client.ts`),
+ * ten for the queue of the graph. The graph states no limit for its queue, so the ten minutes
  * are an assumption.
  */
 const ENTRY_WAIT = "15 minutes";

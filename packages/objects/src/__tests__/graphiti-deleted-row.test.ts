@@ -312,6 +312,12 @@ describe("after a delete, the graph holds", () => {
       removed();
     });
 
+    it("but the entry of a living row without an organization is handed over", async () => {
+      world.row.org_id = null;
+      await requireObjectsProvider().addGraphitiEpisodeForObject({ objectId: ID, orgId: null, ...composed });
+      expect(world.queued).toMatchObject([{ name: composed.name, group_id: "cinatra-default" }]);
+    });
+
     it("nothing in the lane of another organization, or of none", async () => {
       for (const orgId of [null, "org-2"]) {
         await expect(requireObjectsProvider().addGraphitiEpisodeForObject({ objectId: ID, orgId, ...composed })).rejects.toThrow("no living row");

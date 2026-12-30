@@ -137,7 +137,10 @@ function graphitiError(toolName: string, error: unknown): unknown {
   return error;
 }
 
-/** The time limit of one call with its handshake, from the first request to the end of the last answer. */
+/**
+ * After this time a call, its handshake included, sends and reads nothing more. Its caller
+ * gets the error at once, or for a cut event stream at the time limit of the client library.
+ */
 const CALL_LIMIT_MS = 120_000;
 
 async function callMcp(toolName: string, args: Record<string, unknown>): Promise<unknown> {
