@@ -736,6 +736,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
   // with the representation row. The composition pipeline:
   //   1) resolve `chatContextSource.threadId` via the tenant-safe
   //      reader (deny-by-default; null on legacy/cross-user/wrong-org);
+  //      with a `place` the messages have come with its answer already;
   //   2) compose with the upload-side metadata already in `input` AND the
   //      producer's declared `produces` (cinatra#1891 scope 3);
   //   3) run `composeAndValidateClassifierSignals` (strict-schema parse

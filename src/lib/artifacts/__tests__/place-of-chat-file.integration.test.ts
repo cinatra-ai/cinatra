@@ -473,9 +473,9 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     expect(placeAsked).not.toHaveBeenCalled();
   });
 
-  it("refuses a chat id that cannot be decoded and stores nothing", async () => {
+  it.each(["%E0%A4%A", "team%00"])("refuses %j, which is no chat id once decoded, and stores nothing", async (chatId) => {
     const before = filesInStore();
-    expect(await send("%E0%A4%A", randomUUID())).toEqual({
+    expect(await send(chatId, randomUUID())).toEqual({
       status: 400, body: { ok: false, error: "Invalid upload scope" }, files: [],
     });
     expect(filesInStore()).toEqual(before);

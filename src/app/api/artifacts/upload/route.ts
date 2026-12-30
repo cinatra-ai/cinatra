@@ -163,6 +163,8 @@ export async function POST(request: Request): Promise<Response> {
   let chatThreadId: string | undefined;
   try {
     chatThreadId = decodeURIComponent(request.headers.get("x-artifact-encoded-chat-id") ?? "") || undefined;
+    // The database takes no null character, so no chat has such an id.
+    if (chatThreadId?.includes("\0")) throw new URIError();
   } catch {
     return Response.json({ ok: false, error: "Invalid upload scope" }, { status: 400 });
   }
