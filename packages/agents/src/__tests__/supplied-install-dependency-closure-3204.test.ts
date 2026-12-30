@@ -176,9 +176,10 @@ const store = vi.hoisted(() => ({
   readInstalledAgentTemplates: vi.fn(async () => []),
 }));
 vi.mock("../store", () => store);
-// No run of the agent is unfinished, so another version of it can be replaced.
+/** The unfinished runs of the agent. */
+const runs = vi.hoisted(() => ({ unfinished: 0 }));
 vi.mock("../db", () => ({
-  db: { select: () => ({ from: () => ({ innerJoin: () => ({ where: async () => [{ count: 0 }] }) }) }) },
+  db: { select: () => ({ from: () => ({ innerJoin: () => ({ where: async () => [{ count: runs.unfinished }] }) }) }) },
 }));
 
 // THE HANDLER SET: the saga dispatches through the extension registry, so the
@@ -228,15 +229,22 @@ const TARGET = { level: "workspace", id: "org-1" } as const;
 const REPO_URL = "https://github.com/example/desk-research-agent";
 const PIN = { resolvedSha: "e".repeat(40), contentDigest: "a".repeat(64) };
 
+type Replace = { installedVersion: string; contentDigest: string };
+const INSTALLED = {
+  id: "iext-other", packageName: PACK, kind: "agent", status: "active", version: "1.1.0",
+  ownerLevel: "workspace", ownerId: "workspace", organizationId: null,
+  source: { type: "local", path: "other.tgz", contentDigest: "b".repeat(64) },
+};
+
 const ROADS = [
   {
     name: "the FILE road",
-    install: () => installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET }),
+    install: (replace?: Replace) => installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET, replace }),
   },
   {
     name: "the REPOSITORY road",
-    install: () =>
-      installSuppliedRepositoryAction({ repoUrl: REPO_URL, ref: "main", pin: PIN, accessTarget: TARGET }),
+    install: (replace?: Replace) =>
+      installSuppliedRepositoryAction({ repoUrl: REPO_URL, ref: "main", pin: PIN, accessTarget: TARGET, replace }),
   },
 ] as const;
 
@@ -245,6 +253,7 @@ beforeEach(() => {
   REGISTRY_CARRIES.clear();
   REGISTRY_KINDS.clear();
   boot.seenBySaga.length = 0;
+  runs.unfinished = 0;
   Object.assign(turns, { taken: 0, open: false, inside: [], whileWaiting: () => {} });
   fixture.packageJson = manifestText(undefined);
   road.prepareSuppliedArchiveSnapshot.mockImplementation(async () => archivePrepared() as never);
@@ -333,11 +342,7 @@ describe.each(ROADS)("criterion 24 on $name", ({ install }) => {
     fixture.packageJson = manifestText([edge(SKILL_DEP, "skill", "^1.0.0")]);
     REGISTRY_CARRIES.set(SKILL_DEP, "1.2.0");
     turns.whileWaiting = () => {
-      canonical.readInstalledExtensionsByPackageName.mockResolvedValue([{
-        id: "iext-other", packageName: PACK, kind: "agent", status: "active", version: "1.1.0",
-        ownerLevel: "workspace", ownerId: "workspace", organizationId: null,
-        source: { type: "local", path: "other.tgz", contentDigest: "b".repeat(64) },
-      }]);
+      canonical.readInstalledExtensionsByPackageName.mockResolvedValue([INSTALLED]);
     };
 
     const result = await install();
@@ -345,6 +350,27 @@ describe.each(ROADS)("criterion 24 on $name", ({ install }) => {
     expect(batch.installExtensionWithDependencies).not.toHaveBeenCalled();
     expect(road.installSuppliedCandidate).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: false, stage: "replace" });
+  });
+
+  it.each([1, 0])("replaces no agent whose run started while the dependencies were installed (%i runs)", async (started) => {
+    fixture.packageJson = manifestText([edge(SKILL_DEP, "skill", "^1.0.0")]);
+    REGISTRY_CARRIES.set(SKILL_DEP, "1.2.0");
+    canonical.readInstalledExtensionsByPackageName.mockResolvedValue([INSTALLED]);
+    batch.installExtensionWithDependencies.mockImplementationOnce(async () => {
+      runs.unfinished = started;
+    });
+
+    const result = await install({ installedVersion: "1.1.0", contentDigest: PIN.contentDigest });
+
+    expect(batch.installExtensionWithDependencies).toHaveBeenCalledTimes(1);
+    expect(turns.taken).toBe(1);
+    if (started > 0) {
+      expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/^1 run of .* would be lost/) });
+      expect(road.installSuppliedCandidate).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ ok: true, replacedVersion: "1.1.0" });
+      expect(road.installSuppliedCandidate).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("T1b refuses the upload naming a dependency the registry does not carry, and writes nothing", async () => {

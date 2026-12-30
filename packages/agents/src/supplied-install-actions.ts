@@ -663,11 +663,11 @@ async function installAtScope(
   const isSkill = candidate.kind === "skill";
 
   const installUnderLock = async (): Promise<SuppliedInstallResult> => {
-    // Decided again now that no other install can come between.
-    const now = await decide();
-    if (now.answer === "refuse") return { ok: false, error: now.error };
-    if (now.answer === "ask") return askToReplace(candidate.packageName, now.question);
-    const replaced = now.answer === "replace" ? now.row : null;
+    // Decided again now that no other install can come between, before a dependency is
+    // written.
+    const early = await decide();
+    if (early.answer === "refuse") return { ok: false, error: early.error };
+    if (early.answer === "ask") return askToReplace(candidate.packageName, early.question);
 
     // The package's declared pack dependencies, BEFORE anything of the package
     // itself is written (cinatra#3204 criterion 24): a dependency the registry
@@ -677,6 +677,12 @@ async function installAtScope(
     const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
     if (dependencyRefusal) return dependencyRefusal;
 
+    // And once more: a run of the agent can start while its dependencies are installed,
+    // because a run takes no turn. Replacing the agent would lose it.
+    const now = await decide();
+    if (now.answer === "refuse") return { ok: false, error: now.error };
+    if (now.answer === "ask") return askToReplace(candidate.packageName, now.question);
+    const replaced = now.answer === "replace" ? now.row : null;
     const replacedVersion = replaced ? (replaced.version ?? "0.0.0") : undefined;
 
     // Snapshot BEFORE the install (under the lock): a re-upload over an existing
