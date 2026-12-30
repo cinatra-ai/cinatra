@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { AttachmentResolverPorts, LlmAttachmentRef } from "@cinatra-ai/llm";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import type { WidgetPrincipal } from "../widget-principal";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 
@@ -52,8 +53,13 @@ vi.mock("@/lib/wizard-staging-store", () => ({ getAllStagedByType: () => [] }));
 vi.mock("@/lib/wizard-manifest-registry", () => ({
   getAllManifests: vi.fn(async () => []),
 }));
+/** Which branch of the runtime a turn took: each one issues a token of its own kind for its person. */
+const tokens = vi.hoisted(() => ({ chat: vi.fn(), website: vi.fn() }));
 vi.mock("@/lib/chat-mcp-actor-token", () => ({
-  issueChatMcpActorToken: vi.fn(),
+  issueChatMcpActorToken: tokens.chat,
+}));
+vi.mock("@/lib/widget-mcp-actor-token", () => ({
+  issueWidgetMcpActorToken: tokens.website,
 }));
 vi.mock("@/lib/instance-identity-store", () => ({
   readInstanceIdentity: () => null,
@@ -88,6 +94,11 @@ vi.mock("@cinatra-ai/llm", () => ({
   })),
   resolveChatExternalMcpTools: vi.fn(async () => []),
   buildLlmMcpServerToolForChat: vi.fn(async () => ({
+    type: "mcp",
+    name: "cinatra",
+    serverLabel: "cinatra",
+  })),
+  buildLlmMcpServerToolForWidget: vi.fn(async () => ({
     type: "mcp",
     name: "cinatra",
     serverLabel: "cinatra",
@@ -189,12 +200,27 @@ const inTheChat = (userId: string, teamIds: string[] = []): ActorContext =>
     orgRole: "member",
     authSource: "ui",
   }) as unknown as ActorContext;
-/** The same person as the chat window on a website sees one: no teams, no grants. */
+/** The same person as the route of the chat window on a website hands one over: no teams, no grants, and the principal. */
 const onAWebsite = (userId: string): ActorContext => ({ ...inTheChat(userId), authSource: "a2a" }) as ActorContext;
+const websitePrincipal = (userId: string): WidgetPrincipal => ({
+  kind: "public_site_widget",
+  userId,
+  orgId: ORG,
+  parentTokenJti: randomUUID(),
+  instanceId: "site-1",
+  verifiedOrigin: "https://site.example",
+  assistantHandle: "wordpress",
+  instancesConfigKey: "wordpress",
+  lifecycleRead: false,
+  platformRole: "member",
+});
 
 /** Send one message with one file, and give back what the provider can use of it. */
 async function send(actor: ActorContext, ref: LlmAttachmentRef) {
   sent.length = 0;
+  tokens.chat.mockClear();
+  tokens.website.mockClear();
+  const website = actor.authSource === "a2a";
   let providerFile: string | null = null;
   streamBehaviour = async (input) => {
     const ports = input.attachmentResolverPorts as AttachmentResolverPorts;
@@ -224,7 +250,12 @@ async function send(actor: ActorContext, ref: LlmAttachmentRef) {
     sessionOrgId: ORG,
     send: () => {},
     turnIdentity: { turnId: randomUUID(), runId: randomUUID() },
+    ...(website ? { widgetPrincipal: websitePrincipal(actor.principalId) } : {}),
   });
+  // The turn went through the branch of its own kind, for this person.
+  const [taken, other] = website ? [tokens.website, tokens.chat] : [tokens.chat, tokens.website];
+  expect(taken).toHaveBeenCalledWith(expect.objectContaining({ userId: actor.principalId, orgId: ORG }));
+  expect(other).not.toHaveBeenCalled();
   return { providerFile, uploaded: [...sent] };
 }
 const NOTHING = { providerFile: null, uploaded: [] };
@@ -283,6 +314,10 @@ describeDb("the files of a message, opened with the rights of the person of the 
 
   it("gives a person the own file in the chat window on a website", async () => {
     expect((await send(onAWebsite(PERSON), await file("own, on a website"))).uploaded).toEqual(["own, on a website"]);
+  });
+
+  it("gives nothing of a file the person may not read in the chat window on a website", async () => {
+    expect(await send(onAWebsite(COLLEAGUE), await file("private, on a website"))).toEqual(NOTHING);
   });
 
   it("gives everyone in the organization a file that is open to it", async () => {
