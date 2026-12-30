@@ -6,6 +6,8 @@
 // the image without the check, and the check stands alone. A test compares them
 // (scripts/extensions/__tests__/manifest-values.test.mjs). Change both.
 
+import { posix, win32 } from "node:path";
+
 /** Per-source ledger namespace for core migrations (#115). */
 export const CORE_MIGRATION_NAMESPACE = "core__";
 
@@ -85,14 +87,15 @@ export function migrationFileReForNamespace(namespace) {
 
 /**
  * The folder that `cinatra.migrationsDir` names, relative to the package: `{ folder }`, or
- * `{ problem }` when it is no path below the package.
+ * `{ problem }` when it is no path below the package. A path that is absolute on one system
+ * is refused on every one.
  */
 export function migrationsFolderOf(raw) {
   if (typeof raw !== "string" || raw.trim().length === 0) {
     return { problem: "cinatra.migrationsDir must be a non-empty package-relative path" };
   }
   const folder = raw.replace(/^\.\//, "");
-  if (folder.startsWith("/") || folder.split("/").some((seg) => seg === "..")) {
+  if (posix.isAbsolute(folder) || win32.isAbsolute(folder) || folder.split("/").some((seg) => seg === "..")) {
     return { problem: `unsafe migrationsDir "${raw}"` };
   }
   return { folder };

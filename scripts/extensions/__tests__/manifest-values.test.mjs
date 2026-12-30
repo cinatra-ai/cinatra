@@ -334,10 +334,14 @@ describe("the folder for migrations", () => {
     ["an empty text", [FIRST], "", "non-empty package-relative path"],
     ["white space", [FIRST], " ", "non-empty package-relative path"],
     ["a path from the root", [FIRST], `/${DIR}`, "unsafe"],
+    ["a path from the root, after ./", [FIRST], `.//${DIR}`, "unsafe"],
+    ["a path from a Windows drive", [FIRST], "C:\\cinatra\\migrations", "unsafe"],
+    ["a path from a Windows drive, with slashes", [FIRST], `C:/${DIR}`, "unsafe"],
+    ["a path from the root of a Windows drive", [FIRST], "\\cinatra\\migrations", "unsafe"],
+    ["a path from a Windows share", [FIRST], "\\\\plum\\pear\\migrations", "unsafe"],
     ["a path out of the package", [FIRST], "../migrations", "unsafe"],
     ["a path that goes up and comes back", [FIRST], `src/../${DIR}`, "unsafe"],
     ["a folder that is not there", [], DIR, "no file of the package lies in", "resolves outside"],
-    ["a folder with other capitals", [FIRST], "cinatra/Migrations", "no file of the package lies in", "resolves outside"],
     ["a file", [FIRST], "src/index.ts", "is not a directory"],
     ["the package itself", [FIRST], ".", "filename contract"],
     ["the package itself, with a slash", [FIRST], "./", "filename contract"],
@@ -359,6 +363,17 @@ describe("the folder for migrations", () => {
     const found = listed(files);
     expect(ofNew(found)).toEqual(one(FOLDER));
     expect(found.find((f) => f.rule === FOLDER).detail).toContain(says);
+  });
+
+  it("is refused with a folder in other capitals; the installation says what its file system does", async () => {
+    const files = withFolder([FIRST], "cinatra/Migrations");
+    const found = listed(files);
+    expect(ofNew(found)).toEqual(one(FOLDER));
+    expect(found.find((f) => f.rule === FOLDER).detail).toContain("no file of the package lies in");
+    const storeDir = onDisk(files);
+    const reading = preflightExtensionMigrationsFromStore({ storeDir });
+    if (existsSync(join(storeDir, "cinatra/Migrations"))) expect((await reading).files).toEqual([FIRST]);
+    else await expect(reading).rejects.toThrow("resolves outside");
   });
 
   it("passes in every form that the installation takes", async () => {
