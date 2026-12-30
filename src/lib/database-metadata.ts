@@ -59,7 +59,8 @@ export function readMetadataValueInternal<T>(key: string, fallback: T): T {
 /**
  * With `whileInstalled`, the value is written only while that package has a live
  * install record, and the record is held until the write is committed: the last
- * step of an uninstall waits for it, or it finds no record and throws.
+ * step of an uninstall waits for it, or it finds no record and throws. Both take
+ * the records in the order of their ids, so that neither waits for the other.
  */
 export function writeMetadataValueInternal(key: string, value: unknown, whileInstalled?: string) {
   ensurePostgresSchema();
@@ -86,7 +87,7 @@ function buildWriteWhileInstalledQuery(schema: string, key: string, json: string
   return {
     text: `WITH held AS (
              SELECT id FROM ${s}."installed_extension"
-              WHERE package_name = $3 AND status <> 'archived' FOR KEY SHARE
+              WHERE package_name = $3 AND status <> 'archived' ORDER BY id FOR KEY SHARE
            )
            INSERT INTO ${s}."metadata" (key, value)
            SELECT $1, $2 WHERE (SELECT count(*) FROM held) > 0

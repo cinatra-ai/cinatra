@@ -558,6 +558,34 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     expect(await settingsOf(ext)).toEqual([]);
   });
 
+  it.each(["setting", "secret"] as const)("a save of a %s takes the install records in the order of their ids, as the last step of an uninstall does", async (what) => {
+    const ext = await installed("connector");
+    const save = await statementsOfSave(ext, what);
+    // Stored first, with the higher id: without an order it would be taken first.
+    await uninstall(ext);
+    await insertRow(ext, `${ext.rowId}-b`, { organizationId: "org-b", ownerId: "org-b" });
+    await insertRow(ext);
+    const [uninstalls, saves] = [await otherServer(), await otherServer()];
+    const lock = `SELECT id FROM "${SCHEMA}".installed_extension WHERE id = $1 FOR UPDATE`;
+    await uninstalls.query("BEGIN");
+    await uninstalls.query(lock, [ext.rowId]);
+    const { rows: [{ pid }] } = await saves.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    let done = false;
+    const saving = (async () => {
+      await saves.query("BEGIN");
+      for (const { text, values } of save) await saves.query(text, values);
+      await saves.query("COMMIT");
+    })().finally(() => { done = true; });
+    const waits = async () => (await db.query("SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'", [pid])).rows.length > 0;
+    let waited = false;
+    while (!done && !(waited = await waits())) await new Promise((r) => setTimeout(r, 5));
+    const second = await outcomeOf(uninstalls.query(`${lock} NOWAIT`, [`${ext.rowId}-b`]));
+    await uninstalls.query("ROLLBACK");
+    await saving;
+    await Promise.all([uninstalls.end(), saves.end()]);
+    expect({ waited, second }).toEqual({ waited: true, second: "success" });
+  });
+
   // red-first-pin: another server saves a setting during
   // red-first-pin: another server saves a secret during
   it.each(["setting", "secret"] as const)("another server saves a %s during the last step of an uninstall: nothing is stored", async (what) => {
@@ -635,6 +663,17 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     await uninstall(ext);
     expect(await settingsOf(ext)).toEqual(["old", "old", "old"]);
     expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "archived" }]);
+  });
+
+  // red-first-pin: a force delete removes the install records of a bundled
+  it("a force delete removes the install records of a bundled extension in two organizations, and archives none", async () => {
+    const source = { type: "bundled", packageName: "@acme/bundled", version: "1.0.0" };
+    const ext = await installed("connector", { source });
+    await insertRow(ext, `${ext.rowId}-b`, { organizationId: "org-b", ownerId: "org-b", source });
+    expect(await rowsOf(ext)).toHaveLength(2);
+    const { extensionRegistry } = await import("@cinatra-ai/extensions");
+    await extensionRegistry.forceDelete("connector", refOf(ext), admin, "test");
+    expect(await rowsOf(ext)).toEqual([]);
   });
 
   // red-first-pin: agent: a force delete goes on

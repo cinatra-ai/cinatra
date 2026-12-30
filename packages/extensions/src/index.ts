@@ -245,7 +245,7 @@ export async function assertNoLockedCanonicalRow(
 //     org-admin parity ops: archive / restore-as-activate / soft-uninstall, and
 //     a platform admin's row-scoped archive/restore);
 //   - `syncCanonicalPackageGlobalTransition` is the EXPLICIT, platform-admin-
-//     ONLY, per-row-audited canonical cleanup for a package-GLOBAL destruction
+//     ONLY canonical cleanup, in one transaction, for a package-GLOBAL destruction
 //     (hard-delete uninstall / force_delete), whose handler + data-teardown
 //     delete by package name across orgs — so no sibling org row is left active
 //     pointing at a now-deleted package backing. It is NOT the retired fan-out:
@@ -596,10 +596,11 @@ async function fireArtifactClaimArchivalAllScopesForPackage(
   });
 }
 
-// PLATFORM-ADMIN-ONLY explicit per-row canonical cleanup for a package-GLOBAL
+// PLATFORM-ADMIN-ONLY explicit canonical cleanup for a package-GLOBAL
 // destruction. Reached ONLY behind an `isPlatformAdminActor` gate (org admins
-// are routed to the soft/archive path / refused before this). Transitions EVERY
-// canonical row for the package so nothing is left dangling once the package
+// are routed to the soft/archive path / refused before this). Removes EVERY
+// canonical row for the package in one transaction (an uninstall archives a
+// bundled one), so nothing is left dangling once the package
 // backing (agent template / skill package / data rows) is globally deleted.
 async function syncCanonicalPackageGlobalTransition(
   packageName: string,
@@ -2326,7 +2327,7 @@ class ExtensionRegistryImpl {
     }
     // HARD-DELETE (platform-admin-only): handler.uninstall + data-teardown are
     // package-global, so the canonical cleanup is the EXPLICIT platform-admin-
-    // only per-row bulk (not the retired fan-out).
+    // only cleanup of every row in one transaction (not the retired fan-out).
     //
     // Pre-destruction provenance parity with forceDelete (cinatra#1276): this
     // package-global hard-delete tears down the handler backing AND fires
@@ -2664,8 +2665,8 @@ class ExtensionRegistryImpl {
       // for non-artifact kinds. Inside the held install lock (package serialized).
       await fireArtifactClaimArchivalAllScopesForPackage(typeId, ref, actor);
       await handler.uninstall(ref, actor, { force: true }); // hard-delete; cascade bypassed by design
-      // Drop the canonical manifest row(s) — EXPLICIT platform-admin-only per-row
-      // cleanup (this method is platform-admin-gated above), so no sibling org
+      // Drop the canonical manifest row(s) in one transaction — EXPLICIT platform-
+      // admin-only cleanup (this method is platform-admin-gated above), so no sibling org
       // row is left active pointing at the now-deleted package backing.
       await syncCanonicalPackageGlobalTransition(ref.packageName, "force_delete");
       // Process-local deregistration of the package's in-memory register(ctx)
