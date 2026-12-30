@@ -81,6 +81,7 @@ vi.mock("@/lib/extension-install-ops", () => ({
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: h.readInstalledExtensionsByPackageName,
+  readInstalledExtensionById: async () => h.pickSingleActiveRow(),
   // #180 forward gate: an empty canonical snapshot → nothing to gate.
   listInstalledExtensions: vi.fn(async () => []),
 }));
@@ -179,7 +180,9 @@ beforeEach(() => {
     kind: "connector",
     source: null,
   };
-  h.readInstalledExtensionsByPackageName.mockResolvedValue([fixtureRow]);
+  h.readInstalledExtensionsByPackageName.mockImplementation(async (packageName: string) => [
+    Object.assign(fixtureRow, { packageName }),
+  ]);
   h.pickSingleActiveRow.mockReturnValue(fixtureRow);
   h.sourceSwitchExtension.mockImplementation(async (_id: unknown, source: unknown) => {
     fixtureRow.source = source;

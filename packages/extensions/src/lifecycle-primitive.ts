@@ -15,6 +15,11 @@
 import "server-only";
 
 import {
+  safeParseAssistantDeclaration,
+  type ResolvedAssistantDeclaration,
+} from "@cinatra-ai/sdk-extensions/assistant-declaration";
+
+import {
   _internalDeleteInstalledExtension as deleteRow,
   _internalInsertInstalledExtension as insertRow,
   _internalReanchorInstallRowAtomic as reanchorRow,
@@ -139,6 +144,8 @@ export type TransitionOpts = {
   actor: { source: string; orgId?: string; userId?: string; roles?: string[] };
   reason: string;
   closureCheck?: boolean;
+  /** For the writers of a row's source and metadata: refuse a row that is archived by the time of the write. */
+  liveOnly?: boolean;
   /**
    * `unlock` is policy-gated. Callers MUST pass `allowUnlock: true` (along
    * with a platform_admin actor) to demote a locked row back to active. Lacking
@@ -1013,7 +1020,7 @@ export async function sourceSwitchExtension(
     }
   }
   // status preserved (locked stays locked, archived stays archived).
-  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version);
+  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version, opts);
   return updated;
 }
 
@@ -1051,7 +1058,7 @@ export async function recordExtensionDependencies(
       );
     }
   }
-  return _internalUpdateInstalledExtensionMetadata(id, { dependencies });
+  return _internalUpdateInstalledExtensionMetadata(id, { dependencies }, opts);
 }
 
 /**
@@ -1085,7 +1092,7 @@ export async function recordExtensionAccessDeclaration(
       { declaration },
     );
   }
-  return _internalUpdateInstalledExtensionMetadata(id, { accessDeclaration: declaration });
+  return _internalUpdateInstalledExtensionMetadata(id, { accessDeclaration: declaration }, opts);
 }
 
 /**
@@ -1130,7 +1137,41 @@ export async function recordExtensionConnectorConnectionDeclaration(
   }
   return _internalUpdateInstalledExtensionMetadata(id, {
     connectorConnectionDeclaration: declaration === null ? null : { ...declaration },
-  });
+  }, opts);
+}
+
+/**
+ * Record what an agent package declares about the assistant it is (cinatra#1927).
+ * Called at install finalize. A metadata write: it creates no user, handle or
+ * audience, so it shows nobody.
+ */
+export async function recordExtensionAssistantDeclaration(
+  id: string,
+  declaration: ResolvedAssistantDeclaration | null,
+  opts: TransitionOpts,
+): Promise<InstalledExtension> {
+  const ext = await readInstalledExtensionById(id);
+  if (!ext) throw new LifecycleTransitionError("EXT_NOT_FOUND", "Unknown installed extension " + id);
+
+  let assistantDeclaration: ResolvedAssistantDeclaration | null = null;
+  if (declaration !== null) {
+    if (ext.kind !== "agent") {
+      throw new LifecycleTransitionError("INVALID_INPUT", "Only agents can declare an assistant");
+    }
+    // Rebuild the projection so callers cannot supply a different sidecar.
+    const parsed = safeParseAssistantDeclaration(
+      { formatVersion: declaration?.formatVersion, assistant: declaration?.block },
+      { packageName: ext.packageName },
+    );
+    if (!parsed.ok || !parsed.declaration) {
+      throw new LifecycleTransitionError(
+        "INVALID_INPUT",
+        opts.reason + ": " + (parsed.ok ? "missing assistant block" : parsed.error),
+      );
+    }
+    assistantDeclaration = parsed.declaration;
+  }
+  return _internalUpdateInstalledExtensionMetadata(id, { assistantDeclaration }, opts);
 }
 
 /**
@@ -1174,5 +1215,5 @@ export async function recordExtensionWidgetAuthTokenKeys(
   // regardless of manifest ordering — the resolver's `includes` check is
   // order-insensitive, but a stable value avoids spurious write churn.
   const normalized = Array.from(new Set(tokenKeys.map((k) => k.trim()))).sort();
-  return _internalUpdateInstalledExtensionMetadata(id, { widgetAuthTokenKeys: normalized });
+  return _internalUpdateInstalledExtensionMetadata(id, { widgetAuthTokenKeys: normalized }, opts);
 }

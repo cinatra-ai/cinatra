@@ -204,6 +204,15 @@ export type InstallPipelineDeps = {
    */
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string; digest: string | null } | null>;
   /**
+   * Choose the install's canonical row, once, before anything is acquired. Every
+   * read, write and rollback of the canonical-row deps then goes to that row by
+   * id, and a write is refused when the row was archived meanwhile. Optional
+   * (omitted → each dep looks the row up itself).
+   */
+  chooseInstallRow: (packageName: string, orgId: string | null) => Promise<void>;
+  /** Both unwind paths call this first: what follows puts the row back, archived or not. */
+  undoInstallRow: () => void;
+  /**
    * Durable-rollback-first: capture the CURRENT canonical source/provenance
    * for the (package, org) BEFORE `recordProvenance` (sourceSwitch) overwrites it. On
    * a hot-UPDATE this is the OLD install's verdaccio source — the basis for the
@@ -413,9 +422,7 @@ export type InstallPipelineDeps = {
   // The access-declaration vertical slice (cinatra#951) lives in
   // connector-access-config-host.ts: readAccessDeclaration /
   // persistAccessDeclaration / readCurrentAccessDeclaration.
-  // The assistant-declaration install-gate slice (cinatra#1874 W1) lives in
-  // assistant-declaration-host.ts: readAssistantInstallSignals (pre-finalize
-  // XOR + platform-scope gate).
+  // assistant-declaration-host.ts defines the gate, capture and persistence hooks.
 } & ConnectorAccessDeclarationInstallDeps & AssistantDeclarationInstallDeps & SkillPackagingInstallDeps & OwnershipGrantInstallHooks & WidgetAuthTokenKeysInstallDeps & ConnectorConnectionDeclarationInstallDeps;
 
 /**
@@ -427,7 +434,7 @@ export type InstallDurableRestoreFailureEvent = {
   packageName: string;
   orgId: string | null;
   /** Which durable axis failed to restore. */
-  step: "provenance" | "grant" | "ownership-grant" | "dependencies" | "journal" | "access-declaration" | "widget-auth-token-keys" | "connection-declaration";
+  step: "provenance" | "grant" | "ownership-grant" | "dependencies" | "journal" | "access-declaration" | "widget-auth-token-keys" | "connection-declaration" | "assistant-declaration";
   /** Which unwind path raised it. */
   scope: "pre-finalize" | "post-commit-rollback";
   reason: string;

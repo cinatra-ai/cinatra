@@ -8,12 +8,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type Row = Record<string, unknown>;
-const state = vi.hoisted(() => ({ row: {} as Row }));
+const state = vi.hoisted(() => ({ row: {} as Row, beneath: [] as Row[] }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
-  readInstalledExtensionsByPackageName: async () => [state.row],
+  readInstalledExtensionsByPackageName: async () => [state.row, ...state.beneath],
+  readInstalledExtensionById: async (id: string) => [state.row, ...state.beneath].find((row) => row.id === id) ?? null,
 }));
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
-  sourceSwitchExtension: async (_id: string, source: unknown, opts: { version?: string }) => {
+  sourceSwitchExtension: async (id: string, source: unknown, opts: { version?: string; liveOnly?: boolean }) => {
+    const beneath = state.beneath.find((row) => row.id === id);
+    if (beneath) return void Object.assign(beneath, { source });
+    if (opts.liveOnly && state.row.status === "archived") throw new Error("not live");
     state.row = { ...state.row, source, ...(opts.version ? { version: opts.version } : {}) };
   },
 }));
@@ -56,6 +60,7 @@ const upgrade = (deps: Awaited<ReturnType<typeof makeDefaultSuppliedInstallPipel
 
 beforeEach(() => {
   state.row = installed();
+  state.beneath = [];
 });
 
 describe("an uploaded version over an uploaded version", () => {
@@ -79,5 +84,17 @@ describe("an uploaded version over an uploaded version", () => {
       digest: prior!.activeDigest ?? null,
     });
     expect(state.row).toEqual(installed());
+  });
+
+  // The row is archived while the upload is installed; another row of the package is then its live one.
+  it("refuses the row it chose once that is archived, and leaves the other row alone", async () => {
+    const other = { ...installed(), id: "iext_2", source: { type: "bundled", packageName: PKG, version: "0.9.0" } };
+    const deps = await makeDefaultSuppliedInstallPipelineDeps();
+    await deps.chooseInstallRow?.(PKG, "org-1");
+    state.row = { ...state.row, status: "archived" };
+    state.beneath = [structuredClone(other)];
+    const written = await upgrade(deps).then(() => "written", (err: Error) => err.message);
+    expect([state.row, ...state.beneath]).toEqual([{ ...installed(), status: "archived" }, other]);
+    expect(written).toBe("not live");
   });
 });

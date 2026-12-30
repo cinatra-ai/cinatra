@@ -1,10 +1,11 @@
 import "server-only";
 
 // The CANONICAL-ROW slice of the install pipeline's default deps — every dep
-// here resolves the SINGLE active `installed_extension` row for the install's
-// exact (package, org) scope and reads or writes that row's canonical source /
-// dependency edges:
+// here reads or writes the ONE `installed_extension` row of the install's exact
+// (package, org) scope (canonical source / dependency edges):
 //
+//  - `chooseInstallRow`        — chooses that row, once, before anything else;
+//  - `undoInstallRow`          — the writes that follow are the rollback;
 //  - `recordProvenance`        — the outcome-seam provenance write (the ONLY
 //                                sanctioned writer, `sourceSwitchExtension`) +
 //                                the `current` mirror (cinatra#792);
@@ -21,6 +22,8 @@ import "server-only";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
+import type { ResolvedAssistantDeclaration } from "@/lib/assistant-declaration-host";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { connectorConnectionDeclarationOf } from "../../scripts/extensions/lib/connector-connection-fields.mjs";
 
@@ -57,6 +60,8 @@ export type WidgetAuthTokenKeysInstallDeps = {
 
 type CanonicalRowInstallDeps = Pick<
   InstallPipelineDeps,
+  | "chooseInstallRow"
+  | "undoInstallRow"
   | "recordProvenance"
   | "readActiveDigest"
   | "readCurrentSource"
@@ -68,7 +73,52 @@ type CanonicalRowInstallDeps = Pick<
   | "readCurrentWidgetAuthTokenKeys"
   | "persistConnectorConnectionDeclaration"
   | "readCurrentConnectorConnectionDeclaration"
+  | "persistAssistantDeclaration"
+  | "readCurrentAssistantDeclaration"
 >;
+
+/** The one `installed_extension` row an install reads, writes and rolls back. */
+export type InstallRow = {
+  /** Choose the row, once per install: a later lookup could answer with another one, because
+   *  archiving a marketplace row leaves the built-in row beneath it as the package's live row. */
+  choose: (packageName: string, orgId: string | null) => Promise<void>;
+  /** The chosen row as it is now, archived or not; without a choice, the single live row. */
+  read: (packageName: string, orgId: string | null) => Promise<InstalledExtension | null>;
+  /** From now on the writes put back what the row held, also when it was archived meanwhile. */
+  undo: () => void;
+  /** Whether a write must be refused when the row is archived. */
+  liveOnly: () => boolean;
+};
+
+export function makeInstallRow(boundRowId?: string): InstallRow {
+  // `undefined`: nothing chosen yet; `null`: there was no single live row to choose.
+  let rowId: string | null | undefined = boundRowId;
+  let undoing = false;
+  const lookUp = async (packageName: string, orgId: string | null) => {
+    const { readInstalledExtensionsByPackageName } = await import(
+      "@cinatra-ai/extensions/canonical-store"
+    );
+    const { pickSingleActiveRow } = await import("@/lib/extension-install-anchor");
+    return pickSingleActiveRow(await readInstalledExtensionsByPackageName(packageName), orgId);
+  };
+  return {
+    choose: async (packageName, orgId) => {
+      undoing = false;
+      if (!boundRowId) rowId = (await lookUp(packageName, orgId))?.id ?? null;
+    },
+    read: async (packageName, orgId) => {
+      if (rowId === undefined) return lookUp(packageName, orgId);
+      if (rowId === null) return null; // fail closed at the call sites, same as ambiguous scope
+      const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+      const row = await readInstalledExtensionById(rowId);
+      return row && row.packageName === packageName && (row.organizationId ?? null) === orgId ? row : null;
+    },
+    undo: () => {
+      undoing = true;
+    },
+    liveOnly: () => !undoing,
+  };
+}
 
 /**
  * Build the canonical-row deps for `makeDefaultInstallPipelineDeps`.
@@ -91,6 +141,8 @@ export function makeCanonicalRowInstallDeps(opts: {
    * — a mismatch fails closed.
    */
   boundRowId?: string;
+  /** The row of this install, when further writers share it (the supplied road). */
+  installRow?: InstallRow;
   /**
    * Whether `recordProvenance` mirrors the digest into the plain-text
    * per-PACKAGE `current` store file (default true). The side-by-side
@@ -99,26 +151,12 @@ export function makeCanonicalRowInstallDeps(opts: {
    */
   mirrorCurrentDigest?: boolean;
 }): CanonicalRowInstallDeps {
-  const resolveTarget = async (packageName: string, orgId: string | null) => {
-    if (opts.boundRowId) {
-      const { readInstalledExtensionById } = await import(
-        "@cinatra-ai/extensions/canonical-store"
-      );
-      const row = await readInstalledExtensionById(opts.boundRowId);
-      if (!row || row.packageName !== packageName || (row.organizationId ?? null) !== orgId) {
-        return null; // fail closed at the call sites, same as ambiguous scope
-      }
-      return row;
-    }
-    const { readInstalledExtensionsByPackageName } = await import(
-      "@cinatra-ai/extensions/canonical-store"
-    );
-    const { pickSingleActiveRow } = await import("@/lib/extension-install-anchor");
-    const rows = await readInstalledExtensionsByPackageName(packageName);
-    return pickSingleActiveRow(rows, orgId);
-  };
+  const installRow = opts.installRow ?? makeInstallRow(opts.boundRowId);
+  const resolveTarget = installRow.read;
 
   return {
+    chooseInstallRow: installRow.choose,
+    undoInstallRow: installRow.undo,
     recordProvenance: async (p) => {
       // The ONLY sanctioned provenance writer is sourceSwitchExtension (it
       // re-validates the source then writes via the lifecycle path). Resolve the
@@ -153,7 +191,7 @@ export function makeCanonicalRowInstallDeps(opts: {
           // time selection then falls back to the journal digest.
           ...(p.digest ? { activeDigest: p.digest } : {}),
         },
-        { actor: { source: "runtime-installer" }, reason: `runtime install provenance @ ${p.version}` },
+        { actor: { source: "runtime-installer" }, liveOnly: installRow.liveOnly(), reason: `runtime install provenance @ ${p.version}` },
       );
       // Mirror the digest into the plain-text `current` store file (cinatra#792)
       // on EVERY activeDigest write — best-effort, never a selector/trust input.
@@ -229,7 +267,7 @@ export function makeCanonicalRowInstallDeps(opts: {
         "@cinatra-ai/extensions/lifecycle-primitive"
       );
       await recordExtensionDependencies(target.id, p.dependencies, {
-        actor: { source: "runtime-installer" },
+        actor: { source: "runtime-installer" }, liveOnly: installRow.liveOnly(),
         reason: `manifest dependency edges @ install`,
       });
     },
@@ -254,7 +292,7 @@ export function makeCanonicalRowInstallDeps(opts: {
         "@cinatra-ai/extensions/lifecycle-primitive"
       );
       await recordExtensionAccessDeclaration(target.id, p.declaration, {
-        actor: { source: "runtime-installer" },
+        actor: { source: "runtime-installer" }, liveOnly: installRow.liveOnly(),
         reason: `connector access declaration @ install`,
       });
     },
@@ -275,7 +313,7 @@ export function makeCanonicalRowInstallDeps(opts: {
         "@cinatra-ai/extensions/lifecycle-primitive"
       );
       await recordExtensionWidgetAuthTokenKeys(target.id, p.tokenKeys, {
-        actor: { source: "runtime-installer" },
+        actor: { source: "runtime-installer" }, liveOnly: installRow.liveOnly(),
         reason: `widget-auth declared token keys @ install (owner ruling 2026-07-23)`,
       });
     },
@@ -285,6 +323,21 @@ export function makeCanonicalRowInstallDeps(opts: {
     readCurrentWidgetAuthTokenKeys: async (packageName, orgId) => {
       const target = await resolveTarget(packageName, orgId);
       return target?.widgetAuthTokenKeys ?? null;
+    },
+    readCurrentAssistantDeclaration: async (packageName, orgId) =>
+      (await resolveTarget(packageName, orgId))?.assistantDeclaration ?? null,
+    persistAssistantDeclaration: async (p) => {
+      const target = await resolveTarget(p.packageName, p.orgId);
+      if (!target) {
+        throw new Error(
+          `persistAssistantDeclaration: expected exactly 1 active installed_extension row for ${p.packageName} in org ${p.orgId ?? "(global)"} (0 or ambiguous owner scope) — fail closed`,
+        );
+      }
+      const { recordExtensionAssistantDeclaration } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      await recordExtensionAssistantDeclaration(target.id, p.declaration, {
+        actor: { source: "runtime-installer" }, liveOnly: installRow.liveOnly(),
+        reason: "assistant declaration at install",
+      });
     },
     // THE DECLARED CONNECTION FIELDS at the finalize seam (cinatra#5317, step 1):
     // the connector's own declaration lands on the SAME single (package, org) row
@@ -301,7 +354,7 @@ export function makeCanonicalRowInstallDeps(opts: {
         "@cinatra-ai/extensions/lifecycle-primitive"
       );
       await recordExtensionConnectorConnectionDeclaration(target.id, p.declaration, {
-        actor: { source: "runtime-installer" },
+        actor: { source: "runtime-installer" }, liveOnly: installRow.liveOnly(),
         reason: "declared connection fields @ install (cinatra#5317)",
       });
     },
@@ -464,6 +517,43 @@ export async function captureConnectorConnectionDeclaration(
         });
       } catch (err) {
         onFailure(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+}
+
+/**
+ * Keep each declaration's rollback independent so a failed restore cannot skip the other.
+ * The assistant declaration's earlier value is read from the row on every install: a retry
+ * of a broken install and the first update of a built-in package have no finalized journal,
+ * and their row can hold a declaration all the same.
+ */
+export async function captureInstallDeclarations(
+  deps: InstallPipelineDeps,
+  input: { packageName: string; orgId: string | null; storeDir: string; isUpdate: boolean },
+  declaration: ResolvedAssistantDeclaration | null,
+) {
+  const connection = await captureConnectorConnectionDeclaration(deps, input);
+  const { packageName, orgId } = input;
+  const persist = deps.persistAssistantDeclaration;
+  const prior = persist
+    ? (await deps.readCurrentAssistantDeclaration?.(packageName, orgId)) ?? null
+    : null;
+  let written = false;
+  return {
+    async persist() {
+      await connection.persist();
+      if (!persist || (declaration === null && prior === null)) return;
+      await persist({ packageName, orgId, declaration });
+      written = true;
+    },
+    async restore(report: (step: "connection-declaration" | "assistant-declaration", reason: string) => void) {
+      await connection.restore((reason) => report("connection-declaration", reason));
+      if (!written || !persist) return;
+      try {
+        await persist({ packageName, orgId, declaration: prior });
+      } catch (err) {
+        report("assistant-declaration", err instanceof Error ? err.message : String(err));
       }
     },
   };

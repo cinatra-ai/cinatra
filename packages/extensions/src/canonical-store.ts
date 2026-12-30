@@ -69,6 +69,7 @@ export const installedExtensionTable = canonicalSchema.table("installed_extensio
   // declares none and for rows written before the column. Schema DDL lives in
   // src/lib/extension-grant-schema.ts + migrations/core/core__0145.
   connectorConnectionDeclaration: jsonb("connector_connection_declaration"),
+  assistantDeclaration: jsonb("assistant_declaration"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -174,6 +175,7 @@ function rowToCanonical(
     widgetAuthTokenKeys: (row.widgetAuthTokenKeys as string[] | null) ?? null,
     connectorConnectionDeclaration:
       (row.connectorConnectionDeclaration as Record<string, unknown> | null) ?? null,
+    assistantDeclaration: (row.assistantDeclaration as InstalledExtension["assistantDeclaration"]) ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -664,19 +666,31 @@ export async function _internalUpdateInstalledExtensionStatus(
   });
 }
 
+/** The row an update by id hits; with `liveOnly` it must be live in that same statement. */
+function rowToWrite(id: string, liveOnly: boolean) {
+  return and(
+    eq(installedExtensionTable.id, id),
+    liveOnly ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
+  );
+}
+
 export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
   version?: string,
+  // As for the metadata write below: refuse a row that is no longer live.
+  { liveOnly = false }: { liveOnly?: boolean } = {},
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
       .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
-      .where(eq(installedExtensionTable.id, id))
+      .where(rowToWrite(id, liveOnly))
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
+    if (!result[0]) {
+      throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for source update`);
+    }
     return hydrateSingleRow(tx, result[0]);
   });
 }
@@ -690,7 +704,11 @@ export async function _internalUpdateInstalledExtensionMetadata(
     accessDeclaration?: InstalledExtension["accessDeclaration"];
     widgetAuthTokenKeys?: string[] | null;
     connectorConnectionDeclaration?: Record<string, unknown> | null;
+    assistantDeclaration?: InstalledExtension["assistantDeclaration"];
   },
+  // `liveOnly`: the row must be live in the statement that writes it, so a row
+  // archived after the caller read it stays as it is and the write is refused.
+  { liveOnly = false }: { liveOnly?: boolean } = {},
 ): Promise<InstalledExtension> {
   const db = await getDb();
   const setClause: Record<string, unknown> = { updatedAt: new Date() };
@@ -699,15 +717,18 @@ export async function _internalUpdateInstalledExtensionMetadata(
   if (patch.accessDeclaration !== undefined) setClause.accessDeclaration = patch.accessDeclaration;
   if (patch.widgetAuthTokenKeys !== undefined) setClause.widgetAuthTokenKeys = patch.widgetAuthTokenKeys;
   if (patch.connectorConnectionDeclaration !== undefined) setClause.connectorConnectionDeclaration = patch.connectorConnectionDeclaration;
+  if (patch.assistantDeclaration !== undefined) setClause.assistantDeclaration = patch.assistantDeclaration;
   // ONE transaction for the row patch + edge replacement + hydrated return
   // (cinatra#1040 S2): a failed edge write rolls the metadata patch back too.
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
       .set(setClause)
-      .where(eq(installedExtensionTable.id, id))
+      .where(rowToWrite(id, liveOnly))
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for metadata update`);
+    if (!result[0]) {
+      throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for metadata update`);
+    }
     // A dependencies patch REPLACES the persisted edge rows (declared order,
     // write-time resolution) — cinatra#1040 S2.
     if (patch.dependencies !== undefined) {

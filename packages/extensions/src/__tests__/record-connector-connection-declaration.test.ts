@@ -65,7 +65,7 @@ describe("recordExtensionConnectorConnectionDeclaration", () => {
     await recorder()("ext-1", declared, opts);
     expect(_internalUpdateInstalledExtensionMetadata).toHaveBeenCalledWith("ext-1", {
       connectorConnectionDeclaration: DECLARED,
-    });
+    }, opts);
     const written = _internalUpdateInstalledExtensionMetadata.mock.calls[0][1].connectorConnectionDeclaration;
     expect(written).not.toBe(declared);
   });
@@ -76,7 +76,7 @@ describe("recordExtensionConnectorConnectionDeclaration", () => {
     await recorder()("ext-1", declared, opts);
     expect(_internalUpdateInstalledExtensionMetadata).toHaveBeenCalledWith("ext-1", {
       connectorConnectionDeclaration: declared,
-    });
+    }, opts);
   });
 
   it("refuses malformed sign-in methods and writes nothing", async () => {
@@ -94,7 +94,7 @@ describe("recordExtensionConnectorConnectionDeclaration", () => {
     await recorder()("ext-1", null, opts);
     expect(_internalUpdateInstalledExtensionMetadata).toHaveBeenCalledWith("ext-1", {
       connectorConnectionDeclaration: null,
-    });
+    }, opts);
   });
 
   it("refuses a value the shared rule refuses, and writes nothing", async () => {

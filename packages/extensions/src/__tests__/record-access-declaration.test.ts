@@ -73,14 +73,14 @@ describe("recordExtensionAccessDeclaration (cinatra#951)", () => {
     await recordExtensionAccessDeclaration("ext-1", DECLARATION, opts);
     expect(_internalUpdateInstalledExtensionMetadata).toHaveBeenCalledWith("ext-1", {
       accessDeclaration: DECLARATION,
-    });
+    }, opts);
   });
 
   it("explicit null CLEARS the cache", async () => {
     await recordExtensionAccessDeclaration("ext-1", null, opts);
     expect(_internalUpdateInstalledExtensionMetadata).toHaveBeenCalledWith("ext-1", {
       accessDeclaration: null,
-    });
+    }, opts);
   });
 
   it("REFUSES a malformed declaration (INVALID_INPUT), never writing", async () => {

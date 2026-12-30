@@ -19,11 +19,20 @@
 // through this factory fails here rather than in a real install.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+import {
+  installExtensionFromRegistry,
+  makeTestInstallPipelineDeps,
+  type InstallPipelineDeps,
+} from "@/lib/extension-install-pipeline";
+import { samplePackage, sampleDeclaration } from "./sample-assistant-fixture";
+
 const BUNDLED_ROW_ID = "iext_bundled_anchor";
 const MARKETPLACE_ROW_ID = "iext_marketplace_override";
 const PKG = "@acme/two-version-connector";
 
 let rows: Array<Record<string, unknown>>;
+const recordExtensionAssistantDeclaration = vi.fn(async (..._args: unknown[]) => {});
+const recordExtensionWidgetAuthTokenKeys = vi.fn(async (..._args: unknown[]) => {});
 const sourceSwitchExtension = vi.fn(async (..._args: unknown[]) => {});
 const recordExtensionDependencies = vi.fn(async (..._args: unknown[]) => {});
 const recordExtensionAccessDeclaration = vi.fn(async (..._args: unknown[]) => {});
@@ -33,6 +42,10 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionById: async (id: string) => rows.find((r) => r.id === id) ?? null,
 }));
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
+  recordExtensionAssistantDeclaration: (...args: unknown[]) =>
+    recordExtensionAssistantDeclaration(...args),
+  recordExtensionWidgetAuthTokenKeys: (...args: unknown[]) =>
+    recordExtensionWidgetAuthTokenKeys(...args),
   sourceSwitchExtension: (...args: unknown[]) => sourceSwitchExtension(...args),
   recordExtensionDependencies: (...args: unknown[]) => recordExtensionDependencies(...args),
   recordExtensionAccessDeclaration: (...args: unknown[]) =>
@@ -88,7 +101,7 @@ const provenanceInput = {
 };
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
 });
 
 describe("the canonical-row writers resolve through source precedence", () => {
@@ -152,5 +165,104 @@ describe("the canonical-row writers resolve through source precedence", () => {
       mirrorCurrentDigest: false,
     }).recordProvenance(provenanceInput);
     expect(sourceSwitchExtension.mock.calls[0]![0]).toBe(BUNDLED_ROW_ID);
+  });
+});
+
+// A package can have a marketplace row over a built-in one. When the marketplace
+// row is archived while an update of it runs, the package's live row is the
+// built-in one, which this update never chose.
+describe("an install reads, writes and rolls back on the one row it chose", () => {
+  const agent = { packageName: samplePackage, kind: "agent" };
+  const builtIn = bundledAnchor({ ...agent, dependencies: [], assistantDeclaration: null });
+  const override = marketplaceOverride({
+    ...agent,
+    source: {
+      type: "verdaccio",
+      registryUrl: "https://registry.cinatra.ai",
+      packageName: samplePackage,
+      version: "0.1.2",
+      integrity: "sha512-old",
+      contentHash: "old-tree",
+      activeDigest: "old-digest",
+    },
+    dependencies: [{ packageName: "@example-vendor/old-skill" }],
+    accessDeclaration: null,
+    widgetAuthTokenKeys: [],
+    assistantDeclaration: sampleDeclaration,
+  });
+
+  // The points at which the marketplace row is archived, in the order of the pipeline.
+  const moments = [
+    "while the package is fetched",
+    "before the source write",
+    "before the dependencies write",
+    "before the declaration write",
+    "before the rollback of a failed finalize",
+    "before the rollback of a failed activation",
+  ] as const;
+
+  it.each(moments)("archived %s", async (moment) => {
+    rows = [structuredClone(builtIn), structuredClone(override)];
+    const at = (now: (typeof moments)[number]) => {
+      if (now === moment) rows = rows.map((row) => (row.id === MARKETPLACE_ROW_ID ? { ...row, status: "archived" } : row));
+    };
+    const write = (field: string, next?: (typeof moments)[number]) => async (...args: unknown[]) => {
+      const [id, value, opts] = args as [string, unknown, { liveOnly?: boolean }];
+      const row = rows.find((r) => r.id === id)!;
+      if (opts.liveOnly && row.status === "archived") throw new Error("not live");
+      row[field] = value;
+      if (next) at(next);
+    };
+    sourceSwitchExtension.mockImplementation(write("source", "before the dependencies write"));
+    recordExtensionDependencies.mockImplementation(write("dependencies", "before the declaration write"));
+    recordExtensionWidgetAuthTokenKeys.mockImplementation(write("widgetAuthTokenKeys"));
+    recordExtensionAssistantDeclaration.mockImplementation(write("assistantDeclaration"));
+
+    const events: unknown[] = [];
+    const pipelineDeps: InstallPipelineDeps = {
+      ...makeTestInstallPipelineDeps(),
+      ...makeCanonicalRowInstallDeps({ provenanceRegistryUrl: (url) => url }),
+      resolveIntegrity: async () => {
+        at("while the package is fetched");
+        return { integrity: "sha512-new", registryUrl: "https://registry.cinatra.ai" };
+      },
+      materialize: async () => ({
+        storeDir: "/none", digest: "new-digest", integrity: "sha512-new", contentHash: "new-tree",
+      }),
+      readInstallOp: async () => ({ installOpId: "old", phase: "finalized", digest: "old-digest" }),
+      readDependencyEdges: async () => [],
+      readAssistantInstallSignals: async () => ({ declaration: null, hasConnectorExecutor: false }),
+      recordRequestedGrant: async () => at("before the source write"),
+      finalizeInstallOp: async () => {
+        at("before the rollback of a failed finalize");
+        if (moment !== "before the rollback of a failed activation") throw new Error("finalize failed");
+      },
+      activateUpdateWithRollback: async ({ restoreDurableAnchor }) => {
+        at("before the rollback of a failed activation");
+        return { activated: false, rolledBack: true, rollbackComplete: (await restoreDurableAnchor()).complete };
+      },
+      emitOperationalEvent: (event) => events.push(event),
+    };
+    const outcome = await installExtensionFromRegistry(
+      { packageName: samplePackage, version: "0.1.3", orgId: null }, pipelineDeps,
+    ).then((result) => result.rollbackComplete, (err: Error) => err.message);
+
+    expect(rows).toEqual([builtIn, { ...override, status: "archived" }]);
+    expect(events).toEqual([]);
+    expect(outcome).toBe(
+      moment === "before the rollback of a failed activation" ? true
+        : moment === "before the rollback of a failed finalize" ? "finalize failed" : "not live",
+    );
+  });
+
+  it("refuses the write when there was no single live row to choose", async () => {
+    rows = [{ ...override, status: "archived" }];
+    const bound = makeCanonicalRowInstallDeps({ provenanceRegistryUrl: (url) => url });
+    await bound.chooseInstallRow?.(samplePackage, null);
+    rows = [structuredClone(builtIn)];
+    await expect(bound.recordProvenance({ ...provenanceInput, packageName: samplePackage })).rejects.toThrow(
+      /expected exactly 1 active installed_extension row/,
+    );
+    expect(sourceSwitchExtension).not.toHaveBeenCalled();
   });
 });

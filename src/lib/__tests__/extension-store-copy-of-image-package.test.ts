@@ -75,6 +75,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>()),
   readInstalledExtensionsByPackageName: async (name: string) =>
     (db.rows as Row[]).filter((row) => row.packageName === name),
+  readInstalledExtensionById: async (id: string) => (db.rows as Row[]).find((row) => row.id === id) ?? null,
   listInstalledExtensions: async () => db.rows,
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((name) => [name, "active"])),
 }));

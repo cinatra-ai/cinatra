@@ -1241,11 +1241,15 @@ async function rollbackNonFinalizedCanonicalRow(
 }
 
 /** Undo a supplied install's take-over of an archived row: archived again, with
- *  the source, version and dependencies it held. */
+ *  the source, version, dependencies and assistant declaration it held. */
 async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
   const { readInstalledExtensionById } = await import("./canonical-store");
-  const { recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
-    await import("./lifecycle-primitive");
+  const {
+    recordExtensionAssistantDeclaration,
+    recordExtensionDependencies,
+    sourceSwitchExtension,
+    transitionExtensionLifecycle,
+  } = await import("./lifecycle-primitive");
   const opts = {
     actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
     reason: "undo of a supplied install over an archived row",
@@ -1254,6 +1258,9 @@ async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promis
   if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
   await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
   await recordExtensionDependencies(row.id, row.dependencies, opts);
+  if (now?.assistantDeclaration || row.assistantDeclaration) {
+    await recordExtensionAssistantDeclaration(row.id, row.assistantDeclaration ?? null, opts);
+  }
 }
 
 /** The stable code a failed canonical-row compensation carries. */

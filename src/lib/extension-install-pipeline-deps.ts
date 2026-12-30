@@ -34,6 +34,7 @@ import {
   storeSlugSegments,
 } from "@/lib/extension-package-store-core";
 import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
+import type { InstallRow } from "@/lib/extension-install-canonical-row-deps";
 
 /**
  * Wire the production install-pipeline defaults (the seam writer):
@@ -58,7 +59,7 @@ import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/ext
  * to drive the REAL-integrity pipeline against the real registry. This factory
  * also exists so the DI defaults are wired + unit-testable.
  */
-export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineDeps> {
+export async function makeDefaultInstallPipelineDeps(installRow?: InstallRow): Promise<InstallPipelineDeps> {
   const { resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
   const { materializePackageToStore } = await import("@/lib/extension-package-store");
   const [{ readRequestedHostPortsFromStore }, { makeHostPortGrantInstallDeps }] = await Promise.all([import("@/lib/extension-host-port-grants"), import("@/lib/extension-host-port-grant-install-deps")]);
@@ -216,6 +217,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
     // the FINAL registry identity, NEVER the broker URL (the loader classifies
     // trust on the recorded registry URL).
     ...makeCanonicalRowInstallDeps({
+      ...(installRow ? { installRow } : {}),
       provenanceRegistryUrl: (requestUrl) => (isGatekeptInstallEnabled() ? finalRegistryUrl : requestUrl),
     }),
     applyMigrations: async (i) => {
@@ -336,6 +338,8 @@ export function makeTestInstallPipelineDeps(
 ): InstallPipelineDeps {
   const noop = async (): Promise<void> => undefined;
   const base: InstallPipelineDeps = {
+    chooseInstallRow: noop,
+    undoInstallRow: () => undefined,
     resolveIntegrity: async () => ({ integrity: "sha512-test", registryUrl: "https://registry.test" }),
     materialize: async (i) => ({
       storeDir: `/tmp/test-store/${i.packageName}/${i.version}`,
@@ -509,29 +513,20 @@ export async function isStoreDirInUse(input: StoreDirUse): Promise<boolean> {
  * the content digest, plus the store's active digest so the pipeline's
  * finalize-time cross-check has the same basis it has for a registry install.
  */
-async function makeSuppliedProvenanceWriter(): Promise<
+async function makeSuppliedProvenanceWriter(installRow: InstallRow): Promise<
   Pick<
     SuppliedInstallPipelineDeps,
     "recordSuppliedProvenance" | "readActiveDigest" | "readCurrentSource" | "recordProvenance"
   >
 > {
-  const resolveTarget = async (packageName: string, orgId: string | null) => {
-    const { readInstalledExtensionsByPackageName } = await import(
-      "@cinatra-ai/extensions/canonical-store"
-    );
-    const { pickSingleActiveRow } = await import("@/lib/extension-install-anchor");
-    const rows = await readInstalledExtensionsByPackageName(packageName);
-    return pickSingleActiveRow(rows, orgId);
-  };
-
   // The supplied row as it stood before this install (cinatra#5567). The base
   // capture knows registry sources only, so without it a failed upgrade left the
   // row on the new version while everything else went back to the old one.
-  let before: Awaited<ReturnType<typeof resolveTarget>> = null;
+  let before: Awaited<ReturnType<InstallRow["read"]>> = null;
 
   return {
     readCurrentSource: async (packageName, orgId) => {
-      before = await resolveTarget(packageName, orgId);
+      before = await installRow.read(packageName, orgId);
       const src = before?.source;
       if (!before || !src || (src.type !== "local" && src.type !== "git")) return null;
       return {
@@ -557,7 +552,7 @@ async function makeSuppliedProvenanceWriter(): Promise<
       // Exactly ONE active row must match this (package, org) scope, for the
       // same reason the registry writer insists on it: provenance must bind the
       // single row the anchor will later resolve, never an arbitrary owner's.
-      const target = await resolveTarget(p.packageName, p.orgId);
+      const target = await installRow.read(p.packageName, p.orgId);
       if (!target) {
         throw new Error(
           `recordSuppliedProvenance: expected exactly 1 active installed_extension row for ${p.packageName} in org ${p.orgId ?? "(global)"} (0 or ambiguous owner scope) — fail closed`,
@@ -600,6 +595,7 @@ async function makeSuppliedProvenanceWriter(): Promise<
             };
       await sourceSwitchExtension(target.id, source, {
         actor: { source: "runtime-installer" },
+        liveOnly: installRow.liveOnly(),
         reason: `supplied install provenance @ ${p.version}`,
         // Another version over an installed one changes the row's version too.
         version: p.version,
@@ -610,7 +606,7 @@ async function makeSuppliedProvenanceWriter(): Promise<
     // every supplied install fail the cross-check — so the supplied road brings
     // its own reader over the supplied source shapes.
     readActiveDigest: async (packageName, orgId) => {
-      const target = await resolveTarget(packageName, orgId);
+      const target = await installRow.read(packageName, orgId);
       const src = target?.source as { type?: string; activeDigest?: string } | undefined;
       if (!src || (src.type !== "local" && src.type !== "git")) return null;
       return src.activeDigest ?? null;
@@ -624,10 +620,12 @@ async function makeSuppliedProvenanceWriter(): Promise<
  */
 export async function makeDefaultSuppliedInstallPipelineDeps(): Promise<SuppliedInstallPipelineDeps> {
   const { makeDefaultInstallPipelineDeps } = await import("@/lib/extension-install-pipeline-deps");
-  const base = await makeDefaultInstallPipelineDeps();
+  const { makeInstallRow } = await import("@/lib/extension-install-canonical-row-deps");
+  const installRow = makeInstallRow();
+  const base = await makeDefaultInstallPipelineDeps(installRow);
   const { materializeSuppliedPackageToStore, computeSuppliedContentDigestForStoreDir } =
     await import("@/lib/extension-package-store");
-  const provenance = await makeSuppliedProvenanceWriter();
+  const provenance = await makeSuppliedProvenanceWriter(installRow);
 
   return {
     ...base,
