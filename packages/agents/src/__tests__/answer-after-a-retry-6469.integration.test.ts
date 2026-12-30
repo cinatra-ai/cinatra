@@ -19,12 +19,19 @@ vi.mock("../agent-run-serde", async (orig) => ({
 }));
 
 const h = vi.hoisted(() => ({
-  /** Runs once while an answer is being handled, right after it was bound to the run. */
+  /** Runs once while an answer is being handled, after it was bound to the run: where its outputs are stored, or where the
+   *  pause is told. What a pause that names no step stores is stored while the run is locked, so no retry comes in there. */
   meanwhile: null as null | (() => Promise<void>),
+  at: "outputs" as "outputs" | "notice",
   /** Runs once right after the run's failure was written, before the move returns. */
   afterFailure: null as null | (() => Promise<void>),
   /** The runs whose log was told that they failed. */
   toldFailed: [] as string[],
+  reach: async () => {
+    const step = h.meanwhile;
+    h.meanwhile = null;
+    await step?.();
+  },
 }));
 vi.mock("../run-wait-notifier", async (orig) => {
   const actual = await orig<typeof import("../run-wait-notifier")>();
@@ -42,14 +49,13 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
   ...(await orig<typeof import("@cinatra-ai/agent-ui-protocol/server")>()),
   publishAgUiEvent: vi.fn(async (runId: string, event: { type: string }) => {
     if (event.type === "RUN_ERROR") h.toldFailed.push(runId);
+    if (h.at === "notice") await h.reach();
   }),
 }));
 vi.mock("../step-snapshots", async (orig) => ({
   ...(await orig<typeof import("../step-snapshots")>()),
   persistStepSnapshots: vi.fn(async () => {
-    const step = h.meanwhile;
-    h.meanwhile = null;
-    await step?.();
+    if (h.at === "outputs") await h.reach();
   }),
 }));
 
@@ -91,11 +97,11 @@ async function startedRun(): Promise<Job> {
   return dispatch(id);
 }
 
-const taskOf = (state: string) => ({
+const taskOf = (state: string, metadata = {}) => ({
   id: `task-${randomUUID()}`,
   contextId: `context-${randomUUID()}`,
   status: { state },
-  history: [{ role: "agent", parts: [{ kind: "text", text: "The answer of the first send." }] }],
+  history: [{ role: "agent", parts: [{ kind: "text", text: "The answer of the first send." }], metadata }],
 });
 const answer = (job: Job, task: ReturnType<typeof taskOf>) =>
   execution.handleFirstDispatchTaskState({
@@ -189,14 +195,20 @@ describe.skipIf(!HAS_DB)("the answer to a first dispatch (cinatra#6469)", () => 
   });
 
   describe.each(RETRIED)("when the run %s while the answer was being handled", (_what, retry) => {
-    it.each(["input-required", "completed", "failed"])("neither moves the run nor records the end of a leg: %s", async (state) => {
+    it.each<[string, string, "outputs" | "notice", object?]>([
+      ["a pause at a step", "input-required", "outputs", { cinatra_gate_node: { node: "a_step", attestation: "" } }],
+      ["a pause that names no step", "input-required", "notice"],
+      ["completed", "completed", "outputs"],
+      ["failed", "failed", "outputs"],
+    ])("neither moves the run nor records the end of a leg: %s", async (_name, state, at, metadata) => {
       const job = await startedRun();
       let status = "";
+      h.at = at;
       h.meanwhile = async () => {
         await retry(job);
         status = (await stateOf(job.run.id)).row.status;
       };
-      await answer(job, taskOf(state));
+      await answer(job, taskOf(state, metadata));
       expect(h.meanwhile).toBeNull();
       expect((await stateOf(job.run.id)).row).toMatchObject({ status, reset_generation: 1, execution_leg_ended_at: null });
       expect(h.toldFailed).not.toContain(job.run.id);
