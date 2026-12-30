@@ -30,6 +30,7 @@ from context_subflow_injection import (
     build_context_flow_node,
     build_context_subflow,
     inject_context_subflows,
+    _validate_declared_slots,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -518,6 +519,29 @@ def test_slot_values_the_loader_refuses_7743(field, value) -> None:
 def test_a_slot_id_that_is_no_text_is_refused_7743(slot_id) -> None:
     with pytest.raises(ContextInjectionError, match="missing/empty slotId"):
         inject_context_subflows(_slim_spec([_listed_slot(slotId=slot_id)]), "t")
+
+
+@pytest.mark.parametrize("slot_id", _ENTRIES["acceptedSpellings"])
+def test_a_slot_id_the_loader_accepts_7743(slot_id) -> None:
+    _, report = inject_context_subflows(_slim_spec([_listed_slot(slotId=slot_id)]), "t")
+    assert [r["slot"] for r in report] == [slot_id]
+
+
+@pytest.mark.parametrize("slot_id", _ENTRIES["refusedSpellings"], ids=json.dumps)
+def test_a_slot_id_the_loader_refuses_7743(slot_id) -> None:
+    with pytest.raises(ContextInjectionError, match="slotId.* must be letters and digits|missing/empty slotId"):
+        inject_context_subflows(_slim_spec([_listed_slot(slotId=slot_id)]), "t")
+
+
+@pytest.mark.parametrize("ids, accepted", [(i, True) for i in _ENTRIES["acceptedIdLists"]]
+                         + [(i, False) for i in _ENTRIES["refusedIdLists"]], ids=json.dumps)
+def test_an_id_is_declared_once_7743(ids, accepted) -> None:
+    slots = [_listed_slot(slotId=i) for i in ids]
+    if accepted:
+        assert _validate_declared_slots(slots, "t") == slots
+    else:
+        with pytest.raises(ContextInjectionError, match="duplicate slotId 'voice'"):
+            _validate_declared_slots(slots, "t")
 
 
 @pytest.mark.parametrize(

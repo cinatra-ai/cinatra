@@ -809,6 +809,33 @@ export async function readStoredConnectionRecords(): Promise<Record<string, unkn
   return records as Record<string, unknown> | undefined;
 }
 
+/**
+ * Whether a connection left its registration behind: the list of the connector's records was read and does not hold it.
+ * An external MCP server never has a saved record, so its registration is never one.
+ */
+export function isLeftRegistration(
+  records: Record<string, unknown> | undefined,
+  connectorKey: string,
+  connectionId: string,
+): boolean {
+  const saved = records && Object.hasOwn(records, connectorKey) ? records[connectorKey] : undefined;
+  if (connectorKey === "externalMcp" || !Array.isArray(saved)) return false;
+  return saved.every((record: { connectionId?: unknown } | null) => {
+    const id = record?.connectionId;
+    return typeof id === "string" && id !== "" && id !== connectionId;
+  });
+}
+
+/**
+ * The rows without the registrations that were left behind, so that such a row does not stand beside a usable one.
+ * When the records cannot be read, every row stays.
+ */
+export async function rowsNotLeftBehind(rows: readonly NangoConnectionIdentity[]): Promise<NangoConnectionIdentity[]> {
+  if (rows.length < 2) return [...rows];
+  const records = await readStoredConnectionRecords().catch(() => undefined);
+  return rows.filter((row) => !isLeftRegistration(records, row.connectorKey, row.connectionId));
+}
+
 /** Required start predicate, separate from token fetching. Caller has already
  * authorized the connector PACKAGE. Discovery uses trusted human/runAs and the
  * existing grant/ceiling predicate, before any provider metadata query. */
@@ -870,7 +897,7 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
     const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
     // Only the package's OWN rows: a connection saved for another package never
     // counts, also when both declare its key (the decision below then refuses it).
-    const candidates = [...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()];
+    const candidates = await rowsNotLeftBehind([...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()]);
     const authorized: NangoConnectionIdentity[] = [];
     for (const row of candidates) {
       // Row grants, org and only:user ceilings remain load-bearing for admins.

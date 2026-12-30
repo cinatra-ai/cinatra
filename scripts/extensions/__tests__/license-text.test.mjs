@@ -141,6 +141,20 @@ const quoted = (text) => {
   return [...pairs, ["''", "''"], ["``", "''"]].map(([open, close]) => text.replace(/"([^"]*)"/g, (_, words) => open + words + close));
 };
 const ONE_LINE = (text) => text.replace(/\s+/g, " ");
+/** `text` with each condition of BSD behind the sign that `sign` gives for its place, or behind none. */
+const signed = (text, sign) => {
+  let at = 0;
+  const lines = text.replace(/^\d\. /gm, () => sign(at++));
+  expect(at).toBeGreaterThan(1);
+  return lines;
+};
+// Bullets, and numbers and letters in the forms of a list. The last form leaves out a number, as a text does that dropped a condition.
+const LIST_SIGNS = [
+  ...["*", "-", "+", "\u2022", "\u00b7", "\u25e6", "\u25aa", "\u2013", "\u2014"].map((bullet) => () => `${bullet} `),
+  (at) => `${at + 1}) `, (at) => `(${at + 1}) `, (at) => `${"abc"[at]}. `, (at) => `${"abc"[at]}) `, (at) => `(${"abc"[at]}) `, (at) => `${"ABC"[at]}. `,
+  (at) => `  ${at + 1}.  `, () => " * ", () => "*\n",
+  (at) => `${[1, 2, 4][at]}. `,
+];
 
 // Each way in which a whole file is the standard text of a license.
 const STANDARD = {
@@ -182,6 +196,10 @@ const STANDARD = {
       ["with other quotation marks, in its title too", ...quoted(whole), ...titles.flatMap((title) => (title.includes('"') ? quoted(`${title}\n${body}`) : []))],
       ["in lines of any width", ...folded(`${titles[0]} ${body}`), ...folded(body).map((lines) => `${titles[0]}\n${COPYRIGHT}\n${lines}`)],
       ["with each character that ends a line", ...withEnds(whole)],
+      ...(name === "ISC" ? [] : [
+        ["with other signs before its conditions", ...LIST_SIGNS.map((sign) => signed(whole, sign)), ...withEnds(signed(whole, () => "* "))],
+        ["without a sign before its conditions", signed(whole, () => ""), signed(body, () => "")],
+      ]),
     ]];
   })),
 };
@@ -274,9 +292,14 @@ const NOT_STANDARD = [
   ["ISC with the name of its owner in place of the author", ISC_BODY.replaceAll("THE AUTHOR", "ISC")],
   ["BSD-3-Clause without its third condition below its own title", `BSD 3-Clause License\n\n${COPYRIGHT}\n\n${BSD_2_BODY}`],
   ["BSD-3-Clause with the name of the holder in its third condition", changed(BSD_3_BODY, "the name of the copyright holder", "the name of Example Org")],
-  ["BSD-3-Clause with bullets", BSD_3_BODY.replace(/^\d\. /gm, "* ")],
+  // A sign counts only once, alone before a condition and at the beginning of its line.
+  ["BSD-3-Clause with a sign that is none of a list", ...["Not ", "No. ", "1 ", "100. ", "ab. ", "1.1. ", "# ", "> ", "x ", "*", "1.", "* * ", "* 1. ", "1. 1. "].map((sign) => signed(BSD_3_BODY, () => sign))],
+  ["BSD-3-Clause with a sign before another line", changed(BSD_3_BODY, "modification, are", "* modification, are"), changed(BSD_3_BODY, "THIS SOFTWARE IS PROVIDED", "* THIS SOFTWARE IS PROVIDED"), `* ${BSD_3_BODY}`],
+  ["BSD-3-Clause with other signs, or none, inside a line", ONE_LINE(signed(BSD_3_BODY, () => "* ")), ONE_LINE(signed(BSD_3_BODY, () => ""))],
+  ["BSD-3-Clause with bullets and one other word", changed(signed(BSD_3_BODY, () => "* "), "must retain", "need not retain")],
+  ["MIT with a bullet before its condition", changed(MIT, "The above copyright", "* The above copyright")],
   ["BSD-2-Clause with one other word", changed(BSD_2_BODY, "are permitted", "are not permitted")],
-  ["BSD-3-Clause with another third condition", changed(BSD_3_BODY, "specific prior written permission", "permission"), changed(BSD_3_BODY, "3. Neither", "4. Neither"), changed(BSD_3_BODY, "Neither the name", "The name")],
+  ["BSD-3-Clause with another third condition", changed(BSD_3_BODY, "specific prior written permission", "permission"), changed(BSD_3_BODY, "Neither the name", "The name")],
   ["BSD-3-Clause with its third condition twice", changed(BSD_3_BODY, THIRD_CONDITION, THIRD_CONDITION + THIRD_CONDITION)],
   ["BSD-3-Clause with a fourth condition", changed(BSD_3_BODY, THIRD_CONDITION, `${THIRD_CONDITION}4. ${SENTENCE}\n\n`)],
   ...Object.entries(TITLED).flatMap(([name, [titles, body]]) => {
