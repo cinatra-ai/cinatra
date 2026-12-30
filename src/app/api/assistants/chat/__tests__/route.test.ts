@@ -292,6 +292,7 @@ describe("POST /api/assistants/chat — authorization", () => {
       readChatThreadOwnershipById.mockReturnValue(theirs);
       const res = await POST(chatReq({ threadId: "th1", messages: [] }));
       expect(res.status).toBe(403);
+      expect(createAssistantThread).not.toHaveBeenCalled();
       expect(appendAssistantTurn).not.toHaveBeenCalled();
     });
 
@@ -299,6 +300,7 @@ describe("POST /api/assistants/chat — authorization", () => {
       getAssistantThread.mockReturnValue(theirs);
       const res = await POST(chatReq({ threadId: "th1", messages: [] }));
       expect(res.status).toBe(403);
+      expect(createAssistantThread).not.toHaveBeenCalled();
       expect(appendAssistantTurn).not.toHaveBeenCalled();
     });
 
@@ -314,9 +316,11 @@ describe("POST /api/assistants/chat — authorization", () => {
 
     it("still starts a turn in a chat of a team", async () => {
       readChatThreadOwnershipById.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
+      getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: null, teamId: "team-9", orgId: null });
       const res = await POST(chatReq({ threadId: "th1", messages: [] }));
       expect(res.status).toBe(200);
       await readSse(res);
+      expect(createAssistantThread).not.toHaveBeenCalled();
       expect(appendAssistantTurn).toHaveBeenCalledTimes(1);
     });
   });
