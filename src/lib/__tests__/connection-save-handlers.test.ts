@@ -73,9 +73,9 @@ it.each([["ink", INK], ["blot", INK], ["paper", PAPER]])("only the owner's handl
   expect(logged()).toEqual(packages.filter((name) => name !== owner).map((name) => notAsked(name, key, `it is declared by ${owner}`)));
 });
 
-it("a handler that core registered under a connector's name gives way to the connector's own", async () => {
+it("a handler registered earlier under a connector's name gives way to the connector's own", async () => {
   invalidateProvidersForPackage(INK);
-  register(INK, "core under a borrowed name");
+  register(INK, "borrowed name");
   register(INK);
   expect(await ask("ink")).toEqual([[PAPER, false], [CORE, false], [INK, true]]);
   expect(called).toEqual([[INK, input("ink")]]);

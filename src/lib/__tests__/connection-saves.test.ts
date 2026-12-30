@@ -136,8 +136,8 @@ const savedToday: Record<string, { providerConfigKey: string; kind: Kind; accoun
 const account = () => Object.values(savedToday).find((saved) => saved.providerConfigKey === provider)?.account;
 
 const noKey = "no-such-key";
-/** Under whose name core's own start registered a save handler, before any extension was loaded. */
-let handlersOfCore: string[];
+/** Under whose name the `@/lib/register-*` modules that the server's start imports registered a save handler. Other code of the start is not read. */
+let handlersOfRegisterModules: string[];
 /** The id of the connection that the connection service has now. */
 let connectionId = "saved-connection";
 const secretKey = "probe-secret";
@@ -256,7 +256,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     expect(modules).toContain("@/lib/register-host-connector-services");
     for (const name of modules) await import(/* @vite-ignore */ name);
     const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
-    handlersOfCore = resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY).map(({ packageName }) => packageName);
+    handlersOfRegisterModules = resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY).map(({ packageName }) => packageName);
     const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
     const loaded = await loadStaticBundleExtensions();
     expect(loaded.filter((result) => result.status === "failed")).toEqual([]);
@@ -392,8 +392,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     }
   }, 120_000);
 
-  it("asks no handler of core, and none of a package that does not declare the key", async () => {
-    expect(handlersOfCore).toEqual([]);
+  it("asks no handler of a package that does not declare the key, and the register modules of core bring none", async () => {
+    expect(handlersOfRegisterModules).toEqual([]);
     const { invalidateProvidersForPackage, registerCapabilityProvider } = await import("@/lib/extension-capabilities-registry");
     const packageName = "@made-up/second-connector";
     const asked: string[] = [];
