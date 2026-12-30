@@ -23,7 +23,6 @@ import {
   _internalUpdateInstalledExtensionStatus as updateRowStatus,
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
-  _internalUpdateAssistantDeclaration,
 } from "./canonical-store";
 import { deleteExtensionPermissions } from "./permissions-store";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
@@ -1169,7 +1168,9 @@ export async function recordExtensionAssistantDeclaration(
     }
     judged = parsed.declaration;
   }
-  await _internalUpdateAssistantDeclaration(id, activeDigest, judged);
+  await _internalUpdateInstalledExtensionMetadata(
+    id, { assistantDeclaration: judged }, { installedFiles: activeDigest },
+  );
 }
 
 /**

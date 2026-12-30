@@ -71,7 +71,7 @@ export const installedExtensionTable = canonicalSchema.table("installed_extensio
   // src/lib/extension-grant-schema.ts + migrations/core/core__0145.
   connectorConnectionDeclaration: jsonb("connector_connection_declaration"),
   // What an agent package declares about the assistant it is (cinatra#1927);
-  // written only by `_internalUpdateAssistantDeclaration` below.
+  // written as the last step of an install or update.
   assistantDeclaration: jsonb("assistant_declaration"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -685,33 +685,6 @@ export async function _internalUpdateInstalledExtensionSource(
   });
 }
 
-/**
- * Write what an agent package declares about its assistant, as the last step of its
- * install. The row must be live and hold the files with `activeDigest` in the statement
- * that writes it; otherwise nothing is written and the write is refused.
- */
-export async function _internalUpdateAssistantDeclaration(
-  id: string,
-  activeDigest: string,
-  assistantDeclaration: ResolvedAssistantDeclaration | null,
-): Promise<void> {
-  const db = await getDb();
-  const written = await db
-    .update(installedExtensionTable)
-    .set({ assistantDeclaration, updatedAt: new Date() })
-    .where(
-      and(
-        eq(installedExtensionTable.id, id),
-        inArray(installedExtensionTable.status, ["active", "locked"]),
-        sql`${installedExtensionTable.source}->>'activeDigest' = ${activeDigest}`,
-      ),
-    )
-    .returning({ id: installedExtensionTable.id });
-  if (written.length === 0) {
-    throw new Error(`installed_extension ${id} is not live with the files just installed`);
-  }
-}
-
 export async function _internalUpdateInstalledExtensionMetadata(
   id: string,
   patch: {
@@ -721,7 +694,11 @@ export async function _internalUpdateInstalledExtensionMetadata(
     accessDeclaration?: InstalledExtension["accessDeclaration"];
     widgetAuthTokenKeys?: string[] | null;
     connectorConnectionDeclaration?: Record<string, unknown> | null;
+    assistantDeclaration?: ResolvedAssistantDeclaration | null;
   },
+  // `installedFiles`: the row must be live and hold the files with this digest in the
+  // statement that writes it; otherwise nothing is written and the write is refused.
+  onlyIf?: { installedFiles: string },
 ): Promise<InstalledExtension> {
   const db = await getDb();
   const setClause: Record<string, unknown> = { updatedAt: new Date() };
@@ -730,15 +707,26 @@ export async function _internalUpdateInstalledExtensionMetadata(
   if (patch.accessDeclaration !== undefined) setClause.accessDeclaration = patch.accessDeclaration;
   if (patch.widgetAuthTokenKeys !== undefined) setClause.widgetAuthTokenKeys = patch.widgetAuthTokenKeys;
   if (patch.connectorConnectionDeclaration !== undefined) setClause.connectorConnectionDeclaration = patch.connectorConnectionDeclaration;
+  if (patch.assistantDeclaration !== undefined) setClause.assistantDeclaration = patch.assistantDeclaration;
   // ONE transaction for the row patch + edge replacement + hydrated return
   // (cinatra#1040 S2): a failed edge write rolls the metadata patch back too.
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
       .set(setClause)
-      .where(eq(installedExtensionTable.id, id))
+      .where(
+        and(
+          eq(installedExtensionTable.id, id),
+          onlyIf ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
+          onlyIf ? sql`${installedExtensionTable.source}->>'activeDigest' = ${onlyIf.installedFiles}` : undefined,
+        ),
+      )
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for metadata update`);
+    if (!result[0]) {
+      throw new Error(
+        `installed_extension ${id} ${onlyIf ? "is not live with the files just installed" : "not found for metadata update"}`,
+      );
+    }
     // A dependencies patch REPLACES the persisted edge rows (declared order,
     // write-time resolution) — cinatra#1040 S2.
     if (patch.dependencies !== undefined) {

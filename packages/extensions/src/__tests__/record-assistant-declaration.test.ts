@@ -24,7 +24,7 @@ vi.mock("server-only", () => ({}));
 const { read, write } = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
 vi.mock("../canonical-store", () => ({
   readInstalledExtensionById: read,
-  _internalUpdateAssistantDeclaration: write,
+  _internalUpdateInstalledExtensionMetadata: write,
 }));
 
 const opts = { actor: { source: "test" }, reason: "test" };
@@ -34,6 +34,7 @@ describe("recordExtensionAssistantDeclaration", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     read.mockResolvedValue(row);
+    write.mockResolvedValue(row);
   });
 
   it("writes what the shared parser makes of the block, for the files just installed", async () => {
@@ -42,12 +43,16 @@ describe("recordExtensionAssistantDeclaration", () => {
       assistantConfig: { ...declaration.assistantConfig, persona: "Different" },
     };
     await record(row.id, { activeDigest: "files", declaration: altered }, opts);
-    expect(write.mock.calls).toEqual([[row.id, "files", declaration]]);
+    expect(write.mock.calls).toEqual([
+      [row.id, { assistantDeclaration: declaration }, { installedFiles: "files" }],
+    ]);
   });
 
   it("clears the declaration", async () => {
     await record(row.id, { activeDigest: "files", declaration: null }, opts);
-    expect(write.mock.calls).toEqual([[row.id, "files", null]]);
+    expect(write.mock.calls).toEqual([
+      [row.id, { assistantDeclaration: null }, { installedFiles: "files" }],
+    ]);
   });
 
   it.each([
