@@ -103,6 +103,17 @@ export function isSdkAbiRangeAdmitted(hostAbi, range) {
  */
 export const CTX_NON_PORT_KEYS = new Set(["abiVersion", "packageName"]);
 
+/** The rules over the text of a package's source files; their names stand here, beside their day. */
+export const SOURCE_RULES = Object.freeze({
+  coreInternal: "imports.core-internal",
+  deepDist: "imports.deep-dist",
+  undeclaredSdkSubpath: "imports.undeclared-sdk-subpath",
+  nonSdkFirstParty: "imports.non-sdk-first-party",
+  undocumentedPort: "ctx-ports.undocumented-access",
+  fileSystem: "fs-ban.direct-filesystem-access",
+  processEnv: "env-ban.direct-process-env-access",
+});
+
 /** The host capability that hands a connector the objects provider (cinatra#4529). */
 export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
 
@@ -3856,11 +3867,6 @@ export const SOURCE_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", "
 export function candidateFile(tree, relNoExt) {
   const candidates = [relNoExt, ...SOURCE_EXTENSIONS.map((ext) => `${relNoExt}${ext}`), ...SOURCE_EXTENSIONS.map((ext) => `${relNoExt}/index${ext}`)];
   return candidates.find((c) => tree.isFile(c)) ?? null;
-}
-
-/** True for a file; a folder of that name is none (reading it would end the whole check). */
-export function isFileAt(tree, rel) {
-  return tree.isFile(rel);
 }
 
 // The published-package scope: package.json's own `files` allowlist (npm's
