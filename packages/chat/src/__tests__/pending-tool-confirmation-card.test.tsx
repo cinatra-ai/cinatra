@@ -145,6 +145,7 @@ describe("PendingToolConfirmationCards", () => {
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
   });
 
+  // red-first-expect: Unable to find an element with the text: Outcome unknown
   it("renders a failed call whose outcome is unknown, and one that did not start as not executed (cinatra#6324)", async () => {
     const over = { status: "failed", confirmToken: null, rejectToken: null };
     listPendingToolConfirmations.mockResolvedValue({
