@@ -108,7 +108,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     annotations: { title: "Write a personal skill from prompts", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_installed_upsert": {
-    description: "Update the content of an existing installed system skill (e.g. '@cinatra-ai/agent-builder:agent-builder-compiler-agentic'). Only updates skills that already exist in the catalog — use this to sync a SKILL.md change from disk into the running server without a restart.",
+    description: "Change the text of an existing skill (e.g. '@acme/writing:house-style'). Only a skill that is already in the catalog can be changed. A skill that a person wrote is changed as it is. A skill that came with an extension is changed only when the extension is from the vendor of this instance: its package, access and other files stay, and the next start replaces the change. To keep such a change, change the skill in the extension itself. A skill of an extension from another vendor is not changed; to change it, create your own extension from it.",
     inputSchema: upsertInstalledSkillSchema,
     annotations: { title: "Update an installed skill", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },

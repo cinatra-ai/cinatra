@@ -32,6 +32,7 @@ import {
   readRawMetadataStringFromDatabase,
   compareAndSwapMetadataValueFromDatabase,
 } from "@/lib/database";
+import { SKILL_CATALOG_MOVED } from "@/lib/database-metadata";
 // Cache lives in a SEPARATE module so vi.mock can spy on the call without
 // same-module mocking unreliability.
 import {
@@ -391,6 +392,29 @@ export function readInstanceIdentity(): InstanceIdentity | null {
  */
 function readInstanceIdentityUncached(): InstanceIdentity | null {
   return normalizeInstanceIdentityRow(readInstanceIdentityRowFromDatabase());
+}
+
+/**
+ * The namespace of this instance, for a write that depends on it, or null when
+ * none is stored. `unchanged` goes into the transaction of that write: it holds
+ * the stored namespace and stops the write when it is another one by then. It
+ * fails as a moved catalog does, so the caller decides again from the start.
+ */
+export function readInstanceNamespaceForWrite(): {
+  namespace: string | null;
+  unchanged: { text: string; values: unknown[] };
+} {
+  const namespace = readInstanceIdentityUncached()?.instanceNamespace ?? null;
+  return {
+    namespace,
+    unchanged: {
+      text:
+        `SELECT CASE WHEN (SELECT COALESCE(value::jsonb->>'instanceNamespace', value::jsonb->>'vendorName') ` +
+        `FROM ${quotePostgresIdentifier(postgresSchema)}."metadata" WHERE key = $1 FOR SHARE) IS NOT DISTINCT FROM $2 ` +
+        `THEN 1 ELSE current_setting('${SKILL_CATALOG_MOVED}')::int END AS instance_namespace_guard`,
+      values: [METADATA_KEY, namespace],
+    },
+  };
 }
 
 /**

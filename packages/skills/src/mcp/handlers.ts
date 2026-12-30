@@ -9,7 +9,6 @@ import {
   listCustomSkills,
   getCustomSkillById,
   upsertCustomSkill,
-  upsertSkill,
   deleteCustomSkill,
   listCustomSkillsForAgent,
   resolveEffectiveSkillAccessPolicy,
@@ -18,7 +17,16 @@ import {
 // snapshot read; the install/uninstall handlers trigger the EXPLICIT rebuild.
 // A read tool passes `{ snapshot: true }` to every registry and assignment read
 // it makes, so it writes no row and queues no job (cinatra#6471).
-import { readSkillsCatalogSnapshot, rebuildSkillsCatalog } from "../skill-packages";
+import {
+  editSkillText,
+  readSkillCatalogUnmovedGuard,
+  readSkillsCatalogSnapshot,
+  rebuildSkillsCatalog,
+  retryWhileSkillCatalogMoves,
+} from "../skill-packages";
+import { THIRD_PARTY_EXTENSION_UNCHANGED } from "@cinatra-ai/registries";
+import { skillOwnership } from "../agent-skill-assignability";
+import { readInstanceNamespaceForWrite } from "@/lib/instance-identity-store";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
 import {
@@ -970,62 +978,77 @@ export function createSkillsPrimitiveHandlers() {
 
     "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => {
       const { skillId, content, description } = upsertInstalledSkillSchema.parse(request.input);
-      const existing = await getInstalledSkillById(skillId);
-      if (!existing) {
-        return { error: `Skill '${skillId}' not found. Only existing installed skills can be updated via this tool.` };
-      }
-
-      // Gate on actor visibility before allowing write. level:"system" skills
-      // require platform_admin; all other levels use the same
-      // requireResourceAccess guard as the read handlers (owner, org, team,
-      // project, workspace). WRITE path uses mode "manage". Workspace skills
-      // are READABLE by every workspace user, but only org_admin/org_owner (or
-      // platform_admin) may MUTATE them.
+      const notFound = { error: `Skill '${skillId}' not found. Only existing installed skills can be updated via this tool.` };
+      // Brings the catalog in line with the disk first, as every save does.
+      if (!(await getInstalledSkillById(skillId))) return notFound;
       const orgId = await resolveOrgIdFromSession(
         request.actor as { orgId?: string | null } | undefined,
       );
       const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
-      try {
-        // Use the builder so the org-scoped manage check uses the SKILL's
-        // owning org, not the caller's.
-        requireResourceAccess(
-          actorCtx,
-          buildSkillResourceRef({
-            id: existing.id,
-            level: existing.level,
-            scope: existing.scope ?? null,
-            // Durable owner + ownership-keyed MANAGE (cinatra#1416, AC2/AC8): on a
-            // user-authored skill only the owner (or platform_admin) may MUTATE
-            // via skills_installed_upsert; a granted-scope member gets read/use
-            // only. Without ownerUserId the durable-owner short-circuit and the
-            // owned-skill manage denial in requireResourceAccess cannot fire.
-            ownerUserId: existing.ownerUserId ?? null,
-            // Effective policy (W4): skill override else parent package's.
-            accessPolicy: resolveEffectiveSkillAccessPolicy(
-              existing,
-              (await readSkillsCatalogSnapshot()).skillPackages ?? [],
-            ),
-          }),
-          "manage",
-        );
-      } catch (err) {
-        if (err instanceof AuthzError) {
-          return { error: "Access denied. You do not have permission to update this skill." };
-        }
-        throw err;
-      }
 
-      const updated = await upsertSkill({
-        skillId: existing.id,
-        type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
-        packageName: existing.packageName,
-        name: existing.name,
-        description: description ?? existing.description,
-        content,
-        prefillText: "-",
+      // Everything is decided on one reading of the catalog and of the namespace.
+      // The transaction of the write stops when either has changed since, and
+      // then all of it is decided again.
+      return retryWhileSkillCatalogMoves(async () => {
+        const catalogUnmoved = await readSkillCatalogUnmovedGuard();
+        const catalog = await readSkillsCatalogSnapshot();
+        const existing = catalog.skills.find((skill) => skill.id === skillId);
+        if (!existing) return notFound;
+
+        // Gate on actor visibility before allowing write. level:"system" skills
+        // require platform_admin; all other levels use the same
+        // requireResourceAccess guard as the read handlers (owner, org, team,
+        // project, workspace). WRITE path uses mode "manage". Workspace skills
+        // are READABLE by every workspace user, but only org_admin/org_owner (or
+        // platform_admin) may MUTATE them.
+        try {
+          // Use the builder so the org-scoped manage check uses the SKILL's
+          // owning org, not the caller's.
+          requireResourceAccess(
+            actorCtx,
+            buildSkillResourceRef({
+              id: existing.id,
+              level: existing.level,
+              scope: existing.scope ?? null,
+              // Durable owner + ownership-keyed MANAGE (cinatra#1416, AC2/AC8): on a
+              // user-authored skill only the owner (or platform_admin) may MUTATE
+              // via skills_installed_upsert; a granted-scope member gets read/use
+              // only. Without ownerUserId the durable-owner short-circuit and the
+              // owned-skill manage denial in requireResourceAccess cannot fire.
+              ownerUserId: existing.ownerUserId ?? null,
+              // Effective policy (W4): skill override else parent package's.
+              accessPolicy: resolveEffectiveSkillAccessPolicy(existing, catalog.skillPackages),
+            }),
+            "manage",
+          );
+        } catch (err) {
+          if (err instanceof AuthzError) {
+            return { error: "Access denied. You do not have permission to update this skill." };
+          }
+          throw err;
+        }
+
+        const instance = readInstanceNamespaceForWrite();
+        const ownership = skillOwnership(existing, instance.namespace);
+        if (ownership === "third-party") return { error: THIRD_PARTY_EXTENSION_UNCHANGED };
+
+        const updated = await editSkillText({
+          catalog,
+          skill: existing,
+          content,
+          description,
+          rowGuard: ownership === "own" ? [...catalogUnmoved, instance.unchanged] : catalogUnmoved,
+        });
+        if (!updated) {
+          return { error: "The files of this skill can't be changed in this installation, so it was not changed. Change it in its package and install the new version." };
+        }
+        const { body } = parseFrontmatter(updated.content);
+        return {
+          ...updated,
+          body: body.trim(),
+          ...(ownership === "own" ? { message: "The next start replaces this change." } : {}),
+        };
       });
-      const { body } = parseFrontmatter(updated.content);
-      return { ...updated, body: body.trim() };
     },
 
     // ---------------------------------------------------------------------

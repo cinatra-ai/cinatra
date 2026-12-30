@@ -174,6 +174,41 @@ export function parsePackageId(packageName: string): PackageId | null {
   return { vendor, name };
 }
 
+// ---------------------------------------------------------------------------
+// WHOSE EXTENSION IT IS
+// ---------------------------------------------------------------------------
+
+/** Whose content an agent, a skill or an artifact type is, seen from this instance. */
+export type ExtensionOwnership = "own" | "third-party" | "made-by-people";
+
+/** The answer of every tool that is asked to change an extension of another vendor. */
+export const THIRD_PARTY_EXTENSION_UNCHANGED =
+  "This extension comes from another vendor, so it was not changed. To change it, create your own extension from it.";
+
+/**
+ * The one rule for who may be changed in an instance: only an extension of the
+ * vendor of that instance, or content that people wrote without a package.
+ *
+ * The first part of the name is the vendor, for `@acme/offer-agent` and for a
+ * repository `acme/meeting-skills`. Upper and lower case make no difference.
+ * Without a first part, or in an instance without a namespace, nothing shows
+ * that the extension is the instance's own, so it counts as a third party's.
+ * Pass the stored namespace, never a default for a missing one.
+ */
+export function extensionOwnership(input: {
+  /** The package name, or null when the package has no known name. */
+  packageName: string | null;
+  /** True only for content that has no package, because a person wrote it. */
+  madeByPeople: boolean;
+  instanceNamespace: string | null;
+}): ExtensionOwnership {
+  if (input.madeByPeople) return "made-by-people";
+  const [, vendor] = /^@?([^@/\s]+)\/[^/\s]/.exec(input.packageName?.trim() ?? "") ?? [];
+  const namespace = input.instanceNamespace?.trim();
+  if (!vendor || !namespace) return "third-party";
+  return vendor.toLowerCase() === namespace.toLowerCase() ? "own" : "third-party";
+}
+
 /**
  * Build the dependency-scope allowlist for installing `rootPackageName`:
  * the root package's OWN vendor scope plus the first-party base-layer scope

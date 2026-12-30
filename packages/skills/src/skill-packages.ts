@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { lstat, mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { AgentAuthPolicySchema } from "@cinatra-ai/agents/auth-policy";
 import type { AgentAuthPolicy, AgentAuthPolicyVisibility } from "@cinatra-ai/agents/auth-policy";
+import { buildUpsertRevisionWrite, computeSkillSourceRevision, isCustomOrPersonalSkillPayload } from "./skill-source";
 // Type-only (erased at runtime, so no import cycle with skills-store).
 import type { PersistedSkill, PersistedSkillPackage, SkillLevel } from "./skills-store";
 
@@ -1090,4 +1093,77 @@ export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, at
       }
     }
   }
+}
+
+/**
+ * Change the text of a stored skill, and nothing else: its package, access,
+ * owner, agent, origin, prompt text, folder and other files stay.
+ *
+ * `catalog` is the snapshot that every check of the caller went by, and
+ * `rowGuard` starts with the guard read before it (readSkillCatalogUnmovedGuard),
+ * so the write stops when anything the caller decided on has changed.
+ *
+ * Returns null, and writes nothing, when the file of the skill can't be changed
+ * where it is: outside the skill folders, or in the store of delivered packages,
+ * whose files are compared with the delivered ones.
+ */
+export async function editSkillText(input: {
+  catalog: SkillsCatalogSnapshot;
+  skill: PersistedSkill;
+  content: string;
+  description?: string;
+  rowGuard: Array<{ text: string; values?: unknown[] }>;
+}): Promise<PersistedSkill | null> {
+  const { catalog, skill, content } = input;
+  if (!skill.sourcePath) return null;
+  const file = path.resolve(skill.sourcePath);
+  const { getExtensionStoreSkillRootPath } = await import("./extension-store-root");
+  if (path.basename(file) !== "SKILL.md" || file.startsWith(path.resolve(getExtensionStoreSkillRootPath()) + path.sep)) {
+    return null;
+  }
+  const store = await loadSkillsStore();
+  try {
+    store.assertSkillFilePathInsideRoot(file);
+  } catch {
+    return null;
+  }
+  // The database holds the files of a skill in a `custom:` package. For every
+  // other skill the folder does, so there the file has to exist already.
+  const heldByDatabase = isCustomOrPersonalSkillPayload(skill);
+  const onDisk = await lstat(file).catch(() => null);
+  if (onDisk ? !onDisk.isFile() : !heldByDatabase) return null;
+
+  const digest = computeSkillSourceRevision(content);
+  const edited: PersistedSkill = {
+    ...skill,
+    content,
+    description: input.description?.trim() || skill.description,
+    source: skill.source && { ...skill.source, revision: { ...skill.source.revision, value: digest } },
+    updatedAt: new Date().toISOString(),
+  };
+  const bundles = await import("@/lib/skill-bundle-store");
+  const db = await loadDb();
+  db.replaceSkillCatalogInDatabase({
+    rowGuard: input.rowGuard,
+    skillPackages: catalog.skillPackages,
+    skills: sortCatalog(catalog.skills.map((entry) => (entry.id === skill.id ? edited : entry))),
+    lifecycleWrites: heldByDatabase
+      ? [
+          buildUpsertRevisionWrite(
+            { ...edited, source: { revision: { value: digest } } }, false, null, "manual",
+            bundles.readCurrentSkillBundleFromDatabase(skill.id)?.files,
+          ),
+        ]
+      : [],
+  });
+  if (heldByDatabase) await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, content, "utf8");
+  if (!heldByDatabase) await bundles.captureSkillBundleFromDisk(skill.id, file);
+  const { commitSkillChange } = await import("./storage/git-commit");
+  commitSkillChange(`skill: edit '${skill.name}'`).catch(() => undefined);
+  try {
+    const { revalidatePath } = await import("next/cache");
+    revalidatePath("/skills");
+  } catch { /* best-effort, as in upsertSkill: not every caller is a page request */ }
+  return edited;
 }

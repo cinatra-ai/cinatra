@@ -21,8 +21,11 @@ export {
   // chars, leading-`~`, drive-like).
   isSafePathSegment,
   assertSafePathSegment,
+  // Own, a third party's, or made by people: asked before an extension is changed.
+  extensionOwnership,
+  THIRD_PARTY_EXTENSION_UNCHANGED,
 } from "./scope";
-export type { PackageId } from "./scope";
+export type { ExtensionOwnership, PackageId } from "./scope";
 
 // The platform's vendor BYLINE resolver — "who makes this package", as every
 // surface that prints a vendor prints it (cinatra#948 reopen; rehomed here by
