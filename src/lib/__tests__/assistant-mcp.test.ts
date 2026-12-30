@@ -612,6 +612,25 @@ describe("assistant_send", () => {
     expect(reason).toEqual(new Error("assistant answer ended"));
   });
 
+  it.each([
+    ["it was stopped", "stop", "ANSWER_STOPPED"],
+    ["its conversation was deleted", "ended", "TURN_FAILED"],
+  ])("starts no tool when it hears the end while the question of that tool is open: %s (cinatra#7964)", async (_why, order, code) => {
+    let says: (order: string) => void = () => {};
+    mocks.checkAnswer.mockResolvedValueOnce("go-on")
+      .mockReturnValueOnce(new Promise((resolve) => { says = resolve; })).mockResolvedValue(order);
+    const did: string[] = [];
+    let asked = Promise.resolve();
+    mocks.runAssistantTurn.mockImplementation(asking(async ({ beforeTool }) => {
+      asked = beforeTool().then(() => void did.push("the tool"), (err: Error) => void did.push(err.message));
+      await asked;
+    }));
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    says("go-on");
+    await asked;
+    expect([out, did]).toEqual([{ status: "failed", code, message: expect.any(String), ...RUN }, ["assistant answer ended"]]);
+  });
+
   it("ends as a failure when its answer was closed, although the assistant goes on and finishes (cinatra#7964)", async () => {
     mocks.checkAnswer.mockResolvedValueOnce("go-on").mockResolvedValue("ended");
     let finished = false;
