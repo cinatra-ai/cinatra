@@ -66,26 +66,6 @@ const CORPUS: Array<{ label: string; raw: unknown }> = [
   },
   { label: "nango missing providerConfigKey", raw: { fields: [{ kind: "nango-connect", label: "C" }] } },
   { label: "status-probe missing actionId", raw: { fields: [{ kind: "status-probe", label: "S" }] } },
-  {
-    label: "status-probe shares its action with a named-action",
-    raw: { fields: [{ kind: "status-probe", label: "S", actionId: "a" }, { kind: "named-action", label: "N", actionId: "a" }] },
-  },
-  {
-    label: "status-probe in a tab shares its action with the delete of a record-list",
-    raw: {
-      fields: [{ kind: "record-list", label: "L", listActionId: "list", deleteActionId: "a", emptyState: "e", itemTitleKey: "t", itemBadges: [] }],
-      tabs: [{ id: "t", label: "T", fields: [{ kind: "status-probe", label: "S", actionId: "a" }] }],
-    },
-  },
-  {
-    label: "status-probe shares its action with an advisory (valid: both only read)",
-    raw: {
-      fields: [
-        { kind: "status-probe", label: "S", actionId: "a" },
-        { kind: "advisory", label: "A", tone: "info", probeActionId: "a", whenReady: "Yes", whenNotReady: "No" },
-      ],
-    },
-  },
   { label: "named-action invalid actionId", raw: { fields: [{ kind: "named-action", label: "N", actionId: "1x" }] } },
   {
     label: "repeatable-list empty itemFields",
@@ -438,6 +418,30 @@ describe("generator validateConfigSchema ⇄ parseSchemaConfig parity", () => {
       }
     });
   }
+});
+
+// A status check runs by itself when the setup page loads. Asserted as verdicts:
+// two validators that both accept a shared id would agree as well.
+describe("a status-probe has an action of its own in BOTH validators (cinatra#8417)", () => {
+  const probe = { kind: "status-probe", label: "S", actionId: "a" };
+  const button = { kind: "named-action", label: "N", actionId: "a" };
+  const list = { kind: "record-list", label: "L", listActionId: "a", emptyState: "e", itemTitleKey: "t", itemBadges: [] };
+
+  it.each([
+    ["a named-action", { fields: [probe, button] }],
+    ["the delete of a record-list, across a tab", { fields: [{ ...list, listActionId: "list", deleteActionId: "a" }], tabs: [{ id: "t", label: "T", fields: [probe] }] }],
+  ])("both REFUSE one shared with %s, with the same message", (_what, raw) => {
+    const parsed = parseSchemaConfig(raw);
+    const errors = parsed.ok ? [] : parsed.errors;
+    expect(errors).toEqual([expect.stringContaining('share the action id "a"')]);
+    expect(validateConfigSchema(raw)).toEqual(errors);
+  });
+
+  it("both ACCEPT one shared with actions that only read", () => {
+    const raw = { fields: [probe, list, { kind: "advisory", label: "A", tone: "info", probeActionId: "a", whenReady: "Yes", whenNotReady: "No" }] };
+    expect(validateConfigSchema(raw)).toEqual([]);
+    expect(parseSchemaConfig(raw).ok).toBe(true);
+  });
 });
 
 // cinatra#3231 — the additive record-list `emptyStateDetail` declaration is
