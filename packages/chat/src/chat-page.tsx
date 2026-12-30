@@ -629,7 +629,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
   // AG-UI stream driver (cinatra#1218) — the turn drive lives headlessly in
   // ./ag-ui-chat-client. This wrapper owns registry + guard.
-  async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, shown?: string) {
+  async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, shown?: string, home?: ReturnType<typeof chatTurnContainer>) {
     const assistantId = generateId();
     const abortController = new AbortController();
     const token = beginStream(assistantId, abortController, anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null); // the PROMPT, never the id; the tail is it only when the caller did not name one (cinatra#2823)
@@ -638,8 +638,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         threadId,
         assistantId,
         authorUserId,
-        // Host-runtime assistant: explicit producer endpoint + selector; @cinatra when the message named it, or where this page goes on for it. `chatContainer` is the thread's HOME (cinatra#2650) — resolved from the LIVE list + mount binding at dispatch, never the producer.
-        ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), ...(shown ? { shownAssistant: shown } : {}), chatContainer: chatTurnContainer(threadId),
+        // Host-runtime assistant: explicit producer endpoint + selector; @cinatra when the message named it, or where this page goes on for it. `chatContainer` is the thread's HOME (cinatra#2650) — the one that was asked who answers, else resolved from the LIVE list + mount binding at dispatch; never the producer.
+        ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), ...(shown ? { shownAssistant: shown } : {}), chatContainer: home ?? chatTurnContainer(threadId),
         slack: isSlackModeRef.current,
         signal: abortController.signal,
         messages: contextMessages.map((m) => ({
@@ -685,7 +685,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // and never touch this dispatcher.
   // Without `assistant` the server takes the assistant of the chat (cinatra#7877);
   // a turn that is Cinatra's in every chat names it.
-  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, threadId = activeThreadIdRef.current, shown?: string) {
+  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, threadId = activeThreadIdRef.current, shown?: string, home?: ReturnType<typeof chatTurnContainer>) {
     if (!threadId) {
       // Unreachable in practice: every caller dispatches inside an active
       // thread (sendMessage creates + pins the thread id before dispatch).
@@ -704,7 +704,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       }]);
       return;
     }
-    return streamAgUiResponse(contextMessages, threadId, handle, authorUserId, endpoint, assistant, anchorMessageId, boundCard, shown);
+    return streamAgUiResponse(contextMessages, threadId, handle, authorUserId, endpoint, assistant, anchorMessageId, boundCard, shown, home);
   }
 
   async function submitEmbed() {
@@ -956,6 +956,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     };
 
     // Routing: broadcast to all non-paused participants when there is no @mention.
+    const home = chatTurnContainer(threadId); // Read once: the list can change before the turn goes out.
     const routing = await resolveMessageRouting(
       trimmed,
       threadId,
@@ -965,7 +966,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         pausedParticipants,
         handleMap: Object.fromEntries(assistantHandleMap),
       },
-      chatTurnContainer(threadId),
+      home,
       boundCardClaim !== null,
     );
     // The answer is for this message in this conversation only (cinatra#8188): the
@@ -1022,11 +1023,11 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // is non-throwing (internal try/catch writes errors into the assistant message),
       // so void dispatch cannot leak an unhandled rejection.
       const displayHandle = routing.hostRuntimeMention?.handle ?? nextActiveHandle ?? activeAssistantHandle ?? "Assistant";
-      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId, shownAssistant(routing)).finally(settleTheClaimedCards);
+      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId, shownAssistant(routing), home).finally(settleTheClaimedCards);
     } else {
       // ChatGPT mode: preserve the existing synchronous, blocking behavior.
       try {
-        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId, shownAssistant(routing));
+        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId, shownAssistant(routing), home);
       } finally {
         settleTheClaimedCards();
       }

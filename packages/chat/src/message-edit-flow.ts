@@ -96,6 +96,7 @@ export type EditAndResendDeps = {
     boundCard?: undefined,
     threadId?: undefined,
     shown?: string,
+    home?: ChatTurnContainer,
   ) => Promise<void>;
 };
 
@@ -399,5 +400,5 @@ export async function editAndResend(
   }
 
   // Fire the stream so the user gets a regenerated response on edit.
-  void streamResponse(dispatchContext, editHandle, editEndpoint, editAuthorId, editSelector, editedMessage.id, undefined, undefined, editShown);
+  void streamResponse(dispatchContext, editHandle, editEndpoint, editAuthorId, editSelector, editedMessage.id, undefined, undefined, editShown, deps.chatContainer);
 }

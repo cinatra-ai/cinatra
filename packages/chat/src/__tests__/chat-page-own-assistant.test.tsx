@@ -258,6 +258,28 @@ describe("the page in the chat of another assistant", () => {
     expect(drives[0].assistant).toBeUndefined();
   });
 
+  it("sends the home that it asked with, also when the list of chats changed meanwhile", async () => {
+    let decide = (_routing: unknown) => {};
+    resolveMessageRouting.mockImplementation(() => new Promise((resolve) => { decide = resolve; }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const view = await mount(THREAD);
+    await send(view, "what is new?");
+    expect(resolveMessageRouting.mock.calls[0]?.[4]).toEqual(CONTAINER);
+    // The list of the server names no home.
+    const threads = [{ ...SUMMARY, assistantPackage: undefined, updatedAt: "2027-01-01T00:00:00.000Z" }];
+    const real = globalThis.fetch;
+    const listed = vi.fn(async () => new Response(JSON.stringify(threads)));
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (url === "/api/assistants/threads" && init?.method !== "POST" ? listed() : real(url, init)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_100); });
+    expect(listed).toHaveBeenCalled();
+    await act(async () => {
+      decide({ shouldCallLlm: true, chatEndpoint: "/api/assistants/chat", hostRuntimeMention: mention("acme"), nobodyNamed: true });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(drives).toHaveLength(1);
+    expect(drives[0]).toMatchObject({ shownAssistant: "acme", chatContainer: CONTAINER });
+  });
+
   it("names Cinatra in the request when the message named it", async () => {
     const view = await mount();
     await send(view, "@cinatra look at this");

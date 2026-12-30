@@ -215,8 +215,8 @@ export type StreamAssistantTurnOptions = {
   /** OPTIONAL producer SELECTOR (cinatra#1875 W2 AC#2): the CANONICAL handle of a
    *  declared host-runtime assistant to drive this turn AS. Sent as `body.assistant`
    *  so the unified `/api/assistants/chat` endpoint resolves that assistant's own
-   *  runtime config + audience gate. OMITTED for the @cinatra host default (an
-   *  absent selector keeps the byte-identical `runChatTurn` path). */
+   *  runtime config + audience gate, or "cinatra". OMITTED when nobody is named: the
+   *  assistant of the chat answers then (cinatra#7877). */
   assistant?: string;
   /** Whom the page shows as the author when `assistant` is absent (cinatra#7877). Chooses
    *  nobody: the server refuses the turn when another assistant would answer. */
@@ -419,10 +419,9 @@ export async function streamAssistantTurn(
     body: JSON.stringify({
       threadId: options.threadId,
       messages: options.messages,
-      // The producer selector — present ONLY for a declared host-runtime
-      // assistant (incl. the embed handles "wordpress"|"drupal", whose
-      // broker-auth branch needs it); an absent field keeps the endpoint's
-      // byte-identical @cinatra default (`assistant === undefined` → `runChatTurn`).
+      // The producer selector — present ONLY when an assistant is named (incl. the
+      // embed handles "wordpress"|"drupal", whose broker-auth branch needs it). Without
+      // it the assistant of the chat answers, which the server knows (cinatra#7877).
       ...(options.assistant ? { assistant: options.assistant } : {}),
       ...(options.shownAssistant ? { shownAssistant: options.shownAssistant } : {}),
       // The thread's CONTAINER (cinatra#2650) — the assistant this conversation
@@ -626,7 +625,7 @@ export type DriveAssistantChatTurnOptions = {
   endpoint?: string;
   /** OPTIONAL producer SELECTOR — the CANONICAL handle of a declared host-runtime
    *  assistant to drive this turn AS (forwarded to the endpoint as `body.assistant`).
-   *  Omitted for the @cinatra host default. */
+   *  Omitted when nobody is named. */
   assistant?: string;
   /** Forwarded as `body.shownAssistant`: whom the page shows when nobody is named. */
   shownAssistant?: string;

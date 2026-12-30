@@ -23,10 +23,8 @@ import { WIDGET_LIFECYCLE_READ_SCOPE } from "@/lib/widget-lifecycle-scope";
 import { resolveAssistantWidgetBinding, listAssistantWidgetBindings } from "@/lib/assistant-widget-handles";
 import { assistantForTurn } from "@/lib/assistant-for-turn";
 import { CINATRA_SELECTOR } from "@/lib/chat-thread-access";
-import type { ThreadContainer } from "@/lib/assistant-thread-store";
 import {
   isSelectedAssistantVisible,
-  sessionSelectorCaller,
   widgetSelectorCaller,
 } from "@/lib/assistant-selector-audience";
 import {
