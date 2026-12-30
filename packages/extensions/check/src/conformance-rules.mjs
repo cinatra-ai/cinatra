@@ -3192,8 +3192,8 @@ export function runtimeModuleSpecifiers(rel, text) {
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
 
-/** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
-function packageFileOf(pkg, files, from, spec) {
+/** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. `files` answers `has(path)`. */
+export function packageFileOf(pkg, files, from, spec) {
   let path = null;
   if (/^\.\.?\//.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
   else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`)) && isPlainObject(pkg.exports)) {
@@ -3206,21 +3206,28 @@ function packageFileOf(pkg, files, from, spec) {
   return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
 }
 
-/** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
-export function hostPeerValueImportFindings(pkg, files, readText) {
+/** What the server entry loads at run time, followed through the package's own files: each `spec` of a file `rel`, and `next`, the file of the package it loads or null. */
+export function* serverEntryLoads(pkg, files, readText) {
   const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
   const all = new Set(files);
-  if (!entry?.rel || !all.has(entry.rel)) return [];
+  if (!entry?.rel || !all.has(entry.rel)) return;
   const queue = [entry.rel];
-  const found = [];
   for (const rel of queue) {
     if (!CODE_FILE_RE.test(rel)) continue;
     for (const spec of runtimeModuleSpecifiers(rel, readText(rel))) {
-      if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
-        found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
-      }
       const next = packageFileOf(pkg, all, rel, spec);
+      yield { rel, spec, next };
       if (next !== null && !queue.includes(next)) queue.push(next);
+    }
+  }
+}
+
+/** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
+export function hostPeerValueImportFindings(pkg, files, readText) {
+  const found = [];
+  for (const { rel, spec } of serverEntryLoads(pkg, files, readText)) {
+    if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
+      found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
     }
   }
   return found;

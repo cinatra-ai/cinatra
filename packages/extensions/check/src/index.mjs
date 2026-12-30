@@ -92,7 +92,7 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
   return {
     findings: [
       ...listed,
-      ...fileNameCaseFindings(pkg, tree.paths, { readme: true, license: true }),
+      ...fileNameCaseFindings(pkg, tree.paths, { readme: true, license: true, readText }),
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
       ...checkManifest(tree, hasManifest ? pkg : written, rules),
       ...licenseDeclarationFindings(pkg, tree.paths, readText),

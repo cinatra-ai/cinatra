@@ -2286,6 +2286,63 @@ const runSparse = (sdkRoot, pkgDir) =>
 const HOST_MODULE = clientBundle.HOST_DESIGN_PRIMITIVES_MODULE;
 const importOf = (spec) => `import { Button } from "${spec}";\nexport const B = Button;\n`;
 
+// cinatra#7010: a caller names one commit for the workflow and for the checker. The
+// repository here stands for core: its older commit has no packages/extensions/check/,
+// which the workflow's list names. Each commit's checker says which commit it is of.
+describe("cinatra#7010 — a caller pinned at a commit from before the package of the rules", () => {
+  // red-first-pin: the workflow's own steps check out and run the checker of the commit the caller names, older or newer
+  it("the workflow's own steps check out and run the checker of the commit the caller names, older or newer", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "older-pin-")));
+    try {
+      const git = (cwd, ...args) => {
+        const run = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+        expect(run.status, `git ${args.join(" ")}: ${run.stderr}`).toBe(0);
+        return run.stdout.trim();
+      };
+      const core = join(work, "core");
+      const commit = (files) => {
+        for (const [rel, text] of Object.entries(files)) {
+          mkdirSync(dirname(join(core, rel)), { recursive: true });
+          writeFileSync(join(core, rel), text);
+        }
+        git(core, "add", "-A");
+        git(core, "commit", "-q", "-m", "state");
+        return git(core, "rev-parse", "HEAD");
+      };
+      mkdirSync(core);
+      git(core, "init", "-q", "-b", "main");
+      const RULES = "scripts/extensions/lib/conformance-rules.mjs";
+      const older = commit({
+        "scripts/extensions/conformance-gate.mjs": 'import { AGE } from "./lib/conformance-rules.mjs";\nconsole.log(`${AGE}: ${process.argv.slice(2).join(" ")}`);\n',
+        [RULES]: 'export const AGE = "older";\n',
+      });
+      const newer = commit({
+        [RULES]: 'export * from "../../../packages/extensions/check/src/conformance-rules.mjs";\n',
+        "packages/extensions/check/src/conformance-rules.mjs": 'export const AGE = "newer";\n',
+      });
+
+      const { steps } = parse(REUSABLE_WORKFLOW_TEXT).jobs["extension-conformance-gate"];
+      const checkout = steps.find((step) => step.name === "Checkout the cinatra conformance checker (pinned)").with;
+      const gate = steps.find((step) => step.name === "Run the conformance gate");
+      expect(checkout["sparse-checkout-cone-mode"]).toBe(false);
+      for (const [age, sha] of [["older", older], ["newer", newer]]) {
+        const filled = (text) => text.replaceAll("${{ inputs.ref }}", sha).replaceAll("${{ inputs.enforce }}", "true");
+        const run = join(work, age);
+        mkdirSync(run);
+        const dir = join(run, checkout.path);
+        git(run, "clone", "-q", "--no-checkout", core, dir);
+        git(dir, "sparse-checkout", "set", "--no-cone", ...checkout["sparse-checkout"].trim().split("\n"));
+        git(dir, "checkout", "-q", filled(checkout.ref));
+        const result = spawnSync("bash", ["-e", "-c", filled(gate.run)], { cwd: run, encoding: "utf8" });
+        expect(result.status, result.stderr + result.stdout).toBe(0);
+        expect(result.stdout.trim()).toBe(`${age}: --package package-under-test --sdk-root ${checkout.path}`);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("cinatra#4920 — the checker loads from the reusable workflow's sparse checkout", () => {
   it("every relative import reachable from conformance-gate.mjs is in the sparse-checkout list", () => {
     const listed = new Set(sparseCheckoutList(REUSABLE_WORKFLOW_TEXT));

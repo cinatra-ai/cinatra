@@ -251,6 +251,74 @@ describe("the file of a display entry", () => {
   });
 });
 
+describe("the file that an import below the server entry names", () => {
+  const NAME = "@example-org/made-up-connector";
+  /** A connector whose server entry has the text `entry`. */
+  const loading = (entry, files = {}, manifest = {}) =>
+    packageOf("connector", { cinatra: { serverEntry: "./src/register.ts" }, manifest, files: { "src/register.ts": `${entry}\nexport default null;\n`, ...files } });
+
+  // [form, text of the server entry, the name as spelled, the exact name, manifest keys]
+  it.each([
+    ["an import without an ending", 'import "./lib/helper";', "src/lib/Helper.ts", "src/lib/helper.ts"],
+    ["an import, the folder in other capitals", 'import { a } from "./lib/helper";', "src/Lib/helper.ts", "src/lib/helper.ts"],
+    ["an import that has the capitals itself", 'import a from "./Helper";', "src/helper.mjs", "src/Helper.mjs"],
+    ["an import of the built name of a source", 'import "./helper.js";', "src/Helper.tsx", "src/helper.tsx"],
+    ["an import with the file's own ending", 'import "../lib/helper.mjs";', "lib/HELPER.mjs", "lib/helper.mjs"],
+    ["an import of a folder", 'import "./lib";', "src/Lib/index.ts", "src/lib/index.ts"],
+    ["a re-export", 'export * from "./helper";', "src/Helper.ts", "src/helper.ts"],
+    ["an import() call", 'export const a = () => import("./helper");', "src/Helper.ts", "src/helper.ts"],
+    ["a require() call", 'const a = require("./helper");', "src/Helper.cjs", "src/helper.cjs"],
+    ["the package's own name", `import "${NAME}/helper";`, "lib/Helper.mjs", "lib/helper.mjs", { exports: { "./helper": "./lib/helper.mjs" } }],
+  ])("is reported for %s", (_, entry, spelled, exact, manifest = {}) => {
+    expect(named(inList(loading(entry, { [spelled]: code }, manifest)))).toEqual([[spelled, exact]]);
+    expect(named(inList(loading(entry, { [exact]: code }, manifest)))).toEqual([]);
+    expect(named(inList(loading(entry, { [exact]: code, [spelled]: code }, manifest)))).toEqual([]);
+  });
+
+  it("is reported for a file that the entry loads through another, and says which import names it", () => {
+    const files = loading('import "./a";', { "src/a.ts": 'import "./b";\n', "src/B.ts": 'import "./c";\n', "src/C.ts": code });
+    const findings = inList(files);
+    // What src/B.ts loads is followed once it has its name.
+    expect(named(findings)).toEqual([["src/B.ts", "src/b.ts"]]);
+    expect(findings.find((f) => f.rule === RULE).detail).toContain('(the module "./b" that src/a.ts loads)');
+  });
+
+  it("is no finding where nothing of the package is loaded by that name", () => {
+    const quiet = loading(
+      'import type { A } from "./types";\n// import "./comment";\nconst text = \'import "./text"\';\nimport "helper";\nimport "./absent";\nimport "./two";',
+      { "src/Types.ts": code, "src/Comment.ts": code, "src/Text.ts": code, "src/Helper.ts": code, "src/two.mjs": code, "src/Two.ts": code, "src/alone.ts": 'import "./other";\n', "src/Other.ts": code },
+    );
+    expect(named(inList(quiet))).toEqual([]);
+    expect(named(inList({ ...quiet, "src/Absent.ts": code }))).toEqual([["src/Absent.ts", "src/absent.ts"]]);
+  });
+
+  it("is reported on disk, published or not", () => {
+    for (const published of [["src"], ["src/register.ts"]]) {
+      expect(named(inFolder(loading('import "./helper";', { "src/Helper.ts": code }, { files: published })))).toEqual([["src/Helper.ts", "src/helper.ts"]]);
+    }
+  });
+
+  it("is reported where only the other spelling is published, and read only where the caller hands over the texts", () => {
+    const files = loading('import "./helper";', { "src/helper.ts": code, "src/Helper.ts": code });
+    const all = Object.keys(files);
+    const published = all.filter((name) => name !== "src/helper.ts");
+    const of = (more) => named(fileNameCaseFindings(JSON.parse(files["package.json"]), all, { published, ...more }));
+    expect(of({ readText: (name) => files[name] })).toEqual([["src/Helper.ts", "src/helper.ts"]]);
+    expect(of({})).toEqual([]);
+  });
+
+  // red-first-pin: a loaded file that does not parse is an error of the check of a folder, not a crash
+  it("a loaded file that does not parse is an error of the check of a folder, not a crash", () => {
+    const root = mkdtempSync(join(tmpdir(), "file-name-case-"));
+    roots.push(root);
+    for (const [rel, text] of Object.entries(loading('import "./a";', { "src/a.ts": "export const = ;\n" }))) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), text);
+    }
+    expect(runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} })).toMatchObject({ infra: true, message: expect.stringContaining("src/a.ts") });
+  });
+});
+
 describe("a folder that differs only in capitals from one a rule reads files by", () => {
   const bare = { "README.md": null, "cinatra/config.json": null };
   it.each([

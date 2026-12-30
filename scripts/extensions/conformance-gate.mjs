@@ -922,13 +922,6 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   const readCode = (rel) => stripComments(readFileSync(join(packageDir, rel), "utf8"));
 
   const findings = [
-    // cinatra#7010: a file whose path differs from an expected one only in capitals,
-    // among the regular files of the tree and among the published ones. Where npm
-    // gives no list, every file counts as published, as at install.
-    ...fileNameCaseFindings(pkg, namedFiles, {
-      published: packlist.files ?? namedFiles,
-      readme: true,
-    }),
     ...importFindings(pkg, inScopeSource, readCode, rules),
     ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
     ...contextPortFindings(folderTree(packageDir, packlist), pkg, readCode, rules),
@@ -973,6 +966,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // SHARING_PANELS_SPECIFIERS.
   try {
     const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
+    // cinatra#7010: a file whose path differs from an expected one only in capitals,
+    // among the regular files of the tree and among the published ones. Where npm
+    // gives no list, every file counts as published, as at install. It stands first.
+    findings.unshift(...fileNameCaseFindings(pkg, namedFiles, { published: packlist.files ?? namedFiles, readme: true, readText }));
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
