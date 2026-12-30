@@ -159,7 +159,7 @@ describe("#704 getAuthSession per-request snapshot (double-read TOCTOU)", () => 
   it("a background caller wrapping getAuthSession() in .catch() still resolves when headers() throws off-request", async () => {
     // The real non-request failure mode: headers() throws with no request store.
     // getAuthSession() throws BEFORE touching the memo (no leak), and the throw
-    // stays catchable — notifications.ts relies on catching it.
+    // stays catchable — email-system.ts / notifications.ts rely on catching it.
     noRequest();
     state.session = fastPathSession("org-A") as unknown as Record<string, unknown>;
 
