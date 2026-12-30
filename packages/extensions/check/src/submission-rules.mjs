@@ -18,9 +18,10 @@
 //   the headers of a key (`Proc-Type`, `DEK-Info`, `Version`, `Comment`) and, at the start of a
 //   line, signs that are no letters and no digits, a comment word (`REM`, `dnl`) or one or two
 //   letters before a quote. What stands behind the opening line is also read when its line
-//   ends and signs are written with backslashes, in a text of another text too. Read are 2,048
-//   characters, up to the next opening line. When all of them decide nothing and the text goes
-//   on, the block is reported. A key is reported in a README and a test file as well, also
+//   ends and signs are written with backslashes (`\n`, `\:`, `\u002f`, `\u{2f}`, `\x2f`, `\057`), in
+//   a text of another text too. Read are 2,048 characters, up to the next opening line. When all
+//   of them decide nothing and the text goes on, the block is reported; a last line of fewer
+//   than 40 characters decides nothing. A key is reported in a README and a test file as well, also
 //   when it is marked as an example;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
@@ -35,8 +36,8 @@
 // first line end behind 65,536 characters, and is read with at least 4,096 of what follows.
 // Two forms go over line ends. The npm line needs only the first sign of the next line. A
 // name of a cloud service and its value can have blanks between them: they can be missed
-// when the two are further apart than that. After 1,000 tokens and keys that count in
-// all files of the list together, no more are searched.
+// when the two are further apart than that. No more than 1,000 tokens and keys are
+// reported for all files of the list together.
 //
 // NO TEXT OF A FILE LEAVES THIS MODULE. A finding holds the rule, the path, the line
 // and a fixed sentence. The path comes from the list; when the search finds a token or a key
@@ -82,13 +83,17 @@ const AHEAD = 4 * 1024;
 const MOST = 1000;
 const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
-const KEY_FIRST_LINE = /(?<!-)-{5}BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-{5}/g;
+// The type as RFC 7468 writes it: printable signs, with single blanks or hyphens between them.
+const KEY_FIRST_LINE = /(?<!-)-{5}BEGIN (?:[!-,.-~]+[ -])*PRIVATE KEY(?: BLOCK)?-{5}/g;
 const BEHIND_KEY_LINE = 2048;
-/** A character that is written with backslashes. More than one stands before it in a text of another text. */
-const WRITTEN = /(?<!\\)\\+(?:([nrt/+])|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(01[125]))/g;
+/** A character that is written with backslashes: a line end, a tab, a sign as it is, or a character as its number. More than
+ *  one backslash stands before it in a text of another text. */
+const WRITTEN = /(?<!\\)\\+(?:([nrt]|[^A-Za-z0-9\s\\])|u([0-9a-fA-F]{4})|u\{0{0,4}([0-9a-fA-F]{1,4})\}|x([0-9a-fA-F]{2})|([0-3]?[0-7]{1,2}))/g;
+/** The start of such a character where a text is cut off. */
+const BEGUN = /(?<!\\)\\+(?:u(?:\{[0-9a-fA-F]{0,8}|[0-9a-fA-F]{0,3})|x[0-9a-fA-F]?|[0-7]{1,2})?$/;
 const NAMED = { n: "\n", r: "\r", t: "\t" };
-const plain = (text) => text.replace(WRITTEN, (_written, name, four, two, octal) =>
-  name ? NAMED[name] ?? name : String.fromCharCode(octal ? parseInt(octal, 8) : parseInt(four ?? two, 16)));
+const plain = (text) => text.replace(WRITTEN, (_written, sign, four, some, two, octal) =>
+  sign ? NAMED[sign] ?? sign : String.fromCharCode(octal ? parseInt(octal, 8) : parseInt(four ?? some ?? two, 16)));
 /** What stands at the start of a line and is no part of its text. */
 const OWN_SIGNS = /^(?:rem|dnl|[a-z]{1,2}(?=\\*["'`])|[^\p{L}\p{N}]+)+/iu;
 const KEY_HEADER = /^(?:proc-type|dek-info|version|comment):/i;
@@ -103,7 +108,7 @@ function behindLineEnd(text, from) {
 
 /** Whether the body of a key stands in `behind`, the text behind an opening line. `cut`: the text goes on behind it. */
 function holdsKey(behind, cut) {
-  const read = plain(behind);
+  const read = plain(cut ? behind.replace(BEGUN, "") : behind);
   // A sixth hyphen: what stands before it is no opening line.
   if (read.startsWith("-")) return false;
   for (let at = 0, end; at < read.length; at = end) {

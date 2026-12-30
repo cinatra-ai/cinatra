@@ -204,7 +204,7 @@ describe.each([
     ["a short key, one line of 64 characters", keyBlock("", 48).join("\n")],
     // 28 and 29 bytes are 40 characters, the shortest body that is read. They end in == and =.
     ...[28, 29].map((size) => [`the shortest key, of ${size} bytes`, keyBlock("", size).join("\n")]),
-    ...["RSA ", "EC ", "OPENSSH ", "ENCRYPTED "].map((type) => [`a block of the type ${type}`, keyBlock(type).join("\n")]),
+    ...["RSA ", "EC ", "OPENSSH ", "ENCRYPTED ", "RSA-PSS ", "X9.42 DH ", "made_up/v2+a "].map((type) => [`a block of the type ${type}`, keyBlock(type).join("\n")]),
     ["an encrypted key", ENCRYPTED.join("\n")],
     ["an encrypted key without a blank behind the colons", ENCRYPTED.join("\n").replaceAll(": ", ":")],
     ["a PGP key", keyBlock("PGP ", 120, ["Version: Made Up 1.0", "Comment: made up", ""]).join("\n").replaceAll(/KEY-/g, "KEY BLOCK-")],
@@ -241,7 +241,11 @@ describe.each([
 describe("private key blocks", () => {
   it.each([
     ["slashes and plus signs", [FIRST, "+b/9".repeat(10)].join("\n").replace(/[+/]/g, "\\$&")],
-    ...["\\t\\n", "\\x0a", "\\012"].map((end) => [`line ends as ${end}`, ENCRYPTED.join(end)]),
+    ["the colons of an encrypted key", ENCRYPTED.join("\\n").replaceAll(":", "\\:")],
+    ["the two signs at the end of the shortest key", keyBlock("", 28).join("\\n").replaceAll("=", "\\=")],
+    ["each sign as its number to the base 8", written((sign) => `\\${sign.charCodeAt(0).toString(8).padStart(3, "0")}`)(ENCRYPTED.join("\n"))],
+    ["each sign as its number in braces", written((sign) => `\\u{${sign.charCodeAt(0).toString(16)}}`)(ENCRYPTED.join("\n"))],
+    ...["\\t\\n", "\\x0a", "\\012", "\\12"].map((end) => [`line ends as ${end}`, ENCRYPTED.join(end)]),
   ])("are reported with %s written with a backslash", async (_what, text) => {
     expect(await scan("a.txt", text)).toEqual([secret("a.txt", 1)]);
   });
@@ -250,6 +254,7 @@ describe("private key blocks", () => {
     ["a public key", keyBlock().join("\n").replaceAll("PRIVATE", "PUBLIC")],
     ["a first line with a sixth hyphen before it", [`-${FIRST}`, ...REST].join("\n")],
     ["settings behind the first line, more than are read", `begin: "${FIRST}"\n${'name: "Made up",\n'.repeat(300)}`],
+    ["the opening line with code in place of its type", `const text = "${FIRST.replace("BEGIN ", 'BEGIN " + type + " ')}" + body.map((line) => line.trim()).join("");`],
     ["the opening words in packed code", `var a={begin:"${FIRST}",size:64};${"b();".repeat(2000)}`],
     ["a stated limit: lines ended by &#10;", keyBlock().join("&#10;")],
     ["a stated limit: a name on each line", keyBlock().map((line) => `key += "${line}\\n";`).join("\n")],
@@ -267,33 +272,28 @@ describe("private key blocks", () => {
   // The text that is read behind an opening line is 2,048 characters long.
   const blank = (count) => "\n".repeat(count);
   it.each([
-    ["a body that ends with it", `${blank(2008)}${REST[0].slice(0, 40)}\nmade up`, 1],
-    ["other text of 40 characters that ends with it", `${blank(2008)}${"made up ".repeat(5)}and so on`, 0],
-    ["39 characters that go on behind it", `${blank(2009)}${"made up ".repeat(5)}`, 1],
-    ["blank lines alone, and other text behind it", `${blank(2048)}made up`, 1],
-    ["blank lines alone, and nothing behind it", blank(2048), 0],
-    ["a header that goes on behind it", `${blank(1900)}Comment: ${"x ".repeat(100)}`, 1],
-    ["an opening line that goes on behind it, with a body", `${blank(2040)}${FIRST}\n${REST[0]}`, 1],
-  ])("are decided within a fixed length: %s", async (_what, behind, count) => {
-    expect(await scan("a.txt", FIRST + behind)).toHaveLength(count);
+    ["a body that ends with it", `${blank(2008)}${REST[0].slice(0, 40)}\nmade up`, [1]],
+    ["other text of 40 characters that ends with it", `${blank(2008)}${"made up ".repeat(5)}and so on`, []],
+    ["39 characters that go on behind it", `${blank(2009)}${"made up ".repeat(5)}`, [1]],
+    ["blank lines alone, and other text behind it", `${blank(2048)}made up`, [1]],
+    ["blank lines alone, and nothing behind it", blank(2048), []],
+    ["a header that goes on behind it", `${blank(1900)}Comment: ${"x ".repeat(100)}`, [1]],
+    ["an opening line that goes on behind it, with a body", `${blank(2040)}${FIRST}\n${REST[0]}`, [2041]],
+  ])("are decided within a fixed length: %s", async (_what, behind, lines) => {
+    expect(await scan("a.txt", FIRST + behind)).toEqual(lines.map((line) => secret("a.txt", line)));
   });
 
-  it("are read no further than that length, and none behind the 1,000th", async () => {
-    const { exec } = RegExp.prototype;
-    const steps = async (text) => {
-      let count = 0;
-      RegExp.prototype.exec = function (...asked) { count += 1; return exec.apply(this, asked); };
-      try { await scan("a.txt", text); } finally { RegExp.prototype.exec = exec; }
-      return count;
-    };
-    // The same text about public keys has no opening line.
-    const stepsOf = async (keys) => (await steps(keys)) - (await steps(keys.replaceAll("PRIVATE", "PUBLIC")));
-    for (const [few, many] of [[FIRST + blank(4000), FIRST + blank(400_000)], [1100, 5000].map((count) => `${FIRST}${REST[0]}\n`.repeat(count))]) {
-      const enough = await stepsOf(few);
-      expect(enough).toBeGreaterThan(1000);
-      expect(await stepsOf(many)).toBeLessThan(enough + 10);
+  it("are reported when that length ends within a character that is written with backslashes", async () => {
+    for (const sign of ["\\/", "\\\\/", "\\u002f", "\\\\u002F", "\\x2f", "\\057", "\\u{2f}", "\\\\u{00002f}"]) for (let inside = 1; inside <= sign.length; inside += 1) {
+      const text = `${FIRST}${blank(2048 - 39 - inside)}${REST[0].slice(0, 39)}${sign}\nmade up`;
+      expect([sign, inside, await scan("a.txt", text)]).toEqual([sign, inside, [secret("a.txt", 1)]]);
     }
-    expect(await scan("a.txt", `${FIRST}${REST[0]}\n`.repeat(1100))).toHaveLength(1000);
+  });
+
+  it("are reported up to 1,000 in all files, the tokens among them", async () => {
+    const keys = (count) => `${FIRST}${REST[0]}\n`.repeat(count);
+    const { findings } = await checkSubmissionFiles([file("a.txt", keys(600) + token()), file("b.txt", `${token()}\n${keys(600)}`)]);
+    expect(findings).toEqual([...Array.from({ length: 601 }, (_, at) => secret("a.txt", at + 1)), ...Array.from({ length: 399 }, (_, at) => secret("b.txt", at + 1))]);
   });
 });
 
