@@ -199,7 +199,7 @@ describe.skipIf(!enabled)("the records of an uninstalled agent, on Postgres", ()
     expect(await rowsOf(agent)).toEqual(before);
   });
 
-  it("when the attached context cannot be deleted, no other record of the agent is left, and a second uninstall deletes it", async () => {
+  it("when the attached context cannot be deleted, no other record of the agent is left, and a second uninstall deletes it and the folder that a server start put back", async () => {
     const agent = await agentWith(["attached context"]);
     const folder = path.join(dataRoot, ".agent-mount", agent.packageName.slice(1));
     mkdirSync(folder, { recursive: true });
@@ -207,7 +207,10 @@ describe.skipIf(!enabled)("the records of an uninstalled agent, on Postgres", ()
     expect(outcome).toContain("refused by the test");
     expect(await rowsOf(agent)).toEqual({ agent_assigned_context: 1, installed_extension: 1 });
     expect(existsSync(folder)).toBe(false);
+    // A server start can do so while the install record is active.
+    mkdirSync(folder, { recursive: true });
     expect(await uninstall(agent)).toBe("uninstalled");
+    expect(existsSync(folder)).toBe(false);
     expect(await rowsOf(agent)).toEqual({});
   });
 

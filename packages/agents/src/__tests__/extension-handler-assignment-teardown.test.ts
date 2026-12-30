@@ -121,10 +121,9 @@ describe("agent extension uninstall — direct skill-assignment teardown", () =>
     ]);
   });
 
-  it("sweeps a PROVIDER-DECLARED agent that has no template row (the early return)", async () => {
-    // No `agent_templates` row: the handler returns early. Assignment rows are
-    // keyed on the PACKAGE NAME and exist regardless, so the sweep must already
-    // have run.
+  it("sweeps a PROVIDER-DECLARED agent that has no template row", async () => {
+    // No `agent_templates` row. Assignment rows are keyed on the PACKAGE NAME and
+    // exist regardless, so the sweep must run.
     mocks.readAgentTemplateByPackageName.mockImplementation(async () => {
       mocks.order.push("read-template");
       return null;
@@ -133,7 +132,7 @@ describe("agent extension uninstall — direct skill-assignment teardown", () =>
     await createAgentExtensionHandler().uninstall(ref, actor);
 
     expect(mocks.deleteAssignedSkillsForAgentPackage).toHaveBeenCalledWith(AGENT_PKG);
-    expect(mocks.order).toEqual(["sweep-assignments", "read-template", `sweep-context ${AGENT_PKG}`]);
+    expect(mocks.order).toEqual(["sweep-assignments", "read-template", "cleanup-matches", `sweep-context ${AGENT_PKG}`]);
     expect(mocks.deleteAgentTemplate).not.toHaveBeenCalled();
   });
 

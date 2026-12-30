@@ -96,11 +96,23 @@ describe("agent extension handler — uninstall reload + disk cleanup", () => {
     expect(mocks.triggerReloadAfterRollback).toHaveBeenCalledTimes(1);
   });
 
-  it("uninstall is a no-op when the template doesn't exist (no disk cleanup, no reload)", async () => {
+  it("uninstall without a template still deletes the folder and reloads", async () => {
     mocks.readAgentTemplateByPackageName.mockResolvedValueOnce(null);
 
     const handler = createAgentExtensionHandler();
     await handler.uninstall(mockRef, mockActor);
+
+    expect(mocks.deleteAgentTemplate).not.toHaveBeenCalled();
+    expect(mocks.rmDirForRolledBackInstall).toHaveBeenCalledWith(mockRef.packageName);
+    expect(mocks.triggerReloadAfterRollback).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-pin: a force delete without a template does nothing more
+  it("a force delete without a template does nothing more", async () => {
+    mocks.readAgentTemplateByPackageName.mockResolvedValueOnce(null);
+
+    const handler = createAgentExtensionHandler();
+    await handler.uninstall(mockRef, mockActor, { force: true });
 
     expect(mocks.deleteAgentTemplate).not.toHaveBeenCalled();
     expect(mocks.rmDirForRolledBackInstall).not.toHaveBeenCalled();
