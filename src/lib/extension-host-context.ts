@@ -1361,7 +1361,7 @@ function makeObjects(
     history: async (_typeId: string, id: string) => {
       const [{ callHostPrimitive }, actor] = await Promise.all([
         import("@/lib/extension-self-mcp"),
-        resolveOwnReader().then((reader) => reader ?? resolveExtensionActorContext()),
+        resolveExtensionActorContext(),
       ]);
       const result = (await callHostPrimitive("object_history_list", { objectId: id }, { actor })) as
         | { items?: unknown[] }
