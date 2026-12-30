@@ -445,7 +445,8 @@ describe("two review steps, or two publish steps, in one run", () => {
     "a node under a name that is not its id, and one whose id is written like it": [{ b: review("review_b") }, [review("b(review_b)")], "b(review_b)", '"b(review_b)"'],
     "a node without an id, and a node in place with its name as id": [{ b: { ...REVIEW, id: undefined } }, [review("b")], "b()", "b"],
     "a step in a held flow, and a node whose id is written like it": [{ b: holder("b", { subflow: flowOf(review("c")) }), "b/c": review("b/c") }, [], "b/c", '"b/c"'],
-    "a step in one of several flows, and one whose holder's id is written like it": [{ b: holder("b", { subflows: [flowOf(review("c"))] }), "b[0]": holder("b[0]", { subflow: flowOf(review("c")) }) }, [], "b[0]/c", '"b[0]"/c'],
+    "a step in one of several flows, and one whose holder's id is written like it": [{ b: { component_type: "ParallelFlowNode", id: "b", subflows: [flowOf({ ...STEP, id: "c" }), flowOf(review("c"))] }, "b[1]": holder("b[1]", { subflow: flowOf(review("c")) }) }, [], "b[1]/c", '"b[1]"/c'],
+    // No component of the runtime has both keys; this one only pins how the second flow is printed.
     "the steps of a subflow and of a flow in one node": [{ b: holder("b", { subflow: flowOf(review("c")), flow: flowOf(review("c")) }) }, [], "b/c", "b[flow]/c"],
   };
   it.each(Object.entries(ALIKE))("a recorded pair does not cover the other of two steps: %s", (_name, [names, inPlaceNodes, one, other]) => {
@@ -688,6 +689,19 @@ describe("the forms in which a flow is written", () => {
     control_flow_connections: [{ component_type: "ControlFlowEdge", from_node: ref("make"), to_node: ref("hold") }],
     $referenced_components: { make: { ...STEP, id: "make" }, hold: { id: "hold", ...node }, ...more },
   });
+  /**
+   * `doc` with a node that nothing uses and that brings another component under each name of the
+   * file. A name then stands more than once, so only the lists around a reference lead to its component.
+   */
+  const apart = (doc) => {
+    const others = {};
+    JSON.stringify(doc, (key, value) => {
+      if (key === "$referenced_components") for (const name of Object.keys(value)) others[name] = { ...STEP, id: `other_${name}` };
+      return value;
+    });
+    const unused = { ...STEP, id: "unused", $referenced_components: others };
+    return { ...doc, $referenced_components: { ...doc.$referenced_components, unused } };
+  };
   /** A flow of two nodes, the first leading to the second. `names` stand in it, when given. */
   const two = (first, second, names) => ({
     component_type: "Flow",
@@ -715,10 +729,10 @@ describe("the forms in which a flow is written", () => {
   });
 
   it.each(Object.entries(HOLDERS))("reads names of the flow around in a flow written in place as %s", (_name, [holder, step]) => {
-    const r = check({ doc: inPlace(holder(two("first", "last")), { first: reviews.look, last: reviews.check }) });
+    const r = check({ doc: apart(inPlace(holder(two("first", "last")), { first: reviews.look, last: reviews.check })) });
     refused(r);
     expect(refusals(r)).toEqual([both(`${step}/first(text)`, `${step}/last(facts)`)]);
-    const fine = check({ doc: inPlace(holder(two("first", "last")), { first: calls.look, last: calls.check }) });
+    const fine = check({ doc: apart(inPlace(holder(two("first", "last")), { first: calls.look, last: calls.check })) });
     expect(fine.ok, text(fine)).toBe(true);
   });
 
@@ -768,15 +782,21 @@ describe("the forms in which a flow is written", () => {
   };
 
   it.each(Object.entries(FURTHER))("reads the flow of %s", (_name, [holder, at, again, component_type = "Flow"]) => {
-    const flow = { ...two("look", "check", reviews), component_type };
-    for (const [held, more] of [[flow, {}], [ref("shared"), { shared: flow }]]) {
-      const r = check({ doc: inPlace(holder(held), more) });
+    /** The two forms of the place: the flow itself, and a reference to it. */
+    const forms = (names) => {
+      const flow = { ...two("look", "check", names), component_type };
+      return [inPlace(holder(flow)), inPlace(holder(ref("shared")), { shared: flow })].map(apart);
+    };
+    for (const doc of forms(reviews)) {
+      const r = check({ doc });
       refused(r);
       const [first, second] = [`${at}/look(text)`, `${at}/check(facts)`];
       expect(refusals(r)).toEqual([...(again ? [returned(second), returned(first)] : []), both(first, second)]);
     }
-    const fine = check({ doc: inPlace(holder(two("look", "check", calls))) });
-    expect(fine.ok, text(fine)).toBe(true);
+    for (const doc of forms(calls)) {
+      const fine = check({ doc });
+      expect(fine.ok, text(fine)).toBe(true);
+    }
   });
 
   it.each(Object.entries(FURTHER))("one review in the flow of %s is refused when the flow can run again", (_name, [holder, at, again, component_type = "Flow"]) => {
@@ -806,16 +826,16 @@ describe("the forms in which a flow is written", () => {
   });
 
   it("reads the listed component when an end of an edge brings another one with its id", () => {
-    // The runtime runs the one in `nodes`.
+    // The runtime runs the one in `nodes`. In a held flow, because core's compile takes only a reference
+    // at an end of an edge of the root flow.
     const doc = (listed, atEdge) => {
-      const flow = inPlace(listed);
-      flow.$referenced_components.make = { ...REVIEW, id: "make" };
-      flow.control_flow_connections[0].to_node = { ...atEdge, id: "hold" };
-      return flow;
+      const held = two("look", "check", { look: reviews.look, check: { ...listed, id: "facts" } });
+      held.control_flow_connections = [edgeTo({ ...atEdge, id: "facts" })];
+      return inPlace({ component_type: "FlowNode", subflow: held });
     };
     const r = check({ doc: doc(REVIEW, STEP) });
     refused(r);
-    expect(refusals(r)).toEqual([both("make", "hold")]);
+    expect(refusals(r)).toEqual([both("hold/look(text)", "hold/check(facts)")]);
     const fine = check({ doc: doc(STEP, REVIEW) });
     expect(fine.ok, text(fine)).toBe(true);
   });
@@ -825,7 +845,7 @@ describe("the forms in which a flow is written", () => {
     // `shared`, a flow of the root.
     const holding = (id, subflow) => ({ component_type: "Flow", id: `${id}_flow`, nodes: [ref(id)], control_flow_connections: [], $referenced_components: { [id]: { component_type: "FlowNode", id, subflow } } });
     const doc = inPlace({ component_type: "FlowNode", subflow: holding("deep", holding("deeper", ref("shared"))) }, { shared: two("look", "check", reviews) });
-    const r = check({ doc });
+    const r = check({ doc: apart(doc) });
     refused(r);
     expect(refusals(r)).toEqual([both("hold/deep/deeper/look(text)", "hold/deep/deeper/check(facts)")]);
   });
@@ -843,6 +863,7 @@ describe("the forms in which a flow is written", () => {
 
   // Each form in a held flow, where core's compile takes all of them: `look` leads to `check`. `change`
   // writes `check`, or the edge to it, in the form; the second value is the step `check` as it is printed.
+  // With `true`, no list around the reference has the name, and it is found because the file has it once.
   const edgeTo = (to, more = {}) => ({ component_type: "ControlFlowEdge", from_node: ref("look"), to_node: to, ...more });
   const taken = (names, id) => {
     const component = names[id];
@@ -879,7 +900,7 @@ describe("the forms in which a flow is written", () => {
       f.control_flow_connections = [edgeTo(ref("page"), { $referenced_components: { page: structuredClone(last) } })];
     }, "facts"],
     "an edge with an empty list of names": [(f) => { f.control_flow_connections = [edgeTo(ref("check"), { $referenced_components: {} })]; }, "check(facts)"],
-    "a name that the node before brings": [(f, names) => { names.look = { ...names.look, $referenced_components: { check: taken(names, "check") } }; }, "check(facts)"],
+    "a name that the node before brings": [(f, names) => { names.look = { ...names.look, $referenced_components: { check: taken(names, "check") } }; }, "check(facts)", true],
     "an edge that is itself a reference": [(f, names) => {
       names.way = edgeTo(ref("check"), { id: "way" });
       f.control_flow_connections = [ref("way")];
@@ -890,11 +911,12 @@ describe("the forms in which a flow is written", () => {
     }, "check(facts)"],
   };
 
-  it.each(Object.entries(FORMS))("reads %s", (_name, [change, step]) => {
+  it.each(Object.entries(FORMS))("reads %s", (_name, [change, step, once = false]) => {
     const written = (last) => {
       const held = two("look", "check", { look: reviews.look, check: { ...last, id: "facts" } });
       change(held, held.$referenced_components);
-      return check({ doc: inPlace({ component_type: "FlowNode", subflow: held }) });
+      const doc = inPlace({ component_type: "FlowNode", subflow: held });
+      return check({ doc: once ? doc : apart(doc) });
     };
     const r = written(REVIEW);
     refused(r);
@@ -915,7 +937,7 @@ describe("the forms in which a flow is written", () => {
   it.each(Object.entries(HELD))("reads a held flow by %s", (_name, written) => {
     const run = (names) => {
       const [node, more] = written(names);
-      return check({ doc: inPlace({ component_type: "FlowNode", ...node }, more) });
+      return check({ doc: apart(inPlace({ component_type: "FlowNode", ...node }, more)) });
     };
     const r = run(reviews);
     refused(r);
@@ -1039,7 +1061,7 @@ describe("the forms in which a flow is written", () => {
         },
       },
     };
-    const r = check({ doc });
+    const r = check({ doc: apart(doc) });
     refused(r);
     expect(refusals(r)).toEqual([both("review_post", "page/review_page")]);
   });
