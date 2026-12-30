@@ -147,9 +147,9 @@ async function startsARun(runId: string, more: object = {}) {
 async function firstRun(place: object | null): Promise<string> {
   const id = `run-${randomUUID()}`;
   await db.query(
-    `INSERT INTO ${RUNS} (id, template_id, org_id, run_by, input_params, status, launch_scope_anchor)
-     VALUES ($1, $2, $3, $4, '{}', 'running', $5)`,
-    [id, templateId, ORG, PERSON, place && JSON.stringify(place)],
+    `INSERT INTO ${RUNS} (id, template_id, org_id, run_by, input_params, status, launch_scope_anchor, obo_ceiling)
+     VALUES ($1, $2, $3, $4, '{}', 'running', $5, $6)`,
+    [id, templateId, ORG, PERSON, place && JSON.stringify(place), JSON.stringify([{ tier: "organization", id: ORG }])],
   );
   return id;
 }
