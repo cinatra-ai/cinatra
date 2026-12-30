@@ -329,7 +329,8 @@ const recorded = (text: unknown): string =>
  * service account is not a person, and a caller that only carries the id of a
  * person is not that person. The model call of the MCP transport counts for the
  * person only where the transport says that this person is calling. A transport
- * frame that names nobody is refused, also where a browser session is at hand.
+ * frame that names nobody is refused, also where a browser session is at hand. A
+ * call between agents is refused, whoever it names.
  *
  * A question that cannot be answered is a refusal too, with a record of its own.
  * No connector can ask yet: the host does not publish this to them.
@@ -341,18 +342,21 @@ export async function enforceConnectionUseForCurrentCall(input: {
   source: string;
 }): Promise<void> {
   const call: ConnectionCall = { userId: null, organizationId: null };
-  const valid = [input.connectorKey, input.connectionId, input.source].every(isRecordable);
-  const asked = {
-    connectorKey: recorded(input.connectorKey), connectionId: recorded(input.connectionId), source: recorded(input.source),
-  };
+  const asked = { connectorKey: recorded(undefined), connectionId: recorded(undefined), source: recorded(undefined) };
   try {
-    await decideForCurrentCall(asked, valid, call);
+    const { connectorKey, connectionId, source } = input;
+    Object.assign(asked, {
+      connectorKey: recorded(connectorKey), connectionId: recorded(connectionId), source: recorded(source),
+    });
+    await decideForCurrentCall(asked, [connectorKey, connectionId, source].every(isRecordable), call);
   } catch (error) {
     // A refusal of the decision has its record. Anything else is recorded here, and
     // the error itself stays inside the host.
     if (!isConnectionUseDeniedError(error)) await recordUnansweredQuestion(asked, call).catch(() => {});
-    const { ConnectionUseDeniedError } = await import("@/lib/connection-use-gate");
-    throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: CONNECTION_NOT_OPEN });
+    const gate = await import("@/lib/connection-use-gate").catch(() => null);
+    // Without the module there is still the one refusal, and nothing of the reason.
+    if (!gate) throw Object.assign(new Error(CONNECTION_NOT_OPEN), { connectionUseDenied: true });
+    throw new gate.ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: CONNECTION_NOT_OPEN });
   }
 }
 
@@ -391,7 +395,9 @@ async function decideForCurrentCall(
   // resolver goes on to the session of the browser, whose person this call does not name.
   if (!actorFrame && frame && !frame.userId && !frame.a2aActorContext) return refuse("no_person_or_organization");
 
-  const [summary, actor] = await Promise.all([resolveExtensionActorSummary(), resolveExtensionActorContext()]);
+  // One after the other: both walk the same stores, and the record and the decision name the same caller.
+  const summary = await resolveExtensionActorSummary();
+  const actor = await resolveExtensionActorContext();
   const userId = summary?.userId ?? null;
   const organizationId = summary?.organizationId ?? null;
   Object.assign(call, { userId, organizationId, authSource: actor?.authSource });
@@ -406,7 +412,13 @@ async function decideForCurrentCall(
     const personCalls =
       !actorFrame && actor.authSource === "mcp" && frame?.userIsCaller === true && frame.userId === userId;
     if (!personCalls) return refuse("service_account");
+  } else if (actor?.principalType !== "HumanUser" && actor?.principalType !== "InternalWorker") {
+    // A call between agents and every other kind of caller: none of them is a person.
+    return refuse("not_a_person");
   }
+  // With a transport frame and no actor frame the person is the frame's own. The
+  // resolver goes on to the browser session when the frame cannot be read.
+  if (!actorFrame && frame && frame.userId !== userId) return refuse("person_is_not_the_caller");
 
   const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
   const { betterAuthDb } = await import("@/lib/better-auth-db");

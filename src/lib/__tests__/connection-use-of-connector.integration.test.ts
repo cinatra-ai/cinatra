@@ -185,27 +185,16 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     expect((await records(connection)).map((record) => record.run)).toEqual([first, second, seam]);
   });
 
-  it("uses the organization of the call between agents", async () => {
+  it.each<[string, NonNullable<McpRequestContext["a2aActorContext"]>, string, string | null]>([
+    ["names the owner", { userId: OWNER, orgId: OWN }, "not_a_person", OWNER],
+    ["names another organization", { userId: OWNER, orgId: OTHER }, "not_a_person", OWNER],
+    ["names another person", { userId: MEMBER, orgId: OWN }, "not_a_person", MEMBER],
+    ["names no organization", { userId: OWNER }, "no_person_or_organization", OWNER],
+    ["names no person", { orgId: OWN }, "no_person_or_organization", null],
+  ])("refuses a call between agents that %s", async (_name, between, reason, person) => {
     const connection = await connect("owner");
-    const call = frame(OWNER, { a2aActorContext: { userId: OWNER, orgId: OTHER } });
-    expect(await ask(connection.connectionId, call)).toEqual(REFUSED);
-    expect(await records(connection)).toMatchObject([{ decision: "denied", person: OWNER, reason: "cross_org" }]);
-  });
-
-  it("refuses a call between agents without an organization", async () => {
-    const connection = await connect("owner");
-    const call = frame(OWNER, { a2aActorContext: { userId: OWNER } });
-    expect(await ask(connection.connectionId, call)).toEqual(REFUSED);
-    expect(await records(connection)).toMatchObject([{ decision: "denied", person: OWNER, reason: "no_person_or_organization" }]);
-  });
-
-  it("uses only the person named by the call between agents", async () => {
-    const connection = await connect("owner");
-    const between = (userId?: string) => frame(OWNER, { a2aActorContext: { ...(userId ? { userId } : {}), orgId: OWN } });
-    expect(await ask(connection.connectionId, between(MEMBER))).toEqual(REFUSED);
-    expect(await ask(connection.connectionId, between())).toEqual(REFUSED);
-    expect((await records(connection)).map((record) => [record.person, record.reason]))
-      .toEqual([[MEMBER, "not_visible"], [null, "no_person_or_organization"]]);
+    expect(await ask(connection.connectionId, frame(OWNER, { a2aActorContext: between }))).toEqual(REFUSED);
+    expect(await records(connection)).toMatchObject([{ decision: "denied", reason, person }]);
   });
 
   it("refuses an actor frame of the person that stands in the call of a service account", async () => {
@@ -271,6 +260,19 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
       expect(await records(connection)).toMatchObject([{ decision: "allowed", person: OWNER }]);
     });
 
+    it("does not take the person of the session where the transport frame cannot be read", async () => {
+      const connection = await connect("workspace");
+      const call = Object.defineProperty(frame(MEMBER), "a2aActorContext", {
+        get: () => {
+          throw new Error("made-up failure");
+        },
+      });
+      expect(await ask(connection.connectionId, call)).toEqual(REFUSED);
+      expect(await records(connection)).toMatchObject([
+        { decision: "denied", reason: "person_is_not_the_caller", person: OWNER },
+      ]);
+    });
+
     it.each([
       ["is empty", {}],
       ["carries a run only", { runId: "made-up-run" }],
@@ -282,6 +284,16 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
         { decision: "denied", reason: "no_person_or_organization", person: null },
       ]);
     });
+  });
+
+  it("gives the one refusal for a question that carries nothing", async () => {
+    const run = randomUUID();
+    const question = () => enforceConnectionUseForCurrentCall(undefined as never);
+    const error = await mcpRequestContextStorage.run(frame(OWNER, { runId: run }), question).catch((failure: unknown) => failure);
+    expect(isConnectionUseDeniedError(error)).toBe(true);
+    expect(error).toMatchObject({ message: REFUSED.message });
+    const { rows } = await db.query(`SELECT decision, metadata->>'reason' AS reason FROM "${SCHEMA}".audit_events WHERE run_id = $1`, [run]);
+    expect(rows).toEqual([{ decision: "denied", reason: "decision_failed" }]);
   });
 
   it("records a refusal of its own when the question to the store fails", async () => {

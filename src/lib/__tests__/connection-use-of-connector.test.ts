@@ -1,10 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { enforceConnectionUseForCurrentCall, isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
 
-const frame = {
-  userId: "owner", orgId: "home",
-  a2aActorContext: { userId: "owner", orgId: "other" },
-};
+const frame = { userId: "owner", orgId: "other", userIsCaller: true };
 const storage = { getStore: () => frame };
 vi.mock("@cinatra-ai/mcp-server", () => ({ mcpRequestContextStorage: storage }));
 vi.mock("@cinatra-ai/mcp-server/request-context", () => ({ mcpRequestContextStorage: storage }));
