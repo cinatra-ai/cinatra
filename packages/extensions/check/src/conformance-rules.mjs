@@ -2355,6 +2355,8 @@ export function connectorSkillFindings(pkg, files) {
 //     `peerDependencies`;
 //   - a static `import` or `export ... from` of a library or a subpath of it,
 //     unless the declaration or every name in it is marked `type`;
+//   - the same loaded with `import()`, its name written as one plain string, also
+//     with brackets or a type around it (`import("x" as const)`);
 //   - an address with one of the hosts: a string that is an address as a whole,
 //     or a template that begins with one (http, https, ws, wss);
 //   - a string that is as a whole one of MODEL_SERVICES.
@@ -2364,15 +2366,17 @@ export function connectorSkillFindings(pkg, files) {
 // method or constructor without a body (an overload). So do the name of a class
 // field without a value, in quotes or in brackets, and the plain quoted value of
 // an attribute of a page element (a link).
+// `require(...)` is not read by this rule; extension packages are ES modules.
 // NEXT STAGE: a library or host that no pinned provider names, so also a
 // provider whose host stands only inside its library; libraries and hosts in an
-// extension's own repository and at the installation; `import()`, `require()`,
-// `import x = require()`, `createRequire`, an alias in the dependencies; a host written without its
+// extension's own repository and at the installation; an alias in the
+// dependencies; a host written without its
 // scheme, with a blank in it, or put together from parts; an address in JSON or
 // another field of the manifest; code of a bundled package, of an unpublished file
 // outside `src/` that other code loads, or of a file that `main`, `bin`, `browser`
 // or `serverEntry` names and `files` leaves out; a service id taken from a constant of the SDK.
-// LIMITS: in one package alone, a service spelled with an escape in its string;
+// LIMITS: `import()` of a name that stands in a constant or is put together from
+// parts; in one package alone, a service spelled with an escape in its string;
 // every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that
@@ -2399,7 +2403,7 @@ function addressHostOf(text) {
   return /^(?:https?|wss?):\/\/\S+$/i.test(text) && URL.canParse(text) ? new URL(text).hostname : undefined;
 }
 
-/** What the code file `rel` uses: `modules` it imports as a value, `hosts` of its addresses, `services` of the host that reach a model. */
+/** What the code file `rel` uses: `modules` it imports as a value or loads with `import()`, `hosts` of its addresses, `services` of the host that reach a model. */
 function modelUses(rel, text) {
   const ts = loadTypeScriptParser();
   const uses = { modules: new Set(), hosts: new Set(), services: new Set() };
@@ -2439,6 +2443,10 @@ function modelUses(rel, text) {
     if (node.parent && isEmptyFieldName(node)) continue;
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) continue;
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) uses.modules.add(node.moduleSpecifier.text);
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const name = unwrapped(ts, node.arguments[0]);
+      if (name && ts.isStringLiteralLike(name)) uses.modules.add(name.text);
+    }
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
       const host = addressHostOf(node.text);
       if (host) uses.hosts.add(host);

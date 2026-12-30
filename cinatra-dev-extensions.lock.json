@@ -320,12 +320,12 @@
     {
       "packageName": "@cinatra-ai/mcp-client-connector",
       "repo": "cinatra-ai/mcp-client-registry-connector",
-      "resolvedSha": "b5b61a57e06fc134cf2ed77069842ce26b15af39"
+      "resolvedSha": "03df238e24cc38e8a9605af8b23773462b12be45"
     },
     {
       "packageName": "@cinatra-ai/mcp-server-connector",
       "repo": "cinatra-ai/mcp-server-connector",
-      "resolvedSha": "a00acfc7023dca0b471755a02e2cd1ccb230573f"
+      "resolvedSha": "fa89d80101bfab6c7b9b20789311d55de7a1b763"
     },
     {
       "packageName": "@cinatra-ai/media-feed-lister-agent",
