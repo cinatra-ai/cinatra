@@ -310,6 +310,9 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     return readChatThreadForClassifier({ threadId, actorUserId: "ada", activeOrgId: "org" });
   }
 
+  const createdAt = async (id: string) =>
+    (await db.query("SELECT created_at::text AS at FROM cinatra.assistant_threads WHERE id = $1", [id])).rows[0].at as string;
+
   /**
    * As soon as the chat was read, it is deleted and another one is stored under the
    * same id and with the same time of creation.
@@ -317,7 +320,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
   async function replaceOnceRead(id: string, next: { owner?: string; org?: string; team?: string }) {
     const real = await vi.importActual<typeof import("@/lib/postgres-sync")>("@/lib/postgres-sync");
     const { getPostgresConnectionString } = await import("@/lib/postgres-config");
-    const { rows: [old] } = await db.query("SELECT created_at FROM cinatra.assistant_threads WHERE id = $1", [id]);
+    const created = await createdAt(id);
     chatRead.mockImplementationOnce(() => {
       real.runPostgresQueriesSync({
         connectionString: getPostgresConnectionString(),
@@ -326,8 +329,8 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
           { text: "DELETE FROM cinatra.assistant_threads WHERE id = $1", values: [id] },
           {
             text: `INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, team_id, created_at)
-              VALUES ($1, $2, $3, $4, $5)`,
-            values: [id, next.owner ?? null, next.org ?? null, next.team ?? null, old.created_at.toISOString()],
+              VALUES ($1, $2, $3, $4, $5::timestamptz)`,
+            values: [id, next.owner ?? null, next.org ?? null, next.team ?? null, created],
           },
           {
             text: `INSERT INTO cinatra.assistant_turns (id, thread_id, role, status, ordinal, content)
@@ -347,16 +350,20 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
   ];
 
   it.each(replacements)("%s, replaced by a chat of %s: the file keeps to the chat that was read", async (id, _of, next) => {
+    const before = await createdAt(id);
     await replaceOnceRead(id, next);
     expect(await upload(id)).toMatchObject({ status: 201, files: [id === "team" ? inTeam("team") : ofPerson("ada")] });
     expect(await chatOfFile()).toEqual(saidIn(id));
     expect(chatRead.mock.calls.map(([trip]) => trip.statements)).toEqual([1]);
+    expect(await createdAt(id)).toBe(before);
   });
 
   it.each(replacements)("without a place: %s, replaced by a chat of %s, gives no word of the new one", async (id, _of, next) => {
+    const before = await createdAt(id);
     await replaceOnceRead(id, next);
     expect(await readForClassifier(id)).toEqual(saidIn(id));
     expect(chatRead.mock.calls.map(([trip]) => trip.statements)).toEqual([1]);
+    expect(await createdAt(id)).toBe(before);
   });
 
   it.each([
