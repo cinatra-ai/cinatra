@@ -166,9 +166,9 @@ describe("the packages name their media forms, and every form is bound as before
 });
 
 describe("the four MIME families dispatch to the build-map fast path after reconcile", () => {
-  // Post-G2-cutover: each base is bound at the EXACT allowlisted MIME and there is
+  // Post-G2-cutover: each base is bound at the EXACT admitted MIME and there is
   // no host handler left to shadow it (pickHandler no longer selects these media
-  // families), so an allowlisted row dispatches to the base. A NON-allowlisted
+  // families), so an admitted row dispatches to the base. A NON-admitted
   // MIME (image/bmp etc.) is deliberately NOT bound → generic floor (asserted
   // in the never-blank case below + the G2 cutover suite).
   it.each([
@@ -192,7 +192,7 @@ describe("the four MIME families dispatch to the build-map fast path after recon
   });
 
   it.each(["image/bmp", "audio/midi", "video/quicktime"])(
-    "a NON-allowlisted media MIME (%s) is NOT claimed by a base → generic floor (preview route would 415)",
+    "a media MIME that nobody names exactly (%s) is NOT claimed by a base → generic floor (preview route would 415)",
     (mime) => {
       expect(dispatchFor(mime)).toEqual({ kind: "fallback" });
     },

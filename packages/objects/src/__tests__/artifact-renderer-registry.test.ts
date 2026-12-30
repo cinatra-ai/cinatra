@@ -143,6 +143,16 @@ describe("representationMatchSpecificity", () => {
     expect(representationMatchSpecificity("image/*", "video/mp4")).toBe(-1);
     expect(representationMatchSpecificity("application/pdf", "application/json")).toBe(-1);
   });
+
+  it("reads a wildcard in type and subtype alone, never in a parameter", () => {
+    const named = "application/x-report; profile=image/*";
+    expect(representationMatchSpecificity(named, named)).toBe(3);
+    expect(representationMatchSpecificity(named, "application/x-report; profile=image/png")).toBe(-1);
+    expect(representationMatchSpecificity('image/*; note="A"', 'image/png; note="A"')).toBe(-1);
+    expect(representationMatchSpecificity("text; profile=/*", "text; profile=/png")).toBe(-1);
+    expect(representationMatchSpecificity("application/*", named)).toBe(2);
+    expect(representationMatchSpecificity("*/*", named)).toBe(1);
+  });
 });
 
 describe("representation-provider registry — unified specificity precedence", () => {
@@ -179,6 +189,14 @@ describe("representation-provider registry — unified specificity precedence", 
       tier: "extension",
       packageName: "@cinatra-ai/any-viewer",
     });
+  });
+
+  it("resolves a form whose parameter ends like a wildcard for itself, and no other form", () => {
+    // red-first-expect: to be null
+    const named = "application/x-report; profile=image/*";
+    representationProviderRegistry.registerProvider("org_1", provider("@example/report-viewer", named));
+    expect(representationProviderRegistry.resolve("org_1", named, "preview")).toMatchObject({ packageName: "@example/report-viewer" });
+    expect(representationProviderRegistry.resolve("org_1", "application/x-report; profile=image/png", "preview")).toBeNull();
   });
 
   it("an extension provider outranks a first-party default at EQUAL specificity", () => {

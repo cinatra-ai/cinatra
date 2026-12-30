@@ -116,7 +116,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
-import { isExactMimePattern } from "../../src/lib/artifacts/exact-mime-pattern.mjs";
+import { isExactMimePattern, representationMatchSpecificity } from "../../packages/objects/src/representation-match.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -160,8 +160,9 @@ export function readTransportClasses(capsJson) {
   return new Set(entries.map(([transportClass]) => transportClass));
 }
 
-// BYTE-MIRROR of `isScriptCapableForm` in the same TS leaf as
-// `representationMatchSpecificity` below, pinned by the gate's own test.
+// BYTE-MIRROR of `isScriptCapableForm` in
+// packages/objects/src/artifact-renderer-registry.ts (a .mjs gate cannot import
+// the TS leaf), pinned by the gate's own test.
 const SCRIPT_CAPABLE_FORMS = new Set(["text/html", "application/xhtml+xml"]);
 export function isScriptCapableForm(mime) {
   const essence = (mime.split(";", 1)[0] ?? "").trim().toLowerCase();
@@ -284,23 +285,9 @@ export function readGeneratedRendererEntries(text) {
 }
 
 // ---------------------------------------------------------------------------
-// Resolution mirrors.
+// Resolution mirrors. The matching itself is no mirror: it is the one function of
+// packages/objects/src/representation-match.mjs.
 // ---------------------------------------------------------------------------
-
-// BYTE-MIRROR of `representationMatchSpecificity` in
-// packages/objects/src/artifact-renderer-registry.ts (a .mjs gate cannot import
-// the TS leaf). The mirror is pinned by the gate's own test, which extracts the
-// canonical function's body and fails on any drift.
-export function representationMatchSpecificity(pattern, mime) {
-  if (pattern === mime) return 3;
-  if (pattern === "*/*") return 1;
-  const star = pattern.indexOf("/*");
-  if (star > 0 && star === pattern.length - 2) {
-    const prefix = pattern.slice(0, star + 1);
-    if (mime.startsWith(prefix)) return 2;
-  }
-  return -1;
-}
 
 /**
  * The forms the system base `packageName` may be bound to: the host-listed forms

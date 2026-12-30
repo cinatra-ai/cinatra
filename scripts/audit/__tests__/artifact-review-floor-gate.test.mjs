@@ -16,7 +16,6 @@ import {
   readMimeAllowlist,
   readDashboardMime,
   readGeneratedRendererEntries,
-  representationMatchSpecificity,
   boundRepresentationProviders,
   typeNamespace,
   declaredFormMimes,
@@ -33,8 +32,8 @@ import {
 } from "../artifact-review-floor-gate.mjs";
 // Read through the namespace so a helper this file pins but the gate does not
 // export yet fails only its own tests, never the whole file at import time.
-import { isExactMimePattern } from "../../../src/lib/artifacts/exact-mime-pattern.mjs";
 import * as floorGate from "../artifact-review-floor-gate.mjs";
+import { isExactMimePattern, representationMatchSpecificity } from "../../../packages/objects/src/representation-match.mjs";
 
 const GATE = fileURLToPath(new URL("../artifact-review-floor-gate.mjs", import.meta.url));
 /** The transport classes the preview route serves, for the made-up trees below. */
@@ -302,17 +301,8 @@ test("the generated-map reader REFUSES an entry it cannot parse", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The mirrored matcher stays byte-equal to its canonical TS source.
+// The matcher: the one function that the application resolves with.
 // ---------------------------------------------------------------------------
-
-test("representationMatchSpecificity mirrors its canonical TS implementation", () => {
-  const ts = src("packages/objects/src/artifact-renderer-registry.ts");
-  const m = ts.match(/export function representationMatchSpecificity\([\s\S]*?\n\}/);
-  assert.ok(m, "canonical representationMatchSpecificity not found");
-  const normalize = (s) =>
-    s.replace(/\/\/[^\n]*/g, "").replace(/:\s*(string|number)\b/g, "").replace(/\s+/g, " ").trim();
-  assert.equal(normalize(representationMatchSpecificity.toString()), normalize(m[0]).replace(/^export function /, "function "));
-});
 
 test("the matcher ranks exact over type-wildcard over */*", () => {
   assert.equal(representationMatchSpecificity("image/png", "image/png"), 3);
@@ -369,8 +359,15 @@ test("a base names a form with an asterisk in a parameter, and none by a wildcar
   assert.deepEqual([...floorGate.inlineFormsOf(entries, new Set(), CLASSES, "@acme/report-artifact")], named.slice(0, 1));
 });
 
+test("a form whose parameter ends like a wildcard covers itself and no other form", () => {
+  const [named, other] = ["application/x-report; profile=image/*", "application/x-report; profile=image/png"];
+  const entries = ["detail", "preview"].map((slot) => ({ packageName: "@acme/report-artifact", resolution: "required", slot, representations: [named] }));
+  // The other form is listed, so only the matching keeps it out.
+  assert.deepEqual([...boundRepresentationProviders(entries, [other], CLASSES, "detail")], [[named, "@acme/report-artifact"]]);
+});
+
 test("one rule tells an exact form from a wildcard, by type and subtype alone", () => {
-  for (const exact of ["image/png", "image/svg+xml", 'application/x-report; note="A * B"', 'audio/ogg; note="a/*"']) {
+  for (const exact of ["application/x-report; profile=image/*", "image/png", "image/svg+xml", 'application/x-report; note="A * B"', 'audio/ogg; note="a/*"']) {
     assert.equal(isExactMimePattern(exact), true, exact);
   }
   for (const other of ["*/*", "image/*", "*/x-report", "application/x-*-report", "application/*-report", 'image/*; note="A"', '*/*; note="A"', "text", "/plain", "text/", 'text; note="a/b"', '; note="a/b"', ""]) {

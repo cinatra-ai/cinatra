@@ -122,13 +122,14 @@ describe("isInlineTransportEligible — capability-resolved byte-route eligibili
 
   // Required MIME-base expansion (epic #1883 A1). The four new system bases are
   // in the real generated map. text-artifact + json-artifact are INLINE (their
-  // detail renderers fetch urls.preview), so their MIMEs must be added to the
-  // safe-transport allowlist to be byte-eligible. zip-artifact + document-artifact
+  // detail renderers fetch urls.preview): text/csv is byte-eligible through the
+  // safe-transport allowlist, application/json also through the `preview` renderer
+  // of its base. zip-artifact + document-artifact
   // are DOWNLOAD SHELLS (their detail renderers never touch urls.preview), so
   // their MIMEs stay OUT of the allowlist and remain byte-INELIGIBLE — a system
   // base shipping a detail renderer does NOT auto-open the byte route unless the
   // type is on the allowlist or on its own `preview` renderer.
-  it("admits the inline text/JSON bases (text/csv, application/json) via the allowlist", () => {
+  it("admits the forms of the inline text and JSON bases (text/csv, application/json)", () => {
     expect(isInlineTransportEligible(ORG, "text/csv")).toBe(true);
     expect(isInlineTransportEligible(ORG, "application/json")).toBe(true);
     // The pre-existing text floor stays eligible; text-artifact now also backs them.

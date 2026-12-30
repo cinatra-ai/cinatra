@@ -97,9 +97,9 @@ import {
   readGeneratedRendererEntries,
   readMimeAllowlist,
   readTransportClasses,
-  representationMatchSpecificity,
   typeNamespace,
 } from "./artifact-review-floor-gate.mjs";
+import { representationMatchSpecificity } from "../../packages/objects/src/representation-match.mjs";
 import { compareFloorWithBase, introducesList, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

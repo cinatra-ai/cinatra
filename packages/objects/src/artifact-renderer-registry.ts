@@ -1,5 +1,8 @@
 import type { EffectiveIdentity } from "./effective-identity";
 import type { ArtifactUiSlot } from "@cinatra-ai/sdk-extensions/artifact-contract";
+import { representationMatchSpecificity } from "./representation-match.mjs";
+
+export { isExactMimePattern, representationMatchSpecificity } from "./representation-match.mjs";
 
 // ---------------------------------------------------------------------------
 // Artifact-renderer arbitration — the TWO registries of the dispatch spine
@@ -259,20 +262,6 @@ export type RepresentationResolution =
     }
   | { tier: "first-party"; ref: string; pattern: string; slot: ArtifactUiSlot }
   | null;
-
-/** Representation-pattern → mime match specificity (higher = more specific), or
- * -1 when the pattern does not match the mime. Exact(3) > type-wildcard(2) >
- * universal catch-all(1). */
-export function representationMatchSpecificity(pattern: string, mime: string): number {
-  if (pattern === mime) return 3;
-  if (pattern === "*/*") return 1;
-  const star = pattern.indexOf("/*");
-  if (star > 0 && star === pattern.length - 2) {
-    const prefix = pattern.slice(0, star + 1); // includes the "/"
-    if (mime.startsWith(prefix)) return 2;
-  }
-  return -1;
-}
 
 // The forms that can RUN SCRIPT, which the host never serves inline, whoever
 // declares them (cinatra#4847). The host's safe-transport profile knows one such

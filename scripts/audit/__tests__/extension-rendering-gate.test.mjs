@@ -647,6 +647,14 @@ describe("extension-rendering-gate — a form drawn by a required content-type d
     expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, map.slice(0, 1)));
   });
 
+  it("(i5) a form that a detail display names only with another parameter, one that ends like a wildcard: deficit", () => {
+    const [named, other] = ["application/x-declared; profile=image/*", "application/x-declared; profile=image/png"];
+    const drawing = (detail) => [mapLine(PREVIEW, "detail", "required", detail), mapLine(PREVIEW, "preview", "required", [named, other])];
+    expectDeficit(classifyEta({ file: { mimeTypes: [other] } }, drawing([named])));
+    expect(drawnPackages(classifyEta({ file: { mimeTypes: [named] } }, drawing([named])))).toEqual([ETA]);
+    expect(drawnPackages(classifyEta({ file: { mimeTypes: [other] } }, drawing([named, other])))).toEqual([ETA]);
+  });
+
   it("(j) the gate prints the drawn line and fails on the floor entry the rule resolves", () => {
     const root = makeTree({
       packs: [...fleet(), etaPack({ file: { mimeTypes: ["text/markdown", "image/png"] } })],

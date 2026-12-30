@@ -577,8 +577,8 @@ const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
   "text/plain",
   // Required text/JSON bases (epic #1883 A1): non-executable text formats that
   // render safely under the same preview sandbox CSP + `nosniff` as text/plain
-  // (no script surface). This is what bounds text-artifact's `text/csv` and
-  // json-artifact's `application/json` to inline byte-serving; their system-base
+  // (no script surface). text-artifact's `text/csv` is served inline by this line
+  // alone; json-artifact also names `application/json` on its own `preview`. Their
   // detail renderers (a sandboxed text frame / the collapsible JSON tree) fetch
   // `urls.preview`, which 415s a form that neither this set nor a package names.
   "text/csv",

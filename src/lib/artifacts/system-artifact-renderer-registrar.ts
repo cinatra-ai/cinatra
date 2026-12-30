@@ -43,6 +43,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import {
+  isExactMimePattern,
   isScriptCapableForm,
   representationProviderRegistry,
   representationMatchSpecificity,
@@ -54,7 +55,6 @@ import {
   type GeneratedArtifactRendererEntry,
 } from "@/lib/generated/artifact-renderers";
 import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS, previewByteCapFor } from "@/lib/artifacts/artifact-read";
-import { isExactMimePattern } from "@/lib/artifacts/exact-mime-pattern.mjs";
 import { runtimeAssetRegistry } from "@/lib/artifacts/runtime-renderer-registry";
 
 /**

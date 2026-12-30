@@ -12,6 +12,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import previewClassCapsMb from "@/lib/artifacts/preview-transport-class-caps-mb.json";
 import {
   downloadDispositionFor,
   previewByteCapFor,
@@ -130,5 +131,14 @@ describe("previewByteCapFor — the served transport classes and their caps", ()
     ["constructor/x", undefined],
   ])("%s", (mime, cap) => {
     expect(previewByteCapFor(mime)).toBe(cap);
+  });
+
+  it("serves the classes of the shared caps file with its caps, and no other registered class", () => {
+    const registered = ["application", "audio", "example", "font", "haptics", "image", "message", "model", "multipart", "text", "video"];
+    const served = registered.flatMap((name) => {
+      const cap = previewByteCapFor(`${name}/x-form`);
+      return cap === undefined ? [] : [[name, cap / MB]];
+    });
+    expect(Object.fromEntries(served)).toEqual(previewClassCapsMb);
   });
 });

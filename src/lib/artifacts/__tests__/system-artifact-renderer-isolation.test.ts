@@ -85,7 +85,7 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       resolution: "required",
       packageName: "@example/quoted-artifact",
       slot: "preview",
-      representations: ['application/x-quoted; note="A * B"', 'application/*; note="A"', 'application/x-*; note="A"'],
+      representations: ['application/x-quoted; note="A * B"', "application/x-quoted; profile=image/*", 'application/*; note="A"', 'application/x-*; note="A"'],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -93,7 +93,7 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       resolution: "required",
       packageName: "@example/quoted-artifact",
       slot: "detail",
-      representations: ['application/x-quoted; note="A * B"', 'application/*; note="A"', 'application/x-*; note="A"'],
+      representations: ['application/x-quoted; note="A * B"', "application/x-quoted; profile=image/*", 'application/*; note="A"', 'application/x-*; note="A"'],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -111,6 +111,15 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       packageName: "@example/listed-artifact",
       slot: "detail",
       representations: ["application/pdf", "font/woff2", "text/html", "application/xhtml+xml"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    // The wildcard rule for a package outside the release.
+    "@vendor/quoted-artifact::detail": {
+      resolution: "guardedOptional",
+      packageName: "@vendor/quoted-artifact",
+      slot: "detail",
+      representations: ['text/x-vendor; note="A * B"', "text/x-vendor; profile=image/*", "text/*", 'text/x-*; note="A"', 'text/*; note="A"'],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -162,6 +171,7 @@ import { GET } from "@/app/api/artifacts/[artifactId]/versions/[versionId]/previ
 import {
   systemArtifactRendererPackages,
   isSystemArtifactRendererPackage,
+  activatedRepresentationProviderSpecs,
   systemRepresentationProviderSpecs,
 } from "@/lib/artifacts/system-artifact-renderer-registrar";
 
@@ -230,12 +240,19 @@ describe("a form binds only when its base names it on the preview or the host li
     expect(await answer("application/x-example-report")).toBe("200 inline");
   });
 
-  it("binds and serves a form with an asterisk in a quoted parameter, and no wildcard with a parameter", async () => {
-    const form = 'application/x-quoted; note="A * B"';
+  it("binds a package outside the release to a form with an asterisk in a parameter, and to no wildcard", () => {
+    expect(activatedRepresentationProviderSpecs("@vendor/quoted-artifact").map((s) => s.pattern)).toEqual(
+      ['text/x-vendor; note="A * B"', "text/x-vendor; profile=image/*"],
+    );
+  });
+
+  it("binds and serves a form with an asterisk in a parameter for itself alone, and no wildcard with a parameter", async () => {
+    const forms = ['application/x-quoted; note="A * B"', "application/x-quoted; profile=image/*"];
     const quoted = systemRepresentationProviderSpecs().filter((s) => s.packageName === "@example/quoted-artifact");
     const own = quoted.filter((s) => s.pattern.includes(";"));
-    expect(own.map((s) => `${s.pattern} ${s.slot}`).sort()).toEqual([`${form} detail`, `${form} preview`]);
-    expect(await answer(form)).toBe("200 inline");
+    expect(own.map((s) => `${s.pattern} ${s.slot}`).sort()).toEqual(forms.flatMap((form) => [`${form} detail`, `${form} preview`]));
+    for (const form of forms) expect(await answer(form)).toBe("200 inline");
+    expect(await answer("application/x-quoted; profile=image/png")).toBe("415 none");
   });
 
   it.each(["image/bmp", "application/x-example-archive", "application/x-example-mixed", "application/xhtml+xml"])(
