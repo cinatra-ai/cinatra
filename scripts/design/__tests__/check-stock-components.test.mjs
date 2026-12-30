@@ -176,6 +176,19 @@ describe("a component with an exception", () => {
     ]);
   });
 
+  // red-first-expect: with single quotes
+  it("is found with each quote style of the avatar, in both directories", () => {
+    const { components } = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
+    for (const dir of [UI_DIR_REL, COPY_DIR_REL]) {
+      const file = readFileSync(join(REPO_ROOT, dir, "avatar.tsx"), "utf8");
+      for (const [quotes, source] of [["double", file], ["single", file.replaceAll('"', "'")]]) {
+        const at = `${dir} with ${quotes} quotes`;
+        expect(check.exceptionFindings({ components }, { [dir]: () => source }), at).toEqual([]);
+        expect(stateOf(check.withoutException("avatar", source), components.avatar.body), at).toBe("same");
+      }
+    }
+  });
+
   it("is the avatar only: its letters are the same share of the circle in every size", () => {
     expect(Object.keys(check.EXCEPTIONS ?? {}), "the list of exceptions").toEqual(["avatar"]);
   });
