@@ -676,9 +676,7 @@ export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
   version?: string,
-  // `liveOnly`: refuse a row that is no longer live. `dependencies`: the new
-  // source's declared ones, written with it or not at all.
-  { liveOnly = false, dependencies }: { liveOnly?: boolean; dependencies?: ExtensionDependency[] } = {},
+  { liveOnly = false }: { liveOnly?: boolean } = {},
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
@@ -689,9 +687,6 @@ export async function _internalUpdateInstalledExtensionSource(
       .returning();
     if (!result[0]) {
       throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for source update`);
-    }
-    if (dependencies !== undefined) {
-      await replaceDependencyEdgesInTx(tx, id, dependencies, result[0].organizationId);
     }
     return hydrateSingleRow(tx, result[0]);
   });
@@ -707,6 +702,12 @@ export async function _internalUpdateInstalledExtensionMetadata(
     widgetAuthTokenKeys?: string[] | null;
     connectorConnectionDeclaration?: Record<string, unknown> | null;
   },
+  // `liveOnly`: refuse a row that is no longer live. `check`: reads every install record
+  // after and before the write, in its transaction; a throw rolls the write back.
+  {
+    liveOnly = false,
+    check,
+  }: { liveOnly?: boolean; check?: (after: InstalledExtension[], before: InstalledExtension[]) => void } = {},
 ): Promise<InstalledExtension> {
   const db = await getDb();
   const setClause: Record<string, unknown> = { updatedAt: new Date() };
@@ -718,17 +719,22 @@ export async function _internalUpdateInstalledExtensionMetadata(
   // ONE transaction for the row patch + edge replacement + hydrated return
   // (cinatra#1040 S2): a failed edge write rolls the metadata patch back too.
   return db.transaction(async (tx) => {
+    const everyRecord = async () => hydrateInstalledRows(tx, await tx.select().from(installedExtensionTable));
+    const before = check ? await everyRecord() : [];
     const result = await tx
       .update(installedExtensionTable)
       .set(setClause)
-      .where(eq(installedExtensionTable.id, id))
+      .where(rowToWrite(id, liveOnly))
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for metadata update`);
+    if (!result[0]) {
+      throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for metadata update`);
+    }
     // A dependencies patch REPLACES the persisted edge rows (declared order,
     // write-time resolution) — cinatra#1040 S2.
     if (patch.dependencies !== undefined) {
       await replaceDependencyEdgesInTx(tx, id, patch.dependencies, result[0].organizationId);
     }
+    check?.(await everyRecord(), before);
     return hydrateSingleRow(tx, result[0]);
   });
 }

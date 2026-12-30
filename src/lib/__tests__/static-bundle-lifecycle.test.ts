@@ -12,17 +12,17 @@ const installExtensionManifest = vi.fn();
 const sourceSwitchExtension = vi.fn();
 const recordExtensionAccessDeclaration = vi.fn();
 const isPackageRequiredInProd = vi.fn<(pkg: string) => boolean>(() => false);
-const listInstalledExtensions = vi.fn<() => Promise<InstalledExtension[]>>();
+const recordExtensionDependencies = vi.fn();
 
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: (...args: unknown[]) =>
     readInstalledExtensionsByPackageName(...args),
-  listInstalledExtensions: () => listInstalledExtensions(),
 }));
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
   installExtensionManifest: (...args: unknown[]) => installExtensionManifest(...args),
   sourceSwitchExtension: (...args: unknown[]) => sourceSwitchExtension(...args),
+  recordExtensionDependencies: (...args: unknown[]) => recordExtensionDependencies(...args),
   // cinatra#951: the access-declaration cache writer (drift-gated per record).
   recordExtensionAccessDeclaration: (...args: unknown[]) =>
     recordExtensionAccessDeclaration(...args),
@@ -93,6 +93,7 @@ const row = (over: Partial<InstalledExtension>): InstalledExtension => ({
   organizationId: "org-1",
   kind: "connector",
   status: "active",
+  version: "0.1.0",
   source: { type: "local", path: "connector:@cinatra-ai/bundled-connector", resolvedCommitOrTreeHash: "dev-fixture" },
   requiredInProd: false,
   dependencies: [],
@@ -112,9 +113,6 @@ const imageDependencies: InstalledExtension["dependencies"] = [
     requirement: "required",
   },
 ];
-
-const dependencyRow = (status: InstalledExtension["status"]): InstalledExtension =>
-  row({ id: "iext_dep", packageName: "@cinatra-ai/dep-connector", ownerLevel: "platform", ownerId: null, organizationId: null, status });
 
 const anchorRow = (status: InstalledExtension["status"]): InstalledExtension =>
   row({
@@ -160,8 +158,6 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
       ...r,
     }));
     sourceSwitchExtension.mockImplementation(async (id: string) => row({ id }));
-    // The dependency the image declares is installed and live.
-    listInstalledExtensions.mockResolvedValue([dependencyRow("active")]);
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -180,89 +176,46 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
   });
 
-  /** What each switch wrote: the row, the new source and the dependencies, of the same call. */
-  const switched = () => sourceSwitchExtension.mock.calls.map((call) => [call[0], call[1], call[2].dependencies]);
-  const imageSource = staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.1.0");
+  /** Each dependency write: the row, the dependencies and whether only a live row is written. */
+  const written = () => recordExtensionDependencies.mock.calls.map((call) => [call[0], call[1], call[2].liveOnly]);
 
-  it("LIVE anchor whose dependencies are behind the image → they change with the provenance", async () => {
+  it("LIVE anchor whose dependencies are behind the image → they are written, and nothing else", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([{ ...anchorRow("active"), dependencies: [] }]);
-    await runSeeder();
-    expect(switched()).toEqual([["iext_anchor", imageSource, imageDependencies]]);
+    const result = await runSeeder();
+    expect(written()).toEqual([["iext_anchor", imageDependencies, true]]);
+    expect(sourceSwitchExtension).not.toHaveBeenCalled();
+    expect(result.refreshed).toEqual(["@cinatra-ai/bundled-connector"]);
   });
 
-  it("an image upgrade writes provenance and dependencies in one call", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([
-      {
-        ...anchorRow("active"),
-        dependencies: [],
-        source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.0.9"),
-      },
+  it.each([
+    ["source", { source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.0.9") }],
+    ["own version alone", { version: "0.0.9" }],
+  ])("LIVE anchor whose %s is behind the image → the version moves, for a live row only", async (_name, over) => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([{ ...anchorRow("active"), ...over }]);
+    await runSeeder();
+    expect(sourceSwitchExtension.mock.calls.map((call) => [call[0], call[2].version, call[2].liveOnly])).toEqual([
+      ["iext_anchor", "0.1.0", true],
     ]);
-    await runSeeder();
-    expect(switched()).toEqual([["iext_anchor", imageSource, imageDependencies]]);
   });
 
-  describe("a new required dependency that is not live", () => {
-    const stale = () => ({ ...anchorRow("active"), dependencies: [] });
-
-    it.each([
-      ["archived", [dependencyRow("archived")]],
-      ["missing", []],
-    ])("leaves an optional package as it is when the dependency is %s", async (_name, dependency) => {
-      vi.spyOn(console, "error").mockImplementationOnce(() => {});
-      readInstalledExtensionsByPackageName.mockResolvedValue([stale()]);
-      listInstalledExtensions.mockResolvedValue([stale(), ...dependency]);
-      const result = await runSeeder();
-      expect(sourceSwitchExtension).not.toHaveBeenCalled();
-      expect(result.refreshFailed).toEqual(["@cinatra-ai/bundled-connector"]);
-      // The start's closure check finds nothing broken on the records as they stayed.
-      const { findBrokenClosures } = await import("@cinatra-ai/extensions/dependency-closure");
-      expect(findBrokenClosures([stale(), ...dependency])).toEqual([]);
-    });
-
-    it("is written for a package required in production, which the closure check then reports", async () => {
-      isPackageRequiredInProd.mockImplementation((name) => name === "@cinatra-ai/bundled-connector");
-      readInstalledExtensionsByPackageName.mockResolvedValue([stale()]);
-      listInstalledExtensions.mockResolvedValue([stale(), dependencyRow("archived")]);
-      await runSeeder();
-      expect(sourceSwitchExtension).toHaveBeenCalledTimes(1);
-      isPackageRequiredInProd.mockImplementation(() => false);
-    });
-
-    it("leaves an adopted live platform row as it is too", async () => {
-      vi.spyOn(console, "error").mockImplementationOnce(() => {});
-      readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("active")]);
-      listInstalledExtensions.mockResolvedValue([platformNonAnchorRow("active"), dependencyRow("archived")]);
-      await runSeeder();
-      expect(sourceSwitchExtension).not.toHaveBeenCalled();
-    });
-  });
-
-  it("an upgrade moves the version with the source, for a live row only", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([
-      { ...anchorRow("active"), source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.0.9") },
-    ]);
-    await runSeeder();
-    expect(sourceSwitchExtension.mock.calls[0]![2]).toMatchObject({ version: "0.1.0", liveOnly: true });
-  });
-
-  it("an adopted live platform row takes the image dependencies with its new provenance", async () => {
+  it("an adopted live platform row takes the image dependencies after its new provenance", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("active")]);
     await runSeeder();
-    expect(switched()).toEqual([["iext_platform", imageSource, imageDependencies]]);
+    expect(written()).toEqual([["iext_platform", imageDependencies, true]]);
   });
 
   it("an adopted archived platform row keeps the dependencies it was retired with", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("archived")]);
     await runSeeder();
     expect(sourceSwitchExtension).toHaveBeenCalledTimes(1);
-    expect(sourceSwitchExtension.mock.calls[0]![2]).not.toHaveProperty("dependencies");
+    expect(recordExtensionDependencies).not.toHaveBeenCalled();
   });
 
   it("ARCHIVED anchor with other dependencies → never rewritten", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([{ ...anchorRow("archived"), dependencies: [] }]);
     await runSeeder();
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
+    expect(recordExtensionDependencies).not.toHaveBeenCalled();
   });
 
   it("anchor already exists (live) → no write", async () => {
@@ -486,8 +439,6 @@ describe("ensureStaticBundleLifecycleAnchors — bundled digest identity (cinatr
       ...r,
     }));
     sourceSwitchExtension.mockImplementation(async (id: string) => row({ id }));
-    // The dependency the image declares is installed and live.
-    listInstalledExtensions.mockResolvedValue([dependencyRow("active")]);
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -613,7 +564,6 @@ describe("ensureStaticBundleLifecycleAnchors — bundled digest identity (cinatr
   });
 });
 
-
 // ---------------------------------------------------------------------------
 // cinatra#951 — connector access-declaration caching at boot registration.
 // The seeder resolves each connector record's raw `accessConfig` through the
@@ -635,8 +585,6 @@ describe("ensureStaticBundleLifecycleAnchors — access-declaration caching (cin
       ...r,
     }));
     sourceSwitchExtension.mockImplementation(async (id: string) => row({ id }));
-    // The dependency the image declares is installed and live.
-    listInstalledExtensions.mockResolvedValue([dependencyRow("active")]);
     recordExtensionAccessDeclaration.mockResolvedValue(row({}));
   });
   afterEach(() => {

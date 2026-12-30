@@ -191,52 +191,52 @@ function declaredEdges(edges: InstalledExtension["dependencies"] | undefined) {
     ({ packageName, kind: kind ?? null, role: role ?? null, edgeType, versionConstraint, requirement }));
 }
 
+type EdgesBehind = { rec: NormalizedExtensionRecord; id: string };
+
 /**
- * The packages, none of them required in production, whose install records would get a
- * broken required closure by taking what the image declares. Judged on the records as they
- * will be after this start: each live record of the image refreshed, each missing one
- * seeded. Null when the records cannot be read.
+ * Give each of these live records the dependencies its image declares, one transaction per
+ * record. A write is judged by the closure function of the start's gate on the records the
+ * transaction holds: one that would newly break a package not required in production is rolled
+ * back, and tried once more after the others, because a later record may be what it needed.
  */
-async function optionalPackagesARefreshWouldBreak(
-  records: readonly NormalizedExtensionRecord[],
-): Promise<Set<string> | null> {
-  try {
-    const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
-    const { isStaticBundleAnchorSource } = await import("@cinatra-ai/extensions/static-bundle-anchor");
-    const { isPackageRequiredInProd } = await import("@cinatra-ai/extensions/required-in-prod");
-    const installed = await listInstalledExtensions();
-    const image = new Map(records.map((r) => [r.packageName, r]));
-    const after = installed.map((row) => {
-      const rec = image.get(row.packageName);
-      const taken =
-        rec &&
-        (row.status === "active" || row.status === "locked") &&
-        (isStaticBundleAnchorSource(row.source) || row.ownerLevel === "platform");
-      return taken
-        ? { ...row, version: rec.version ?? row.version, dependencies: rec.dependencies ?? [], dependencyEdges: undefined }
-        : row;
-    });
-    const seeded = records
-      .filter((r) => !installed.some((row) => row.packageName === r.packageName))
-      .map(
-        (r) =>
-          ({
-            id: r.packageName, packageName: r.packageName, kind: r.kind, version: r.version ?? "0.0.0",
-            status: "active", organizationId: null, dependencies: r.dependencies ?? [],
-          }) as unknown as InstalledExtension,
-      );
-    const now = new Set(findBrokenClosures(installed).map((b) => b.packageName));
-    return new Set(
-      findBrokenClosures([...after, ...seeded])
-        .map((b) => b.packageName)
-        .filter((name) => !now.has(name) && !isPackageRequiredInProd(name)),
-    );
-  } catch (err) {
-    console.error(
-      "[static-bundle-lifecycle] the install records could not be read — a later boot refreshes them:",
-      err instanceof Error ? err.message : err,
-    );
-    return null;
+async function writeImageDependencies(
+  behind: readonly EdgesBehind[],
+  result: StaticBundleLifecycleResult,
+): Promise<void> {
+  const { recordExtensionDependencies } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+  const { isPackageRequiredInProd } = await import("@cinatra-ai/extensions/required-in-prod");
+  const wouldBreak = new Error("what the image declares would leave its required dependencies not all live");
+  let pending = behind;
+  for (const lastTry of [false, true]) {
+    const rolledBack: EdgesBehind[] = [];
+    for (const item of pending) {
+      const { packageName } = item.rec;
+      const brokenIn = (rows: InstalledExtension[]) =>
+        findBrokenClosures(rows).filter((b) => b.packageName === packageName).length;
+      try {
+        await recordExtensionDependencies(item.id, item.rec.dependencies ?? [], {
+          actor: { source: "static-bundle-lifecycle" },
+          reason: "static-bundle anchor refresh (image dependencies changed)",
+          liveOnly: true,
+          check: (after, before) => {
+            if (!isPackageRequiredInProd(packageName) && brokenIn(after) > brokenIn(before)) throw wouldBreak;
+          },
+        });
+        if (!result.refreshed.includes(packageName)) result.refreshed.push(packageName);
+      } catch (err) {
+        if (err === wouldBreak && !lastTry) {
+          rolledBack.push(item);
+          continue;
+        }
+        result.refreshFailed.push(packageName);
+        console.error(
+          `[static-bundle-lifecycle] the dependencies of ${packageName} stay as they were — a later boot ` +
+            `tries again:`,
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+    pending = rolledBack;
   }
 }
 
@@ -433,16 +433,13 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     reason: "static-bundle anchor seed (bundled serverEntry or required-in-prod package)",
   };
 
-  // A refresh must not turn a start into one that the closure gate stops.
-  const held = await optionalPackagesARefreshWouldBreak(records);
-  const keepAsItIs = (packageName: string): boolean => {
-    if (held !== null && !held.has(packageName)) return false;
-    result.refreshFailed.push(packageName);
-    console.error(
-      `[static-bundle-lifecycle] the record of ${packageName} stays as it is: what the image declares ` +
-        `would leave its required dependencies not all live`,
-    );
-    return true;
+  // Live records whose dependencies differ from the image's. They are written after the loop,
+  // when every record is seeded and carries the image's version.
+  const edgesBehind: EdgesBehind[] = [];
+  const noteDependencies = (rec: NormalizedExtensionRecord, row: InstalledExtension): void => {
+    if (!isDeepStrictEqual(declaredEdges(row.dependencies), declaredEdges(rec.dependencies))) {
+      edgesBehind.push({ rec, id: row.id });
+    }
   };
 
   for (const rec of records) {
@@ -469,12 +466,13 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         await ensureDeclarationCached(rec, anchored.id, anchored.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
         const versionDrift = src.version !== version;
+        // The row's own version, which the dependency lookup reads, can be behind its source.
+        const rowVersionDrift = rec.version !== undefined && anchored.version !== rec.version;
         const digestDrift = digest !== undefined && src.digest !== digest;
-        // A declaration can change with the image (cinatra#4859): the anchor keeps the image's
-        // edges, and they change in the same write as the provenance.
-        const edgeDrift = !isDeepStrictEqual(declaredEdges(anchored.dependencies), declaredEdges(rec.dependencies));
-        if (!versionDrift && !digestDrift && !edgeDrift) continue;
-        if (keepAsItIs(rec.packageName)) continue;
+        if (!versionDrift && !rowVersionDrift && !digestDrift) {
+          noteDependencies(rec, anchored);
+          continue;
+        }
         // On a version bump with no (matching) recorded digest, the stale
         // digest is DROPPED — a digest describing the previous payload would
         // be a false identity claim. Same version + no recorded digest never
@@ -490,14 +488,13 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
             staticBundleAnchorSource(rec.packageName, version, nextDigest),
             {
               ...actorOpts,
-              reason: "static-bundle anchor refresh (image version/digest/dependencies changed)",
-              dependencies: rec.dependencies ?? [],
-              // The version the dependency lookup reads follows the image too.
+              reason: "static-bundle anchor refresh (image version/digest changed)",
               ...(rec.version ? { version: rec.version } : {}),
               liveOnly: true,
             },
           );
           result.refreshed.push(rec.packageName);
+          noteDependencies(rec, anchored);
         } catch (err) {
           result.refreshFailed.push(rec.packageName);
           console.error(
@@ -520,20 +517,18 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       const platformRow = rows.find((r) => r.ownerLevel === "platform");
       if (platformRow) {
         const live = platformRow.status === "active" || platformRow.status === "locked";
-        if (live && keepAsItIs(rec.packageName)) {
-          liveAnchored.add(rec.packageName);
-          continue;
-        }
         await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,
           liveOnly: live,
           reason: "static-bundle anchor adoption (existing platform row)",
-          // A live row takes the image's edges in the same write; an archived one keeps its history.
-          ...(live ? { dependencies: rec.dependencies ?? [], ...(rec.version ? { version: rec.version } : {}) } : {}),
+          ...(live && rec.version ? { version: rec.version } : {}),
         });
         await ensureDeclarationCached(rec, platformRow.id, platformRow.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);
-        if (live) liveAnchored.add(rec.packageName);
+        if (live) {
+          liveAnchored.add(rec.packageName);
+          noteDependencies(rec, platformRow);
+        }
         (live ? result.seededLive : result.seededArchived).push(rec.packageName);
         continue;
       }
@@ -606,6 +601,8 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       );
     }
   }
+
+  if (edgesBehind.length > 0) await writeImageDependencies(edgesBehind, result);
 
   // ── the chat-resolvable AGENT record, dev-fleet images only ───────────────
   //

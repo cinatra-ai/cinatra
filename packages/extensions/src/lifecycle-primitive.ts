@@ -895,8 +895,6 @@ export async function sourceSwitchExtension(
   newSource: ExtensionSource,
   opts: TransitionOpts & {
     version?: string;
-    /** Written in the same transaction as the source; without them the edges stay. */
-    dependencies?: InstalledExtension["dependencies"];
     /** Refuse a row that is archived by the time of the write. */
     liveOnly?: boolean;
   },
@@ -1018,35 +1016,11 @@ export async function sourceSwitchExtension(
       );
     }
   }
-  if (opts.dependencies) assertDeclaredDependencies("sourceSwitchExtension", ext.packageName, opts.dependencies, opts);
   // status preserved (locked stays locked, archived stays archived).
-  const updated = await _internalUpdateInstalledExtensionSource(
-    id,
-    newSource,
-    opts.version,
-    { liveOnly: opts.liveOnly, dependencies: opts.dependencies },
-  );
+  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version, {
+    liveOnly: opts.liveOnly,
+  });
   return updated;
-}
-
-/** Every writer of declared edges refuses a malformed one, a self-edge included. */
-function assertDeclaredDependencies(
-  writer: string,
-  packageName: string,
-  dependencies: ExtensionDependency[],
-  opts: TransitionOpts,
-): void {
-  for (const dep of dependencies) {
-    const problems = validateExtensionDependencyShape(dep, packageName);
-    if (problems.length > 0) {
-      throw new LifecycleTransitionError(
-        "INVALID_INPUT",
-        `${writer} refused for ${packageName} — malformed edge ` +
-          `${JSON.stringify(dep)}: ${problems.join("; ")} (actor: ${opts.actor.source}, reason: ${opts.reason})`,
-        { dep, problems },
-      );
-    }
-  }
 }
 
 /**
@@ -1063,7 +1037,12 @@ function assertDeclaredDependencies(
 export async function recordExtensionDependencies(
   id: string,
   dependencies: ExtensionDependency[],
-  opts: TransitionOpts,
+  opts: TransitionOpts & {
+    /** Refuse a row that is archived by the time of the write. */
+    liveOnly?: boolean;
+    /** Reads every install record after and before the write; a throw rolls the write back. */
+    check?: (after: InstalledExtension[], before: InstalledExtension[]) => void;
+  },
 ): Promise<InstalledExtension> {
   const ext = await readInstalledExtensionById(id);
   if (!ext) {
@@ -1072,8 +1051,21 @@ export async function recordExtensionDependencies(
       `installed_extension '${id}' not found`,
     );
   }
-  assertDeclaredDependencies("recordExtensionDependencies", ext.packageName, dependencies, opts);
-  return _internalUpdateInstalledExtensionMetadata(id, { dependencies });
+  for (const dep of dependencies) {
+    const problems = validateExtensionDependencyShape(dep, ext.packageName);
+    if (problems.length > 0) {
+      throw new LifecycleTransitionError(
+        "INVALID_INPUT",
+        `recordExtensionDependencies refused for ${ext.packageName} — malformed edge ` +
+          `${JSON.stringify(dep)}: ${problems.join("; ")} (actor: ${opts.actor.source}, reason: ${opts.reason})`,
+        { dep, problems },
+      );
+    }
+  }
+  return _internalUpdateInstalledExtensionMetadata(id, { dependencies }, {
+    liveOnly: opts.liveOnly,
+    check: opts.check,
+  });
 }
 
 /**
