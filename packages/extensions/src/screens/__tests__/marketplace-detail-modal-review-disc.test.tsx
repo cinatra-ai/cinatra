@@ -177,6 +177,8 @@ describe("the logo tile of the extension-detail modal (cinatra#4517)", () => {
     ["the declared logo before every other", { manifestLogoUrl: DECLARED, iconUrl: LISTING, vendorLogoUrl: PUBLISHER }, LISTING, DECLARED],
     ["the listing icon before the publisher's logo", { vendorLogoUrl: PUBLISHER }, LISTING, LISTING],
     ["the publisher's logo when nothing else is there", { vendorLogoUrl: PUBLISHER }, null, PUBLISHER],
+    ["the card's icon when the detail's address is no web address", { iconUrl: LISTING, vendorLogoUrl: PUBLISHER }, "javascript:alert(1)", LISTING],
+    ["the publisher's logo when no other address is a web address", { iconUrl: "listing.svg", vendorLogoUrl: PUBLISHER }, "javascript:alert(1)", PUBLISHER],
   ])("draws %s, whole at 34px", (_name, card, iconUrl, src) => {
     const pictures = tile(card, iconUrl).querySelectorAll("img, svg");
     expect(pictures).toHaveLength(1);
