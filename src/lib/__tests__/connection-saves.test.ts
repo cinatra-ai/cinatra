@@ -394,26 +394,37 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
     const handlers = resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY);
     expect(handlers.map(({ packageName }) => packageName).filter((name) => !pinned.some((pack) => pack.name === name))).toEqual([]);
+    /** The handlers that took the key that is asked now. One that says yes has taken it; so has one that fails, at once or later, and one that stores something. */
+    const takers = new Set<string>();
+    for (const { packageName, impl } of handlers) {
+      const handler = impl as NangoConnectionMaterializer;
+      const own = handler.materialize;
+      // Noted at every call, also at the ones that a save makes itself.
+      vi.spyOn(handler, "materialize").mockImplementation(async (asked) => {
+        const before = table.changes.length;
+        let handled = true;
+        try {
+          const answer = await own.call(handler, asked);
+          handled = answer.handled;
+          return answer;
+        } finally {
+          if (handled || table.changes.length > before) takers.add(packageName);
+        }
+      });
+    }
     const taken: string[] = [];
     const takenTwice: string[] = [];
     for (const { key, providerConfigKey } of Object.values(system.connectorDefinitions)) {
-      const takers = new Set<string>();
+      takers.clear();
       for (const [screen, { scope, body }] of Object.entries(screens)) {
-        for (const { packageName, impl } of handlers) {
-          // A handler is asked in a save when the connection is stored and the handlers before it have done their work.
+        for (const { impl } of handlers) {
+          // The save stores the connection, and asks the handlers itself for some keys and scopes. Then each handler is asked for every one.
           empty();
           kind = savedToday[key]?.kind ?? "API_KEY";
           await save(screen as Screen, key, providerConfigKey);
-          table.changes.length = 0;
-          // What such a save knows: what the screen sent, the scope, and the person only for a personal connection. The
-          // product asks for some keys and scopes only; here each handler is asked for all.
+          // What a save knows: what the screen sent, the scope, and the person only for a personal connection.
           const asked = { ...body({ connectorKey: key, providerConfigKey, connectionId }), scope, ...(scope === "user" ? { userId: "probe" } : {}) };
-          // A handler says when a key is not its own. One that fails, at once or later, has taken it, and so has one that stores something.
-          let handled = true;
-          try {
-            handled = (await (impl as NangoConnectionMaterializer).materialize(asked)).handled;
-          } catch {}
-          if (handled || table.changes.length > 0) takers.add(packageName);
+          await (impl as NangoConnectionMaterializer).materialize(asked).catch(() => undefined);
         }
       }
       // One handler for the key on all screens: not one for the workspace and another one for a person.
