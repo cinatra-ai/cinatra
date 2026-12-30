@@ -402,10 +402,15 @@ for (const { name: palette, theme } of PALETTES) {
     }) => {
       await open(page, theme);
       const led = page.locator(`${seam("alert")} [data-wave-variant="info"]`);
-      const ledColumns = await style(led, "grid-template-columns");
       // No alert is drawn without an icon, so the text-only case is made here.
-      await led.evaluate((alert) => alert.querySelector("svg")?.remove());
-      const plainColumns = await style(led, "grid-template-columns");
+      // It is read in the same step: the page may not be hydrated yet, and React
+      // draws the alert again, with its icon, when it finds the icon gone.
+      const [ledColumns, plainColumns] = await led.evaluate((alert) => {
+        const columns = () => getComputedStyle(alert).gridTemplateColumns;
+        const withIcon = columns();
+        alert.querySelector("svg")?.remove();
+        return [withIcon, columns()];
+      });
       expect(ledColumns).not.toBe(plainColumns);
       expect(plainColumns.startsWith("0px")).toBe(true);
     });

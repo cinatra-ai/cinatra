@@ -1,6 +1,9 @@
 # The lifecycle never draws or cuts the content of an item
 
 Check: `scripts/audit/lifecycle-content-gate.mjs` (cinatra#7909).
+It reads the steps of a flow with `packages/extensions/check/src/agent-flow-steps.mjs`.
+The shared check in an agent's own repository reads them with the same functions, see
+"In an agent's own repository".
 
 An item handles its content. Its own view draws it, in pages when it is long,
 and that view is the same in the review, on the publish card and on the item's
@@ -38,22 +41,29 @@ that is not checked out fails the check.
 | a `<PaginatedTable>` element | lifecycle code |
 | a `<table>` element | lifecycle code |
 | a `<pre>` element | lifecycle code |
+| one of these four made by a call: `createElement(Table, …)`, `createElement("table")`, `React.createElement(Ui.Table)`, with `createElement` or React imported from `react` under any name | lifecycle code |
 | an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader`, by the last part of the path, except a module of `packages/sdk-extensions` (static, with or without a file ending, dynamic `import()`, `require()`, `import x = require()` or re-export; an import written as type-only is not one, see below) | lifecycle code |
 | an import of a module whose path goes through `result-renderers`, by a file outside `packages/agents/src/result-renderers/` (same forms) | lifecycle code |
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
 | a review or publish step that one run can reach more than once | flow files |
 | two review steps, or two publish steps, that one run can pass both | flow files |
 | a publish step with no `publishRows` row of kind `artifacts` | flow files, the root flow's own `$referenced_components` |
+| a used name with two different definitions; it cannot be recorded | flow files |
 
 A review step is a node with a text in
 `metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
 `metadata.cinatra.publishes: true`. The nodes are the entries of a flow's `nodes`,
-in the root flow and in every flow a node holds (`subflow`, `subflows`, `flow`), at
-any depth. Such a step can be reached more than once when:
+in the root flow and in every flow that a node, its agent or a context provider holds (see
+"Forms of a flow"), at any depth. Such a step can be reached more than once when:
 
 - it stands on a loop of the flow's `control_flow_connections`, or
 - a node whose flow holds it stands on such a loop, or
-- a `MapNode` or `ParallelMapNode` runs the flow that holds it.
+- a node that can run its flow more than once holds it: a `MapNode`, `ParallelMapNode`,
+  `ExtendedMapNode`, `ExtendedParallelMapNode` or `PluginRetryNode`, or
+- an agent holds the flow, because an agent calls its flows as often as it wants, or
+- a context provider holds the flow, because the runtime runs it again each time a step of
+  the flow, or a message of the agent, reads its value. How many read it, or whether any does,
+  is not read: one step in such a flow is refused.
 
 A loop that does not pass through the step, two ways that meet at it, and a loop
 through an input step that reviews no item are fine.
@@ -63,7 +73,9 @@ One run can pass both of two steps when:
 - the second can be reached from the first over the `control_flow_connections`; a
   step in a held flow stands where the node that holds the flow stands, or
 - one node holds both: in two of its flows, or one as the node itself and one in
-  its flow.
+  its flow, or
+- one is in the flow of a context provider and the other in the flow or the agent that has
+  this provider. Which step reads the value is not read.
 
 Two places that hold the same flow count as two. One review step followed by one
 publish step is fine, and so are two steps on ways of which a run takes only one.
@@ -79,40 +91,107 @@ as one that deletes a page, is recorded with that reason.
 
 ### Forms of a flow
 
-Reads: plain references, the form every pinned flow uses, and a held flow in place. A
-plain reference is `{ "$component_ref": "<id>" }` and nothing else. Its component stands
-under that id in the `$referenced_components` of the same flow, or of a flow around it.
-The nearest flow counts; the runtime refuses a file where one id stands in both.
+Read are these places: the entries of the list `nodes`; the flow that a node holds, when it
+is of the type `Flow` or `ExtendedFlow`; the entries of the list `control_flow_connections`,
+and both ends of each. Of each kind of node, only the one key is read that the runtime runs:
 
-- an entry of the list `nodes`, by a plain reference;
-- a flow that a node holds as its `subflow`, its `flow` or an entry of its list
-  `subflows`, by a plain reference or written in place; it is of the type `Flow`;
-- an edge that stands in place in the list `control_flow_connections`, with a plain
-  reference at both ends.
+| Node | Key | Can run it more than once |
+|---|---|---|
+| `FlowNode` | `subflow` | no |
+| `MapNode`, `ParallelMapNode` | `subflow` | yes |
+| `ParallelFlowNode` | the list `subflows` | no |
+| `ExtendedMapNode`, `ExtendedParallelMapNode` | `flow` | yes |
+| `ExtendedParallelFlowNode` | the list `flows` | no |
+| `PluginCatchExceptionNode` | `flow` | no |
+| `PluginRetryNode` | `flow` | yes, unless its `max_num_trials` is 1 or less |
 
-Passes unread: a file can also be written in other forms. At a place written in one
-of them the check reads nothing and reports nothing. The rest of the flow is read. A
-plain reference at an end of an edge leads on to the next edge also when its name is a
-name for another reference, or stands nowhere.
+The table comes from the component definitions of the runtime at the pinned version
+(`docker/wayflow/Dockerfile`): the fields of type `Flow`. The loader refuses the other
+components that could bring a flow into a node: `CatchExceptionNode`, and as its agent a
+`SpecializedAgent`, a `PluginSwarm` or a `PluginManagerWorkers`.
 
-Forms that the runtime loads (tried with `pyagentspec` 26.1.2):
+Read too are the flows of an agent that a node runs: the entries of the list `flows` of an
+`ExtendedAgent`. That agent stands as the `agent` of an `AgentNode` or `ExtendedAgentNode`,
+in the list `agents` of another `ExtendedAgent`, as the `group_manager` or one of the
+`workers` of a `ManagerWorkers`, or as the `first_agent` or in the `relationships` of a
+`Swarm`, at any depth. An agent that a node holds in several of these places is read at
+the first one.
 
-- a node or an end of an edge in place of its reference;
-- a reference with something beside it;
-- a name for another reference;
-- the references of a node or an edge that brings `$referenced_components` of its own,
-  also an empty one, and the names that such a node brings for a flow in place in it;
-- an edge that is itself a reference, whatever stands beside it.
+Read too is the flow of a context provider: the `flow` of a `PluginFlowContextProvider` in
+the list `context_providers` of an `ExtendedFlow` or of an `ExtendedAgent` that is read. The
+runtime takes that list from these two only, and the other two kinds of provider hold no
+flow: `PluginConstantContextProvider` has a value and `PluginToolContextProvider` a tool. The
+runtime refuses a provider's flow that waits for a person, as a review does; a step marked as
+a review is read there all the same.
 
-Forms that the runtime refuses. The check leaves them to the runtime:
+Core's own rules on review and publish steps do not enter a flow in place in the `flows` of a
+node or of an agent, or in a context provider: core neither refuses a marked step there nor
+makes it a review or a publish card. A publish step of such a flow that stands in the root flow's
+`$referenced_components` is refused by core's compile.
+
+Each place is read in every form in which the runtime loads it (tried with core's loader
+and `pyagentspec` 26.1.2). Every pinned flow uses the first one:
+
+- a reference, `{ "$component_ref": "<id>" }`. Its component stands under that name in a
+  `$referenced_components`;
+- a reference with something beside it. Only the reference counts, and the names beside it;
+- a component in place of its reference;
+- a name for another reference, through any number of names.
+
+A name is looked up in one list for the file, as in the runtime: the `$referenced_components`
+of every component that is used (a node and an edge can bring one, also an empty one). Used is
+the root flow, and each component that a used one leads to, in place or by a reference, under
+any key. The names that an unused component brings do not count: a name that only such a
+component brings is one that stands nowhere in the file. The names beside a reference count
+too; the runtime reads them only when the reference itself stands under a name.
+
+A used name with two different definitions is refused: "is defined twice; give each its own
+name". The component behind it is not read. The runtime refuses a name that it loads twice,
+also a name in a flow and in the flow around it. It loads the file when one of the two stands
+under a key that it drops; the check refuses that file too. Two definitions with equal content
+are one for the check; the runtime refuses them as well.
+
+In one flow, two places are one step when their components have the same `id`: so an end
+of an edge in place leads to the node with its `id`.
+
+The recorded list matches on the step as it is printed, so no two steps of a file print
+alike. A step is printed as the nodes that lead to it, joined with `/`:
+
+- a node by the name under which `nodes` refers to it. When its `id` is another one, the
+  `id` follows in brackets, `<name>(<id>)`; the brackets are empty when it has none;
+- a node in place by its `id`, or as `[<position in nodes>]` when it has none;
+- after a node with a list of flows, `[<position>]` for the flow;
+- for a flow of an agent, after the node, each place that leads to it in brackets:
+  `[agent][flows][0]`, `[agent][agents][1][flows][0]`, `[agent][workers][0][flows][0]`. A
+  position in `relationships` counts the agents of all its pairs in a row;
+- for a context provider, `[context_providers][0][flow]`: after the agent that has it, or as
+  a part of its own in the flow that has it, `<node>/[context_providers][0][flow]/<step>`;
+- a name or an `id` with one of the characters `/ [ ] ( ) , "` in it stands in quotes.
+
+Core's compile takes all of these forms in a flow that a node holds. In the root flow it
+takes only references in `nodes` and at the ends of an edge, and only an edge with its own
+kind, name and ends. The check reads the root flow in the same way as the others.
+
+Not read, because the runtime refuses the file:
 
 - a bare id;
-- a name that stands nowhere in the file;
+- a name that no used component brings. An edge still leads on through it;
+- names that lead to each other in a circle;
 - a flow that holds itself;
-- a list where one value is expected, and one value where a list is expected.
+- a list where one value is expected, and one value where a list is expected;
+- a node in place without an `id`, at an end of an edge;
+- a step that no `nodes` list names, at an end of an edge or as the start of a flow. When
+  another component with its `id` is in `nodes`, the file loads and that one runs; the
+  check reads that one;
+- a flow in place of a tool, or as the `agent` of a node.
 
-So a step, a way back or a pair behind such a place is not seen (next stage). A
-component that nothing uses is not judged.
+Not read, because the runtime drops it and no run reaches it: a flow under any other key of
+a node than the one in the table, and one under a key that its holder does not have, such as
+the `flow` or `subflow` of a tool, the `flows` of a plain `Agent` and the `context_providers`
+of a plain `Flow` or `Agent`.
+No tool of the runtime holds a flow.
+
+A component that nothing uses is not judged.
 
 Which module an import means is found first: a relative path from the file that
 imports, `@/` as `src/`, the SDK's package name as `packages/sdk-extensions/src`,
@@ -125,6 +204,34 @@ counted too; write it as `import type`.
 
 The check reads which module is imported and which element is written, not which
 name is taken or what the element shows.
+
+## In an agent's own repository
+
+The shared conformance check (`scripts/extensions/conformance-gate.mjs`, called by the
+workflow of the agent's repository) finds the same five things in a flow file, with
+`flowStepFindings` of `packages/extensions/check/src/conformance-rules.mjs`:
+
+| Rule | Finds |
+| --- | --- |
+| `flow.publish-list-row` | more rows of kind `list` than recorded |
+| `flow.step-reached-again` | a review or publish step that one run can reach more than once |
+| `flow.two-steps-of-one-kind` | two review steps, or two publish steps, that one run can pass both |
+| `flow.publish-step-without-item` | a publish step with no row of kind `artifacts` |
+| `flow.name-defined-twice` | a used name with two different definitions |
+
+It reads every `cinatra/*.json` whose root is a Flow, in a package of any kind. Where the
+recorded list below stands beside the check, a finding is refused, less what is recorded for
+the package. Where the list is missing, the same findings are warnings, which say that core
+refuses them at the pin; only a name with two definitions is refused there too. Both checks read the list with one function, `readRecorded` of
+`packages/extensions/check/src/agent-flow-recorded.mjs`, so a list that is there and is not
+well formed is an error of both. Today the workflow of an agent's repository does not take
+the list along, so the author gets warnings there; next stage: one line in the file list of
+`.github/workflows/extension-conformance-gate-reusable.yml` turns them into refusals. A new exception is then recorded in core only with the pin of the commit
+that needs it, so that stage also has to say how such a commit gets to its pin.
+
+A recorded entry whose step is gone is no finding there, so an agent can be cured before
+core pins the cure. A flow file that is no JSON, or is a link, gives nothing there, while core's
+check fails on it. The import of a package in the product does not run these five rules.
 
 ## The recorded list
 
@@ -140,7 +247,7 @@ neither the check nor the list. A listed file that is renamed counts as a new pl
 
 Under `returns` stands a step that a flow really has to come back to, for example
 because a refused item is made again as a new revision. An entry names the `pack`,
-the `file`, the `step` as the check prints it (the node ids that lead to it), an
+the `file`, the `step` as the check prints it (the names of the nodes that lead to it), an
 `issue` and a `reason`; without a reason the check fails. A new entry may be added
 in a pull request, where the reviewer sees the reason, so this part is not compared
 with the base branch. An entry whose step no longer comes back fails until it is
@@ -163,14 +270,16 @@ Not read, and so not caught:
 - rows passed to a form on a screen;
 - rows or content drawn without one of the elements above (a self-made list of
   blocks, a table inside an HTML string);
-- an element under another name (an alias), or made by a `createElement` call
-  (next stage);
+- an element under another name (an alias);
+- an element made by a call in another form: `createElement` taken out of React by the file
+  (`const { createElement } = React`), handed on by another module, or with an element that a
+  condition or a variable chooses; and `document.createElement`, which makes no React element;
 - an import whose path is not written as one plain string (a joined or built
   path, or a string in parentheses);
 - content read through another module than the four named, or through a
   re-export elsewhere, and a run result drawing handed on by another module;
-- a new list row, a new way back or a new pair in an agent's repository until core
-  pins that commit;
+- a new list row, way back, pair or publish step without its item in an agent's repository,
+  which is a warning there until core pins that commit;
 - which part of an item a flow hands to a step: every way back to a review or
   publish step is refused, also one with a new revision, until it is recorded;
 - whether a recorded reason is true: a person reads it in the review;
@@ -180,14 +289,10 @@ Not read, and so not caught:
   coming back, and the pair is not named beside them;
 - one step that is handed several items or several parts at once, one item that an
   agent files as several, and the steps of a second agent that a tool starts;
-- a flow that a tool holds: the tool of an agent or of a `ToolNode`; or that stands in
-  a node under another key than `subflow`, `subflows` and `flow`;
-- a step that no `nodes` list names;
+- two different components of a file with one `id`, in two flows or agents: each is read as it
+  stands in the file, but the runtime can run the first one in both places;
 - a step, a way back or a pair behind a place that passes unread (see "Forms of a
   flow"; next stage);
-- two steps whose node ids are chosen so that their printed names are the same (an
-  id with `/` or `[0]` in it), or two pairs whose names are the same (an id with
-  `, then ` in it): they share one entry under `returns` or `pairs`;
 - whether a publish step sends the item that its card shows, whether the flow fills
   the input of that row, and what other rows show beside it (next stage).
 

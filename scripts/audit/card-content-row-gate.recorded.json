@@ -1,0 +1,6 @@
+{
+  "note": "cinatra#7511: each text or list row of a pinned agent's publishing step that shows the text of the item its own review approved, as `<package>: cinatra/oas.json <step> <input>`, with the issue that removes it. The list may only shrink: a new item fails, a gone item is removed here, and on a pull request the list is compared with the base's copy. See scripts/audit/card-content-row-gate.mjs.",
+  "findings": [
+    { "item": "@cinatra-ai/blog-linkedin-publish-agent: cinatra/oas.json publish postText", "issue": "cinatra#7511" }
+  ]
+}

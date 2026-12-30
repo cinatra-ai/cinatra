@@ -70,6 +70,9 @@ export function useChatAttachments(
     <ChatAttachmentRefusalNotice
       refusals={refused.filter(({ of }) => of.threadId === threadId).map(({ refusal }) => refusal)}
       onDismiss={() => setRefused((prev) => prev.filter(({ of }) => of.threadId !== threadId))}
+      // The notice stands outside the message list that declares the broker
+      // credential, so the transport says which host this is, not AppRouteLink.
+      openLinksInNewTab={transport !== undefined}
     />
   );
   return { takeAttachments, startNewChat, handleAttachmentsSelected, refusalNoticeOf };

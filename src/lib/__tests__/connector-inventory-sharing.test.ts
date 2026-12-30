@@ -119,10 +119,14 @@ describe("the connector list follows the sharing setting of a connection", () =>
     }
   });
 
-  it("lists only the own ones for a person who is not in the organization", async () => {
+  it("gives a person who is no longer a member nothing, their own connection included", async () => {
     resolveActorGrantsForUserInOrg.mockResolvedValue({ teamIds: [], projectGrants: [] });
     shareWith("workspace");
-    expect(await listedFor("user-other")).toEqual([]);
-    expect(await listedFor("user-owner")).toEqual(["connection-1"]);
+    for (const userId of ["user-other", "user-owner"]) {
+      const { connectors } = await mcpRequestContextStorage.run(
+        { userId, orgId: "org-1", orgRole: "member", platformRole: "member" }, buildConnectorInventoryForCurrentActor);
+      expect(connectors.flatMap((row) => row.authorizedConnectionIds)).toEqual([]);
+      expect(await offeredTo(userId)).toBe(false);
+    }
   });
 });

@@ -26,6 +26,9 @@ const skillCatalogId = z
     { message: "skill refs must be skills-catalog ids, not filesystem paths" },
   );
 
+/** A package name `@<vendor>/<slug>`, as the artifact handler takes it. */
+const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+
 const representationFormsSchema = z
   .object({
     file: z.object({ mimeTypes: z.array(z.string().min(1)).min(1) }).strict().optional(),
@@ -43,7 +46,8 @@ const representationFormsSchema = z
 export const semanticArtifactManifestSchema: z.ZodType<SemanticArtifactManifest> = z
   .object({
     accepts: representationFormsSchema,
-    satisfies: z.array(z.string().min(1)).optional(),
+    // A context slot names packages, so another text here could never match one (cinatra#7743).
+    satisfies: z.array(z.string().regex(SCOPED_PACKAGE_NAME_RE)).optional(),
     templates: z
       .array(
         z

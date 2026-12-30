@@ -377,6 +377,8 @@ function sweepManagedEndpointRows(rows: ExternalMcpServerRecord[]): void {
 export function listExternalMcpServers(): ExternalMcpServerRecord[] {
   const cached = getCache();
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    // The list is kept only after the sweep, also by another copy of this module.
+    managedEndpointSweepDone = true;
     return cached.rows;
   }
   ensurePostgresSchema();
@@ -402,6 +404,15 @@ export function listExternalMcpServers(): ExternalMcpServerRecord[] {
   }
   setCache({ rows, fetchedAt: Date.now() });
   return rows;
+}
+
+/**
+ * The first listing of a process switches off registrations at the address of a
+ * connected site. The use of one server comes after it and needs no list of its own:
+ * the listing reads the database synchronously, so no time limit of a caller can end it.
+ */
+export function ensureManagedEndpointSweep(): void {
+  if (!managedEndpointSweepDone) listExternalMcpServers();
 }
 
 export function listEnabledGlobalExternalMcpServers(): ExternalMcpServerRecord[] {
