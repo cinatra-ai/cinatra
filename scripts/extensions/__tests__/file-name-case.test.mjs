@@ -396,6 +396,22 @@ describe("the file that an import below the server entry names", () => {
     expect(of({})).toEqual([]);
   });
 
+  it("is reported below a file without an ending, which Node loads as a module in a package of that type", () => {
+    const files = (type) => loading('import "./worker";', { "src/worker": 'import "./helper.mjs";\n', "src/Helper.mjs": code }, type && { type });
+    expect(named(inList(files("module")))).toEqual([["src/Helper.mjs", "src/helper.mjs"]]);
+    for (const type of ["commonjs", undefined]) expect(named(inList(files(type))), type).toEqual([]);
+  });
+
+  it("the own name is not judged below a folder with a package.json of its own, and a relative name there is", () => {
+    const exports = { "./helper": "./lib/helper.mjs" };
+    const files = (nested) => loading('import "./dist/sub/a.mjs";', { "src/dist/sub/a.mjs": `import "${NAME}/helper";\nimport "../b.mjs";\n`, "src/dist/B.mjs": code, "lib/Helper.mjs": code, ...nested }, { exports });
+    expect(named(inList(files({})))).toEqual([["src/dist/B.mjs", "src/dist/b.mjs"], ["lib/Helper.mjs", "lib/helper.mjs"]]);
+    for (const own of [{ name: NAME, exports: { "./helper": "./b.mjs" } }, { type: "module" }]) {
+      expect(named(inList(files({ "src/dist/package.json": JSON.stringify(own) })))).toEqual([["src/dist/B.mjs", "src/dist/b.mjs"]]);
+    }
+    expect(named(inList(files({ "src/other/package.json": "{}" })))).toEqual([["src/dist/B.mjs", "src/dist/b.mjs"], ["lib/Helper.mjs", "lib/helper.mjs"]]);
+  });
+
   // red-first-pin: a loaded file that does not parse is an error of the check of a folder, not a crash
   it("a loaded file that does not parse is an error of the check of a folder, not a crash", () => {
     const root = mkdtempSync(join(tmpdir(), "file-name-case-"));

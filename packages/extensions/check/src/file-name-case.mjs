@@ -23,7 +23,8 @@
 //     from file to file: `import` and re-export that are not type-only, and
 //     `import()` with a plain string, by a relative path or by the package's own
 //     name through `exports`, both read as addresses; where the caller hands over
-//     `readText` and no file has a name that is tried for it.
+//     `readText` and no file has a name that is tried for it. Imports are read in
+//     code files and, in a package of the type "module", in files without an ending.
 //
 // The folders, each from the package root, reported once for each spelling:
 //   - cinatra/, src/ and skills/ (an agent, or a package that holds
@@ -41,6 +42,7 @@
 // read: a name in other capitals beside an entry or an import that has a file, also
 // where the check would try it before that file; `require()` in every form, with the
 // static imports of a .cts file, and the files that are loaded only so (next stage);
+// an import of the own name below a folder with a package.json of its own;
 // the imports of a file that the server entry does not import, those of a file below node_modules, and those of the
 // misnamed file itself, until it has its name; the targets of an exports key that
 // no such import goes through; the folder src/ of a package that is no agent; a folder within a

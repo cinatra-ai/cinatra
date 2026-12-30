@@ -3263,8 +3263,8 @@ function ownNameAddress(pkg, spec) {
 
 /**
  * The file of the package that a file `from` imports by `spec`, or null: a relative path, or the
- * package's own name through `exports`. Both are addresses, as Node reads them; the file is then
- * tried as above. `files` answers `has(path)`.
+ * package's own name through `exports`, where no folder above `from` has a `package.json` of its
+ * own. Both are addresses, as Node reads them; the file is then tried as above. `files` answers `has(path)`.
  */
 export function importedFileOf(pkg, files, from, spec) {
   let folder = PACKAGE_FOLDER;
@@ -3272,6 +3272,8 @@ export function importedFileOf(pkg, files, from, spec) {
   // The folders of `from` are names on a disk, so they are encoded for the address.
   if (/^\.\.?(\/|$)/.test(spec)) address = new URL(spec, `file://${folder}${from.split("/").map(encodeURIComponent).join("/")}`).pathname;
   else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`))) {
+    // The nearest package.json above the file decides what the own name means. Only the one of the package is read.
+    if (from.split("/").some((_, at, parts) => at > 0 && files.has([...parts.slice(0, at), "package.json"].join("/")))) return null;
     folder = new URL(".", NODE_PACKAGE_JSON_URL).pathname;
     address = ownNameAddress(pkg, spec);
   }
@@ -3287,14 +3289,14 @@ export function importedFileOf(pkg, files, from, spec) {
   return fileTried(files, path);
 }
 
-/** What the server entry imports, followed through the package's own files: each `spec` of a file `rel`, and `next`, the file of the package it names or null. `require()` is not read. */
+/** What the server entry imports, followed through the package's own files: each `spec` of a file `rel`, and `next`, the file of the package it names or null. Read are the code files (`CODE_FILE_RE`) and, in a package of the type "module", the files without an ending, which Node loads as modules. `require()` is not read. */
 export function* serverEntryImports(pkg, files, readText) {
   const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
   const all = new Set(files);
   if (!entry?.rel || !all.has(entry.rel)) return;
   const queue = new Set([entry.rel]);
   for (const rel of queue) {
-    if (!CODE_FILE_RE.test(rel)) continue;
+    if (!CODE_FILE_RE.test(rel) && !(pkg.type === "module" && !rel.slice(rel.lastIndexOf("/") + 1).includes("."))) continue;
     for (const spec of runtimeModuleSpecifiers(rel, readText(rel), { byRequire: false })) {
       const next = importedFileOf(pkg, all, rel, spec);
       yield { rel, spec, next };
