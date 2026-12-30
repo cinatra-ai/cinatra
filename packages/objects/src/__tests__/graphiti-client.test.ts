@@ -184,9 +184,9 @@ describe("graphiti-client (MCP)", () => {
       const [first, second, third] = [sent({ method: "POST", signal: request.signal }), sent({ signal: new AbortController().signal }), sent()];
       expect(first).toEqual(["http://graph/mcp", { method: "POST", signal: expect.any(AbortSignal) }]);
       request.abort();
-      expect([first, second, third].map(([, init]) => init.signal!.aborted)).toEqual([true, false, false]);
+      expect([first, second, third].map(([, init]) => init?.signal?.aborted)).toEqual([true, false, false]);
       limit.abort();
-      expect([second, third].map(([, init]) => init.signal!.aborted)).toEqual([true, true]);
+      expect([second, third].map(([, init]) => init?.signal?.aborted)).toEqual([true, true]);
       expect(timeoutSpy.mock.calls).toEqual([[120_000]]);
       timeoutSpy.mockRestore();
     });
