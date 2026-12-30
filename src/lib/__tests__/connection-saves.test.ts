@@ -355,14 +355,14 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     expect(judged).toEqual(expect.arrayContaining(due));
   }, 120_000);
 
-  it("keeps the connections of the other keys", async () => {
+  it.each(["card", "button"] as const)("keeps the connections of the other keys (%s)", async (chosen) => {
     const all: Record<string, unknown> = {};
     for (const { key, providerConfigKey } of flowKeys) {
-      const screen = screensOf(key)[0]!;
+      const screen = screensOf(key).find((one) => one === chosen) ?? screensOf(key)[0]!;
       const { done } = await attempt(screen, key, providerConfigKey);
       if (done || savedToday[key]) all[key] = [recordOf(screen, key, providerConfigKey)];
     }
-    expect(await readStoredConnectionRecords()).toMatchObject(all);
+    expect((await readStoredConnectionRecords()) ?? {}).toMatchObject(all);
   }, 120_000);
 
   const refusals = (["card", "button"] as const).flatMap((screen) => kinds.map((given) => [screen, given] as const));
