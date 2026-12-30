@@ -82,6 +82,11 @@ vi.mock("@/lib/database", async (importOriginal) => {
     },
   };
 });
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/agent-ui-protocol/server")>()),
+  // A resumed stream ends at once here: only who gets one is asked.
+  subscribeToAgUiEventsWithId: async function* () {},
+}));
 vi.mock("@/lib/chat-capture/enqueue", () => ({ maybeEnqueueChatCaptureForThread: async () => {} }));
 
 // The writer loads two modules with a `require("@/lib/...")` that only the bundler
@@ -200,6 +205,11 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
     await replayStoreSchema(db, buildCreateStoreSchemaQueries(schema));
     globalThis.__cinatraPostgresSchemaInitialized = true;
+    // The bootstrap adds this cascade in a block the replay leaves out: a deleted chat takes its turns with it.
+    await db.query(
+      `ALTER TABLE "${schema}".assistant_turns ADD CONSTRAINT assistant_turns_thread_id_fkey
+       FOREIGN KEY (thread_id) REFERENCES "${schema}".assistant_threads (id) ON DELETE CASCADE`,
+    );
     await resolveLazyRequires();
     for (const id of [org, otherOrg]) {
       await db.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`, [id]);
@@ -502,6 +512,77 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   }
   const replacements: Replacement[] = ["another person's", "a team's, without an owner", "the same person's, in another organization"];
 
+  /** A chat of the owner with one turn of a run, and the request that resumes that run's stream. */
+  async function runInOwnChat() {
+    const id = randomUUID();
+    const runId = `run-${id}`;
+    await write(id, "original", ownedBy("personal"));
+    await db.query(
+      `INSERT INTO "${schema}".assistant_turns (id, thread_id, run_id, role) VALUES ($1, $2, $1, 'assistant')`,
+      [runId, id],
+    );
+    const { GET } = await import("@/app/api/assistants/runs/[runId]/stream/route");
+    const resume = () =>
+      GET(new Request(`https://app.test/api/assistants/runs/${runId}/stream`), { params: Promise.resolve({ runId }) });
+    return { id, resume };
+  }
+
+  it("the owner resumes a run of the own chat, and another person does not", async () => {
+    const { resume } = await runInOwnChat();
+    signIn("owner");
+    expect((await resume()).status).toBe(200);
+    signIn("member");
+    expect((await resume()).status).toBe(404);
+  });
+
+  it.each([1, 2])(
+    "a person gets no stream of a run when its chat is replaced by their own in front of step %s of the request",
+    async (step) => {
+      const { id, resume } = await runInOwnChat();
+      const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+      signIn("member");
+      between.calls = 0;
+      between.at = step;
+      between.meanwhile = () => {
+        runPostgresQueriesSync({
+          connectionString: DB_URL,
+          queries: [{ text: `DELETE FROM "${schema}".assistant_threads WHERE id = $1`, values: [id] }],
+        });
+        writeNow(id, "replacement", { ownerUserId: idOf("member") });
+      };
+      try {
+        expect((await resume()).status).toBe(404);
+      } finally {
+        between.meanwhile = null;
+      }
+    },
+  );
+
+  it("a save writes nothing when its chat gets a team inside the request, with nothing else changed", async () => {
+    const http = await import("@/lib/assistant-thread-http");
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
+    signIn("owner");
+    for (const save of [
+      (id: string) => http.handleSaveAssistantThread(saveOf(id)),
+      (id: string) => http.handleSaveAssistantThreadForWidget(saveOf(id), { userId: idOf("owner"), orgId: org }),
+    ]) {
+      const id = randomUUID();
+      await write(id, "original", ownedBy("personal"));
+      let changed: unknown = null;
+      beforeTheWrite.run = () => {
+        runPostgresQueriesSync({
+          connectionString: DB_URL,
+          queries: [{ text: `UPDATE "${schema}".assistant_threads SET team_id = $2 WHERE id = $1`, values: [id, team] }],
+        });
+        changed = reconstructThreadPayload(id);
+      };
+      expect([403, 404]).toContain((await save(id)).status);
+      expect(changed).not.toBeNull();
+      expect(reconstructThreadPayload(id)).toEqual(changed);
+    }
+  });
+
   it.each(replacements.flatMap((by) => ["new", "own"].map((start) => ({ start, by }))))(
     "a save of a chat that is $start writes nothing when the row under its id becomes $by inside the request",
     async ({ start, by }) => {
@@ -531,6 +612,9 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     signIn("owner");
     for (const id of [randomUUID(), randomUUID()]) {
       expect((await http.handleSaveAssistantThread(saveOf(id))).status).toBe(200);
+      expect(reconstructThreadPayload(id)).toMatchObject({
+        ownerUserId: idOf("owner"), title: "theirs", messages: [{ id: "typed", content: "typed into an empty page" }],
+      });
       expect((await http.handleSaveAssistantThread(saveOf(id, "theirs, again", "typed again"))).status).toBe(200);
       expect(reconstructThreadPayload(id)).toMatchObject({
         ownerUserId: idOf("owner"), title: "theirs, again", messages: [{ id: "typed", content: "typed again" }],

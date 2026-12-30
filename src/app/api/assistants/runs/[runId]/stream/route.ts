@@ -1,8 +1,7 @@
 import "server-only";
 
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
-import { findAssistantTurnByRunId, getAssistantThread } from "@/lib/assistant-thread-store";
-import { loadChatThreadForActorAccess } from "@/lib/chat-thread-store";
+import { findAssistantTurnByRunId, readRunChatAccess } from "@/lib/assistant-thread-store";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/server";
 import { verifyWidgetChatResumeToken } from "@/lib/widget-chat-resume-token";
@@ -30,12 +29,12 @@ import {
 // resolved run_id → assistant_turns → thread and access is decided by ONE of
 // TWO modes:
 //
-//   1. SESSION (in-app chat) — the legacy chat_threads row (when it exists)
-//      through evaluateChatThreadAccess (owner / team / admin; legacy unowned
-//      rows are public — HTTP-route parity), else the structured
-//      assistant_threads row (the POST endpoint creates it BEFORE the run
-//      starts, so a reconnect can never race the client's unawaited legacy
-//      save): owner-or-admin. Denials return 404 (existence not disclosed).
+//   1. SESSION (in-app chat) — the assistant_threads row of the run's chat (the
+//      POST endpoint creates it BEFORE the run starts, so a reconnect can never
+//      race the client's unawaited save) through evaluateChatThreadAccess: a
+//      personal chat its owner alone, a team chat a member or an admin, a row
+//      without both is public. The run's turn and that row are read in one
+//      statement. Denials return 404 (existence not disclosed).
 //
 //   2. BROKER RESUME TOKEN (S5 public-site widget, cinatra#1221; OWNER RULING
 //      2026-07-19 — OPTION A). A cross-origin widget has no Cinatra cookie, so
@@ -113,35 +112,9 @@ export async function GET(request: Request, context: RouteContext) {
     // ----- MODE 1: SESSION (byte-identical to before S5) -----
     const isAdmin = isPlatformAdmin(session);
 
-    const turn = findAssistantTurnByRunId(decodedRunId);
-    if (!turn) {
-      return new Response("Not Found", { status: 404 });
-    }
-
-    // Thread access policy — legacy row first (the richer axes), structured
-    // row as the pre-save fallback.
-    let allowed = false;
-    const legacyAccess = loadChatThreadForActorAccess({
-      threadId: turn.threadId,
-      actorUserId,
-      isPlatformAdmin: isAdmin,
-    });
-    if (legacyAccess) {
-      allowed = evaluateChatThreadAccess({
-        ownerUserId: legacyAccess.ownerUserId,
-        teamId: legacyAccess.teamId,
-        actorUserId,
-        isPlatformAdmin: isAdmin,
-        isActorTeamMember: legacyAccess.isActorTeamMember,
-      });
-    } else {
-      const structured = getAssistantThread(turn.threadId);
-      allowed =
-        structured !== null &&
-        // The owner comes before every role, as in the shared table.
-        (structured.ownerUserId !== null ? structured.ownerUserId === actorUserId : isAdmin);
-    }
-    if (!allowed) {
+    // Which chat the run plays in and whose that chat is come from ONE read.
+    const chat = readRunChatAccess(decodedRunId, actorUserId);
+    if (!chat || !evaluateChatThreadAccess({ ...chat, actorUserId, isPlatformAdmin: isAdmin })) {
       return new Response("Not Found", { status: 404 });
     }
   } else {

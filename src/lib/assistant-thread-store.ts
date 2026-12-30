@@ -1409,6 +1409,43 @@ export function findAssistantTurnByRunId(runId: string): AssistantTurn | null {
   return row ? mapAssistantTurnRow(row) : null;
 }
 
+/**
+ * The owner, the team and the person's membership of the chat the run `runId` plays in, or null. Which chat and whose
+ * chat are read in ONE statement (cinatra#7807): a chat deleted and written anew under its id has none of the old
+ * chat's turns, so the answer is never that of another chat than the run's.
+ */
+export function readRunChatAccess(
+  runId: string,
+  actorUserId: string,
+): { ownerUserId: string | null; teamId: string | null; isActorTeamMember: boolean } | null {
+  ensurePostgresSchema();
+  const schema = schemaIdent();
+  const [res] = runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT c.owner_user_id, c.team_id,
+                 EXISTS (SELECT 1 FROM public."team" t JOIN public."member" m ON m."organizationId" = t."organizationId"
+                         WHERE t.id = c.team_id AND m."userId" = $2) AS reader_in_team_org
+               FROM "${schema}"."assistant_turns" u
+               JOIN "${schema}"."assistant_threads" c ON c.id = u.thread_id
+               WHERE u.run_id = $1
+               ORDER BY u.created_at DESC, u.id
+               LIMIT 1`,
+        values: [runId, actorUserId],
+      },
+    ],
+  });
+  const row = res?.rows?.[0] as Record<string, unknown> | undefined;
+  return row
+    ? {
+        ownerUserId: toStringOrNull(row.owner_user_id),
+        teamId: toStringOrNull(row.team_id),
+        isActorTeamMember: row.reader_in_team_org === true,
+      }
+    : null;
+}
+
 // ---------------------------------------------------------------------------
 // WHICH CONVERSATION IS THIS AGENT RUN PLAYING OUT IN (cinatra#2729)
 // ---------------------------------------------------------------------------
