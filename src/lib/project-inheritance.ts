@@ -488,11 +488,9 @@ export function buildMirrorAssignmentScopeSnapshotText(args: {
  *     ownership-transition operation is the only way an established owner/team
  *     axis changes (there is none today — thread ownership is immutable
  *     per-thread in this model);
- *   - project_id (cinatra#1037 P5.6 PR2 CUTOVER) mirrors the payload's projectId
- *     wholesale on every write — it is a MUTABLE SCOPE (a thread moves between
- *     projects; the MCP chat_thread_update project-move that once drove this is
- *     retired in the final teardown), the SAME source + overwrite semantics as the
- *     (now product-callerless) buildChatThreadUpsertQuery's chat_threads.project_id;
+ *   - project_id is a MUTABLE SCOPE: a payload that names a project moves the
+ *     thread there, and a payload that names none leaves it where it is
+ *     (cinatra#7751). The chat page's own save names none;
  *   - created_at is immutable post-INSERT; updated_at mirrors the payload
  *     (falling back to now()) so activity ordering matches the legacy table;
  *   - assignment_scope_snapshot (cinatra#2815 S3) is written ON INSERT ONLY and
@@ -516,7 +514,7 @@ export function buildAssistantThreadMirrorUpsertQuery(args: {
    *  extension). SET-ONCE on conflict (authz axis, never wholesale-cleared). */
   teamId: string | null;
   /** Durable thread-level render-state scalars (extractThreadScalarsFromThread);
-   *  null → the column is NULL. Mirrored WHOLESALE (matches project_id). */
+   *  null → the column is NULL. Mirrored WHOLESALE. */
   scalars: Record<string, unknown> | null;
   title: string | null;
   createdAt: string | null;
@@ -534,8 +532,8 @@ ON CONFLICT (id) DO UPDATE SET
   owner_user_id = COALESCE(assistant_threads.owner_user_id, EXCLUDED.owner_user_id),
   -- org tenancy anchor is SET-ONCE: never reassign an established org
   org_id        = COALESCE(assistant_threads.org_id, EXCLUDED.org_id),
-  -- project scope is a MUTABLE projection (thread moves between projects)
-  project_id    = EXCLUDED.project_id,
+  -- project scope is MUTABLE: a named project moves the thread, none keeps its own
+  project_id    = COALESCE(EXCLUDED.project_id, assistant_threads.project_id),
   -- team ownership axis is SET-ONCE: an omitting writer can never NULL a team
   -- thread's ownership (codex-converged — team_id is authz, not a projection)
   team_id       = COALESCE(assistant_threads.team_id, EXCLUDED.team_id),

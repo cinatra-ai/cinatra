@@ -182,9 +182,9 @@ describe("the widget thread write — what it accepts", () => {
     expect(upsertChatThreadInDatabase.mock.calls[0][0].ownerUserId).toBe("widget-user");
   });
 
-  // codex round 1 — OMISSION IS A MUTATION. The mirror writes `project_id` and
-  // `scalars` WHOLESALE, so a body that merely omitted them would NULL the
-  // thread's project and erase its `/chat` render state on every widget turn.
+  // OMISSION IS A MUTATION. The mirror writes `scalars` WHOLESALE, so a body that
+  // merely omitted them would erase the thread's `/chat` render state on every
+  // widget turn; the project is stated with them.
   // They are carried forward FROM THE PERSISTED ROW — which also means the
   // caller can neither set them nor clear them.
   it("CARRIES FORWARD the project scope and the /chat render state it does not own", async () => {
