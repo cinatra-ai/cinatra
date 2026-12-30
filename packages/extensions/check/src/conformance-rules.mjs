@@ -2593,27 +2593,36 @@ export function declarationReader(ts, sf) {
 const PACKAGE_FOLDER = "/the-package-under-check/";
 
 /**
- * The file of the package a relative import of the file `from` names, or null when it names none or can
- * name more than one. The path is read as an address, as Node reads it: a query or a fragment is no part
- * of the file's name. A file named with its ending is that file, also beside its source. Between two
- * others the rule does not choose, so the endings here are every one a bundler looks for, `.css` and
- * `.json` too.
+ * The files of the package that the path `path` can name, in the order in which they are looked for. A file
+ * named with its ending is that file alone, also beside its source. The source of a built file keeps its
+ * module format: `./x.js` is `./x.ts` or `./x.tsx` before the build, `./x.mjs` is `./x.mts`. The endings are
+ * every one a bundler looks for, `.css` and `.json` too.
  */
-function onlyFileNamed(files, from, spec) {
-  // What the import itself writes: a code, a space or a letter outside ASCII is not read.
-  const [written] = spec.split(/[?#]/);
-  if (!/^\.\.?\//.test(written) || /%|[^!-~]/.test(written)) return null;
-  // The folders of `from` are names on a disk, so they are encoded for the address and decoded after it.
-  const { pathname } = new URL(written, `file://${PACKAGE_FOLDER}${from.split("/").map(encodeURIComponent).join("/")}`);
-  const address = decodeURIComponent(pathname);
-  if (!address.startsWith(PACKAGE_FOLDER)) return null;
-  const path = address.slice(PACKAGE_FOLDER.length);
-  if (files.has(path)) return path;
-  // `./x.js` names the source `./x.ts` or `./x.tsx` before the build.
+export function filesAtPath(isFile, path) {
+  if (isFile(path)) return [path];
   const built = /^(.*\.[mc]?)jsx?$/.exec(path);
   const sources = built ? [`${built[1]}ts`, `${built[1]}tsx`] : [];
   const endings = [...RUNTIME_EXTENSIONS, ".css", ".json"];
-  const named = [...sources, ...endings.map((ext) => path + ext), ...endings.map((ext) => `${path}/index${ext}`), `${path}/package.json`].filter((p) => files.has(p));
+  return [...sources, ...endings.map((ext) => path + ext), ...endings.map((ext) => `${path}/index${ext}`), `${path}/package.json`].filter((p) => isFile(p));
+}
+
+/**
+ * The files of the package that a relative import of the file `from` can name (`filesAtPath`). The path is
+ * read as an address, as Node reads it: a query or a fragment is no part of the file's name.
+ */
+export function filesOfImport(isFile, from, spec) {
+  // What the import itself writes: a code, a space or a letter outside ASCII is not read.
+  const [written] = spec.split(/[?#]/);
+  if (!/^\.\.?\//.test(written) || /%|[^!-~]/.test(written)) return [];
+  // The folders of `from` are names on a disk, so they are encoded for the address and decoded after it.
+  const { pathname } = new URL(written, `file://${PACKAGE_FOLDER}${from.split("/").map(encodeURIComponent).join("/")}`);
+  const address = decodeURIComponent(pathname);
+  return address.startsWith(PACKAGE_FOLDER) ? filesAtPath(isFile, address.slice(PACKAGE_FOLDER.length)) : [];
+}
+
+/** The one file a relative import of the file `from` names, or null when it names none or can name more than one: between two the rule does not choose. */
+function onlyFileNamed(files, from, spec) {
+  const named = filesOfImport((path) => files.has(path), from, spec);
   return named.length === 1 ? named[0] : null;
 }
 

@@ -146,9 +146,12 @@ it("the gate hands its two lists of files on, each for its own rule, and takes c
 // red-first-pin: the start file with export type * as boot from "./boot";: the other file is read for ports: false
 // red-first-pin: the start file with export { a } from "./data.json";: the other file is read for ports: false
 // red-first-pin: the start file with export * from "react";: the other file is read for ports: false
+// red-first-pin: a member is taken by "class A { a() { this.#O.N; } }"
 // red-first-pin: a built start file is read with the file beside it
 // red-first-pin: the file a start file exports from is found: a name with a dot and the ending of the built file
 // red-first-pin: the file a start file exports from is found: the ending of the source file
+// red-first-pin: the file a start file exports from is found: the index file, past a file that is no code
+// red-first-pin: the file a start file exports from is found: the plain source of a built plain file
 // red-first-pin: the start file by the order of the loader: default before require
 // red-first-pin: a file that is one long chain is read to its end
 // red-first-pin: the gate reads the source files that npm publishes: no list: the folders src and cinatra
@@ -178,7 +181,7 @@ it.each([
 });
 
 it.each([
-  "O?.N;", "O!.N;", "(O).N;", "(O as Host).N;", "(<Host>O).N;", "(O satisfies Host).N;", "O .N;", "O. N;", "O\n  .N;", "O?.\n  N;", "this.O?.N;", "this.O!.N;", "type A = typeof O . N;",
+  "O?.N;", "O!.N;", "(O).N;", "(O as Host).N;", "(<Host>O).N;", "(O satisfies Host).N;", "O .N;", "O. N;", "O\n  .N;", "O?.\n  N;", "this.O?.N;", "this.O!.N;", "class A { a() { this.#O.N; } }", "type A = typeof O . N;",
 ])("a member is taken by %j", async (form) => {
   const { contextPortFindings, fsAndEnvFindings } = await moved();
   const found = (owner, name) => {
@@ -219,10 +222,18 @@ it.each([
   ["the file of that name before a source file beside it", "./end.js", "src/end.js"],
   ["the ending of the source file", "./leaf.ts", "src/leaf.ts"],
   ["the file of that ending before one of another ending", "./start.cjs", "src/start.cjs"],
+  ["the module source of a built module", "./port.mjs", "src/port.mts"],
+  ["the CommonJS source of a built CommonJS file", "./port.cjs", "src/port.cts"],
+  ["the plain source of a built plain file", "./port.js", "src/port.ts"],
+  ["the index file, past a file that is no code", "./look", "src/look/index.ts"],
+  ["a query behind the name", "./start.mjs?v=2", "src/start.mjs"],
+  ["a fragment behind the name", "./start.mjs#a", "src/start.mjs"],
+  ["a query with a path in it", "./start.mjs?from=../../leaf.ts", "src/start.mjs"],
+  ["a query behind a name with no ending", "./boot?v=2", "src/boot.ts"],
 ])("the file a start file exports from is found: %s", async (_, from, file) => {
   const { contextPortFindings } = await moved();
   const files = { "src/register.ts": `export * from "${from}";` };
-  for (const rel of ["src/boot.ts", "src/boot.service.ts", "src/end.js", "src/end.ts", "src/leaf.ts", "src/start.mjs", "src/start.cjs"]) files[rel] = "ctx.seed;";
+  for (const rel of ["src/boot.ts", "src/boot.service.ts", "src/end.js", "src/end.ts", "src/leaf.ts", "src/start.ts", "src/start.mjs", "src/start.cjs", "src/port.ts", "src/port.mts", "src/port.cts", "src/look.css", "src/look/index.ts"]) files[rel] = "ctx.seed;";
   expect(contextPortFindings(tree(files), pkg, reader(files), RULES)).toEqual([portFinding(file, "seed")]);
 });
 
@@ -324,4 +335,14 @@ it.each([
   for (const rule of ["fs-ban.direct-filesystem-access", "env-ban.direct-process-env-access", "imports.core-internal"]) {
     expect(blocking.filter((f) => f.rule === rule).map((f) => f.file).sort(), rule).toEqual([...read].sort());
   }
+});
+
+it("the gate reads a connector for the border to artifacts in the files the fleet's reading takes", () => {
+  const write = 'import type { ObjectsProvider } from "@cinatra-ai/sdk-extensions";\nexport const ROAD = "@cinatra-ai/host:objects-integration";\nexport const write = (p: ObjectsProvider) => p.saveObject({ typeHint: "@example-org/plum:pear" });\n';
+  const files = { "src/a.ts": write, "src/b.ts": write };
+  const manifest = { files: ["src"], cinatra: { kind: "connector" } };
+  // npm leaves b.ts out; this rule goes by the plain names in `files`.
+  const { blocking } = gateOn(manifest, { ...files, ".npmignore": "b.ts\n", "src/.npmignore": "b.ts\n" });
+  expect(blocking.filter((f) => f.rule === "border.connector-writes-object").map((f) => f.file).sort()).toEqual(["src/a.ts", "src/b.ts"]);
+  expect(gateOn(manifest, { "src/b.ts": 'import "@/b";', "src/.npmignore": "b.ts\n" }).blocking.filter((f) => f.rule === "imports.core-internal")).toEqual([]);
 });

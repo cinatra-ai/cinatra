@@ -5,12 +5,12 @@
 // Each rule reads the syntax tree of a file, so a text in quotes and a comment are no code. What they
 // read, and what they do not, stands in scripts/audit/extension-coupling-gates.md, "The rules over
 // the source text of a package".
-// `readText(rel)` gives the text of a file. The start file is always parsed, another file only when
-// its text can hold what the rule looks for; one that does not parse is a ScannerError. The caller
-// says which files are read.
+// `readText(rel)` gives the text of a file. The start file and the files it exports from are always
+// parsed, another file only when its text can hold what the rule looks for; one that does not parse is
+// a ScannerError. The caller says which files are read.
 
 import { posix } from "node:path";
-import { CODE_FILE_RE, CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredServerEntry, loadTypeScriptParser, parseCodeFile, walkTree } from "./conformance-rules.mjs";
+import { CODE_FILE_RE, CTX_NON_PORT_KEYS, SOURCE_RULES, declaredServerEntry, filesAtPath, filesOfImport, loadTypeScriptParser, parseCodeFile, walkTree } from "./conformance-rules.mjs";
 
 /** Calls `visit` on every node of the code file `rel`. */
 function everyNode(ts, rel, text, visit) {
@@ -27,14 +27,14 @@ function plainValue(ts, node) {
 /**
  * The name a node takes from the value `owner`, or null: `owner.name`, `owner?.name`,
  * `owner!.name`, in code or in a type (`typeof owner.name`). The owner can itself be a
- * member of that name (`this.owner.name`).
+ * member of that name (`this.owner.name`, `this.#owner.name`).
  */
 function memberOf(ts, node, owner) {
   if (ts.isQualifiedName(node)) return (ts.isIdentifier(node.left) ? node.left : node.left.right).text === owner ? node.right.text : null;
   if (!ts.isPropertyAccessExpression(node)) return null;
   const value = plainValue(ts, node.expression);
   const name = ts.isPropertyAccessExpression(value) ? value.name : value;
-  return ts.isIdentifier(name) && name.text === owner ? node.name.text : null;
+  return (ts.isIdentifier(name) || ts.isPrivateIdentifier(name)) && name.text.replace(/^#/, "") === owner ? node.name.text : null;
 }
 
 /**
@@ -177,17 +177,15 @@ export const FOLDERS_NOT_ENTERED = Object.freeze(["node_modules", ".git", "dist"
 
 /** The code file that the start file `entry` exports from under the relative name `from`, or null; none in a folder of the list above that lies on the way from the start file. */
 function fileExportedFrom(tree, entry, from) {
-  const folder = posix.dirname(entry);
-  const file = codeFileOf(tree, posix.join(folder, from));
+  const file = codeFileOf(filesOfImport((path) => tree.isFile(path), entry, from));
   if (file === null) return null;
-  const foldersOnTheWay = posix.relative(folder, file).split("/").slice(0, -1);
+  const foldersOnTheWay = posix.relative(posix.dirname(entry), file).split("/").slice(0, -1);
   return foldersOnTheWay.some((name) => FOLDERS_NOT_ENTERED.includes(name)) ? null : file;
 }
 
-/** The code file a path names: the file itself, one with a source ending added, or the source file of a built name (`a.js` for `a.ts`). */
-function codeFileOf(tree, rel) {
-  const file = candidateFile(tree, rel) ?? candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
-  return file !== null && CODE_FILE_RE.test(file) ? file : null;
+/** The first code file of those a path can name, or null. */
+function codeFileOf(files) {
+  return files.find((file) => CODE_FILE_RE.test(file)) ?? null;
 }
 
 /**
@@ -199,7 +197,7 @@ function codeFileOf(tree, rel) {
 function serverEntryFileOf(tree, pkg) {
   const rel = pkg?.cinatra ? declaredServerEntry(pkg)?.rel : undefined;
   if (!rel) return null;
-  return codeFileOf(tree, rel);
+  return codeFileOf(filesAtPath((path) => tree.isFile(path), rel));
 }
 
 /**

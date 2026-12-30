@@ -1857,8 +1857,9 @@ stand in `packages/extensions/check/src/source-rules.mjs`. The gate
 
 They read the code: each file is parsed, so a comment and a text in quotes, in a
 template or between tags are no code. A file that does not parse ends the check
-with an error, never with a pass. The start file is always parsed, another file
-only when its text holds a part of what the rule looks for.
+with an error, never with a pass. The start file and the files it exports from
+are always parsed, another file only when its text holds a part of what the rule
+looks for.
 
 **What they read**
 
@@ -1873,14 +1874,17 @@ only when its text holds a part of what the rule looks for.
   `node:`.
 - **The environment:** `env` taken from `process`: `process.env`,
   `process?.env`, `process!.env`, `(process as T).env`, also when `process` is
-  itself a member (`globalThis.process.env`), and `typeof process.env`.
+  itself a member (`globalThis.process.env`, `this.#process.env`), and
+  `typeof process.env`.
 - **A port:** a name taken from `ctx` in the same ways, in the start file and in
   each file it exports from by a name with `./` or `../`, one step: `export *`,
   `export * as name`, or `export { … }` with at least one name that is no type.
-  The exact file is looked for first, then one with a source ending added, then
-  the source of a built name (`./a.js` for `a.ts`). A file that lies in
-  a folder that is not entered (see below), seen from the start file, is not
-  read.
+  The name is read as an address, so what follows a `?` or a `#` is no part of
+  it. The exact file is looked for first, then the source of a built name (`a.ts`
+  or `a.tsx` for `./a.js`, `a.mts` for `./a.mjs`), then one with an ending added,
+  then an `index` file. Of several, the first code file in this order is read. A file that
+  lies in a folder that is not entered (see below), seen from the start file, is
+  not read.
 - **The start file:** the one the loader takes for `cinatra.serverEntry`; of the
   conditions in `exports` it is `import`, then `default`, then `require`. Without
   an entry in `exports` it is the path that `serverEntry` itself names. When the
@@ -1888,8 +1892,8 @@ only when its text holds a part of what the rule looks for.
 - **The files** of the import, file system and environment rules: those with the
   ending `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` or `.jsx` that npm
   publishes. npm's own list decides: it follows patterns in `files` and their
-  order, reads `.npmignore`, and adds the files of `main` and `bin`. When `files` is missing, only published files under
-  `src/` and `cinatra/` are read. When npm makes no list, which fails the package
+  order, reads `.npmignore`, and adds the files of `main` and `bin`. When `files`
+  is missing, only published files under `src/` and `cinatra/` are read. When npm makes no list, which fails the package
   by itself, the plain names in `files` count. Folders named `dist`, `build`,
   `.next`, `coverage`, `node_modules` and `.git` are not entered.
 
@@ -1909,6 +1913,8 @@ only when its text holds a part of what the rule looks for.
 - `process["env"]`, `const { env } = process`, `process` under another name,
   `env` from `node:process`, and `import.meta.env`.
 - A name or a module name whose letters are written as escapes (`\u0065nv`).
+- A file that the start file exports from by a name with a blank, a `%` or a
+  letter outside ASCII in it.
 - `process.getBuiltinModule("fs")`, and packages that read files for the caller.
 - A published source file beside `src/` and `cinatra/` when `files` is missing;
   a file with another ending, such as `.vue`; a file in a linked folder.

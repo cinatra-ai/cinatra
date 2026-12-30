@@ -317,8 +317,9 @@ function inScopeSourceFiles(pkgDir, pkg) {
 
 /**
  * Class 5 — the connector's source, with the floor. `relFiles` defaults to the
- * package's in-scope source files (the published scope every other source rule
- * reads). Returns `{ findings, floored, stale }`: `findings` are the failing
+ * package's source files in scope by the plain names in `files` (`isInScope`), as
+ * the single-package run hands them on; the rules over the source text go by npm's
+ * own list. Returns `{ findings, floored, stale }`: `findings` are the failing
  * `border.connector-creates-artifact` and `border.connector-writes-object`
  * findings outside the floors, `floored` the
  * ones on the floor (each carries its `floorKey`), and `stale` one
@@ -1011,7 +1012,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // failure (also under strict); the fleet reading fails it.
   let border;
   try {
-    border = checkConnectorArtifactBorder(packageDir, pkg, rules, inScopeSource);
+    // This rule keeps the list it had, the one the fleet reading uses: the plain names in `files`.
+    border = checkConnectorArtifactBorder(packageDir, pkg, rules, inScope.filter(isSourceFile));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
