@@ -66,6 +66,11 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#1890 classifier-signals persistence (real
     await replayStoreSchema(client, buildCreateStoreSchemaQueries(TEST_SCHEMA));
     (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
 
+    await client.query(
+      `INSERT INTO "${TEST_SCHEMA}"."assistant_threads" (id, owner_user_id, org_id) VALUES ($1, $2, $3)`,
+      [SEEDED_THREAD.threadId, ACTOR, ORG],
+    );
+
     const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
     const { z } = await import("zod");
     objectTypeRegistry.register({
@@ -127,6 +132,78 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#1890 classifier-signals persistence (real
     const upload = signals?.upload as { originKind?: string; declaredMime?: string } | undefined;
     expect(upload?.originKind).toBe("upload");
     expect(upload?.declaredMime).toBe("text/plain");
+  });
+
+  async function checkConcurrentChange(
+    threadId: string,
+    projectId: string | null,
+    change: () => Promise<unknown>,
+  ) {
+    const { withArtifactPlacement } = await import("../upload-place");
+    const { buildObjectsWithOutboxQuery } = await import("@/lib/objects-store");
+    await client.query(
+      `INSERT INTO "${TEST_SCHEMA}"."assistant_threads" (id, owner_user_id, org_id, project_id)
+       VALUES ($1, $2, $3, $4)`, [threadId, ACTOR, ORG, projectId],
+    );
+    await client.query("SET lock_timeout = '1s'");
+    try {
+      await withArtifactPlacement(
+        { orgId: ORG, createdBy: ACTOR, chatContextSource: { threadId } },
+        { ownerLevel: "user", ownerId: ACTOR, visibility: "private", projectId: null },
+        async (place, writer) => {
+          expect(place.owner.projectId).toBe(projectId);
+          const insert = (id: string) => writer.query(buildObjectsWithOutboxQuery(TEST_SCHEMA, "insert", {
+            id, ...place.owner, type: FIXTURE_OBJECT_TYPE, dataJson: "{}", source: "route",
+            createdBy: ACTOR, orgId: ORG,
+          }, place.guard));
+          await client.query(
+            `UPDATE "${TEST_SCHEMA}"."assistant_threads" SET updated_at = now() WHERE id = $1`, [threadId],
+          );
+          expect((await insert(`before-${threadId}`)).rowCount).toBe(1);
+          await change();
+          expect((await insert(`after-${threadId}`)).rowCount).toBe(0);
+        },
+      );
+    } finally {
+      await client.query("RESET lock_timeout");
+    }
+  }
+
+  it("allows activity during upload and checks the project at insertion", async () => {
+    await checkConcurrentChange("moving-thread", null, () => client.query(
+      `UPDATE "${TEST_SCHEMA}"."assistant_threads" SET project_id = 'p' WHERE id = 'moving-thread'`,
+    ));
+  });
+
+  it("checks project ownership again at insertion", async () => {
+    await client.query(
+      `INSERT INTO "${TEST_SCHEMA}"."projects" (id, name, slug, owner_level, owner_id, organization_id)
+       VALUES ('owned', 'Owned', 'owned', 'user', $1, $2)`, [ACTOR, ORG],
+    );
+    await checkConcurrentChange("owned-chat", "owned", () => client.query(
+      `UPDATE "${TEST_SCHEMA}"."projects" SET owner_id = 'other' WHERE id = 'owned'`,
+    ));
+  });
+
+  it("uses private ownership for an unavailable team", async () => {
+    const { createSemanticArtifact } = await import("../artifact-creation");
+    await client.query(
+      `INSERT INTO "${TEST_SCHEMA}"."assistant_threads" (id, team_id, project_id)
+       VALUES ('other-chat', 'unavailable-team', 'unavailable-project')`,
+    );
+    for (const threadId of ["other-chat", "absent-chat"]) {
+      const result = await createSemanticArtifact({
+        orgId: ORG, createdBy: ACTOR, ownerLevel: "user", ownerId: ACTOR, objectType: FIXTURE_OBJECT_TYPE,
+        declaredMime: "text/plain", skipFallbackClassification: true, chatContextSource: { threadId },
+        stream: bytes("private bytes"),
+      });
+      const { rows } = await client.query(
+        `SELECT owner_level, owner_id, visibility, project_id FROM "${TEST_SCHEMA}"."objects" WHERE id = $1`,
+        [result.artifactId],
+      );
+      expect(rows).toEqual([{ owner_level: "user", owner_id: ACTOR, visibility: "private", project_id: null }]);
+      expect((await readSignals(result.representationRevisionId))?.chatContext).toBeUndefined();
+    }
   });
 
   it("persists upload signals but NO chatContext when no thread handle is supplied", async () => {

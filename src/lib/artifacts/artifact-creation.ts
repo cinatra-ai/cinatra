@@ -1,6 +1,8 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { runPostgresQueriesAsync } from "@/lib/db/pooled";
+import { AuthzError } from "@/lib/authz/errors";
+import type { Placement } from "./upload-place";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { readChatThreadForClassifier } from "@/lib/database";
@@ -49,7 +51,6 @@ import {
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
 import type { PoolClient } from "pg";
-import type { ScopeDerivedOwnership } from "@cinatra-ai/mcp-server/obo-ceiling";
 // Leaf-subpath import. NOT the heavy `@cinatra-ai/objects` barrel
 // (which pulls mcp/registries surface).
 import {
@@ -81,7 +82,7 @@ import { buildBindingReconcileQueries } from "@/lib/objects/binding-write-path";
 // here = create-provenance) → floor-rebalance
 // asserts the default-artifact extension eligible (universal at creation).
 //
-// Chat and project writes run both batches in one transaction under row locks.
+// Chat and project writes run both batches in one transaction with a guarded insert.
 // Other writes use two transactions:
 //   Tx 1 — resource handling. Resource is an org-scoped substance-keyed
 //   dedupe layer; an orphan resource (no representation pointing at it)
@@ -419,12 +420,12 @@ export async function createSemanticArtifact(
       input.objectType,
     ),
   };
-  const write = (blob: BlobRecord, place: ScopeDerivedOwnership, client?: PoolClient) =>
+  const write = (blob: BlobRecord, place: Placement, client?: PoolClient) =>
     writeArtifactRows(input, artifactId, representationRevisionId, blobStore, blob, place, client);
 
   if (input.chatContextSource || owner.projectId) {
     const { withArtifactPlacement } = await import("./upload-place");
-    // Receive the whole stream before locking. Refusal discards only the staged file.
+    // Receive the whole stream before checking placement. Refusal discards only the staged file.
     const finish = await blobStore.withStagedBlob(blobInput, (blob, publish) =>
       withArtifactPlacement(input, owner, async (place, client) => {
         const afterCommit = await write(blob, place, client);
@@ -434,7 +435,7 @@ export async function createSemanticArtifact(
     );
     return finish();
   }
-  const finish = await write(await blobStore.put(blobInput), owner);
+  const finish = await write(await blobStore.put(blobInput), { owner });
   return finish();
 }
 
@@ -444,7 +445,7 @@ async function writeArtifactRows(
   representationRevisionId: string,
   blobStore: BlobStore,
   newBlob: BlobRecord,
-  place: ScopeDerivedOwnership,
+  place: Placement,
   client?: PoolClient,
 ) {
   const schema = postgresSchema.replaceAll('"', '""');
@@ -459,11 +460,17 @@ async function writeArtifactRows(
       .catch(() => {});
   }
 
-  async function run(batch: Pick<Parameters<typeof runPostgresQueriesSync>[0], "queries" | "transaction">) {
-    if (!client) return runPostgresQueriesSync({ ...batch, connectionString: getPostgresConnectionString() });
-    const results: ReturnType<typeof runPostgresQueriesSync> = [];
+  async function run(
+    batch: Pick<Parameters<typeof runPostgresQueriesAsync>[0], "queries" | "transaction">,
+    requiredInsert?: ReturnType<typeof buildObjectsWithOutboxQuery>,
+  ) {
+    if (!client) return runPostgresQueriesAsync({ ...batch, connectionString: getPostgresConnectionString() });
+    const results: Awaited<ReturnType<typeof runPostgresQueriesAsync>> = [];
     for (const query of batch.queries) {
       const { rows, rowCount } = await client.query<Record<string, unknown>>(query);
+      if (query === requiredInsert && rowCount !== 1) {
+        throw new AuthzError({ statusCode: 403, reason: "forbidden" });
+      }
       results.push({ rows, rowCount: rowCount ?? 0 });
     }
     return results;
@@ -777,7 +784,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
       sizeBytes: authoritative.sizeBytes,
     };
     let chatContext: ClassifierSignals["chatContext"] | undefined;
-    if (input.chatContextSource?.threadId && input.createdBy) {
+    if (place.visibleThreadId && input.createdBy) {
       // Static import (cinatra#104): this module ALREADY has database.ts in
       // its static import graph, and database.ts is an ASYNC module under
       // Turbopack dev — a runtime `require("@/lib/database")` returns the
@@ -785,7 +792,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
       // silently drop chatContext on every upload (TypeError swallowed by
       // the fail-soft catch below).
       const resolved = readChatThreadForClassifier({
-        threadId: input.chatContextSource.threadId,
+        threadId: place.visibleThreadId,
         actorUserId: input.createdBy,
         activeOrgId: input.orgId,
       });
@@ -1022,7 +1029,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
   // happens POST-COMMIT in a best-effort block. A parse/offset throw must
   // NOT be conflated with a Tx2 failure, which would create a false
   // failed-upload and duplicate on retry.
-  let tx2Results: ReturnType<typeof runPostgresQueriesSync>;
+  let tx2Results: Awaited<ReturnType<typeof runPostgresQueriesAsync>>;
 
   try {
     // ---------------------------------------------------------------
@@ -1031,6 +1038,17 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     // the live state, mirroring the canonical pattern in
     // `semantic-assertion-store.ts:runOneLockedTx`.
     // ---------------------------------------------------------------
+    const objectInsert = buildObjectsWithOutboxQuery(postgresSchema, "insert", {
+      id: artifactId,
+      type: input.objectType,
+      parentId: input.parentId ?? null,
+      parentType: input.parentType ?? null,
+      dataJson: JSON.stringify(objectData),
+      createdBy: input.createdBy ?? null,
+      orgId: input.orgId,
+      source: "route",
+      ...place.owner,
+    }, place.guard);
     tx2Results = await run({
       transaction: true,
       queries: [
@@ -1039,34 +1057,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
           values: [artifactId],
         },
         ...runLockOps,
-        // objects + outbox via the single-CTE pattern (objects-store.ts
-        // invariant — outbox INSERT only fires when the upsert actually
-        // wrote, so a cross-tenant collision NEVER spawns a phantom
-        // projector job).
-        //
-        // Plain INSERT (no ON CONFLICT). The artifactId is a freshly minted
-        // UUID, so a primary-key collision is essentially impossible — but
-        // if it ever did happen, silent DO NOTHING would commit
-        // representation/audit/assertion rows pointing at an artifactId that
-        // did NOT actually get an objects row. Letting the duplicate-key
-        // error throw rolls back the entire Tx2 (held-lock tx) cleanly.
-        // Extracted to the SHARED objects+outbox single-CTE builder
-        // (cinatra#1894 tier-b): ONE place expresses the "outbox fires only if
-        // the objects write happened" invariant, consumed identically by the
-        // dashboards-artifact twin writer. Mode `"insert"` reproduces this
-        // create path's SQL verbatim (pinned by the builder's golden test);
-        // `source: "route"` is inlined as the SQL literal it always was.
-        buildObjectsWithOutboxQuery(postgresSchema, "insert", {
-          id: artifactId,
-          type: input.objectType,
-          parentId: input.parentId ?? null,
-          parentType: input.parentType ?? null,
-          dataJson: JSON.stringify(objectData),
-          createdBy: input.createdBy ?? null,
-          orgId: input.orgId,
-          source: "route",
-          ...place,
-        }),
+        objectInsert,
         // Representation (revision=1 at creation — the append-only table is
         // empty for this artifactId). `classifier_signals` carries the
         // server-composed intake signals for the matcher to consume; NULL
@@ -1156,7 +1147,7 @@ VALUES ($1::text, $2::text, $3::text, $4::text)`,
         // covers the rows above it.
         ...(producedEventOp ? [producedEventOp] : []),
       ],
-    });
+    }, objectInsert);
   } catch (err) {
     // With a shared client both batches roll back. For separate transactions:
     //  - DEDUPE hit (isDedupe=true): the new blob bytes on disk were

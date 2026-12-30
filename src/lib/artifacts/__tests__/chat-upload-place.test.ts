@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createSemanticArtifact } from "../artifact-creation";
 
+const classify = vi.fn();
+vi.mock("@/lib/database", () => ({ readChatThreadForClassifier: () => classify() }));
 const grants = vi.fn();
 const enqueue = vi.fn();
 const frame = vi.fn();
@@ -11,7 +13,11 @@ vi.mock("@/lib/auth-session", () => ({ resolveActorGrantsForUserInOrg: (...args:
 vi.mock("@/lib/postgres-config", () => ({ postgresSchema: "app", getPostgresConnectionString: () => "unused" }));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
 vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: () => { throw Error("outside transaction"); } }));
-vi.mock("@/lib/db/pooled", () => ({ getPostgresAsyncPool: () => ({ connect: async () => client }) }));
+vi.mock("@/lib/db/pooled", () => ({
+  getPostgresAsyncPool: () => ({ connect: async () => client }),
+  runPostgresQueriesAsync: async ({ queries }: { queries: { text: string; values: unknown[] }[] }) =>
+    Promise.all(queries.map((q) => client.query(q))),
+}));
 vi.mock("@cinatra-ai/mcp-server", () => ({ mcpRequestContextStorage: { getStore: () => frame() } }));
 vi.mock("@cinatra-ai/objects/registry", () => ({
   objectTypeRegistry: { resolve: () => ({ isArtifact: {}, schema: { safeParse: () => ({ success: true }) } }) },
@@ -28,6 +34,9 @@ vi.mock("@/lib/lifecycle/lifecycle-emit", () => ({
 }));
 
 type Chat = { owner_user_id?: string; project_id?: string; team_id?: string; org_id?: string };
+let teamVisible: boolean;
+let stale: boolean;
+let guard: string;
 let chat: Chat | undefined;
 let project: { id: string; archivedAt: Date | null } | undefined;
 let root: string;
@@ -36,19 +45,28 @@ let owner: unknown[];
 let failWrite = false;
 let dedupe = false;
 const client = {
-  release: () => steps.push("release"),
+  release: (discard: boolean) => steps.push(discard ? "discard" : "release"),
   async query(query: string | { text: string; values: unknown[] }, params?: string[]) {
     const text = typeof query === "string" ? query : query.text;
-    if (text.includes('"assistant_threads"')) {
-      expect(text).toContain("WHERE id = $1 FOR SHARE");
-      expect(params).toEqual(["thread"]);
+    if (typeof query === "string" && text.includes('"assistant_threads"')) {
+      expect(text).not.toMatch(/FOR (SHARE|UPDATE)/);
+      expect(text).toContain('public."member"');
+      expect(text).toContain('m."userId" = $2');
+      expect(text).toContain('t.id = c.team_id');
+      expect(text).toContain('c.owner_user_id = $2');
+      expect(text).toContain('c.org_id = $3');
+      expect(text).toContain('t."organizationId" = $3');
+      expect(params).toEqual(["thread", "u", "org"]);
       steps.push("chat");
-      return { rows: chat ? [chat] : [] };
+      const visible = chat && (!chat.org_id || chat.org_id === "org")
+        && (!chat.owner_user_id || chat.owner_user_id === "u")
+        && (chat.team_id ? teamVisible : chat.owner_user_id === "u" && chat.org_id === "org");
+      return { rows: visible ? [chat] : [] };
     }
-    if (text.includes('"projects"')) {
+    if (typeof query === "string" && text.includes('"projects"')) {
       expect(text).toContain("organization_id = $2");
-      expect(text).toContain("FOR SHARE");
-      expect(params).toEqual(["p", "org"]);
+      expect(text).not.toMatch(/FOR (SHARE|UPDATE)/);
+      expect(params).toEqual(text.includes('"project_access"') ? ["p", "org", "u"] : ["p", "org"]);
       steps.push("project");
       return { rows: project ? [project] : [] };
     }
@@ -62,7 +80,9 @@ const client = {
       return { rows: [{}] };
     } else if (text.includes('"objects"')) {
       steps.push("object");
-      owner = query.values.slice(7);
+      owner = query.values.slice(7, 11);
+      guard = text;
+      return { rows: [], rowCount: stale ? 0 : 1 };
     } else if (text.includes('"representation"')) steps.push("representation");
     else if (text.includes('"artifact_audit"')) {
       steps.push("audit");
@@ -76,10 +96,14 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "chat-upload-"));
   vi.stubEnv("CINATRA_ARTIFACT_DATA_ROOT", root);
   steps.length = 0;
+  teamVisible = true;
+  stale = false;
+  guard = "";
+  classify.mockReset();
   owner = [];
   failWrite = false;
   dedupe = false;
-  chat = { owner_user_id: "u" };
+  chat = { owner_user_id: "u", org_id: "org" };
   project = { id: "p", archivedAt: null };
   frame.mockReset();
   grants.mockReset().mockResolvedValue({ teamIds: ["t"], projectGrants: [{ projectId: "p", effectiveRole: "write" }] });
@@ -104,15 +128,18 @@ function upload(change?: () => void, inChat = true) {
 
 const written = ["resource", "object", "representation", "audit", "COMMIT", "release", "enqueue"];
 it("uses the project joined during upload", async () => {
-  await upload(() => { chat = { owner_user_id: "u", project_id: "p" }; });
+  await upload(() => { chat = { owner_user_id: "u", org_id: "org", project_id: "p" }; });
   expect(steps).toEqual(["received", "BEGIN", "chat", "project", ...written]);
   expect(grants).toHaveBeenCalledWith("u", "org", expect.objectContaining({ $client: client }));
   expect(owner).toEqual(["organization", "org", "private", "p"]);
+  expect(guard).toContain('"project_access"');
+  expect(guard).toContain('"project_co_owners"');
+  expect(guard).not.toContain("organization_id IS NULL");
 });
 
 it("checks project write access after a personal chat moves", async () => {
   grants.mockResolvedValue({ projectGrants: [{ projectId: "p", effectiveRole: "read" }] });
-  await refused(upload(() => { chat = { owner_user_id: "u", project_id: "p" }; }));
+  await refused(upload(() => { chat = { owner_user_id: "u", org_id: "org", project_id: "p" }; }));
   expect(steps).toEqual(["received", "BEGIN", "chat", "project", "ROLLBACK", "release"]);
 });
 
@@ -145,19 +172,75 @@ async function refused(result: ReturnType<typeof upload>) {
   expect(readdirSync(root, { recursive: true })).toEqual([".staging"]);
 }
 
+it("keeps personal ownership when both owner fields are set", async () => {
+  chat = { owner_user_id: "u", team_id: "t", org_id: "org" };
+  await upload();
+  expect(owner).toEqual(["user", "u", "private", null]);
+});
+
+it("discards a connection after a read timeout", async () => {
+  chat = { team_id: "t" };
+  grants.mockRejectedValueOnce(new Error("Query read timeout"));
+  await expect(upload()).rejects.toThrow("Query read timeout");
+  expect(steps.slice(-1)).toEqual(["discard"]);
+  expect(steps).not.toContain("ROLLBACK");
+});
+
 it("checks team membership at write time", async () => {
   chat = { team_id: "t" };
   await refused(upload(() => grants.mockResolvedValue({ teamIds: [] })));
 });
 
-it("checks the chat organization", async () => {
-  chat = { team_id: "t", org_id: "other" };
-  await refused(upload());
+it.each([
+  { team_id: "t", org_id: "other" },
+  { team_id: "t" },
+  { team_id: "t", project_id: "p" },
+  { owner_user_id: "u", org_id: "other", project_id: "p" },
+  { owner_user_id: "u", project_id: "p" },
+  { owner_user_id: "other", team_id: "t" },
+  undefined,
+])("keeps an unavailable chat private for %j", async (row) => {
+  chat = row;
+  teamVisible = false;
+  await upload();
+  expect(owner).toEqual(["user", "u", "private", null]);
+  expect(steps).toEqual(["received", "BEGIN", "chat", ...written]);
+  expect(grants).not.toHaveBeenCalled();
+  expect(classify).not.toHaveBeenCalled();
+});
+
+it.each([undefined, { owner_user_id: "u", org_id: "org" }, { team_id: "t" },
+  { team_id: "t", project_id: "p" }])("rolls back a changed place for %j", async (row) => {
+  chat = row;
+  stale = true;
+  await expect(upload()).rejects.toMatchObject({ name: "AuthzError" });
+  expect(guard).toContain('"assistant_threads"');
+  expect(guard).toContain("IS NOT DISTINCT FROM");
+  expect(guard).toContain("SELECT $1::text");
+  expect(guard).not.toMatch(/FOR (SHARE|UPDATE)/);
+  expect(guard).toContain("project_id");
+  if (row?.project_id) expect(guard).toContain("archived_at IS NULL");
+  if (row?.team_id && !row.project_id) expect(guard).toContain('public."teamMember"');
+  expect(steps.slice(-3)).toEqual(["object", "ROLLBACK", "release"]);
+  expect(readdirSync(root, { recursive: true })).toEqual([".staging"]);
+});
+
+it("checks an inherited project at insertion", async () => {
+  frame.mockReturnValue({ projectContext: { projectId: "p" } });
+  stale = true;
+  await expect(upload(undefined, false)).rejects.toMatchObject({ name: "AuthzError" });
+  expect(guard).toContain("archived_at IS NULL");
+  expect(steps.slice(-3)).toEqual(["object", "ROLLBACK", "release"]);
+});
+
+it("waits asynchronously for a shared resource outside chat", async () => {
+  await upload(undefined, false);
+  expect(steps).toEqual(["received", "resource", "object", "representation", "audit", "enqueue"]);
 });
 
 it.each([true, false])("rejects archived and missing projects with chat set to %s", async (inChat) => {
   if (!inChat) frame.mockReturnValue({ projectContext: { projectId: "p" } });
-  chat = { owner_user_id: "u", project_id: "p" };
+  chat = { owner_user_id: "u", org_id: "org", project_id: "p" };
   await refused(upload(() => { project = { id: "p", archivedAt: new Date() }; }, inChat));
   await refused(upload(() => { project = undefined; }, inChat));
 });
@@ -170,8 +253,8 @@ it("rolls back both batches on write failure", async () => {
 });
 
 it("uses the current personal scope after a chat leaves a project", async () => {
-  chat = { owner_user_id: "u", project_id: "p" };
-  await upload(() => { chat = { owner_user_id: "u" }; });
+  chat = { owner_user_id: "u", org_id: "org", project_id: "p" };
+  await upload(() => { chat = { owner_user_id: "u", org_id: "org" }; });
   expect(owner).toEqual(["user", "u", "private", null]);
   expect(grants).not.toHaveBeenCalled();
 });
@@ -184,7 +267,7 @@ it("checks existing bytes in the same transaction", async () => {
   expect(owner).toEqual(["team", "t", "team", null]);
 });
 
-it("locks an inherited project without a chat", async () => {
+it("checks an inherited project without a chat", async () => {
   frame.mockReturnValue({ projectContext: { projectId: "p" } });
   await upload(undefined, false);
   expect(steps).toEqual(["received", "BEGIN", "project", ...written]);

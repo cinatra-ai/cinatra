@@ -1202,6 +1202,10 @@ vi.mock("@/lib/db/pooled", async (importOriginal) => {
   const pool = { query: async (text: string, values?: unknown[]) => answerStatement(text, values) };
   return {
     ...actual,
+    runPostgresQueriesAsync: async (input: Parameters<typeof actual.runPostgresQueriesAsync>[0]) =>
+      uploadTables.armed
+        ? input.queries.map((q) => answerStatement(q.text, q.values))
+        : actual.runPostgresQueriesAsync(input),
     getPooledDb: (options: Parameters<typeof actual.getPooledDb>[0]) =>
       uploadTables.armed ? (pool as unknown as ReturnType<typeof actual.getPooledDb>) : actual.getPooledDb(options),
   };
