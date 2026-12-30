@@ -127,8 +127,8 @@ function misnamedEntries(pkg, present, sameFold) {
 function misnamedImports(pkg, present, sameFold, readText) {
   const own = [...present].filter((name) => !name.split("/").includes("node_modules"));
   const anyCapitals = { has: (rel) => sameFold.has(lower(rel)) };
-  return [...serverEntryLoads(pkg, own, readText)].flatMap(({ rel, spec, next }) => {
-    const expected = next === null ? packageFileOf(pkg, anyCapitals, rel, spec) : null;
+  return [...serverEntryLoads(pkg, own, readText)].flatMap(({ rel, spec, form, next }) => {
+    const expected = next === null ? packageFileOf(pkg, anyCapitals, rel, spec, form) : null;
     return expected === null ? [] : [[expected, `the module ${JSON.stringify(spec)} that ${rel} loads`]];
   });
 }

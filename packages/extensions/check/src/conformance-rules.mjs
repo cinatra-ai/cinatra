@@ -799,7 +799,7 @@ function nodePatternKeyCompare(a, b) {
 function nodeOutcome(resolve, key, exact) {
   try {
     const result = resolve();
-    return { outcome: result === null || result === undefined ? "not-exported" : "served", key, exact };
+    return result === null || result === undefined ? { outcome: "not-exported", key, exact } : { outcome: "served", key, exact, target: result.pathname.slice(NODE_PACKAGE_JSON_URL.pathname.lastIndexOf("/") + 1) };
   } catch (e) {
     return { outcome: e?.code ?? "unexpected-error", key, exact };
   }
@@ -809,7 +809,8 @@ function nodeOutcome(resolve, key, exact) {
  * Node's packageExportsResolve over the map of subpath keys `exportsMap` for the request
  * `packageSubpath` (`"./setup-page"`), with the condition sets `conditions` (anything with `has(key)`):
  * `{ outcome, key, exact }`, `key` being the key of the map Node selects (null when none), `exact`
- * whether it is an exact key and not a pattern.
+ * whether it is an exact key and not a pattern. A served request also has `target`, the path of the
+ * package it leads to, as it stands in an address (`%20` for a space).
  */
 export function nodePackageExportsResolve(exportsMap, packageSubpath, conditions) {
   if (Object.prototype.hasOwnProperty.call(exportsMap, packageSubpath) && !packageSubpath.includes("*") && !packageSubpath.endsWith("/")) {
@@ -3164,49 +3165,73 @@ export function sdkCopyFindings(pkg, shipped) {
 }
 
 /**
- * The specifiers `text` (the code file `rel`) loads at run time: an import or
- * re-export that is not type-only as a whole (`import { type X }` still loads
- * the module), `import x = require()`, `import()` and `require()`.
+ * What `text` (the code file `rel`) loads at run time, each `spec` once for each `form`: an
+ * import or re-export that is not type-only as a whole (`import { type X }` still loads the
+ * module), `import x = require()`, `import()` and `require()`. The form is `require` for the
+ * calls and for the static imports of a `.cts` file, which TypeScript builds into calls, and
+ * `import` for the others.
  */
-export function runtimeModuleSpecifiers(rel, text) {
+export function runtimeLoads(rel, text) {
   const ts = loadTypeScriptParser();
-  const found = new Set();
-  const take = (node) => {
-    if (node && ts.isStringLiteralLike(node)) found.add(node.text);
+  const found = new Map();
+  const statically = /\.cts$/i.test(rel) ? "require" : "import";
+  const take = (node, form) => {
+    if (node && ts.isStringLiteralLike(node)) found.set(JSON.stringify([node.text, form]), { spec: node.text, form });
   };
   const isRequire = (callee) =>
     (ts.isIdentifier(callee) && callee.text === "require") ||
     (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
   const visit = (node) => {
     if (ts.isImportDeclaration(node)) {
-      if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier);
+      if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier, statically);
     } else if (ts.isExportDeclaration(node)) {
-      if (!node.isTypeOnly) take(node.moduleSpecifier);
+      if (!node.isTypeOnly) take(node.moduleSpecifier, statically);
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      if (!node.isTypeOnly) take(node.moduleReference.expression);
-    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+      if (!node.isTypeOnly) take(node.moduleReference.expression, "require");
+    } else if (ts.isCallExpression(node)) {
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) take(node.arguments[0], "import");
+      else if (isRequire(node.expression)) take(node.arguments[0], "require");
+    }
   };
   walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
-  return [...found].sort();
+  return [...found.keys()].sort().map((key) => found.get(key));
 }
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
 
-/** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. `files` answers `has(path)`. */
-export function packageFileOf(pkg, files, from, spec) {
-  let path = null;
-  if (/^\.\.?\//.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
-  else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`)) && isPlainObject(pkg.exports)) {
-    const target = loaderExportsTarget(pkg.exports, `.${spec.slice(pkg.name.length)}`);
-    path = target === null ? null : normalizePackagePath(target);
+/**
+ * The path of the package that its own name leads to through `exports`, for a module loaded in the
+ * `form` "import" or "require", as Node picks it (`nodePackageExportsResolve`); null when it leads nowhere.
+ */
+function ownNameTarget(pkg, spec, form) {
+  if (absent(pkg.exports)) return null;
+  // A map without a key that starts with "." is the value of ".".
+  const map = isPlainObject(pkg.exports) && Object.keys(pkg.exports).some((key) => key.startsWith(".")) ? pkg.exports : { ".": pkg.exports };
+  const { target } = nodePackageExportsResolve(map, `.${spec.slice(pkg.name.length)}`, form === "require" ? NODE_REQUIRE_CONDITIONS : NODE_IMPORT_CONDITIONS);
+  try {
+    return target === undefined ? null : normalizePackagePath(decodeURIComponent(target));
+  } catch {
+    return null; // a "%" that is no code of a character names no file
   }
+}
+
+/**
+ * The file of the package that a file `from` loads by `spec` in the `form` "import" or "require", or
+ * null: a relative path, or the package's own name through `exports`. `files` answers `has(path)`.
+ */
+export function packageFileOf(pkg, files, from, spec, form) {
+  let path = null;
+  if (/^\.\.?(\/|$)/.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
+  else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`))) path = ownNameTarget(pkg, spec, form);
   if (path === null) return null;
+  // A path that ends in "/", "." or ".." names a folder, so its index file is loaded and no file beside the folder.
+  if (/(^|\/)\.{0,2}$/.test(spec)) return RUNTIME_EXTENSIONS.map((ext) => `${path === "" ? "" : `${path}/`}index${ext}`).find((p) => files.has(p)) ?? null;
   // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
   const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
   return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
 }
 
-/** What the server entry loads at run time, followed through the package's own files: each `spec` of a file `rel`, and `next`, the file of the package it loads or null. */
+/** What the server entry loads at run time, followed through the package's own files: each `spec` of a file `rel` with its `form`, and `next`, the file of the package it loads or null. */
 export function* serverEntryLoads(pkg, files, readText) {
   const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
   const all = new Set(files);
@@ -3214,9 +3239,9 @@ export function* serverEntryLoads(pkg, files, readText) {
   const queue = [entry.rel];
   for (const rel of queue) {
     if (!CODE_FILE_RE.test(rel)) continue;
-    for (const spec of runtimeModuleSpecifiers(rel, readText(rel))) {
-      const next = packageFileOf(pkg, all, rel, spec);
-      yield { rel, spec, next };
+    for (const { spec, form } of runtimeLoads(rel, readText(rel))) {
+      const next = packageFileOf(pkg, all, rel, spec, form);
+      yield { rel, spec, form, next };
       if (next !== null && !queue.includes(next)) queue.push(next);
     }
   }
@@ -3226,7 +3251,8 @@ export function* serverEntryLoads(pkg, files, readText) {
 export function hostPeerValueImportFindings(pkg, files, readText) {
   const found = [];
   for (const { rel, spec } of serverEntryLoads(pkg, files, readText)) {
-    if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
+    // A file that loads one package in both forms is one finding.
+    if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`)) && !found.some((f) => f.file === rel && f.item === spec)) {
       found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
     }
   }

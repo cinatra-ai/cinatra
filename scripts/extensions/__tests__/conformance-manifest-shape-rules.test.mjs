@@ -199,6 +199,15 @@ describe("a host peer at run time", () => {
     expect(entry('import type { X } from "@cinatra-ai/sdk-extensions";\nexport type { Y } from "@cinatra-ai/sdk-ui";\n', { "src/page.ts": 'import { z } from "@cinatra-ai/sdk-extensions";\nexport default z;\n' })).toEqual([]);
   }, TIMEOUT);
 
+  it("is found behind the index file of a folder and behind the package's own name, in the form that loads it", () => {
+    const peer = 'import { x } from "@cinatra-ai/sdk-extensions";\n';
+    expect(entry('require("./sub/loads");\n', { "src/sub/loads.ts": 'require("..");\n', "src/index.ts": peer })).toHaveLength(1);
+    const own = (text) => details(RULE, { cinatra, pkg: { exports: { "./part": { import: "./src/clean.ts", require: "./src/part.ts" } } }, tree: { "src/register.ts": text, "src/clean.ts": "export default 1;\n", "src/part.ts": peer } });
+    expect(own('require("@example-org/sample/part");\n')).toHaveLength(1);
+    expect(own('import "@example-org/sample/part";\n')).toEqual([]);
+    expect(entry('import "@cinatra-ai/sdk-ui";\nrequire("@cinatra-ai/sdk-ui");\n')).toHaveLength(1);
+  }, TIMEOUT);
+
   it("every form that loads the package is a finding", () => {
     for (const text of [
       'import { x } from "@cinatra-ai/sdk-extensions";',

@@ -35,7 +35,7 @@ describe("reads a code file that is one long chain", () => {
     ["a text for the knowledge graph", (code) => rules.episodeWriteLines("a.ts", code), inChain("ctx.addGraphitiEpisodeForObject(x)"), [[FIRST], [LAST]]],
     ["an import of the UI package", (code) => rules.uiImportSpecifiers("a.ts", code), besideChain('import { Button } from "@cinatra-ai/sdk-ui";'), Array(4).fill(["@cinatra-ai/sdk-ui"])],
     ["an import", (code) => rules.moduleSpecifiers("a.ts", code), inChain('import("made-up")'), Array(2).fill(["made-up"])],
-    ["an import at run time", (code) => rules.runtimeModuleSpecifiers("a.ts", code), inChain('import("made-up")'), Array(2).fill(["made-up"])],
+    ["an import at run time", (code) => rules.runtimeLoads("a.ts", code).map(({ spec }) => spec), inChain('import("made-up")'), Array(2).fill(["made-up"])],
     ["the name of a rule", (code) => [...rules.ruleNamesInCode("a.ts", code)], inChain('({ rule: "made.up" })'), Array(2).fill(["made.up"])],
     ["a call of a chat route", connector, inChain('fetch("/api/chat")'), Array(2).fill(["connector.calls-chat-route"])],
     ["a provider that an assistant may not register", assistant, inChain('ctx.capabilities.registerProvider("chat-user-context", {})'), Array(2).fill(["chat-user-context"])],

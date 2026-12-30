@@ -275,6 +275,56 @@ describe("the file that an import below the server entry names", () => {
     expect(named(inList(loading(entry, { [exact]: code, [spelled]: code }, manifest)))).toEqual([]);
   });
 
+  const FORMS = { import: (spec) => `import ${JSON.stringify(spec)};`, "import()": (spec) => `export const a = () => import(${JSON.stringify(spec)});`, require: (spec) => `const a = require(${JSON.stringify(spec)});` };
+
+  // [name, the folder it names, seen from src/sub/loads.ts]
+  it.each([
+    [".", "src/sub/"],
+    ["..", "src/"],
+    ["./", "src/sub/"],
+    ["../..", ""],
+  ])("is reported for the index file of the folder that %j names, in each form", (spec, folder) => {
+    for (const [form, load] of Object.entries(FORMS)) {
+      const files = (index) => loading('import "./sub/loads";', { "src/sub/loads.ts": load(spec), ...(index && { [`${folder}${index}`]: code }) });
+      expect(named(inList(files("Index.js"))), form).toEqual([[`${folder}Index.js`, `${folder}index.js`]]);
+      expect(named(inList(files("index.js"))), form).toEqual([]);
+    }
+  });
+
+  it("a name that ends as a folder leads to no file beside the folder", () => {
+    for (const load of Object.values(FORMS)) {
+      expect(named(inList(loading(load("./lib/"), { "src/Lib.ts": code })))).toEqual([]);
+      expect(named(inList(loading(load("./lib/"), { "src/lib.ts": code, "src/lib/Index.ts": code })))).toEqual([["src/lib/Index.ts", "src/lib/index.ts"]]);
+    }
+  });
+
+  it("is looked up at the target of the form in which the package's own name is loaded", () => {
+    const both = { exports: { "./helper": { import: "./lib/one.mjs", require: "./lib/two.cjs" } } };
+    const files = (load, one, two) => loading(load(`${NAME}/helper`), { [one]: code, [two]: code }, both);
+    for (const form of ["import", "import()"]) {
+      expect(named(inList(files(FORMS[form], "lib/One.mjs", "lib/two.cjs"))), form).toEqual([["lib/One.mjs", "lib/one.mjs"]]);
+      expect(named(inList(files(FORMS[form], "lib/one.mjs", "lib/Two.cjs"))), form).toEqual([]);
+    }
+    expect(named(inList(files(FORMS.require, "lib/one.mjs", "lib/Two.cjs")))).toEqual([["lib/Two.cjs", "lib/two.cjs"]]);
+    expect(named(inList(files(FORMS.require, "lib/One.mjs", "lib/two.cjs")))).toEqual([]);
+    // One file that loads the name in both forms reads both targets.
+    expect(named(inList(files((spec) => `${FORMS.import(spec)}\n${FORMS.require(spec)}`, "lib/One.mjs", "lib/Two.cjs")))).toEqual([["lib/One.mjs", "lib/one.mjs"], ["lib/Two.cjs", "lib/two.cjs"]]);
+  });
+
+  it("is looked up by the package's own name as Node reads exports: the first condition that fits, a nested one, a pattern, one value for all", () => {
+    for (const [spec, exports, target] of [
+      [`${NAME}/helper`, { "./helper": { node: { require: "./lib/helper.cjs", default: "./lib/other.mjs" } } }, "lib/helper.cjs"],
+      [`${NAME}/helper`, { "./helper": { default: "./lib/helper.cjs", require: "./lib/other.cjs" } }, "lib/helper.cjs"],
+      [`${NAME}/a/helper`, { "./a/*": "./lib/*.cjs" }, "lib/helper.cjs"],
+      [NAME, "./lib/helper.cjs", "lib/helper.cjs"],
+      [NAME, { require: "./lib/helper.cjs", import: "./lib/other.mjs" }, "lib/helper.cjs"],
+    ]) {
+      const files = (name) => loading(FORMS.require(spec), { [name]: code, "lib/other.mjs": code, "lib/other.cjs": code }, { exports });
+      expect(named(inList(files("lib/Helper.cjs"))), JSON.stringify(exports)).toEqual([["lib/Helper.cjs", target]]);
+      expect(named(inList(files(target))), JSON.stringify(exports)).toEqual([]);
+    }
+  });
+
   it("is reported for a file that the entry loads through another, and says which import names it", () => {
     const files = loading('import "./a";', { "src/a.ts": 'import "./b";\n', "src/B.ts": 'import "./c";\n', "src/C.ts": code });
     const findings = inList(files);
