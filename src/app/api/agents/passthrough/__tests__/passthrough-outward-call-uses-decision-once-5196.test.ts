@@ -82,7 +82,7 @@ vi.mock("@cinatra-ai/agents", () => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
   verifyRunExecutedSource: h.verifyRunExecutedSource,
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => h.policy,
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   // The store's consumption as the guarded action calls it: one use of a decision, a refusal that uses nothing.
@@ -421,7 +421,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(allowed.filter((name) => !rows.has(name))).toEqual([]);
   });
 
-  // red-first-expect: expected 200 to be greater than or equal to 500
   it("cinatra#6473: under a publishing step's release, a call whose registration cannot be read runs nothing and leaves the release unused", async () => {
     h.registrationsFail = true;
     const res = await call(SEND, "gate-task-1");

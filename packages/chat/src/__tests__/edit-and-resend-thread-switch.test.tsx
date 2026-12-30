@@ -29,7 +29,7 @@
  */
 
 import React from "react";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 // --- the modules the mounted page reaches that belong to the SERVER ----------
@@ -295,12 +295,8 @@ function selectThread(threadId: string) {
   );
 }
 
-// The page loads its list on demand. The first load compiles it, and that can take longer
-// than a wait of the first arm. So it is loaded before.
-beforeAll(async () => {
-  await import("../chat-messages-view");
-  await import("../chat-page");
-});
+// The message list is a lazy part of the column: loaded here, its first load is inside no wait (cinatra#8802).
+await import("../chat-messages-view");
 
 beforeEach(() => {
   driveCalls.length = 0;

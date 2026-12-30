@@ -1204,7 +1204,7 @@ What the check reads.
   read with `JSON.parse`; its passthrough
   steps are read by the check's own step reader (`collectPassthroughSteps` in
   `scripts/ci/lib/passthrough-steps.mjs`): the nodes the product's own traversal reaches
-  (`walkFlowComponents` of `packages/agents/src/validate-oas-runtime-invariants.ts`, mirrored:
+  (`walkFlowComponents` of `packages/extensions/check/src/agent-flow.mjs`, mirrored:
   `$referenced_components`, a node's `subflow`, a ParallelFlowNode's `subflows`); a node's payload
   (`data`, `metadata`, `inputs`, `outputs`) is not entered. Of these, an `ApiNode` is a step when its
   `url` is exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts as
@@ -2032,8 +2032,10 @@ Next stage:
 - Vendor marks in the other react-icons entries, for example `FcGoogle` in `react-icons/fc`,
   `BsGithub` in `react-icons/bs`, the marks of Remix, Ant Design and css.gg, and in Line Awesome every
   mark under another name than one of Font Awesome's brands. Core imports none of them today.
-- Vendor marks drawn by hand as inline SVG (five in `connector-brand-icons.tsx`, one in
-  `chat-messages-view.tsx`): an import rule cannot read them.
+- Marks of outside products that are no connector, drawn by hand as inline SVG: an import rule cannot read
+  them. A connector's mark drawn by hand is read by its name (`vendor-name-in-local-function`,
+  `vendor-short-name-in-core-export` and the other name rules) and in a table by
+  `extension-picture-table-in-core`.
 - Files outside `src/` and `packages/`.
 
 ### `extension-picture-table-in-core` (cinatra#7997)
@@ -2057,7 +2059,11 @@ picture:
 - a condition that asks for the name with `===` or `==`, alone or joined by `&&` and `||`, and gives a
   picture: `name === "LinkedIn" ? <Mark /> : null`, `name === "LinkedIn" && <Mark />`,
   `if (name === "LinkedIn") return <Mark />`. Only a name with a capital letter in it is read here;
-  the vendor short-name rules read short names in a condition. Of an `if`, what it returns is read.
+  the vendor short-name rules read short names in a condition. Of an `if`, three things are read:
+  what it returns, what it assigns with `=`, `??=` or `||=` (`icon = <Mark />`, `row.icon = Mark`), and what it
+  hands to a call that is a statement of its own (`rows.push({ icon: <Mark /> })`, `setIcon(<Mark />)`), except to
+  one of `console`. Arguments that are spread are read too: `rows.push(...icons)`. A function written inside the `if` is not read, wherever it stands in what is
+  assigned or handed over: `register({ render: () => <Mark /> })` and `row.render = () => <Mark />` pass.
   A picture that is only asked for is not given, so
   `if (name === "LinkedIn" && mark.blurDataURL) return "available"` and
   `(name === "LinkedIn" ? mark.src : null) === undefined` pass. Only asked for means: in the condition of
@@ -2075,12 +2081,17 @@ A picture is one of these, written beside the name or behind a name there:
 
 - JSX, an inline `<svg>` included, and a text or a link too: the check cannot see what JSX draws
 - an image address: `data:image/…`, or a text that ends in an image file extension
+- SVG path data: `{ linkedin: "M22 12a10 …" }`, read by the grammar of path data
+  (`scripts/ci/lib/svg-path-data.mjs`): a move first, the right count of numbers behind every command, at
+  least one line or curve, and nothing else
 - a name imported from an image file (`import mark from "./quill.svg"`)
 - a name imported from an icon package: `lucide-react`, `react-icons`, `@icons-pack/react-simple-icons`
 - a call that gives a picture: `createElement(…)` of React, a call of an icon package such as
   `createLucideIcon(…)`, and a call of a product function that returns a picture, with `await` or without
+- a call of `memo(…)`, `forwardRef(…)` or `useMemo(…)` of React whose first argument is, or returns, one of these
+- a component that `lazy(…)` of React or `dynamic(…)` of `next/dynamic` makes, whatever it draws
 
-It is also read inside a nested object, an array, a condition (`a ? b : c`, `a && b`, `a || b`,
+It is also read inside a nested object, an array, a list that is spread into one (`[...icons]`), a condition (`a ? b : c`, `a && b`, `a || b`,
 `a ?? b`), and a function, method or getter that returns it. Of `a && b` only `b` is read, because a
 picture on the left is only the condition there.
 
@@ -2112,13 +2123,20 @@ What passes on purpose:
   connectors are read like all others.
 - The short and display names of agents, skills and artifacts, which are common words too (`planner`).
 - A logo read from a record at run time (`logo: connector.logo`): it holds no name.
+- The row `linkedin` in the table `SHARE_NETWORK_PATHS` of
+  `src/components/svg-icons/share-network-icons.tsx` (`SHARE_ROW` in the check): the approved design draws the marks of the share row of the extension detail
+  (`specs/app-extensions.html`), and there the mark stands for a link to share a page, not for the
+  connector. Another connector in that table, and `linkedin` in any other table or file, is refused.
 
 Each finding is keyed `<path>::<name> (<place>)`, with no line number. The rule landed with the 18 rows
 of `src/components/connector-brand-icons.tsx`, each recorded with cinatra#4517, which removes them. The
 list only shrinks.
 
-Stated limits: a name or an image address put together at run time, an extension that no lock pins, and
-the name of an outside system that no pinned connector declares as one of the names above.
+Stated limits: a name, an image address or path data put together at run time, an extension that no lock
+pins, and the mark of an outside product that no pinned connector declares as one of the names above. A
+drawing that stands in no row is not read here: the name rules read a function, a constant of the module,
+an export and a file that carry a connector's name, but no rule reads a `const` inside a function
+(`const apifyIcon = <svg />`).
 
 Stated costs: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
 check cannot tell the network from the connector. So is an icon beside `Google` on a button to sign in:
@@ -2126,7 +2144,11 @@ that is the display name of a pinned connector. A component or a function of cor
 refused beside a name whatever it draws, a whole page too, and so is a constant that holds a picture
 somewhere inside. A condition that gives a picture to a name or to a function is refused as well, even when
 that name or function only asks for it: `const has = name === "LinkedIn" && mark.src`. So is one whose result
-is compared with `<` or `>`.
+is compared with `<` or `>`. In an `if` on a name, a text written as JSX
+is refused where it is assigned or handed over, as it is where it is returned, and so is a picture handed to a
+call that only loads, checks or logs it: `preload(mark.src);`, `logger.debug(mark.src);`. A call of `console` under a name of the program is taken
+for such a call: `console[level](mark.src)`, `console["debug"](mark.src)`. And `createElement`, `lazy` or `dynamic` beside a name counts as a
+picture also where it is not called: `{ name: "LinkedIn", load: lazy }`.
 
 Path data as text (`"M4.98 3.5…"`) is not read either. The one table that core holds in this form is the
 row of share buttons (`src/components/svg-icons/share-network-icons.tsx`). It draws the networks a page can
@@ -2135,11 +2157,10 @@ be shared on, `linkedin` among them, and gives no extension a logo.
 Stated limits. In product code no extension's name stands beside a picture in one of these forms (searched by
 syntax in all files this rule reads):
 
-- An image address in a JSON file, a picture from a `.cjs` module, or one from `require(…)`, `import(…)` or
-  `new URL(…)`.
-- A picture that a library function hands on: `memo(…)`, `forwardRef(…)`, `lazy(…)`, `useMemo(…)`,
-  `Object.freeze(…)`, `React.cloneElement(…)`, `Promise.all(…)`, `Promise.resolve(…)`, `.then(…)`,
-  `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
+- An image address in a JSON file, a picture from a `.cjs` module, or one from `require(…)`, `import(…)` (outside
+  `lazy(…)` and `dynamic(…)`) or `new URL(…)`. No product code file takes an image in one of these ways today.
+- A picture that another library function hands on: `useCallback(…)`, `Object.freeze(…)`,
+  `React.cloneElement(…)`, `Promise.all(…)`, `Promise.resolve(…)`, `.then(…)`, `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
 - Next stage: a property picked from an expression with a condition (a choice, `&&`, `||` or `??`):
   `(name === "LinkedIn" ? { icon: <Mark /> } : other).icon`. It needs the property in the branch of that name.
   Also when the condition stands behind a name, `const m = dark ? a : b; m.src`, or in what a called function
@@ -2150,9 +2171,16 @@ syntax in all files this rule reads):
 - A name that two `export *` of one file both pass on: the first product file is read. One from a file that this
   rule does not read counts as an icon when an icon package stands beside it.
 - The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
-- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
+- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or an object spread
+  into a row (`{ name: "LinkedIn", ...marks }`).
 - A `switch` on a display name that returns a picture.
-- A picture that an `if` on a display name puts into a variable (`icon = <Mark />`).
+- A property of what `useMemo(…)` gives, `useMemo(() => marks, []).site`.
+- In an `if` on a display name: a picture that a function written there gives (`setRows((all) => [...all, <Mark />])`),
+  one that a call hands on whose result is used (`rows = add(rows, <Mark />)`), and one put somewhere after `&&`
+  (`name === "LinkedIn" && rows.push(<Mark />)`) or in a choice (`name === "LinkedIn" ? setIcon(<Mark />) : clear()`).
+  Nor one handed to a call that is returned (`return setIcon(<Mark />)`) or has another call behind it
+  (`save(mark.src).catch(log)`), one inside `new …(…)`, and one assigned with `&&=` or as a default.
+- A getter of an object literal that has a setter of the same name before it.
 - A condition that asks for the name inside a call: `Boolean(name === "LinkedIn") && <Mark />`.
 - A condition with `!==`, `!` or a list (`["LinkedIn"].includes(name)`), and the picture in its other branch.
 - An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).

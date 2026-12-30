@@ -113,10 +113,9 @@ export function wireExtensionArtifactClaimReactivationHook(): void {
     // OWNER RULING 2026-07-22 (groganz): a NULL-org restore reactivates at the
     // PLATFORM claim scope, symmetric with the ruled platform archive. The
     // dispatcher's org-install refusal has already run (a platform restore
-    // proceeds only once no org still has the extension installed), so — within
-    // the process holding the install lock — the cross-org platform reactivation
-    // has no coexisting org assertion to disturb. (The lock is process-local — the
-    // shipped R4a boundary; see the dispatcher header note in the extensions pkg.)
+    // proceeds only once no org still has the extension installed), so under
+    // the install lock — the cross-org platform reactivation has no coexisting org
+    // assertion to disturb.
     const scope = input.organizationId == null ? "platform" : `org:${input.organizationId}`;
     const pkg = input.packageName;
 

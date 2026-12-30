@@ -682,7 +682,7 @@ describe("assistant_send", () => {
       { id: "t2", threadId: "thread-1", runId: "run-old", assistantUserId: CINATRA_ID, role: "assistant", status: "completed", createdAt: "", updatedAt: "" },
       { id: "turn-2", threadId: "thread-1", runId: "run-1", assistantUserId: CINATRA_ID, role: "assistant", status: "running", createdAt: "", updatedAt: "" },
     ]);
-    let replies = (_events: never[]): void => {};
+    let replies: (events: never[]) => void = () => {};
     waitFor(new Promise((resolve) => { replies = resolve; }));
     const out = call("assistant_send", { handle: "cinatra", threadId: "thread-1", message: "hi" }, memberFrame);
     await vi.waitFor(() => expect(mocks.checkAnswer).toHaveBeenCalledWith("run-1", expect.objectContaining({ renew: true })), { timeout: 4_500 });
@@ -813,8 +813,8 @@ describe("assistant_send", () => {
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
     expect(out).toEqual(reply);
     expect(mocks.endAnswer.mock.calls).toEqual(writes.map(([reason, content]) => [{ runId: "run-1", reason, content }]));
-    const events = mocks.xaddRunEvent.mock.calls.map(([, { channel: _channel, ...event }]) => event);
-    if (frame) expect(events).toEqual([{ type: "user_message", content: "hi" }, frame]);
+    const events = mocks.xaddRunEvent.mock.calls.map(([, event]) => event);
+    if (frame) expect(events).toEqual([{ type: "user_message", content: "hi" }, frame].map((event) => ({ channel: "assistant-mcp", ...event })));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(further).toEqual([]);
 

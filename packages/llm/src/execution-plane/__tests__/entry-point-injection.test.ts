@@ -97,8 +97,9 @@ import {
   stream,
   buildSandboxExecutionTool,
   sealExecutionSession,
+  READ_ONLY_STEP_BUILTIN_TOOLS,
 } from "../../index";
-import type { ExecutionSession } from "../../index";
+import type { ExecutionSession, StepToolOfferPolicy } from "../../index";
 import type { LlmTool, SandboxExecutor } from "../../types";
 
 const ctx: ActorContext = {
@@ -272,25 +273,43 @@ describe("flag ON + session + EXECUTOR — tool + cue delivered together (S2)", 
 });
 
 describe("flag ON + session + EXECUTOR + a step's tool list (cinatra#6457)", () => {
-  const calls = async (stepToolPolicy: { kind: "declared"; tools: string[] } | { kind: "undeclared" }) => {
+  const calls = async (stepToolPolicy: StepToolOfferPolicy, given?: LlmTool[]) => {
     enablePlane();
     const common = { provider: "openai" as const, system: "SYS", actorContext: ctx, executionSession: session, executionExecutor: makeExecutor(), stepToolPolicy };
+    const tools = given ? { tools: given } : {};
+    const extraTools = given ? { extraTools: given } : {};
     const seen: Array<{ tools?: LlmTool[]; system?: string; maxSteps?: number }> = [];
-    await generate({ ...common, prompt: "hi" });
+    await generate({ ...common, ...tools, prompt: "hi" });
     seen.push(_capturedGenerate!);
     await runDeterministicLlmTask({ ...common, user: "hi" });
     seen.push(_capturedGenerate!);
-    await runSkillAwareDeterministicLlmTask({ ...common, injectedSkills: await emptyInjectedSkillSet(), user: "hi" });
+    await runSkillAwareDeterministicLlmTask({ ...common, ...extraTools, injectedSkills: await emptyInjectedSkillSet(), user: "hi" });
     seen.push(_capturedGenerate!);
-    await stream({ ...common, messages: [{ role: "user", content: "hi" }], ...noopStreamCallbacks });
+    await stream({ ...common, ...tools, messages: [{ role: "user", content: "hi" }], ...noopStreamCallbacks });
     seen.push(_capturedStream!);
-    return seen.map((c) => [hasSandboxTool(c.tools), cueLeaked(c.system), c.maxSteps]);
+    return seen.map((c) => [hasSandboxTool(c.tools), cueLeaked(c.system), c.maxSteps, (c.tools ?? []).map((t) => t.type)] as const);
   };
 
   it("a step whose list leaves the sandbox out gets no sandbox, and no call tells it that it has one", async () => {
     for (const tools of [[], ["made_up_records_list"]]) {
       for (const [tool, cue, steps] of await calls({ kind: "declared", tools })) expect([tool, cue, steps ?? 1]).toEqual([false, false, 1]);
     }
+  });
+
+  it("an optional step is offered the skill reader and the web search on every entry point, and nothing that runs code or touches files", async () => {
+    const given = [
+      { type: "shell", skills: [], execute: async () => [] },
+      { type: "container_skills", skills: [] },
+      { type: "web_search" },
+    ] as unknown as LlmTool[];
+    const seen = await calls({ kind: "declared", tools: [], builtinTools: READ_ONLY_STEP_BUILTIN_TOOLS }, given);
+    // The second entry point takes no tools from its caller: there only the sandbox could arrive.
+    const reads = ["shell", "web_search"];
+    expect(seen.map(([tool, cue, , kinds]) => [tool, cue, kinds])).toEqual([reads, [], reads, reads].map((kinds) => [false, false, kinds]));
+    // The same calls without a policy get all of them and the sandbox, so the policy is what cuts them.
+    const all = ["shell", "container_skills", "web_search", "sandbox_execution"];
+    expect((await calls({ kind: "undeclared" }, given)).map(([tool, cue, , kinds]) => [tool, cue, kinds])).toEqual(
+      [all, ["sandbox_execution"], all, all].map((kinds) => [true, true, kinds]));
   });
 
   // red-first-pin: a step without a list keeps the sandbox and its cue

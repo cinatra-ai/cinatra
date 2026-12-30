@@ -424,7 +424,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await row(second.runId)).toMatchObject({ status: "running", message_id: "m-1" });
   });
 
-  it("keeps the one answer of a message when its page went away: asked again, it is that answer", async () => {
+  it("keeps the one answer of a message when its page cannot read it any more: asked again, it is that answer", async () => {
     const threadId = await conversation();
     const first = await start(threadId, { messageId: "m-1" });
     await store.endAnswer({ runId: first.runId, reason: "error", left: true, content: { content: "Fo" } });
@@ -435,7 +435,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     )).rejects.toMatchObject({ code: "23505" });
   });
 
-  it("lets an answer whose page went away go on without its place, and end beside the next ones", async () => {
+  it("lets an answer that its page cannot read go on without its place, and end beside the next ones", async () => {
     const threadId = await conversation();
     const first = await start(threadId, { messageId: "m-1", leaseMs: 60_000 });
     expect(await store.checkAnswer(first.runId, { renew: true, left: true })).toBe("go-on");
@@ -456,7 +456,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await claim(threadId, { messageId: "m-4" })).toEqual({ kind: "taken", runId: last.runId });
   });
 
-  it("closes an answer whose page went away when its server is gone, and not before", async () => {
+  it("closes an answer that its page cannot read when its server is gone, and not before", async () => {
     const threadId = await conversation();
     const { runId } = await start(threadId, { messageId: "m-1" });
     await store.checkAnswer(runId, { renew: true, left: true });
@@ -470,7 +470,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost" });
   });
 
-  describe("an answer that is read again after its page went away", () => {
+  describe("an answer that is read again after its first page could not read it any more", () => {
     const place = async (runId: string) =>
       (await db.query(
         `SELECT answer_slot AS slot, end_reason AS reason,
@@ -487,7 +487,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
       expect(await store.readAgain(runId, "reader-1")).toEqual({ lease: expect.any(String), alive: true });
       // Its server can be gone since, so nobody waits ten minutes for it.
       expect(await place(runId)).toMatchObject({ ...taken, soon: true });
-      // Its own server only knows that the first page is gone.
+      // Its own server only knows that the first page cannot read it any more.
       await store.checkAnswer(runId, { renew: true, left: true });
       expect(await place(runId)).toMatchObject({ ...taken, soon: true });
       await store.stopReading(runId, "reader-1");

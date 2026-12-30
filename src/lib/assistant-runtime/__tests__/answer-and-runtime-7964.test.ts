@@ -30,6 +30,8 @@ vi.mock("@/lib/wizard-manifest-registry", () => ({ getAllManifests: async () => 
 vi.mock("@/lib/chat-mcp-actor-token", () => ({ issueChatMcpActorToken: vi.fn() }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("@/lib/artifacts/attachment-resolver-ports", () => ({ buildAttachmentResolverPorts: () => ({}) }));
+// The list of connections loads the sign-in when it is asked for: that takes seconds here, and the run looks each second.
+vi.mock("@/lib/connector-inventory.server", () => ({ DEFAULT_CONNECTOR_INVENTORY_DEPS: {}, buildConnectorInventory: async () => ({ connectors: [] }) }));
 
 /** What happens while the skills get ready: the last step before the model that can take long. */
 let getsReady: () => Promise<void> = async () => {};
@@ -124,10 +126,10 @@ describe("an answer of the real runtime asks for its place", () => {
   });
 });
 
-describe("an answer of the real runtime whose page goes away", () => {
-  it.each(["that listens to the signal", "that does not listen"])("is given to its end by a provider %s, with its agent", async (kind) => {
-    let pageHasGone = (): void => {};
-    const until = new Promise<void>((resolve) => { pageHasGone = resolve; });
+describe("an answer of the real runtime that its page does not read to the end", () => {
+  it.each(["that listens to the signal", "that does not listen"])("is given to its end by a provider %s, with its agent, when only the reading broke", async (kind) => {
+    let readingBroke = (): void => {};
+    const until = new Promise<void>((resolve) => { readingBroke = resolve; });
     let speaks = (): void => {};
     const spoke = new Promise<void>((resolve) => { speaks = resolve; });
     provider = async (input) => {
@@ -148,7 +150,7 @@ describe("an answer of the real runtime whose page goes away", () => {
     const answer = await ask();
     await spoke;
     answer.leave();
-    pageHasGone();
+    readingBroke();
     await answer.ended;
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
       runId: "r-1", reason: "done", left: true, content: expect.objectContaining({ content: "I start the agent. It runs." }),
