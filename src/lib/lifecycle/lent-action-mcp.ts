@@ -1197,7 +1197,8 @@ export async function handleLentAction(
   // pressable control — and this states the same thing where the effect is, so a
   // card kind added later cannot fall into a resume path that was never written
   // for it.
-  if (bound.kind !== "hitl_screen" || toSend === null) return refuseCardUnavailable();
+  if (bound.kind !== "hitl_screen") return refuseCardUnavailable();
+  if (toSend === null) return refuseCardUnavailable();
 
   // The HITL screen's Continue. `approveReviewTaskInternal` is the gate's own
   // actor-checked resume entry — the door the plan says the submit side already
