@@ -471,7 +471,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       releaseHeldTranscript(); // cinatra#3062: the page's own read has answered — its own list is drawn from here on.
       noteThreadName(thread);
       const loaded = loadableThread(activeThreadId, thread);
-      if (loaded && activeThreadIdRef.current === activeThreadId) takeLoad(activeThreadId, loaded);
+      if (loaded && (thread || onPageRef.current.of !== activeThreadId) && activeThreadIdRef.current === activeThreadId) takeLoad(activeThreadId, loaded); // "nothing yet" replaces no list the page draws
     });
   }, [activeThreadId, releaseHeldTranscript, startThreadNameRead, takeLoad]);
 

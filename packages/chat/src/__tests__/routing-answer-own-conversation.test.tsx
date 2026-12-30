@@ -69,6 +69,8 @@ vi.mock("../inline-agent-run-card", () => ({
 type Turn = { threadId: string; messages: unknown };
 /** Set: every read of one conversation is refused, as after a deletion elsewhere (cinatra#7807). */
 let deletedElsewhere = false;
+/** Set: the answer of the read of the empty conversation waits for this. */
+let emptyReadHeld: Promise<unknown> | undefined;
 /** What the server has stored of the conversation. */
 let stored: unknown[] = [];
 /** Set: runs before a save is stored. */
@@ -109,6 +111,8 @@ const OTHER = "thr-other";
 /** A conversation whose read is refused, and one that is there and holds nothing yet (cinatra#7807). */
 const REFUSED = "thr-refused";
 const EMPTY = "thr-empty";
+/** Another such one, which no case before has drawn. */
+const EARLY = "thr-empty-early";
 const thread = (id: string, messages: unknown[]) => ({
   id, title: id, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", messages,
 });
@@ -124,7 +128,7 @@ const TOGETHER = { ...OUTSIDE, activeHandle: undefined, isBroadcast: true };
 const CINATRA = { shouldCallLlm: true, chatEndpoint: "/api/assistants/chat" };
 
 /** `together`: the layout in which several assistants take part. */
-async function mount(together = false, initialThreadId: string | null = THREAD) {
+async function mount(together = false, initialThreadId: string | null = THREAD, more: Record<string, unknown> = {}) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     const json = (value: unknown) => new Response(JSON.stringify(value));
@@ -139,13 +143,17 @@ async function mount(together = false, initialThreadId: string | null = THREAD) 
     if (path === `/api/assistants/threads/${THREAD}`) return json({ ...thread(THREAD, stored), slackMode: together });
     if (path === `/api/assistants/threads/${OTHER}`) return json(thread(OTHER, [{ id: "u9", role: "user", content: "another question" }]));
     if (path === `/api/assistants/threads/${REFUSED}`) return new Response('{"error":"Not found"}', { status: 404 });
+    if (path === `/api/assistants/threads/${EARLY}`) {
+      await emptyReadHeld;
+      return new Response('{"error":"Not found","empty":true}', { status: 404 });
+    }
     if (path === `/api/assistants/threads/${EMPTY}`) return new Response('{"error":"Not found","empty":true}', { status: 404 });
     if (path.startsWith("/api/assistants/threads/")) return json(null);
     if (path === "/api/assistants/list") return json({ assistants: [] });
     return json({});
   }));
   const { ChatPage } = await import("../chat-page");
-  const view = render(<ChatPage initialThreadId={initialThreadId ?? undefined} userId="u-1" />);
+  const view = render(<ChatPage initialThreadId={initialThreadId ?? undefined} userId="u-1" {...more} />);
   await waitFor(() => expect(view.container.querySelector('[data-testid="chat-prompt-input"]')).not.toBeNull(), { timeout: 10_000 });
   // The message list sits behind a lazy boundary.
   await act(async () => {
@@ -192,6 +200,7 @@ beforeEach(() => {
   turns.length = 0;
   stored = [];
   deletedElsewhere = false;
+  emptyReadHeld = undefined;
   beforeSave = undefined;
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(CINATRA);
@@ -359,6 +368,7 @@ describe("a conversation that could not be read", () => {
     expect(saves()).toEqual([]);
     expect(turns).toEqual([]);
     expect(resolveMessageRouting).not.toHaveBeenCalled();
+    expect(view.container.querySelector('[data-testid="chat-prompt-input"]')!.textContent).toBe("hello there");
   });
 
   it("takes a first message when it is chosen from another one and holds nothing yet", async () => {
@@ -404,6 +414,7 @@ describe("a conversation that could not be read", () => {
     await submitEdit(view, "first, edited");
     expect(saves()).toEqual([]);
     expect(turns).toEqual([]);
+    expect(view.container.querySelector("textarea")?.value).toBe("first, edited");
   });
 
   it("gets no turn started when the read is refused while it is open who answers", async () => {
@@ -415,6 +426,40 @@ describe("a conversation that could not be read", () => {
     await answer(CINATRA);
     expect(turns).toEqual([]);
     expect(saves()).toEqual([]);
+  });
+
+  it("keeps a message sent before the read of an empty conversation has answered", async () => {
+    const read = Promise.withResolvers<unknown>();
+    emptyReadHeld = read.promise;
+    const view = await mount(false, EARLY);
+    await send(view, "sent early");
+    read.resolve(undefined);
+    await pass(200);
+    await send(view, "and again");
+    const [, last] = saves().at(-1)!;
+    const said = (JSON.parse(String(last!.body)) as { messages: Array<{ content: string }> }).messages.map((m) => m.content);
+    expect(said).toEqual(["sent early", "and again"]);
+  });
+
+  it("gets nothing of an embedded form sent into it", async () => {
+    let pressed = 0;
+    const Form = ({ submitRef }: { submitRef: { current: unknown } }) => {
+      React.useEffect(() => {
+        submitRef.current = { submit: async () => { pressed += 1; return true; } };
+      }, [submitRef]);
+      return <p>demo form</p>;
+    };
+    stored = [
+      { id: "u1", role: "user", content: "set it up" },
+      { id: "a1", role: "assistant", content: "Please fill this in. [widget:demo.form:0f0f4a25-6a0d-4c60-9d3a-2f1a1b1c9d20]" },
+    ];
+    const view = await mount(false, THREAD, { widgets: [{ id: "demo.form", label: "Demo", component: Form }] });
+    await reopen();
+    await refuseTheNextRead();
+    await send(view, "");
+    expect(pressed).toBe(1);
+    expect(saves()).toEqual([]);
+    expect(turns).toEqual([]);
   });
 
   // red-first-pin: takes a first message when it merely holds nothing yet

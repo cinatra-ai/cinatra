@@ -298,16 +298,10 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
  *
  * THE RESIDUALS, STATED.
  *
- *   · THE READ AND THE WRITE ARE TWO ROUND TRIPS (codex round 0, HIGH; round 1
- *     confirmed it as narrowed rather than closed). What the gap can still carry
- *     is ONE case and it is remote: the row this caller owns is DELETED and a
- *     different principal recreates the same thread id in the window between
- *     them. It cannot carry the case codex first constructed — a row appearing
- *     where there was none — because an absent row is refused rather than
- *     created, and it cannot carry an ownership change, because `owner_user_id`
- *     and the mirror's `org_id` anchor are SET-ONCE on an existing row. Closing
- *     it properly means one atomic authorize-and-write, which is a change to the
- *     SHARED upsert both surfaces use; it is not smuggled in behind a widget.
+ *   · THE READ AND THE WRITE ARE TWO ROUND TRIPS, so the write asks again
+ *     (`saveWhileOwnerStands`): owner and team are asked about inside the write
+ *     transaction, and nothing is written when the row is another's by then
+ *     (cinatra#7807).
  *   · A TURN THAT NEVER REACHED THE SERVER LEAVES NOTHING TO KEEP (codex round
  *     1). The row is bound by the turn, so a turn that failed before it was
  *     accepted — no provider, an unreachable app, an immediate abort — has no
