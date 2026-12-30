@@ -7,7 +7,7 @@
  *     pnpm --filter @cinatra-ai/agents test:integration run-waits-for-held-calls-6469
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "pg";
@@ -17,8 +17,9 @@ import { endPublishDecisionSuite } from "./__fixtures__/publish-decision-suite-t
 
 type Act = () => Promise<unknown>;
 /** The places a report passes: a look for the decision of its stop (the first one, the one in the transaction of the
- *  stop, the one in the transaction of its end, the last one behind a lost move), and the starts of its other steps. */
-type Place = "first" | "generation" | "stopping" | "stop" | "ending" | "end" | "last";
+ *  stop, the one in the transaction of its end, the last one behind a lost move), and the starts of its other steps;
+ *  "keeping" is the lock under which it stores the receipt of its history. */
+type Place = "first" | "generation" | "keeping" | "stopping" | "stop" | "ending" | "end" | "last";
 type Watched = { passed: string[]; before?: Partial<Record<Place, Act>>; after?: Partial<Record<Place, Act>>; fails?: Place[]; moving?: string };
 /** The report a test watches. Another report that is told inside one of its acts is not watched. */
 const watch = await vi.hoisted(async () => new (await import("node:async_hooks")).AsyncLocalStorage<Watched | null>());
@@ -108,7 +109,8 @@ async function leaveCall(run: Seeded, over: { stepId?: string; n?: number } = {}
 const PERSON = { actorType: "human", source: "ui", userId: USER } as never;
 const taskOf = (run: Seeded) => `task-${run.runId}`;
 
-type Stop = { key?: string; unsigned?: boolean; step?: string; task?: string; context?: string };
+/** `made`: the finished steps handed over a receipt of their work, and with "both" the inputs of a step too. */
+type Stop = { key?: string; unsigned?: boolean; step?: string; task?: string; context?: string; made?: "receipt" | "both" };
 
 /** What the runtime signs for its waiting step. */
 function claimOf(run: Seeded, over: Stop = {}): { node: string; attestation: string } {
@@ -130,8 +132,24 @@ async function stopAtWaitingStep(run: Seeded, over: Stop = {}): Promise<void> {
 /** The answer of the runtime that stands at the waiting step. */
 const stopTaskOf = (run: Seeded, over: Stop = {}) => ({
   id: over.task ?? taskOf(run), contextId: over.context ?? run.contextId, status: { state: "input-required", message: { parts: [] } }, metadata: {},
-  history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: claimOf(run, over) } }],
+  history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: claimOf(run, over), ...madeBy(run, over.made) } }],
 }) as never;
+
+/** What the runtime signs for the work of the finished steps. */
+function madeBy(run: Seeded, made: Stop["made"]): Record<string, unknown> {
+  if (!made) return {};
+  const flowSha256 = "f".repeat(64);
+  const receipt = { step: "image_flow", artifactNode: "file_image", flowSha256,
+    attestation: receipts.segmentReceiptAttestation(KEY, run.runId, "image_flow", "file_image", flowSha256) };
+  const inputs = JSON.stringify({ topic: "made up" });
+  const sha256 = createHash("sha256").update(inputs).digest("hex");
+  const snapshot = { node: "write", inputs_json: inputs, sha256, flow_sha256: flowSha256, attestation: snapshots.stepSnapshotAttestation(KEY, run.runId, "write", sha256, flowSha256) };
+  return { [receipts.SEGMENT_RECEIPT_METADATA_KEY]: receipt, ...(made === "both" ? { [snapshots.CINATRA_STEP_SNAPSHOTS_METADATA_KEY]: [snapshot] } : {}) };
+}
+/** The outputs of finished steps the run's store holds. */
+const outputsOf = async (run: Seeded) =>
+  (await admin.query(`SELECT node_id FROM ${T("agent_run_step_snapshots")} WHERE run_id = $1 AND NOT ambiguous ORDER BY node_id`, [run.runId])).rows.map((row) => row.node_id as string);
+const RECEIPT = "cinatra:segment-receipt";
 
 /** The two places that name the gate task the run waits at: its row and the latest-task key. */
 const gateTaskOf = async (run: Seeded) =>
@@ -192,7 +210,7 @@ beforeEach(() => {
     passing((watched) => (args[3] && args[3] !== dbMod.db ? (watched.moving === "failed" ? "end" : "stop") : watched.passed.length === 0 ? "first" : "last"),
       () => readDecisionOfStop(...args)));
   const { runIsAtGeneration, transitionRunStatus } = transition;
-  vi.spyOn(transition, "runIsAtGeneration").mockImplementation((...args) => passing(() => "generation", () => runIsAtGeneration(...args)));
+  vi.spyOn(transition, "runIsAtGeneration").mockImplementation((...args) => passing(() => (args[1] ? "keeping" : "generation"), () => runIsAtGeneration(...args)));
   vi.spyOn(transition, "transitionRunStatus").mockImplementation((...args) => passing((watched) => {
     watched.moving = args[2];
     return args[2] === "failed" ? "ending" : "stopping";
@@ -290,8 +308,8 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
 
   /**
    * Starts `reports` while another session holds the run row by `lock`, waits until Postgres shows that many sessions
-   * waiting for that session, does `before` in it and commits. The move of the stop is the first write of a report here: its
-   * answer holds no outputs of finished steps.
+   * waiting for that session, does `before` in it and commits. The move of the stop is the first write of a report whose
+   * answer holds no outputs of finished steps; else it is the store of those outputs.
    */
   async function whileTheRunIsLocked(run: Seeded, lock: "UPDATE" | "SHARE", reports: Array<() => Promise<void>>, before: (holder: Client) => Promise<void> = async () => {}) {
     const holder = new Client({ connectionString: DB_URL });
@@ -367,30 +385,30 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       await stopAtWaitingStep(run, { step: "other_step", task: `later-${run.runId}` });
     }, "pending_approval", "released", "parked"],
   };
-  const whole = "first generation stopping stop";
+  const whole = "first generation keeping stopping stop";
   it.each<[fails: Place[], other: Other, at: Place, passed: string, ended?: "not ended"]>([
-    [["first"], "none", "first", "first! ending end"],
-    [["first"], "stopped", "first", "first! ending last"],
-    [["first"], "allowed", "first", "first! ending end"],
-    [["first"], "later", "first", "first! ending last"],
-    [["generation"], "none", "generation", "first generation! ending end"],
-    [["generation"], "stopped", "generation", "first generation! ending last"],
-    [["generation"], "allowed", "generation", "first generation! ending end"],
-    [["generation"], "later", "generation", "first generation! ending last"],
-    [["stopping"], "none", "stopping", "first generation stopping! ending end"],
-    [["stopping"], "stopped", "stopping", "first generation stopping! ending last"],
-    [["stopping"], "allowed", "stopping", "first generation stopping! ending end"],
-    [["stopping"], "later", "stopping", "first generation stopping! ending last"],
+    [["first"], "none", "first", "first! keeping ending end"],
+    [["first"], "stopped", "first", "first! keeping ending last"],
+    [["first"], "allowed", "first", "first! keeping ending end"],
+    [["first"], "later", "first", "first! keeping ending last"],
+    [["generation"], "none", "generation", "first generation! keeping ending end"],
+    [["generation"], "stopped", "generation", "first generation! keeping ending last"],
+    [["generation"], "allowed", "generation", "first generation! keeping ending end"],
+    [["generation"], "later", "generation", "first generation! keeping ending last"],
+    [["stopping"], "none", "stopping", "first generation keeping stopping! ending end"],
+    [["stopping"], "stopped", "stopping", "first generation keeping stopping! ending last"],
+    [["stopping"], "allowed", "stopping", "first generation keeping stopping! ending end"],
+    [["stopping"], "later", "stopping", "first generation keeping stopping! ending last"],
     [["stop"], "none", "stopping", `${whole}! ending end`],
     [["stop"], "allowed", "stopping", `${whole}! ending end`],
     [["stop"], "stopped", "ending", `${whole}! ending last`],
     [["stop"], "allowed", "ending", `${whole}! ending end`],
     [["stop"], "later", "ending", `${whole}! ending last`],
-    [[], "stopped", "stopping", "first generation stopping last"],
+    [[], "stopped", "stopping", "first generation keeping stopping last"],
     [[], "allowed", "stopping", whole],
-    [[], "later", "stopping", "first generation stopping last"],
-    [["last"], "stopped", "stopping", "first generation stopping last!", "not ended"],
-    [["first", "ending"], "none", "first", "first! ending!", "not ended"],
+    [[], "later", "stopping", "first generation keeping stopping last"],
+    [["last"], "stopped", "stopping", "first generation keeping stopping last!", "not ended"],
+    [["first", "ending"], "none", "first", "first! keeping ending!", "not ended"],
     [["stop", "ending"], "allowed", "ending", `${whole}! ending!`, "not ended"],
     [["stop", "end"], "none", "ending", `${whole}! ending end!`, "not ended"],
     [["stop", "end"], "allowed", "ending", `${whole}! ending end!`, "not ended"],
@@ -399,35 +417,68 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
   ])("a report fails at %j; another one: %s, right before %s", async (fails, other, at, passed, ended) => {
     const run = await seedRun();
     await leaveCall(run);
+    const told = (of: Seeded) => stopAtWaitingStep(of, { made: "receipt" });
     const state = async () => ({ status: (await runRow(run))?.status, gate: await gateTaskOf(run), legEnd: await legEndOf(run),
       decisions: (await decisionsOf(run)).map((row) => row.status) });
     const [act, status, ...decisions] = others[other];
     let before: unknown;
     const watched: Watched = { passed: [], fails, before: { [at]: async () => { await act?.(run); before = await state(); } } };
-    const report = watch.run(watched, () => stopAtWaitingStep(run));
+    const report = watch.run(watched, () => told(run));
     if (ended) await expect(report).rejects.toBeInstanceOf(heldCalls.StopReportNotEndedError);
     else await report;
     expect(watched.passed.join(" ")).toBe(passed);
     const now = await state();
     if (act || ended) expect(now).toEqual(before);
     if (act || !ended) expect(now).toMatchObject({ status, decisions, legEnd: expect.any(Date) });
+    // Wherever it fails, the receipt of the finished work is stored, so the end of the leg closes no repair without it.
+    expect(await outputsOf(run)).toEqual([RECEIPT]);
     expect(failedEndsOf(run)).toBe(!act && !ended ? 1 : 0);
   });
 
-  it.each<[Other, string]>([["later", "first generation stopping last"], ["allowed", whole]])(
+  it.each<[Other, string]>([["later", "first generation keeping stopping last"], ["allowed", whole]])(
     "a report that found no decision goes on only after another one was %s: it changes nothing", async (other, passed) => {
       const run = await seedRun();
       await leaveCall(run);
       const watched: Watched = { passed: [], after: { first: async () => { await others[other][0]!(run); } } };
-      await watch.run(watched, () => stopAtWaitingStep(run));
+      await watch.run(watched, () => stopAtWaitingStep(run, { made: "receipt" }));
       const [, status, ...decisions] = others[other];
       expect(watched.passed.join(" ")).toBe(passed);
       expect({ status: (await runRow(run))?.status, decisions: (await decisionsOf(run)).map((row) => row.status) }).toEqual({ status, decisions });
       expect(await gateTaskOf(run)).toEqual(Array(2).fill(other === "later" ? `later-${run.runId}` : taskOf(run)));
     });
 
+  it.each<[Place[], string, string]>([
+    [["keeping"], "first generation keeping! stopping stop", "pending_approval"],
+    [["keeping", "stop"], "first generation keeping! stopping stop! ending end", "failed"],
+    [["first", "keeping"], "first! keeping! ending end", "failed"],
+    [["generation", "keeping"], "first generation! keeping! ending end", "failed"],
+  ])("a receipt that cannot be stored keeps the leg open: the report fails at %j", async (fails, passed, status) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    const watched: Watched = { passed: [], fails };
+    await watch.run(watched, () => stopAtWaitingStep(run, { made: "receipt" }));
+    expect(watched.passed.join(" ")).toBe(passed);
+    expect([(await runRow(run))?.status, await outputsOf(run), await legEndOf(run)]).toEqual([status, [], null]);
+  });
+
+  it("the receipt of the finished work and the inputs of a step are stored, and the end of the leg is recorded", async () => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await stopAtWaitingStep(run, { made: "both" });
+    expect([(await runRow(run))?.status, await outputsOf(run), await legEndOf(run)]).toEqual(["pending_approval", [RECEIPT, "write"], expect.any(Date)]);
+  });
+
+  it("a retry that is being written when the outputs are stored: none of them is, and the next attempt stays as it is", async () => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await whileTheRunIsLocked(run, "UPDATE", [() => stopAtWaitingStep(run, { made: "both" })], async (holder) => {
+      await holder.query(`UPDATE ${T("agent_runs")} SET reset_generation = 1 WHERE id = $1`, [run.runId]);
+    });
+    expect([(await runRow(run))?.status, await outputsOf(run), await decisionsOf(run), await legEndOf(run)]).toEqual(["running", [], [], null]);
+  });
+
   // Right before each step of the report a retry sets the run back, and the run waits to start or runs again.
-  it.each((["generation", "stopping", "ending"] as const).flatMap((at) => (["pending_input", "running"] as const).map((status) => [at, status] as const)))(
+  it.each((["generation", "keeping", "stopping", "ending"] as const).flatMap((at) => (["pending_input", "running"] as const).map((status) => [at, status] as const)))(
     "a retry sets the run back right before the step %s, and it is %s: nothing of the old attempt's stop is written on it", async (at, status) => {
       const run = await seedRun();
       await leaveCall(run);
@@ -436,17 +487,18 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
         await store.transitionRunStatus(run.runId, "failed", "pending_input", { resetGeneration: 0 }, AUTHORITY);
         if (status === "running") await setRun(run, "status = 'running'");
       } } };
-      await watch.run(watched, () => stopAtWaitingStep(run));
-      expect(watched.passed.join(" ")).toBe({ generation: "first generation", stopping: "first generation stopping last", ending: `${whole}! ending last` }[at]);
+      await watch.run(watched, () => stopAtWaitingStep(run, { made: "receipt" }));
+      const lost = "first generation keeping stopping last";
+      expect(watched.passed.join(" ")).toBe({ generation: "first generation", keeping: lost, stopping: lost, ending: `${whole}! ending last` }[at]);
       expect([(await runRow(run))?.status, await decisionsOf(run), await gateTaskOf(run), await legEndOf(run), failedEndsOf(run)])
         .toEqual([status, [], [null, null], null, 0]);
-      if (at === "generation") expect(storedOutputsOf(run)).toEqual([0, 0]);
+      expect(await outputsOf(run)).toEqual(at === "generation" || at === "keeping" ? [] : [RECEIPT]);
     });
 
-  it("does not stop when the latest-task key cannot be written: the run fails, with no decision", async () => {
+  it.each(["rememberLatestWayflowGateTask", "rememberWayflowGateNodeClaim"] as const)("does not stop when %s cannot write its key: the run fails, with no decision", async (key) => {
     const run = await seedRun();
     await leaveCall(run);
-    vi.spyOn(a2a, "rememberLatestWayflowGateTask").mockRejectedValueOnce(new Error("redis is down"));
+    vi.spyOn(a2a, key).mockRejectedValueOnce(new Error("redis is down"));
     await stopAtWaitingStep(run);
     expect(await runRow(run)).toMatchObject({ status: "failed", error: expect.stringMatching(/^publish_decision_unrecorded: /) });
     expect(await decisionsOf(run)).toEqual([]);

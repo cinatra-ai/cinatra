@@ -885,10 +885,14 @@ export async function bindDispatchAnswer(input: {
 
 /** Whether no retry has set the run back since the answer's dispatch: the condition of bindDispatchAnswer, for an answer
  *  whose task is written later (cinatra#6469, the stop for held calls). */
-export async function runIsAtGeneration(input: { runId: string; orgId: string; attemptGeneration: number }): Promise<boolean> {
-  const rows = await db.select({ id: agentRuns.id }).from(agentRuns)
+export async function runIsAtGeneration(
+  input: { runId: string; orgId: string; attemptGeneration: number },
+  /** Locks the run row FOR SHARE in this transaction, so a retry waits until the transaction has ended. */
+  tx?: Pick<typeof db, "select">,
+): Promise<boolean> {
+  const rows = (tx ?? db).select({ id: agentRuns.id }).from(agentRuns)
     .where(and(eq(agentRuns.id, input.runId), eq(agentRuns.orgId, input.orgId), eq(agentRuns.resetGeneration, input.attemptGeneration)));
-  return rows.length === 1;
+  return (await (tx ? rows.for("share") : rows)).length === 1;
 }
 
 /** The one write of an answer's task and context on the run's row, only while every condition holds. */

@@ -69,8 +69,9 @@ const lostTheRun = (err: unknown): boolean => (err as { code?: unknown } | null)
  * The runtime can tell a stop twice, and the run may have gone on from it to a later one by then. So nothing of the stop
  * is written outside that transaction, but for the two Redis keys that name the gate the run waits at: they are written
  * inside it, before the commit. The run leaves this stop only after the commit, so what a later stop writes there comes
- * after it. Does the commit itself fail, the keys name a task the run does not wait at: the next pause overwrites the
- * one that names the latest task, and the other is only read for its own task.
+ * after it. A key that cannot be written rolls the stop back. Then, or when the commit itself fails, a key can name a task
+ * the run does not wait at: the next pause overwrites the one for the latest task, and the other is only read for its own.
+ * The outputs of the finished steps are written before that transaction, each under a lock of the run at this attempt.
  *
  * Whatever fails here, the run is ended as failed only if it stands as the report found it and no decision of this stop
  * is recorded; both are asked in the transaction of that move. A fault in the end itself is a StopReportNotEndedError.
@@ -86,7 +87,7 @@ export async function tellStopForHeldCalls(args: {
   claim: { node: string; attestation: string };
   attemptGeneration: number;
   authority: OrgWriteAuthority;
-  /** Stores what the finished steps handed over, as at every pause. Called once the answer is known to belong to the run. */
+  /** Stores what the finished steps handed over, as at every pause, and only while the run is at this attempt. Never throws. */
   storeStepOutputs: () => Promise<void>;
   /** Tells the run's log the error it ended with. */
   announceFailed: (error: string) => Promise<void>;
@@ -96,10 +97,15 @@ export async function tellStopForHeldCalls(args: {
   const refuseIfRecorded = async (tx: typeof db) => {
     if (await recorded(tx)) throw new StopRefused("recorded_already");
   };
+  let outputsStored = false;
+  const storeOutputs = async () => {
+    outputsStored = true;
+    await args.storeStepOutputs();
+  };
   const stop = async (): Promise<"handled" | "changed-nothing"> => {
     if (await recorded()) return "changed-nothing";
     if (!(await runIsAtGeneration({ runId: run.id, orgId: run.orgId, attemptGeneration }))) return "changed-nothing";
-    await args.storeStepOutputs();
+    await storeOutputs();
     const contextId = task.contextId ?? run.a2aContextId;
     if (verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId, taskId: task.id, claim }) === null) {
       throw new StopRefused("unverified_claim");
@@ -117,9 +123,7 @@ export async function tellStopForHeldCalls(args: {
         }, tx);
         if (task.contextId && task.contextId !== run.a2aContextId) await updateAgentRunA2AContextId(run.id, task.contextId, tx);
         await rememberLatestWayflowGateTask(run.id, task.id);
-        // Best effort, as at every pause: the reader of this key goes on without it.
-        await rememberWayflowGateNodeClaim(run.id, task.id, claim).catch((err: unknown) =>
-          console.warn(`[held-calls] run=${run.id} task=${task.id}: the step of the stop was not remembered (${err instanceof Error ? err.name : typeof err})`));
+        await rememberWayflowGateNodeClaim(run.id, task.id, claim);
       },
     }, authority);
     return "handled";
@@ -130,6 +134,8 @@ export async function tellStopForHeldCalls(args: {
     if (err instanceof StopRefused && err.code === "recorded_already") return "changed-nothing";
     if (lostTheRun(err)) return lookAgain();
     if (!(err instanceof StopRefused)) console.warn(`[held-calls] run=${run.id} task=${task.id}: the stop could not be recorded (${err instanceof Error ? err.name : typeof err})`);
+    // The first looks failed before the outputs were stored. A run that ends without them would leave its repair with nothing.
+    if (!outputsStored) await storeOutputs();
     const error = (err instanceof StopRefused && FAILURE[err.code]) || NOT_RECORDED;
     try {
       await transitionRunStatus(run.id, fromStatus, "failed",

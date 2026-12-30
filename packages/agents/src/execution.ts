@@ -650,6 +650,7 @@ import type { SendFence } from "./run-status";
 import {
   persistStepSnapshots,
   writeStepSnapshotRow,
+  type StepSnapshotWriter,
   scrubWayflowHistoryCredentials,
   snapshotNodesMetadata,
   stripStepSnapshotClaims,
@@ -2431,8 +2432,10 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   if (attemptGeneration !== undefined && claim?.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
     const told = await tellStopForHeldCalls({ run, fromStatus, task, claim, attemptGeneration, authority,
       storeStepOutputs: async () => {
-        await persistStepSnapshots({ runId, orgId: run.orgId, history });
-        receiptNotStored = (await persistSegmentReceipt({ runId, orgId: run.orgId, history })) === "not-stored";
+        const write: StepSnapshotWriter = (row) => writeStepSnapshotRow(row, { attemptGeneration });
+        receiptNotStored = true;
+        await persistStepSnapshots({ runId, orgId: run.orgId, history, write });
+        receiptNotStored = (await persistSegmentReceipt({ runId, orgId: run.orgId, history, write })) === "not-stored";
       },
       announceFailed: (error) => announceFailedEnd({ runId, error, attemptGeneration }) });
     if (told === "changed-nothing") return;
