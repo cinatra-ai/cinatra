@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getNangoSystem } from "@/lib/nango-system";
+import { gatewayRefusal, getNangoSystem } from "@/lib/nango-system";
 import { getAuthSession, isPlatformAdmin, resolveOrgRoleForSession } from "@/lib/auth-session";
 import "@/lib/register-connection-ownership-readers";
 
@@ -124,5 +124,8 @@ export async function POST(request: Request) {
       { status: 500 },
     );
   }
-  return NextResponse.json(result.body, result.status ? { status: result.status } : undefined);
+  const { sessionToken } = result.body;
+  return typeof sessionToken === "string"
+    ? NextResponse.json({ sessionToken })
+    : NextResponse.json(...gatewayRefusal(result, "Unable to start the connection flow."));
 }

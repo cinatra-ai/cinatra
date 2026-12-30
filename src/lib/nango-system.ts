@@ -27,6 +27,7 @@ import type {
   NangoConnectorKey,
   NangoConnectionIdKey,
   NangoConnectorDefinition,
+  NangoRouteResult,
   NangoSystemSurface,
 } from "@cinatra-ai/sdk-extensions";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
@@ -51,6 +52,13 @@ export function getNangoSystem(): NangoSystemSurface | null {
   if (!provider || !isNangoSystemSurface(provider.impl)) return null;
   return provider.impl;
 }
+
+/**
+ * What a route answers when the gateway did not do what was asked: the error text and the status. A route
+ * names each field that it answers and never passes on the body it got from the gateway.
+ */
+export const gatewayRefusal = ({ body, status }: NangoRouteResult, otherwise: string) =>
+  [{ error: typeof body.error === "string" ? body.error : otherwise }, { status: status && status >= 400 ? status : 400 }] as const;
 
 /** Fail-loud default for a systemExtension: every host path except the pinned
  * pre-activation boot read requires the surface. */
