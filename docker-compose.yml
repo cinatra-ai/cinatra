@@ -548,7 +548,7 @@ services:
     #
     # It replaces `zepai/knowledge-graph-mcp:1.0.2-graphiti-0.28.2`. That is the
     # same upstream source, but published on the `mcp-v*` cadence: its newest tag
-    # is from 2026-03-11 (graphiti-core 0.28.2) while graphiti-core is at 0.29.3,
+    # is from 2026-03-11 (graphiti-core 0.28.2) while graphiti-core was at 0.29.3,
     # and re-checking the registry on 2026-08-10 still found no newer tag. Three
     # things this repo now needs do not exist in that build: a custom LLM
     # base-URL (so an OpenAI-compatible stand-in can be used at all), the
@@ -560,7 +560,7 @@ services:
     # `docker ps`; bumping either build arg changes the tag in the same edit.
     build:
       context: ./docker/graphiti
-    image: cinatra/knowledge-graph-mcp:upstream-425bf248-core-0.29.3
+    image: cinatra/knowledge-graph-mcp:upstream-425bf248-core-0.32.1
     ports:
       # LOOPBACK ONLY (cinatra#2591). This used to be `8000:8000`, which binds
       # 0.0.0.0 and publishes an UNAUTHENTICATED MCP server — full read/write on
