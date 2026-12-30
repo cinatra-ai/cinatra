@@ -257,8 +257,11 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
 
   /** The ended process loses its database sessions and everything it held in memory. */
   async function processIsGone() {
-    // Again and again: one that was still logging in is there only later.
-    const end = `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1`;
+    // Again and again: one that was still logging in is there only later. The lock on
+    // changes of extensions has a session of its own, under a name that all test files share.
+    const end = `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1 OR pid IN (
+      SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1
+         AND (classid::bigint << 32 | objid::bigint) = hashtextextended('cinatra:extension-lifecycle:' || $1, 0))`;
     while ((await db.query(end, [SCHEMA])).rows.length > 0) await new Promise((r) => setTimeout(r, 5));
     // The pools hear of it, and hand none of these sessions out again.
     await new Promise((r) => setTimeout(r, 25));
