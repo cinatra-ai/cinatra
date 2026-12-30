@@ -240,6 +240,19 @@ export async function readConnectorAccessDeclarationFromStore(
 // SDK validator and projected onto the 2-tier connector-card axis.
 // ---------------------------------------------------------------------------
 
+/**
+ * The SHIPPED declaration of a bundled catalog connector, or `null` when the
+ * image ships none for the package. Throws when it ships one that cannot be
+ * parsed, for a caller that must not take that for "none".
+ */
+export function requireReadableCatalogAccessDeclaration(
+  packageId: string,
+): ResolvedConnectorAccessDeclaration | null {
+  const record = STATIC_EXTENSION_MANIFEST[packageId];
+  const raw = record?.kind === "connector" ? (record.accessConfig ?? null) : null;
+  return raw === null ? null : parseConnectorAccessConfig(raw, { packageName: packageId });
+}
+
 const catalogDeclarationCache = new Map<string, ResolvedConnectorAccessDeclaration | null>();
 
 /**
@@ -257,14 +270,10 @@ export function connectorCatalogAccessDeclaration(
     return catalogDeclarationCache.get(packageId) ?? null;
   }
   let declaration: ResolvedConnectorAccessDeclaration | null = null;
-  const record = STATIC_EXTENSION_MANIFEST[packageId];
-  const raw = record?.kind === "connector" ? (record.accessConfig ?? null) : null;
-  if (raw !== null) {
-    try {
-      declaration = parseConnectorAccessConfig(raw, { packageName: packageId });
-    } catch {
-      declaration = null;
-    }
+  try {
+    declaration = requireReadableCatalogAccessDeclaration(packageId);
+  } catch {
+    declaration = null;
   }
   catalogDeclarationCache.set(packageId, declaration);
   return declaration;

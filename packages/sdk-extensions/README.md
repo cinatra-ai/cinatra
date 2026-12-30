@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.26.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.27.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -209,6 +209,12 @@ The ABI is semantic-versioned independently of the npm package version (see
   `WidgetActorOverride`. A connector starts no content edit: an edit from a
   website goes through the assistant. A connector that still looks the service
   up finds no provider (cinatra#7789).
+- **`2.27.0`** — added the host service `@cinatra-ai/host:connector-access`,
+  resolved through `ctx.capabilities` by first-party extensions only:
+  `HostConnectorAccessService.mayUseConnector` answers whether a person, or
+  everyone in an organization, team or project, may use a connector, from the
+  connector's stored access rule. A refusal names the reason and who can give
+  access; the promise rejects when the rule cannot be read (cinatra#7121).
 
 ### ABI-evolution policy
 
