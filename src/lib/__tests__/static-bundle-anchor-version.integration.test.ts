@@ -388,8 +388,8 @@ suite("built-in install records at start", () => {
   // seeded dependent binds it, also where its range is for the version of the image.
   it("takes over the platform record read first, and the closure check at boot passes as before", async () => {
     const name = "@edge-test/two-platform";
-    const first = await installed(name, { id: "iext_a_two", version: "0.0.0", fromRegistry: true, isDefault: false });
-    const byDefault = await installed(name, { id: "iext_b_two", fromRegistry: true });
+    const first = await installed(name, { id: "iext_b_two", version: "0.0.0", fromRegistry: true, isDefault: false });
+    const byDefault = await installed(name, { id: "iext_a_two", fromRegistry: true });
     const dependent = "@edge-test/needs-two";
     image.records.push(inImage(name), inImage(dependent, [needs(name, "^2.0.0")]));
     expect((await start()).failed).toEqual([]);
@@ -398,6 +398,10 @@ suite("built-in install records at start", () => {
     const { readInstalledExtensionsByPackageNames } = await import("@cinatra-ai/extensions/canonical-store");
     const { buildClosureBootReport } = await import("@/lib/extension-closure-boot-gate");
     const rows = await readInstalledExtensionsByPackageNames([name, dependent]);
+    const { edgesOf } = await import("@cinatra-ai/extensions/dependency-closure");
+    const held = rows.get(dependent)!;
+    expect(held).toHaveLength(1);
+    expect(edgesOf(held[0]!)).toEqual([expect.objectContaining({ packageName: name, requirement: "required", resolvedInstallId: first })]);
     expect((await buildClosureBootReport([...rows.values()].flat())).brokenClosures).toEqual([]);
   });
 
