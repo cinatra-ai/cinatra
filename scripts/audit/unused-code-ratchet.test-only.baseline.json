@@ -1598,47 +1598,12 @@
     [
       "exports",
       "src/app/campaigns/actions.ts",
-      "clearAnthropicConnectionAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "clearOpenAIConnectionAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
       "deleteCampaignAction"
     ],
     [
       "exports",
       "src/app/campaigns/actions.ts",
-      "saveAnthropicConnectionAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "saveAnthropicPromptCachingAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
       "saveNangoConnectionAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "saveOpenAIPromptCachingAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "setAnthropicMcpModeAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
-      "setDefaultClaudeModelAction"
     ],
     [
       "exports",

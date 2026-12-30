@@ -216,6 +216,9 @@ async function flush() {
   });
 }
 
+// The message list is a lazy part of the column: loaded here, its first load is inside no wait (cinatra#8802).
+await import("../chat-messages-view");
+
 beforeEach(async () => {
   const { forgetRememberedTranscripts } = await import("../thread-activity");
   const { forgetAuthorizedRecommendationAnswers } = await import(

@@ -573,11 +573,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      warning as well, names each model step whose `data` is a text with `{{`, `{%`
      or `{#`, since a need stated there is not read.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
-     `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`
-     and `flow.publish-step-without-item`. They read every `cinatra/*.json` whose root is
+     `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
+     `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
      a Flow, less what `scripts/audit/lifecycle-content-gate.recorded.json` records for
      the package; where that file is missing, as in an extension's own repository today,
-     the findings are warnings. The product's import does not run them. What they read and
+     the findings are warnings, except the last one. The product's import does not run them. What they read and
      their limits: `scripts/audit/lifecycle-content-gate.md`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
@@ -1788,6 +1788,21 @@ The check package names no connector whose scope is
 fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
 hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and neither is the
 form of the name of an agent or a skill.
+
+**What an installation asks of the manifest of an agent** (cinatra#7704,
+`packages/extensions/check/src/agent-manifest.mjs`). An installation refuses these with
+functions of its own; the check says it before.
+
+| What is refused | Rule |
+|---|---|
+| in `cinatra`, one of the required fields that is missing or has another form: `packageType`, `manifestVersion`, `sourceTemplateId`, `sourceVersionId`, `sourceVersionNumber`, `riskLevel`, `hasApprovalGates`, `toolAccess`, `ownerOrgId`; or one of the optional fields with another form: `type`, `uiAdapter`, `apiVersion`, `connectorDependencies` | `manifest.agent-field-invalid` |
+| `dependencies` in `package.json`, an empty map too | `manifest.agent-top-level-dependencies` |
+| a `cinatra.entrypoint` that names another file than `cinatra/oas.json` | `manifest.agent-entrypoint` |
+| the `cinatra.executionProvider` "langgraph", whose graph the package cannot bring | `manifest.agent-graph-not-in-package` |
+
+Only the first of these rules says something about a field that is not there. Another
+`cinatra.executionProvider` is not judged: which ones an installation runs is a matter of the
+instance. The members of `produces`, `consumes` and `lifecycle` are not read.
 
 **Stated limits.**
 

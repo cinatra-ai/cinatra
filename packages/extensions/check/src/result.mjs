@@ -14,7 +14,7 @@ export const FIXES = Object.freeze({
   "manifest.start-file-not-built": "Build the start file and point cinatra.serverEntry at the built file, for example ./register.mjs.",
   "install.lifecycle-script": "Delete the named install script from the listed package.json.",
   "install.machine-code": "Leave binding.gyp, .node files and compiled programs out of the package.",
-  "secrets.key-in-package": "Delete the token from the reported line of the listed file and revoke it where it was issued.",
+  "secrets.key-in-package": "Delete the token or key from the reported line of the listed file and revoke it where it was issued.",
   "readme.section-contract": "Use 250–2500 bytes of Markdown with no HTML or frontmatter. Include only a # title, a plain paragraph, optional ## Works with (one or more bullets) and ## Capabilities (two or more bullets).",
 
   "assistant.chat-manifest-field": "Remove cinatra.views. In an agent, remove only the component key from each reported fieldRenderers entry. In a connector, skill or artifact, remove cinatra.fieldRenderers.",
@@ -43,6 +43,7 @@ export const FIXES = Object.freeze({
   "imports.deep-dist": "Import the package by one of the subpaths that its exports declare, not by a path with dist/.",
   "imports.undeclared-sdk-subpath": "Import only a subpath that @cinatra-ai/sdk-extensions or @cinatra-ai/sdk-ui declares in its exports. The message lists them.",
   "imports.non-sdk-first-party": "Remove the import of the named package. Of the @cinatra-ai packages, import only @cinatra-ai/sdk-extensions, @cinatra-ai/sdk-ui, the package itself and a host-served module written exactly as the message names it.",
+  "flow.name-defined-twice": "Give each of the components under the named key of $referenced_components its own name, and change the $component_ref entries that mean it.",
   "flow.publish-list-row": "File what the flow publishes as an item and give the publish card that item in a row of kind artifacts. Remove its rows of kind list.",
   "flow.step-reached-again": "Connect the steps so that one run reaches the named review or publish step only once. If the flow has to come back to it, have it recorded, with an issue and the reason, under returns in scripts/audit/lifecycle-content-gate.recorded.json in the change of cinatra-ai/cinatra that pins this commit.",
   "flow.two-steps-of-one-kind": "Put all parts of the item into one whole revision with one review step and one publish step. If the two named steps carry different items, have it recorded, with an issue and the reason, under pairs in scripts/audit/lifecycle-content-gate.recorded.json in the change of cinatra-ai/cinatra that pins this commit.",
@@ -100,6 +101,10 @@ export const FIXES = Object.freeze({
   "manifest.logo-not-shown": "Export a valid SVG using only supported shapes, gradients and attributes without external references.",
   "manifest.logo-out-of-scope": "Include the declared SVG in the published files and remove any matching exclusion.",
 
+  "manifest.agent-entrypoint": "Leave cinatra.entrypoint out, and put the definition of the agent in cinatra/oas.json.",
+  "manifest.agent-field-invalid": "Write the named field in the cinatra block of package.json with a value of the form that the finding states.",
+  "manifest.agent-graph-not-in-package": "Leave cinatra.executionProvider out, and describe what the agent does as a flow in cinatra/oas.json.",
+  "manifest.agent-top-level-dependencies": "Take dependencies out of package.json, and list the extensions that the agent needs in cinatra.dependencies.",
   "manifest.agent-missing-oas": "Move an old definition in cinatra/agent.json or agent.json to cinatra/oas.json; do not only delete it. With no definition at all, ship valid JSON at cinatra/oas.json or declare an assistant in cinatra/config.json.",
   "manifest.agent-oas-invalid-json": "Write cinatra/oas.json as a valid JSON file.",
   "manifest.agent-oas-unpublished": "Include cinatra/oas.json in the published files and remove any matching exclusion.",
