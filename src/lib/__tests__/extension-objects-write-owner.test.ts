@@ -11,9 +11,14 @@ vi.mock("@/lib/objects-store", async () => {
   // The rule of the read's row filter, on the row as it was stored.
   const { evaluateOwnershipVisibility, vantageFromActor } = await import("@/lib/derived-store-ownership");
   return {
-    upsertObjectAndEnqueue: ({ upsertInput }: { upsertInput: Record<string, unknown> & { id: string } }) => {
+    upsertObjectAndEnqueue: (input: { upsertInput: Record<string, unknown> & { id: string }; explicitProjectBinding?: string | null }) => {
+      const { upsertInput } = input;
       const before = store.get(upsertInput.id);
-      const row = { ...upsertInput, version: (before?.version ?? 0) + 1, deletedAt: null } as Row;
+      // As the real writer binds: the stated project, else the one of the frame.
+      const projectId = input.explicitProjectBinding !== undefined
+        ? input.explicitProjectBinding
+        : (mcpRequestContextStorage.getStore()?.projectContext?.projectId ?? null);
+      const row = { ...upsertInput, projectId, version: (before?.version ?? 0) + 1, deletedAt: null } as Row;
       store.set(upsertInput.id, row);
       return { ...row, changeSetId: "cs-1" };
     },
@@ -60,6 +65,12 @@ import { actorContextToObjectsEnvelope } from "../../../packages/objects/src/obj
 import { objectTypeRegistry } from "../../../packages/objects/src/registry";
 
 import { createExtensionHostContext } from "@/lib/extension-host-context";
+
+// No run row here: the type is served by its default version.
+vi.mock("@/lib/extension-edge-bound-serving", async (original) => ({
+  ...((await original()) as object),
+  resolveEdgeBoundObjectType: async () => ({ kind: "global" }),
+}));
 
 const TYPE = "@example/record:note";
 const human = (userId: string) => ({
@@ -109,7 +120,7 @@ describe("a record an extension writes through its objects port", () => {
 
   it("is bound to no project of the request", async () => {
     await inFrame({ ...transport, personOfCall, projectContext: { projectId: "project-1" } }, () => write());
-    expect([...store.values()].map((row) => row.projectId ?? null)).toEqual([null]);
+    expect([...store.values()].map((row) => row.projectId)).toEqual([null]);
   });
 
   it.each([
@@ -149,14 +160,14 @@ describe("a record an extension writes through its objects port", () => {
   it.each([
     ["a run id", { runId: "run-1" }],
     ["a run attempt", { runAttempt: "attempt-1" }],
-    ["a run's ceiling", { oboCeiling: [{ level: "organization", id: "org-1" }] }],
+    ["a run's ceiling", { oboCeiling: [{ tier: "organization", id: "org-1" }] }],
     ["a run's token", { delegatedActor: { delegation: "agent_run", userId: "user-1", orgId: "org-1", runId: "run-1" } }],
   ])("keeps the run's rule for a call with %s", async (_name, mark) => {
     // The person rule would ask about the membership and refuse here.
     host.orgRole = undefined;
-    // The run's own gates may still refuse for a run that no store holds.
-    const said = await inFrame({ ...transport, orgRole: "member", ...mark }, () => write()).then(() => "", String);
-    expect(said).not.toContain("stores nothing");
+    await inFrame({ ...transport, orgRole: "member", ...mark }, () => write());
+    // The save went through as the run's: no person's private record.
+    expect(rows()).toEqual([["organization", "org-1", "organization"]]);
     expect(host.asked).toEqual([]);
   });
 });
