@@ -30,7 +30,7 @@ import {
 //   - agent_forks.forked_template_id
 // Returns counts per table for audit/log visibility (caller may discard).
 //
-// IMPORTANT: this is the ONLY supported way to delete an agent that has runs (an
+// IMPORTANT: this is the ONLY supported way, besides a purge, to delete an agent that has runs (an
 // uninstall deletes the other records itself, see deleteAgentTemplate) past the RESTRICT FKs added
 // by the schema. Provenance is preserved by the
 // extension_lifecycle_audit row that forceDelete writes BEFORE calling this

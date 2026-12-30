@@ -199,7 +199,7 @@ describe.skipIf(!enabled)("the records of an uninstalled agent, on Postgres", ()
     expect(await rowsOf(agent)).toEqual(before);
   });
 
-  it("when the attached context cannot be deleted, only it is left, and a second uninstall deletes it", async () => {
+  it("when the attached context cannot be deleted, no other record of the agent is left, and a second uninstall deletes it", async () => {
     const agent = await agentWith(["attached context"]);
     const folder = path.join(dataRoot, ".agent-mount", agent.packageName.slice(1));
     mkdirSync(folder, { recursive: true });
@@ -221,7 +221,8 @@ describe.skipIf(!enabled)("the records of an uninstalled agent, on Postgres", ()
     expect(rows).toEqual([{ status: "archived" }]);
   });
 
-  // red-first-pin: a force delete hands over the ids of the deleted runs
+  // red-first-pin: refuses to delete from agent_assigned_context
+  // red-first-pin: refuses to delete from agent_share_bindings
   it.each(["agent_assigned_context", "agent_share_bindings"])(
     "a force delete hands over the ids of the deleted runs, also when the database refuses to delete from %s",
     async (table) => {

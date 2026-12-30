@@ -1054,7 +1054,7 @@ export async function _runAgentTemplateUpdate(
   return deserializeTemplate(row);
 }
 
-/** `withRecords`: an uninstall also deletes the agent's saved versions, registry entries and their sharing. Runs always refuse. */
+/** `withRecords`: an uninstall also deletes the agent's saved versions, registry entries, their sharing and its own fork record. Runs always refuse. */
 export async function deleteAgentTemplate(id: string, options?: { withRecords?: boolean }): Promise<boolean> {
   // Clean up the polymorphic
   // `extension_co_owners` + `extension_access_policy` rows for this

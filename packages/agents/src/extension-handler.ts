@@ -547,7 +547,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
         await deleteAssignedSkillsForAgentPackage(ref.packageName);
         // Context attached to the agent's inputs reapplies in the same way. It goes
         // last, so a refused uninstall leaves it in place; when its deletion fails,
-        // it is all that is left, and the next uninstall finds no template and
+        // no other record of the agent is left, and the next uninstall finds no template and
         // deletes it. A force delete does neither this nor `withRecords` below: it
         // has deleted the runs by now, and a failure would lose their ids before
         // the jobs are cancelled.
