@@ -2442,11 +2442,6 @@
     ],
     [
       "exports",
-      "src/lib/connector-instance-pending-call-store.ts",
-      "takeOutwardHoldRelease"
-    ],
-    [
-      "exports",
       "src/lib/connector-instance-server-enrollment.ts",
       "__resetServerHealthRefreshDebounceForTests"
     ],
@@ -2919,11 +2914,6 @@
       "exports",
       "src/lib/lifecycle/widget-lifecycle-actor.ts",
       "WIDGET_LIFECYCLE_READ_REQUIRED_SCOPES"
-    ],
-    [
-      "exports",
-      "src/lib/logging.ts",
-      "getAnthropicLoggingSettings"
     ],
     [
       "exports",

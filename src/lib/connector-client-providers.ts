@@ -50,6 +50,7 @@ import type {
   HostWordPressContentService,
   HostWordPressMcpService,
   HostYouTubeConnectionService,
+  LlmProviderSurface,
 } from "@cinatra-ai/sdk-extensions";
 import type { RepositoryTreeClient } from "@cinatra-ai/skills/repository-package-intake";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
@@ -63,6 +64,7 @@ const DRUPAL_MCP_CAPABILITY = "@cinatra-ai/host:drupal-mcp";
 const LINKEDIN_CONNECTION_CAPABILITY = "@cinatra-ai/host:linkedin-connection";
 const GITHUB_CONNECTION_CAPABILITY = "@cinatra-ai/host:github-connection";
 const YOUTUBE_CONNECTION_CAPABILITY = "@cinatra-ai/host:youtube-connection";
+const LLM_PROVIDER_SURFACE = "llm-provider-surface";
 
 // Connector-catalog SLUGS (host-owned kind→slug mapping; the package id is
 // registry-resolved, never a core literal — the instance-write-authority
@@ -276,6 +278,10 @@ export type YouTubeConnectionClient = HostYouTubeConnectionService & {
   clearSettings(): Promise<void>;
 };
 
+/** The members of a connector's `llm-provider-surface` that read and save its logging setting. */
+export type ConnectorLoggingSurface = Pick<LlmProviderSurface, "providerId" | "saveLoggingSettings"> &
+  Required<Pick<LlmProviderSurface, "getLoggingSettings">>;
+
 // ---------------------------------------------------------------------------
 // Owner-pinned resolution core.
 // ---------------------------------------------------------------------------
@@ -412,6 +418,17 @@ export function resolveWordPressInstanceAdmin(): WordPressInstanceAdminClient | 
     WORDPRESS_MCP_CAPABILITY,
     WORDPRESS_CONNECTOR_SLUG,
     isWordPressInstanceAdminClient,
+  );
+}
+
+/** The surface with the logging setting of the connector `<id>-connector`, or null when that connector is not active.
+ * Any package can register a surface under the same provider id, so only the one of the catalog's owner counts. */
+export function resolveConnectorLoggingSurface(id: string): ConnectorLoggingSurface | null {
+  return resolveOwnedClient(
+    LLM_PROVIDER_SURFACE,
+    `${id}-connector`,
+    (impl): impl is ConnectorLoggingSurface =>
+      hasFunctionMembers(impl, ["getLoggingSettings"]) && (impl as { providerId?: unknown }).providerId === id,
   );
 }
 
