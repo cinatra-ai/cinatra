@@ -12,7 +12,8 @@ import {
   setConnectionOwnershipReaders,
 } from "@/lib/extension-capabilities-registry";
 
-type Saved = { connectionId: string; providerConfigKey: string; scope?: "app" | "user"; userId?: string };
+/** A saved connection, of the key "chat" where it names none. */
+type Saved = { key?: string; connectionId: string; providerConfigKey: string; scope?: "app" | "user"; userId?: string };
 let saved: Saved[];
 /** What the caller does while the owner is read. */
 let meanwhile: () => void;
@@ -65,9 +66,9 @@ beforeEach(() => {
     impl: {
       providerConfigKeys: { chat: "made-up-chat", mail: "made-up-mail", single: "made-up-single" },
       connectorDefinitions: { chat: { key: "chat", multiple: true }, single: { key: "single" } },
-      listSavedNangoConnections: (_key: string, options?: { scope?: string; userId?: string }) => {
+      listSavedNangoConnections: (key: string, options?: { scope?: string; userId?: string }) => {
         lookUps++;
-        return saved.filter((c) => !options?.scope || (c.scope === options.scope && c.userId === options.userId));
+        return saved.filter((c) => (c.key ?? "chat") === key && (!options?.scope || (c.scope === options.scope && c.userId === options.userId)));
       },
       ...Object.fromEntries(CHANGING.map((member) => [member, notes(member)])),
       ...Object.fromEntries(OTHERS.map((member) => [member, (...args: unknown[]) => { log.push([member, ...args]); }])),
@@ -119,7 +120,6 @@ function changeAll(value: unknown): void {
 }
 
 describe.each(MEMBERS)("$member", ({ member, args, gets = args(), asks }) => {
-  const objects = () => args().map((arg) => (arg instanceof Request ? {} : arg)).filter((arg) => typeof arg === "object") as Record<string, unknown>[];
   beforeEach(() => {
     if (member === "clearNangoConnectionRecords") saved = [{ ...OWN, providerConfigKey: "made-up-chat", connectionId: "c-2" }];
   });
@@ -138,15 +138,6 @@ describe.each(MEMBERS)("$member", ({ member, args, gets = args(), asks }) => {
     const more = (value: unknown): unknown => (typeof value !== "object" || value === null || value instanceof Request ? value : { ...value, ...("endUser" in value && { endUser: more(value.endUser) }), madeUp: "field" });
     await call(member, args().map(more));
     expect(log).toStrictEqual([...asked("chat", asks), [member, ...gets]]);
-  });
-
-  it("reads each field once, also one that is computed", async () => {
-    const reads: string[] = [];
-    const own = args().map((arg) => (typeof arg !== "object" || arg === null || arg instanceof Request ? arg
-      : Object.defineProperties({}, Object.fromEntries(Object.entries(arg).map(([name, value]) => [name, { enumerable: true, get: () => { reads.push(name); return value; } }])))));
-    await call(member, own);
-    expect(log).toStrictEqual([...asked("chat", asks), [member, ...gets]]);
-    expect(reads.sort()).toEqual(objects().flatMap((object) => Object.keys(object)).sort());
   });
 });
 
@@ -245,7 +236,9 @@ function wrongAt(name: string, value: unknown): [wrong: unknown[], mustBe: strin
   if (typeof value === "string") return [[7, 0, true, false, list, object, call], "a text"];
   if (typeof value === "boolean") return [[7, 0, text, "", list, object, call], "true or false"];
   if (value instanceof Request) return [[7, true, text, list, object, call], "a request"];
-  const others = [new Map([["id", "c-1"]]), Object.create(object), new (class { id = "c-1"; })(), class { static id = "c-1"; }];
+  const others = [new Map([["id", "c-1"]]), Object.create(object), Object.create(Object.assign(Object.create(null), object)), new (class { id = "c-1"; })(), class { static id = "c-1"; },
+    // A field that is hidden, computed, or named by no text.
+    Object.defineProperty({}, "id", { value: "c-1" }), { get id() { return "c-1"; } }, { ...object, [Symbol("id")]: "c-1" }];
   return [[7, 0, true, false, text, "", list, call, ...others], "a plain object"];
 }
 
@@ -257,7 +250,7 @@ it.each(Object.entries(WHOLE))("%s refuses what the contract does not allow at a
   for (const [path, value] of places) {
     const what = path.reduce((outer, name) => (outer ? `${name} in ${outer[0].toLowerCase()}${outer.slice(1)}` : `Argument ${Number(name) + 1} of ${member}`), "");
     const refuses = async (mustBe: string, ...given: [unknown?]) =>
-      await expect(call(member, withValue(whole(), path, ...given)), `${path} ${String(given[0])}`).rejects.toStrictEqual(new TypeError(`${what} must be ${mustBe}.`));
+      await expect(call(member, withValue(whole(), path, ...given)), `${path} ${typeof given[0]}`).rejects.toStrictEqual(new TypeError(`${what} must be ${mustBe}.`));
     const [wrong, mustBe] = wrongAt(path.at(-1) as string, value);
     for (const one of wrong) await refuses(mustBe, one);
     if (JSON_FIELDS.includes(path.at(-1) as string)) await refuses(mustBe, { toJSON: () => "c-1" });
@@ -282,36 +275,39 @@ it.each(Object.entries(WHOLE))("%s refuses what the contract does not allow at a
 it("the question comes first and names every connection the change touches, under each key it touches", async () => {
   const mail = { providerConfigKey: "made-up-mail" };
   const single = { connectorKey: "single", providerConfigKey: "made-up-single" };
-  const [mine, all] = [["c-5"], ["c-5", "c-6", "c-7", "c-8"]];
+  const mine = (key: string) => [`${key}-5`];
+  const all = (key: string) => [5, 6, 7, 8].map((id) => `${key}-${id}`);
   const { connectionId, providerConfigKey } = RECORD;
   const bare = { connectionId, providerConfigKey };
   const changes: [change: string, member: string, args: unknown[], questions: unknown[][]][] = [
-    ["a save replaces the person's own", "saveNangoConnectionRecord", ["chat", RECORD, OPTIONS], asked("chat", "c-1", ...mine)],
-    ["a save under a key that holds one replaces all", "saveNangoConnectionRecord", ["chat", RECORD, { ...OPTIONS, multiple: false }], asked("chat", "c-1", ...all)],
-    ["a save for a person with options for everybody", "saveNangoConnectionRecord", ["chat", RECORD, { scope: "app", userId: "other", multiple: true }], asked("chat", "c-1", ...mine)],
-    ["a save for a person with options for another", "saveNangoConnectionRecord", ["chat", RECORD, { ...OPTIONS, userId: "other" }], asked("chat", "c-1", ...mine)],
+    ["a save replaces the person's own", "saveNangoConnectionRecord", ["chat", RECORD, OPTIONS], asked("chat", "c-1", ...mine("chat"))],
+    ["a save under a key that holds one replaces all", "saveNangoConnectionRecord", ["chat", RECORD, { ...OPTIONS, multiple: false }], asked("chat", "c-1", ...all("chat"))],
+    ["a save for a person with options for everybody", "saveNangoConnectionRecord", ["chat", RECORD, { scope: "app", userId: "other", multiple: true }], asked("chat", "c-1", ...mine("chat"))],
+    ["a save for a person with options for another", "saveNangoConnectionRecord", ["chat", RECORD, { ...OPTIONS, userId: "other" }], asked("chat", "c-1", ...mine("chat"))],
     ["a save for everybody with options for a person", "saveNangoConnectionRecord", ["chat", { ...bare, scope: "app" }, OPTIONS], asked("chat", "c-1")],
-    ["a save for the person of the options", "saveNangoConnectionRecord", ["chat", bare, OPTIONS], asked("chat", "c-1", ...mine)],
-    ["a save for a person that only the options of another scope name", "saveNangoConnectionRecord", ["chat", { ...bare, scope: "user" }, { userId: "me", multiple: true }], asked("chat", "c-1", "c-8")],
-    ["a save under a key that holds one, with options for several", "saveNangoConnectionRecord", ["single", { ...bare, ...single }, { multiple: true }], asked("single", "c-1", ...all)],
-    ["a save with the integration of another key", "saveNangoConnectionRecord", ["chat", { ...RECORD, ...mail }, OPTIONS], [...asked("chat", "c-1", ...mine), ...asked("mail", "c-1", ...mine)]],
+    ["a save for the person of the options", "saveNangoConnectionRecord", ["chat", bare, OPTIONS], asked("chat", "c-1", ...mine("chat"))],
+    ["a save for a person that only the options of another scope name", "saveNangoConnectionRecord", ["chat", { ...bare, scope: "user" }, { userId: "me", multiple: true }], asked("chat", "c-1", "chat-8")],
+    ["a save under a key that holds one, with options for several", "saveNangoConnectionRecord", ["single", { ...bare, ...single }, { multiple: true }], asked("single", "c-1", ...all("single"))],
+    ["a save with the integration of another key", "saveNangoConnectionRecord", ["chat", { ...RECORD, ...mail }, OPTIONS], [...asked("chat", "c-1", ...mine("chat")), ...asked("mail", "c-1", ...mine("mail"))]],
     ["an import for everybody", "importNangoConnection", [IMPORT], asked("chat", "c-1")],
-    ["an import under a key that holds one", "importNangoConnection", [{ ...IMPORT, ...single }], asked("single", "c-1", ...all)],
+    ["an import under a key that holds one", "importNangoConnection", [{ ...IMPORT, ...single }], asked("single", "c-1", ...all("single"))],
     ["an import with the integration of another key", "importNangoConnection", [{ ...IMPORT, ...mail }], [...asked("chat", "c-1"), ...asked("mail", "c-1")]],
-    ["the start of a login", "createNangoConnectSession", [SESSION], asked("chat", "c-4", ...mine)],
-    ["the start of a login for everybody", "createNangoConnectSession", [{ ...SESSION, connectorKey: "single" }], asked("single", "c-4", ...all)],
-    ["the start of a login on a page", "handleNangoConnectSessionRequest", [page(), PERSON], asked("chat", "c-4", ...mine)],
-    ["the start of a login for everybody on a page", "handleNangoConnectSessionRequest", [page({ connectorKey: "single" }), PERSON], asked("single", "c-4", ...all)],
-    ["the save of a page", "handleNangoConnectionSaveRequest", [page(mail), { userId: "me" }], [...asked("chat", "c-1", ...mine), ...asked("mail", "c-1", ...mine)]],
+    ["the start of a login", "createNangoConnectSession", [SESSION], asked("chat", "c-4", ...mine("chat"))],
+    ["the start of a login for everybody", "createNangoConnectSession", [{ ...SESSION, connectorKey: "single" }], asked("single", "c-4", ...all("single"))],
+    ["the start of a login on a page", "handleNangoConnectSessionRequest", [page(), PERSON], asked("chat", "c-4", ...mine("chat"))],
+    ["the start of a login for everybody on a page", "handleNangoConnectSessionRequest", [page({ connectorKey: "single" }), PERSON], asked("single", "c-4", ...all("single"))],
+    ["the save of a page", "handleNangoConnectionSaveRequest", [page(mail), { userId: "me" }], [...asked("chat", "c-1", ...mine("chat")), ...asked("mail", "c-1", ...mine("mail"))]],
     ["a removal", "removeNangoConnectionRecord", ["chat", "c-1", OWN], asked("chat", "c-1")],
-    ["a clearing for a person", "clearNangoConnectionRecords", ["chat", OWN], asked("chat", ...mine)],
-    ["a clearing for everybody", "clearNangoConnectionRecords", ["chat"], asked("chat", ...all)],
+    ["a clearing for a person", "clearNangoConnectionRecords", ["chat", OWN], asked("chat", ...mine("chat"))],
+    ["a clearing for everybody", "clearNangoConnectionRecords", ["chat"], asked("chat", ...all("chat"))],
     ["a deletion", "deleteNangoConnection", ["made-up-chat", "c-1"], asked("chat", "c-1")],
     ["a strict deletion", "deleteNangoConnectionStrict", ["made-up-chat", "c-1"], asked("chat", "c-1")],
   ];
-  const own = { providerConfigKey: "made-up-chat", ...OWN };
-  saved = [{ ...own, connectionId: "c-5" }, { ...own, connectionId: "c-6", userId: "other" }, { providerConfigKey: "made-up-chat", connectionId: "c-7", scope: "app" },
-    { providerConfigKey: "made-up-chat", connectionId: "c-8", scope: "user" }];
+  saved = ["chat", "mail", "single"].flatMap((key): Saved[] => {
+    const own = { key, providerConfigKey: `made-up-${key}` };
+    return [{ ...own, ...OWN, connectionId: `${key}-5` }, { ...own, ...OWN, connectionId: `${key}-6`, userId: "other" }, { ...own, connectionId: `${key}-7`, scope: "app" },
+      { ...own, connectionId: `${key}-8`, scope: "user" }];
+  });
   for (const [change, member, args, questions] of changes) {
     log = [];
     await call(member, args);

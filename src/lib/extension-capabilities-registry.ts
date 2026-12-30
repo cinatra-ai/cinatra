@@ -385,11 +385,19 @@ type AnyEntry = "text" | "text?" | "a text of any length" | "yes or no" | "yes o
   | { oneOf: Record<string, true> } | { canBeLeftOut: boolean; fields: Record<string, AnyEntry> };
 
 const nested = (name: string, what: string) => `${name} in ${what[0].toLowerCase()}${what.slice(1)}`;
-/** An object literal, or one that JSON gave. A class can compute or inherit a field, which another reader then misses. */
+/**
+ * An object literal, or one that JSON gave, with values only: nothing inherited, hidden or computed, which one reader
+ * of the object sees and another one misses.
+ */
 function isPlainObject(value: unknown): value is object {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === null || Object.getPrototypeOf(prototype) === null;
+  const prototype: object | null = Object.getPrototypeOf(value);
+  // The basic prototype, also of another realm: only that one has this name of its own.
+  if (prototype !== null && !Object.hasOwn(prototype, "isPrototypeOf")) return false;
+  return Reflect.ownKeys(value).every((name) => {
+    const field = Object.getOwnPropertyDescriptor(value, name);
+    return typeof name === "string" && field?.enumerable === true && "value" in field;
+  });
 }
 
 /**
@@ -438,7 +446,7 @@ function copyOf(value: unknown, entry: AnyEntry, what: string): unknown {
 }
 
 /**
- * The declared fields of `given`, each read once, in the caller's order. A field without a value stays out: spread
+ * The declared fields of `given`, in the caller's order. A field without a value stays out: spread
  * over a default it would hide it from the gateway, and not from whoever asks for the field.
  */
 function copyFields(given: object, fields: Record<string, AnyEntry>, what: string): Record<string, unknown> {

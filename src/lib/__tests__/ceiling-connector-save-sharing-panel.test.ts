@@ -519,25 +519,17 @@ describe("a ceiling connector's own save road registers the connection identity 
   });
 
   it.each([
-    ["the record", "right after the call"], ["the record", "while the owner is read"], ["the record", "at each read"],
-    ["the options", "right after the call"], ["the options", "while the owner is read"], ["the options", "at each read"],
+    ["the record", "right after the call"], ["the record", "while the owner is read"],
+    ["the options", "right after the call"], ["the options", "while the owner is read"],
   ])("a connection saved as the person's own stays their own where the scope of %s changes %s", async (place, moment) => {
     const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"], {}, { imageCode: true });
     const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]?.impl as unknown as ReturnType<typeof fakeNangoSystemSurface>;
     const record = { connectionId: CONNECTION_ID, providerConfigKey: "anthropic" };
     const options = {};
-    const carrier = place === "the record" ? record : options;
-    let changed = false;
-    Object.defineProperty(carrier, "scope", {
-      enumerable: true,
-      get: () => {
-        const scope = changed ? "app" : "user";
-        if (moment === "at each read") changed = true;
-        return scope;
-      },
-    });
+    const carrier: { scope?: string } = place === "the record" ? record : options;
+    carrier.scope = "user";
     const change = () => {
-      changed = true;
+      carrier.scope = "app";
       record.connectionId = "another-connection";
     };
     if (moment === "while the owner is read") meanwhile.whileTheOwnerIsRead = change;
