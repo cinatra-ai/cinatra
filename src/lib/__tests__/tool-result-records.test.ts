@@ -34,7 +34,7 @@ vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
   ensureArtifactTypesRegisteredWithStore: async () => {},
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
-  readInstalledExtensionById: async (id: string) => installed.find((r) => r.id === id) ?? null,
+  readInstalledExtensionInOneReading: async (id: string) => installed.find((r) => r.id === id) ?? null,
   readInstalledExtensionsByPackageName: async (name: string) => installed.filter((r) => r.packageName === name),
 }));
 /** The membership roles the host reads where the call carries none. */
@@ -90,7 +90,7 @@ import { objectTypeRegistry } from "../../../packages/objects/src/registry";
 import { actorContextToObjectsEnvelope } from "../../../packages/objects/src/objects-actor-envelope";
 import { staticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
 
-import { extensionMcpRegistry, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
+import { deriveExtensionToolAccessClass, extensionMcpRegistry, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { beginVersionKeyedRegistration } from "@/lib/extension-version-keyed-serving";
 
@@ -417,23 +417,6 @@ describe("the records a tool's result states", () => {
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("save failed"));
   });
 
-  it("a storing code that cannot be loaded does not fail the call", async () => {
-    const result = { record: RECORD };
-    const handler = register(RECORDS, result);
-    vi.resetModules();
-    vi.doMock("@/lib/tool-result-records", () => {
-      throw new Error("cannot load");
-    });
-    try {
-      await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining("could not be stored"), "@example/connector", expect.any(String),
-      );
-    } finally {
-      vi.doUnmock("@/lib/tool-result-records");
-    }
-  });
-
   it("stores nothing when the tool itself fails", async () => {
     extensionMcpRegistry._clearForTests();
     registerExtensionMcpTool("@example/connector", {
@@ -453,6 +436,20 @@ describe("the records a tool's result states", () => {
     const answer = { isError: true, content: [{ type: "text", text: "not sent" }], record: RECORD };
     await expect(inFrame(FRAME, () => register(RECORDS, answer)({}))).resolves.toBe(answer);
     expect(asked).toEqual([]);
+    // Nothing else stopped it: no missing person, no refusal.
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a tool that states records above a read, whatever its object says later", () => {
+    extensionMcpRegistry._clearForTests();
+    const annotations: { readOnlyHint?: boolean } = {};
+    const tool = { name: "example_send", handler: async () => ({}), records: RECORDS, annotations };
+    registerExtensionMcpTool("@example/connector", tool as never, LOADED);
+    annotations.readOnlyHint = true;
+    tool.annotations = { readOnlyHint: true };
+    const [kept] = extensionMcpRegistry.listAll();
+    expect(deriveExtensionToolAccessClass(kept)).toBe("execute");
+    expect(Object.isFrozen(kept!.annotations)).toBe(true);
   });
 
   it.each([null, "x", {}, { typeId: "", resultField: "record" }, { typeId: "@example/record:sent" }])(

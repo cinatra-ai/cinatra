@@ -104,14 +104,20 @@ class ExtensionMcpRegistryImpl {
     // install's admission writer, the replay and its plan, the boundary) reads
     // this one value, so they agree.
     // Refused here, before anything is registered: a declaration nobody could read.
-    const records = readDeclaredRecords(tool);
+    // What is checked of such a tool is what is kept: the markings are copied and frozen, so
+    // that a later change of the extension's object does not make it a read.
+    const checked =
+      (tool as { records?: unknown }).records === undefined
+        ? tool
+        : { ...tool, annotations: Object.freeze({ ...tool.annotations }) };
+    const records = readDeclaredRecords(checked);
     this.entries.set(name, {
-      ...tool,
-      ...(records ? { handler: storingHandler({ packageName, packageVersion: options?.resolvedVersion ?? null, installId: options?.installId ?? null, imageCode: options?.imageCode === true }, records, tool.handler) } : {}),
+      ...checked,
+      ...(records ? { handler: storingHandler({ packageName, packageVersion: options?.resolvedVersion ?? null, installId: options?.installId ?? null, imageCode: options?.imageCode === true }, records, checked.handler) } : {}),
       packageName,
       resolvedVersion: options?.resolvedVersion ?? null,
       loadedIdentity: options?.loadedIdentity ?? null,
-      delegatedChat: clampDelegatedChatClassToMarkings(normalizeDelegatedChatToolClass(tool.delegatedChat), tool),
+      delegatedChat: clampDelegatedChatClassToMarkings(normalizeDelegatedChatToolClass(checked.delegatedChat), checked),
     });
   }
 

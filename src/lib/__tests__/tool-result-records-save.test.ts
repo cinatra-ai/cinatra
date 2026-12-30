@@ -55,7 +55,7 @@ vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
   ensureArtifactTypesRegisteredWithStore: async () => {},
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
-  readInstalledExtensionById: async (id: string) => installed.find((r) => r.id === id) ?? null,
+  readInstalledExtensionInOneReading: async (id: string) => installed.find((r) => r.id === id) ?? null,
   readInstalledExtensionsByPackageName: async (name: string) => installed.filter((r) => r.packageName === name),
 }));
 vi.mock("@/lib/generated/extensions.server", () => ({

@@ -19,7 +19,7 @@ import { createSessionObjectsClient } from "@cinatra-ai/objects";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
-  readInstalledExtensionById,
+  readInstalledExtensionInOneReading,
   readInstalledExtensionsByPackageName,
 } from "@cinatra-ai/extensions/canonical-store";
 import { isStaticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
@@ -57,7 +57,7 @@ function ownIdentity(typeId: string, record: unknown): string | null {
  */
 async function registeringInstall(caller: Caller, orgId: string) {
   if (caller.installId) {
-    const row = await readInstalledExtensionById(caller.installId);
+    const row = await readInstalledExtensionInOneReading(caller.installId);
     return row?.packageName === caller.packageName && installServesOrg(row.organizationId, orgId) && isLive(row) && sourceVersion(row) === caller.packageVersion
       ? row
       : null;
