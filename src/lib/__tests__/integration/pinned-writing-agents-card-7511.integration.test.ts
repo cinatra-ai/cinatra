@@ -63,7 +63,8 @@ let pool: typeof import("../../../../packages/agents/src/db").agentBuilderPool;
 const calls: string[] = [];
 const configs = new Map<string, unknown>();
 const writers = new Set<string>();
-/** The tools some registration states something for, outward or not. */
+/** The tools whose registration states that they act outward, and those it states anything for. */
+const outward = new Set<string>();
 const stated = new Set<string>();
 const arrived: unknown[] = [];
 const boot = vi.hoisted(() => ({ owners: [] as string[], owner: undefined as string | undefined }));
@@ -94,14 +95,26 @@ type Handler = (input: unknown, extra: object) => Promise<{ isError?: boolean; c
 let tools: Record<string, { handler: Handler }>;
 let runtime: Awaited<ReturnType<typeof import("../../../../packages/mcp-server/src/runtime-server").createMcpRuntimeServer>>;
 
-/** What discovery takes from one served registration: whether it writes outside, and whether the run here serves it. */
-function readServed(name: string, config: unknown, owner: string | undefined, connectors: Set<string>, outward: Set<string>) {
+/** What discovery takes from one served registration: whether it writes outside, and whether the run here serves it.
+ * A recorded name only says where to look: whether a tool writes is what its registration states. */
+function readServed(name: string, config: unknown, owner: string | undefined, connectors: Set<string>, recorded: Set<string>) {
   const writes = readOutwardStatement(config).statement === "acts-outward";
   // A declared outward tool counts whoever serves it. A connector's other tools are served too.
-  return { writes, served: writes || outward.has(name) || (!!owner && connectors.has(owner)) };
+  return { writes, served: writes || recorded.has(name) || (!!owner && connectors.has(owner)) };
 }
 
-async function register(repo: string, absent: string[], outward: Set<string>) {
+/** Takes one served registration into what the test knows about the tools. */
+function noteServed(name: string, config: unknown, owner: string | undefined, connectors: Set<string>,
+  recorded: Set<string>, known = { outward, stated, writers, configs }) {
+  if (readOutwardStatement(config).statement !== "unstated") known.stated.add(name);
+  const { writes, served } = readServed(name, config, owner, connectors, recorded);
+  if (!served) return;
+  if (writes && owner && connectors.has(owner)) known.writers.add(owner);
+  if (writes) known.outward.add(name);
+  if (writes || !known.configs.has(name)) known.configs.set(name, config);
+}
+
+async function register(repo: string, absent: string[], recorded: Set<string>) {
   const source = readFileSync(join(repo, "src/instrumentation.node.ts"), "utf8");
   for (const [, spec] of source.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)) await import(/* @vite-ignore */ spec!);
   const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
@@ -131,12 +144,7 @@ async function register(repo: string, absent: string[], outward: Set<string>) {
       const stamp = readPrimitiveProvenance(config);
       const owner = stamp.kind === "resolved" && stamp.provenance.dispatchTarget?.kind !== "host"
         ? stamp.provenance.ownerPackage : boot.owner;
-      if (readOutwardStatement(config).statement !== "unstated") stated.add(name);
-      const { writes, served } = readServed(name, config, owner, connectors, outward);
-      if (!served) return;
-      if (writes && owner && connectors.has(owner)) writers.add(owner);
-      if (writes) outward.add(name);
-      if (writes || !configs.has(name)) configs.set(name, config);
+      noteServed(name, config, owner, connectors, recorded);
     };
     const context = actor && {
       userId: actor.userId, orgId: actor.organizationId,
@@ -327,13 +335,21 @@ function arriving(args: Values, values: Values, config: unknown, words: string):
   return { ...args, ...filled };
 }
 
-// Render only the substitutions admitted for deterministic step arguments.
-function render(value: unknown, values: Values): unknown {
-  if (Array.isArray(value)) return value.map(v => render(v, values));
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, render(v, values)]));
+// Render only the substitutions admitted for deterministic step arguments. `delivered` gives what the tool gets: the
+// product writes an argument with a `tojson` substitution anew from its parsed value; a text argument stays as it is.
+function render(value: unknown, values: Values, delivered = false): unknown {
+  if (Array.isArray(value)) return value.map(v => render(v, values, delivered));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, render(v, values, delivered)]));
+  }
   if (typeof value !== "string") return value;
-  return value.replace(/\{#[\s\S]*?#\}/g, "").replace(/\{\{\s*(\w+)\s*(\|\s*tojson\s*)?\}\}/g,
-    (_, name, json) => json ? JSON.stringify(values[name]) : String(values[name]));
+  let whole = false;
+  const text = value.replace(/\{#[\s\S]*?#\}/g, "").replace(/\{\{\s*(\w+)\s*(\|\s*tojson\s*)?\}\}/g, (_, name, json) => {
+    if (!json) return String(values[name]);
+    whole = true;
+    return JSON.stringify(values[name]);
+  });
+  return delivered && whole ? JSON.stringify(JSON.parse(text)) : text;
 }
 
 type Proof = Pick<import("../../../../packages/agents/src/agent-run-serde").RunStepToolPolicy,
@@ -540,7 +556,7 @@ async function exercise(t: Trial, allow: boolean) {
     const words = sent?.page.content ?? `Reviewed words 1 of ${runId}`;
     const data = typeof t.step.data === "string" ? JSON.parse(t.step.data) : t.step.data;
     expect(arrived).toEqual([
-      t.kind === "model" ? arriving(args, values, configs.get(t.tool), words) : render(data?.input ?? {}, values),
+      t.kind === "model" ? arriving(args, values, configs.get(t.tool), words) : render(data?.input ?? {}, values, true),
     ]);
     // Once: the released decision is used up, so the same call again delivers nothing.
     const again = await call();
@@ -567,6 +583,15 @@ it("reads an outward declaration from any package, not only from a connector", (
   expect(read({ outward: {} })).toEqual({ writes: true, served: true });
   expect(read({ outward: "none" }, "@made-up/note-agent")).toEqual({ writes: false, served: false });
   expect(read({}, "@made-up/chat-connector")).toEqual({ writes: false, served: true });
+});
+
+it("expects a whole-JSON argument as the product writes it, and a text argument as its text", () => {
+  const written = { body: '{\n  "to": {{ to | tojson }},\n  "count": {{ count|tojson }}\n}', note: " to  {{ to }} " };
+  const values = { to: "a@example.test", count: 2 };
+  expect(render(written, values, true))
+    .toEqual({ body: '{"to":"a@example.test","count":2}', note: " to  a@example.test " });
+  expect(render(written, values))
+    .toEqual({ body: '{\n  "to": "a@example.test",\n  "count": 2\n}', note: " to  a@example.test " });
 });
 
 it("gives each row of a publishing step its own item and value", () => {
@@ -617,6 +642,16 @@ it("takes a tool without a statement for an error of its own, never for a write"
   expect(listedProblems(["note_read"], outward, stated)).toEqual(["names no outward tool", silent]);
   expect(listedProblems(["note_send", "note_read", "note_read"], outward, stated)).toEqual([silent]);
   expect(listedProblems(["note_get"], outward, stated)).toEqual(["names no outward tool"]);
+});
+
+it("does not take a recorded tool for a write when its registration states nothing", () => {
+  const known = { outward: new Set<string>(), stated: new Set<string>(), writers: new Set<string>(),
+    configs: new Map<string, unknown>() };
+  noteServed("made_up_send", {}, undefined, new Set(), new Set(["made_up_send"]), known);
+  // It is served, so its step can be found and run, and it is named as unstated.
+  expect([...known.configs.keys()]).toEqual(["made_up_send"]);
+  expect(listedProblems(["made_up_send"], known.outward, known.stated))
+    .toEqual(["names no outward tool", "lists made_up_send, which states nothing about acting outward"]);
 });
 
 type KnownGap = { pack: string; fails: string; reason: string; issue: string };
@@ -715,8 +750,9 @@ it.skipIf(!enabled)("each pinned writer stops without delivery on Do not allow a
     agents.push({ name, flow, pkg });
   });
   if (notRead.length) console.info("Absent development packs", notRead.join(", "));
-  const outward: Set<string> = readOutwardSet(REPO_ROOT);
-  await register(REPO_ROOT, notRead, outward);
+  // The recorded names say which steps to look at; what writes is what a registration states.
+  const recorded: Set<string> = readOutwardSet(REPO_ROOT);
+  await register(REPO_ROOT, notRead, recorded);
   const failures: string[] = [];
   let found = 0;
   for (const { name, flow, pkg } of agents) {
@@ -735,7 +771,7 @@ it.skipIf(!enabled)("each pinned writer stops without delivery on Do not allow a
     });
     const named: Call[] = namedTools(product, flow).tools;
     for (const call of named) {
-      if (outward.has(call.tool)) reasons.add(`${call.stepId} names outward tool ${call.tool}`);
+      if (outward.has(call.tool) || recorded.has(call.tool)) reasons.add(`${call.stepId} names outward tool ${call.tool}`);
     }
     for (const dep of pkg.cinatra.dependencies ?? []) {
       if (review && dep.kind === "connector" && dep.requirement === "required" && writers.has(dep.packageName)) {
