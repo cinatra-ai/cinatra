@@ -331,17 +331,21 @@ def test_a_step_that_publishes_refuses():
     [
         _api("read_site", {"riskClass": "write", "optional": DECL}),
         _api("read_site", {"optional": DECL, "tools": []}),
-        _api("read_site", {"riskClass": "read_only", "optional": DECL}),  # a model step without a tool list
         _api("read_site", _read_only(optional=DECL), url="https://example.invalid/read", method="POST"),
         # S1: a url that merely ends with the bridge path is not a model step; it is a call that is not a GET.
         _api("read_site", _read_only(optional=DECL), url="https://example.invalid/api/llm-bridge", method="PUT"),
     ],
-    ids=["risk-class", "no-risk-class", "no-tool-list", "post-call", "lookalike-bridge-url"],
+    ids=["risk-class", "no-risk-class", "post-call", "lookalike-bridge-url"],
 )
 def test_a_step_that_cannot_be_proven_to_only_read_refuses(node):
     doc = _flow()
     doc["$referenced_components"]["read_site"] = node
     assert "OPTIONAL_NOT_READ_ONLY" in _refusal(doc)
+
+
+def test_optional_model_step_needs_no_tool_list():
+    doc = _flow({"riskClass": "read_only", "optional": DECL})
+    assert [r["node"] for r in _wrapped(doc)] == ["read_site"]
 
 
 def test_a_get_call_to_another_service_is_wrapped():

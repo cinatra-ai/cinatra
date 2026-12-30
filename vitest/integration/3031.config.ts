@@ -53,6 +53,8 @@ export default defineConfig({
       "src/lib/artifacts/__tests__/context-slot-file-form-7743.integration.test.ts",
       // The SQL form and the row form of the ownership rules, the reading rule of a run included.
       "src/lib/__tests__/integration/scope-vantage-lockstep.integration.test.ts",
+      // cinatra#7659: the object tools find the rows that only the team of a run may see; own schema.
+      "src/lib/__tests__/object-tools-team-of-run.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {
