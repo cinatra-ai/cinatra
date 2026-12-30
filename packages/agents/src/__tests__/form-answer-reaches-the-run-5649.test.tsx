@@ -118,7 +118,6 @@ vi.mock("@/lib/auth-session", () => ({
 /** What the browser sends of the arguments of a server action, by React's own encoder, and what they are on the server.
  *  The encoder refuses what is no plain object. It writes `undefined` as "$undefined" and a "$" of a text as "$$". */
 async function overTheWire<T>(args: T): Promise<T> {
-  // @ts-expect-error Next.js ships it without types.
   const { encodeReply } = await import("next/dist/compiled/react-server-dom-turbopack/client.browser");
   const undo = (value: unknown): unknown => {
     if (value === "$undefined") return undefined;
