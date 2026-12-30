@@ -178,6 +178,28 @@ describe("the runtime shaper's list members (cinatra#5276)", () => {
     });
   });
 
+  const keyed = (code: string) => ({
+    ...listRaw(JSON.stringify([{ text: "# One", heading: "First", code }])),
+    memberKeyField: "code",
+  });
+
+  it.each([
+    ["U+FDD0", "\ufdd0"],
+    ["U+FFFE", "\ufffe"],
+    ["U+1FFFF", "\u{1ffff}"],
+  ])("refuses a member key containing %s", async (_, character) => {
+    const shape = await loadListShaper();
+    expect(() => shape(keyed("key" + character))).toThrow(
+      "artifact_materialize list member 0: invalid memberKeyField; nothing was filed",
+    );
+  });
+
+  it("preserves an emoji and a supplementary-plane letter in a member key", async () => {
+    const shape = await loadListShaper();
+    const memberKey = "\u{1f310}\u{10400}";
+    expect(shape(keyed(memberKey))?.members).toMatchObject([{ memberKey }]);
+  });
+
   it("refuses an empty list rather than filing nothing as a success", async () => {
     const shapeArtifactMaterializeInput = await loadRuntimeShaper();
     expect(() => shapeArtifactMaterializeInput(listRaw("[]"))).toThrow(/empty list; nothing was filed/);

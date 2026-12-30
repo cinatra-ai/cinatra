@@ -414,6 +414,7 @@ describe("list member keys", () => {
     ["blank", { code: "   " }],
     ["control", { code: "private-key\n" }],
     ["invisible", { code: "private-key\u200b" }],
+    ["noncharacter U+FFFF", { code: "private-key\uffff" }],
   ] satisfies Array<[string, Record<string, unknown>]>)("files nothing for a %s key", async (_, fields) => {
     const res = await POST(post(keyed(fields)));
     expect(res.status).toBe(400);
