@@ -2,6 +2,8 @@
 // each stored state is judged by the owner and the share it had then. The access
 // check is the real one; only the store of the history is replaced.
 // red-first-pin: a call outside a run gets what it got before
+// Before the reading rule both runs are refused the object itself.
+// red-first-expect: AuthzError: Not found.
 import { beforeEach, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({ events: [] as unknown[] }));
@@ -51,8 +53,10 @@ it.each([
   ["a call outside a run gets what it got before", person,
     [["edited", "shared", "edited"], ["shared", "private draft", "shared"], ["created", null, "private draft"]]],
 ])("%s", async (_name, actor, expected) => {
-  const listed = await handlers.object_history_list({ primitiveName: "object_history_list", mode: "deterministic", actor, input: { objectId: "memory" } } as never);
-  expect(texts((listed as { events: unknown }).events)).toEqual(expected);
-  const loaded = await handlers.change_set_get({ primitiveName: "change_set_get", mode: "deterministic", actor, input: { changeSetId: "changes", includeEligibility: false } } as never);
-  expect(texts((loaded as { events: unknown }).events)).toEqual(expected);
+  const ask = async (primitiveName: "object_history_list" | "change_set_get", input: object) => {
+    const answer = await handlers[primitiveName]({ primitiveName, mode: "deterministic", actor, input } as never);
+    return texts((answer as { events: unknown }).events);
+  };
+  await expect(ask("object_history_list", { objectId: "memory" })).resolves.toEqual(expected);
+  await expect(ask("change_set_get", { changeSetId: "changes", includeEligibility: false })).resolves.toEqual(expected);
 });
