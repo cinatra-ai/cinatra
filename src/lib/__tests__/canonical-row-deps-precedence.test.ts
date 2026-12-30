@@ -33,6 +33,7 @@ const PKG = "@acme/two-version-connector";
 let rows: Array<Record<string, unknown>>;
 const recordExtensionAssistantDeclaration = vi.fn(async (..._args: unknown[]) => {});
 const recordExtensionWidgetAuthTokenKeys = vi.fn(async (..._args: unknown[]) => {});
+const recordExtensionConnectorConnectionDeclaration = vi.fn(async (..._args: unknown[]) => {});
 const sourceSwitchExtension = vi.fn(async (..._args: unknown[]) => {});
 const recordExtensionDependencies = vi.fn(async (..._args: unknown[]) => {});
 const recordExtensionAccessDeclaration = vi.fn(async (..._args: unknown[]) => {});
@@ -46,6 +47,8 @@ vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
     recordExtensionAssistantDeclaration(...args),
   recordExtensionWidgetAuthTokenKeys: (...args: unknown[]) =>
     recordExtensionWidgetAuthTokenKeys(...args),
+  recordExtensionConnectorConnectionDeclaration: (...args: unknown[]) =>
+    recordExtensionConnectorConnectionDeclaration(...args),
   sourceSwitchExtension: (...args: unknown[]) => sourceSwitchExtension(...args),
   recordExtensionDependencies: (...args: unknown[]) => recordExtensionDependencies(...args),
   recordExtensionAccessDeclaration: (...args: unknown[]) =>
@@ -196,6 +199,7 @@ describe("an install reads, writes and rolls back on the one row it chose", () =
     "while the package is fetched",
     "before the source write",
     "before the dependencies write",
+    "before the widget key write",
     "before the declaration write",
     "before the rollback of a failed finalize",
     "before the rollback of a failed activation",
@@ -214,8 +218,8 @@ describe("an install reads, writes and rolls back on the one row it chose", () =
       if (next) at(next);
     };
     sourceSwitchExtension.mockImplementation(write("source", "before the dependencies write"));
-    recordExtensionDependencies.mockImplementation(write("dependencies", "before the declaration write"));
-    recordExtensionWidgetAuthTokenKeys.mockImplementation(write("widgetAuthTokenKeys"));
+    recordExtensionDependencies.mockImplementation(write("dependencies", "before the widget key write"));
+    recordExtensionWidgetAuthTokenKeys.mockImplementation(write("widgetAuthTokenKeys", "before the declaration write"));
     recordExtensionAssistantDeclaration.mockImplementation(write("assistantDeclaration"));
 
     const events: unknown[] = [];
@@ -253,6 +257,50 @@ describe("an install reads, writes and rolls back on the one row it chose", () =
       moment === "before the rollback of a failed activation" ? true
         : moment === "before the rollback of a failed finalize" ? "finalize failed" : "not live",
     );
+    // Each write refuses by itself: here all writes before the declaration had succeeded.
+    if (moment === "before the declaration write") {
+      expect(recordExtensionAssistantDeclaration.mock.calls.map(([id, declaration]) => [id, declaration])).toEqual([
+        [MARKETPLACE_ROW_ID, null],
+      ]);
+    }
+  });
+
+  // The side-by-side install binds its own row; every other install chooses one.
+  describe.each([["chosen", undefined], ["bound", MARKETPLACE_ROW_ID]])("%s row", (_name, boundRowId) => {
+    const scope = { packageName: PKG, orgId: null };
+    const rowDeps = () =>
+      makeCanonicalRowInstallDeps({ provenanceRegistryUrl: (url) => url, ...(boundRowId ? { boundRowId } : {}) });
+
+    it.each([
+      ["source", sourceSwitchExtension, (d: ReturnType<typeof rowDeps>) => d.recordProvenance(provenanceInput)],
+      ["dependencies", recordExtensionDependencies, (d: ReturnType<typeof rowDeps>) =>
+        d.persistDependencyEdges!({ ...scope, dependencies: [] })],
+      ["access declaration", recordExtensionAccessDeclaration, (d: ReturnType<typeof rowDeps>) =>
+        d.persistAccessDeclaration!({ ...scope, declaration: null })],
+      ["widget keys", recordExtensionWidgetAuthTokenKeys, (d: ReturnType<typeof rowDeps>) =>
+        d.persistWidgetAuthTokenKeys!({ ...scope, tokenKeys: [] })],
+      ["assistant declaration", recordExtensionAssistantDeclaration, (d: ReturnType<typeof rowDeps>) =>
+        d.persistAssistantDeclaration?.({ ...scope, declaration: null })],
+      ["connection fields", recordExtensionConnectorConnectionDeclaration, (d: ReturnType<typeof rowDeps>) =>
+        d.persistConnectorConnectionDeclaration!({ ...scope, declaration: null })],
+    ])("%s: written only while live, put back also when archived", async (_field, writer, run) => {
+      rows = [bundledAnchor(), marketplaceOverride()];
+      const d = rowDeps();
+      await d.chooseInstallRow?.(PKG, null);
+      await run(d);
+      rows = [bundledAnchor(), marketplaceOverride({ status: "archived" })];
+      d.undoInstallRow?.();
+      await run(d);
+      expect(
+        writer.mock.calls.map(([id, , opts]) => [id, (opts as { liveOnly?: boolean }).liveOnly]),
+      ).toEqual([[MARKETPLACE_ROW_ID, true], [MARKETPLACE_ROW_ID, false]]);
+    });
+
+    it("refuses an archived row before anything is written", async () => {
+      rows = [bundledAnchor(), marketplaceOverride({ status: "archived" })];
+      const chosen = async () => rowDeps().chooseInstallRow?.(PKG, null, MARKETPLACE_ROW_ID);
+      await expect(chosen()).rejects.toThrow("no longer the live row");
+    });
   });
 
   it("refuses the write when there was no single live row to choose", async () => {

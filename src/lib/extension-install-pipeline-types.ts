@@ -35,6 +35,12 @@ export type InstallPipelineInput = {
    * suffixed with a nonce) so a one-shot install still journals + finalizes.
    */
   installOpId?: string;
+  /**
+   * The `installed_extension` row the caller already picked for this install. The
+   * pipeline works on exactly that row or refuses, e.g. when it is archived by now.
+   * Omitted: the pipeline chooses the row itself, once.
+   */
+  installRowId?: string;
   /** Caller-known kind (cinatra#791): authoritative for the kind-segregated store placement; the manifest must match fail-closed. */
   expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind;
 };
@@ -209,7 +215,7 @@ export type InstallPipelineDeps = {
    * id, and a write is refused when the row was archived meanwhile. Optional
    * (omitted → each dep looks the row up itself).
    */
-  chooseInstallRow: (packageName: string, orgId: string | null) => Promise<void>;
+  chooseInstallRow: (packageName: string, orgId: string | null, pickedRowId?: string) => Promise<void>;
   /** Both unwind paths call this first: what follows puts the row back, archived or not. */
   undoInstallRow: () => void;
   /**

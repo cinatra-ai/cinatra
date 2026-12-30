@@ -204,7 +204,7 @@ export async function installExtensionFromRegistry(
   input: InstallPipelineInput,
   deps: InstallPipelineDeps,
 ): Promise<InstallPipelineResult> {
-  await deps.chooseInstallRow?.(input.packageName, input.orgId);
+  await deps.chooseInstallRow?.(input.packageName, input.orgId, input.installRowId);
   const { integrity, registryUrl, sha256, signature, resolvedVersion: resolvedFromRegistry, materializationPlan } = await deps.resolveIntegrity(input.packageName, input.version);
   // The signature payload + provenance MUST bind the RESOLVED concrete version, not
   // the caller's input (which may be a dist-tag). Fall back to the input only when
@@ -391,7 +391,7 @@ export async function installExtensionFromSuppliedSnapshot(
   deps: SuppliedInstallPipelineDeps,
 ): Promise<InstallPipelineResult> {
   const { provenance, tarball } = input.supplied;
-  await deps.chooseInstallRow?.(input.packageName, input.orgId);
+  await deps.chooseInstallRow?.(input.packageName, input.orgId, input.installRowId);
 
   if (!isSuppliedPackageProvenance(provenance)) {
     throw new Error(

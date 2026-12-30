@@ -80,8 +80,10 @@ type CanonicalRowInstallDeps = Pick<
 /** The one `installed_extension` row an install reads, writes and rolls back. */
 export type InstallRow = {
   /** Choose the row, once per install: a later lookup could answer with another one, because
-   *  archiving a marketplace row leaves the built-in row beneath it as the package's live row. */
-  choose: (packageName: string, orgId: string | null) => Promise<void>;
+   *  archiving a marketplace row leaves the built-in row beneath it as the package's live row.
+   *  A caller that already picked the row passes its id: the install then works on that row or
+   *  is refused, when the row is archived by now or is not the package's one live row. */
+  choose: (packageName: string, orgId: string | null, pickedRowId?: string) => Promise<void>;
   /** The chosen row as it is now, archived or not; without a choice, the single live row. */
   read: (packageName: string, orgId: string | null) => Promise<InstalledExtension | null>;
   /** From now on the writes put back what the row held, also when it was archived meanwhile. */
@@ -101,18 +103,29 @@ export function makeInstallRow(boundRowId?: string): InstallRow {
     const { pickSingleActiveRow } = await import("@/lib/extension-install-anchor");
     return pickSingleActiveRow(await readInstalledExtensionsByPackageName(packageName), orgId);
   };
+  const read = async (packageName: string, orgId: string | null) => {
+    if (rowId === undefined) return lookUp(packageName, orgId);
+    if (rowId === null) return null; // fail closed at the call sites, same as ambiguous scope
+    const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+    const row = await readInstalledExtensionById(rowId);
+    return row && row.packageName === packageName && (row.organizationId ?? null) === orgId ? row : null;
+  };
   return {
-    choose: async (packageName, orgId) => {
+    choose: async (packageName, orgId, pickedRowId) => {
       undoing = false;
-      if (!boundRowId) rowId = (await lookUp(packageName, orgId))?.id ?? null;
+      // A bound row is a version beside the default one, so the lookup never answers with it.
+      const row = await (boundRowId ? read : lookUp)(packageName, orgId);
+      const live = row?.status === "active" || row?.status === "locked";
+      const expected = boundRowId ?? pickedRowId;
+      if (expected && (!live || row.id !== expected)) {
+        throw new Error(
+          `install of ${packageName} refused: installed_extension row ${expected} is no longer ` +
+            `the live row to install on — nothing was written`,
+        );
+      }
+      rowId = row?.id ?? null;
     },
-    read: async (packageName, orgId) => {
-      if (rowId === undefined) return lookUp(packageName, orgId);
-      if (rowId === null) return null; // fail closed at the call sites, same as ambiguous scope
-      const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
-      const row = await readInstalledExtensionById(rowId);
-      return row && row.packageName === packageName && (row.organizationId ?? null) === orgId ? row : null;
-    },
+    read,
     undo: () => {
       undoing = true;
     },

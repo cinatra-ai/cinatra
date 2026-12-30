@@ -1316,6 +1316,7 @@ async function runSuppliedInstallAndActivate(
         packageName,
         version,
         orgId,
+        installRowId: row.id,
         supplied: {
           tarball,
           provenance:
@@ -1480,6 +1481,7 @@ export async function runHostExtensionInstallAndActivate(
         packageName,
         version,
         orgId,
+        installRowId: row.id,
         ...(isExtensionStoreKind(row.kind) ? { expectedKind: row.kind } : {}),
       },
       deps,
