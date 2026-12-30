@@ -850,28 +850,50 @@ export async function bindResumeLegToTask(input: {
   contextId?: string | null;
   sendFence?: SendFence;
 }): Promise<boolean> {
-  const { runId, orgId, claimed, taskId } = input;
-  if (!runId || !taskId) throw new Error("bindResumeLegToTask: runId and taskId are required");
+  const { runId, claimed } = input;
+  const bound = await bindAnswerTask(input, [
+    eq(agentRuns.status, "running"),
+    eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
+    claimed.executionAttemptId === null
+      ? isNull(agentRuns.executionAttemptId)
+      : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
+    ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
+  ]);
+  if (!bound && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
+  return bound;
+}
+
+/**
+ * Binds the answer of a first dispatch to the generation of the run that sent it (cinatra#6469): the run takes the
+ * answer's task (and context) only while no retry has set it back since. `false`: a retry did, and nothing was written.
+ * The generation is the whole condition: a stopped run keeps the task of its answer, and a stopped run that was resumed
+ * goes on in the same conversation, whose first answer still belongs to it. A database error is thrown.
+ */
+export async function bindDispatchAnswer(input: {
+  runId: string;
+  orgId: string;
+  attemptGeneration: number;
+  taskId: string;
+  contextId?: string | null;
+}): Promise<boolean> {
+  return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)]);
+}
+
+/** The one write of an answer's task and context on the run's row, only while every condition holds. */
+async function bindAnswerTask(
+  input: { runId: string; orgId: string; taskId: string; contextId?: string | null },
+  conditions: SQL[],
+): Promise<boolean> {
+  const { runId, orgId, taskId } = input;
+  if (!runId || !taskId) throw new Error("bindAnswerTask: runId and taskId are required");
   const MAX_ATTEMPTS = 3;
   for (let attempt = 1; ; attempt++) {
     try {
       const rows = await db
         .update(agentRuns)
         .set({ a2aTaskId: taskId, ...(input.contextId ? { a2aContextId: input.contextId } : {}) })
-        .where(
-          and(
-            eq(agentRuns.id, runId),
-            eq(agentRuns.orgId, orgId),
-            eq(agentRuns.status, "running"),
-            eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
-            claimed.executionAttemptId === null
-              ? isNull(agentRuns.executionAttemptId)
-              : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
-            ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
-          ),
-        )
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), ...conditions))
         .returning({ id: agentRuns.id });
-      if (rows.length !== 1 && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
       return rows.length === 1;
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).

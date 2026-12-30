@@ -16,7 +16,8 @@ const NAME = "@example-org/made-up-agent";
 const PLACEHOLDER = "flow.environment-placeholder";
 const CATCH = "flow.catch-node-or-reserved-name";
 const MODEL = "flow.model-step-not-read";
-const CODES = { "OAS-RUNTIME-016": MODEL, "OAS-RUNTIME-017": PLACEHOLDER, "OAS-RUNTIME-018": CATCH };
+const INPUT = "flow.visible-input-not-asked";
+const CODES = { "visible_input_setup_omission": INPUT, "OAS-RUNTIME-016": MODEL, "OAS-RUNTIME-017": PLACEHOLDER, "OAS-RUNTIME-018": CATCH };
 
 const step = (more = {}) => ({ component_type: "ApiNode", id: "call", name: "call", url: "{{CINATRA_BASE_URL}}/api/example", http_method: "POST", data: { note: "{{ topic }}" }, inputs: [], outputs: [], ...more });
 const flow = (components = {}, more = {}) => ({
@@ -45,6 +46,11 @@ const model = (more = {}) => step({ id: "write", url: "{{CINATRA_BASE_URL}}/api/
 /** The flow with an agent step whose agent holds these tools. */
 const withAgent = (tools, components = {}) =>
   flow({ ask: { component_type: "AgentNode", id: "ask", agent: { component_type: "Agent", id: "helper", tools } }, ...components }, { nodes: [{ $component_ref: "start" }, { $component_ref: "ask" }, { $component_ref: "end" }] });
+
+/** The flow with these inputs, and with this `metadata.cinatra` on its start step. */
+const asking = (inputs, cinatra, more = {}) => flow({ start: { component_type: "StartNode", id: "start", name: "start", inputs, metadata: { cinatra } }, ...more }, { inputs });
+const input = (title, more = {}) => ({ title, type: "string", ...more });
+const place = (title) => `inputs[] "${title}" (Flow "made-up-agent")`;
 
 const roots = [];
 afterEach(() => {
@@ -90,6 +96,13 @@ const CASES = [
   ["a model step in place whose url has a query", flow({}, { nodes: [model({ url: "/api/llm-bridge/?a=1" })] }), [[MODEL, "$.nodes[0]"]]],
   ["a model step in place whose url has a fragment", flow({}, { nodes: [model({ url: "/api/llm-bridge#a" })] }), [[MODEL, "$.nodes[0]"]]],
   ["a model step in place beside a placeholder and a reserved name", flow({ call: step({ id: "cinatra_optional_call", url: "{{INTERNAL_URL}}" }) }, { nodes: [model()] }), [[MODEL, "$.nodes[0]"], [PLACEHOLDER, undefined], [CATCH, `${REFS}.call`]]],
+  ["a visible input that setup does not ask for", asking([input("brief")], {}), [[INPUT, place("brief")]]],
+  ["two such inputs beside one that is asked for", asking([input("brief"), input("topic"), input("tone")], { required: ["topic"] }), [[INPUT, place("brief")], [INPUT, place("tone")]]],
+  ["an input with a default on the start step only", flow({ start: { component_type: "StartNode", id: "start", name: "start", inputs: [input("brief", { default: "" })] } }, { inputs: [input("brief")] }), [[INPUT, place("brief")]]],
+  ["an input of a flow whose start step is written in place", flow({ start: { component_type: "StartNode", id: "start", name: "start", inputs: [] } }, { inputs: [input("brief")], start_node: { component_type: "StartNode", metadata: { cinatra: { required: ["brief"] } } } }), [[INPUT, place("brief")]]],
+  ["an input of a flow whose start step names no component", flow({}, { inputs: [input("brief")], start_node: { $component_ref: "constructor" } }), [[INPUT, place("brief")]]],
+  ["an input of a flow with a name that is no text", flow({}, { inputs: [input("brief")], id: 1, name: { toString: 1 } }), [[INPUT, 'inputs[] "brief" (Flow "<unknown>")']]],
+  ["all three rules", asking([input("brief")], {}, { call: step({ id: "cinatra_optional_call", url: "{{INTERNAL_URL}}" }) }), [[INPUT, place("brief")], [PLACEHOLDER, undefined], [CATCH, "$.$referenced_components.call"]]],
   ["both rules", flow({ call: step({ id: "cinatra_optional_call", url: "{{INTERNAL_URL}}" }) }), [[PLACEHOLDER, undefined], [CATCH, "$.$referenced_components.call"]]],
 ];
 
@@ -143,6 +156,8 @@ describe("what an installation refuses in a flow is a warning of the check", () 
     ["an object in a payload that looks like a catch node", pack(flow({ call: step({ data: { component_type: "CatchExceptionNode", id: "cinatra_optional_x" } }) }))],
     ["the reserved word later in a name", pack(flow({ call: step({ id: "my_cinatra_optional_x" }) }))],
     ...READ_OR_NO_STEP.map(([name, oas]) => [name, pack(oas)]),
+    ["inputs that are asked for, hidden, filled in by the platform or have a default", pack(asking([input("a"), input("b"), input("cinatra_run_id"), input("agent_run_id"), input("c", { default: "" }), input("d", { default: null })], { required: ["a"], hidden: ["b"] }))],
+    ["a visible input of a flow inside the flow", pack(flow({ inner: { component_type: "FlowNode", id: "inner", subflow: asking([input("brief")], {}) } }))],
     ["a package of another kind", pack(flow({ call: step({ url: "{{INTERNAL_URL}}" }) }), { kind: "skill" })],
     ["a document at another path", pack(flow({ call: step({ url: "{{INTERNAL_URL}}" }) }), { rel: "cinatra/other.json" })],
     ["a document that does not parse", pack("{ \"a\": ")],
