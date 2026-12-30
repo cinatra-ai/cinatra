@@ -89,6 +89,7 @@ import {
   authorizeWorkerConnectionUse,
   isConnectionUseDeniedError,
   resolveTrustedSessionBinding,
+  withConnectionForCurrentCall,
 } from "@/lib/instance-connection-actor";
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import {
@@ -1769,6 +1770,13 @@ export function registerHostConnectorServices(): void {
     }),
     authorizeWorkerConnectionUse,
     resolveTrustedSessionBinding,
+    // The third value is the asking package. The capability port sets it for the
+    // caller it hands the service to (`callerBoundConnectionGate`).
+    withConnectionForCurrentCall: <T>(
+      input: { connectorKey: string; connectionId: string; source: string },
+      read: () => Promise<T>,
+      askingPackage?: string,
+    ) => withConnectionForCurrentCall(input, read, askingPackage),
     isConnectionUseDenied: isConnectionUseDeniedError,
   } satisfies HostInstanceConnectionGateService);
 

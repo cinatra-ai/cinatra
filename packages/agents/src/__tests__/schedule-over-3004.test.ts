@@ -301,6 +301,33 @@ describe("deleteRunTriggerForActor on a schedule that is over", () => {
     expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(RUN_ID);
   });
 
+  it.each(["queued", "running", "pending_input"])(
+    "keeps the row of a one-off its time let go while the run is %s",
+    async (status) => {
+      store.readAgentRunById.mockResolvedValue({ ...RUN, status });
+      triggerStore.readRunTriggerByRunId.mockResolvedValue(FIRED_ONE_OFF);
+      // As the store answers for a run that is not armed.
+      store.transitionRunStatus.mockRejectedValueOnce(new store.RunTransitionError("stale_from_status"));
+
+      const result = await deleteRunTriggerForActor(owner, { runId: RUN_ID });
+
+      expect(result).toEqual({ ok: false, error: expect.stringMatching(/has started the run/) });
+      expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
+      expect(schedule.cancelTriggerSchedule).not.toHaveBeenCalled();
+    },
+  );
+
+  it("removes a one-off its time let go while the run is still armed, which stops the run", async () => {
+    store.readAgentRunById.mockResolvedValue({ ...RUN, status: "armed" });
+    triggerStore.readRunTriggerByRunId.mockResolvedValue(FIRED_ONE_OFF);
+
+    expect(await deleteRunTriggerForActor(owner, { runId: RUN_ID })).toEqual({ ok: true });
+    expect(store.transitionRunStatus).toHaveBeenCalledWith(RUN_ID, "armed", "stopped", undefined, expect.anything());
+    expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(RUN_ID);
+    // The run is stopped before the row goes, so that no start can slip in between.
+    expect(store.transitionRunStatus.mock.invocationCallOrder[0]).toBeLessThan(triggerStore.deleteRunTriggerByRunId.mock.invocationCallOrder[0]!);
+  });
+
   it("still removes a live recurring schedule that has fired but was never cancelled", async () => {
     triggerStore.readRunTriggerByRunId.mockResolvedValue({
       ...CANCELLED_AFTER_A_FIRE,
@@ -578,6 +605,17 @@ describe("deleteRunTriggerForActor decides on the run status the CLAIM hands it"
 
     expect(result.ok).toBe(false);
     expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
+  });
+
+  it("still removes the row of an immediate start whose run is going", async () => {
+    triggerStore.readRunTriggerByRunId.mockResolvedValue({ ...FIRED_ONE_OFF, triggerType: "immediate" });
+    store.readAgentRunById.mockReset();
+    store.readAgentRunById.mockResolvedValue({ ...RUN, status: "running" });
+
+    const result = await deleteRunTriggerForActor(owner, { runId: RUN_ID });
+
+    expect(result.ok).toBe(true);
+    expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(RUN_ID);
   });
 
   it("still removes a one-off whose run is still going when the claim is granted", async () => {
