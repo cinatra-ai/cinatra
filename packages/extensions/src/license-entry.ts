@@ -120,20 +120,24 @@ const EXCEPTIONS = new Set(LICENSE_EXCEPTION_IDS.map((id) => id.toLowerCase()));
  * or a license or exception that is not listed, stays plain text.
  */
 export function licenseLinkParts(entry: string): Array<{ text: string; href?: string }> {
-  const words = [...entry.matchAll(WORD)];
-  const spans: Array<[number, number]> = [];
   const parts: Array<{ text: string; href?: string }> = [];
   let done = 0;
-  // A longer text is no entry, and would be read as deep as it has brackets.
-  if (entry.length <= MAX_BYTES && readExpression(entry, (first, last) => spans.push([first, last])) !== null) {
-    for (const [first, last] of spans) {
-      const id = LISTED.get(words[first][0].replace(/\+$/, "").toLowerCase());
-      if (id === undefined || (last > first && !EXCEPTIONS.has(words[last][0].toLowerCase()))) continue;
-      const start = words[first].index;
-      const end = words[last].index + words[last][0].length;
-      parts.push({ text: entry.slice(done, start) });
-      parts.push({ text: entry.slice(start, end), href: `https://spdx.org/licenses/${id}.html` });
-      done = end;
+  // A longer text is no entry: it is not cut into words or read.
+  if (entry.length <= MAX_BYTES) {
+    const words = [...entry.matchAll(WORD)];
+    const spans: Array<[number, number]> = [];
+    if (readExpression(entry, (first, last) => spans.push([first, last])) !== null) {
+      for (const [first, last] of spans) {
+        // Some identifiers end in "+" themselves; after any other, one "+" means "or later".
+        const word = words[first][0].toLowerCase();
+        const id = LISTED.get(word) ?? (/[^+]\+$/.test(word) ? LISTED.get(word.slice(0, -1)) : undefined);
+        if (id === undefined || (last > first && !EXCEPTIONS.has(words[last][0].toLowerCase()))) continue;
+        const start = words[first].index;
+        const end = words[last].index + words[last][0].length;
+        parts.push({ text: entry.slice(done, start) });
+        parts.push({ text: entry.slice(start, end), href: `https://spdx.org/licenses/${id}.html` });
+        done = end;
+      }
     }
   }
   parts.push({ text: entry.slice(done) });
