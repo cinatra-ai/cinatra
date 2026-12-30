@@ -4282,16 +4282,6 @@
     },
     {
       "rule": "vendor-name-in-call-argument",
-      "key": "packages/metric-cost-api/src/actions.ts::argument apifyMonthlyUsd of get carries apify",
-      "reason": "A form field for the price of one outside service. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
-      "key": "packages/metric-cost-api/src/actions.ts::argument apolloMonthlyUsd of get carries apollo",
-      "reason": "A form field for the price of one outside service. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
       "key": "packages/sdk-extensions/src/google-oauth-connection-contract.ts::argument @cinatra-ai/sdk-extensions:google-oauth-connection-provider/v1 of createHostDepsSlot carries googleOAuth",
       "reason": "A contract of the SDK named after one vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
     },
