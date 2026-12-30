@@ -580,6 +580,25 @@ it("names an outside answer that no connector asks for", async () => {
   }
 })
 
+it("counts a listed answer as used only when it was sent", async () => {
+  const server = await serve(run.tls(), undefined, false, { "POST http://ink.invalid/sent": { sent: true }, "POST http://ink.invalid/unsent": {} })
+  const send = (path: string, trailers: Record<string, string>) => new Promise<number | undefined>((resolve, reject) => {
+    const req = request({ port: server.plain, path, method: "POST", headers: { host: "ink.invalid", "transfer-encoding": "chunked", trailer: "x-end" } }, res => {
+      res.resume().on("end", () => resolve(res.statusCode))
+    }).on("error", reject)
+    req.addTrailers(trailers)
+    req.end("ink")
+  })
+  try {
+    // A request that ends with trailers is not answered.
+    expect([await send("/sent", {}), await send("/unsent", { "x-end": "1" })]).toEqual([200, 500])
+    expect(server.requests).toHaveLength(2)
+    expect([...server.served]).toEqual(["POST http://ink.invalid/sent"])
+  } finally {
+    server.close()
+  }
+})
+
 it("reports a missing connector", () => {
   const recorded = { [name]: {} }
   const missing = [{ connector: name, line: "installed", before: "yes", after: "no" }]

@@ -6,7 +6,6 @@ import type { ExtensionHostContext, HostConnectorConfigService, NormalizedExtens
 import { credentials as keys } from "./made-up-keys"
 import { headers as requestHeaders } from "./headers"
 import { connect, freshDatabase } from "./database"
-import { libraryHeaders } from "./library-headers"
 
 const name = "@sample/ink-connector"
 export const answers = { "GET https://api.ink.invalid/v1/account": { name: "Made-up account" } }
@@ -80,7 +79,9 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
       const response = await fetch(account + (mode === "account, other page" ? "/other" : "?fields=name"), {
         headers: {
           "x-api-key": credentials.apiKey, "x-ink": "blue", "x-stainless-retry-count": "0",
-          ...Object.fromEntries([...libraryHeaders].map(header => [header, version])),
+          // Written out here, and not taken from the list that leaves them out.
+          "x-goog-api-client": version, "x-stainless-arch": version, "x-stainless-lang": version, "x-stainless-os": version,
+          "x-stainless-package-version": version, "x-stainless-runtime": version, "x-stainless-runtime-version": version,
         },
       })
       return await response.json()

@@ -9,7 +9,7 @@ import { credentials } from "./made-up-keys"
 import { changes, connect, databases, installTriggers, type Database } from "./database"
 import { checkRaw, checkUsed, leaveOut, numberIds, redact } from "./recording"
 import { answers as inkAnswers } from "./ink"
-import { answerKey, hostsOf, readJson, serve, type Answers, type emptyState } from "./service"
+import { hostsOf, readJson, serve, type Answers, type emptyState } from "./service"
 
 type Action = { action: string; body: Record<string, string> }
 export type Connector = { save: Action; disconnect: Action }
@@ -118,7 +118,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
         const result = { answer, requests: server.requests, database }
         checkRaw(result)
         const known = new Map(from.ids)
-        server.requests.forEach(({ method, address }) => used.add(answerKey(String(method), String(address))))
+        server.served.forEach(key => used.add(key))
         const entries = [...leaveOut(database, list), ...numberIds(database, idList, known)]
         if (!ink) entries.forEach(entry => used.add(entry))
         return { db, state: server.state, ids: known, result }
