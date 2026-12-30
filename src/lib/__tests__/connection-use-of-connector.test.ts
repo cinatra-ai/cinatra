@@ -1,3 +1,4 @@
+// red-first-expect: enforceConnectionUseForCurrentCall is not a function
 import { beforeEach, expect, it, vi } from "vitest";
 import * as gate from "@/lib/connection-use-gate";
 import { enforceConnectionUseForCurrentCall, isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
