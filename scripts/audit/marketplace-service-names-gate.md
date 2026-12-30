@@ -72,12 +72,24 @@ And it reads which files import from a file with such a use:
    name counts for the file that TypeScript answers with the options of `tsconfig.json`,
    once with its `paths` and once without them; when the two answers differ, it counts for
    both. Where a package gives one file for types and one for the run, the answer is the one
-   for the run. An import of types only (`import type`, or each name with `type`) is none.
+   for the run. Where it gives one for `import` and one for `require`, the answer is the one
+   for the word that is written: `require` in `require("…")` and `import x = require("…")`,
+   `import` in all other forms. An import of types only (`import type`, or each name with `type`) is none.
 
-`importers` lists them: each file, the issue that removes it, and the files it imports from.
-Only the fact of the import counts, not which name is imported or what is done with it. An
-import that is not recorded fails, and so does a recorded one that is gone, also when only the
-use in the other file is gone. Against the base branch the list can only shrink.
+`importers` lists them: each file, the issue that removes it, and under `imports` each file it
+imports from with the names it takes from there, as that file gives them:
+
+- `import { a, b as c }` and `export { a, b as c } from` take `a` and `b`; a name with `type`
+  before it is none;
+- `import x` takes `default`;
+- `import * as x`, `export *`, `import("…")`, `require("…")` and `import x = require("…")` take
+  all of it, recorded as `*`, whatever is read from it afterwards;
+- `import "…"` takes none, and its list is empty.
+
+An import that is not recorded fails, and so does one more name of a recorded import, whatever
+the name stands for. A recorded import or name that is gone fails too, also when only the use in
+the other file is gone. Against the base branch the list can only shrink, in its files and in
+the names.
 
 ## What it refuses
 
@@ -128,8 +140,9 @@ for themselves.
 - **A new import from a file with a use.** Take it out when it is for the function that has
   to leave. When the file needs something else from there, move that into a file without such
   a use, and import it from there. For types write `import type`. It is never recorded,
-  also when the importing file only gets another name.
-- **A recorded import is gone.** Remove it under `importers`.
+  also when the importing file only gets another name. So it is with one more name that a
+  recorded file takes, also when the name is only changed.
+- **A recorded import or name is gone.** Remove it under `importers`.
 - **A name cannot be read.** Write it out as the message says.
 
 ## What it does not read
@@ -147,12 +160,11 @@ for themselves.
 - Whether what the record says of a field is true: a person reads it in the review.
 - The answers of the marketplace.
 - Which files and pages of core use a function in `stays`.
-- What a file does with an import from a file with a use, and which name it takes: a recorded
-  file can use more of the same file.
+- What a file does with a name it takes from a file with a use, and whether that name reaches
+  the function that has to leave.
+- Which names are read from an import that takes all of the file.
 - A page that reaches a use over more than one file: one that draws a recorded button, or
   imports from a file that gives the function on, such as the index file of a package.
-- Whether an import is written with `import` or with `require`: a package that gives a
-  different file for each counts for the one of `import`.
 - An import whose path is put together, or that goes through another function than
   `import` and `require`.
 - A function in `leaving` whose name is put together at run time.
