@@ -534,6 +534,16 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
      `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
      installation; no pinned package breaks it.
+   - The connector model rule (`connector.asks-model`, cinatra#7999,
+     `connectorModelFindings`): a connector asks no model unless its manifest
+     declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
+     package, in CI and at the installation, and reads there the ids of the two
+     host services that reach a model. Core's tests run it over all pinned
+     extensions together (`connectorModelFindingsTogether`) and read the
+     libraries and hosts too. The rule holds no name of a provider: the libraries
+     are what the declared providers list in `cinatra.serverExternalPackages` and
+     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
+     the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in
@@ -541,14 +551,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
      and `objects`, declares no `cinatra.views` and no renderer component, and
      makes no call `x.registerProvider("chat-user-context", ...)`, with the id
-     written whole, as a `const` of the file whose value is the text written whole, or as
+     written whole, as a `const` of the file whose value is the text written whole, as
+     such an `export const` of another file of the package, imported by name over a
+     relative path that names exactly one file, or as
      the SDK's constant imported by name. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
      in CI and at the installation; no pinned package breaks it.
    - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
      installation refuses in `cinatra/oas.json` of a package of kind `agent`,
      as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
      text and the parsed document; `flow.catch-node-or-reserved-name`
-     (OAS-RUNTIME-018) reads every component; `flow.visible-input-not-asked`
+     (OAS-RUNTIME-018) reads every component; `flow.model-step-not-read`
+     (OAS-RUNTIME-016) reads where a model step stands; `flow.visible-input-not-asked`
      (visible_input_setup_omission) reads the inputs and the start step of the
      root flow. The install roads call the same functions
      (`packages/extensions/check/src/agent-flow.mjs` and
