@@ -407,6 +407,13 @@ export function choiceAnswerRefusal(
   if (text.kind === "none") {
     if (valuePicks !== undefined) return "the picks are not in the text the step receives";
     const retryValue = declaration.retryValue;
+    // The step's own text that asks for the list again is no answer, whatever the
+    // caller marks it as: no files go with it, and it stands alone (cinatra#7570).
+    if (answer.attachments !== undefined && typeof retryValue === "string" && retryValue !== "") {
+      const parsed = parsedJson(answer.resumeText);
+      if (isPlainObject(parsed) && parsed.text === retryValue) return "asking for the list again stands inside another object";
+      if (answer.resumeText === retryValue && answer.attachments?.length) return "asking for the list again takes no files";
+    }
     if (
       typeof retryValue === "string" &&
       retryValue !== "" &&
@@ -414,8 +421,7 @@ export function choiceAnswerRefusal(
       isPlainObject(answer.values) &&
       answer.values[CHOICE_RETRY_ANSWER_KEY] === retryValue
     ) {
-      // A Try again is no answer, so no files go with it (cinatra#7570).
-      return answer.attachments?.length ? "asking for the list again takes no files" : null;
+      return null;
     }
     if (declaration.minSelected < 1) return null;
     return `0 picked, the step asks for at least ${declaration.minSelected}`;

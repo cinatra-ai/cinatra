@@ -454,7 +454,7 @@ describe("requireGivenAnswer with the files beside the answer (cinatra#7570)", (
 
   // The same words and files on both roads: beside each other, and in the one text
   // a screen used to make of them.
-  it("every combination of words and files: only words that read as an empty envelope are judged otherwise, as typed", () => {
+  it("every combination of words and files: only words that read as an envelope are judged otherwise, as typed", () => {
     const decision = {
       type: "object",
       properties: { decision: { type: "string", oneOf: [{ const: "approve", title: "Approve" }, { const: "stop", title: "Stop" }] } },
@@ -475,6 +475,7 @@ describe("requireGivenAnswer with the files beside the answer (cinatra#7570)", (
     };
     const answerDiffers: string[] = [];
     const decisionTaken: string[] = [];
+    const decisionDiffers: string[] = [];
     for (const [name, words] of Object.entries(WORDS)) {
       for (const files of [[], [ATTACHMENT]]) {
         const values = (userResponse: string | undefined) => ({ approved: true, ...(userResponse === undefined ? {} : { userResponse }) });
@@ -482,12 +483,16 @@ describe("requireGivenAnswer with the files beside the answer (cinatra#7570)", (
         const oneText = files.length === 0 ? words : JSON.stringify({ text: given, attachments: files });
         const now = outcome(values(words), files) === "GateAnswerMissingError";
         if (now !== (outcome(values(oneText)) === "GateAnswerMissingError")) answerDiffers.push(`${name}, ${files.length}`);
-        const refused = gateSubmit.declaredDecisionRefusal(decision, given, undefined, files);
-        if (refused === null) decisionTaken.push(`${name}, ${files.length}`);
+        const taken = gateSubmit.declaredDecisionRefusal(decision, given, undefined, files) === null;
+        const takenBefore = gateSubmit.declaredDecisionRefusal(decision, files.length === 0 ? given : oneText!) === null;
+        if (taken) decisionTaken.push(`${name}, ${files.length}`);
+        if (taken !== takenBefore) decisionDiffers.push(`${name}, ${files.length}`);
       }
     }
     expect(answerDiffers).toEqual(["an empty envelope, 0", "an empty envelope with a file, 0"]);
     expect(decisionTaken).toEqual(["a decision, 0", "a decision, 1"]);
+    // Taken before, refused now: the flow gets the object, not the decision in it.
+    expect(decisionDiffers).toEqual(["a decision in an envelope, 0"]);
   });
 
   it("still refuses no words, and reads the envelope of a road that hands no files over", () => {

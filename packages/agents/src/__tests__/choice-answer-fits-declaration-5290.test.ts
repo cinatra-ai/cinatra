@@ -382,6 +382,13 @@ describe("every combination of text, files and picks (cinatra#7570)", () => {
     "two picks in an envelope with a file": JSON.stringify({ text: pick(two), attachments: [FILE] }),
     "picks beside another key in an envelope": JSON.stringify({ text: JSON.stringify({ selected: one, skip: true }) }),
     retry: "read again",
+    "retry in an envelope": JSON.stringify({ text: "read again" }),
+    "retry in an envelope with a file": JSON.stringify({ text: "read again", attachments: [FILE] }),
+  };
+  /** The keys that mark an answer as a Try again, set by the caller or left out. */
+  const MARKS = {
+    marked: (text = "read again") => ({ choiceRetry: text, choiceRetryRecord: text, userResponseFieldName: "choiceRetryRecord" }),
+    unmarked: () => ({}),
   };
   const PICKS = { "no picks": {}, "the one pick": { selected: one }, "the two picks": { selected: two } };
   const FILES = { "no file": [], "a file": [FILE] };
@@ -411,26 +418,33 @@ describe("every combination of text, files and picks (cinatra#7570)", () => {
     for (const [textName, text] of Object.entries(TEXTS)) {
       for (const [picksName, picks] of Object.entries(PICKS)) {
         for (const [filesName, files] of Object.entries(FILES)) {
-          const name = `${textName}, ${picksName}, ${filesName}`;
-          const values = (words: string | undefined) => ({
-            approved: true,
-            ...picks,
-            ...(words === undefined ? {} : { userResponse: words }),
-            ...(textName === "retry" ? { choiceRetry: text, choiceRetryRecord: text, userResponseFieldName: "choiceRetryRecord" } : {}),
-          });
-          const now = await outcome(values(text), files);
-          const before = await outcome(values(oldText(text, files)));
-          if ("sent" in now) {
-            taken.push(name);
-            if (JSON.stringify(now) !== JSON.stringify(before)) differs.push(name);
+          for (const [markName, mark] of Object.entries(MARKS)) {
+            const name = `${textName}, ${picksName}, ${filesName}, ${markName}`;
+            const values = (words: string | undefined) => ({
+              approved: true,
+              ...picks,
+              ...(words === undefined ? {} : { userResponse: words }),
+              ...mark(text),
+            });
+            const now = await outcome(values(text), files);
+            const before = await outcome(values(oldText(text, files)));
+            if ("sent" in now) {
+              taken.push(name);
+              if (JSON.stringify(now) !== JSON.stringify(before)) differs.push(name);
+            }
           }
         }
       }
     }
     expect(differs).toEqual([]);
+    const eachMark = (names: string[]) => names.flatMap((name) => [`${name}, marked`, `${name}, unmarked`]);
     const always = ["one pick, no picks, no file", "one pick, no picks, a file", "one pick, the one pick, no file", "one pick, the one pick, a file"];
     const withoutPick = ["no text", "a note", "an object with a note", "an empty envelope", "no pick"].flatMap((text) => [`${text}, no picks, no file`, `${text}, no picks, a file`]);
-    expect([...taken].sort()).toEqual([...always, "retry, no picks, no file", ...(minSelected === 0 ? withoutPick : [])].sort());
+    const expected =
+      minSelected === 0
+        ? eachMark([...always, ...withoutPick, "retry, no picks, no file"])
+        : [...eachMark(always), "retry, no picks, no file, marked"];
+    expect([...taken].sort()).toEqual(expected.sort());
   });
 });
 
