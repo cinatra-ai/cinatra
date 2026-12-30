@@ -197,7 +197,10 @@ describe("private key blocks", () => {
     ["an indented block", ENCRYPTED.map((line) => `    \t${line}  `)],
     ["a block with blank lines between all its lines", ENCRYPTED.flatMap((line) => [line, "", " "])],
     ["a block in a text of code", [`const key = \`${FIRST}`, ...REST.slice(0, -1), `${LAST}\`;`]],
-    ["a body of 40 signs on two lines", [FIRST, "k7Q2".repeat(5), `${"k7Q2".repeat(4)}ab==`, LAST]],
+    ["a body of 40 signs on two lines", [FIRST, "k7Q2".repeat(5), "k7Q2".repeat(5), LAST]],
+    ["a body that ends with an equals sign", [FIRST, REST[0], "k7Q=", LAST]],
+    ["a body that ends with two equals signs on a line of their own", [FIRST, REST[0], "==", LAST]],
+    ["a PGP key whose body ends with two equals signs before its check sum", [...PGP.slice(0, -2), "k7==", ...PGP.slice(-2)]],
   ])("reports %s, where it begins", async (_what, lines) => {
     for (const end of ["\n", "\r\n", "\r", "\u2028"]) {
       expect(await scan("a.txt", ["made up", ...lines, "made up"].join(end))).toEqual([secret("a.txt", 2)]);
@@ -211,6 +214,14 @@ describe("private key blocks", () => {
     ["a block with dots in place of the body", [FIRST, "...", LAST]],
     ["a block with words in place of the body", [FIRST, "PASTE YOUR KEY HERE", LAST]],
     ["a body of 39 signs", [FIRST, "k7Q2".repeat(5), "k7Q2".repeat(5).slice(1), LAST]],
+    ["a body of 39 signs and an equals sign", [FIRST, "k7Q2".repeat(5), `${"k7Q2".repeat(5).slice(1)}=`, LAST]],
+    ["a body of 40 equals signs", [FIRST, "=".repeat(40), LAST]],
+    ["a body of 20 lines with two equals signs", [FIRST, ...Array(20).fill("=="), LAST]],
+    ["three equals signs at the end of the body", [FIRST, `${REST[0]}===`, LAST]],
+    ["an equals sign within a line of the body", [FIRST, `${REST[0]}=${REST[0]}`, LAST]],
+    ["encoded text behind the end of the body", [FIRST, `${REST[0]}==`, REST[0], LAST]],
+    ["the check sum of a PGP key in another key", [FIRST, REST[0], "=aB3+", LAST]],
+    ["encoded text behind the check sum of a PGP key", PGP.toSpliced(-1, 0, REST[0])],
     ["a body with a line of other text", [FIRST, REST[0], "made up", ...REST.slice(1)]],
     ["a header behind the body", [FIRST, REST[0], "Comment: made up", LAST]],
     ["a block that ends with the words of another type", [...ENCRYPTED.slice(0, -1), LAST]],
@@ -238,6 +249,16 @@ describe("private key blocks", () => {
     for (const path of ["a.txt", "README.md", "src/a.test.ts"]) {
       expect(await scan(path, text)).toEqual([secret(path, 1), secret(path, 2), secret(path, marked.length + 3)]);
     }
+  });
+
+  it("are reported each on its line when the line that ends one begins the next", async () => {
+    const shared = (...blocks) => blocks.reduce((text, block) => [...text.slice(0, -1), `${text.at(-1)}\`, \`${block[0]}`, ...block.slice(1)]);
+    const lines = [1, REST.length + 1, REST.length + ENCRYPTED.length];
+    expect(await scan("a.txt", shared([FIRST, ...REST], ENCRYPTED, PGP).join("\n"))).toEqual(lines.map((line) => secret("a.txt", line)));
+    // The first one ends with the words of another type, so only the ones behind it are blocks.
+    expect(await scan("a.txt", shared([FIRST, ...REST.slice(0, -1), ENCRYPTED.at(-1)], ENCRYPTED, PGP).join("\n"))).toEqual(lines.slice(1).map((line) => secret("a.txt", line)));
+    // The one in the middle holds no body.
+    expect(await scan("a.txt", shared([FIRST, ...REST], [FIRST, LAST], PGP).join("\n"))).toEqual([1, REST.length + 2].map((line) => secret("a.txt", line)));
   });
 
   it("are reported on their line when they are longer than a part of a file, or go over the place where two parts meet", async () => {

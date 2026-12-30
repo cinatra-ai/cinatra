@@ -15,7 +15,9 @@
 //   private key in the PEM form, of any type, or of a PGP private key block; then its header
 //   lines (a name, a colon and a value), its body and the line that begins with the closing
 //   words of the same type. The body has 40 or more signs of encoded text in all, and nothing
-//   else stands on its lines. Blanks around a line and blank lines count for nothing. A key is
+//   else stands on its lines; one or two equals signs can end it, and then the check sum of a
+//   PGP key. The line that ends a block can begin the next one. Blanks around a line and blank
+//   lines count for nothing. A key is
 //   reported in a README and a test file as well, also when it is marked as an example;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
@@ -81,13 +83,25 @@ const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 // The type as RFC 7468 writes it: printable signs, with single blanks or hyphens between them.
 const KEY_BEGINS = /-{5}BEGIN ((?:[!-,.-~]+[ -])*PRIVATE KEY(?: BLOCK)?)-{5}$/;
 const KEY_HEADER = /^[a-z][a-z0-9-]*:/i;
-const ENCODED = /^[a-z0-9+/=]+$/i;
+const ENCODED = /^([a-z0-9+/]*)(={0,2})$/i;
+const PGP_CHECK_SUM = /^=[a-z0-9+/]{4}$/i;
 const SHORTEST_BODY = 40;
 
 /** The place behind the first line end at or behind `from`, else the end of the text. */
 function behindLineEnd(text, from) {
   LINE_END.lastIndex = from;
   return LINE_END.exec(text) ? LINE_END.lastIndex : text.length;
+}
+
+/** Whether a line is one more header or a line of the body of a block. The body is counted. */
+function holds(block, read) {
+  if (block.pgp && PGP_CHECK_SUM.test(read)) return (block.bodyEnds = true);
+  const encoded = ENCODED.exec(read);
+  if (!encoded) return block.body === 0 && KEY_HEADER.test(read);
+  if (block.bodyEnds) return false;
+  block.body += encoded[1].length;
+  block.bodyEnds = encoded[2] !== "";
+  return true;
 }
 
 /** The lines on which the first `most` private key blocks of a text begin. */
@@ -99,15 +113,13 @@ function keyLines(text, most) {
     const next = behindLineEnd(text, at);
     const read = text.slice(at, next).trim();
     at = next;
-    const begins = KEY_BEGINS.exec(read);
-    if (begins) block = { line, ends: `-----END ${begins[1]}-----`, body: 0 };
-    else if (!block || read === "") continue;
-    else if (ENCODED.test(read)) block.body += read.length;
-    else if (block.body === 0 && KEY_HEADER.test(read)) continue;
-    else {
+    if (read === "") continue;
+    if (block && !holds(block, read)) {
       if (block.body >= SHORTEST_BODY && read.startsWith(block.ends)) lines.push(block.line);
       block = null;
     }
+    const begins = KEY_BEGINS.exec(read);
+    if (begins) block = { line, ends: `-----END ${begins[1]}-----`, pgp: begins[1].endsWith(" BLOCK"), body: 0, bodyEnds: false };
   }
   return lines;
 }
