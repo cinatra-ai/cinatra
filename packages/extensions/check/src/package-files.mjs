@@ -42,13 +42,19 @@ function inPackage(rel) {
   return at.startsWith("/package/") ? at.slice("/package/".length) : null;
 }
 
+/** The entries of a file list by path: of a path that stands twice, the last one. */
+export function lastOfEachPath(files) {
+  const byPath = new Map();
+  for (const file of files) byPath.set(file.path, file);
+  return byPath;
+}
+
 /**
  * Each shipped file has a path and bytes, and can have a size. A caller can supply a getter for
  * bytes because the tree reads them only when a rule reads the file.
  */
 export function packageTree(files) {
-  const content = new Map();
-  for (const file of files) content.set(file.path, file);
+  const content = lastOfEachPath(files);
   const folders = new Set([""]);
   for (const path of content.keys()) {
     for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) folders.add(path.slice(0, at));
