@@ -16,8 +16,9 @@
  * The capability ids of the project tools (PROJECT_IDS) also count when they are written out as a string.
  * packages/sdk-extensions declares the contracts and is not read. A declaration of a table of
  * PROJECT_TABLES counts too, as `table <name>`; a further one in the same file as `table <name> #2`
- * (cinatra#8001). So does a drizzle table for tasks (TASK_NAMES with one of
- * TASK_FIELDS), as `task table <name>`, and each place that declares an operation of TASK_OPERATIONS or takes
+ * (cinatra#8001). So does a table for tasks (TASK_NAMES with one of
+ * TASK_FIELDS), as `task table <name>`. Both are read from drizzle and from the `CREATE TABLE` texts of a
+ * file. So does each place that declares an operation of TASK_OPERATIONS or takes
  * one out of an object, as `operation <name>`.
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
@@ -108,7 +109,7 @@ export const PROJECT_NAMES = Object.freeze({
 export const PROJECT_IDS = Object.freeze(["pm-provider", "pm-work-store"]);
 /** The tables core keeps for a connected project tool (cinatra#8001), by their name in the database. */
 export const PROJECT_TABLES = Object.freeze(["agent_run_pm_links", "project_instances", "project_leases", "project_dispatch_attempts"]);
-/** A drizzle table is one for tasks when it has one of TASK_NAMES and one of TASK_FIELDS; `due_date` is read as `dueDate`. */
+/** A table is one for tasks when it has one of TASK_NAMES and one of TASK_FIELDS; `due_date` is read as `dueDate`. */
 export const TASK_NAMES = Object.freeze(["title", "name"]);
 export const TASK_FIELDS = Object.freeze(["dueDate", "dueAt", "dueOn", "deadline", "startDate", "assignee", "assignees", "assigneeId", "assigneeIds", "dependsOn"]);
 /** The operations on tasks of the SDK's contracts for project tools. */
@@ -135,10 +136,18 @@ const isTaskPlace = (name) => /^(task table|operation) /.test(name);
 /** A place that is read from the file's own source, not from an import: the base's source says whether it is new. */
 const isOwnPlace = (name) => name.startsWith("table ") || isTaskPlace(name);
 const tableImports = (declared) => numbered(declared.filter((t) => PROJECT_TABLES.includes(t.name)).map((t) => `table ${t.name}`));
-const camel = (name) => name.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+/** A column's name without its spelling: `due_date`, `dueDate` and `duedate`, as SQL reads an unquoted `dueDate`, are one. */
+const plain = (name) => name.replaceAll("_", "").toLowerCase();
 const stringText = (n) => (n && ts.isStringLiteralLike(n) ? n.text : undefined);
 /** The name a declaration is written with: `a`, `"a"`, `["a"]` or `#a`. `[a]` with a variable is no name. */
 const nameText = (n) => (!n ? undefined : ts.isIdentifier(n) ? n.text : ts.isPrivateIdentifier(n) ? n.text.slice(1) : stringText(ts.isComputedPropertyName(n) ? n.expression : n));
+function parsed(file, text) {
+  const sf = ts.createSourceFile(`/${file}`, text, ts.ScriptTarget.ESNext, true);
+  if (sf.parseDiagnostics?.length) throw new Error(`${file} does not parse (${ts.flattenDiagnosticMessageText(sf.parseDiagnostics[0].messageText, " ")})`);
+  return sf;
+}
+/** The value a `const` of the file is declared with, or undefined. */
+const constValue = (d) => (d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && d.initializer && d.parent.flags & ts.NodeFlags.Const ? ts.skipOuterExpressions(d.initializer) : undefined);
 const DRIZZLE = "drizzle-orm/pg-core";
 /**
  * The tables a file declares through drizzle, `{ name, columns }`: a call of `pgTable`, or of `table` on
@@ -147,8 +156,7 @@ const DRIZZLE = "drizzle-orm/pg-core";
  */
 function tablesOf({ file, text }) {
   if (/\.d\.ts$/.test(file) || !text.includes(DRIZZLE)) return [];
-  const sf = ts.createSourceFile(`/${file}`, text, ts.ScriptTarget.ESNext, true);
-  if (sf.parseDiagnostics?.length) throw new Error(`${file} does not parse (${ts.flattenDiagnosticMessageText(sf.parseDiagnostics[0].messageText, " ")})`);
+  const sf = parsed(file, text);
   const declarationOf = declarationReader(ts, sf);
   const isImported = (n, name) => {
     const d = ts.isIdentifier(n) ? declarationOf(n) : undefined;
@@ -159,19 +167,92 @@ function tablesOf({ file, text }) {
     return Boolean(call && ts.isCallExpression(call)) && isImported(call.expression, "pgSchema");
   };
   const isSchema = (n) => {
-    const d = ts.isIdentifier(n) ? declarationOf(n) : undefined;
-    return isSchemaCall(n) || Boolean(d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && d.parent.flags & ts.NodeFlags.Const && isSchemaCall(d.initializer));
+    return isSchemaCall(n) || (ts.isIdentifier(n) && isSchemaCall(constValue(declarationOf(n))));
   };
   const tables = [];
   walk(sf, (n) => {
     const name = ts.isCallExpression(n) && n.arguments.length ? stringText(ts.skipOuterExpressions(n.arguments[0])) : undefined;
     if (name === undefined) return;
     const to = n.expression;
-    if (isImported(to, "pgTable") || (ts.isPropertyAccessExpression(to) && to.name.text === "table" && isSchema(to.expression))) tables.push({ name, columns: n.arguments[1] });
+    if (isImported(to, "pgTable") || (ts.isPropertyAccessExpression(to) && to.name.text === "table" && isSchema(to.expression))) tables.push({ name, columns: columnNames(n.arguments[1]) });
   });
   return tables;
 }
-const forTasks = (names) => TASK_NAMES.some((n) => names.includes(n)) && TASK_FIELDS.some((n) => names.includes(n));
+// A value put into a template stands in the SQL text as one character of its own, which is read as part of a name.
+const HOLE = 0xf0000;
+/** The words of an SQL text: a comment to the end of the line, the start of a block comment, a text in quotes, a name in quotes, a name, or any other character. */
+const SQL_WORDS = /--[^\n]*|\/\*|\be'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"((?:[^"]|"")*)"|([\p{L}_\u{F0000}-\u{FFFFD}][\p{L}\d_$\u{F0000}-\u{FFFFD}]*)|\S/giu;
+/** Where the block comment that starts at `at` ends. In PostgreSQL one block comment can hold another. */
+function blockCommentEnd(sql, at) {
+  const edge = /\/\*|\*\//g;
+  edge.lastIndex = at;
+  let depth = 0;
+  for (let m; (m = edge.exec(sql)); ) {
+    depth += m[0] === "/*" ? 1 : -1;
+    if (depth === 0) return edge.lastIndex;
+  }
+  return sql.length;
+}
+/** The tables an SQL text makes, `{ name, columns }`: each `CREATE TABLE <name> (...)`, with the first name of each part in the brackets. */
+function sqlTables(sql) {
+  const words = [];
+  const next = new RegExp(SQL_WORDS);
+  for (let m; (m = next.exec(sql)); ) {
+    const [all, quoted, bare] = m;
+    if (all === "/*") next.lastIndex = blockCommentEnd(sql, m.index);
+    else if (quoted !== undefined) words.push({ name: quoted.replaceAll('""', '"') });
+    else if (bare !== undefined) words.push({ name: bare.toLowerCase(), key: bare.toLowerCase() }); // an unquoted name has no capitals
+    else if (all.length === 1) words.push({ mark: all }); // a comment and a text in quotes are left out
+  }
+  const tables = [];
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].key !== "create") continue;
+    let at = i + 1;
+    while (["global", "local", "temp", "temporary", "unlogged"].includes(words[at]?.key)) at++;
+    if (words[at++]?.key !== "table") continue;
+    if (["if", "not", "exists"].every((key, k) => words[at + k]?.key === key)) at += 3;
+    while (words[at + 1]?.mark === ".") at += 2; // the schema
+    const name = words[at]?.name;
+    if (name === undefined || words[at + 1]?.mark !== "(") continue;
+    const columns = [];
+    let depth = 0;
+    for (at += 1; at < words.length; at++) {
+      const { mark } = words[at];
+      if (mark === "(") depth++;
+      if (mark === ")" && --depth === 0) break;
+      if (depth === 1 && (mark === "(" || mark === ",") && words[at + 1]?.name) columns.push(words[at + 1].name);
+    }
+    tables.push({ name, columns });
+  }
+  return tables;
+}
+/**
+ * The tables a file makes by SQL text, `{ name, columns }`: each text and each template that holds a
+ * `CREATE TABLE`. A `const` of the file with a written-out text that is put into a template is read as that
+ * text; any other value stands as `${...}`, as the file writes it.
+ */
+function textTablesOf({ file, text }) {
+  if (/\.d\.ts$/.test(file) || !/create/i.test(text) || !/table/i.test(text)) return [];
+  const sf = parsed(file, text);
+  let declarationOf;
+  const tables = [];
+  walk(sf, (n) => {
+    const whole = stringText(n);
+    if (whole === undefined && !ts.isTemplateExpression(n)) return;
+    const parts = whole === undefined ? n.templateSpans : [];
+    const written = whole ?? n.head.text + parts.map((p) => p.literal.text).join(" ");
+    if (!/create/i.test(written) || !/table/i.test(written)) return;
+    const put = (value, i) => {
+      const held = ts.isIdentifier(value) ? stringText(constValue((declarationOf ??= declarationReader(ts, sf))(value))) : undefined;
+      return held ?? String.fromCodePoint(HOLE + i);
+    };
+    const sql = whole ?? n.head.text + parts.map((p, i) => put(p.expression, i) + p.literal.text).join("");
+    const shown = (name) => name.replace(/[\u{F0000}-\u{FFFFD}]/gu, (c) => `\${${parts[c.codePointAt(0) - HOLE].expression.getText(sf)}}`);
+    tables.push(...sqlTables(sql).map((t) => ({ ...t, name: shown(t.name) })));
+  });
+  return tables;
+}
+const forTasks = (columns) => [TASK_NAMES, TASK_FIELDS].every((names) => names.some((n) => columns.some((c) => plain(c) === plain(n))));
 /** The columns of a drizzle table: each key, and the database name its column is given (`text("due_date")`). */
 function columnNames(columns) {
   let body = columns;
@@ -181,7 +262,7 @@ function columnNames(columns) {
   return body.properties.flatMap((p) => {
     let call = p.initializer; // `text("a").notNull()`: the innermost call makes the column
     while (call && ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && ts.isCallExpression(call.expression.expression)) call = call.expression.expression;
-    return [nameText(p.name), call && ts.isCallExpression(call) ? stringText(call.arguments[0]) : undefined].filter(Boolean).map(camel);
+    return [nameText(p.name), call && ts.isCallExpression(call) ? stringText(call.arguments[0]) : undefined].filter(Boolean);
   });
 }
 const DECLARES = [ts.isFunctionDeclaration, ts.isFunctionExpression, ts.isMethodDeclaration, ts.isMethodSignature, ts.isPropertyDeclaration, ts.isPropertySignature, ts.isPropertyAssignment, ts.isShorthandPropertyAssignment, ts.isGetAccessorDeclaration, ts.isSetAccessorDeclaration, ts.isPropertyAccessExpression];
@@ -194,7 +275,7 @@ function operationAt(n) {
 }
 /** What a file has of its own for the tasks of a project tool: `task table <name>`, `operation <name>` (cinatra#8001). */
 function taskPlaces({ file, text }, tables) {
-  const places = tables.filter((t) => forTasks(columnNames(t.columns))).map((t) => `task table ${t.name}`);
+  const places = tables.filter((t) => forTasks(t.columns)).map((t) => `task table ${t.name}`);
   walk(ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true), (n) => {
     const operation = operationAt(n);
     if (operation) places.push(`operation ${operation}`);
@@ -203,7 +284,7 @@ function taskPlaces({ file, text }, tables) {
 }
 /** Every place of a file's own source that counts: its tables of a project tool, then what it has for tasks. */
 function ownPlaces(source) {
-  const tables = tablesOf(source);
+  const tables = [...tablesOf(source), ...textTablesOf(source)];
   return [...tableImports(tables), ...taskPlaces(source, tables)];
 }
 const NAMED = { ...CONTRACTS, ...PROJECT_NAMES, ...WRITERS };

@@ -563,9 +563,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (OAS-RUNTIME-018) reads every component; `flow.model-step-not-read`
      (OAS-RUNTIME-016) reads where a model step stands; `flow.visible-input-not-asked`
      (visible_input_setup_omission) reads the inputs and the start step of the
-     root flow. The install roads call the same functions
-     (`packages/extensions/check/src/agent-flow.mjs` and
-     `agent-flow-inputs.mjs`) and refuse.
+     root flow; `flow.review-targets-not-supplied` (OAS-RUNTIME-013, its review
+     step part) reads the steps marked for artifact review. The install roads call
+     the same functions (`packages/extensions/check/src/agent-flow.mjs`,
+     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1326,13 +1327,15 @@ as `@cinatra-ai/host:objects-integration`.
 - *What passes.* `registerObjectType` and `registerSyncAdapter`; a `saveObject`
   on `this` or `super`; and a call whose request is an object literal, in place
   or a `const` of the same file that gets none later, without `typeHint` (the connector's own client
-  has a method of that name).
+  has a method of that name). A `const` gets one later by an assignment to `typeHint` of that same
+  declaration, by its name or in brackets as a written-out text, or by `Object.assign` on it. A read
+  of the property does not count, and neither does a write to another value of the same name.
 - *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
   per file and only shrinks. Its one entry is the CRM connector's pointer write:
   the type, external id and name of an outside system's record, not authored
   content.
-- *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; and an application MCP tool a
+- *What it does not read.* A method name put together at run time; a `typeHint`
+  written through a second name of the request or by `Object.defineProperty`; a write in another package the connector depends on; and an application MCP tool a
   connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
@@ -1693,7 +1696,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
-| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, or from `src/components/ui/` of an agent, a skill or a workflow, no file standing in the exact folder | `manifest.file-name-case` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -2613,10 +2616,16 @@ may only shrink.
     and no template is parsed. An agent that changes one of them is named (see
     below); its new step is added to that file when it gives the address of the
     approved item.
-- **What is a finding.** Such a row. The agent removes it.
-- **Named and not judged.** A text or list row that takes `text` or `contents`
-  straight from a content read in another form is listed on the run as "not read
-  in this stage" and does not fail: an address from an extract step with another
+- **What is a finding.** Such a row. The agent removes it. Only an edge from the
+  read to the row proves it.
+- **Named and not judged.** Two kinds of a text or list row are listed on the run as
+  "not read in this stage" and do not fail. First, a row that `text` or `contents`
+  of any content read can reach through steps in between, one or more, of any kind:
+  a template, an extract step, a model, a tool, a sub-flow, also one that takes
+  something else beside the text. What such a step makes of the text is not read. A
+  publishing step, a question to a person and another content read end the way: they
+  give what was done, the person's answer and the item they read. Second, a row that
+  takes `text` or `contents` straight from a content read in another form: an address from an extract step with another
   query or another template, also one that differs in a space, or from another step
   or a start value; an answer that takes another way into the extract step; an
   `artifactId` that is more than one placeholder or is written
@@ -2629,9 +2638,9 @@ may only shrink.
   part, or whose `data` is a text that is no JSON object with these marks in it, for
   example one with `{% if %}`, one with a `}}` inside an expression, or one that is
   a single placeholder: it is no content read here, its row is not named, and
-  a recorded item of it counts as gone. A text that passes another step on its way to the
-  row. A step that is written into the list `nodes` itself, where the product's
-  own walk does not go. A text the agent files as an item in the same run, and
+  a recorded item of it counts as gone. A step that is written into the list `nodes` itself, where the product's
+  own walk does not go. A text the agent files as an item in the same run and
+  shows from that item, when no edge leads from the text to the row, and
   the record of an
   item (`artifacts_get`). A flow without a list of data edges, though the run
   connects it by equal names. Rows of kind artifacts, and agents without a review
@@ -2759,7 +2768,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 | `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
-| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, a name moved from `leaving` to `stays`, or a new use under `uses` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
+| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, a name moved from `leaving` to `stays`, a new use under `uses`, or a new import under `importers` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
 
 The rules the helper holds for every gate:
 

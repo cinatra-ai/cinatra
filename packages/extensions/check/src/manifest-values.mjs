@@ -7,7 +7,8 @@
 // `cinatra/config.json`. `agentDependencies` and `migrations` of an artifact are not
 // judged here: it may have no such key at all (manifest.artifact-extraneous-keys).
 
-import { MANIFEST_VALUE_RULES as RULES, SCOPED_PACKAGE_NAME_RE, dependenciesFindings } from "./conformance-rules.mjs";
+import { MANIFEST_VALUE_RULES as RULES, dependenciesFindings } from "./conformance-rules.mjs";
+import { SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 
 const CONFIG = "cinatra/config.json";
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);

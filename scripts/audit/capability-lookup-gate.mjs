@@ -35,7 +35,7 @@ function product(file) {
 }
 
 // Core alone serves src/app: a route file there is product code whatever its folder is called (cinatra#5363).
-function coreProduct(file) {
+export function coreProduct(file) {
   if (designFixture(file)) return false;
   const entry = appEntryReading(file);
   return entry ? entry === "read" : product(file);

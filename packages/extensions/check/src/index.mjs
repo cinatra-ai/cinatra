@@ -55,6 +55,8 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * A list whose package.json is spelled with other capitals is answered with
  * that finding alone (and those about the list).
  *
+ * Both of these answers carry `endedEarly: true`: no rule about the package ran.
+ *
  * A list the rules cannot read (no package.json, a code file that does not
  * parse) is a thrown ScannerError, never an empty result.
  */
@@ -63,11 +65,11 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
   // The inner `Buffer.from` of an ArrayBuffer shares its memory; the outer one copies.
   const data = files.map((file) => ({ path: file.path, bytes: Buffer.from(Buffer.from(file.bytes)) }));
   const listed = fileListFindings(data.map(({ path, bytes }) => ({ path, size: bytes.length })));
-  if (listed.some((finding) => finding.rule === "files.unsafe-path")) return { findings: listed };
+  if (listed.some((finding) => finding.rule === "files.unsafe-path")) return { findings: listed, endedEarly: true };
   const tree = packageTree(data);
   if (!tree.isFile("package.json")) {
     const misnamed = fileNameCaseFindings({}, tree.paths).filter((finding) => finding.item === "package.json");
-    if (misnamed.length > 0) return { findings: [...listed, ...misnamed] };
+    if (misnamed.length > 0) return { findings: [...listed, ...misnamed], endedEarly: true };
     throw new ScannerError("the file list holds no package.json");
   }
   let pkg;

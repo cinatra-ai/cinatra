@@ -37,10 +37,13 @@ import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/
  * Dispatch ONE extension primitive at the EXACT identity that was authorized,
  * refusing rather than crossing versions. Returns the same MCP envelope the
  * captured wrapper returns, so the caller's result handling is unchanged.
+ * `beforeHandler` is asked right before the handler runs, after the last wait: it
+ * throws when the call may not start any more (cinatra#6470).
  */
 export async function dispatchAuthorizedExtensionPrimitive(
   target: PrimitiveDispatchTarget,
   input: unknown,
+  beforeHandler?: () => void,
 ): Promise<unknown> {
   // cinatra#3745: WHAT IS AUTHORIZED IS WHAT RUNS. The target carries the
   // registration object whose declaration was planned (and, for an extension,
@@ -69,6 +72,7 @@ export async function dispatchAuthorizedExtensionPrimitive(
         name: registration.name,
         version: target.version,
         registration: registration as RetainedVersionKeyedMcpTool,
+        beforeHandler,
       },
       input,
     );
@@ -100,7 +104,7 @@ export async function dispatchAuthorizedExtensionPrimitive(
         "across versions",
     );
   }
-  const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool }, input);
+  const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool, beforeHandler }, input);
   return wrapExtensionToolResult(raw);
 }
 

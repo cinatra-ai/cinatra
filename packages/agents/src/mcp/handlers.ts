@@ -2355,7 +2355,11 @@ async function handleAgentBuilderImport(
   const { zipBase64, name } = request.input;
   if (!zipBase64 || typeof zipBase64 !== "string") return { error: "zipBase64 is required." };
 
+  // What the common check finds is told and refuses nothing (cinatra#7018).
+  let check: import("../import-check").ImportCheck | undefined;
   try {
+    const { checkImportedArchive } = await import("../import-check");
+    check = await checkImportedArchive(zipBase64);
     // Delegate to importAgentTemplate with redirect: false (MCP handlers must not trigger Next.js redirects) and requireRuntimeMount: false
     // (cinatra#3493: this primitive RESTORES a draft and neither registers nor publishes anything, so it keeps its previous contract on an
     // instance with no agent runtime configured, while the screen’s supplied-install road requires the mount). The upsert-by-packageName path is handled inside importAgentTemplate.
@@ -2366,10 +2370,11 @@ async function handleAgentBuilderImport(
       templateId: result.templateId,
       upserted: result.upserted,
       detailPath: `/agents/builder/${result.templateId}`,
+      check,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { error: `Import failed: ${message}` };
+    return { error: `Import failed: ${message}`, ...(check && { check }) };
   }
 }
 

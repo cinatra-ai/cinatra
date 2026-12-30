@@ -111,8 +111,8 @@ import {
   checkManifest,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
-import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
 import { manifestValueFindings } from "../../packages/extensions/check/src/manifest-values.mjs";
+import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it

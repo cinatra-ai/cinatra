@@ -41,16 +41,23 @@ workspace packages.
   capability ids of the project tools, wherever it stands in the code. A comment is not read. The list
   holds the id in its quotes, and only under `recorded`.
 
-- **Tables of a project tool** (`PROJECT_TABLES`): a table declared through drizzle with the database name
-  `agent_run_pm_links`, `project_instances`, `project_leases` or `project_dispatch_attempts`: a call of
+- **Tables of a project tool** (`PROJECT_TABLES`): a table with the database name
+  `agent_run_pm_links`, `project_instances`, `project_leases` or `project_dispatch_attempts`, declared
+  through drizzle or made by SQL text (see below). Through drizzle: a call of
   `pgTable`, or of `table` on `pgSchema(...)` or on a `const` that holds it. What these names stand for is
   read in the scope of the call (`tablesOf`), so the same name elsewhere in the file changes
   nothing. The list holds it as `table <name>`, only under `recorded`. Each
   declaration counts: a further one of the same name in a file is `table <name> #2`.
-- **A table for tasks** (`TASK_NAMES`, `TASK_FIELDS`): a table declared through drizzle that has `title` or
+- **A table for tasks** (`TASK_NAMES`, `TASK_FIELDS`): a table declared through drizzle or made by SQL text that has `title` or
   `name` together with one of the planning fields `dueDate`, `dueAt`, `dueOn`, `deadline`, `startDate`,
   `assignee`, `assignees`, `assigneeId`, `assigneeIds`, `dependsOn`. `due_date` is read as `dueDate`. The
   keys of its columns and their database names are read. The list holds it as `task table <name>`.
+- **SQL text** (`textTablesOf`): each text and each template of a file that holds
+  `CREATE TABLE <name> (...)`, in any place of the text, also with `TEMP` or `UNLOGGED`, `IF NOT EXISTS`, a schema,
+  and names with or without quotes. The columns are the first name of each part between the brackets. A
+  comment in the SQL, also one that holds another comment, and a text in single quotes are left out. A `const` of the file with a written-out text that is
+  put into a template is read as that text. Any other value put in stands as the file writes it, so such a table for
+  tasks is named `task table ${...}`. `ALTER TABLE`, an index and a query make no table.
 - **An operation on tasks** (`TASK_OPERATIONS`): `createWorkItem`, `updateWorkItem`, `closeWorkItem`,
   `getWorkItem`, `getWorkItemByKey`, `listWorkItems`, `upsertTriggerTask`, `readTriggerTask` and
   `deleteTriggerTask`, the operations of the SDK's contracts for project tools. Each place counts that
@@ -140,6 +147,10 @@ Each row is one test with the same number.
 | 28 | a table whose schema, `pgTable` or `pgSchema` has a namesake elsewhere in the file | fails |
 | 29 | a call of a parameter that has the name of the schema or of `pgTable` | passes |
 | 30 | a file with a table that does not parse | fails |
+| 31 | core makes one of the four tables, or a table for tasks, by SQL text | fails |
+| 32 | each written form of such a text | fails |
+| 33 | other tables made by SQL text, other statements on those tables, a comment, a message | passes |
+| 34 | such a table under `recorded` / under `allowed`, beside the same table through drizzle in one file; against the base branch as many places as its source holds, or fewer / one more | passes / fails; passes / fails |
 
 ## Next stage
 
@@ -147,7 +158,12 @@ Each row is one test with the same number.
   not read as a name: the module counts as taken as a whole.
 - A name taken beside a rest element from a file in between (`const { a, ...rest } = await import("...")`,
   also with `require`) is not seen.
-- A table made by `CREATE TABLE` text is not read, neither by its name nor by its columns.
+- In SQL text these are not read: a table made by `CREATE TABLE ... AS`, `PARTITION OF` or `OF`, a column that
+  `ALTER TABLE` adds, a statement that is itself a text in SQL (`EXECUTE '...'`), and a text that is put together with
+  `+` or `join`. A name from another file or from a call (`${quoteIdent(NAME)}`) is not known, so one of the four tables written that way is
+  not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
+- In SQL text a literal between dollar signs is read like the body of a `DO` block, so a statement in such a
+  literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
 - A type, an interface or a class for tasks is not read. Whether a member is a field is a question of its
   type, which can stand in another file, so the base branch and the change have to be read with the same
   program.
@@ -165,8 +181,7 @@ Each row is one test with the same number.
 - Columns that a table takes from another object, or that an arrow function returns from more than one place,
   and the migration files are not read for these fields. A table whose name is not written out in the
   declaration, or whose schema is a parameter or comes from another file, is not seen. Neither is one of a `drizzle-orm/pg-core` taken as a
-  whole (`import * as pg`), one whose schema is held by a `let` or by a second name, nor SQL text built
-  from parts.
+  whole (`import * as pg`), one whose schema is held by a `let` or by a second name.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole
   (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
   `export * from`). A name taken from it is.

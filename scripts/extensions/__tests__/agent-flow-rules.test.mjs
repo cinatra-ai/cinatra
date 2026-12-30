@@ -17,7 +17,8 @@ const PLACEHOLDER = "flow.environment-placeholder";
 const CATCH = "flow.catch-node-or-reserved-name";
 const MODEL = "flow.model-step-not-read";
 const INPUT = "flow.visible-input-not-asked";
-const CODES = { "visible_input_setup_omission": INPUT, "OAS-RUNTIME-016": MODEL, "OAS-RUNTIME-017": PLACEHOLDER, "OAS-RUNTIME-018": CATCH };
+const REVIEW = "flow.review-targets-not-supplied";
+const CODES = { "visible_input_setup_omission": INPUT, "OAS-RUNTIME-013": REVIEW, "OAS-RUNTIME-016": MODEL, "OAS-RUNTIME-017": PLACEHOLDER, "OAS-RUNTIME-018": CATCH };
 
 const step = (more = {}) => ({ component_type: "ApiNode", id: "call", name: "call", url: "{{CINATRA_BASE_URL}}/api/example", http_method: "POST", data: { note: "{{ topic }}" }, inputs: [], outputs: [], ...more });
 const flow = (components = {}, more = {}) => ({
@@ -51,6 +52,15 @@ const withAgent = (tools, components = {}) =>
 const asking = (inputs, cinatra, more = {}) => flow({ start: { component_type: "StartNode", id: "start", name: "start", inputs, metadata: { cinatra } }, ...more }, { inputs });
 const input = (title, more = {}) => ({ title, type: "string", ...more });
 const place = (title) => `inputs[] "${title}" (Flow "made-up-agent")`;
+
+const TARGETS = { title: "reviewTargets", type: "string" };
+/** A step marked as the review of `reviewTargets`. */
+const review = (cinatra = {}, more = {}) => ({ component_type: "InputMessageNode", id: "check", name: "check", inputs: [TARGETS], outputs: [], metadata: { cinatra: { artifactReview: { targetsInput: "reviewTargets" }, ...cinatra } }, ...more });
+const SURFACES = { surfaceGateInputs: true };
+/** The flow with this component as its step `check`; `start` holds the inputs of the start step. */
+const reviewing = (node, { inputs = [], start = inputs, components = {} } = {}) =>
+  flow({ start: { component_type: "StartNode", id: "start", name: "start", inputs: start }, check: node, ...components }, { inputs, nodes: [{ $component_ref: "start" }, { $component_ref: "check" }, { $component_ref: "end" }] });
+const FILLED = { ...TARGETS, default: "" };
 
 const roots = [];
 afterEach(() => {
@@ -102,6 +112,15 @@ const CASES = [
   ["an input of a flow whose start step is written in place", flow({ start: { component_type: "StartNode", id: "start", name: "start", inputs: [] } }, { inputs: [input("brief")], start_node: { component_type: "StartNode", metadata: { cinatra: { required: ["brief"] } } } }), [[INPUT, place("brief")]]],
   ["an input of a flow whose start step names no component", flow({}, { inputs: [input("brief")], start_node: { $component_ref: "constructor" } }), [[INPUT, place("brief")]]],
   ["an input of a flow with a name that is no text", flow({}, { inputs: [input("brief")], id: 1, name: { toString: 1 } }), [[INPUT, 'inputs[] "brief" (Flow "<unknown>")']]],
+  ["a review step that does not surface its targets", reviewing(review()), [[REVIEW, `${REFS}.check`]]],
+  ["a review step that surfaces its inputs and does not declare its targets", reviewing(review(SURFACES, { inputs: [input("other")] })), [[REVIEW, `${REFS}.check`]]],
+  ["a review step that sets the surfacing to a text", reviewing(review({ surfaceGateInputs: "true" })), [[REVIEW, `${REFS}.check`]]],
+  ["a review step whose targets are an input of the flow only", reviewing(review(), { inputs: [FILLED], start: [] }), [[REVIEW, `${REFS}.check`]]],
+  ["a review step whose targets are an input of the start step only", reviewing(review(), { start: [FILLED] }), [[REVIEW, `${REFS}.check`]]],
+  ["a review mark on a step of another kind", reviewing(review(SURFACES, { component_type: "AgentNode" })), [[REVIEW, `${REFS}.check`]]],
+  ["a review step that the flow does not list", flow({ check: review(SURFACES) }), [[REVIEW, `${REFS}.check`]]],
+  ["a review step of a flow inside the flow", flow({ inner: { component_type: "FlowNode", id: "inner", subflow: { ...reviewing(review(SURFACES)), id: "sub" } } }), [[REVIEW, `${REFS}.inner.subflow.$referenced_components.check`]]],
+  ["a review step beside a visible input and a model step in place", { ...asking([input("brief")], {}, { check: review(), side: { component_type: "FlowNode", id: "side", subflow: { component_type: "Flow", id: "sub", nodes: [model()] } } }), nodes: [{ $component_ref: "check" }, { $component_ref: "side" }] }, [[INPUT, place("brief")], [REVIEW, `${REFS}.check`], [MODEL, `${REFS}.side.subflow.nodes[0]`]]],
   ["all three rules", asking([input("brief")], {}, { call: step({ id: "cinatra_optional_call", url: "{{INTERNAL_URL}}" }) }), [[INPUT, place("brief")], [PLACEHOLDER, undefined], [CATCH, "$.$referenced_components.call"]]],
   ["both rules", flow({ call: step({ id: "cinatra_optional_call", url: "{{INTERNAL_URL}}" }) }), [[PLACEHOLDER, undefined], [CATCH, "$.$referenced_components.call"]]],
 ];
@@ -116,6 +135,17 @@ const READ_OR_NO_STEP = [
   ["a model step among the tools of an agent that no step refers to", flow({ unused: { component_type: "Agent", id: "unused", tools: [model()] } })],
   ["an object in a payload that looks like a model step", flow({ call: step({ data: { nodes: [model()] } }) })],
   ["a step in place that calls another address", flow({}, { nodes: [step({ url: "/api/llm-bridge/status" })] })],
+];
+
+/** Flows whose review step gets its targets, and objects that are no review step. */
+const SUPPLIED_OR_NO_REVIEW = [
+  ["a review step that surfaces the targets it declares", reviewing(review(SURFACES))],
+  ["a review step whose targets are a start input", reviewing(review(), { inputs: [FILLED] })],
+  ["a review step whose targets are a start input that the step does not declare", reviewing(review({}, { inputs: [] }), { inputs: [FILLED] })],
+  ["a review step whose start step has another name", { ...reviewing(review(), { inputs: [FILLED], start: [], components: { begin: { component_type: "StartNode", id: "begin", name: "begin", inputs: [FILLED] } } }), start_node: { $component_ref: "begin" } }],
+  ["an input step without a review mark", reviewing(review({ artifactReview: undefined }))],
+  ["a review mark with an empty name", reviewing(review({ artifactReview: { targetsInput: "" } }))],
+  ["an object in a payload that looks like a review step", flow({ call: step({ data: { check: review() } }) })],
 ];
 
 describe("what an installation refuses in a flow is a warning of the check", () => {
@@ -155,7 +185,7 @@ describe("what an installation refuses in a flow is a warning of the check", () 
     ["a sound flow with the base URL and a template input", pack(flow())],
     ["an object in a payload that looks like a catch node", pack(flow({ call: step({ data: { component_type: "CatchExceptionNode", id: "cinatra_optional_x" } }) }))],
     ["the reserved word later in a name", pack(flow({ call: step({ id: "my_cinatra_optional_x" }) }))],
-    ...READ_OR_NO_STEP.map(([name, oas]) => [name, pack(oas)]),
+    ...[...READ_OR_NO_STEP, ...SUPPLIED_OR_NO_REVIEW].map(([name, oas]) => [name, pack(oas)]),
     ["inputs that are asked for, hidden, filled in by the platform or have a default", pack(asking([input("a"), input("b"), input("cinatra_run_id"), input("agent_run_id"), input("c", { default: "" }), input("d", { default: null })], { required: ["a"], hidden: ["b"] }))],
     ["a visible input of a flow inside the flow", pack(flow({ inner: { component_type: "FlowNode", id: "inner", subflow: asking([input("brief")], {}) } }))],
     ["a package of another kind", pack(flow({ call: step({ url: "{{INTERNAL_URL}}" }) }), { kind: "skill" })],
@@ -167,14 +197,13 @@ describe("what an installation refuses in a flow is a warning of the check", () 
     expect(fromGate(files)).toEqual([]);
   });
 
-  it.each(READ_OR_NO_STEP)("the installation is silent too for %s", (_, oas) => {
+  it.each([...READ_OR_NO_STEP, ...SUPPLIED_OR_NO_REVIEW])("the installation is silent too for %s", (_, oas) => {
     expect(scanOasForInstallFindings(oas).filter((f) => f.code in CODES)).toEqual([]);
   });
 
   it("says what the run does with the step, and whose declaration would answer when another step carries its id", () => {
     const detail = (oas) => fromList(pack(oas)).map((f) => f.detail).join("\n");
     const inPlace = { nodes: [{ $component_ref: "call" }, model()] };
-    // red-first-expect: expected '' to contain
     expect(detail(flow({}, inPlace))).toContain("Its calls are refused at run time (step_tool_step_unknown).");
     expect(detail(flow({ call: model() }, inPlace))).toContain(`Its id is also carried by the step at ${REFS}.call`);
   });
