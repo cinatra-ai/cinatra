@@ -5,6 +5,7 @@ import {
   resolveExtensionPackageForLifecycle,
 } from "../utils";
 import { assertPackageVisible } from "../package-visibility";
+import { readNotInstalledDependencies, type NotInstalledDependencies } from "../not-installed-dependencies";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { getEffectiveViewerScope } from "@/lib/marketplace-credentials";
@@ -128,7 +129,7 @@ function surfaceContractViolation(
  * (NOT a key on the handlers object) so it never surfaces as an MCP tool.
  */
 type ExtensionsInstallResult =
-  | { success: true; packageName: string; packageVersion: string }
+  | ({ success: true; packageName: string; packageVersion: string } & NotInstalledDependencies)
   | {
       success: false;
       requiresRebuild: true;
@@ -201,6 +202,7 @@ async function extensionsInstallBody(
     success: true,
     packageName: input.packageName,
     packageVersion: dispatchVersion,
+    ...(await readNotInstalledDependencies(input.packageName, actor.orgId ?? null)),
   };
 }
 

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const seams = vi.hoisted(() => ({
   authorize: vi.fn(),
   install: vi.fn(),
+  notInstalled: vi.fn(),
   /** Installs begun so far, and that number when the handlers were registered. */
   installsBegun: 0,
   installsBegunBeforeRegistration: null as number | null,
@@ -18,6 +19,7 @@ vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => {
   seams.installsBegunBeforeRegistration = seams.installsBegun;
   return {};
 });
+vi.mock("@cinatra-ai/extensions/not-installed-dependencies", () => ({ readNotInstalledDependencies: seams.notInstalled }));
 vi.mock("@/lib/extension-install-batch", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   installExtensionWithDependencies: (input: unknown) => {
@@ -128,6 +130,7 @@ beforeEach(() => {
     actor: { userId: "admin-1", isPlatformAdmin: true, orgRole: "org_owner", organizationId: "org-1", via: "bearer" },
   });
   seams.install.mockReset().mockResolvedValue(RESULT);
+  seams.notInstalled.mockReset().mockResolvedValue({ notInstalledDependencies: [] });
 });
 
 afterEach(() => {
@@ -237,7 +240,18 @@ describe("the install", () => {
       updated: [],
       installedSideBySide: [],
       alreadyInstalled: ["@example-org/skill"],
+      notInstalledDependencies: [],
     });
+  });
+
+  it("names the optional and peer dependencies that were not installed", async () => {
+    const notInstalledDependencies = [
+      { packageName: "@example-org/wish", kind: "skill", edgeType: "runtime", requirement: "optional", version: "^1.0.0" },
+    ];
+    seams.notInstalled.mockResolvedValue({ notInstalledDependencies });
+    const res = await POST(post(INPUT));
+    expect((await res.json()).notInstalledDependencies).toEqual(notInstalledDependencies);
+    expect(seams.notInstalled.mock.calls).toEqual([[PACKAGE, "org-1"]]);
   });
 
   it("names no user and no organization for the local operator, who has none", async () => {

@@ -25,6 +25,7 @@
     { "alias": "@cinatra-ai/extensions/dependency-closure", "target": "./packages/extensions/src/dependency-closure.ts" },
     { "alias": "@cinatra-ai/extensions/removal-failure", "target": "./packages/extensions/src/removal-failure.ts" },
     { "alias": "@cinatra-ai/extensions/manifest-dependencies", "target": "./packages/extensions/src/manifest-dependencies.ts" },
+    { "alias": "@cinatra-ai/extensions/not-installed-dependencies", "target": "./packages/extensions/src/not-installed-dependencies.ts" },
     { "alias": "@cinatra-ai/extensions/cross-kind-dep-graph", "target": "./packages/extensions/src/cross-kind-dep-graph.ts" },
     { "alias": "@cinatra-ai/extensions/system-extension-inventory", "target": "./packages/extensions/src/system-extension-inventory.ts" },
     { "alias": "@cinatra-ai/extensions/protected-extension", "target": "./packages/extensions/src/protected-extension.ts" },

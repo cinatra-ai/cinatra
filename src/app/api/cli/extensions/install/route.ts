@@ -150,6 +150,7 @@ export async function POST(request: Request): Promise<Response> {
       allowedRootKinds: ["agent"],
       accessTargets: "require",
     });
+    const { readNotInstalledDependencies } = await import("@cinatra-ai/extensions/not-installed-dependencies");
     return answer(200, {
       packageName: result.rootPackage,
       version: result.rootVersion,
@@ -158,6 +159,7 @@ export async function POST(request: Request): Promise<Response> {
       installedSideBySide: result.installedSideBySide,
       alreadyInstalled: result.alreadyInstalled,
       ...(result.warnings ? { warnings: result.warnings } : {}),
+      ...(await readNotInstalledDependencies(result.rootPackage, guard.actor.organizationId ?? null)),
     });
   } catch (error) {
     console.error("[cli-api/extensions/install] failed", error);

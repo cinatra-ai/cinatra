@@ -35,11 +35,17 @@ vi.mock("@/lib/extension-install-batch", () => ({
     (installBatchMock as (...x: unknown[]) => unknown)(...a),
 }));
 
+const notInstalledMock = vi.fn();
+vi.mock("../not-installed-dependencies", () => ({
+  readNotInstalledDependencies: (...a: unknown[]) => notInstalledMock(...a),
+}));
+
 const actor: Actor = { actorType: "model", userId: "user-1", source: "agent" };
 const input = { packageName: "@example-org/root", packageVersion: "1.0.0" };
 
 beforeEach(() => {
   installBatchMock.mockReset();
+  notInstalledMock.mockReset();
 });
 
 describe("cinatra#4920: extensions_install results name the packages whose rollback failed", () => {
@@ -87,5 +93,30 @@ describe("cinatra#4920: extensions_install results name the packages whose rollb
     const result = await createExtensionsPrimitiveHandlers().extensions_install(input, actor);
     expect(result).toMatchObject({ success: false, requiresRebuild: true });
     expect("rollbackIncomplete" in (result as object)).toBe(false);
+  });
+});
+
+describe("cinatra#7014: the answer of extensions_install names what was not installed", () => {
+  it("carries the list, and installs what it installed before", async () => {
+    const notInstalledDependencies = [
+      { packageName: "@example-org/wish", kind: "skill", edgeType: "runtime", requirement: "optional", version: "^1.0.0" },
+    ];
+    notInstalledMock.mockResolvedValueOnce({ notInstalledDependencies });
+    const caller = { ...actor, orgId: "org-1" };
+    expect(await createExtensionsPrimitiveHandlers().extensions_install(input, caller)).toEqual({
+      success: true,
+      packageName: "@example-org/root",
+      packageVersion: "1.0.0",
+      notInstalledDependencies,
+    });
+    expect(notInstalledMock.mock.calls).toEqual([["@example-org/root", "org-1"]]);
+    expect(installBatchMock.mock.calls).toEqual([[{ packageName: "@example-org/root", version: "1.0.0", actor: caller }]]);
+    expect(installBatchMock.mock.invocationCallOrder[0]!).toBeLessThan(notInstalledMock.mock.invocationCallOrder[0]!);
+  });
+
+  it("does not look after an install that did not happen", async () => {
+    installBatchMock.mockRejectedValueOnce(Object.assign(new Error("requires a host rebuild"), { code: "REQUIRES_REBUILD" }));
+    await createExtensionsPrimitiveHandlers().extensions_install(input, actor);
+    expect(notInstalledMock).not.toHaveBeenCalled();
   });
 });

@@ -20,6 +20,7 @@
     "./dependency-closure": "./src/dependency-closure.ts",
     "./removal-failure": "./src/removal-failure.ts",
     "./manifest-dependencies": "./src/manifest-dependencies.ts",
+    "./not-installed-dependencies": "./src/not-installed-dependencies.ts",
     "./cross-kind-dep-graph": "./src/cross-kind-dep-graph.ts",
     "./system-extension-inventory": "./src/system-extension-inventory.ts",
     "./protected-extension": "./src/protected-extension.ts",
