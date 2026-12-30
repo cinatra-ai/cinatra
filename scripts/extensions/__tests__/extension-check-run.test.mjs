@@ -69,6 +69,8 @@ describe("a run that was able to check", () => {
     const bare = await runExtensionCheck(connector());
     expect(bare.state).toBe("checked");
     expect(bare).not.toHaveProperty("version");
+    expect(await runExtensionCheck(undefined, { version })).toMatchObject({ state: "could-not-run", version });
+    expect(await runExtensionCheck(() => new Promise(() => {}), { version, timeoutMs: 50 })).toMatchObject({ state: STOPPED, version });
   });
 
   it("runs the rules for a submission only when asked", async () => {
@@ -185,6 +187,22 @@ describe("a file nested too deeply to be walked is a fault of the package", () =
     const next = await runExtensionCheck(connector());
     expect(next.state).toBe("checked");
     expect(next.findings.map((f) => f.rule)).not.toContain("check.package-unreadable");
+  });
+});
+
+describe("an export nested too deeply to be resolved", () => {
+  it("is never dropped in silence", { timeout: 120_000 }, async () => {
+    const nested = (depth) => `{"name":"@example-org/sample","version":"0.1.0","cinatra":{"kind":"skill"},"exports":{"./setup-page":${'{"default":'.repeat(depth)}"./x.mjs"${"}".repeat(depth)}}}`;
+    const outcomes = [];
+    // The depth at which the resolution runs out of stack differs from host to host: all are tried.
+    for (let depth = 250; depth <= 20_000; depth += 250) {
+      const result = await runExtensionCheck(fileList({ "package.json": nested(depth) }));
+      const rules = result.findings.map((f) => f.rule);
+      const found = rules.includes("roles.setup-page-export-outside-connector");
+      const outcome = found ? "the finding" : rules.includes("check.package-unreadable") ? "unreadable" : `nothing at depth ${depth}`;
+      if (outcomes.at(-1) !== outcome) outcomes.push(outcome);
+    }
+    expect(outcomes).toEqual(["the finding", "unreadable"]);
   });
 });
 

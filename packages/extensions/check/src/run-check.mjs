@@ -6,7 +6,7 @@
 //   { state: "stopped-after-20-seconds", version, reason }
 // The last two hold no `findings` key, so neither reads as a package without one.
 // `version` is what the caller gave, and is left out when it gave none.
-// `severity` is "warning" for what a rule marks as advisory or info, else "error".
+// `severity` is "warning" for what a rule marks as advisory, else "error".
 //
 // A fault of the package (no package.json, a code file that does not parse, a
 // file nested too deeply to be walked, a tarball that is refused) is "checked" with
@@ -87,7 +87,7 @@ async function within(end, work) {
 
 const answered = ({ rule, severity, file, detail }) => ({
   rule,
-  severity: severity === "advisory" || severity === "info" ? "warning" : "error",
+  severity: severity === "advisory" ? "warning" : "error",
   file,
   message: detail,
 });

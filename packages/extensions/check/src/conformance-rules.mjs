@@ -785,6 +785,8 @@ function nodeOutcome(resolve, key, exact) {
     const result = resolve();
     return { outcome: result === null || result === undefined ? "not-exported" : "served", key, exact };
   } catch (e) {
+    // A stack that runs out is no outcome of the resolution: it goes on to the caller.
+    if (e instanceof RangeError) throw e;
     return { outcome: e?.code ?? "unexpected-error", key, exact };
   }
 }

@@ -138,6 +138,7 @@ describe("the extension check package stands alone", () => {
     }
   });
 
+  // red-first-pin: the extension check package stands alone refuses "createRequire(import.meta.url).cache;"
   it.each([
     ['import fs from "node:fs";'],
     ['  import fs from "node:fs";'],
