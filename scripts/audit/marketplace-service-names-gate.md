@@ -17,8 +17,9 @@ node scripts/audit/marketplace-service-names-gate.mjs   # exit 0 clean, 1 findin
 
 ## What it reads
 
-Three places of `packages/marketplace-mcp-client`, as they are written. It asks
+Three places of `packages/marketplace-mcp-client`, as they are written. For these it asks
 for no type. The only name it looks up is the input type of a function, in one file.
+What the package gives core is read in a fourth way, at the end of this section.
 
 1. The names of the members in the body of `interface MarketplaceMcpClient` in
    `src/client.ts`.
@@ -91,6 +92,18 @@ the name stands for. A recorded import or name that is gone fails too, also when
 the other file is gone. Against the base branch the list can only shrink, in its files and in
 the names.
 
+And it reads what the client package gives core:
+
+6. The names that core can import at run time from the package. The check opens the one file
+   that each entry in the `exports` of its `package.json` names, and reads the names written out
+   there: a declaration with `export` (a constant, also one taken apart, a function, a class, an
+   enum, a namespace), `export { X }`, `export { X } from …`, `export default` and `export =`.
+   It opens no other file. An interface, a type, and a name declared, imported or exported only
+   as a type do not count. A name from another file counts unless `type` stands there.
+
+`exports` lists them: each entry with its names, and for each name the reason core needs it. A
+name that is not recorded fails, and so does a recorded one that is gone.
+
 ## What it refuses
 
 - **Every other call with the name `callMarketplaceTool` in what it calls**, also
@@ -111,6 +124,12 @@ the names.
   `submit: SubmitFunction`, a constructor type, a getter, a function type in brackets.
 - An input interface that a function names and that extends another type or has a
   field without a written name, and such a field written in place.
+
+- `exports` of the package that do not name one file for each entry, or name a file that is not
+  there.
+- Every `export * from` and `export * as X from` in the file of an entry, whatever it points to:
+  its names stand in another file. Name the exports one by one. `export type * from` gives no
+  name at run time and passes.
 
 The input fields are compared with the record when every name can be read. Until
 then the check fails, and names only what it cannot read and the functions and
@@ -133,6 +152,9 @@ for themselves.
   approval? Then it belongs on the marketplace. Otherwise record it with what it
   says under `fields` of its function in `stays`; a note to the reviewer is such a
   field. A function in `leaving` gets no new field.
+- **A new export of the package.** Does it set a price, describe a product or decide an
+  approval? Then it belongs on the marketplace. Otherwise record it under `exports` with the
+  reason core needs it. A person reads the reason in the review.
 - **A recorded name is gone.** Remove its entry.
 - **A new use of a function in `leaving`.** Take it out: the page or the call belongs on
   the marketplace. It is never recorded, also when it only moves to another file.
@@ -173,8 +195,15 @@ for themselves.
   not refused either. A value is also the function handed to another function
   or a constructor, or returned by a function, whose answer is then used.
 - A private member of that name (`#callMarketplaceTool`).
-- What the package exports, its other files, and requests that do not go through
-  `callMarketplaceTool`: the public catalog, or a direct `callTool`.
+- What an exported function outside the interface takes and does: the fields of its input, and
+  a request it sends without `callMarketplaceTool`, such as the ones for the public catalog. Its
+  name is recorded.
+- What the methods of an exported class or the members of an exported object do.
+- A file of the package that core imports by its path instead of by the name of the package,
+  and one that only `paths` of `tsconfig.json` names.
+- An entry of the package that names a file other than code, such as a `.json` or `.css` file, and
+  what a file gives by `module.exports`.
+- A direct `callTool` in the client package.
 - Another interface with functions of the client, and one that is declared inside a
   module augmentation.
 - The type under which a client is passed on.
