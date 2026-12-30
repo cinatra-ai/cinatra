@@ -168,6 +168,14 @@ export function describeWorkerError(payload: PostgresWorkerErrorPayload): string
 }
 
 /**
+ * True only for a transaction that failed before COMMIT was sent: nothing of it
+ * is stored, now or later. After a timeout, a lost answer or a failure during
+ * COMMIT the database may still store it, also after a reading that does not
+ * show it.
+ */
+export type PostgresQueryError = Error & { nothingStored?: boolean };
+
+/**
  * The parent's answer to one worker response: the results, or a throw for ANY
  * error payload. Presence of the payload is the test — never the truthiness of
  * its message.
@@ -175,9 +183,11 @@ export function describeWorkerError(payload: PostgresWorkerErrorPayload): string
 export function resultsOrThrow(payload: {
   results?: QueryResult[];
   error?: PostgresWorkerErrorPayload;
+  nothingStored?: boolean;
 }): QueryResult[] {
   if (payload.error) {
-    const error = new Error(describeWorkerError(payload.error));
+    const error: PostgresQueryError = new Error(describeWorkerError(payload.error));
+    if (payload.nothingStored) error.nothingStored = true;
     if (payload.error.stack) {
       error.stack = payload.error.stack;
     }
@@ -197,6 +207,7 @@ const serializeWorkerError = (${serializeWorkerError.toString()});
 async function main() {
   const signal = new Int32Array(workerData.signalBuffer);
   const client = new Client({ connectionString: workerData.connectionString });
+  let commitSent = false;
 
   try {
     await client.connect();
@@ -215,6 +226,7 @@ async function main() {
     }
 
     if (workerData.transaction) {
+      commitSent = true;
       await client.query("COMMIT");
     }
 
@@ -228,7 +240,10 @@ async function main() {
 
     fs.writeFileSync(
       workerData.responsePath,
-      JSON.stringify({ error: serializeWorkerError(error) }),
+      JSON.stringify({
+        error: serializeWorkerError(error),
+        nothingStored: workerData.transaction && !commitSent,
+      }),
     );
   } finally {
     try {
@@ -288,6 +303,7 @@ function runWorkerSync(input: {
     ? JSON.parse(readFileSync(responsePath, "utf8")) as {
         results?: QueryResult[];
         error?: PostgresWorkerErrorPayload;
+        nothingStored?: boolean;
       }
     : null;
 

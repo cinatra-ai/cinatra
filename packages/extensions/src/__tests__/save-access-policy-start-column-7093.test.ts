@@ -28,7 +28,7 @@ vi.mock("../permissions-store", () => ({
   writeExtensionAccessPolicy: writePolicy,
   readExtensionInstalledBy: async () => null,
   readExtensionCoOwners: async () => [{ userId: "co-owner" }],
-  addExtensionCoOwner: vi.fn(),
+  addExtensionCoOwner: vi.fn(async () => ({ ok: true })),
   setExtensionInstalledBy: vi.fn(async () => false),
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({

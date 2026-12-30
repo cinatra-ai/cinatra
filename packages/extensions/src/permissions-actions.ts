@@ -42,6 +42,7 @@ import {
 } from "./permissions-kind-hooks";
 import {
   addExtensionCoOwner as addExtensionCoOwnerStore,
+  coOwnerWriteFailed,
   readExtensionAccessPolicy,
   readExtensionCoOwners,
   readExtensionInstalledBy,
@@ -701,7 +702,7 @@ export async function addExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  // Per-kind sharing gate (e.g. agent_run.allowRunSharing).
+  // Per-kind sharing gate (e.g. of a connection).
   const sharingError = await hooks.allowSharing?.(resourceId);
   if (sharingError) return { ok: false, error: sharingError };
 
@@ -738,7 +739,16 @@ export async function addExtensionCoOwner(
     }
   }
 
-  await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  try {
+    const added = await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+    if (!added.ok) return added;
+  } catch (err) {
+    if (kind !== "agent_template") throw err;
+    const result = await coOwnerWriteFailed("addExtensionCoOwner", kind, resourceId, err, async () =>
+      (await readExtensionCoOwners(kind, resourceId, true)).some((row) => row.userId === targetUserId),
+    );
+    if (!result.ok) return result;
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {
@@ -775,7 +785,16 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  try {
+    const removed = await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+    if (!removed.ok) return removed;
+  } catch (err) {
+    if (kind !== "agent_template") throw err;
+    const result = await coOwnerWriteFailed("removeExtensionCoOwner", kind, resourceId, err, async () =>
+      !(await readExtensionCoOwners(kind, resourceId, true)).some((row) => row.userId === targetUserId),
+    );
+    if (!result.ok) return result;
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {

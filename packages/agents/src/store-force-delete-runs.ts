@@ -74,6 +74,20 @@ import {
  */
 export const MAX_REPORTED_TEARDOWN_RUN_IDS = 5_000;
 
+// The shared tables have no foreign key to runs. Each statement after
+// the delete sees grants that committed while the delete waited for a lock.
+export async function clearDeletedRunAccess(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  ids: string[],
+) {
+  if (!ids.length) return;
+  const schema = sql.identifier(process.env.SUPABASE_SCHEMA?.trim() || "cinatra");
+  for (const table of ["extension_co_owners", "extension_access_policy"]) {
+    await tx.execute(sql`DELETE FROM ${schema}.${sql.identifier(table)}
+      WHERE resource_kind = 'agent_run' AND resource_id = ANY(${sql.param(ids)}::text[])`);
+  }
+}
+
 export async function removeReferencingRunRows(
   templateId: string,
 ): Promise<{
@@ -95,40 +109,8 @@ export async function removeReferencingRunRows(
   // Order matters: child rows (agent_runs, agent_run_messages, etc.) are
   // already FK-cascaded from agent_runs in the schema. We delete the FK
   // sources to agent_templates here. agent_runs deletion will cascade-delete
-  // its own children (run_messages, hitl_prompts, run_co_owners, etc.).
+  // its own children (run_messages, hitl_prompts, etc.).
   return await db.transaction(async (tx) => {
-    // Clean up polymorphic
-    // `extension_co_owners` + `extension_access_policy` rows for every
-    // agent_run we're about to drop. The polymorphic tables have no FK
-    // (one FK can't span multiple kind-specific resource tables), so the
-    // app layer must do the cleanup BEFORE the agent_runs delete (after
-    // would leave us with no way to find which run IDs to clean up).
-    // Best-effort: log + continue on failure rather than abort the whole
-    // force-delete.
-    const schemaForCleanup = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
-    try {
-      await tx.execute(sql.raw(
-        `DELETE FROM "${schemaForCleanup.replaceAll('"', '""')}"."extension_co_owners"
-         WHERE resource_kind = 'agent_run'
-           AND resource_id IN (
-             SELECT id FROM "${schemaForCleanup.replaceAll('"', '""')}"."agent_runs"
-             WHERE template_id = '${templateId.replaceAll("'", "''")}'
-           )`,
-      ));
-      await tx.execute(sql.raw(
-        `DELETE FROM "${schemaForCleanup.replaceAll('"', '""')}"."extension_access_policy"
-         WHERE resource_kind = 'agent_run'
-           AND resource_id IN (
-             SELECT id FROM "${schemaForCleanup.replaceAll('"', '""')}"."agent_runs"
-             WHERE template_id = '${templateId.replaceAll("'", "''")}'
-           )`,
-      ));
-    } catch (err) {
-      console.warn(
-        "[agents/store] polymorphic extension_co_owners/policy cleanup for force-delete agent_runs failed:",
-        err instanceof Error ? err.message : err,
-      );
-    }
     // Read the ids BEFORE the delete, inside this same transaction — the
     // execution-plane teardown participant cannot look them up afterwards
     // (cinatra#1705 AC9). One id over the cap tells us truncation happened.
@@ -146,7 +128,9 @@ export async function removeReferencingRunRows(
       .map((row) => row.id);
     const runsResult = await tx
       .delete(agentRuns)
-      .where(eq(agentRuns.templateId, templateId));
+      .where(eq(agentRuns.templateId, templateId))
+      .returning({ id: agentRuns.id });
+    await clearDeletedRunAccess(tx, runsResult.map((run) => run.id));
     const versionsResult = await tx
       .delete(agentVersions)
       .where(eq(agentVersions.templateId, templateId));
@@ -160,7 +144,7 @@ export async function removeReferencingRunRows(
       .delete(agentForks)
       .where(eq(agentForks.forkedTemplateId, templateId));
     return {
-      agent_runs: runsResult.rowCount ?? 0,
+      agent_runs: runsResult.length,
       agent_versions: versionsResult.rowCount ?? 0,
       agent_template_versions: templateVersionsResult.rowCount ?? 0,
       agent_registry_entries: registryEntriesResult.rowCount ?? 0,

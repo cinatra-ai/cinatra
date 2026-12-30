@@ -30,7 +30,6 @@ const CO_2 = `${TAG}-co2`;
 const OUTSIDER = `${TAG}-outsider`;
 const PEOPLE = [STARTER, CO_1, CO_2, OUTSIDER];
 const RUNS = `"${TEST_SCHEMA}"."agent_runs"`;
-const OWN_LIST = `"${TEST_SCHEMA}"."run_co_owners"`;
 const SHARED_LIST = `"${TEST_SCHEMA}"."extension_co_owners"`;
 
 /** The newest interrupt of each run, as its event log would answer it. */
@@ -98,7 +97,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   });
   afterEach(() => setRunWaitNotifier(null));
 
-  /** A run at a review with these co-owners, as an add by hand leaves them: on both lists. */
+  /** A run at a review with these co-owners. */
   async function seedRun(runBy: string | null, coOwners: string[], status = "pending_approval") {
     const runId = `${TAG}-run-${randomUUID()}`;
     await c.query(
@@ -112,7 +111,6 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
         `INSERT INTO ${SHARED_LIST} (resource_kind, resource_id, user_id, granted_by) VALUES ('agent_run', $1, $2, $3)`,
         [runId, userId, STARTER],
       );
-      await store.addRunCoOwner(runId, userId, STARTER);
     }
     return runId;
   }
@@ -292,8 +290,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   });
 
   const REMOVALS: Array<[string, string]> = [
-    ["is removed from the shared list", `DELETE FROM ${SHARED_LIST} WHERE resource_id = $1 AND user_id = '${CO_1}'`],
-    ["is removed from the run's own list", `DELETE FROM ${OWN_LIST} WHERE run_id = $1 AND user_id = '${CO_1}'`],
+    ["is removed from the shared list", `DELETE FROM ${SHARED_LIST} WHERE resource_kind = 'agent_run' AND resource_id = $1 AND user_id = '${CO_1}'`],
     ["leaves the organization", `DELETE FROM public."member" WHERE "userId" = '${CO_1}' AND $1::text IS NOT NULL`],
   ];
 
@@ -346,7 +343,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
     const runId = await seedRun(STARTER, [CO_1, CO_2]);
     await enter(runId);
     expect(await told(runId)).toHaveLength(3);
-    await store.removeRunCoOwner(runId, CO_1);
+    await c.query(`DELETE FROM ${SHARED_LIST} WHERE resource_kind = 'agent_run' AND resource_id = $1 AND user_id = $2`, [runId, CO_1]);
 
     await store.transitionRunStatus(runId, "pending_approval", "stopped", {}, { orgId: ORG, can: () => true });
     expect(await told(runId)).toEqual([]);
@@ -356,7 +353,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   it("a wait that ends in a failure tells those who had been told and are still owners", async () => {
     const runId = await seedRun(STARTER, [CO_1, CO_2]);
     await enter(runId);
-    await store.removeRunCoOwner(runId, CO_1);
+    await c.query(`DELETE FROM ${SHARED_LIST} WHERE resource_kind = 'agent_run' AND resource_id = $1 AND user_id = $2`, [runId, CO_1]);
 
     await store.transitionRunStatus(
       runId,

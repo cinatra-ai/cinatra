@@ -11,7 +11,7 @@ import "server-only";
 // template column and the permissions row share a transaction.
 // ---------------------------------------------------------------------------
 
-import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { runPostgresQueriesSync, type PostgresQueryError } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
 
 // Import the schema from the client-safe types module (zod only) rather than
@@ -31,14 +31,6 @@ export type ExtensionCoOwnerRow = {
   grantedAt: Date;
 };
 
-export type ExtensionAccessPolicyRow = {
-  resourceKind: ExtensionKind;
-  resourceId: string;
-  policy: AgentAuthPolicy;
-  installedByUserId: string | null;
-  updatedAt: Date;
-};
-
 // ---------------------------------------------------------------------------
 // Reads
 // ---------------------------------------------------------------------------
@@ -46,6 +38,7 @@ export type ExtensionAccessPolicyRow = {
 export async function readExtensionCoOwners(
   resourceKind: ExtensionKind,
   resourceId: string,
+  strict = false,
 ): Promise<ExtensionCoOwnerRow[]> {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
@@ -68,6 +61,7 @@ export async function readExtensionCoOwners(
     granted_by: string;
     granted_at: string | Date;
   };
+  if (strict && !result?.rows) throw new Error("Missing co-owner query result");
   const rows = (result?.rows ?? []) as Row[];
   return rows.map((r) => ({
     resourceKind: r.resource_kind as ExtensionKind,
@@ -334,45 +328,136 @@ export async function setExtensionInstalledBy(
   return result.rowCount > 0;
 }
 
+/** What a change of the owners answers. */
+export type OwnersChange = { ok: true } | { ok: false; error: string };
+
+/**
+ * What to answer when a write of the co-owner list failed. The list decides when
+ * it shows the change. When it does not, the change is only surely not saved if
+ * nothing of the write can be stored any more; otherwise it may still arrive.
+ */
+export async function coOwnerWriteFailed(
+  action: string,
+  kind: ExtensionKind,
+  id: string,
+  cause: unknown,
+  matches: () => Promise<boolean>,
+): Promise<OwnersChange> {
+  console.error(
+    "[extensions/permissions-store] %s failed for kind=%s id=%s",
+    action, kind, id, cause instanceof Error ? cause.message : String(cause),
+  );
+  try {
+    if (await matches()) return { ok: true };
+    const nothingStored = (cause as PostgresQueryError | undefined)?.nothingStored === true;
+    return { ok: false, error: nothingStored ? "access_not_saved" : "access_outcome_unknown" };
+  } catch (error) {
+    console.error(
+      "[extensions/permissions-store] %s read-back failed for kind=%s id=%s",
+      action, kind, id, error instanceof Error ? error.message : String(error),
+    );
+    return { ok: false, error: "access_outcome_unknown" };
+  }
+}
+
+type Query = { text: string; values: unknown[] };
+
+const tableOf = (name: string) => `"${postgresSchema.replaceAll('"', '""')}"."${name}"`;
+
+/**
+ * The only way to change who owns a run. It locks the run first, so of two changes at once
+ * the second sees what the first did. `change` stores nothing when it would leave the run
+ * without an owner; `isDone` finds a row when the wanted state is stored.
+ *
+ * The caller stands still while it waits, and with it a change of the run in this process.
+ * So it waits at most a second for the run, and a failure of any kind is an answer, never an error.
+ */
+async function changeRunOwners(
+  action: string,
+  runId: string,
+  lock: "KEY SHARE" | "NO KEY UPDATE",
+  change: Query,
+  isDone: Query,
+): Promise<OwnersChange> {
+  const ask = (queries: { text: string; values?: unknown[] }[]) =>
+    runPostgresQueriesSync({ connectionString: getPostgresConnectionString(), transaction: true, queries });
+  try {
+    const [, run, , done] = ask([
+      { text: "SET LOCAL lock_timeout = '1s'" },
+      { text: `SELECT id FROM ${tableOf("agent_runs")} WHERE id = $1 FOR ${lock}`, values: [runId] },
+      change,
+      isDone,
+    ]);
+    if (done!.rows.length > 0) return { ok: true };
+    return { ok: false, error: run!.rows.length > 0 ? "last_owner" : "not_found" };
+  } catch (cause) {
+    return coOwnerWriteFailed(action, "agent_run", runId, cause, async () => ask([isDone])[0]!.rows.length > 0);
+  }
+}
+
+const GRANT = "resource_kind = $1 AND resource_id = $2 AND user_id = $3";
+
 export async function addExtensionCoOwner(
   resourceKind: ExtensionKind,
   resourceId: string,
   userId: string,
   grantedBy: string,
-): Promise<void> {
-  const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_co_owners"
-                 (resource_kind, resource_id, user_id, granted_by)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
-        values: [resourceKind, resourceId, userId, grantedBy],
-      },
-    ],
+): Promise<OwnersChange> {
+  const grants = tableOf("extension_co_owners");
+  if (resourceKind === "agent_run") {
+    return changeRunOwners("addExtensionCoOwner", resourceId, "KEY SHARE", {
+      text: `INSERT INTO ${grants} (resource_kind, resource_id, user_id, granted_by)
+             SELECT $1::text, id, $3::text, $4::text FROM ${tableOf("agent_runs")} WHERE id = $2::text
+             ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
+      values: [resourceKind, resourceId, userId, grantedBy],
+    }, { text: `SELECT user_id FROM ${grants} WHERE ${GRANT}`, values: [resourceKind, resourceId, userId] });
+  }
+  writeGrant({
+    text: `INSERT INTO ${grants}
+             (resource_kind, resource_id, user_id, granted_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
+    values: [resourceKind, resourceId, userId, grantedBy],
   });
+  return { ok: true };
 }
 
+/** Answers `last_owner` when a run would have no owner without this person. */
 export async function removeExtensionCoOwner(
   resourceKind: ExtensionKind,
   resourceId: string,
   userId: string,
-): Promise<void> {
-  const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `DELETE FROM "${schema.replaceAll('"', '""')}"."extension_co_owners"
-               WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3`,
-        values: [resourceKind, resourceId, userId],
-      },
-    ],
-  });
+): Promise<OwnersChange> {
+  const grants = tableOf("extension_co_owners");
+  const values = [resourceKind, resourceId, userId];
+  if (resourceKind === "agent_run") {
+    return changeRunOwners("removeExtensionCoOwner", resourceId, "NO KEY UPDATE", {
+      text: `DELETE FROM ${grants} WHERE ${GRANT}
+               AND (NOT EXISTS (SELECT 1 FROM ${tableOf("agent_runs")} WHERE id = $2::text AND run_by IS NULL)
+                 OR EXISTS (SELECT 1 FROM ${grants} other
+                            WHERE other.resource_kind = $1 AND other.resource_id = $2 AND other.user_id <> $3))`,
+      values,
+    }, { text: `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM ${grants} WHERE ${GRANT})`, values });
+  }
+  writeGrant({ text: `DELETE FROM ${grants} WHERE ${GRANT}`, values });
+  return { ok: true };
+}
+
+/** Takes away the person who started the run. Answers `last_owner` when no co-owner remains. */
+export async function removeRunStarter(runId: string): Promise<OwnersChange> {
+  const runs = tableOf("agent_runs");
+  return changeRunOwners("removeRunStarter", runId, "NO KEY UPDATE", {
+    text: `UPDATE ${runs} SET run_by = NULL
+           WHERE id = $1 AND EXISTS (SELECT 1 FROM ${tableOf("extension_co_owners")}
+                                     WHERE resource_kind = 'agent_run' AND resource_id = $1)`,
+    values: [runId],
+  }, { text: `SELECT id FROM ${runs} WHERE id = $1 AND run_by IS NULL`, values: [runId] });
+}
+
+// Losing the connection after a timeout rolls back a write that still waits.
+// A write whose COMMIT was already sent can still arrive.
+function writeGrant(query: Query): void {
+  runPostgresQueriesSync({ connectionString: getPostgresConnectionString(), transaction: true, queries: [query] });
 }
 
 /**
@@ -399,8 +484,8 @@ export async function removeExtensionCoOwner(
 export async function syncLegacyCoOwnersFromCanonical(args: {
   resourceKind: ExtensionKind;
   resourceId: string;
-  legacyTable: "run_co_owners" | "skill_co_owners" | "skill_package_co_owners";
-  legacyIdColumn: "run_id" | "skill_id" | "package_id";
+  legacyTable: "skill_co_owners" | "skill_package_co_owners";
+  legacyIdColumn: "skill_id" | "package_id";
 }): Promise<void> {
   const { resourceKind, resourceId, legacyTable, legacyIdColumn } = args;
   const connectionString = getPostgresConnectionString();

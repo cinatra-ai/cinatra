@@ -230,7 +230,6 @@ describe.skipIf(!HAS_DB)("cinatra#7540 — stored links for waiting runs", () =>
       `INSERT INTO ${SHARED_LIST} (resource_kind, resource_id, user_id, granted_by) VALUES ('agent_run', $1, $2, $3)`,
       [runId, OTHER, STARTER],
     );
-    await store.addRunCoOwner(runId, OTHER, STARTER);
     await pause(runId, REVIEW);
     expect((await notification(runId)).href).toBe(chat);
     expect((await notification(runId, OTHER)).href).toBe(page);

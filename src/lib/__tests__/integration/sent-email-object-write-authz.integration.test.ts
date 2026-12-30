@@ -125,7 +125,7 @@ describe.skipIf(!HAS_REAL_DB)(
       // statement is CREATE … IF NOT EXISTS, so the already-cloned tables
       // (current shape, straight off the live migrated schema) are left
       // untouched and ONLY the genuinely-missing ones are created. Better-Auth
-      // `public.*`-referencing statements (e.g. project_grants / run_co_owners
+      // `public.*`-referencing statements (e.g. project_grants / extension_co_owners
       // FKs — tables the sent-email write path never touches) are skipped: the
       // verify pg carries no `public."user"/"team"/"organization"`. This keeps
       // the real objects_save/authz/store boundary intact while making the suite

@@ -38,7 +38,7 @@ const grantsOf = (id: string) => ({
 type Row = Record<string, unknown>;
 const { tables, signedIn, eventsOf, between } = vi.hoisted(() => ({
   eventsOf: vi.fn<(runId: string) => AsyncGenerator<object>>(async function* () {}),
-  tables: { agent_runs: [], agent_templates: [], run_co_owners: [] } as Record<string, Record<string, unknown>[]>,
+  tables: { agent_runs: [], agent_templates: [], extension_co_owners: [] } as Record<string, Record<string, unknown>[]>,
   signedIn: { id: "" },
   /** What somebody changes after the access of the runs was read and before a page of them is. */
   between: { change: () => {} },
@@ -94,7 +94,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (importOriginal) => ({
 vi.mock("../../../packages/agents/src/db", async () => {
   const { getTableName } = await import("drizzle-orm");
   const { PgDialect } = await import("drizzle-orm/pg-core");
-  const { runCoOwners } = await import("../../../packages/agents/src/schema");
+  const { extensionCoOwners } = await import("../../../packages/agents/src/schema");
   const matching = (table: unknown, where: unknown) => {
     if (where === undefined) return tables[getTableName(table as never)] ?? [];
     const { sql, params } = new PgDialect().sqlToQuery(where as never);
@@ -117,7 +117,6 @@ vi.mock("../../../packages/agents/src/db", async () => {
     return step;
   };
   const withAgent = (r: Row) => ({ ...r, agentAuthPolicy: tables.agent_templates!.find((agent) => agent.id === r.templateId)?.agentAuthPolicy ?? null });
-  const paramsOf = (on: unknown) => new PgDialect().sqlToQuery(on as never).params;
   return {
     // The oldest organization of the instance, for a road that asks for a default one.
     agentBuilderPool: { query: async () => ({ rows: [{ id: ORG }] }) },
@@ -126,7 +125,10 @@ vi.mock("../../../packages/agents/src/db", async () => {
         where: (w: unknown) => answer(() => {
           const rows = matching(t, w).map((r) => ({ ...r }));
           // A person's co-ownerships are the last thing a list reads before its page.
-          if (t === runCoOwners) between.change();
+          if (t === extensionCoOwners) {
+            between.change();
+            return rows.map((row) => ({ ...row, runId: row.resourceId }));
+          }
           return rows;
         }),
         leftJoin: () => ({
@@ -135,7 +137,7 @@ vi.mock("../../../packages/agents/src/db", async () => {
           leftJoin: (_: unknown, on: unknown) => ({
             where: (w: unknown) => answer(() => matching(t, w).map(withAgent).map(({ agentAuthPolicy, ...run }: Row) => ({
               run, agentAuthPolicy,
-              coOwner: tables.run_co_owners!.find((c) => c.runId === run.id && paramsOf(on).includes(c.userId))?.userId ?? null,
+              coOwner: matching(extensionCoOwners, on).find((c) => c.resourceId === run.id)?.userId ?? null,
             }))),
           }),
         }),
@@ -227,7 +229,7 @@ beforeEach(() => {
     sourceType: "agent_builder", a2aTaskId: "task-1", createdAt: new Date(0), authPolicy: null, projectId: null,
   }];
   between.change = () => {};
-  tables.run_co_owners = [{ runId: "run-1", userId: "co-owner", grantedBy: "owner", grantedAt: new Date(0) }];
+  tables.extension_co_owners = [{ resourceKind: "agent_run", resourceId: "run-1", userId: "co-owner", grantedBy: "owner", grantedAt: new Date(0) }];
 });
 
 describe("a list of runs follows the access a person set on each run (cinatra#6964)", () => {
@@ -240,6 +242,17 @@ describe("a list of runs follows the access a person set on each run (cinatra#69
   it("a run set to its owner stays in the lists of the owner and of a co-owner", async () => {
     await save(["owner"]);
     for (const person of ["owner", "co-owner"]) expect({ person, ...(await lists(person)) }).toEqual({ person, ...everyList(true) });
+  });
+
+  it("a grant for another kind with the same id gives no run access", async () => {
+    await save(["owner"]);
+    tables.extension_co_owners![0]!.resourceKind = "skill";
+    expect(await lists("co-owner")).toEqual(everyList(false));
+    for (const [name, input] of Object.values(LISTS)) {
+      tables.extension_co_owners![0]!.resourceKind = "agent_run";
+      between.change = () => { tables.extension_co_owners![0]!.resourceKind = "skill"; };
+      expect(JSON.stringify(await tool("co-owner", name, input))).not.toContain("run-1");
+    }
   });
 
   // red-first-pin: a run set to the admins stays in the lists of an admin of the organization
@@ -338,10 +351,10 @@ describe("a list of runs follows the access a person set on each run (cinatra#69
     tables.agent_templates![0]!.agentAuthPolicy = closed;
     expect(await lists("co-owner")).toEqual(everyList(true));
     for (const [way, [name, input]] of Object.entries(LISTS)) {
-      tables.run_co_owners = [{ runId: "run-1", userId: "co-owner", grantedBy: "owner", grantedAt: new Date(0) }];
-      between.change = () => { tables.run_co_owners = []; };
+      tables.extension_co_owners = [{ resourceKind: "agent_run", resourceId: "run-1", userId: "co-owner", grantedBy: "owner", grantedAt: new Date(0) }];
+      between.change = () => { tables.extension_co_owners = []; };
       expect({ way, answer: JSON.stringify(await tool("co-owner", name, input)) }).not.toMatchObject({ answer: expect.stringContaining("run-1") });
-      expect({ way, left: tables.run_co_owners.length }).toEqual({ way, left: 0 });
+      expect({ way, left: tables.extension_co_owners.length }).toEqual({ way, left: 0 });
     }
   });
 

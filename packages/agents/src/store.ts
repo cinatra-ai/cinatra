@@ -20,7 +20,7 @@ import { AGENT_RUN_HITL_GATES_TABLE } from "@/lib/artifacts/artifact-review-gate
 import { db, agentBuilderPool } from "./db";
 // The force-delete run pre-clean lives in its own vertical slice; the
 // teardown run-id cap it defines is shared with `purgeAgentTemplateAtomic`.
-import { MAX_REPORTED_TEARDOWN_RUN_IDS } from "./store-force-delete-runs";
+import { clearDeletedRunAccess, MAX_REPORTED_TEARDOWN_RUN_IDS } from "./store-force-delete-runs";
 import {
   assertNotAssistantPublication,
   excludeAssistantTemplates,
@@ -105,7 +105,6 @@ import {
   agentForks,
   agentRunMessages,
   agentTemplateVersions,
-  runCoOwners,
 } from "./schema";
 // GatedStep type used in CreateAgentTemplateInput patches +
 // AgentTemplateRecord row deserialization. The persistence column is JSON-as-text;
@@ -1794,7 +1793,7 @@ export async function readAgentRunById(
         const template = await readAgentTemplateById(run.templateId);
         effectivePolicy = resolveEffectivePolicy(run, template);
       }
-      // Load run_co_owners and thread the userId
+      // Load run co-owners and thread the userId
       // list into the access probe so enforceRunAccess' co-owner branch
       // actually fires in production. Without this, every co-owner row
       // written via the new RunSharingPanel produced zero downstream
@@ -2276,7 +2275,7 @@ export async function updateAgentRunAuthPolicy(
 export { writeAgentTemplateAccessPolicy } from "./store-agent-template-policy";
 
 // ---------------------------------------------------------------------------
-// run_co_owners DAO — extracted to `./run-co-owners-store` (cinatra#2569).
+// Run co-owner DAO — extracted to `./run-co-owners-store` (cinatra#2569).
 // Re-exported so `./store` stays the import site every caller already uses;
 // this file is a baselined file-size-ratchet bottleneck sitting at its ceiling,
 // and the DAO is a self-contained vertical slice with no other coupling to it.
@@ -2285,9 +2284,6 @@ import { readRunCoOwners } from "./run-co-owners-store";
 export {
   readRunCoOwners,
   resolveRunCoOwnerUserIds,
-  addRunCoOwner,
-  removeRunCoOwner,
-  clearRunRunBy,
   type RunCoOwnerRecord,
 } from "./run-co-owners-store";
 
@@ -3851,8 +3847,8 @@ export async function readAgentTemplatesReferencingChildPackage(
 // transaction, so doing it then a separate `deleteAgentTemplate` await
 // leaves the DB mutated if the second step fails (partial = half-done).
 // This helper does the WHOLE load-bearing DB delete in ONE transaction:
-// polymorphic perms cleanup (agent_runs + the agent_template itself) → the
-// 5 RESTRICT-FK source tables → the agent_templates row. Either all gone or
+// template permissions, the 5 RESTRICT-FK source tables with run access
+// cleanup, then the agent_templates row. Either all gone or
 // none (tx rollback). Skills/skill_matches orphan cleanup stays best-effort
 // AFTER commit (non-load-bearing — the template row being gone is the
 // durable truth, mirrors the handler's existing semantics).
@@ -3912,19 +3908,8 @@ export async function purgeAgentTemplateAtomic(
     const snapshot = deserializeTemplate(row);
     const templateId = row.id;
 
-    // Polymorphic cleanup for the agent_runs we're about to drop + the
-    // agent_template itself (no FK can span kind-specific resource tables).
+    // Clear the template's own shared rows. No FK can span resource tables.
     for (const polyTable of ["extension_co_owners", "extension_access_policy"]) {
-      await tx.execute(
-        sql.raw(
-          `DELETE FROM "${s}"."${polyTable}"
-             WHERE resource_kind = 'agent_run'
-               AND resource_id IN (
-                 SELECT id FROM "${s}"."agent_runs"
-                 WHERE template_id = '${q(templateId)}'
-               )`,
-        ),
-      );
       await tx.execute(
         sql.raw(
           `DELETE FROM "${s}"."${polyTable}"
@@ -3935,7 +3920,7 @@ export async function purgeAgentTemplateAtomic(
     }
 
     // The 5 RESTRICT-FK source tables (agent_runs cascade-deletes its own
-    // children: run_messages, hitl_prompts, run_co_owners, ...).
+    // children: run_messages, hitl_prompts, ...).
     // Same read-before-delete as removeReferencingRunRows: the run ids are the
     // only handle the execution-plane teardown participant will have.
     const doomedRuns = await tx
@@ -3952,7 +3937,9 @@ export async function purgeAgentTemplateAtomic(
       .map((row) => row.id);
     const runsResult = await tx
       .delete(agentRuns)
-      .where(eq(agentRuns.templateId, templateId));
+      .where(eq(agentRuns.templateId, templateId))
+      .returning({ id: agentRuns.id });
+    await clearDeletedRunAccess(tx, runsResult.map((run) => run.id));
     const versionsResult = await tx
       .delete(agentVersions)
       .where(eq(agentVersions.templateId, templateId));
@@ -3973,7 +3960,7 @@ export async function purgeAgentTemplateAtomic(
       deleted: true,
       snapshot,
       removed: {
-        agent_runs: runsResult.rowCount ?? 0,
+        agent_runs: runsResult.length,
         agent_versions: versionsResult.rowCount ?? 0,
         agent_template_versions: templateVersionsResult.rowCount ?? 0,
         agent_registry_entries: registryEntriesResult.rowCount ?? 0,
