@@ -2,7 +2,7 @@ import "server-only";
 
 import type { ExtensionKind } from "@cinatra-ai/extensions/canonical-types";
 import { isWorkspaceAnchoredRow } from "@cinatra-ai/extensions/canonical-types";
-import { applyInstallRowPrecedence } from "@cinatra-ai/extensions/static-bundle-anchor";
+import { applyInstallRowPrecedence, isStaticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
 
 // The TRUSTED install-record resolver — closes the runtime-loader loop.
 //
@@ -671,8 +671,10 @@ export async function makeDefaultInstallAnchorsResolver(
     }
     const anchors: InstallTrustAnchor[] = [];
     for (const [version, sameVersion] of byVersion) {
-      // An installed copy comes before the bundled one, also when both hold one version.
-      const verRows = applyInstallRowPrecedence(sameVersion);
+      // The bundled record gives way to the installed default, also when both hold one
+      // version. Any other records with one version stay ambiguous.
+      const bundledPair = sameVersion.length === 2 && sameVersion.some((r) => isStaticBundleAnchorSource(r.source));
+      const verRows = bundledPair ? applyInstallRowPrecedence(sameVersion) : sameVersion;
       if (verRows.length !== 1) {
         console.warn(
           `[extension-install-anchor] refusing ambiguous version ${packageName}@${version}: ` +

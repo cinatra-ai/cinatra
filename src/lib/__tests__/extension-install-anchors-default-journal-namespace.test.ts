@@ -180,9 +180,16 @@ describe("stock-install reboot survival — plural boot resolver reads the DEFAU
     expect(anchors.map((a) => a.digest)).toEqual([DIGEST_016]);
   });
 
-  it("two installed copies of one version are still refused", async () => {
-    canonicalRows = [stockDefaultRow({ id: "iext_one" }), stockDefaultRow({ id: "iext_two" })];
-    opsByVersion = { "0.0.0": { phase: "finalized", digest: DIGEST_016 } };
+  it.each([
+    ["", []],
+    [", also with a bundled record", [stockDefaultRow({ id: "iext_bundled", source: { type: "bundled", version: "0.1.6" } })]],
+  ])("an installed default and a copy beside it with one version are still refused%s", async (_also, bundled) => {
+    const { source } = stockDefaultRow();
+    canonicalRows = [...bundled, stockDefaultRow(), sbsRow({ version: "0.1.6", source })];
+    opsByVersion = {
+      "0.0.0": { phase: "finalized", digest: DIGEST_016 },
+      "0.1.6": { phase: "finalized", digest: DIGEST_016 },
+    };
 
     expect(await (await makeDefaultInstallAnchorsResolver())(PKG)).toEqual([]);
   });

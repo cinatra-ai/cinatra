@@ -228,9 +228,8 @@ describe.skipIf(!HAS_DB)("the source and the version field of a record name the 
     const id = await installAt("1.0.0", "agent");
     await update("2.0.0");
     const bound = await bindParentInstall({ installId: id, packageName: PKG, packageVersion: "2.0.0", orgId: ORG });
-    // The files are not there in this test: the record is accepted, the next check stops.
-    expect(bound).toMatchObject({ ok: false });
-    expect(bound).not.toMatchObject({ code: "parent-install-mismatch" });
+    // The record is accepted. The next check looks for the installed files, which this test has not.
+    expect(bound).toEqual({ ok: false, code: "parent-not-materialized" });
   });
 
   it("an install that needs an older version of an updated dependency is refused, naming both versions", async () => {
