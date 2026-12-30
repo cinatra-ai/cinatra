@@ -31,7 +31,6 @@ from context_subflow_injection import (
     build_context_flow_node,
     build_context_subflow,
     inject_context_subflows,
-    _FLOW_KINDS,
     _FlowIndex,
     _HOLDING_KEYS,
     _refuse_stray_markers,
@@ -1213,17 +1212,6 @@ def test_an_agent_with_data_shaped_like_a_flow_mounts(monkeypatch, tmp_path):
     assert mounted.server.agent is not None
 
 
-def test_the_index_holds_every_place_and_kind_of_the_product_reading():
-    """agent-flow-steps.mjs is the pattern of this index."""
-    source = (Path(__file__).parents[3] / "packages/extensions/check/src/agent-flow-steps.mjs").read_text()
-    places = source[source.index("const FLOW_PLACES") : source.index("/** What a step does")]
-    keys = set(re.findall(r'key: "(\w+)"', places))
-    for held in re.findall(r'\["\w+", (\[[^\]]*\])\]', places):
-        keys |= set(json.loads(held))
-    assert {"subflow", "flows", "agent", "workers", "relationships"} <= keys <= set(_HOLDING_KEYS)
-    assert json.loads(re.search(r"FLOW_KINDS = new Set\((\[.*?\])\)", source).group(1)) == list(_FLOW_KINDS)
-
-
 def test_an_embedded_extended_flow_gets_its_context_step_and_records():
     doc, leaf = _agent("root"), _agent("leaf", ["c"])
     leaf["component_type"] = "ExtendedFlow"
@@ -1232,6 +1220,37 @@ def test_an_embedded_extended_flow_gets_its_context_step_and_records():
     out, report = inject_context_subflows(doc, "t", records=records)
     assert [entry["slot"] for entry in report] == ["c"]
     assert [record["slotId"] for record in records.values()] == ["c"] * len(records) != []
+
+
+def test_a_name_two_tables_keep_and_none_around_is_refused_without_a_slot():
+    """Neither flow that the two references stand for would be read."""
+    doc = _agent("root")
+    for call, package in (("call-one", "@x/one"), ("call-two", "@x/two")):
+        leaf = _agent("leaf", ["c"])
+        _add_step(doc, {"component_type": "FlowNode", "id": call,
+                        "metadata": {"cinatra": {"packageName": package}},
+                        "subflow": {"$component_ref": "leaf", "$referenced_components": {"leaf": leaf}}})
+    with pytest.raises(ContextInjectionError, match="names component 'leaf', which several flows hold"):
+        inject_context_subflows(doc, "t")
+
+
+def test_an_extended_flow_listed_as_a_node_is_no_consumer():
+    doc = _slim_spec([_slot()], consumer_inputs=[])
+    _add_step(doc, {"component_type": "ExtendedFlow", "id": "kept", "nodes": [],
+                    "inputs": [{"title": "contextSlotBindings", "type": "array"}]})
+    with pytest.raises(ContextInjectionError, match="consum"):
+        inject_context_subflows(doc, "t")
+
+
+def test_the_token_is_filled_into_an_extended_flow_context_step():
+    doc = _legacy_leaf_doc()
+    del doc["metadata"]["cinatra"]["contextSlots"]
+    subflow = doc["$referenced_components"][_LEGACY_SUBFLOW]
+    subflow["component_type"] = "ExtendedFlow"
+    _strip_token_plumbing(subflow)
+    out, report = inject_context_subflows(doc, "t")
+    assert [entry["filled"] for entry in report] == [[_TOKEN]]
+    _assert_token_plumbing(out["$referenced_components"][_LEGACY_SUBFLOW])
 
 
 def test_data_that_refers_to_an_agent_names_no_owner():

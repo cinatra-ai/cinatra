@@ -1843,5 +1843,142 @@
     "steps": {},
     "strays": [],
     "unreadable": []
+  },
+  {
+    "name": "a held flow whose kind is null",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "FlowNode",
+          "id": "hold",
+          "subflow": {
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            },
+            "component_type": null
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": []
+  },
+  {
+    "name": "a held flow without a kind",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "FlowNode",
+          "id": "hold",
+          "subflow": {
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": []
+  },
+  {
+    "name": "a reference that is not a text",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": 5
+        },
+        {
+          "$component_ref": "context_b"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": []
   }
 ]

@@ -281,7 +281,8 @@ function isFlowDefinition(node: Ref): boolean {
 const isReference = (v: unknown): boolean => typeof v === "string" || (isObject(v) && "$component_ref" in v);
 /** `_is_flow`. */
 const isFlow = (c: Ref): boolean =>
-  c.component_type === "Flow" || c.component_type === "ExtendedFlow" || (c.component_type === undefined && isFlowDefinition(c));
+  c.component_type === "Flow" || c.component_type === "ExtendedFlow" ||
+  ((c.component_type === undefined || c.component_type === null) && isFlowDefinition(c));
 /** `_names_of`: every table entry of the document by name. */
 function namesOf(doc: Ref): Map<string, unknown[]> {
   const names = new Map<string, unknown[]>();
@@ -347,7 +348,8 @@ function flowIndex(doc: Ref) {
     }
     const c = named(value, scope);
     if (!c) {
-      if (isReference(value) && componentRef(value) === doc.id) refer(doc, holder);
+      const name = isReference(value) ? componentRef(value) : undefined;
+      if (name !== undefined && name === doc.id) refer(doc, holder);
       return;
     }
     if (isReference(value) && isFlow(c)) refer(c, holder);
@@ -1465,6 +1467,19 @@ describe("a placed context step is read as the loader reads it (one table with t
     const source = readFileSync(join(__dirname, "..", "..", "..", "..", "docker", "wayflow", "context_subflow_injection.py"), "utf8");
     const tuple = /_HOLDING_KEYS = \(([^)]*)\)/.exec(source)?.[1] ?? "";
     expect([...tuple.matchAll(/"(\w+)"/g)].map((m) => m[1]).sort()).toEqual([...HOLDING_KEYS].sort());
+  });
+
+  it("holds every place and kind of the product's reading (agent-flow-steps.mjs)", () => {
+    const root = join(__dirname, "..", "..", "..", "..");
+    const product = readFileSync(join(root, "packages", "extensions", "check", "src", "agent-flow-steps.mjs"), "utf8");
+    const places = product.slice(product.indexOf("const FLOW_PLACES"), product.indexOf("/** What a step does"));
+    const keys = [...places.matchAll(/key: "(\w+)"/g)].map((m) => m[1]);
+    for (const held of places.matchAll(/\["\w+", (\[[^\]]*\])\]/g)) keys.push(...(JSON.parse(held[1]) as string[]));
+    expect(keys).toEqual(expect.arrayContaining(["subflow", "flows", "agent", "workers", "relationships"]));
+    expect(HOLDING_KEYS).toEqual(expect.arrayContaining(keys));
+    const loader = readFileSync(join(root, "docker", "wayflow", "context_subflow_injection.py"), "utf8");
+    const kinds = JSON.parse(/FLOW_KINDS = new Set\((\[.*?\])\)/.exec(product)![1]) as string[];
+    expect([...(/_FLOW_KINDS = \(([^)]*)\)/.exec(loader)?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1])).toEqual(kinds);
   });
 
   it.each(PLACED_ROWS)("$name", (row) => {

@@ -552,7 +552,8 @@ class _FlowIndex:
         if component is None:
             # The document's own flow stands in no table; a node can name it.
             root = self.flows[0]
-            if _is_reference(value) and _component_ref(value) == root.get("id"):
+            name = _component_ref(value) if _is_reference(value) else None
+            if name is not None and name == root.get("id"):
                 self.referrers.setdefault(id(root), []).append(holder)
             return
         if _is_reference(value) and _is_flow(component):
@@ -1509,6 +1510,9 @@ def inject_context_subflows(
     doc, fill_report = _fill_allocation_token_plumbing(source, index)
     if doc is not source:
         index = _FlowIndex(doc)
+    # A name that cannot be told apart is refused whether or not a slot is
+    # declared: what such a name holds would not be read at all.
+    _refuse_unresolved_names(index, label)
 
     carriers = _find_declaration_carriers(index)
     validated: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
@@ -1528,7 +1532,6 @@ def inject_context_subflows(
     # THE SATISFACTION MAP (item 0.29), resolved on the ORIGINAL document and
     # validated there, so a malformed or unkeepable declaration fails the mount
     # before anything is copied.
-    _refuse_unresolved_names(index, label)
     satisfied_by_definition = _satisfied_child_slots(index, label)
     _refuse_stray_markers(index, label)
     placed = index.placed
