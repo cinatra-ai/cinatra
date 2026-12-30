@@ -608,7 +608,7 @@ it("does not count a listed answer as used when the client goes before it is wri
   // More than the system keeps for a client that does not read, so the answer cannot be written out.
   const server = await serve(run.tls(), undefined, false, { "GET http://ink.invalid/long": "x".repeat(64 * 1024 * 1024) })
   try {
-    const socket = createConnection(Number(server.plain), () => socket.write("GET /long HTTP/1.1\r\nHost: ink.invalid\r\n\r\n"))
+    const socket = createConnection({ port: Number(server.plain) }, () => socket.write("GET /long HTTP/1.1\r\nHost: ink.invalid\r\n\r\n"))
     await once(socket.on("error", () => {}), "readable")
     socket.destroy()
     await server.ended()
