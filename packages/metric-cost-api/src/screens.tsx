@@ -10,7 +10,7 @@ import {
   readLegacyCosts,
   readModelPricing,
 } from "./store";
-import { readLlmProviderOfConnectionKey } from "@/lib/llm-provider-surfaces";
+import { readLlmProvidersByConnectionKey } from "@/lib/llm-provider-surfaces";
 import { getPrimarySavedNangoConnections, NANGO_CONNECTOR_DEFINITIONS } from "@/lib/nango-system";
 import { CostSummaryCards } from "./components/cost-summary-cards";
 import { CostTimeSeriesChart } from "./components/cost-time-series-chart";
@@ -49,17 +49,15 @@ export async function MetricsCostOverviewScreen({
 
   // The value is the provider name used in usage_events / legacy_costs: the one the
   // connector of the connection declares, or the connection key when it declares none.
-  const connectedKeys = Object.entries(nangoConnections)
+  const providerByKey = await readLlmProvidersByConnectionKey();
+
+  const connectedProviders = Object.entries(nangoConnections)
     .filter(([, conn]) => conn !== null)
-    .map(([key]) => key);
-  const connectedProviders = (
-    await Promise.all(
-      connectedKeys.map(async (key) => {
-        const def = NANGO_CONNECTOR_DEFINITIONS[key as keyof typeof NANGO_CONNECTOR_DEFINITIONS];
-        return { value: (await readLlmProviderOfConnectionKey(key)) ?? key, label: def?.title ?? key };
-      }),
-    )
-  ).sort((a, b) => a.label.localeCompare(b.label));
+    .map(([key]) => {
+      const def = NANGO_CONNECTOR_DEFINITIONS[key as keyof typeof NANGO_CONNECTOR_DEFINITIONS];
+      return { value: providerByKey.get(key) ?? key, label: def?.title ?? key };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
 
   return (
     <div className="flex flex-col gap-6">

@@ -32,7 +32,7 @@ import {
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
   MODEL_PRICE_LIST_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
-import { readConnectionKeyDeclarers, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { readDeclaredConnectionKeys, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   findActivatedLlmProviderDeclarationPackage,
@@ -82,18 +82,22 @@ export function getLlmProviderSurfacePackageName(providerId: string): string | n
 }
 
 /**
- * The provider id a connection key stands for (cinatra#5066): the one that the
- * connector declaring the key in `cinatra.connectionKeys` serves. Null when no
- * installed connector, or more than one, declares the key, or when the one that
- * does serves no provider.
+ * The provider id each declared connection key stands for (cinatra#5066): the one
+ * that the connector declaring the key in `cinatra.connectionKeys` serves. A key
+ * that more than one installed connector declares, or whose connector serves no
+ * provider, is not in the answer.
  */
-export async function readLlmProviderOfConnectionKey(connectorKey: string): Promise<string | null> {
-  const [owner, ...others] = await readConnectionKeyDeclarers(connectorKey);
-  if (owner === undefined || others.length > 0) return null;
-  const served = listLlmProviderSurfaces().find(
-    ({ providerId }) => getLlmProviderSurfacePackageName(providerId) === owner,
+export async function readLlmProvidersByConnectionKey(): Promise<Map<string, string>> {
+  const servedBy = new Map(
+    listLlmProviderSurfaces().map(({ providerId }) => [getLlmProviderSurfacePackageName(providerId), providerId]),
   );
-  return served?.providerId ?? null;
+  const providers = new Map<string, string>();
+  for (const [key, declarers] of await readDeclaredConnectionKeys()) {
+    const [owner, ...others] = declarers;
+    const provider = others.length === 0 ? servedBy.get(owner!) : undefined;
+    if (provider !== undefined) providers.set(key, provider);
+  }
+  return providers;
 }
 
 /** Fail-loud variant for actions that cannot proceed without the provider. */

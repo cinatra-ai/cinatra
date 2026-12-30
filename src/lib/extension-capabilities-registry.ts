@@ -159,18 +159,25 @@ function ownershipReaders(): ConnectionOwnershipReaders {
 }
 
 /**
- * The packages that declare a connection key NOW, read from the install records
- * on every call (cinatra#5317): the live (`active` | `locked`) connector records
- * whose own manifest declares the key in `cinatra.connectionKeys`.
+ * Every connection key declared NOW with the packages that declare it, read from
+ * the install records on every call (cinatra#5317): the live (`active` | `locked`)
+ * connector records whose own manifest declares the key in `cinatra.connectionKeys`.
  */
-export async function readConnectionKeyDeclarers(connectorKey: string): Promise<string[]> {
-  const declarers = new Set<string>();
+export async function readDeclaredConnectionKeys(): Promise<Map<string, Set<string>>> {
+  const declared = new Map<string, Set<string>>();
   for (const row of await ownershipReaders().listConnectorRecords()) {
     if (row.kind !== "connector" || (row.status !== "active" && row.status !== "locked")) continue;
     const keys = (row.connectorConnectionDeclaration as { connectionKeys?: unknown } | null | undefined)?.connectionKeys;
-    if (Array.isArray(keys) && keys.includes(connectorKey)) declarers.add(row.packageName);
+    for (const key of Array.isArray(keys) ? keys : []) {
+      declared.set(key, (declared.get(key) ?? new Set()).add(row.packageName));
+    }
   }
-  return [...declarers];
+  return declared;
+}
+
+/** The packages that declare one connection key NOW. */
+export async function readConnectionKeyDeclarers(connectorKey: string): Promise<string[]> {
+  return [...((await readDeclaredConnectionKeys()).get(connectorKey) ?? [])];
 }
 
 /** A change of a connection was refused before anything was sent, stored or changed. */

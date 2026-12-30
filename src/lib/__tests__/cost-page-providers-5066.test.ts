@@ -51,6 +51,7 @@ import { LegacyCostList } from "../../../packages/metric-cost-api/src/components
 import { MetricsCostOverviewScreen } from "../../../packages/metric-cost-api/src/screens";
 
 const recorded = new Set<string>();
+const reads = vi.fn();
 let installed: Array<{ packageName: string; kind: string; status: string; connectorConnectionDeclaration?: unknown }> = [];
 
 /** An installed connector that declares its connection keys and, when it has one, its model provider. */
@@ -78,8 +79,12 @@ beforeEach(() => {
   for (const packageName of recorded) clearActivatedLlmProviderDeclarationForPackage(packageName);
   recorded.clear();
   installed = [];
+  reads.mockClear();
   setConnectionOwnershipReaders({
-    listConnectorRecords: async () => installed,
+    listConnectorRecords: async () => {
+      reads();
+      return installed;
+    },
     readConnectionIdentity: async () => null,
   });
   save({});
@@ -108,6 +113,7 @@ describe("the providers the cost page offers", () => {
       { value: "oldKey", label: "Old API" },
       { value: "sharedKey", label: "Shared API" },
     ]);
+    expect(reads, "the installed connectors are read once for the page").toHaveBeenCalledTimes(1);
   });
 
   it("offers every connection of this image's connectors under the declared provider, else under its key", async () => {
