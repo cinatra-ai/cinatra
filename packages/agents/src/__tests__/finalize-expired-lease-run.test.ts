@@ -263,6 +263,19 @@ describe("finalizeExpiredLeaseRun — the real settle (non-terminal run)", () =>
     await vi.waitFor(() => expect(shared.keepRunStream.mock.calls).toEqual([[RUN]]));
   });
 
+  // red-first-pin: leaves the expiry when no Retry was stored: the status is read after it was set
+  it("leaves the expiry when no Retry was stored: the status is read after it was set (cinatra#7854)", async () => {
+    shared.runRow = { status: "running" };
+    shared.expireRunStream.mockImplementationOnce(async () => {
+      shared.runRow = { status: "failed" };
+      return undefined;
+    });
+    await finalizeExpiredLeaseRun(ORG, RUN);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(shared.expireRunStream).toHaveBeenCalledTimes(1);
+    expect(shared.keepRunStream).not.toHaveBeenCalled();
+  });
+
   it("post-commit: expireRunStream + dispatchRunWaitTransition fire exactly once, with from/to", async () => {
     await finalizeExpiredLeaseRun(ORG, RUN);
     expect(shared.expireRunStream).toHaveBeenCalledTimes(1);
