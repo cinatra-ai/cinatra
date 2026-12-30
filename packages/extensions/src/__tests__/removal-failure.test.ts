@@ -25,14 +25,14 @@ const activeDependentErrorShaped = (dependentName: string) => ({
 
 describe("classifyRemovalFailure", () => {
   it("maps the #1036 system-extension guard to reason=system", () => {
-    const err = new SystemExtensionRemovalError("@cinatra-ai/nango-connector", "uninstall");
+    const err = new SystemExtensionRemovalError("@example/system-connector", "uninstall");
     expect(classifyRemovalFailure(err)).toEqual({ ok: false, reason: "system" });
   });
 
   it("maps a canonical closure refusal to reason=dependents, NAMING the blockers", () => {
     const err = new DependencyClosureError(
       "ARCHIVE_BREAKS_CLOSURE",
-      "Cannot archive/uninstall @cinatra-ai/nango-connector — required by active dependents: a, b.",
+      "Cannot archive/uninstall @example/system-connector — required by active dependents: a, b.",
       ["@cinatra-ai/a", "@cinatra-ai/b"],
     );
     expect(classifyRemovalFailure(err)).toEqual({
@@ -52,7 +52,7 @@ describe("classifyRemovalFailure", () => {
   });
 
   it("maps a fail-CLOSED closure-check outage to reason=error (no blockers known)", () => {
-    const err = new ClosureCheckUnavailableError("@cinatra-ai/nango-connector");
+    const err = new ClosureCheckUnavailableError("@example/system-connector");
     expect(classifyRemovalFailure(err)).toEqual({ ok: false, reason: "error" });
   });
 
