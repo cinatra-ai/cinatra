@@ -1728,6 +1728,24 @@ An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRang
 gets a warning that says what to write and refuses nothing
 (`manifest.sdk-abi-range-missing`, cinatra#7023).
 
+**What only the finished package shows** (cinatra#7704,
+`packages/extensions/check/src/finished-package.mjs`). These rules run when the caller says that
+the files are the finished package (`finished: true`), so at a submission. The check of a
+repository does not run them: it reads the sources, before the build.
+
+| Refused | Rule |
+|---|---|
+| a name in `dependencies` whose library is not in `node_modules` of the package | `manifest.library-not-in-package` |
+| a static import of a library that is not in the package, from the start file or a file it reaches | `imports.library-not-in-package` |
+| a static import of the package's own name that leads through `exports` to no file | `imports.own-name-unresolved` |
+| a start file that does not end in `.mjs`, `.cjs` or `.js` | `manifest.start-file-not-built` |
+| a path that the header of a package file has no room for | `files.path-too-long` |
+
+With `cinatra.dependencyMode: "closure"` the declared libraries come from a signed plan that is
+made when the package is published. The files do not show it, so they are not judged; an import of
+a library that is not declared is. Not read either: `import()` and `require()`, which a bundle can
+hold in a part that never runs, and a relative path that leads to no file.
+
 **What the manifest says alone** (cinatra#7704,
 `packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with
 functions of its own; the check says it before. The kind rules of the installation do not

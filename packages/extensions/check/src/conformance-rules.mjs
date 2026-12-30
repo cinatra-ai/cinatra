@@ -365,6 +365,9 @@ export const RULE_DAYS = Object.freeze({
     "manifest.kind-retired",
   ],
   "2026-12-30": [
+    "files.path-too-long",
+    "imports.library-not-in-package",
+    "imports.own-name-unresolved",
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-missing",
     "flow.model-step-data-as-text",
@@ -373,9 +376,11 @@ export const RULE_DAYS = Object.freeze({
     "manifest.agent-dependencies-invalid",
     "manifest.connector-access-config-invalid",
     "manifest.dependency-git-reference",
+    "manifest.library-not-in-package",
     "manifest.migrations-folder-invalid",
     "manifest.migrations-retired",
     "manifest.package-identity",
+    "manifest.start-file-not-built",
     "secrets.key-in-package",
   ],
 });
@@ -1215,6 +1220,15 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   accessConfig: "manifest.connector-access-config-invalid",
   migrationsRetired: "manifest.migrations-retired",
   migrationsFolder: "manifest.migrations-folder-invalid",
+});
+
+/** The rules of ./finished-package.mjs. */
+export const FINISHED_PACKAGE_RULES = Object.freeze({
+  libraryMissing: "manifest.library-not-in-package",
+  startFileNotBuilt: "manifest.start-file-not-built",
+  importedLibraryMissing: "imports.library-not-in-package",
+  ownNameUnresolved: "imports.own-name-unresolved",
+  pathTooLong: "files.path-too-long",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
@@ -3226,10 +3240,18 @@ export function runtimeModuleSpecifiers(rel, text) {
   return [...found].sort();
 }
 
+/** The specifiers that `text` (the code file `rel`) loads before it runs: `import` and `export … from`, a type-only one aside. */
+export function staticModuleSpecifiers(rel, text) {
+  const ts = loadTypeScriptParser();
+  const loads = (node) =>
+    (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) || (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier !== undefined);
+  return [...new Set(parseCodeFile(ts, rel, text, rel).statements.filter(loads).map((node) => node.moduleSpecifier.text))].sort();
+}
+
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
 
 /** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
-function packageFileOf(pkg, files, from, spec) {
+export function packageFileOf(pkg, files, from, spec) {
   let path = null;
   if (/^\.\.?\//.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
   else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`)) && isPlainObject(pkg.exports)) {

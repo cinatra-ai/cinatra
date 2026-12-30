@@ -6,6 +6,7 @@ import { licenseDeclarationFindings } from "./license-declaration.mjs";
 import { licenseTextFindings } from "./license-text.mjs";
 import { fileListFindings } from "./list-limits.mjs";
 import { manifestValueFindings } from "./manifest-values.mjs";
+import { finishedPackageFindings } from "./finished-package.mjs";
 import { packageTree } from "./package-files.mjs";
 import {
   SETUP_PAGE_FILES,
@@ -32,6 +33,7 @@ export { FILE_LIST_LIMITS, fileListFindings, isPlainPath } from "./list-limits.m
 export { fileNameCaseFindings } from "./file-name-case.mjs";
 export { licenseDeclarationFindings };
 export { manifestValueFindings } from "./manifest-values.mjs";
+export { finishedPackageFindings, NODE_MODULES } from "./finished-package.mjs";
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 
@@ -47,6 +49,8 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * - `expectedKind`: the kind the caller accepted the package as.
  * - `rules`: the values the rules compare with; the written ones by
  *   default.
+ * - `finished`: the files are the finished package, as it is submitted, and not
+ *   the files of a repository; only then the rules of ./finished-package.mjs run.
  *
  * A list beyond the limits of a package is reported (`files.*`). One with a
  * path that is no plain path is answered with those findings alone, and no
@@ -60,7 +64,7 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * A list the rules cannot read (no package.json, a code file that does not
  * parse) is a thrown ScannerError, never an empty result.
  */
-export function checkExtensionFiles(files, { expectedKind, rules = builtInRules() } = {}) {
+export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(), finished = false } = {}) {
   // Only this copy reaches a rule, so no rule meets a value that fails when it is read.
   // The inner `Buffer.from` of an ArrayBuffer shares its memory; the outer one copies.
   const data = files.map((file) => ({ path: file.path, bytes: Buffer.from(Buffer.from(file.bytes)) }));
@@ -110,6 +114,7 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
       ...checkMoreRoleRules(pkg, regular, readText),
       ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
       ...agentFlowFindings(pkg, regular, readText, rules),
+      ...(finished ? finishedPackageFindings(pkg, tree.paths, readText) : []),
     ],
   };
 }
