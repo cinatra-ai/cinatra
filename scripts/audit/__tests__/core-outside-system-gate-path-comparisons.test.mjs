@@ -14,7 +14,7 @@ function check(source, files = {}) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 7, [rule]: [], "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
+      [`${rule}-stage`]: 8, [rule]: [], "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
     "src/app/api/kites/[id]/route.ts": "",
@@ -42,7 +42,7 @@ const found = (result) => {
 const paths = (body, outside = "", files = {}) =>
   found(check(`${outside}\nfunction open(siteUrl, other) {\n${body}\n}`, files)).map((line) => line.split(" open ")[1]);
 
-it("is stage 7", () => expect(PATH_RULE_STAGE).toBe(7));
+it("is stage 8", () => expect(PATH_RULE_STAGE).toBe(8));
 
 describe("a connected address compared with a path", () => {
   const forms = [

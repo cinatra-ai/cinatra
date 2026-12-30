@@ -2491,6 +2491,14 @@
   border-color: var(--line);
 }
 
+/* The switch row of the menu behind the plus of the prompt field (cinatra#8745):
+   its words start in line with the words beside an icon, 28px in this theme.
+   The class comes from the call site (`pl-8`), so this rule sits outside the
+   layers. */
+[data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"][class~="pl-8"] {
+  padding-left: calc(var(--spacing) * 7);
+}
+
 /* The tile of an extension card without a logo (cinatra#4517): the letter takes
    the type of the avatar, at 21px. The component holds the type of the default
    pack in utilities, so this rule sits outside the layers. */

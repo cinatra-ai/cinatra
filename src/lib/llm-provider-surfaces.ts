@@ -4,9 +4,9 @@ import "server-only";
 // lazy/guarded host-access cutover): each LLM connector registers its
 // settings/status/catalog surface (readers, writers, gated actions) from its
 // own `register(ctx)`; the host's consumers — campaign actions, the
-// setup/telemetry/logging pages, the connection-status and llm-access test
-// routes, the setup wizard, dev auto-connect — resolve them HERE at call time,
-// never by value-importing a connector package.
+// setup/telemetry/logging pages, the llm-access test route, the setup wizard,
+// dev auto-connect — resolve them HERE at call time, never by value-importing a
+// connector package.
 //
 // Degraded mode: surface absent (connector not installed/active) → null /
 // omitted from lists; each consumer degrades per feature (a 400/disabled row/
@@ -32,7 +32,7 @@ import {
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
   MODEL_PRICE_LIST_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
-import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { readDeclaredConnectionKeys, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   findActivatedLlmProviderDeclarationPackage,
@@ -95,6 +95,29 @@ export function getLlmProviderSurfaceOwner(
  */
 export function getLlmProviderSurfacePackageName(providerId: string): string | null {
   return getLlmProviderSurfaceOwner(providerId)?.packageName ?? null;
+}
+
+/**
+ * The provider id each declared connection key stands for (cinatra#5066): the one
+ * that the connector declaring the key in `cinatra.connectionKeys` registered its
+ * adapter for. Calls are resolved through that registration too
+ * (`getLlmProviderAdapterSurface`), so usage is counted under the same id. A key
+ * is not in the answer when no connector that declares it has an adapter
+ * registered, or when the ones that have serve different providers.
+ */
+export async function readLlmProvidersByConnectionKey(): Promise<Map<string, string>> {
+  const servedBy = new Map(
+    resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY).map(({ packageName, impl }) => [
+      packageName,
+      (impl as { providerId?: unknown } | null | undefined)?.providerId,
+    ]),
+  );
+  const providers = new Map<string, string>();
+  for (const [key, declarers] of await readDeclaredConnectionKeys()) {
+    const served = new Set([...declarers].map((name) => servedBy.get(name)).filter((id) => typeof id === "string" && id !== ""));
+    if (served.size === 1) providers.set(key, [...served][0] as string);
+  }
+  return providers;
 }
 
 /** Fail-loud variant for actions that cannot proceed without the provider. */
