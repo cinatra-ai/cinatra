@@ -77,8 +77,8 @@ Both stand only under `recorded`, and a further place of the same name in a file
   each is read by itself. A member counts when it can hold a value: a method, a member whose type is only ever a
   function signature, a `static` member and one that is never there (`dueDate?: never`) do not. Neither does a member of one of TypeScript's
   own types (`name` of an `Error`), nor one whose type is `any` or comes from an outside package.
-  A type that takes in a part from an outside package is not read, see "Next stage". The failure names a type as `type <name>`. It cannot
-  be put on the list, so nothing is compared with the base branch.
+  Only what is written down as a type is read: one that takes in a part from an outside package or the type of a
+  value (`typeof x`) is not, see "Next stage". The failure names a type as `type <name>`. It cannot be put on the list, so nothing is compared with the base branch.
 
 A table or a type with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
 If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
@@ -164,7 +164,7 @@ Each row is one test with the same number.
 | 35 | core declares a type for the tasks of a project tool, also when a list names it | fails |
 | 36 | each written form of such a type | fails |
 | 37 | other types; a type whose title, name or planning field is only a method, a function, `static`, never there or not known; a test, the SDK | passes |
-| 38 | a type that takes in a part from an outside package | passes |
+| 38 | a type that takes in a part from an outside package or the type of a value | passes |
 
 ## Next stage
 
@@ -180,13 +180,17 @@ Each row is one test with the same number.
   literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
 - A type that takes in a part from an outside package is not read as one for tasks, whatever core writes beside that part:
   `React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }`. The check does not read those packages, so
-  it does not know what such a type holds. A `.mjs` file of core is not read either and counts the same. The part can come in
-  directly, through a name, a base (`extends`), an argument of a generic type or `typeof`; when it is not clear, it counts as from outside. A member that
-  only holds something from a package (`{ icon: React.ReactNode }`) is no such part. When this was built, 248
-  of the 6775 declarations in core took in such a part.
-- A part from outside is not seen when it only decides what the type of a member or the signature of a function gives
-  (`{ task: A extends React.AriaAttributes ? A : B }["task"]`): such a type is read as TypeScript gives it. A generic type that is
-  itself a choice (`type T<X> = X extends string ? A : B`) is not read; one that is made with it is.
+  it does not know what such a type holds. A `.mjs` file of core is not read either and counts the same.
+- A type that takes in the type of a value is not read either, whatever the value is made of: `typeof task`,
+  `ReturnType<typeof makeTask>`, `Awaited<ReturnType<typeof loadTask>>`, `(typeof TASKS)[number]`,
+  a class whose base is made by a call.
+- Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
+  clear, it counts as not read. What a member holds (`{ icon: React.ReactNode; kind: (typeof KINDS)[number] }`) is
+  no such part, unless the type takes a member out of another one (`A["b"]`, `infer`, an argument of a generic type that is
+  not one of TypeScript's own for whole members, such as `Pick` or `Omit`). When this was built, 499 of the 6775 declarations in core
+  were not read for one of these reasons.
+- A generic type that is itself a choice (`type T<X> = X extends string ? A : B`) is not read; one that is made with
+  it is.
 - A type without a name of its own is not read as one for tasks: one written at a parameter, a variable or a
   member (`tasks: { title: string; dueDate: string }[]`), and a class expression. Neither is a member with a `#`
   before its name.

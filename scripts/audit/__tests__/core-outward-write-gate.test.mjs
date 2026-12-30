@@ -943,15 +943,18 @@ it("36 each written form of such a type is read", () => {
     "export type T = Partial<Omit<Both, 'id'>>;",
     "export type T = Record<'title' | 'dueDate', string>;",
     "export type T = { kind: 'note'; text: string } | (Due & { kind: 'task'; title: string });",
-    "export type T = ReturnType<typeof makeTask>;",
+    "export type T = { [K in keyof Both]: Both[K] };",
+    "export type T = Due extends object ? Both : never;",
+    "export type T = Awaited<Promise<Both>>;",
     "type Page<X> = { title: string; body: X }; export type T = Page<string> & Due;",
     // A text with a gap in it is a type of its own.
     "export type T = Omit<Both, `x-${string}`>;",
     "export type T = Both & Record<Uppercase<'a'>, string>;",
     "type Row<S> = { of: S; title: string }; export type T = Row<'all' | `org:${string}`> & Due;",
     // What another member holds is no part of the type.
-    "export type T = Both & { icon: React.ReactNode; more: Record<string, any>; from: Dated };",
+    "export type T = Both & { icon: React.ReactNode; more: Record<string, any>; from: Dated; made: typeof dated };",
     "export type T = Record<string, any> & Both;",
+    "export type T = Partial<Both & { icon: React.ReactNode }>;",
     // TypeScript's own types are known: those of the browser too, by the product's options.
     "export type T = HTMLElement & Both;",
     // A text or a function: the member can hold a value.
@@ -997,13 +1000,13 @@ export const value = { title: "Review", dueDate: "2027-01-01" };
   })).toEqual(["src/lib/wrong.ts type Task"]);
 }, 120_000);
 
-it("38 a type that takes in a part from an outside package is not read (a stated limit)", () => {
+it("38 a type that takes in a part from an outside package or the type of a value is not read (a stated limit)", () => {
   const forms = [
     "export type T = React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string };",
     "export interface T extends React.HTMLAttributes<HTMLElement> { title: string; dueDate: string }",
     "export class T extends React.Component { title = ''; dueDate = ''; }",
     "export type T = import('react').AriaAttributes & { title: string; dueDate: string };",
-    // Through a name, an interface, a generic type or `typeof`.
+    // Through a name, an interface or a generic type.
     "export type T = DueProps & { title: string };",
     "export type T = Dated & { title: string };",
     "export interface T extends Later { title: string }",
@@ -1014,24 +1017,38 @@ it("38 a type that takes in a part from an outside package is not read (a stated
     "type With<X> = X & { title: string }; export type T = With<Dated>;",
     "export type T = React.PropsWithChildren<Both>;",
     "export type T = { all: Dated }['all'] & { title: string };",
-    "export type T = ReturnType<typeof get> & { title: string };",
-    "export type T = Omit<ReturnType<typeof get>, 'id'> & { title: string };",
-    "export type T = typeof dated & { title: string };",
+    "export type T = Omit<Dated, 'id'> & { title: string };",
+    "export type T = Pick<Dated, 'dueDate'> & { title: string };",
+    "export type T = (Dated extends { dueDate: string } ? Dated : never) & { title: string };",
+    "type Held = { of: Dated }; export type T = (Held extends { of: infer X } ? X : never) & { title: string };",
+    "export type T = ReturnType<() => Dated> & { title: string };",
+    "export type T = Awaited<Promise<Dated>> & { title: string };",
     "export type T = Choice<string>;",
     "export interface T extends Choice<string> { id: string }",
     "export type T = import('./parts').Choice<string>;",
-    "type Maybe = Choice<string> | { kind: 'none' }; declare function maybe(): Maybe; export type T = ReturnType<typeof maybe>;",
-    "type Of<X> = { title: string; of: X } | { kind: 'none' }; declare function some(): Of<Dated>; export type T = ReturnType<typeof some> & { dueDate: string };",
-    "declare function joined(): Dated & { id: string }; export type T = ReturnType<typeof joined> & { title: string };",
-    "declare function part(): Partial<Dated>; export type T = ReturnType<typeof part> & { title: string };",
-    "type Part = Partial<Dated>; declare function part(): Part; export type T = ReturnType<typeof part> & { title: string };",
-    "interface Box<X> { dueDate: string; of: X } declare function box(): Box<Dated>; export type T = ReturnType<typeof box> & { title: string };",
     "const Base = React.Component; export class T extends Base { title = ''; dueDate = ''; }",
     "const mixed = (base: typeof React.Component) => class extends base {}; export class T extends mixed(React.Component) { title = ''; dueDate = ''; }",
-    "const { ...rest } = dated; export type T = typeof rest & { title: string };",
-    "class Part extends React.Component { dueDate = ''; } const { ...rest } = new Part({}); export type T = typeof rest & { title: string };",
     "export type T = Both & Record<`x-${React.Key}`, string>;",
-    "const next = () => ({ ...dated, title: '' }); export type T = ReturnType<typeof next>;",
+    // Taken out of a member of another type.
+    "interface Held { of: Dated } export type T = Held['of'] & { title: string };",
+    "class Held { of = dated; } export type T = Held['of'] & { title: string };",
+    "type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Dated }> & { title: string };",
+    "type With<X = Dated> = X & { title: string }; export type T = With;",
+    // The type of a value, whatever the value is made of.
+    "const make = () => class { dueDate = ''; }; export class T extends make() { title = ''; }",
+    "class Part { dueDate = ''; } const Base = Part; export class T extends Base { title = ''; }",
+    "const own = { title: '', dueDate: '' }; export type T = typeof own;",
+    "export type T = typeof dated & { title: string };",
+    "const { ...rest } = dated; export type T = typeof rest & { title: string; deadline: number };",
+    "const more = { ...dated, title: '' }; export type T = typeof more;",
+    "const LIST = [{ title: '', dueDate: '' }]; export type T = (typeof LIST)[number];",
+    "export type T = ReturnType<typeof makeTask>;",
+    "export type T = Omit<ReturnType<typeof get>, 'id'> & { title: string };",
+    "const load = async () => makeTask(); export type T = Awaited<ReturnType<typeof load>>;",
+    "declare function save(task: Both): void; export type T = Parameters<typeof save>[0];",
+    "class Made { dueDate = ''; } export type T = InstanceType<typeof Made> & { title: string };",
+    "export type T = (typeof import('./parts'))['dated'] & { title: string };",
+    "type Own = ReturnType<typeof makeTask>; export interface T extends Own { id: string }",
     // Read in part, these two would be reported wrongly.
     "export type T = React.AriaAttributes & Kinds & { kind: 'b'; dueDate: string };",
     "export type T = Pick<React.HTMLAttributes<HTMLElement>, 'title'> & { dueDate: string };",

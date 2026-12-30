@@ -440,46 +440,44 @@ export function scan(repoRoot = REPO_ROOT) {
   /** False for a member that is only ever a function, never there or not known, and for one of TypeScript's own types (`name` of an `Error`). */
   const isField = (member) => TASK_WORDS.has(plain(member.name)) && !(member.declarations?.length && member.declarations.every(isTypeScripts))
     && waysOf(checker.getTypeOfSymbol(member)).some((t) => !(t.flags & NO_VALUE) && !t.getCallSignatures().length);
+  /** TypeScript's own types that take or change members as a whole. Any other generic type can take a member out of its argument. */
+  const WHOLE = new Set(["Pick", "Omit", "Partial", "Required", "Readonly", "Record", "Exclude", "Extract", "NonNullable"]);
   /**
-   * True when a part of a type comes from outside the repository, which this check does not resolve, or when that is
-   * not clear: through each name, base and argument, and through the type that `typeof` or another type gives.
+   * True when a written type takes in a part that this check does not read, or when that is not clear: a part from
+   * outside the repository, or the type of a value (`typeof`), through as many names, bases and arguments as there are.
+   * What a member holds is a part only where a member can be taken out (`open`): in `A["b"]`, in a choice (`infer`) and as an argument of a generic type.
    */
-  const isOutside = (type, seen) => {
-    if (type.flags & ts.TypeFlags.Any) return type !== checker.getAnyType(); // an `any` that is written out is no part
-    if (seen.has(type)) return false;
-    seen.add(type);
-    const from = type.symbol?.declarations?.find(ts.isObjectLiteralExpression); // a value: `{ ...other, title }`
-    const args = type.objectFlags & ts.ObjectFlags.Reference ? checker.getTypeArguments(type) : [];
-    return [...(type.isUnionOrIntersection() ? type.types : []), ...(type.aliasTypeArguments ?? []), ...args].some((t) => isOutside(t, seen))
-      || Boolean(from?.properties.some((p) => ts.isSpreadAssignment(p) && isOutside(checker.getTypeAtLocation(p.expression), seen)))
-      || [type.aliasSymbol, type.symbol].some((symbol) => symbol && takesOutside(symbol, seen));
-  };
-  const takesOutside = (symbol, seen = new Set()) => {
-    if (seen.has(symbol)) return false;
-    seen.add(symbol);
-    return (symbol.declarations ?? []).some((d) => {
-      if (ts.isTypeAliasDeclaration(d)) return hasOutside(d.type, seen);
-      if (!(ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d))) return false;
-      return (d.heritageClauses ?? []).some((h) => h.token === ts.SyntaxKind.ExtendsKeyword && h.types.some((t) => hasOutside(t, seen)));
-    });
-  };
-  /** The same for a written type. What a member of it holds is no part. */
-  const hasOutside = (node, seen) => {
-    if (ts.isTypeElement(node)) return false;
-    // A piece of a template (`-${string}`) and the body of TypeScript's own `Uppercase` are no types by themselves.
-    if (ts.isTypeNode(node) && !ts.isTemplateLiteralTypeSpan(node) && node.kind !== ts.SyntaxKind.IntrinsicKeyword && isOutside(checker.getTypeFromTypeNode(node), seen)) return true;
+  const hasUnread = (node, seen, open = false) => {
+    if (ts.isTypeQueryNode(node) || (ts.isImportTypeNode(node) && node.isTypeOf)) return true;
+    if (ts.isTypeElement(node) && !open) return false;
+    // An `any` that is written out is known. A piece of a template (`-${string}`) is no type by itself.
+    if (ts.isTypeNode(node) && !ts.isTemplateLiteralTypeSpan(node)) {
+      const type = checker.getTypeFromTypeNode(node);
+      if (type.flags & ts.TypeFlags.Any && type !== checker.getAnyType()) return true;
+    }
     const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : ts.isImportTypeNode(node) ? node.qualifier : undefined;
     const symbol = name && declared(checker.getSymbolAtLocation(name));
-    return Boolean(symbol && takesOutside(symbol, seen)) || Boolean(ts.forEachChild(node, (child) => hasOutside(child, seen)));
+    if (symbol && takesUnread(symbol, seen, open)) return true;
+    const opens = open || ts.isIndexedAccessTypeNode(node) || ts.isConditionalTypeNode(node) || (node.typeArguments?.length > 0 && !(WHOLE.has(symbol?.name) && symbol.declarations.every(isTypeScripts)));
+    return Boolean(ts.forEachChild(node, (child) => hasUnread(child, seen, opens)));
+  };
+  const takesUnread = (symbol, seen = { true: new Set(), false: new Set() }, open = false) => {
+    if (seen[open].has(symbol)) return false;
+    seen[open].add(symbol);
+    return (symbol.declarations ?? []).filter((d) => !isTypeScripts(d)).some((d) => {
+      if (!(ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d))) return false;
+      if (open && ts.isClassDeclaration(d)) return true; // its members can be values
+      const bases = (d.heritageClauses ?? []).filter((h) => h.token === ts.SyntaxKind.ExtendsKeyword).flatMap((h) => h.types);
+      const members = open && ts.isInterfaceDeclaration(d) ? d.members : [];
+      return [...(d.typeParameters ?? []), ...(ts.isTypeAliasDeclaration(d) ? [d.type] : bases), ...members].some((part) => hasUnread(part, seen, open));
+    });
   };
   /** The name of a type for tasks that is declared here: an interface, a type or a class. TypeScript says which members it has. */
   const taskTypeAt = (n) => {
     if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassDeclaration(n)) || !n.name) return undefined;
     const symbol = checker.getSymbolAtLocation(n.name);
-    // A member can come from an interface or a class that has such a part without the type itself showing it (`const { id, ...rest } = value`).
-    const isKnown = (member) => !(member.declarations ?? []).some((d) => (ts.isInterfaceDeclaration(d.parent) || ts.isClassDeclaration(d.parent)) && d.parent.name && takesOutside(checker.getSymbolAtLocation(d.parent.name)));
-    const isForTasks = (t) => !t.getConstructSignatures().length && forTasks(checker.getPropertiesOfType(t).filter((m) => isField(m) && isKnown(m)).map((m) => m.name));
-    return waysOf(checker.getDeclaredTypeOfSymbol(symbol)).some(isForTasks) && !takesOutside(symbol) ? n.name.text : undefined;
+    const isForTasks = (t) => !t.getConstructSignatures().length && forTasks(checker.getPropertiesOfType(t).filter(isField).map((m) => m.name));
+    return waysOf(checker.getDeclaredTypeOfSymbol(symbol)).some(isForTasks) && !takesUnread(symbol) ? n.name.text : undefined;
   };
 
   const imports = [];
