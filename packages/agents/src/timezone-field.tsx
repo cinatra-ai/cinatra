@@ -131,10 +131,19 @@ export function TimezoneField({
           </ComboboxContent>
         </Combobox>
       ) : (
-        <Select disabled={disabled} value={field.value} onValueChange={onValueChange}>
+        <Select
+          disabled={disabled}
+          value={field.value}
+          onValueChange={(next) => {
+            // In a form the select reports an empty value for a zone that is not offered.
+            if (next !== "") onValueChange(next);
+          }}
+        >
           <SelectTrigger id={id} data-field={dataField} aria-label={label} className={className}>
-            {/* Its own text, so a value that is not offered is still shown. */}
-            <SelectValue placeholder={TIMEZONE_PLACEHOLDER}>{field.value}</SelectValue>
+            {/* Its own text, so a value that is not offered is still shown, blanks around it too. */}
+            <SelectValue placeholder={TIMEZONE_PLACEHOLDER}>
+              <span className="whitespace-pre">{field.value}</span>
+            </SelectValue>
           </SelectTrigger>
           <BoundedSelectContent>
             {field.options.map((tz) => (

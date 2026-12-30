@@ -4,7 +4,7 @@
  * scheduling step already draws, not a text field that takes any word.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import {
   type ProposedSchedule,
@@ -13,6 +13,7 @@ import {
 
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { ScheduleProposalCardBody } from "../schedule-proposal-card";
+import { TimezoneField } from "../timezone-field";
 import { readSupportedTimezones, resolveTimezoneField } from "../trigger-timezone";
 
 beforeEach(() => {
@@ -245,6 +246,22 @@ describe("the Timezone field of the schedule card", () => {
     await waitFor(() => expect(confirmed).toEqual([{ ...ONCE, timezone: "UTC" }]));
   });
 
+  it("a zone with blanks around it shows them when the platform gives no list, and its name can be picked (#6981)", async () => {
+    vi.stubGlobal("Intl", Object.create(Intl, { supportedValuesOf: { value: undefined } }));
+    const { container, confirmed } = draw({ ...ONCE, timezone: " Europe/Berlin " });
+    const closed = field(container, "schedule");
+    // The closed field collapses blanks, unless the text itself says to keep them.
+    expect(within(closed).getByText(" Europe/Berlin ", { normalizer: (text) => text }).className).toBe("whitespace-pre");
+    act(() => closed.focus());
+    fireEvent.keyDown(closed, { key: "ArrowDown" });
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(["Europe/Berlin", "UTC"]);
+    act(() => options[0].focus());
+    fireEvent.keyDown(options[0], { key: "Enter" });
+    fireEvent.click(container.querySelector('[data-action="confirm-schedule -> scheduled"]')!);
+    await waitFor(() => expect(confirmed).toEqual([ONCE]));
+  });
+
   // Whatever zone the card is given, the field shows what each press sends.
   const confirm = '[data-action="confirm-schedule -> scheduled"]';
   const settled = {
@@ -284,6 +301,19 @@ describe("the Timezone field of the schedule card", () => {
       fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
       await waitFor(() => expect(decided).toEqual([["save", { ...WEEKLY, timezone }]]));
     });
+  });
+
+  it("a zone that is not offered does not count as a change of the form around the field (#6981)", () => {
+    const changed = vi.fn();
+    const step = (value: string) => (
+      <form>
+        <TimezoneField id="zone" field={{ value, options: ["Europe/Berlin", "UTC"], degraded: true, control: "select" }} onValueChange={changed} />
+      </form>
+    );
+    const { container, rerender } = render(step("Europe/Berlin"));
+    rerender(step("Nowhere/Nowhen"));
+    expect(container.querySelector("#zone")!.textContent).toBe("Nowhere/Nowhen");
+    expect(changed).not.toHaveBeenCalled();
   });
 
   it("is closed for a reader who may not act (#6981)", () => {
