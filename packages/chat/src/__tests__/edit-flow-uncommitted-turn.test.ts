@@ -35,10 +35,8 @@ vi.mock("../actions", () => ({
   resolveMessageRouting: vi.fn(async () => ({ shouldCallLlm: true })),
 }));
 
-vi.mock("../chat-routing", () => ({
-  applyExternalMentionsToMessages: vi.fn((prev: unknown) => prev),
-}));
-
+import { resolveMessageRouting } from "../actions";
+import { saveChatThreadInOrder } from "../ag-ui-chat-client";
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -76,8 +74,8 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     threads: [{ id: "th1", title: "t", createdAt: "2026-08-01T00:00:00.000Z" }] as never,
     setActiveAssistantHandle: () => {},
     taggedAssistantUserIds: [],
-    pausedParticipants: [],
-    assistantHandleMap: new Map(),
+    addParticipants: () => {},
+    waitForOutside: () => {},
     streamResponse: async () => {},
     ...over,
   };
@@ -313,5 +311,74 @@ describe("editAndResend carries the SERVER's name for a turn with no mirror row"
 
     expect(saved[0].removedMessageIds as string[]).toContain("a-anchorless");
     expect(saved[0].removedRunIds).toBeUndefined();
+  });
+});
+
+/** The edited message names an assistant that answers from outside. */
+const OUTSIDE = {
+  shouldCallLlm: false,
+  activeHandle: "other",
+  externalMentions: [{ handle: "other", assistantUserId: "id-other", offset: 0, length: 6 }],
+};
+
+describe("a message that is edited twice", () => {
+  it.each([["is known", false], ["fails", true]])("starts one turn, for its last text, when the answer to who answers the first text %s late", async (_how, fails) => {
+    // red-first-expect: to deeply equal
+    const first = Promise.withResolvers<{ shouldCallLlm: boolean }>();
+    vi.mocked(resolveMessageRouting).mockReturnValueOnce(first.promise);
+    const asked: string[] = [];
+    let shown = STALE_SNAPSHOT;
+    const page = (): EditAndResendDeps => deps({
+      messages: shown,
+      currentMessages: () => shown,
+      setMessages: (next) => { shown = typeof next === "function" ? next(shown) : next; },
+      streamResponse: async (context) => { asked.push(context.at(-1)!.content); },
+    });
+    const one = editAndResend(page(), "u2", "first text");
+    await vi.waitFor(() => expect(shown.at(-1)!.content).toBe("first text"));
+    await editAndResend(page(), shown.at(-1)!.id, "last text");
+    if (fails) first.reject(new Error("offline"));
+    else first.resolve({ shouldCallLlm: true });
+    await one;
+    expect(asked).toEqual(["last text"]);
+  });
+
+  it("gets the answer to its first text when the second edit could not be saved", async () => {
+    const first = Promise.withResolvers<{ shouldCallLlm: boolean }>();
+    vi.mocked(resolveMessageRouting).mockReturnValueOnce(first.promise);
+    const asked: string[] = [];
+    let shown = STALE_SNAPSHOT;
+    const page = (): EditAndResendDeps => deps({
+      messages: shown,
+      currentMessages: () => shown,
+      setMessages: (next) => { shown = typeof next === "function" ? next(shown) : next; },
+      streamResponse: async (context) => { asked.push(context.at(-1)!.content); },
+    });
+    const one = editAndResend(page(), "u2", "first text");
+    await vi.waitFor(() => expect(shown.at(-1)!.content).toBe("first text"));
+    vi.mocked(saveChatThreadInOrder).mockRejectedValueOnce(new Error("offline"));
+    await editAndResend(page(), shown.at(-1)!.id, "last text");
+    first.resolve({ shouldCallLlm: true });
+    await one;
+    expect(asked).toEqual(["first text"]);
+  });
+});
+
+describe("an edited message that only an outside assistant answers", () => {
+  it("is waited for, and the turn that takes over answers the edited message", async () => {
+    // red-first-expect: to be called 1 times
+    vi.mocked(resolveMessageRouting).mockResolvedValueOnce(OUTSIDE);
+    const waitForOutside = vi.fn();
+    const streamResponse = vi.fn(async () => {});
+    const home = { assistantPackage: "@acme/own-assistant", instanceId: null };
+    await editAndResend(deps({ waitForOutside, streamResponse, home }), "u2", "@other look again");
+    expect(waitForOutside).toHaveBeenCalledTimes(1);
+    const [handle, messageId, takeOver] = waitForOutside.mock.calls[0];
+    expect([handle, (saved[0].messages as Message[]).at(-1)!.id]).toEqual(["other", messageId]);
+    expect(streamResponse).not.toHaveBeenCalled();
+    await takeOver();
+    expect(streamResponse.mock.calls).toEqual([
+      [[...STALE_SNAPSHOT.slice(0, 2), expect.objectContaining({ id: messageId, content: "@other look again" })], "cinatra", undefined, undefined, undefined, messageId, undefined, undefined, home],
+    ]);
   });
 });

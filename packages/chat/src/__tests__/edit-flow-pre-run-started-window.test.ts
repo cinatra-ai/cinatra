@@ -49,10 +49,7 @@ vi.mock("../actions", () => ({
   resolveMessageRouting: vi.fn(async () => ({ shouldCallLlm: true })),
 }));
 
-vi.mock("../chat-routing", () => ({
-  applyExternalMentionsToMessages: vi.fn((prev: unknown) => prev),
-}));
-
+import { resolveMessageRouting } from "../actions";
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -81,8 +78,8 @@ function deps(streams: TurnStreamRegistry, over: Partial<EditAndResendDeps> = {}
     threads: [{ id: "th1", title: "t", createdAt: "2026-08-01T00:00:00.000Z" }] as never,
     setActiveAssistantHandle: () => {},
     taggedAssistantUserIds: [],
-    pausedParticipants: [],
-    assistantHandleMap: new Map(),
+    addParticipants: () => {},
+    waitForOutside: () => {},
     streamResponse: async () => {},
     ...over,
   };
@@ -454,5 +451,25 @@ describe("an edit made inside the pre-RUN_STARTED window", () => {
     expect(saved).toHaveLength(1);
     const intent = saved[0] as { removedRunIds?: string[] };
     expect(intent).not.toHaveProperty("removedRunIds");
+  });
+});
+
+/** The edited message names an assistant that answers from outside. */
+const OUTSIDE = {
+  shouldCallLlm: false,
+  activeHandle: "other",
+  externalMentions: [{ handle: "other", assistantUserId: "id-other", offset: 0, length: 6 }],
+};
+
+describe("an edited message that names an assistant", () => {
+  it("takes it into the conversation and tells it", async () => {
+    // red-first-expect: to deeply equal
+    vi.mocked(resolveMessageRouting).mockResolvedValueOnce(OUTSIDE);
+    const addParticipants = vi.fn();
+    let shown: Message[] = [];
+    const setMessages: EditAndResendDeps["setMessages"] = (next) => { shown = typeof next === "function" ? next(shown) : next; };
+    await editAndResend(deps(createTurnStreamRegistry(), { addParticipants, setMessages }), "u2", "@other look again");
+    expect(addParticipants.mock.calls).toEqual([[["id-other"]]]);
+    expect(shown.at(-1)).toMatchObject({ content: "@other look again", mentionState: { "id-other": "pending" } });
   });
 });

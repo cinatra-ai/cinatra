@@ -373,7 +373,7 @@ export function extractPausedParticipantsFromThread(
  * Only present, well-typed fields are captured (defensive against payload drift);
  * returns null when NONE are present so the column stays NULL for a plain thread.
  * The full-snapshot /chat POST always carries the current values, so the mirror's
- * wholesale-overwrite keeps the column a lockstep twin of the payload.
+ * overwrite keeps the column a lockstep twin of the payload; the tagged set only grows.
  */
 export function extractThreadScalarsFromThread(
   thread: Record<string, unknown>,
@@ -516,7 +516,7 @@ export function buildAssistantThreadMirrorUpsertQuery(args: {
    *  extension). SET-ONCE on conflict (authz axis, never wholesale-cleared). */
   teamId: string | null;
   /** Durable thread-level render-state scalars (extractThreadScalarsFromThread);
-   *  null → the column is NULL. Mirrored WHOLESALE (matches project_id). */
+   *  null → the column is NULL. Mirrored WHOLESALE but for who takes part. */
   scalars: Record<string, unknown> | null;
   title: string | null;
   createdAt: string | null;
@@ -544,8 +544,15 @@ ON CONFLICT (id) DO UPDATE SET
   -- origin — an assistant-native thread that a legacy write ever touches keeps
   -- its provenance, so the delete-all legacy-scope can never mis-erase it.
   origin        = COALESCE(assistant_threads.origin, EXCLUDED.origin),
-  -- durable render-state scalars mirror the payload wholesale (lockstep twin)
-  scalars       = EXCLUDED.scalars,
+  -- durable render-state scalars mirror the payload wholesale (lockstep twin), except
+  -- who takes part: nobody leaves a conversation, so a save from an older copy of the
+  -- page only adds to them (cinatra#7877)
+  scalars       = CASE WHEN jsonb_typeof(assistant_threads.scalars->'taggedAssistantUserIds') = 'array' THEN
+      COALESCE(EXCLUDED.scalars, '{}'::jsonb) || jsonb_build_object('taggedAssistantUserIds',
+        (assistant_threads.scalars->'taggedAssistantUserIds') || COALESCE((
+          SELECT jsonb_agg(added.id) FROM jsonb_array_elements(EXCLUDED.scalars->'taggedAssistantUserIds') AS added(id)
+          WHERE NOT (assistant_threads.scalars->'taggedAssistantUserIds') @> jsonb_build_array(added.id)), '[]'::jsonb))
+    ELSE EXCLUDED.scalars END,
   title         = EXCLUDED.title,
   -- created_at is immutable post-INSERT
   updated_at    = EXCLUDED.updated_at`,

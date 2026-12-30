@@ -54,7 +54,10 @@ vi.mock("@/lib/auth-session", () => ({
   isPlatformAdmin: read("isPlatformAdmin", () => false),
 }));
 vi.mock("@/lib/authz/enforce", () => ({ canDo: read("canDo", () => false) }));
-vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: { execute: read("execute", (q: unknown) => execute(q)) } }));
+vi.mock("@/lib/better-auth-db", () => ({
+  betterAuthDb: { execute: read("execute", (q: unknown) => execute(q)) },
+  lookupAssistantHandlesByIds: read("lookupAssistantHandlesByIds", async () => new Map()),
+}));
 // The access rule and its membership query are the real ones; the rows are above.
 vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: read("query", (q: unknown) => query(q)) }));
 vi.mock("@/lib/postgres-config", () => ({ getPostgresConnectionString: () => "", postgresSchema: "app" }));
@@ -67,6 +70,7 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", (org: string, user: string) => listOf(org, user)),
   reconstructThreadPayload: read("reconstructThreadPayload", (id: string) => (stored(id) ? { id, title: "before", messages: [] } : null)),
 }));
+vi.mock("@/lib/chat-route-resolver", () => ({ resolveChatContainerForCurrentActor: vi.fn() }));
 vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
   buildAudienceRoutingContext: read("buildAudienceRoutingContext", async () => ({
     resolver: { byPackageRef: async () => null, byHandle: async () => null },

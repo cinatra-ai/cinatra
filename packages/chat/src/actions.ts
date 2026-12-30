@@ -16,18 +16,23 @@ import { canDo } from "@/lib/authz/enforce";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import { loadChatThreadForActorAccess, readChatThreadOwnershipById } from "@/lib/chat-thread-store";
 import {
+  bindThreadContainerIfUnbound,
   getAssistantThread,
   getAssistantThreadByTeamId,
+  reconstructThreadPayload,
   renameAssistantThread,
   setAssistantThreadPauseParticipant,
   listAssistantThreadSummariesForOwnerInOrg,
   type ThreadOwnership,
 } from "@/lib/assistant-thread-store";
-import { betterAuthDb } from "@/lib/better-auth-db";
+import { betterAuthDb, lookupAssistantHandlesByIds } from "@/lib/better-auth-db";
+import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 import { sql } from "drizzle-orm";
 import { classifyMentions } from "./classify-mentions";
 import { buildAudienceRoutingContext } from "./server-audience-resolver";
-import { decideMessageRouting } from "./route-decision";
+import { decideMessageRouting, type RoutingBroadcastContext } from "./route-decision";
+import { DEFAULT_ASSISTANT_PACKAGE } from "./chat-path-codec";
+import type { ChatTurnContainer } from "./chat-client-url";
 import type { MessageRoutingResult } from "./chat-routing";
 
 // THE SIDE EXTRACTION IS GONE (cinatra#2934, lifecycle-b W5c).
@@ -267,7 +272,9 @@ export async function renameChatThread(threadId: string, newTitle: string): Prom
  *     own principal (`hostRuntimeMention`);
  *   - a DECLARED webhook/mcp-poll assistant → persisted pending (`externalMentions`),
  *     the connector delivers out of band;
- *   - @cinatra / no mention → the host Cinatra reply;
+ *   - @cinatra → the host Cinatra reply;
+ *   - no assistant named → the assistant of the chat, read from the stored
+ *     conversation (cinatra#7877): Cinatra, or the one the chat was opened with;
  *   - tagged participants (no explicit assistant mention) → broadcast;
  *   - a scoped ref that missed the registry (the canonical explicit
  *     agent-dispatch form) → the host reply streams, so the request reaches the
@@ -280,12 +287,11 @@ export async function resolveMessageRouting(
   threadId: string | null,
   /** Client-side hint for the thread's current active assistant handle (from React state). */
   clientActiveHandle?: string,
-  /** Broadcast context: all tagged IDs + paused IDs + userId→handle map from client state. */
-  broadcastContext?: {
-    taggedAssistantUserIds: string[];
-    pausedParticipants: string[];
-    handleMap: Record<string, string>;
-  },
+  /** The assistant whose chat the page is in. Counts only while the conversation is not
+   *  stored with one yet. */
+  place?: ChatTurnContainer,
+  /** Whether the message is sent while a card waits in the conversation. */
+  cardWaits = false,
 ): Promise<MessageRoutingResult> {
   await requireAuthSession();
   // ONE audience-scoped read: the classifier resolver, the delivery lookup, and
@@ -296,10 +302,63 @@ export async function resolveMessageRouting(
   // Phase 1+2: lex the message and classify each token against the audience
   // registry (an out-of-audience or unknown token never classifies as assistant).
   const classified = await classifyMentions(message, resolver);
+  const conversation = await readConversation(threadId, place);
 
   // Pure decision: declared assistants → planner-driven dispatch; @cinatra host
   // default + broadcast preserved byte-for-byte.
-  return decideMessageRouting({ classified, deliveryFor, cinatraHostId, broadcastContext });
+  return decideMessageRouting({
+    classified,
+    deliveryFor,
+    cinatraHostId,
+    broadcastContext: conversation.broadcastContext,
+    ownAssistant: conversation.ownPackage ? await resolver.byPackageRef(conversation.ownPackage) : null,
+    cardWaits,
+  });
+}
+
+/**
+ * What decides who answers in a conversation: who takes part, who is paused, and the
+ * package of the assistant it belongs to, null for Cinatra (cinatra#7877). All of it is
+ * read here from the stored conversation. The place that the page says counts only while
+ * no assistant is stored, and it is stored here first, by the rule of the turn: a first
+ * message can be answered from outside, and then no turn comes that would store it. A
+ * conversation of somebody else counts as one that is not stored; the turn refuses it.
+ */
+async function readConversation(
+  threadId: string | null,
+  place: ChatTurnContainer | undefined,
+): Promise<{ broadcastContext: RoutingBroadcastContext; ownPackage: string | null }> {
+  const session = await requireAuthSession();
+  const thread = threadId && (await chatOfThisPerson(threadId)) ? getAssistantThread(threadId) : null;
+  const actor = {
+    userId: session.user.id,
+    orgId:
+      (session.session as { activeOrganizationId?: string | null } | undefined)
+        ?.activeOrganizationId ?? null,
+  };
+  let home = thread?.assistantPackage ?? null;
+  // The chat of a team is a chat of Cinatra.
+  if (thread?.teamId) home = null;
+  else if (!home && place) {
+    const named = await resolveChatContainerForCurrentActor(place);
+    if (named.ok && thread) {
+      bindThreadContainerIfUnbound(thread.id, named.container, actor);
+      home = getAssistantThread(thread.id)?.assistantPackage ?? null;
+    } else if (named.ok) {
+      home = named.container.assistantPackage;
+    }
+  }
+  const stored = thread ? reconstructThreadPayload(thread.id) : null;
+  const idsOf = (list: unknown) => (Array.isArray(list) ? (list as string[]) : []);
+  const taggedAssistantUserIds = idsOf(stored?.taggedAssistantUserIds);
+  return {
+    broadcastContext: {
+      taggedAssistantUserIds,
+      pausedParticipants: idsOf(stored?.pausedParticipants),
+      handleMap: Object.fromEntries(await lookupAssistantHandlesByIds(taggedAssistantUserIds)),
+    },
+    ownPackage: home?.toLowerCase() === DEFAULT_ASSISTANT_PACKAGE.toLowerCase() ? null : home,
+  };
 }
 
 /**

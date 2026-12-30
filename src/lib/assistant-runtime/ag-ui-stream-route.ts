@@ -233,9 +233,9 @@ export async function streamAgUiChatTurn(params: {
   // the row's FIRST PERSIST, never with the turn's success: a first turn that
   // fails after this point still leaves a bound thread.
   //
-  // TWO ORDERINGS, BOTH BIND. The /chat client fires its thread save UNAWAITED
-  // and BEFORE it routes or streams ("Always persist the user message
-  // immediately — before routing, before LLM call", chat-page.tsx), so in the
+  // TWO ORDERINGS, BOTH BIND. The /chat client saves the thread BEFORE it routes
+  // or streams ("Always persist the user message immediately — before routing,
+  // before LLM call", chat-page.tsx), so in the
   // field the legacy-mirror upsert usually INSERTs the row first and this turn
   // sees `needsStructuredRow === false`. Binding only inside the create arm
   // would therefore bind almost nothing in production. So: the create arm binds

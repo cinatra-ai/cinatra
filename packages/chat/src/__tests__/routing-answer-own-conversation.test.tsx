@@ -69,6 +69,8 @@ vi.mock("../inline-agent-run-card", () => ({
 type Turn = { threadId: string; messages: unknown };
 /** What the server has stored of the conversation. */
 let stored: unknown[] = [];
+/** Every save that was sent. */
+const saved: { id: string; taggedAssistantUserIds?: string[] }[] = [];
 /** Set: runs before a save is stored. */
 let beforeSave: ((sent: string) => Promise<void>) | undefined;
 /** The turns that Cinatra was asked to answer. */
@@ -124,7 +126,8 @@ async function mount(together = false, initialThreadId = THREAD) {
     const path = String(url);
     const json = (value: unknown) => new Response(JSON.stringify(value));
     if (path === "/api/assistants/threads" && init?.method === "POST") {
-      const sent = JSON.parse(String(init.body)) as { id: string; messages: unknown[] };
+      const sent = JSON.parse(String(init.body)) as { id: string; messages: unknown[]; taggedAssistantUserIds?: string[] };
+      saved.push(sent);
       await beforeSave?.(String(init.body));
       if (sent.id === THREAD) stored = sent.messages;
       return json({});
@@ -179,6 +182,7 @@ async function openThread(threadId: string) {
 
 beforeEach(() => {
   turns.length = 0;
+  saved.length = 0;
   stored = [];
   beforeSave = undefined;
   resolveMessageRouting.mockReset();
@@ -204,19 +208,19 @@ async function sendUndecided(view: View, text: string) {
 
 describe("the answer to who answers a message", () => {
   it("adds nobody to the conversation that was opened meanwhile", async () => {
-    // red-first-expect: to deeply equal []
     const view = await mount(true);
     const answer = await sendUndecided(view, "@acme what is new?");
     await openThread(OTHER);
     await answer(TOGETHER);
     await send(view, "and here?");
-    const [text, threadId, , { taggedAssistantUserIds }] = resolveMessageRouting.mock.calls.at(-1)!;
+    const [text, threadId] = resolveMessageRouting.mock.calls.at(-1)!;
     expect([text, threadId]).toEqual(["and here?", OTHER]);
-    expect(taggedAssistantUserIds).toEqual([]);
+    const ofOther = saved.filter((s) => s.id === OTHER);
+    expect(ofOther).not.toEqual([]);
+    expect(ofOther.flatMap((s) => s.taggedAssistantUserIds)).toEqual([]);
   });
 
   it("does not change who answers in the conversation that was opened meanwhile", async () => {
-    // red-first-expect: to be undefined
     const view = await mount(true);
     const answer = await sendUndecided(view, "@acme what is new?");
     await openThread(OTHER);
@@ -228,7 +232,6 @@ describe("the answer to who answers a message", () => {
   });
 
   it("starts no turn in the conversation that was opened meanwhile", async () => {
-    // red-first-expect: to deeply equal []
     const view = await mount();
     const answer = await sendUndecided(view, "what is new?");
     await openThread(OTHER);
@@ -238,7 +241,6 @@ describe("the answer to who answers a message", () => {
 
   it.each([["an outside assistant", OUTSIDE], ["Cinatra", CINATRA]])(
     "does not bring back a message that was edited meanwhile, when it is %s", async (_who, who) => {
-      // red-first-expect: to contain 'never mind'
       const view = await mount(true);
       const answer = await sendUndecided(view, "@acme what is new?");
       const edit = Promise.withResolvers<void>();
@@ -263,7 +265,6 @@ describe("the answer to who answers a message", () => {
       await submitEdit(view, "never mind");
     }],
   ])("starts no turn after the wait for an outside assistant when %s", async (_what, leave) => {
-    // red-first-expect: to deeply equal []
     const view = await mount(true);
     resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
     await send(view, "@acme what is new?");
@@ -274,7 +275,6 @@ describe("the answer to who answers a message", () => {
 
   it.each([["before it is known who answers", CINATRA], ["during the wait for an outside assistant", OUTSIDE]])(
     "starts no turn when the page itself is replaced by another conversation %s", async (_when, who) => {
-      // red-first-expect: to deeply equal []
       const view = await mount(true);
       const answer = await sendUndecided(view, "@acme what is new?");
       if (who === OUTSIDE) await answer(who);
@@ -303,7 +303,6 @@ describe("the answer to who answers a message", () => {
 
   it.each([["before it is known who answers", CINATRA], ["during the wait for an outside assistant", OUTSIDE]])(
     "starts no turn from a page that showed another conversation, when a new page is back in the first one %s", async (_when, who) => {
-      // red-first-expect: to deeply equal []
       const view = await mount(true);
       const answer = await sendUndecided(view, "@acme what is new?");
       if (who === OUTSIDE) await answer(who);
@@ -325,6 +324,37 @@ describe("the answer to who answers a message", () => {
     await pass(EXTERNAL_TAKEOVER_MS + 100);
     expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
   });
+
+  it("lets Cinatra answer an edited message once when the outside assistant that it names stays silent", async () => {
+    // red-first-expect: to deeply equal
+    const view = await mount(true);
+    resolveMessageRouting.mockResolvedValue(OUTSIDE);
+    await send(view, "@acme what is new?");
+    await pass(EXTERNAL_TAKEOVER_MS / 2);
+    await submitEdit(view, "@acme look again");
+    await pass(EXTERNAL_TAKEOVER_MS - 1_000);
+    expect(turns).toEqual([]);
+    await pass(1_100);
+    expect(turns.map((turn) => [turn.threadId, (turn.messages as { content: string }[]).at(-1)?.content])).toEqual([[THREAD, "@acme look again"]]);
+    await pass(EXTERNAL_TAKEOVER_MS);
+    expect(turns).toHaveLength(1);
+  });
+
+  it.each([["another conversation is opened", true], ["it is edited again", false]])(
+    "starts no turn for an edited message that waits for an outside assistant when %s", async (_what, leaves) => {
+      const view = await mount(true);
+      resolveMessageRouting.mockResolvedValue(OUTSIDE);
+      await send(view, "@acme what is new?");
+      await submitEdit(view, "@acme look again");
+      if (leaves) await openThread(OTHER);
+      else {
+        resolveMessageRouting.mockResolvedValue(TOGETHER);
+        await submitEdit(view, "never mind");
+      }
+      await pass(EXTERNAL_TAKEOVER_MS + 100);
+      expect(turns).toEqual([]);
+    },
+  );
 
   it("is applied when the reader is still there, or is back", async () => {
     // red-first-pin: is applied when the reader is still there, or is back

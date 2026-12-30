@@ -17,9 +17,10 @@
  */
 import { saveChatThreadInOrder, generateId, deriveThreadTitle } from "./ag-ui-chat-client";
 import { resolveMessageRouting } from "./actions";
-import { applyExternalMentionsToMessages } from "./chat-routing";
+import type { ChatTurnContainer } from "./chat-client-url";
+import { attachRoutingMentionsToMessage, collectNewlyTaggedIds, resolveDispatchPlan } from "./chat-routing";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
-import type { UiMessage as Message, UiThreadSummary as ThreadSummary, Mention } from "./types";
+import type { UiMessage as Message, UiThreadSummary as ThreadSummary } from "./types";
 
 /** The messages that an edit removes, from the moment it is submitted: they stay in
  *  the list until the edit is saved. Outside the page, which can be built anew. */
@@ -73,9 +74,13 @@ export type EditAndResendDeps = {
   activeAssistantHandle?: string;
   setActiveAssistantHandle: (next: string | undefined) => void;
   taggedAssistantUserIds: string[];
-  pausedParticipants: string[];
-  assistantHandleMap: Map<string, string>;
+  /** Takes the assistants that the edited message names into the conversation. */
+  addParticipants: (assistantUserIds: string[]) => void;
+  /** Waits for an outside assistant; `takeOver` is the turn of Cinatra when it stays silent. */
+  waitForOutside: (handle: string, messageId: string, takeOver: () => Promise<void>) => void;
   userId?: string;
+  /** Where the page is when the message is edited: the assistant whose chat it is in. */
+  home?: ChatTurnContainer;
   /** `contextMessages` is what the MODEL is asked to answer, which for this
    *  flow is NOT the transcript it persists: the payload carries what arrived
    *  during the hold, the dispatch context ends at the edited prompt.
@@ -90,6 +95,9 @@ export type EditAndResendDeps = {
     authorUserId?: string,
     assistant?: string,
     anchorMessageId?: string | null,
+    boundCard?: undefined,
+    threadId?: undefined,
+    home?: ChatTurnContainer,
   ) => Promise<void>;
 };
 
@@ -106,8 +114,6 @@ export async function editAndResend(
     threads,
     activeAssistantHandle,
     taggedAssistantUserIds,
-    pausedParticipants,
-    assistantHandleMap,
     userId,
     streamResponse,
   } = deps;
@@ -140,7 +146,8 @@ export async function editAndResend(
   // (`buildTruncationIntent`, `./turn-stream-registry`).
   const removedMessageIds = buildTruncationIntent(messages, idx, deps.removableTurnIds());
   const removedIdSet = new Set(removedMessageIds);
-  removedIdSet.forEach((id) => editedAway.add(id));
+  const markedHere = [...removedIdSet].filter((id) => !editedAway.has(id));
+  markedHere.forEach((id) => editedAway.add(id));
   // THE PRE-`RUN_STARTED` HOLD. The page registers a turn BEFORE it dispatches
   // and learns the server's name for it only at `RUN_STARTED`, and Slack mode is
   // exactly the mode that lets a reader edit while a turn streams. An edit
@@ -265,6 +272,8 @@ export async function editAndResend(
       await saveChatThreadInOrder({ id: threadId, title, messages: truncated, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId, ...(removedRunIds.length > 0 ? { removedRunIds } : {}), removedMessageIds } as Record<string, unknown> & { id: string }, { attempts: 2 });
     } catch (err) {
       console.error("[chat] saveChatThread failed (edit):", err);
+      // Nothing was removed, so an answer that is still open for these messages counts.
+      markedHere.forEach((id) => editedAway.delete(id));
       // The failure belongs to the thread the edit was made in. If the user
       // has moved on, the bubble would land on a transcript that never saw
       // the edit — and nothing is left to say, because nothing was changed.
@@ -337,51 +346,43 @@ export async function editAndResend(
   // A routing decline (honest no-responder / out-of-band push) must NOT force a
   // Cinatra regeneration; stays false if routing threw (legacy always-stream).
   let editDeclined = false;
-  let editPending: Mention[] | undefined;
 
   try {
-    const routing = await resolveMessageRouting(
-      editedMessage.content,
-      threadId,
-      activeAssistantHandle,
-      {
-        taggedAssistantUserIds,
-        pausedParticipants,
-        handleMap: Object.fromEntries(assistantHandleMap),
-      },
-    );
+    const routing = await resolveMessageRouting(editedMessage.content, threadId, activeAssistantHandle, deps.home);
     // THE SECOND SUSPENSION POINT, and the same rule. Routing is an await
     // too, so the switch can land here instead — and everything below it is
     // the edit's: the assistant handle it resolved, the mentions it owes the
     // connector poll, the turn it dispatches. None of that belongs to a
     // thread the user moved to meanwhile, and `streamResponse` would read
-    // that thread off the LIVE ref.
-    if (!stillOnOriginThread()) return;
+    // that thread off the LIVE ref. The same for a message that was edited again meanwhile.
+    if (!stillOnOriginThread() || isEditedAway(editedMessage.id)) return;
     if (routing.chatEndpoint) editEndpoint = routing.chatEndpoint;
     const nextHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
     if (routing.activeHandle !== undefined) deps.setActiveAssistantHandle(nextHandle);
-    editHandle = nextHandle ?? activeAssistantHandle;
+    editHandle = routing.hostRuntimeMention?.handle ?? nextHandle ?? activeAssistantHandle;
     editAuthorId = routing.hostRuntimeMention?.assistantUserId;
     editSelector = routing.hostRuntimeMention?.handle;
+    // The edited message carries who is told and who answers, as a sent one does: the
+    // connector polls the first, and the answer shows the name of the second.
+    setMessages((prev) => attachRoutingMentionsToMessage(prev, editedMessage.id, routing));
+    deps.addParticipants(collectNewlyTaggedIds(routing.externalMentions));
     // No host reply and no in-band host-runtime target ⇒ nothing streams here.
     editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
-    editPending = routing.externalMentions;
+    // Only an outside assistant answers: it gets the same time as for a sent message.
+    const plan = resolveDispatchPlan(routing, nextHandle);
+    if (editDeclined && plan.kind === "wait-external") {
+      deps.waitForOutside(plan.handle, editedMessage.id, () =>
+        streamResponse(dispatchContext, "cinatra", undefined, undefined, undefined, editedMessage.id, undefined, undefined, deps.home));
+    }
   } catch {
     // Routing failed — proceed with current assistant context (legacy stream).
     // The switch can have landed during a routing await that REJECTED too, and
     // the legacy stream this falls through to is still the edit's turn.
-    if (!stillOnOriginThread()) return;
+    if (!stillOnOriginThread() || isEditedAway(editedMessage.id)) return;
   }
 
-  if (editDeclined) {
-    // Attach any pending push mentions for the connector poll (send-path parity).
-    if (editPending && editPending.length > 0) {
-      const pending = editPending;
-      setMessages((prev) => applyExternalMentionsToMessages(prev, editedMessage.id, pending));
-    }
-    return;
-  }
+  if (editDeclined) return;
 
   // Fire the stream so the user gets a regenerated response on edit.
-  void streamResponse(dispatchContext, editHandle, editEndpoint, editAuthorId, editSelector, editedMessage.id);
+  void streamResponse(dispatchContext, editHandle, editEndpoint, editAuthorId, editSelector, editedMessage.id, undefined, undefined, deps.home);
 }

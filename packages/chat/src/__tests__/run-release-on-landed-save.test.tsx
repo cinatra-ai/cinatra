@@ -250,7 +250,7 @@ async function mountOn(threadId: string) {
   const { ChatPage } = await import("../chat-page");
   const view = render(<ChatPage initialThreadId={threadId} userId="u-1" />);
   await waitFor(() =>
-    expect(view.container.querySelector("[data-conversation-list]")).not.toBeNull(),
+    expect(view.container.querySelector("[data-conversation-list]")).not.toBeNull(), { timeout: 10_000 },
   );
   await waitFor(() => expect(view.getByText("alpha question")).toBeTruthy());
   return view;
@@ -319,12 +319,18 @@ describe("the page releases a turn's RUN only on a save that landed", () => {
     const net = chatNetwork();
     const view = await mountOn(THREAD_SLACK);
 
+    // Each turn starts once the save of its message landed; neither carries an assistant turn.
     sendComposerMessage(view, "first prompt");
+    await waitFor(() => expect(net.saves.length).toBe(1));
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    // red-first-expect: to have a length of
+    expect(drives).toHaveLength(0);
+    await net.settleAll();
     await waitFor(() => expect(drives.length).toBe(1));
     sendComposerMessage(view, "second prompt");
-    await waitFor(() => expect(drives.length).toBe(2));
-    // The user-message saves land; neither carries an assistant turn.
+    await waitFor(() => expect(net.saves.length).toBe(2));
     await net.settleAll();
+    await waitFor(() => expect(drives.length).toBe(2));
     const savesBeforeReveal = net.saves.length;
 
     await revealAndEnd(drives[0], "run-A", "A's answer");

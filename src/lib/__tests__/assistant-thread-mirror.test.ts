@@ -262,9 +262,11 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
     expect(q.text).toContain("origin        = COALESCE(assistant_threads.origin, EXCLUDED.origin)");
   });
 
-  it("project_id + scalars mirror the payload wholesale on conflict (mutable projection, matches chat_threads)", () => {
+  it("project_id + scalars mirror the payload on conflict (mutable projection; the tagged set only grows, cinatra#7877)", () => {
     expect(q.text).toContain("project_id    = EXCLUDED.project_id");
-    expect(q.text).toContain("scalars       = EXCLUDED.scalars");
+    // red-first-expect: to contain
+    expect(q.text).toContain("scalars       = CASE WHEN jsonb_typeof(assistant_threads.scalars->'taggedAssistantUserIds') = 'array' THEN");
+    expect(q.text).toContain("ELSE EXCLUDED.scalars END");
   });
 
   it("created_at is immutable post-INSERT; updated_at mirrors the payload", () => {

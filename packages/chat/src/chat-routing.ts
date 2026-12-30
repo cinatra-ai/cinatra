@@ -72,8 +72,9 @@ export function applyHostRuntimeMentionToMessages(
 /**
  * Attach a routing result's mention chips to the user message: the pending
  * external (webhook/mcp-poll) mentions the connector polls, then the in-band
- * host-runtime assistant's mention. These are mutually exclusive in practice (the
- * routing decision returns at most one), so order is immaterial. Pure transform —
+ * host-runtime assistant's mention. Both are present only in the chat of a
+ * host-runtime assistant with other participants (cinatra#7877): the message
+ * then carries them all, and only the external ones are pending. Pure transform —
  * shared by the send and edit paths.
  */
 export function attachRoutingMentionsToMessage(
@@ -85,10 +86,14 @@ export function attachRoutingMentionsToMessage(
   if (routing.externalMentions && routing.externalMentions.length > 0) {
     next = applyExternalMentionsToMessages(next, userMessageId, routing.externalMentions);
   }
-  if (routing.hostRuntimeMention) {
-    next = applyHostRuntimeMentionToMessages(next, userMessageId, routing.hostRuntimeMention);
+  const host = routing.hostRuntimeMention;
+  if (!host) return next;
+  if (!routing.externalMentions?.length) {
+    return applyHostRuntimeMentionToMessages(next, userMessageId, host);
   }
-  return next;
+  return next.map((m) =>
+    m.id === userMessageId ? { ...m, mentions: [...(m.mentions ?? []), host] } : m,
+  );
 }
 
 /** Newly-tagged external assistant ids from a routing result's mentions. */

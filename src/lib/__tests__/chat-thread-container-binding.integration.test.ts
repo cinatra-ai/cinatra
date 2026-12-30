@@ -243,6 +243,27 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
     }
   });
 
+  it("a save from an older copy of the page takes nobody out of the conversation (cinatra#7877)", async () => {
+    const id = randomUUID();
+    const save = (over: Record<string, unknown>) => mirrorSave({ id, title: "T", ownerUserId: OWNER.userId, messages: [], ...over });
+    const scalars = async () =>
+      (await admin.query(`SELECT scalars FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id])).rows[0].scalars;
+
+    await save({ slackMode: false });
+    expect(await scalars()).toEqual({ slackMode: false });
+    await save({ slackMode: true, activeAssistantHandle: "a", taggedAssistantUserIds: ["asst-a", "asst-b"] });
+    expect(await scalars()).toEqual({ slackMode: true, activeAssistantHandle: "a", taggedAssistantUserIds: ["asst-a", "asst-b"] });
+    // Everything else is what this save says, also what it leaves out.
+    for (const older of [[], undefined, ["asst-b"]]) {
+      await save({ slackMode: false, taggedAssistantUserIds: older });
+      expect(await scalars()).toEqual({ slackMode: false, taggedAssistantUserIds: ["asst-a", "asst-b"] });
+    }
+    await save({ taggedAssistantUserIds: ["asst-c", "asst-a"] });
+    expect(await scalars()).toEqual({ taggedAssistantUserIds: ["asst-a", "asst-b", "asst-c"] });
+    await save({});
+    expect(await scalars()).toEqual({ taggedAssistantUserIds: ["asst-a", "asst-b", "asst-c"] });
+  });
+
   it("the bind does NOT move updated_at — recording a thread's home is not thread activity, and updated_at orders the sidebar", async () => {
     const id = randomUUID();
     await mirrorSave({ id, title: "T", ownerUserId: OWNER.userId, messages: [] });
