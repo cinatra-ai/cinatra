@@ -17,12 +17,17 @@ const hostPrimitives = {
     seams.frames.push(mcpRequestContextStorage.getStore());
     return seams.plan;
   },
-  callHostPrimitive: async (name: string, input: unknown, options?: { onErrorAnswer?: (words: string) => void }) => {
+  callHostPrimitive: async (name: string, input: unknown, options?: { onErrorAnswer?: (failure: AnswerFailure) => void }) => {
     const frame = mcpRequestContextStorage.getStore();
     seams.frames.push(frame);
     seams.calls.push({ name, input, frame });
     if (seams.errorAnswer !== undefined) {
-      options?.onErrorAnswer?.(seams.errorAnswer instanceof Error ? seams.errorAnswer.message : "");
+      // As the door does: it reads the tool result, whose words are the error's here.
+      const words = seams.errorAnswer instanceof Error ? seams.errorAnswer.message
+        : typeof seams.errorAnswer === "string" ? seams.errorAnswer : null;
+      options?.onErrorAnswer?.(readAnswerFailure(words === null
+        ? { isError: true, structuredContent: seams.errorAnswer }
+        : { isError: true, content: [{ type: "text", text: words }] })!);
       // An answer in words only arrives as a thrown error with those words.
       if (seams.errorAnswer instanceof Error) throw seams.errorAnswer;
       return seams.errorAnswer;
@@ -41,6 +46,8 @@ import {
   parkPendingToolCall,
   denyPendingCall,
   recordOutcome,
+  readAnswerFailure,
+  type AnswerFailure,
   pendingToolCallOwner,
   readPendingCall,
   runWithOutwardHoldRelease,
@@ -50,7 +57,7 @@ import {
   type PendingCallStoreQuery,
   type PendingCallTransaction,
 } from "@/lib/connector-instance-pending-call-store";
-import { decidePendingCall, readToolAnswer, REFUSAL_TEXT_MAX_BYTES, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { decidePendingCall, readToolAnswer, REFUSAL_TEXT_MAX_BYTES, NO_WORDS_TEXT, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
 
 // cinatra#6324 step 2 — the chat's pending-call record holds a plain tool call
 // (a tool whose registration declares an outward effect), not only a
@@ -587,7 +594,8 @@ describe("decidePendingCall on a parked tool call", () => {
     ["a code that is no code", { code: "two words", error: "no" }, "tool_refused", "no"],
     ["a code that has a meaning of its own here", { code: "execution_interrupted", error: "no" }, "tool_refused", "no"],
     ["the code of work that was saved", { code: "saved_not_published", error: "no" }, "tool_refused", "no"],
-    ["saved, not published", { content: [], structuredContent: { request: { id: "acr_1" }, buildError: { code: "proposal_build_failed", error: "no license" } } }, "saved_not_published", "no license"],
+    ["a failure with no words", { success: false, apiKey: "k-1" }, "tool_refused", NO_WORDS_TEXT],
+    ["words that are data with no words", { success: false, message: '{"apiKey":"k-1"}' }, "tool_refused", '{"apiKey":"[redacted]"}'],
   ])("records %s as failed and keeps the tool's own words", async (_label, answer, failureCode, refusal) => {
     const { deps } = makeDeps({ invokeTool: vi.fn(async () => answer) });
     expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode });
@@ -601,10 +609,37 @@ describe("decidePendingCall on a parked tool call", () => {
     expect(audits).not.toContain(refusal);
   });
 
+  // The work was saved, so the call ran: the card says it did, and the record says what did not follow.
+  it("records work that was saved and not published as executed, with a code that says so", async () => {
+    const answer = { content: [], structuredContent: { request: { id: "acr_1" }, buildError: { code: "proposal_build_failed", error: "no license" } } };
+    const { deps } = makeDeps({ invokeTool: vi.fn(async () => answer) });
+    expect(await decide("confirm", deps)).toMatchObject({ status: "executed", failureCode: "saved_not_published" });
+    expect(deps.recordOutcome).toHaveBeenCalledTimes(1);
+    expect(deps.recordOutcome).toHaveBeenCalledWith(
+      "cipc_t1",
+      expect.objectContaining({ status: "executed", failureCode: "saved_not_published", resultSummary: expect.objectContaining({ ok: false, refusal: "no license" }) }),
+      undefined,
+    );
+  });
+
+  it.each([
+    ["Rejected: api_key=k-1", "Rejected: api_key=[redacted]"],
+    ["The Authorization: Bearer k-1 was refused", "The Authorization: Bearer [redacted] was refused"],
+  ])("masks the words of a failure as a preview is masked: %s", (message, refusal) => {
+    expect(readToolAnswer({ success: false, message }).resultSummary).toMatchObject({ refusal });
+  });
+
+  it.each([
+    ["an error object with nothing in it", { error: {}, id: "x" }],
+    ["an error list with nothing in it", { structuredContent: { error: [] } }],
+  ])("reads %s as no failure", (_label, answer) => {
+    expect(readAnswerFailure(answer)).toBeNull();
+  });
+
   it.each([
     ["words only", "mailbox closed", "tool_refused", "mailbox closed"],
     ["a coded answer", { code: "quota", message: "limit reached" }, "quota", "limit reached"],
-    ["a refusal that is only text", new Error('{"code":"invalid_input","reason":"Choose a recipient"}'), "invalid_input", '{"code":"invalid_input","reason":"Choose a recipient"}'],
+    ["a refusal that is only text", new Error('{"code":"invalid_input","reason":"Choose a recipient"}'), "invalid_input", "Choose a recipient"],
     ["text that is no object", new Error("mailbox is full"), "tool_refused", "mailbox is full"],
     ["the code of work that was saved", { code: "saved_not_published", message: "nothing was saved" }, "tool_refused", "nothing was saved"],
   ])("records an answer marked isError as failed on the default road: %s", async (_label, answer, failureCode, refusal) => {

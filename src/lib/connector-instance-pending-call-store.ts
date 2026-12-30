@@ -454,6 +454,75 @@ export function redactArgsPreview(
   return `${truncated}\n…truncated for display (${Math.ceil(bytes / 1024)} KB total)`;
 }
 
+// ---------------------------------------------------------------------------
+// What a tool's answer says of a failure (cinatra#6324)
+// ---------------------------------------------------------------------------
+
+/** What a tool's answer says of its failure: the code it names, and its own words or none. */
+export type AnswerFailure = { code: unknown; words: string | null };
+
+const fieldsOf = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+const textOf = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
+
+/** True when an answer's error field reports something: an empty object or list reports no error. */
+export const reportsError = (value: unknown): boolean =>
+  Boolean(value) && (typeof value !== "object" || value instanceof Error || Object.keys(value as object).length > 0);
+
+/** The words with the masking of a preview: what follows a secret-ish name and `:` or `=` is masked. */
+export function maskAnswerWords(words: string): string {
+  const named = `((?:${SECRET_KEY_PATTERN.source})[\\w-]*["']?\\s*[:=]\\s*(?:(?:Bearer|Basic)\\s+)?["']?)[^\\s"',;}]+`;
+  return words.replace(new RegExp(named, "gi"), "$1[redacted]");
+}
+
+/** The object or list that a text is written as, else null. */
+function dataIn(text: string): object | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value !== null && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Did a tool's answer fail, and with which words? The one reading of it, for the in-process door and for the record
+ * of a confirmed call. An answer failed when it is marked `isError`, or carries an `error` that reports something, or
+ * says `ok: false` or `success: false`: at its top, or in the data of a tool result inside it (`structuredContent`,
+ * also wrapped a second time). The words are the failure's own: the text of `error`, its `message`, the answer's
+ * `message` or `reason`, else a text of the result that is words. Data written as a text is read as data: the answer
+ * as a whole is never its words.
+ */
+export function readAnswerFailure(answer: unknown, isError = false): AnswerFailure | null {
+  const data: Record<string, unknown>[] = [];
+  const written: Record<string, unknown>[] = [];
+  const texts: string[] = [];
+  const read = (value: unknown) => {
+    const text = textOf(value);
+    if (text === null) return;
+    const object = dataIn(text);
+    if (object === null) texts.push(text);
+    const fields = fieldsOf(object);
+    if (fields) written.push(fields);
+  };
+  read(answer);
+  for (let layer = fieldsOf(answer); layer && data.length < 3; layer = fieldsOf(layer.structuredContent)) {
+    data.push(layer);
+    if (Array.isArray(layer.content)) for (const part of layer.content) read(fieldsOf(part)?.text);
+  }
+  // A text that mirrors data says nothing of its own where the data is there.
+  const said = data.some((layer) => layer.structuredContent !== undefined) ? data : [...data, ...written];
+  const failed = said.find((layer) => reportsError(layer.error) || layer.ok === false || layer.success === false);
+  if (!failed && !isError && !data.some((layer) => layer.isError === true)) return null;
+  const named = [...(failed ? [failed] : []), ...data, ...written];
+  const code = named.map((layer) => layer.code ?? fieldsOf(layer.error)?.code).find((value) => value !== undefined);
+  const words = named
+    .map((layer) => textOf(layer.error) ?? textOf(fieldsOf(layer.error)?.message) ?? textOf(layer.message) ?? textOf(layer.reason))
+    .find((value) => value !== null);
+  return { code, words: words ?? textOf(texts.join(" ")) };
+}
+
 /** Mint a host-side pending-call id: `cipc_` + 32 hex (randomUUID-derived). */
 export function mintPendingCallId(): string {
   return `${PENDING_CALL_ID_PREFIX}${randomUUID().replaceAll("-", "")}`;

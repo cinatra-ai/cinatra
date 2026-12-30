@@ -33,7 +33,9 @@ const REPORTED_STATUSES = new Set(["executed", "failed", "denied", "cancelled", 
 /** The refusal text the executor kept (already bounded and one line), or null. */
 function refusalOf(record: ConnectorInstancePendingCallRecord): string | null {
   // A call of unknown outcome has no answer of the tool to quote.
-  if (record.callKind !== "tool" || record.status !== "failed" || record.failureCode === "execution_interrupted") return null;
+  if (record.callKind !== "tool" || record.failureCode === "execution_interrupted") return null;
+  // A call that ran and saved its work, but did not publish it, has words too.
+  if (record.status !== "failed" && record.failureCode !== "saved_not_published") return null;
   const refusal = (record.resultSummary as { refusal?: unknown } | null)?.refusal;
   return typeof refusal === "string" && refusal !== "" ? refusal : null;
 }
@@ -48,11 +50,10 @@ function outcomeLineFor(record: ConnectorInstancePendingCallRecord): string {
   const target = `${record.toolName} on ${record.serverId}`;
   switch (record.status) {
     case "executed":
-      return `[user confirmed] ${target} → executed`;
+      return record.callKind === "tool" && record.failureCode === "saved_not_published"
+        ? `[user confirmed] ${target} → saved, but NOT published`
+        : `[user confirmed] ${target} → executed`;
     case "failed":
-      if (record.callKind === "tool" && record.failureCode === "saved_not_published") {
-        return `[user confirmed] ${target} → saved, but NOT published`;
-      }
       // cinatra#6324: a plain tool call of unknown outcome may have acted.
       if (record.callKind === "tool" && record.failureCode === "execution_interrupted") {
         return `[confirmed, outcome unknown] ${target} → outcome unknown; do not send it again on your own; ask the user to check`;

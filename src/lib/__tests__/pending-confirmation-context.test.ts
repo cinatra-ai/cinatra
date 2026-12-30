@@ -115,7 +115,7 @@ describe("buildPendingConfirmationContext (§6.3)", () => {
   it("says that a call which saved its work and did not publish it is saved, not published", async () => {
     const out = await build([
       record({
-        callKind: "tool", status: "failed", failureCode: "saved_not_published",
+        callKind: "tool", status: "executed", failureCode: "saved_not_published",
         resultSummary: { ok: false, refusal: "no license" },
       }),
     ]);

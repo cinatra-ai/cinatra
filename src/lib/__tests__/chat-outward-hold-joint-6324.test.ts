@@ -196,7 +196,8 @@ import {
   type ConnectorInstancePendingCallRecord,
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
-import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { decidePendingCall, NO_WORDS_TEXT, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { wrapExtensionToolResult } from "@/lib/extension-edge-bound-serving";
 import { buildPendingConfirmationContext } from "@/lib/assistant-runtime/pending-confirmation-context";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 
@@ -397,8 +398,35 @@ describe("a held chat call, end to end in one process", () => {
     expect(section).not.toContain("→ executed");
   });
 
+  // Only the words of a failure are kept and told to the model: never the answer as a whole.
+  const bare = { success: false, apiKey: "k-1" };
+  const nested = { content: [{ type: "text", text: "Step 2 has no text." }], structuredContent: { success: false } };
   it.each([
-    ["says nothing", { isError: true, content: [] }, undefined],
+    ["has data and its text copy, and no words", wrapExtensionToolResult(bare), NO_WORDS_TEXT],
+    ["is a tool result wrapped a second time", wrapExtensionToolResult(nested), "Step 2 has no text."],
+  ])("records a confirmed call whose failure %s", async (_label, answer, refusal) => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_9" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    hoisted.answer = answer as unknown as Record<string, unknown>;
+    const result = (await confirm()) as { status: string; failureCode?: string; resultSummary: { refusal?: string } };
+    expect(result).toMatchObject({ status: "failed", failureCode: "tool_refused" });
+    expect(result.resultSummary.refusal).toBe(refusal);
+  });
+
+  it.each([
+    ["an empty error object", { structuredContent: { error: {} } }],
+    ["an empty error list", { structuredContent: { error: [] } }],
+  ])("reports a confirmed call as executed when its answer has %s", async (_label, answer) => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_10" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    hoisted.answer = answer;
+    expect(await confirm()).toMatchObject({ status: "executed" });
+  });
+
+  it.each([
+    ["says nothing", { isError: true, content: [] }, NO_WORDS_TEXT],
     ["says the sentence the host throws for silence", { isError: true, content: [{ type: "text", text: "the tool answered with an error" }] }, "the tool answered with an error"],
   ])("keeps only the tool's own words of a confirmed call whose answer marked isError %s", async (_label, answer, refusal) => {
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_8" }))).rejects.toThrow(
@@ -408,7 +436,7 @@ describe("a held chat call, end to end in one process", () => {
     const result = (await confirm()) as { status: string; failureCode?: string; resultSummary: { refusal?: string } };
     expect(result).toMatchObject({ status: "failed", failureCode: "tool_refused" });
     expect(result.resultSummary.refusal).toBe(refusal);
-    expect(JSON.stringify(result.resultSummary).includes("the tool answered with an error")).toBe(refusal !== undefined);
+    expect(JSON.stringify(result.resultSummary).includes("the tool answered with an error")).toBe(refusal !== NO_WORDS_TEXT);
   });
 
   it("holds the outward call when another tool's handler makes it inside the chat request", async () => {

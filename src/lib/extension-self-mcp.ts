@@ -240,11 +240,10 @@ export function __resetHostSelfPrimitiveHandlers(): void {
 export type CallHostPrimitiveOptions = {
   /** Trusted actor resolved from the request/run context (NOT caller input). */
   actor?: ActorContext | null;
-  /** cinatra#6324: told when the tool marked its answer `isError`, or when its
-   * data says it failed (`success: false`, `ok: false` or `error`), with the
-   * answer's readable words (or ""), before the unwrapped answer (which carries
-   * neither) is returned. */
-  onErrorAnswer?: (words: string) => void;
+  /** cinatra#6324: told when the answer says it failed (`readAnswerFailure`),
+   * with its code and its own words, before the unwrapped answer (which carries
+   * no text beside its data) is returned. */
+  onErrorAnswer?: (failure: import("@/lib/connector-instance-pending-call-store").AnswerFailure) => void;
 };
 
 /**
@@ -486,15 +485,18 @@ export async function callHostPrimitive(
     const result = answered as
       | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
-    const data = result?.structuredContent as { success?: unknown; ok?: unknown; error?: unknown } | null | undefined;
-    if (result?.isError === true || data?.success === false || data?.ok === false || data?.error) {
-      // The words beside data that says it failed are not part of the returned value: they are told here.
+    // What the answer says of a failure is read here, where the texts beside its data still are: the returned value
+    // carries the data alone.
+    if (options.onErrorAnswer) {
+      const { readAnswerFailure } = await import("@/lib/connector-instance-pending-call-store");
+      const failure = readAnswerFailure(result);
+      if (failure) options.onErrorAnswer(failure);
+    }
+    // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool
+    // of the host may answer with an error and data; its callers read the data.
+    if (result?.isError === true && result.structuredContent === undefined) {
       const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
-      const words = readableTexts(result).join("\n");
-      options.onErrorAnswer?.(words);
-      // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool
-      // of the host may answer with an error and data; its callers read the data.
-      if (result?.structuredContent === undefined) throw new Error(words || "the tool answered with an error");
+      throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
     }
     return unwrapCallToolResult(result);
   };

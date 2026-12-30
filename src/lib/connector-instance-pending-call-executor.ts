@@ -57,6 +57,10 @@ import {
   readPendingCall,
   recordOutcome,
   redactArgsPreview,
+  maskAnswerWords,
+  readAnswerFailure,
+  reportsError,
+  type AnswerFailure,
   type ConnectorInstancePendingCallRecord,
   type PendingCallStatus,
   type PendingCallStoreDeps,
@@ -262,13 +266,10 @@ const asObject = (value: unknown): Record<string, unknown> | null =>
 
 /** What the record says of a run that threw: the error's own words reach no model. */
 const THREW_TEXT = "The tool stopped with an error and gave no answer.";
+/** What the record says of a tool that failed and gave no words. */
+export const NO_WORDS_TEXT = "The tool refused and gave no reason.";
 
 const wordsOf = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
-
-/** True when an answer's error field reports something: an empty object or list
- * reports no error. */
-const reportsError = (value: unknown): boolean =>
-  Boolean(value) && (typeof value !== "object" || value instanceof Error || Object.keys(value as object).length > 0);
 
 function boundedRefusal(text: string): string {
   const line = text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
@@ -292,50 +293,41 @@ function refusalCode(code: unknown): string {
 
 /**
  * cinatra#6324 — what a confirmed plain tool call's ANSWER means. A tool may
- * return its refusal instead of throwing it: an answer marked `isError`, or one
- * that carries `error` or says `ok: false` or `success: false`, did not do what was
- * confirmed and is recorded as failed, with the code it names. An answer that carries
- * `buildError` saved the work and did not publish it: failed too, under a code
- * that says so. Some handlers return a whole tool result as their answer, so
- * its `structuredContent` is read as well.
+ * return its refusal instead of throwing it. Whether it failed, and with which
+ * words, is read by `readAnswerFailure` (the door's reading of the same answer is
+ * given in `told`): such a call is recorded as failed, with the code it names. An
+ * answer that carries `buildError` saved the work and did not publish it: the call
+ * ran, so it is recorded as executed, with a code that says so and its words.
+ * Some handlers return a whole tool result as their answer, so its
+ * `structuredContent` is read as well.
  */
-export function readToolAnswer(answer: unknown, isError = false, words?: string): ToolCallOutcome {
-  const outer = asObject(answer);
-  const inner = asObject(outer?.structuredContent);
+export function readToolAnswer(answer: unknown, told?: AnswerFailure): ToolCallOutcome {
   const resultSummary = buildResultSummary(answer);
-  const refused = (code: string, text: string | null): ToolCallOutcome => ({
-    status: "failed",
-    failureCode: code,
-    resultSummary: {
-      ok: false,
-      ...(text ? { refusal: boundedRefusal(text) } : {}),
-      resultPreview: resultSummary.resultPreview,
-    },
+  const summary = (text: string | null): RefusalSummary => ({
+    ok: false,
+    ...(text ? { refusal: boundedRefusal(maskAnswerWords(text)) } : {}),
+    resultPreview: resultSummary.resultPreview,
   });
-  for (const layer of [outer, inner]) {
-    if (!layer || !(reportsError(layer.error) || layer.ok === false || layer.success === false)) continue;
-    const error = asObject(layer.error);
-    return refused(
-      refusalCode(layer.code ?? error?.code),
-      wordsOf(layer.error) ?? wordsOf(error?.message) ?? wordsOf(layer.message) ?? wordsOf(layer.reason) ?? words ?? null,
-    );
+  const failure = told ?? readAnswerFailure(answer);
+  if (failure) {
+    return { status: "failed", failureCode: refusalCode(failure.code), resultSummary: summary(failure.words ?? NO_WORDS_TEXT) };
   }
-  if (isError || outer?.isError === true) {
-    const content = Array.isArray(outer?.content) ? (outer.content as unknown[]) : [];
-    const text = content.map((part) => wordsOf(asObject(part)?.text)).find((words) => words !== null);
-    return refused(refusalCode(outer?.code ?? inner?.code), wordsOf(answer) ?? wordsOf(outer?.message) ?? text ?? words ?? null);
-  }
-  for (const layer of [outer, inner]) {
+  const outer = asObject(answer);
+  for (const layer of [outer, asObject(outer?.structuredContent)]) {
     if (!layer || !reportsError(layer.buildError)) continue;
     const error = asObject(layer.buildError);
-    return refused(SAVED_NOT_PUBLISHED_CODE, wordsOf(layer.buildError) ?? wordsOf(error?.error) ?? wordsOf(error?.message));
+    return {
+      status: "executed",
+      failureCode: SAVED_NOT_PUBLISHED_CODE,
+      resultSummary: summary(wordsOf(layer.buildError) ?? wordsOf(error?.error) ?? wordsOf(error?.message)),
+    };
   }
   return { status: "executed", resultSummary };
 }
 
-/** A tool's answer marked `isError`, carried from the default run to its record. */
+/** An answer that the door read as a failure, carried from the default run to its record. */
 class ToolErrorAnswer extends Error {
-  constructor(readonly answer: unknown, readonly words?: string) {
+  constructor(readonly answer: unknown, readonly failure: AnswerFailure) {
     super("the tool answered with an error");
   }
 }
@@ -809,7 +801,7 @@ async function executeConfirmedToolCall(
     const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
       (answer) => readToolAnswer(answer),
       (err: unknown): ToolCallOutcome => {
-        if (err instanceof ToolErrorAnswer) return readToolAnswer(err.answer, true, err.words);
+        if (err instanceof ToolErrorAnswer) return readToolAnswer(err.answer, err.failure);
         // The boundary refused the run: the registration changed after the check
         // above (nothing ran).
         if (wasOutwardHoldReleaseRefused(release)) return { status: "failed", failureCode: "tool_changed", toctou: true };
@@ -912,37 +904,26 @@ async function readPlannedToolIdentity(
   });
 }
 
-/** The object that a tool wrote into its words, else the words. */
-function parsedOrWords(words: string): unknown {
-  try {
-    return JSON.parse(words);
-  } catch {
-    return words;
-  }
-}
-
 /** Run the confirmed call with its parked arguments. */
 async function invokeHeldToolCall(
   host: HostPrimitives,
   input: HeldToolCallFrameInput & { toolName: string; args: Record<string, unknown> },
 ): Promise<unknown> {
   return inFrame(input, async () => {
-    let isError = false;
+    let failure: AnswerFailure | undefined;
     let answer: unknown;
-    let words: string | undefined;
     try {
       answer = await host.callHostPrimitive(input.toolName, input.args, {
         actor: input.actor,
-        onErrorAnswer: (said) => { isError = true; words = said || undefined; },
+        onErrorAnswer: (said) => { failure = said; },
       });
     } catch (err) {
       // An answer marked `isError` in words only arrives as a thrown error
-      // with those words (cinatra#7117): it is read as the answer it was.
-      if (!isError || !(err instanceof Error)) throw err;
-      // An answer that says nothing is thrown with a sentence of the host, which is none of the tool's words.
-      answer = words === undefined ? {} : parsedOrWords(words);
+      // (cinatra#7117): it is read as the answer it was.
+      if (!failure) throw err;
+      answer = {};
     }
-    if (isError) throw new ToolErrorAnswer(answer, words);
+    if (failure) throw new ToolErrorAnswer(answer, failure);
     return answer;
   });
 }
