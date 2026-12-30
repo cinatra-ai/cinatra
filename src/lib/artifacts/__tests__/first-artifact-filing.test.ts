@@ -138,6 +138,15 @@ function loggedText(): string {
 }
 
 describe("fileFirstArtifactWrite (cinatra#4223)", () => {
+  // red-first-expect: the writer gets the project of the run's scope
+  it("passes on the project of the run's scope (cinatra#7632)", async () => {
+    const resolveOwnership = async () => ({ ...OWNERSHIP, visibility: "private", projectId: "project-a" }) as never;
+    await fileFirstArtifactWrite(filingInput({ resolveOwnership }));
+    expect(written[0]!.input, "the writer gets the project of the run's scope").toMatchObject({
+      ownerLevel: "organization", ownerId: "org-1", visibility: "private", runScopeProjectId: "project-a",
+    });
+  });
+
   it("claims the ledger by the run's identity, reads the owner after the claim, writes once and finalizes first", async () => {
     const outcome = await fileFirstArtifactWrite(filingInput());
     expect(outcome).toEqual({ kind: "filed", artifactId: "art-1", representationRevisionId: "rev-1" });

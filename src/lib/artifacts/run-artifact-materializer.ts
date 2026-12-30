@@ -1293,6 +1293,7 @@ async function claimAndCreateArtifact(
       ownerLevel: input.ownership.ownerLevel,
       ownerId: input.ownership.ownerId,
       visibility: input.ownership.visibility,
+      runScopeProjectId: input.ownership.projectId,
       title: input.title,
       declaredMime: input.mime,
       originKind: input.originKind ?? "agent_generated",
