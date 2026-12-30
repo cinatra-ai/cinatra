@@ -330,13 +330,15 @@ type Argument<M extends GatewayMember, N extends number> =
 
 /**
  * Replace the object at `at` by a copy of its declared fields, each read once by its name, so that
- * one a class inherits or computes is read too; a class with static fields is an object as well. The decision waits, and a caller could change its
- * own object meanwhile. A field that the caller leaves out stays out: the gateway tells the two apart.
+ * one a class inherits or computes is read too; a class with static fields is an object as well. The
+ * decision waits, and a caller could change its own object meanwhile. A field that the caller leaves
+ * out stays out: the gateway tells the two apart. The caller's order stays: the gateway sends and
+ * stores the fields as text.
  */
 function copyFields<T extends object>(args: unknown[], at: number, fields: Record<keyof T, true>): void {
   const given = args[at];
   if ((typeof given !== "object" && typeof given !== "function") || given === null) return;
-  const names = Object.keys(fields).filter((name) => name in given);
+  const names = [...new Set([...Object.keys(given), ...Object.keys(fields)])].filter((name) => Object.hasOwn(fields, name) && name in given);
   args[at] = Object.fromEntries(names.map((name) => [name, (given as Record<string, unknown>)[name]]));
 }
 
