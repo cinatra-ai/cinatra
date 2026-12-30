@@ -175,9 +175,12 @@ export function keepAnswer(
         failed(err);
         throw new Error("The tool did not start: the state of this answer is not known.");
       });
-      if (order === "go-on") return;
-      end(order);
-      throw new Error(`assistant answer ${order}`);
+      if (order !== "go-on") {
+        end(order);
+        throw new Error(`assistant answer ${order}`);
+      }
+      // Another look has heard the end while this question was open.
+      if (!on) throw new Error("assistant answer ended");
     },
     beforeModel: async () => {
       const until = Date.now() + ANSWER_LEASE_MS;
