@@ -1,0 +1,141 @@
+// Every member of the connection gateway that changes a connection asks first who owns the
+// connection's key, and waits for the answer. What is then called is what was asked about,
+// whatever the caller does with its own object meanwhile. The gateway is a double that notes
+// what it is called with; the owner is read from a stand-in for the install records.
+import { beforeEach, describe, expect, it } from "vitest";
+import type { NangoSystemSurface } from "@cinatra-ai/sdk-extensions";
+import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import {
+  __resetCapabilityRegistry,
+  registerCapabilityProvider,
+  resolveCapabilityProviders,
+  setConnectionOwnershipReaders,
+} from "@/lib/extension-capabilities-registry";
+
+type Saved = { connectionId: string; providerConfigKey: string; scope?: "app" | "user"; userId?: string };
+let calls: unknown[][];
+let saved: Saved[];
+/** What the caller does while the owner is read. */
+let meanwhile: () => void;
+
+const notes = (member: string) => async (...args: unknown[]) => {
+  // Read here, as the gateway does: afterwards the caller may change its object.
+  calls.push([member, ...args.map((arg) => (arg instanceof Request ? "the request" : structuredClone(arg)))]);
+  return { body: {} };
+};
+
+beforeEach(() => {
+  calls = [];
+  saved = [];
+  meanwhile = () => {};
+  setConnectionOwnershipReaders({
+    listConnectorRecords: async () => {
+      await Promise.resolve();
+      meanwhile();
+      return [{ packageName: "@example-org/made-up-chat", kind: "connector", status: "active", connectorConnectionDeclaration: { connectionKeys: ["chat"] } }];
+    },
+    readConnectionIdentity: async () => null,
+  });
+  __resetCapabilityRegistry();
+  registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
+    packageName: "@example-org/made-up-gateway",
+    impl: {
+      providerConfigKeys: { chat: "made-up-chat" },
+      connectorDefinitions: { chat: { key: "chat", multiple: true } },
+      listSavedNangoConnections: (_key: string, options?: { scope?: string; userId?: string }) =>
+        saved.filter((c) => !options?.scope || (c.scope === options.scope && c.userId === options.userId)),
+      ...Object.fromEntries(
+        ["saveNangoConnectionRecord", "removeNangoConnectionRecord", "clearNangoConnectionRecords", "importNangoConnection",
+          "createNangoConnectSession", "handleNangoConnectSessionRequest", "handleNangoConnectionSaveRequest"].map((member) => [member, notes(member)]),
+      ),
+    },
+  });
+});
+
+const gateway = () => resolveCapabilityProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as NangoSystemSurface;
+const request = () => new Request("http://localhost/api", { method: "POST", body: JSON.stringify({ connectorKey: "chat", providerConfigKey: "made-up-chat", connectionId: "c-1", scope: "user" }) });
+
+const RECORD = {
+  connectionId: "c-1", providerConfigKey: "made-up-chat", connectedAt: "2026-01-02T03:04:05.678Z", scope: "user", userId: "me",
+  displayName: "Me", email: "me@example.test", authMode: "API_KEY", metadata: { site: "a" },
+} as const;
+const OPTIONS = { scope: "user", userId: "me", multiple: true } as const;
+const IMPORT = {
+  connectorKey: "chat", providerConfigKey: "made-up-chat", connectionId: "c-1", credentials: { type: "API_KEY", apiKey: "k" },
+  metadata: { site: "a" }, connectionConfig: { region: "b" }, endUser: { id: "me" }, tags: { t: "1" },
+};
+const SESSION = { connectorKey: "chat", reconnectConnectionId: "c-1", scope: "user", userId: "me", userEmail: "me@example.test", userDisplayName: "Me" } as const;
+const PERSON = { userId: "me", userEmail: "me@example.test", userDisplayName: "Me" };
+
+/** Each member that takes an object: the objects, how it is called, and what the gateway has to get. */
+const MEMBERS: { member: string; objects: object[]; call: (objects: never[]) => Promise<unknown>; gets: unknown[] }[] = [
+  { member: "saveNangoConnectionRecord", objects: [RECORD, OPTIONS], gets: ["chat", RECORD, OPTIONS],
+    call: ([record, options]) => gateway().saveNangoConnectionRecord("chat", record, options) },
+  { member: "importNangoConnection", objects: [IMPORT], gets: [IMPORT], call: ([input]) => gateway().importNangoConnection(input) },
+  { member: "createNangoConnectSession", objects: [SESSION], gets: [SESSION], call: ([input]) => gateway().createNangoConnectSession(input) },
+  { member: "handleNangoConnectSessionRequest", objects: [PERSON], gets: ["the request", PERSON],
+    call: ([options]) => gateway().handleNangoConnectSessionRequest(request(), options) },
+  { member: "handleNangoConnectionSaveRequest", objects: [{ userId: "me" }], gets: ["the request", { userId: "me" }],
+    call: ([options]) => gateway().handleNangoConnectionSaveRequest(request(), options) },
+];
+
+describe.each(MEMBERS)("$member", ({ member, objects, call, gets }) => {
+  it("is called with what was asked about, whatever the caller changes meanwhile", async () => {
+    const own = objects.map((object) => ({ ...object })) as Record<string, unknown>[];
+    meanwhile = () => own.forEach((object) => Object.keys(object).forEach((name) => { object[name] = "changed"; }));
+    await call(own as never[]);
+    expect(calls).toEqual([[member, ...gets]]);
+  });
+
+  it("gets a field that a class computes, and each is read once", async () => {
+    const reads: string[] = [];
+    const own = objects.map((object) => Object.create(Object.defineProperties({}, Object.fromEntries(
+      Object.entries(object).map(([name, value]) => [name, { get: () => { reads.push(name); return value; } }]),
+    ))));
+    await call(own as never[]);
+    expect(calls).toEqual([[member, ...gets]]);
+    expect(reads.sort()).toEqual(objects.flatMap((object) => Object.keys(object)).sort());
+  });
+});
+
+describe("what a caller leaves out", () => {
+  // red-first-pin: stays out, so that the gateway's own defaults count
+  it("stays out, so that the gateway's own defaults count", async () => {
+    const record = { connectionId: "c-1", providerConfigKey: "made-up-chat" };
+    await gateway().saveNangoConnectionRecord("chat", record);
+    await gateway().saveNangoConnectionRecord("chat", record, {});
+    expect(calls).toStrictEqual([
+      ["saveNangoConnectionRecord", "chat", record],
+      ["saveNangoConnectionRecord", "chat", record, {}],
+    ]);
+  });
+});
+
+describe("clearNangoConnectionRecords", () => {
+  const mine = { providerConfigKey: "made-up-chat", scope: "user", userId: "me" } as const;
+  const theirs = { ...mine, connectionId: "c-9", userId: "other" };
+
+  it("removes the records it asked about; one saved meanwhile stays", async () => {
+    saved = [{ ...mine, connectionId: "c-1" }, { ...mine, connectionId: "c-2" }, theirs];
+    const options: { scope: "app" | "user"; userId?: string } = { scope: "user", userId: "me" };
+    meanwhile = () => {
+      saved.push({ ...mine, connectionId: "c-3" });
+      Object.assign(options, { scope: "app", userId: "other" });
+    };
+    await gateway().clearNangoConnectionRecords("chat", options);
+    expect(calls).toEqual([
+      ["removeNangoConnectionRecord", "chat", "c-1", { scope: "user", userId: "me" }],
+      ["removeNangoConnectionRecord", "chat", "c-2", { scope: "user", userId: "me" }],
+    ]);
+  });
+
+  it("without a scope it removes the records of everybody that it asked about", async () => {
+    saved = [{ ...mine, connectionId: "c-1" }, theirs];
+    meanwhile = () => { saved = [...saved, { ...mine, connectionId: "c-3" }]; };
+    await gateway().clearNangoConnectionRecords("chat");
+    expect(calls).toEqual([
+      ["removeNangoConnectionRecord", "chat", "c-1", undefined],
+      ["removeNangoConnectionRecord", "chat", "c-9", undefined],
+    ]);
+  });
+});
