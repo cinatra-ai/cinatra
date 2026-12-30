@@ -132,6 +132,11 @@ export async function mayEditInstalledAgent(actor: ActorLike, orgId: string, age
   // The person asked about, not the session that asks (an approving
   // administrator's session must not lend its standing to the author).
   ctx.platformRole = undefined;
+  // The organization role the person's own request carries in this organization,
+  // else the stored one.
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+  const frame = mcpRequestContextStorage.getStore();
+  ctx.orgRole = frame?.userId === actor.userId && frame.orgId === orgId ? frame.orgRole : undefined;
   if (!ctx.orgRole) {
     const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
     ctx.orgRole = await resolveOrgRoleForUser(orgId, actor.userId);

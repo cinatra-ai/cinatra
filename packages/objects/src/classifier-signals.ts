@@ -94,8 +94,14 @@ export type ClassifierSignals = {
 // filename/parentId/declaredMime/message content must NEVER suppress
 // the whole signals blob; truncate to the per-field cap and continue.
 // Smuggling (extra fields, wrong types) still strict-rejects.
-const capString = (max: number) =>
-  z.string().transform((s) => (s.length > max ? s.slice(0, max) : s));
+const capString = (max: number) => z.string().transform((s) => capText(s, max));
+
+/** Cuts a text to `max`, never through a character of two code units, such as an emoji. */
+function capText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const last = text.charCodeAt(max - 1);
+  return text.slice(0, last >= 0xd800 && last < 0xdc00 ? max - 1 : max);
+}
 
 const chatMessageSchema = z
   .object({
@@ -184,7 +190,7 @@ export function stripChatMessagesForClassifier(
     if (content.length === 0) continue;
     out.push({
       role,
-      content: content.length > maxChars ? content.slice(0, maxChars) : content,
+      content: capText(content, maxChars),
     });
   }
   return out.reverse();

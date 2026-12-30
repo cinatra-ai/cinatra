@@ -75,6 +75,13 @@ beforeEach(() => {
 });
 
 describe("the answer reaches the shipped core, as this actor", () => {
+  it("reads again without passing an answer", async () => {
+    expect(await call({ readListAgain: true })).toEqual({ ok: true });
+    const args = approveReviewTaskInternal.mock.calls[0];
+    expect(args[2]).toBeUndefined();
+    expect(args[7]).toEqual({ readListAgain: true });
+  });
+
   it("hands the gate, the values and the VERIFIED ACTOR to approveReviewTaskInternal", async () => {
     const outcome = await call({ values: { approved: true }, fieldName: undefined });
     expect(outcome).toEqual({ ok: true });

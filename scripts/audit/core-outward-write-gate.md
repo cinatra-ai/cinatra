@@ -15,8 +15,8 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 
 ## What it judges
 
-Files, by the module they import, by two written-out ids, by four table names and by two members of a
-client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+Files, by the module they import, by two written-out ids, by four table names, by the columns of a
+table for tasks, the fields of a type for them and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
@@ -41,11 +41,57 @@ workspace packages.
   capability ids of the project tools, wherever it stands in the code. A comment is not read. The list
   holds the id in its quotes, and only under `recorded`.
 
-- **Tables of a project tool** (`PROJECT_TABLES`): a table declared through drizzle under `src/` or
-  `packages/<name>/src` with the database name `agent_run_pm_links`, `project_instances`,
-  `project_leases` or `project_dispatch_attempts`, read with the border check's reader
-  (`coreDeclaredTables`). The list holds it as `table <name>`, only under `recorded`. Each
+- **Tables of a project tool** (`PROJECT_TABLES`): a table with the database name
+  `agent_run_pm_links`, `project_instances`, `project_leases` or `project_dispatch_attempts`, declared
+  through drizzle or made by SQL text (see below). Through drizzle: a call of
+  `pgTable`, or of `table` on `pgSchema(...)` or on a `const` that holds it. What these names stand for is
+  read in the scope of the call (`tablesOf`), so the same name elsewhere in the file changes
+  nothing. The list holds it as `table <name>`, only under `recorded`. Each
   declaration counts: a further one of the same name in a file is `table <name> #2`.
+- **A table for tasks** (`TASK_NAMES`, `TASK_FIELDS`): a table declared through drizzle or made by SQL text that has `title` or
+  `name` together with one of the planning fields `dueDate`, `dueAt`, `dueOn`, `deadline`, `startDate`,
+  `assignee`, `assignees`, `assigneeId`, `assigneeIds`, `dependsOn`. `due_date` is read as `dueDate`. The
+  keys of its columns and their database names are read. The list holds it as `task table <name>`.
+- **SQL text** (`textTablesOf`): each text and each template of a file that holds
+  `CREATE TABLE <name> (...)`, in any place of the text, also with `TEMP` or `UNLOGGED`, `IF NOT EXISTS`, a schema,
+  and names with or without quotes. The columns are the first name of each part between the brackets. A
+  comment in the SQL, also one that holds another comment, and a text in single quotes are left out. A `const` of the file with a written-out text that is
+  put into a template is read as that text. Any other value put in stands as the file writes it, so such a table for
+  tasks is named `task table ${...}`. `ALTER TABLE`, an index and a query make no table.
+- **An operation on tasks** (`TASK_OPERATIONS`): `createWorkItem`, `updateWorkItem`, `closeWorkItem`,
+  `getWorkItem`, `getWorkItemByKey`, `listWorkItems`, `upsertTriggerTask`, `readTriggerTask` and
+  `deleteTriggerTask`, the operations of the SDK's contracts for project tools. Each place counts that
+  declares a function, a method or a member with this exact name, and each that takes it out of an
+  object (`a.b`, `a["b"]`, `const { b } = a`), whatever the type of the object. A variable in brackets
+  (`rows[b]`) names no member. A variable is not read, whatever it holds,
+  and neither is a parameter, a rest element, a loop or `catch` variable or an import. A parameter taken
+  apart in a function type or in a declaration without a body takes nothing. The list holds it as
+  `operation <name>`.
+
+Both stand only under `recorded`, and a further place of the same name in a file is `#2`.
+
+- **A type for tasks**: an `interface`, a `type` or a `class`, or a type without a name, at any place in a
+  `.ts`, `.tsx` or `.d.ts` file, that has one of `TASK_NAMES` together with one of `TASK_FIELDS`, spelled
+  as for a table. TypeScript says which members it has, those it takes from another type or from another file of
+  core among them, with the options of the product's `tsconfig.json`. Of a type that is one of several (`A | B`),
+  each is read by itself. A member counts when it can hold a value: a method, a member whose type is only ever a
+  function signature, a `static` member and one that is never there or only `null` (`dueDate?: never`) do not. Neither does a member of one of TypeScript's
+  own types (`name` of an `Error`), nor one whose type is `any` or comes from an outside package.
+  A declaration with type parameters (`interface Page<X> { title: string; dueDate: string; body: X }`) is read by its
+  members, and a type that takes one in (`Page<Task>`) by the members it then has. A member counts when its own type does not
+  depend on a type parameter: `title: string` does, `title: X`, `title: keyof X` and `title: X[]` do not.
+  Only what is written down as a type is read. Not read is one that takes in a part from an outside package or the type of a
+  value (`typeof x`), and one that is itself made of a type parameter (`X & { ... }`), see "Next stage".
+  A type without a name is one written in braces (`tasks: { title: string; dueDate: string }[]`), put together with `&` or given by a condition (`A extends B ? ... : ...`),
+  at a parameter, a result, a variable, a member or as what is given to another type (`useState<{ ... }[]>`), a mapped type
+  there, and a class without a name. Of an `A & B` that is read, and of a condition that is decided, the whole counts and not its parts; beside a part that is not
+  read, braces that hold a title and a planning field count by themselves
+  (`React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }`), and so do those in a condition that names a type
+  parameter (`X extends true ? { title: string; dueDate: string } : { error: string }`). One that stands inside a type for tasks is not
+  counted again. The failure names a type as `type <name>`, or as `type without a name in line <n>`. It cannot be put on the list, so nothing is compared with the base branch.
+
+A table or a type with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
+If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
 
 A file must be on the list when it takes one of them in one of these ways:
 
@@ -61,9 +107,10 @@ A file must be on the list when it takes one of them in one of these ways:
 - **`export * from`** the file that declares it: each writer and contract of that file counts.
 
 A member of `MEMBERS` counts at each place that takes it out of its object: `a.b`, `a?.b`, `a["b"]`,
-`a?.["b"]` and `const { b } = a`, also under another name, in a parameter or in a nested pattern, whether it is called there
+`a?.["b"]`, `const { b } = a` and `const { ["b"]: c } = a`, also under another name, in a parameter or in a nested pattern, whether it is called there
 or handed on. TypeScript says which declaration the member has, so it makes no difference where the file got
-the client from, and a `register` of another object does not count. Neither does a use as a type. The list
+the client from, and a `register` of another object does not count. Neither does a use as a type, or a
+parameter taken apart in a function type or in a declaration without a body: nothing runs there. The list
 holds the member once for each place: the second one in a file is `webhookSubscriptions.register #2`. So the
 one file that passes the connector's own call on is listed, and a call that core adds to that file fails.
 
@@ -78,8 +125,9 @@ imports, and its uses of a member of `MEMBERS`.
 - `allowed`: the file may hold the import. Each entry has a reason and a kind: `agent call`,
   `core function`, `administrator`, `account mail`, `hands out a client`, `reads only`.
 - `recorded`: core writes itself there today. Each entry names the issue that removes it. This part
-  may only shrink: against the base branch a new import fails. A table's record is no growth only
-  when the base file declares it that often; the base's list alone does not count for a table.
+  may only shrink: against the base branch a new import fails. The record of a table or
+  of an operation is no growth only when the base file holds it that often; the base's list alone does
+  not count for them.
 
 An import that is not listed fails. A listed import that is gone fails until its entry is corrected.
 
@@ -105,18 +153,108 @@ Each row is one test with the same number.
 | 14 | against the base branch: a table record for a declaration the base holds / does not hold | passes / fails |
 | 15 | a second declaration of a table in one file / a second record with one declaration / both recorded against a base that declares one, two | fails / fails / fails, passes |
 | 16 | the base's list records a table that the base's source does not declare, and the change declares it | fails |
-| 17 | core registers or removes a webhook of a connected site by itself, in each form in which the member is taken | fails |
-| 18 | the other members of the client, those of a Drupal site, a use as a type, a function of core's own with the same name | passes |
+| 17 | core registers or removes a webhook of a connected site by itself, in each form in which the member is taken; beside a function type with the same parameter it counts once | fails |
+| 18 | the other members of the client, those of a Drupal site, a use as a type, a parameter taken apart in a function type or a declaration without a body, a function of core's own with the same name | passes |
 | 19 | the listed file that passes the connector's call on / a further call in that file / a listed one that is gone | passes / fails / fails |
 | 20 | a contract no longer declares a watched member | fails |
+| 21 | core declares a table for the tasks of a project tool | fails |
+| 22 | each written form of such a table | fails |
+| 23 | a table with a name and no planning field; a table with a planning field and no title or name; a value with such fields | passes |
+| 24 | core declares an operation on tasks, each of the nine and in each written form | fails |
+| 25 | core takes such an operation out of an object / another name, a comment, a text, a binding of any other kind | fails / passes |
+| 26 | such places under `recorded` / without an issue, under `allowed`, a record whose place is gone | passes / fails |
+| 27 | against the base branch, for a table for tasks and an operation: as many places as the base's source holds, or fewer / one more | passes / fails |
+| 28 | a table whose schema, `pgTable` or `pgSchema` has a namesake elsewhere in the file | fails |
+| 29 | a call of a parameter that has the name of the schema or of `pgTable` | passes |
+| 30 | a file with a table that does not parse | fails |
+| 31 | core makes one of the four tables, or a table for tasks, by SQL text | fails |
+| 32 | each written form of such a text | fails |
+| 33 | other tables made by SQL text, other statements on those tables, a comment, a message | passes |
+| 34 | such a table under `recorded` / under `allowed`, beside the same table through drizzle in one file; against the base branch as many places as its source holds, or fewer / one more | passes / fails; passes / fails |
+| 35 | core declares a type for the tasks of a project tool, also when a list names it | fails |
+| 36 | each written form of such a type | fails |
+| 37 | other types; a type whose title, name or planning field is only a method, a function, `static`, never there or not known; a test, the SDK | passes |
+| 38 | a type that takes in a part from an outside package / the same one with a part of core, or with a generic type of TypeScript's own, in its place | passes / fails |
+| 39 | a type that takes in the type of a value / the same one written down as a type | passes / fails |
+| 40 | a type with type parameters, or that takes in such a type of core / one that is no type for tasks | fails / passes |
+| 41 | a member taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one / the same one with a written key last | passes / fails |
+| 42 | a title or a planning field whose own type depends on a type parameter / the same one written down | passes / fails |
+| 43 | a type that is itself made of a type parameter / the same one with that part written down | passes / fails |
+| 44 | a type for tasks without a name, at each place where a type can stand, and a class without a name | fails |
+| 45 | other types without a name, a decided condition that gives no type for tasks among them; one that has neither braces, `&` nor a condition, and one that has a title or a planning field only from a part that is not read | passes |
 
 ## Next stage
 
+- A name that a file takes from a module by a computed text (`const { ["a"]: b } = await import("...")`) is
+  not read as a name: the module counts as taken as a whole.
 - A name taken beside a rest element from a file in between (`const { a, ...rest } = await import("...")`,
   also with `require`) is not seen.
-- A type or a function of core's own for the tasks of a project is not seen when it uses no contract
-  of the SDK. Neither is a table for them under another name than the four, a name that is not written
-  out in the declaration, or a table made by `CREATE TABLE` text.
+- In SQL text these are not read: a table made by `CREATE TABLE ... AS`, `PARTITION OF` or `OF`, a column that
+  `ALTER TABLE` adds, a statement that is itself a text in SQL (`EXECUTE '...'`), and a text that is put together with
+  `+` or `join`. A name from another file or from a call (`${quoteIdent(NAME)}`) is not known, so one of the four tables written that way is
+  not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
+- In SQL text a literal between dollar signs is read like the body of a `DO` block, so a statement in such a
+  literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
+- A type that takes in a part from an outside package is not read as one for tasks, also when core writes both beside that part:
+  `interface Row extends React.HTMLAttributes<HTMLElement> { title: string; dueDate: string }`. The check does not read those packages, so
+  it does not know what such a type holds. Only braces that hold both by themselves are read there. A `.mjs` file of core is not read either and counts the same.
+  So a title or a planning field that only the outside part has is not seen either; no test shows that case.
+- A type that takes in the type of a value is not read either, whatever the value is made of: `typeof task`,
+  `ReturnType<typeof makeTask>`, `Awaited<ReturnType<typeof loadTask>>`, `(typeof TASKS)[number]`,
+  a class whose base is made by a call.
+- A type that is itself made of a type parameter is not read, also when another type gives it later: `X & { ... }`,
+  `type Id<X> = X`, a mapped type over it (`{ [K in X]: ... }`, `Readonly<X>`), a member that is given by it
+  (`Box<Task>["data"]`) or taken out of it (`X["row"]`), `infer`, a call signature with it
+  (`{ title: string; dueDate: string; (x: X): void }`), the result of a function type that takes it or gives back just it
+  (`type Fn<X> = (row: X) => Task`, `ReturnType<Fn<string>>`), and a condition that names it
+  (`X extends true ? Task : { error: string }`). Only braces in it that hold both by themselves are read.
+- A title or a planning field whose own type depends on a type parameter does not count, also when it holds a value
+  whatever is given (`assignees: X[]`), or when the parameter is only given to a type that makes nothing of it
+  (`assignees: Ref<X>[]`). The type parameters of a function around the type count the same way; inside the parts of the field
+  (`dueDate: Due[]`) a name that such a function declares is taken as it stands, and
+  so is an interface or a class it declares (`dueDate: Due`).
+- TypeScript's own types (`Partial`, `Pick`, `Promise`, a list) are read with what they are given. Of a `Record` only the
+  keys count; what it holds stands in its members. When a member is taken out by its written name, a `Record` or a mapped
+  type whose keys cannot be that name says nothing about it: other names, `never`, `number`, `${string}-id`
+  (`(Record<"meta", X> & { row: Task })["row"]` is read). One that has the name, has any text as key, or renames its keys
+  counts with all it is written with. A key taken out as a number without quotes or as a member of an enum (`Box[2]`,
+  `Box[Kind.Row]`) is a computed one.
+- Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
+  clear, the type is not read. What a member holds (`{ icon: React.ReactNode; page: Page<string> }`) is no such part.
+  When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member counts and
+  those beside it do not. When `Props` has an outside part or a value in a base, this holds for a member that `Props`
+  writes itself as an interface or a class, not for one that comes from its base or through another type
+  (`Partial<Props>["row"]`). Of a method the parameters and the result count together. An element (`Rows[number]`,
+  `Rows[0]`) and what a `Record` holds (`Rows[string]`) count as a whole, with all that the list or the `Record` is
+  written with. A mapped type is followed with the key that is taken out: `{ [K in keyof Props]: Props[K] }["row"]` is
+  read as `Props["row"]`. When it renames its keys (`as`), each member counts, and so it does for
+  a member below that key (`{ [K in keyof Props]: { value: Props[K] } }["row"]["value"]`).
+  Inside another type (`Partial`, an intersection) the member that `Props` writes counts too.
+  With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
+  counts, not what it holds; a class with such a key, and one such key after another,
+  are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a computed key
+  last (`Rows["row"][keyof Row]`).
+- When this was built, 515 of the 6780 declarations in core were not read for one of these reasons, 33 of them only
+  because they are made of a type parameter.
+- A type without a name that has neither braces, `&` nor a condition is not read: `Record<"title" | "dueDate", string>` or
+  `Omit<Props["task"], "id">` at a parameter. Neither is the type TypeScript finds for a value (`const task = { title, dueDate }`),
+  nor a member with a `#` before its name.
+- Braces that are given to a type of TypeScript's own count as they stand: `Omit<{ title: string; dueDate: string }, "dueDate">` fails.
+- A table for tasks with none of the planning fields, for example only an id, a title and a status, is not
+  seen. Neither is a function for tasks under a name of its own, such as `createProjectTask`, when it uses
+  no contract of the SDK.
+- `externalTaskId` is no mark of a project tool: in `packages/agents/src/a2a-actions.ts` it is the id of an
+  agent-to-agent task.
+- A variable with the name of an operation is not read, also when it holds a function
+  (`const createWorkItem = async () => ...`). Neither is a member named in a type
+  (`Store["createWorkItem"]`), an attribute of an element, a member of an enum, nor an export that gives a
+  function the name of an operation (`export { a as createWorkItem }`).
+- The columns of a table that are given by an ordinary function expression are not read.
+- The columns of a table that stand in the declaration with `as const` or `satisfies` behind them are not read.
+- Columns that a table takes from another object, or that an arrow function returns from more than one place,
+  and the migration files are not read for these fields. A table whose name is not written out in the
+  declaration, or whose schema is a parameter or comes from another file, is not seen. Neither is one of a `drizzle-orm/pg-core` taken as a
+  whole (`import * as pg`), one whose schema is held by a `let` or by a second name.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole
   (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
   `export * from`). A name taken from it is.
@@ -138,7 +276,7 @@ Each row is one test with the same number.
 - A member of `MEMBERS` is not seen when the check does not know the type of the object: a client that is
   `any`, that is cast to a type written out in the file, that is given to a function whose parameter has a
   type of its own, or that comes back from a function of an outside package. Neither is one taken by an assignment to a
-  pattern (`({ register } = a)`), by a rest element or by a name that is put together at run time.
+  pattern (`({ register } = a)`), by a rest element, or by a name that is held in a constant or put together at run time.
 - In the listed file the check counts the uses of a member. It does not judge whether that one call still
   carries what the connector gave.
 - A new member that changes the site has to be added to `MEMBERS` by hand.

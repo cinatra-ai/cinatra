@@ -59,16 +59,18 @@ export function packageTree(files) {
     const at = inPackage(rel);
     return at !== null && content.has(at);
   };
+  // A path as the list writes it comes first, so a list with an unsafe path ("./a") is reported and not thrown.
+  const fileOf = (rel) => content.get(rel) ?? content.get(inPackage(rel));
   const readBytes = (rel) => {
-    const at = inPackage(rel);
-    if (at === null || !content.has(at)) throw Object.assign(new Error(`the package holds no file "${rel}"`), { code: "ENOENT" });
-    return content.get(at).bytes;
+    const file = fileOf(rel);
+    if (file === undefined) throw Object.assign(new Error(`the package holds no file "${rel}"`), { code: "ENOENT" });
+    return file.bytes;
   };
   return {
     readBytes,
     // The size a caller gives is used, so a rule can ask for it without a read.
     size(rel) {
-      const file = content.get(inPackage(rel));
+      const file = fileOf(rel);
       return file.size ?? file.bytes.length;
     },
     shippedBy: "the file list of the package",

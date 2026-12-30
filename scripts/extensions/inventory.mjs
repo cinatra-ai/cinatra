@@ -46,10 +46,7 @@ const EXT_ROOT = process.env.CINATRA_INVENTORY_EXT_ROOT
   ? join(process.env.CINATRA_INVENTORY_EXT_ROOT)
   : join(REPO_ROOT, "extensions");
 
-// No in-tree-exempt extensions: anthropic-connector is un-exempt — extractable
-// like every other connector. (The exemption only ever made sense for the
-// VENDORED `extensions/anthropics/skills` bundle, not the connector.) The set is
-// kept (empty) so `inTreeExempt` stays a real flag.
+// No extension is exempt from the inventory.
 const IN_TREE_EXEMPT = new Set([]);
 
 function readJson(p) {
@@ -501,8 +498,7 @@ function stripVersionRange(spec) {
 /**
  * The extension universe the HOST DECLARES in its root package.json — the union
  * of the dev clone-back set (`cinatra.devExtensions`), the prod acquisition set
- * (`cinatra.extensions`), the locked system set (`cinatra.systemExtensions`) and
- * the vendored bundles (`cinatra.vendoredSkillBundles[].packageName`).
+ * (`cinatra.extensions`), and the locked system set (`cinatra.systemExtensions`).
  *
  * Why the scan needs it (cinatra#2543): `extensions/` is gitignored and populated
  * by a clone-back step (`cinatra instance setup` / `syncCinatraDevExtensions`)
@@ -541,11 +537,6 @@ export function readDeclaredExtensionUniverse(rootPkg) {
   }
   if (Array.isArray(cin.extensions)) cin.extensions.forEach(add);
   if (Array.isArray(cin.systemExtensions)) cin.systemExtensions.forEach(add);
-  if (Array.isArray(cin.vendoredSkillBundles)) {
-    for (const b of cin.vendoredSkillBundles) {
-      if (b && typeof b === "object" && !Array.isArray(b)) add(b.packageName);
-    }
-  }
   return names;
 }
 
@@ -586,15 +577,6 @@ export function assertDeclarationShapes(rootPkg) {
       }
     }
   }
-  if (cin.vendoredSkillBundles !== undefined && !Array.isArray(cin.vendoredSkillBundles)) {
-    problems.push("cinatra.vendoredSkillBundles must be an array");
-  } else if (Array.isArray(cin.vendoredSkillBundles)) {
-    for (const [i, b] of cin.vendoredSkillBundles.entries()) {
-      if (!isPlain(b) || typeof b.packageName !== "string" || b.packageName.trim().length === 0) {
-        problems.push(`cinatra.vendoredSkillBundles[${i}] must be an object with a non-empty packageName`);
-      }
-    }
-  }
   if (problems.length > 0) {
     throw new Error(
       `[extension-inventory] malformed root package.json extension declarations (they decide which on-disk packages become generated data):\n  - ${problems.join("\n  - ")}`,
@@ -602,7 +584,7 @@ export function assertDeclarationShapes(rootPkg) {
   }
   if (readDeclaredExtensionUniverse(rootPkg).size === 0) {
     throw new Error(
-      "[extension-inventory] root package.json declares no extension universe (cinatra.devExtensions / .extensions / .systemExtensions / .vendoredSkillBundles are all empty) — refusing to classify the on-disk tree",
+      "[extension-inventory] root package.json declares no extension universe (cinatra.devExtensions / .extensions / .systemExtensions are all empty) — refusing to classify the on-disk tree",
     );
   }
 }

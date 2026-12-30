@@ -21,6 +21,12 @@ import {
 } from "@cinatra-ai/sdk-extensions/artifact-contract";
 import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 
+// The shape of a scoped package name `@<vendor>/<slug>`, for any vendor
+// (cinatra#1425). Each segment starts with a lowercase alphanumeric, hyphens
+// allowed after; no `.`, no nested `/`, no uppercase. The shape says nothing
+// about the kind: that is the manifest's `cinatra.kind` (cinatra#5466).
+const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+
 // Validate the SEMANTIC artifact manifest. An artifact extension declares a
 // semantic work-product type; representation details live under
 // accepts/templates/skills. It is never an agent (no cinatra/oas.json).
@@ -51,7 +57,8 @@ const artifactDescriptorSchema = z
       .refine((a) => Boolean(a.file || a.connectorRef || a.dashboard), {
         message: "accepts must declare at least one representation form (file/connectorRef/dashboard)",
       }),
-    satisfies: z.array(z.string().min(1)).optional(),
+    // A context slot names packages, so another text here could never match one (cinatra#7743).
+    satisfies: z.array(z.string().regex(SCOPED_PACKAGE_NAME_RE)).optional(),
     templates: z
       .array(
         z
@@ -152,12 +159,6 @@ const artifactDescriptorSchema = z
 //   (`cinatra.oas` / agent-only manifest fields) — an artifact extension is
 //   metadata-only and must never be mountable by WayFlow's agent loader.
 // ---------------------------------------------------------------------------
-
-// The shape of a scoped package name `@<vendor>/<slug>`, for any vendor
-// (cinatra#1425). Each segment starts with a lowercase alphanumeric, hyphens
-// allowed after; no `.`, no nested `/`, no uppercase. The shape says nothing
-// about the kind: that is the manifest's `cinatra.kind` (cinatra#5466).
-const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
 export function createArtifactExtensionHandler(): ExtensionTypeHandler {
   return {
