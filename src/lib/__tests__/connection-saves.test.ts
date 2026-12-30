@@ -1,7 +1,7 @@
 // A plain save of a connection, through the connection service's own save (cinatra#7378), with core and the
-// pinned extensions loaded. Two claims: a key of the connect flow can be saved by the requests that the screens
-// send, with a connection that has only the fields of its own kind of credential; and a key that does not exist
-// is refused and stores nothing.
+// pinned extensions loaded. Three claims: a key of the connect flow can be saved by the requests that the screens
+// send, with a connection that has only the fields of its own kind of credential, and the connections of the
+// other keys stay; and a key that does not exist is refused and stores nothing.
 // A key of the connect flow is one with `usesConnectUI` in the connection service's own definitions; the save
 // request refuses every other one, whatever a screen says. One of them that the request answers as it does a key
 // that does not exist is left out: its connector saves in a way of its own. No key that the flow saves today
@@ -114,8 +114,25 @@ const kinds = Object.keys(credentials) as Kind[];
 let kind: Kind = "BASIC";
 /** The provider key under which it has that connection. */
 let provider = "";
-/** The provider keys whose accounts are of each service that answers with a profile. */
-const accounts = { google: ["cinatra-gmail", "cinatra-google-calendar", "cinatra-google-oauth", "cinatra-youtube"], linkedIn: ["cinatra-linkedin"] };
+/**
+ * The keys that the connect flow saves today, each with its provider key, the kind of credential that its connection
+ * has, and the service that answers with a profile of the account. Written out here, because the connection service,
+ * whose definitions and answers would say the same, is what this test judges.
+ */
+const savedToday: Record<string, { providerConfigKey: string; kind: Kind; account?: "google" | "linkedIn" }> = {
+  apollo: { providerConfigKey: "cinatra-apollo", kind: "API_KEY" },
+  claude: { providerConfigKey: "cinatra-anthropic", kind: "API_KEY" },
+  github: { providerConfigKey: "cinatra-github", kind: "OAUTH2" },
+  gmail: { providerConfigKey: "cinatra-gmail", kind: "OAUTH2", account: "google" },
+  googleCalendar: { providerConfigKey: "cinatra-google-calendar", kind: "OAUTH2", account: "google" },
+  googleOAuth: { providerConfigKey: "cinatra-google-oauth", kind: "OAUTH2", account: "google" },
+  linkedin: { providerConfigKey: "cinatra-linkedin", kind: "OAUTH2", account: "linkedIn" },
+  openai: { providerConfigKey: "cinatra-openai", kind: "API_KEY" },
+  wordpress: { providerConfigKey: "cinatra-wordpress", kind: "BASIC" },
+  youtube: { providerConfigKey: "cinatra-youtube", kind: "OAUTH2", account: "google" },
+};
+/** Whose account the connection is that the connection service has now. */
+const account = () => Object.values(savedToday).find((saved) => saved.providerConfigKey === provider)?.account;
 
 const noKey = "no-such-key";
 const connectionId = "saved-connection";
@@ -132,8 +149,6 @@ const screens = {
   siteCard: { scope: "app", body: (made: Connected) => ({ ...made, siteUrl }) },
 } as const;
 type Screen = keyof typeof screens;
-/** The keys that the connect flow saves today. That one of them stops is not for the connection service to say, whose definitions and answers pick the keys here. */
-const savedToday = ["apollo", "claude", "github", "gmail", "googleCalendar", "googleOAuth", "linkedin", "openai", "wordpress", "youtube"];
 const screensOf = (key: string): Screen[] => (key === "wordpress" ? ["siteCard"] : ["card", "button"]);
 const root = join(__dirname, "../../..");
 const pinned: Array<{ name: string; sha: string }> = pinnedPacks(root);
@@ -163,8 +178,9 @@ const service = createServer((request, response) => {
   }
   const { "connection-id": connection, "provider-config-key": providerKey, "base-url-override": base } = request.headers;
   if (pathname === "/proxy/oauth2/v3/userinfo" && base === "https://www.googleapis.com" && connection === connectionId && providerKey === provider) {
-    if (kind !== "OAUTH2" || !accounts.google.includes(provider)) return answer(401, { error: "invalid_request", error_description: "Invalid Credentials" });
-    return answer(200, { sub: "1", name: "Probe", given_name: "Probe", email: "account@example.org", email_verified: true });
+    if (kind !== "OAUTH2" || account() !== "google") return answer(401, { error: "invalid_request", error_description: "Invalid Credentials" });
+    // The connect flow asks only for the address, so there is no name.
+    return answer(200, { sub: "1", email: "account@example.org", email_verified: true });
   }
   return answer(404, { error: { code: "not_found", message: "Not found" } });
 });
@@ -221,7 +237,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       const [authorization, body, status = 200] = (request.method === "GET" && outside.get(address)) || [];
       if (!authorization) return Response.json({ message: "Not found" }, { status: 404 });
       // LinkedIn does not know the token of another service's account.
-      const own = origin === siteUrl || accounts.linkedIn.includes(provider);
+      const own = origin === siteUrl || account() === "linkedIn";
       return own && request.headers.get("authorization") === authorization
         ? Response.json(body, { status })
         : Response.json({ message: "Unauthorized" }, { status: 401 });
@@ -251,7 +267,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
 
     const { requireNangoSystem } = await import("@/lib/nango-system");
     system = requireNangoSystem();
-    for (const key of savedToday) if (!requiredOnly || (await readConnectionKeyDeclarers(key)).length > 0) due.push(key);
+    for (const key of Object.keys(savedToday)) if (!requiredOnly || (await readConnectionKeyDeclarers(key)).length > 0) due.push(key);
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
       const owners = await readConnectionKeyDeclarers(key);
@@ -260,7 +276,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       // The records say active for each pinned connector, so what was really loaded is asked here.
       expect(owners.length, `No pinned connector owns ${key}`).toBeGreaterThan(0);
       expect(owners.filter((owner) => !registered.has(owner)), `Connectors of ${key} that were not loaded`).toEqual([]);
-      flowKeys.push({ key, providerConfigKey });
+      flowKeys.push({ key, providerConfigKey: savedToday[key]?.providerConfigKey ?? providerConfigKey });
     }
   }, 300_000);
 
@@ -294,50 +310,67 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     );
   };
 
-  it("works for every key of the connect flow, with only the fields of one kind of credential", async () => {
-    /** The answers to one key from one screen: one for each kind, until a save succeeds; and what is stored then. */
-    const attempt = async (screen: Screen, key: string, providerConfigKey: string) => {
-      const answers: string[] = [];
-      for (kind of kinds) {
-        empty();
-        const answer = await save(screen, key, providerConfigKey);
-        const { status = 200, body } = answer;
-        answers.push(JSON.stringify(answer));
-        if (status >= 200 && status < 300 && body.success === true) {
-          // Core itself reads what is stored, past the cache. The service that saved is not asked.
-          return { screen, answers, saved: (await readStoredConnectionRecords())?.[key] };
-        }
-      }
-      return { screen, answers, saved: undefined };
-    };
+  /** The answers to one key from one screen: one for each kind, until a save succeeds. */
+  const attempt = async (screen: Screen, key: string, providerConfigKey: string, before?: () => void) => {
+    const answers: string[] = [];
+    let done = false;
+    for (kind of savedToday[key] ? [savedToday[key].kind] : kinds) {
+      before?.();
+      const answer = await save(screen, key, providerConfigKey);
+      const { status = 200, body } = answer;
+      answers.push(JSON.stringify(answer));
+      done = status >= 200 && status < 300 && body.success === true;
+      if (done) break;
+    }
+    return { screen, answers, done };
+  };
+  const recordOf = (screen: Screen, connectorKey: string, providerConfigKey: string) => {
+    const { scope } = screens[screen];
+    return expect.objectContaining({ connectorKey, connectionId, providerConfigKey, scope, ...(scope === "user" ? { userId: "probe" } : {}) });
+  };
+
+  it("works for every key of the connect flow, with only the fields of its kind of credential", async () => {
     const attempts = async (key: string, providerConfigKey: string, from: Screen[]) => {
-      const all: Array<Awaited<ReturnType<typeof attempt>>> = [];
-      for (const screen of from) all.push(await attempt(screen, key, providerConfigKey));
+      const all: Array<Awaited<ReturnType<typeof attempt>> & { saved: unknown }> = [];
+      for (const screen of from) {
+        const made = await attempt(screen, key, providerConfigKey, empty);
+        // Core itself reads what is stored, past the cache. The service that saved is not asked.
+        all.push({ ...made, saved: made.done ? (await readStoredConnectionRecords())?.[key] : undefined });
+      }
       return all;
     };
     const judged: string[] = [];
     for (const { key, providerConfigKey } of flowKeys) {
       const given = await attempts(key, providerConfigKey, screensOf(key));
-      // Left out only when every answer, to each of its screens, is the one to the key that does not exist, as it would read for this one.
-      const unknown = await attempts(noKey, noKey, screensOf(key));
-      if (JSON.stringify(given) === JSON.stringify(unknown).replaceAll(noKey, key)) continue;
+      if (!savedToday[key]) {
+        // Left out only when every answer, to each of its screens, is the one to the key that does not exist, as it would read for this one.
+        const unknown = await attempts(noKey, noKey, screensOf(key));
+        if (JSON.stringify(given) === JSON.stringify(unknown).replaceAll(noKey, key)) continue;
+      }
       judged.push(key);
       for (const { screen, answers, saved } of given) {
-        const { scope } = screens[screen];
-        const user = scope === "user" ? { userId: "probe" } : {};
-        expect.soft(saved, `${key} ${screen}: ${answers.join(" ")}`).toEqual(
-          [expect.objectContaining({ connectorKey: key, connectionId, providerConfigKey, scope, ...user })]);
+        expect.soft(saved, `${key} ${screen}: ${answers.join(" ")}`).toEqual([recordOf(screen, key, providerConfigKey)]);
       }
     }
     expect(judged).toEqual(expect.arrayContaining(due));
+  }, 120_000);
+
+  it("keeps the connections of the other keys", async () => {
+    const all: Record<string, unknown> = {};
+    for (const { key, providerConfigKey } of flowKeys.filter((flow) => savedToday[flow.key])) {
+      const screen = screensOf(key)[0]!;
+      await attempt(screen, key, providerConfigKey);
+      all[key] = [recordOf(screen, key, providerConfigKey)];
+    }
+    expect(await readStoredConnectionRecords()).toMatchObject(all);
   }, 120_000);
 
   const refusals = (["card", "button"] as const).flatMap((screen) => kinds.map((given) => [screen, given] as const));
   it.each(refusals)("is refused for a key that does not exist, and stores nothing (%s, %s)", async (screen, given) => {
     kind = given;
     // Also with the provider key of a connector that exists, under which the service has the connection.
-    const existing = Object.values(system.connectorDefinitions).find((definition) => definition.usesConnectUI)!.providerConfigKey;
-    for (const providerConfigKey of [noKey, existing]) {
+    const existing = flowKeys.slice(0, 1).map((flow) => flow.providerConfigKey);
+    for (const providerConfigKey of [noKey, ...existing]) {
       const { status = 200, body } = await save(screen, noKey, providerConfigKey);
       expect(status, JSON.stringify(body)).toBeGreaterThanOrEqual(400);
       expect(body.success).not.toBe(true);
