@@ -101,13 +101,6 @@ describe.each(MEMBERS)("$member", ({ member, objects, call, gets }) => {
     expect(calls).toEqual([[member, ...gets]]);
   });
 
-  // red-first-pin: gets the fields in the order of the caller
-  it("gets the fields in the order of the caller", async () => {
-    const own = objects.map((object) => Object.fromEntries(Object.entries(object).reverse()));
-    await call(own as never[]);
-    expect(JSON.stringify(calls)).toBe(JSON.stringify([[member, ...gets.map((given) => own[objects.indexOf(given as object)] ?? given)]]));
-  });
-
   it("gets a field that a class computes, and each is read once", async () => {
     const reads: string[] = [];
     const own = objects.map((object) => Object.create(Object.defineProperties({}, Object.fromEntries(
@@ -117,6 +110,16 @@ describe.each(MEMBERS)("$member", ({ member, objects, call, gets }) => {
     expect(calls).toEqual([[member, ...gets]]);
     expect(reads.sort()).toEqual(objects.flatMap((object) => Object.keys(object)).sort());
   });
+});
+
+// red-first-pin: every member gets the fields in the order of the caller
+it("every member gets the fields in the order of the caller", async () => {
+  for (const { member, objects, call, gets } of MEMBERS) {
+    calls = [];
+    const own = objects.map((object) => Object.fromEntries(Object.entries(object).reverse()));
+    await call(own as never[]);
+    expect(JSON.stringify(calls)).toBe(JSON.stringify([[member, ...gets.map((given) => own[objects.indexOf(given as object)] ?? given)]]));
+  }
 });
 
 describe("what a caller leaves out", () => {
