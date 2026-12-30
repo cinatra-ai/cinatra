@@ -529,19 +529,22 @@ export function ensureThreadSlug(
  *  apply their own tenant policy (mirrors chat-thread-store's split). */
 export function getAssistantThread(threadId: string): AssistantThread | null {
   ensurePostgresSchema();
-  const schema = schemaIdent();
+  const row = readAssistantThreadRow(schemaIdent(), threadId);
+  return row ? mapAssistantThreadRow(row) : null;
+}
+
+function readAssistantThreadRow(schema: string, threadId: string, reader?: ThreadReader) {
   const [res] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
-      {
+      reader ? threadRowQuery(schema, threadId, reader) : {
         text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
                FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
         values: [threadId],
       },
     ],
   });
-  const row = res?.rows?.[0] as Record<string, unknown> | undefined;
-  return row ? mapAssistantThreadRow(row) : null;
+  return res?.rows?.[0] as Record<string, unknown> | undefined;
 }
 
 /**
@@ -2986,11 +2989,7 @@ export function reconstructThreadPayload(
   const schema = schemaIdent();
   const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
   if (reader) {
-    const [first] = runPostgresQueriesSync({
-      connectionString: getPostgresConnectionString(),
-      queries: [threadRowQuery(schema, threadId, reader)],
-    });
-    const row = first?.rows?.[0] as Record<string, unknown> | undefined;
+    const row = readAssistantThreadRow(schema, threadId, reader);
     if (!row || !readerIsAdmitted(reader, row)) return null;
   }
   const [, threadRes, turnsRes, pauseRes] = runPostgresQueriesSync({
