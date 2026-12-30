@@ -3305,10 +3305,11 @@ export function runtimeModuleSpecifiers(rel, text, { byRequire = true } = {}) {
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
 
-/** The first file that is tried for `path`, or null. */
-function fileTried(files, path) {
+/** The first file that is tried for `path`, or null. With `anyCapitals` the ending of a built file counts in capitals too. */
+function fileTried(files, path, { anyCapitals = false } = {}) {
   // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
-  const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
+  const built = anyCapitals ? path.replace(/\.[mc]?jsx?$/i, (ending) => ending.toLowerCase()) : path;
+  const sources = /\.[mc]?jsx?$/.test(built) ? [built.replace(/js(x?)$/, "ts$1"), built.replace(/js$/, "tsx")] : [];
   return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
 }
 
@@ -3340,11 +3341,11 @@ function importedPath(from, spec) {
   }
 }
 
-/** The file that an imported `path` leads to, or null. `files` answers `has(path)`. */
-export function importedFile(files, path) {
+/** The file that an imported `path` leads to, or null. `files` answers `has(path)`; `options` as in `fileTried`. */
+export function importedFile(files, path, options) {
   // A folder is asked for its index file, and no file beside the folder.
   if (path === "" || path.endsWith("/")) return RUNTIME_EXTENSIONS.map((ext) => `${path}index${ext}`).find((p) => files.has(p)) ?? null;
-  return fileTried(files, path);
+  return fileTried(files, path, options);
 }
 
 /**

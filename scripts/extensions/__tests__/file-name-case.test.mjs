@@ -256,6 +256,8 @@ describe("the file that an import below the server entry names", () => {
   const loading = (entry, files = {}, manifest = {}) =>
     packageOf("connector", { cinatra: { serverEntry: "./src/register.ts" }, manifest, files: { "src/register.ts": `${entry}\nexport default null;\n`, ...files } });
 
+  const without = (files, name) => Object.fromEntries(Object.entries(files).filter(([one]) => one !== name));
+
   // [form, text of the server entry, the name as spelled, the exact name]
   it.each([
     ["an import without an ending", 'import "./lib/helper";', "src/lib/Helper.ts", "src/lib/helper.ts"],
@@ -272,6 +274,15 @@ describe("the file that an import below the server entry names", () => {
     ["an import() call, the name with a type", 'export const a = () => import("./helper" as const);', "src/Helper.ts", "src/helper.ts"],
     ["an import() call, the name with another type", 'export const a = () => import(("./helper" satisfies string));', "src/Helper.ts", "src/helper.ts"],
     ["an import() call, the name with a mark", 'export const a = () => import("./helper"!);', "src/Helper.ts", "src/helper.ts"],
+    ["an import of the built name, its ending in capitals", 'import "./helper.JS";', "src/Helper.ts", "src/helper.ts"],
+    ["an import of the built name of a view, its ending in capitals", 'import "./helper.JS";', "src/Helper.tsx", "src/helper.tsx"],
+    ["an import of the built name with .Mjs", 'import "./helper.Mjs";', "src/Helper.mts", "src/helper.mts"],
+    ["an import of the built name with .CJS", 'import "./helper.CJS";', "src/Helper.cts", "src/helper.cts"],
+    ["an import of the built name with .JSX", 'import "./helper.JSX";', "src/Helper.tsx", "src/helper.tsx"],
+    ["an import of a file whose own ending is in capitals", 'import "./helper.JS";', "src/helper.js", "src/helper.JS"],
+    ["an import of the built name of a source with an ending in capitals", 'import "./helper.js";', "src/helper.TS", "src/helper.ts"],
+    ["an import without an ending of a file with one in capitals", 'import "./helper";', "src/helper.MJS", "src/helper.mjs"],
+    ["an import of a folder whose index file has an ending in capitals", 'import "./lib";', "src/lib/index.TSX", "src/lib/index.tsx"],
     ["an import of a folder with an index file in JSX", 'import "./lib";', "src/lib/Index.tsx", "src/lib/index.tsx"],
   ])("is reported for %s", (_, entry, spelled, exact) => {
     expect(named(inList(loading(entry, { [spelled]: code })))).toEqual([[spelled, exact]]);
@@ -299,7 +310,11 @@ describe("the file that an import below the server entry names", () => {
     for (const load of Object.values(FORMS)) {
       expect(named(inList(loading(load("./lib/"), { "src/Lib.ts": code })))).toEqual([]);
       expect(named(inList(loading(load("./lib/"), { "src/lib.ts": code, "src/lib/Index.ts": code })))).toEqual([["src/lib/Index.ts", "src/lib/index.ts"]]);
-      for (const spec of ["..", "../.", "../sub/.."]) expect(named(inList(loading('import "./sub/loads";', { "src/sub/loads.ts": load(spec), "Src.ts": code }))), spec).toEqual([]);
+      for (const spec of ["..", "../.", "../sub/.."]) {
+        const beside = (name) => named(inList(loading('import "./sub/loads";', { "src/sub/loads.ts": load(spec), [name]: code })));
+        expect(beside("Src.ts"), spec).toEqual([]);
+        expect(beside("src/Index.ts"), spec).toEqual([["src/Index.ts", "src/index.ts"]]);
+      }
     }
   });
 
@@ -341,12 +356,20 @@ describe("the file that an import below the server entry names", () => {
     expect(of("./%helper.mjs", "src/%Helper.mjs")).toEqual([]);
     expect(of("../../lib/helper.mjs", "lib/Helper.mjs")).toEqual([]);
     expect(of("../../lib/helper.mjs", "Index.mjs")).toEqual([]);
+    // The same files, by a name that Node reads and that stays in the package.
+    expect(of("./lib/helper.mjs", "src/lib/Helper.mjs")).toEqual([["src/lib/Helper.mjs", "src/lib/helper.mjs"]]);
+    expect(of("./.helper.mjs", "src/.Helper.mjs")).toEqual([["src/.Helper.mjs", "src/.helper.mjs"]]);
+    expect(of("./%25helper.mjs", "src/%Helper.mjs")).toEqual([["src/%Helper.mjs", "src/%helper.mjs"]]);
+    expect(of("../lib/helper.mjs", "lib/Helper.mjs")).toEqual([["lib/Helper.mjs", "lib/helper.mjs"]]);
+    expect(of("..", "Index.mjs")).toEqual([["Index.mjs", "index.mjs"]]);
   });
 
   it("no require() is read, nor a static import of a .cts file, which is built into one", () => {
     const files = (text) => loading('import "./a.cjs";\nimport "./b";', { "src/a.cjs": text("./helper"), "src/b.cts": 'import "./helper";\nexport * from "./helper";\nimport c = require("./helper");\n', "src/Helper.ts": code });
     expect(named(inList(files((spec) => `require("${spec}");\nmodule.require("${spec}");\n`)))).toEqual([]);
     expect(named(inList(files((spec) => `import("${spec}");\n`)))).toEqual([["src/Helper.ts", "src/helper.ts"]]);
+    const modules = loading('import "./b";', { "src/b.mts": 'import "./helper";\n', "src/Helper.ts": code });
+    expect(named(inList(modules))).toEqual([["src/Helper.ts", "src/helper.ts"]]);
     const dynamic = loading('import "./b";', { "src/b.cts": 'export const d = () => import("./helper");\n', "src/Helper.ts": code });
     expect(named(inList(dynamic))).toEqual([["src/Helper.ts", "src/helper.ts"]]);
   });
@@ -366,6 +389,12 @@ describe("the file that an import below the server entry names", () => {
     );
     expect(named(inList(quiet))).toEqual([]);
     expect(named(inList({ ...quiet, "src/Absent.ts": code }))).toEqual([["src/Absent.ts", "src/absent.ts"]]);
+    // Each of the files is reported once something is loaded by its name.
+    for (const [name, text] of [["Types", 'import { A } from "./types";'], ["Types", 'export { B } from "./types";'], ["Comment", 'import "./comment";'], ["Text", 'import "./text";'], ["Helper", 'import "./helper";'], ["Other", 'import "./alone";']]) {
+      const loud = { ...quiet, "src/register.ts": `${quiet["src/register.ts"]}${text}\n` };
+      expect(named(inList(loud)), text).toEqual([[`src/${name}.ts`, `src/${name.toLowerCase()}.ts`]]);
+    }
+    expect(named(inList(without(quiet, "src/two.mjs")))).toEqual([["src/Two.ts", "src/two.ts"]]);
   });
 
   it("is reported below two files that import each other, and below a file in JSX", () => {
@@ -388,10 +417,10 @@ describe("the file that an import below the server entry names", () => {
     expect(named(inList(loading('import "./lib";', { "src/Lib.ts": code, "src/lib/Index.ts": code })))).toEqual([["src/Lib.ts", "src/lib.ts"]]);
   });
 
-  // red-first-pin: an import of a file below node_modules is met by its exact name, and no import in it is read
   it("an import of a file below node_modules is met by its exact name, and no import in it is read", () => {
     const files = (name) => loading('import "../node_modules/z/a";', { [name]: 'import "./b";\n', "node_modules/z/A.ts": code, "node_modules/z/B.mjs": code });
     expect(named(inList(files("node_modules/z/a.mjs")))).toEqual([]);
+    expect(named(inList(without(files("node_modules/z/a.mjs"), "node_modules/z/a.mjs")))).toEqual([["node_modules/z/A.ts", "node_modules/z/a.ts"]]);
   });
 
   it("stands before the other findings of the check of a folder", () => {

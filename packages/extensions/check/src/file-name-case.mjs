@@ -131,7 +131,7 @@ function misnamedImports(pkg, present, sameFold, readText) {
   const own = [...present].filter((name) => !name.split("/").includes("node_modules"));
   const anyCapitals = { has: (rel) => sameFold.has(lower(rel)) };
   return [...serverEntryImports(pkg, own, readText)].flatMap(({ rel, spec, path, next }) => {
-    const expected = path !== null && next === null && importedFile(present, path) === null ? importedFile(anyCapitals, path) : null;
+    const expected = path !== null && next === null && importedFile(present, path) === null ? importedFile(anyCapitals, path, { anyCapitals: true }) : null;
     return expected === null ? [] : [[expected, `the module ${JSON.stringify(spec)} that ${rel} imports`]];
   });
 }
