@@ -957,8 +957,7 @@ function HitlApprovalCard({
     attachments?: LlmAttachmentRef[],
   ) => {
     // Capture paperclip attachments into the panel ref so the gate Continue
-    // (`handleContinue` below) can wrap the legacy `userResponse` text with the
-    // WayFlow envelope.
+    // (`handleContinue` below) can send them beside the answer.
     if (attachments && attachments.length > 0) {
       pendingAttachmentsRef.current = [
         ...pendingAttachmentsRef.current,

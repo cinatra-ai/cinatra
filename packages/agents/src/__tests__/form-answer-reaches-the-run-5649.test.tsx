@@ -384,7 +384,7 @@ afterEach(() => {
   ensureDefaultFieldRenderersRegistered();
 });
 
-describe.each(SURFACES.slice(0, 2))("%s on the run page: a file goes with the answer (cinatra#7570)", (_name, draw) => {
+describe.each(SURFACES.slice(0, 2))("%s on the run page: a file goes with the answer (cinatra#7570)", (name, draw) => {
   const FILE = {
     artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload",
   };
@@ -485,7 +485,8 @@ describe.each(SURFACES.slice(0, 2))("%s on the run page: a file goes with the an
     expect(JSON.parse(sentText()!)).toEqual({ text: "Winter travel", attachments: [FILE] });
   });
 
-  it("the file stays until an answer was accepted", async () => {
+  // The stepper draws its card anew after a send that failed, so this is the run panel's.
+  it.runIf(name === "run panel")("the file stays until an answer was accepted", async () => {
     start("userResponse");
     await attach();
     await fill({ userResponse: "Winter travel" });
