@@ -474,12 +474,15 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
 
   it("shows an error, and no second answer, when the server stood still and its answer was closed", async () => {
     const threadId = await conversation();
+    let works = false;
     const obeys: Producer = async (send, signal) => {
+      works = true;
       send("text", { content: "Before the pause" });
       await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
       send("text", { content: "Too late" });
     };
     const one = await ask(threadId, obeys, "m-1");
+    await expect.poll(() => works).toBe(true);
     // As after a pause that was longer than the lease: another message comes first.
     await db.query(`UPDATE ${TURNS} SET lease_expires_at = now() - interval '1 second' WHERE thread_id = $1`, [threadId]);
     const second = held("The second answer");
