@@ -334,8 +334,93 @@ export async function setExtensionInstalledBy(
   return result.rowCount > 0;
 }
 
+/** What a change of the owners of a run answers. */
+export type RunOwnersChange =
+  | { ok: true }
+  | { ok: false; error: "not_found" | "forbidden" | "last_owner" | "access_not_saved" };
+
+const tableOf = (name: string) => `"${postgresSchema.replaceAll('"', '""')}"."${name}"`;
+
+/**
+ * Changes who owns a run. It locks the run, with a lock that excludes itself. Then one statement asks whether `by` may
+ * make the change and whether somebody owns the run after it, and makes it. `$1` is the run, `$2` the person who asks
+ * and `$3` a third value. `last` says that nobody would own the run; `change` takes its rows from `free`, which is
+ * empty when the change is refused or the run is gone.
+ */
+async function changeRunOwners(
+  runId: string,
+  by: string,
+  { change, last, value, installer }: { change: string; last?: string; value?: string; installer: boolean },
+): Promise<RunOwnersChange> {
+  const { runPostgresQueriesAsync } = await import("@/lib/postgres-async");
+  const ofRun = "resource_kind = 'agent_run' AND resource_id = $1";
+  // The role of an administrator as `readUserIsPlatformAdminStrict` reads it.
+  const text = `WITH allowed AS MATERIALIZED (
+      SELECT run_by FROM ${tableOf("agent_runs")} WHERE id = $1 AND (run_by = $2
+        OR EXISTS (SELECT 1 FROM ${tableOf("extension_co_owners")} WHERE ${ofRun} AND user_id = $2)
+        ${installer ? `OR EXISTS (SELECT 1 FROM ${tableOf("extension_access_policy")} WHERE ${ofRun} AND installed_by_user_id = $2)` : ""}
+        OR EXISTS (SELECT 1 FROM public."user" person, unnest(string_to_array(person.role, ',')) part
+                   WHERE person.id = $2 AND btrim(part, E' \\t\\n\\r') = 'admin'))
+    ), free AS MATERIALIZED (SELECT 1 FROM allowed WHERE NOT (${last ?? "false"})), changed AS (${change})
+    SELECT EXISTS (SELECT 1 FROM allowed) AS allowed, EXISTS (SELECT 1 FROM free) AS free`;
+  try {
+    const [, run, answer] = await runPostgresQueriesAsync({
+      connectionString: getPostgresConnectionString(),
+      transaction: true,
+      queries: [
+        { text: "SET LOCAL lock_timeout = '5s'" },
+        { text: `SELECT 1 FROM ${tableOf("agent_runs")} WHERE id = $1 FOR NO KEY UPDATE`, values: [runId] },
+        { text, values: value === undefined ? [runId, by] : [runId, by, value] },
+      ],
+    });
+    if (run!.rows.length === 0) return { ok: false, error: "not_found" };
+    const { allowed, free } = answer!.rows[0]!;
+    if (allowed !== true) return { ok: false, error: "forbidden" };
+    return free === true ? { ok: true } : { ok: false, error: "last_owner" };
+  } catch (error) {
+    // Another change held the run too long; nothing is stored.
+    if ((error as { code?: unknown }).code === "55P03") return { ok: false, error: "access_not_saved" };
+    throw error;
+  }
+}
+
+export async function addRunOwner(runId: string, userId: string, by: string): Promise<RunOwnersChange> {
+  return changeRunOwners(runId, by, {
+    change: `INSERT INTO ${tableOf("extension_co_owners")} (resource_kind, resource_id, user_id, granted_by)
+      SELECT 'agent_run', $1::text, $3::text, $2::text FROM free
+      ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
+    value: userId,
+    installer: true,
+  });
+}
+
+/** Takes away a co-owner. Answers `last_owner` when nobody else owns the run. */
+export async function removeRunOwner(runId: string, userId: string, by: string): Promise<RunOwnersChange> {
+  const coOwners = `SELECT 1 FROM ${tableOf("extension_co_owners")} WHERE resource_kind = 'agent_run' AND resource_id = $1`;
+  return changeRunOwners(runId, by, {
+    change: `DELETE FROM ${tableOf("extension_co_owners")} USING free
+      WHERE resource_kind = 'agent_run' AND resource_id = $1 AND user_id = $3`,
+    last: `run_by IS NULL AND EXISTS (${coOwners} AND user_id = $3) AND NOT EXISTS (${coOwners} AND user_id <> $3)`,
+    value: userId,
+    installer: true,
+  });
+}
+
+/** Takes away the person who started the run. Answers `last_owner` when no co-owner remains. */
+export async function removeRunStarter(runId: string, by: string): Promise<RunOwnersChange> {
+  return changeRunOwners(runId, by, {
+    change: `UPDATE ${tableOf("agent_runs")} SET run_by = NULL FROM free WHERE id = $1`,
+    last: `run_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${tableOf("extension_co_owners")}
+                                               WHERE resource_kind = 'agent_run' AND resource_id = $1)`,
+    installer: false,
+  });
+}
+
+/** The kinds other than a run, whose owners change only under its lock. */
+type OtherKind = Exclude<ExtensionKind, "agent_run">;
+
 export async function addExtensionCoOwner(
-  resourceKind: ExtensionKind,
+  resourceKind: OtherKind,
   resourceId: string,
   userId: string,
   grantedBy: string,
@@ -357,7 +442,7 @@ export async function addExtensionCoOwner(
 }
 
 export async function removeExtensionCoOwner(
-  resourceKind: ExtensionKind,
+  resourceKind: OtherKind,
   resourceId: string,
   userId: string,
 ): Promise<void> {

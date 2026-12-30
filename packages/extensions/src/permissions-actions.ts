@@ -42,10 +42,12 @@ import {
 } from "./permissions-kind-hooks";
 import {
   addExtensionCoOwner as addExtensionCoOwnerStore,
+  addRunOwner,
   readExtensionAccessPolicy,
   readExtensionCoOwners,
   readExtensionInstalledBy,
   removeExtensionCoOwner as removeExtensionCoOwnerStore,
+  removeRunOwner,
   writeExtensionAccessPolicy,
 } from "./permissions-store";
 
@@ -738,7 +740,12 @@ export async function addExtensionCoOwner(
     }
   }
 
-  await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  if (kind === "agent_run") {
+    const added = await addRunOwner(resourceId, targetUserId, userId);
+    if (!added.ok) return added;
+  } else {
+    await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {
@@ -775,7 +782,12 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  if (kind === "agent_run") {
+    const removed = await removeRunOwner(resourceId, targetUserId, userId);
+    if (!removed.ok) return removed;
+  } else {
+    await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {
