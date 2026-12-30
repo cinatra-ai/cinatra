@@ -125,6 +125,41 @@ for (const way of ways) {
   }
 }
 
+const at = "2026-01-01T00:00:00.000Z";
+type Owned = { ownerUserId?: string; teamId?: string };
+
+/** The whole answer of a way that gives the chat: its fields, its message and nothing of another chat. */
+function whole(way: Way, title: string, owned: Owned): unknown {
+  const payload = {
+    id: "<chat>", title, createdAt: at, updatedAt: at, pausedParticipants: [], ...owned,
+    messages: [{ id: "m-<chat>", role: "user", content: `${title} message`, createdAt: at }],
+  };
+  const summary = expect.objectContaining({ id: "<chat>", title, createdAt: at });
+  switch (way) {
+    case "page":
+    case "widget":
+      return [200, payload];
+    case "name in the page":
+      return { state: "named", name: title };
+    case "list":
+      return [summary];
+    case "list route":
+      return [200, [summary]];
+    case "profile":
+      return expect.stringContaining(`>${title}<`);
+  }
+}
+
+/** The whole answer of a way that refuses. */
+const refusal: Record<Way, unknown> = {
+  page: [404, { error: "Not found" }],
+  widget: [404, { error: "Not found" }],
+  "name in the page": { state: "unavailable" },
+  list: [],
+  "list route": [200, []],
+  profile: "no conversations",
+};
+
 describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   let db: Client;
   const before = { schema: process.env.SUPABASE_SCHEMA, ready: globalThis.__cinatraPostgresSchemaInitialized };
@@ -175,14 +210,12 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     signedIn.session = { user: { id: idOf(person), role: people[person].role }, session: { activeOrganizationId } };
   }
 
-  type Owned = { ownerUserId?: string; teamId?: string };
   const ownedBy = (chat: Chat): Owned => ({
     ...(chat === "team" ? {} : { ownerUserId: idOf("owner") }),
     ...(chat === "personal" ? {} : { teamId: team }),
   });
   async function write(id: string, title: string, owned: Owned) {
     const { upsertChatThreadInDatabase } = await import("@/lib/database");
-    const at = "2026-01-01T00:00:00.000Z";
     upsertChatThreadInDatabase(
       { id, title, createdAt: at, updatedAt: at, messages: [{ id: `m-${id}`, role: "user", content: `${title} message`, createdAt: at }], ...owned },
       { assistantMirrorOrgId: org },
@@ -192,7 +225,6 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   let writeNow: (id: string, title: string, owned: Owned) => void;
   beforeAll(async () => {
     const { upsertChatThreadInDatabase } = await import("@/lib/database");
-    const at = "2026-01-01T00:00:00.000Z";
     writeNow = (id, title, owned) =>
       upsertChatThreadInDatabase(
         { id, title, createdAt: at, updatedAt: at, messages: [{ id: `m-${id}`, role: "user", content: `${title} message`, createdAt: at }], ...owned },
@@ -228,6 +260,9 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     return JSON.stringify(answer ?? null).replaceAll(id, "<chat>");
   }
 
+  /** The same answer as a value, to compare whole. */
+  const given = async (way: Way, id: string, person: Person): Promise<unknown> => JSON.parse(await take(way, id, person));
+
   it.each(cases)("$way / $chat / $person: allowed $allowed", async ({ way, chat, person, allowed }) => {
     await db.query(`DELETE FROM "${schema}".assistant_threads`);
     const id = randomUUID();
@@ -235,13 +270,12 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     signIn(person);
     between.sent.length = 0;
     const answer = await take(way, id, person);
-    // The read of one chat answers with its messages, the other ways with its title.
-    if (allowed) return expect(answer).toContain(way === "page" || way === "widget" ? "original message" : "original");
+    if (allowed) return expect(JSON.parse(answer)).toEqual(whole(way, "original", ownedBy(chat)));
+    expect(JSON.parse(answer)).toEqual(refusal[way]);
     // A way that reads one chat by its id reads no message of a chat it refuses.
     if (way === "page" || way === "widget" || way === "name in the page") {
       expect(between.sent.filter((text) => /SELECT[^;]*\bcontent\b[^;]*"assistant_turns"/i.test(text))).toEqual([]);
     }
-    expect(answer).not.toContain("original");
     await db.query(`DELETE FROM "${schema}".assistant_threads`);
     expect(answer).toBe(await take(way, id, person));
   });
@@ -276,7 +310,6 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
     const { upsertChatThreadInDatabase } = await import("@/lib/database");
     const id = randomUUID();
-    const at = "2026-01-01T00:00:00.000Z";
     const mine = { title: "readable", owned: ownedBy(chat) };
     const theirs = { title: "secret", owned: { ownerUserId: idOf("outsider") } };
     const [first, then] = change === changes[0] ? [mine, theirs] : [theirs, mine];
@@ -293,8 +326,14 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
         { assistantMirrorOrgId: org },
       );
     };
-    return { id, replace };
+    return { id, replace, first, then };
   }
+
+  /** The step that opens the snapshot: a change in front of it or earlier is what gets read. */
+  const opens = (way: Way) => (calls[way].readable > 1 ? 2 : 1);
+  /** Whether a way gives the reader the chat of this kind that they belong to. */
+  const gives = (way: Way, chat: Chat, reader: Person) =>
+    cases.some((c) => c.way === way && c.chat === chat && c.person === reader && c.allowed);
 
   it.each(requests)("$way / $chat: takes $count database steps before $change", async (request) => {
     const { id } = await prepare(request);
@@ -306,13 +345,17 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
 
   const replaced = requests.flatMap((request) => Array.from({ length: request.count }, (_, n) => ({ ...request, call: n + 1 })));
   it.each(replaced)("$way / $chat: $change in front of database step $call", async (request) => {
-    const { id, replace } = await prepare(request);
+    const { way, chat, reader, call } = request;
+    const { id, replace, first, then } = await prepare(request);
     between.calls = 0;
-    between.at = request.call;
+    between.at = call;
     between.meanwhile = replace;
     try {
-      expect(await take(request.way, id, request.reader)).not.toContain("secret");
+      const answer = await given(way, id, reader);
       expect(between.meanwhile).toBeNull();
+      const read = call <= opens(way) ? then : first;
+      // Another person's chat is never given; the reader's own where the way gives that kind.
+      expect(answer).toEqual(read.title === "readable" && gives(way, chat, reader) ? whole(way, read.title, read.owned) : refusal[way]);
     } finally {
       between.meanwhile = null;
     }
@@ -340,10 +383,11 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       writeNow(id, "replacement", other);
     };
     try {
-      const answer = await take(way, id, reader);
-      // One of the two, whole.
-      expect(answer.includes("replacement")).not.toBe(answer.includes("readable"));
+      const answer = await given(way, id, reader);
       expect(between.meanwhile).toBeNull();
+      expect(answer).toEqual(
+        call <= opens(way) ? whole(way, "replacement", other) : whole(way, "readable", ownedBy(chat)),
+      );
     } finally {
       between.meanwhile = null;
     }
@@ -356,8 +400,11 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const { readAssistantThreadSnapshot } = await import("@/lib/assistant-thread-snapshot");
     const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
     const snapshot = await readAssistantThreadSnapshot(id, { actorUserId: idOf("owner"), admits: () => true });
-    expect(snapshot).not.toBeNull();
-    expect(JSON.parse(JSON.stringify(snapshot))).toEqual(reconstructThreadPayload(id));
+    const stored = reconstructThreadPayload(id);
+    expect(JSON.parse(JSON.stringify(snapshot).replaceAll(id, "<chat>"))).toEqual(
+      (whole("page", "original", ownedBy("personal")) as unknown[])[1],
+    );
+    expect(JSON.parse(JSON.stringify(snapshot))).toEqual(stored);
   });
 
   it("the profile leaves out a chat that was saved first without a team and then with one", async () => {
@@ -365,22 +412,22 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const id = randomUUID();
     await write(id, "original", ownedBy("personal"));
     signIn("owner");
-    expect(await take("profile", id, "owner")).toContain("original");
+    expect(await given("profile", id, "owner")).toEqual(whole("profile", "original", ownedBy("personal")));
     await write(id, "original", ownedBy("personal, with a team"));
     const { rows } = await db.query(`SELECT org_id, team_id FROM "${schema}".assistant_threads WHERE id = $1`, [id]);
     expect(rows).toEqual([{ org_id: org, team_id: team }]);
-    expect(await take("profile", id, "owner")).not.toContain("original");
+    expect(await given("profile", id, "owner")).toEqual(refusal.profile);
     // The owner's own list still has it.
-    expect(await take("list", id, "owner")).toContain("original");
+    expect(await given("list", id, "owner")).toEqual(whole("list", "original", ownedBy("personal, with a team")));
   });
 
   it("the list action takes no person from its caller", async () => {
     const { fetchChatThreads } = await import("../../../packages/chat/src/actions");
-    const id = randomUUID();
-    await write(id, "original", ownedBy("personal"));
+    await db.query(`DELETE FROM "${schema}".assistant_threads`);
+    await write(randomUUID(), "original", ownedBy("personal"));
     signIn("member");
-    const asked = await (fetchChatThreads as (userId?: string) => Promise<Array<{ id: string }>>)(idOf("owner"));
-    expect(asked.map((thread) => thread.id)).not.toContain(id);
+    const asked = await (fetchChatThreads as (userId?: string) => Promise<unknown[]>)(idOf("owner"));
+    expect(asked).toEqual([]);
   });
 
   describe("the reading for the classifier", () => {
@@ -402,7 +449,8 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       await onTeam();
       const id = randomUUID();
       await write(id, "original", ownedBy("team"));
-      expect((await read(id))?.messages).toEqual([{ role: "user", content: "original message" }]);
+      const captured = { threadId: id, messages: [{ role: "user", content: "original message" }] };
+      expect(await read(id)).toEqual(captured);
       const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
       between.calls = 0;
       between.at = call;
@@ -413,7 +461,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
         });
       };
       try {
-        expect((await read(id))?.messages ?? []).toHaveLength(call <= 2 ? 0 : 1);
+        expect(await read(id)).toEqual(call <= 2 ? null : captured);
         expect(between.meanwhile).toBeNull();
       } finally {
         between.meanwhile = null;
@@ -425,19 +473,23 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const { handleGetAssistantThreadByIdForWidget } = await import("@/lib/assistant-thread-http");
     const id = randomUUID();
     await write(id, "original", ownedBy("personal"));
-    const status = async (orgId: string) =>
-      (await handleGetAssistantThreadByIdForWidget(id, { userId: idOf("owner"), orgId })).status;
-    expect([await status(org), await status(otherOrg)]).toEqual([200, 404]);
+    const answer = async (orgId: string) => {
+      const res = await handleGetAssistantThreadByIdForWidget(id, { userId: idOf("owner"), orgId });
+      return JSON.parse(JSON.stringify([res.status, await res.json()]).replaceAll(id, "<chat>"));
+    };
+    expect(await answer(org)).toEqual(whole("widget", "original", ownedBy("personal")));
+    expect(await answer(otherOrg)).toEqual(refusal.widget);
   });
 
   it("the list of own chats leaves out one that names a team of another organization", async () => {
     const { fetchChatThreads } = await import("../../../packages/chat/src/actions");
+    await db.query(`DELETE FROM "${schema}".assistant_threads`);
     const id = randomUUID();
     await write(id, "original", ownedBy("personal, with a team"));
     signIn("owner");
-    expect((await fetchChatThreads()).map((thread) => thread.id)).toContain(id);
+    expect(await given("list", id, "owner")).toEqual(whole("list", "original", ownedBy("personal, with a team")));
     signIn("owner", otherOrg);
-    expect((await fetchChatThreads()).map((thread) => thread.id)).not.toContain(id);
+    expect(await fetchChatThreads()).toEqual([]);
   });
 
   it.each([
