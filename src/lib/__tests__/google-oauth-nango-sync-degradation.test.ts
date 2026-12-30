@@ -483,8 +483,12 @@ describe("Google configuration-only required-start evidence",()=>{
  it("does not fabricate presence or absence when both sources are unavailable",async()=>{installNangoStub({preflightState:"unknown"});localPreflightRead.mockRejectedValue(new Error("ROW_SECRET_SENTINEL"));expect(await readGoogleOAuthConfigurationPresenceForPreflight()).toEqual({state:"unknown"});});
  it("answers unknown when the stored secret is no text, and absent when it is null", async () => {
   installNangoStub({ preflightState: "absent" });
-  localPreflightRead.mockResolvedValue({ clientId: "made-up-id", clientSecret: 7 });
-  expect(await readGoogleOAuthConfigurationPresenceForPreflight()).toEqual({ state: "unknown" });
+  for (const clientSecret of [7, true, {}, []]) {
+    for (const row of [{ clientId: "made-up-id", clientSecret }, { clientSecret }]) {
+      localPreflightRead.mockResolvedValue(row);
+      expect(await readGoogleOAuthConfigurationPresenceForPreflight(), JSON.stringify(row)).toEqual({ state: "unknown" });
+    }
+  }
   localPreflightRead.mockResolvedValue({ clientId: "made-up-id", clientSecret: null });
   expect(await readGoogleOAuthConfigurationPresenceForPreflight()).toEqual({ state: "absent" });
  });

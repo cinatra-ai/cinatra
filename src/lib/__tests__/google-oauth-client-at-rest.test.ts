@@ -205,7 +205,6 @@ it("keeps a row in the cache only when its declared fields are encrypted, blank 
   }
 });
 
-// red-first-expect: was not accepted
 it("refuses an encrypted value in settings that declare no secret field, on both write roads", () => {
   const key = "connector_config:other";
   const ink = { __enc: 1, ...encryptSecret("black", key + ".ink") };
