@@ -179,14 +179,14 @@ type ActionResult = {
   ok: boolean;
   result?: unknown;
   error?: string;
-  /** The action may have completed: no answer came, or none that can be read. `error` then says what to do. */
+  /** The action may have completed: no answer came, or none that settles it. `error` then says what to do. */
   outcomeUnknown?: boolean;
 };
 
 /**
  * How long this surface waits for a named action before it stops waiting and
  * says so. Set ABOVE the host dispatch's own bound, so the server's own
- * give-up message normally wins and this is only the backstop for a request
+ * give-up normally comes first and this is only the backstop for a request
  * that never comes back at all (a dropped connection, a wedged server). Before
  * this bound existed, a press on an action whose handler stopped left the
  * button greyed out forever with no spinner, no message and no way to tell
@@ -200,6 +200,18 @@ function actionTimeoutSignal(): AbortSignal | undefined {
   return AbortSignal.timeout(ACTION_RESPONSE_TIMEOUT_MS);
 }
 
+const NO_ANSWER_IN_TIME = "This action did not respond in time and was given up on.";
+const NO_READABLE_ANSWER = "The answer to this action could not be read.";
+
+/** Nobody knows whether the action completed, so the message says what to do before the next try. */
+function unknownOutcome(what: string): ActionResult {
+  return {
+    ok: false,
+    outcomeUnknown: true,
+    error: `${what} It may not have completed — reload the page before you try again.`,
+  };
+}
+
 async function invokeAction(installId: string, actionId: string, input: unknown): Promise<ActionResult> {
   try {
     const res = await fetch(`/api/extensions/${encodeURIComponent(installId)}/actions/${encodeURIComponent(actionId)}`, {
@@ -208,29 +220,25 @@ async function invokeAction(installId: string, actionId: string, input: unknown)
       body: JSON.stringify(input ?? {}),
       signal: actionTimeoutSignal(),
     });
+    // The status decides, never the text: these leave open whether the action ran.
+    // The server answers 500 for an action that failed and 504 when it gives up;
+    // every other 5xx, and a 504 too, can come from a gateway in front of it.
+    if (res.status === 408 || res.status === 504) return unknownOutcome(NO_ANSWER_IN_TIME);
+    if (res.status > 500) return unknownOutcome(NO_READABLE_ANSWER);
     // An answer counts only when its text can be read: the sign-in page of a lost
-    // session answers OK too, and a connection can end in the middle. A refusal
-    // (4xx) stands without its text, for nothing has run then.
+    // session answers OK too, and a connection can end in the middle. Any other
+    // refusal (4xx) stands without its text, for nothing has run then.
     const body = (await (res.status >= 400 && res.status < 500 ? res.json().catch(() => ({})) : res.json())) as {
       result?: unknown;
       error?: string;
     };
     if (res.ok) return { ok: true, result: body.result };
-    // 504 is the host's own give-up: the action may still be running, and the text says so.
-    return { ok: false, error: body.error ?? `Request failed (${res.status}).`, outcomeUnknown: res.status === 504 };
+    return { ok: false, error: body.error ?? `Request failed (${res.status}).` };
   } catch (e) {
     // An abort is the bound above; everything else is an answer that broke off or
     // cannot be read. Say so in words the person can act on, not in the browser's.
     const name = e && typeof e === "object" && "name" in e ? String((e as { name?: unknown }).name) : "";
-    const what =
-      name === "TimeoutError" || name === "AbortError"
-        ? "This action did not respond in time and was given up on."
-        : "The answer to this action could not be read.";
-    return {
-      ok: false,
-      outcomeUnknown: true,
-      error: `${what} It may not have completed — reload the page before you try again.`,
-    };
+    return unknownOutcome(name === "TimeoutError" || name === "AbortError" ? NO_ANSWER_IN_TIME : NO_READABLE_ANSWER);
   }
 }
 
