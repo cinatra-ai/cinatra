@@ -59,6 +59,8 @@ type CapturedHostPrimitive = {
   handler: CapturedMcpToolHandler;
   planned: PlannedPrimitive;
   inputSchema?: unknown;
+  /** The registration gave no input schema, and `inputSchema` is the host's (cinatra#6324). */
+  takesNoArguments?: true;
   markings?: unknown;
 };
 
@@ -88,6 +90,13 @@ let cached: { generation: number; promise: Promise<Map<string, CapturedHostPrimi
   null;
 
 async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
+  return (await getHandlersAt()).handlers;
+}
+
+/** The map together with the activation generation it was built at
+ * (cinatra#6324: a confirmed held call runs only on the registration its
+ * release is bound to, so the caller names the generation it read). */
+async function getHandlersAt(): Promise<{ handlers: Map<string, CapturedHostPrimitive>; generation: number }> {
   const generation = getActivationGeneration();
   if (!cached || cached.generation !== generation) {
     cached = {
@@ -104,16 +113,16 @@ async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
     // Only this build is dropped, never a newer one that another caller started.
     if (cached === build) cached = null;
     // It read an older generation: its failure says nothing about the current one.
-    if (getActivationGeneration() !== startedAt) return getHandlers();
+    if (getActivationGeneration() !== startedAt) return getHandlersAt();
     throw error;
   }
   // Re-check after the await: a transition during the build may have bumped the
   // generation, so the resolved map is stale. Rebuild against the current
   // generation rather than returning the stale map (closes the in-flight window).
   if (getActivationGeneration() !== startedAt) {
-    return getHandlers();
+    return getHandlersAt();
   }
-  return handlers;
+  return { handlers, generation: startedAt };
 }
 
 /**
@@ -186,12 +195,15 @@ async function resolveCallerBoundIdentity(
 export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
   dispatchTarget: NonNullable<PlannedPrimitive["dispatchTarget"]>;
   declaredOutward: PlannedPrimitive["declaredOutward"];
+  /** The activation generation of the map this plan was read from. */
+  generation: number;
 } | null> {
-  const captured = (await getHandlers()).get(primitiveName);
+  const { handlers, generation } = await getHandlersAt();
+  const captured = handlers.get(primitiveName);
   if (!captured) return null;
   const identity = await resolveCallerBoundIdentity(captured.planned);
   if (!identity?.dispatchTarget) return null;
-  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward };
+  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward, generation };
 }
 
 /**
@@ -242,7 +254,9 @@ export async function callHostPrimitive(
   options: CallHostPrimitiveOptions = {},
 ): Promise<unknown> {
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
-  const handlers = await getHandlers();
+  // cinatra#6324: the generation is the registration the boundary binds a
+  // confirmed held call to; the handler below comes from this same map.
+  const { handlers, generation: registrationGeneration } = await getHandlersAt();
   const captured = handlers.get(primitiveName);
   if (!captured) {
     throw new Error(
@@ -260,11 +274,18 @@ export async function callHostPrimitive(
 
   const invoke = async () => {
     const ctx = mcpRequestContextStorage.getStore();
+    // cinatra#6324: the owner a held chat call parks with — the planned one,
+    // re-pinned to this caller below when the request is delegated.
+    let heldCallOwner: PlannedPrimitive["dispatchTarget"] =
+      captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
     // cinatra#5365: where the call goes and, on the delegated perimeter, the
     // snapshot it was admitted under, both handed to the boundary below.
     let chatTarget: PlannedPrimitive["dispatchTarget"] =
       captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
     let chatSnapshot: DelegatedChatAdmissionSnapshot | undefined;
+    // cinatra#6324: set for a confirmed call once the boundary released it; it
+    // throws `overtaken` when what was confirmed is no longer what would run.
+    let atInvocation: ((stillRegistered: boolean) => void) | undefined;
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.
@@ -310,6 +331,7 @@ export async function callHostPrimitive(
             "requests: identity_unresolved (the caller's serving version could not be resolved).",
         );
       }
+      heldCallOwner = identity.dispatchTarget;
       const decision = evaluateDelegatedChatAdmission(identity, admissionSnapshot);
       chatTarget = identity.dispatchTarget;
       chatSnapshot = admissionSnapshot;
@@ -333,12 +355,12 @@ export async function callHostPrimitive(
           "@/lib/extension-authorized-dispatch"
         );
         handler = (pinnedInput: unknown) =>
-          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput);
+          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, atInvocation);
       }
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
     // Fail CLOSED on a deny OR any boundary error.
-    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string };
+    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string; message?: string; releasedPendingCallId?: string };
     try {
       const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
       // cinatra#3745: a run frame's call first proves the run's verified executing
@@ -390,6 +412,17 @@ export async function callHostPrimitive(
         dispatchTarget: chatTarget,
         delegatedChatAdmissionSnapshot: chatSnapshot,
         ...outward,
+        // cinatra#6324: a call in a delegated chat request of a tool that
+        // declares an outward effect is held at the boundary; these are what
+        // it parks with. Off a chat request nothing reads them.
+        ...(ctx?.runId ? {} : {
+          // A tool registered without an input schema takes no arguments, so a
+          // chat call of it parks with none, as on the transport.
+          toolArguments: captured.inputSchema && !captured.takesNoArguments ? input : {},
+          outwardDeclaration: captured.planned.declaredOutward,
+          heldCallOwner,
+          registrationGeneration,
+        }),
       });
     } catch (err) {
       // cinatra#3745: a refused run call keeps its refusal class and code (its
@@ -406,16 +439,47 @@ export async function callHostPrimitive(
       );
     }
     if (!decision.allowed && decision.shouldBlock) {
-      throw new Error(
-        `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
+      // cinatra#6324: a held call carries its pending-confirmation text, and a
+      // mark by which the tool server answers it as a held call when the handler
+      // that made it passes it on.
+      const denial = new Error(
+        decision.message ??
+          `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
       );
+      if (decision.reason === "pending_confirmation") {
+        Object.defineProperty(denial, Symbol.for("@cinatra-ai/host:held-call/v1"), { value: true });
+      }
+      throw denial;
     }
     // (c) RE-ENTER the ALS frame around the handler — the awaits above (boundary
     // import + enforcement) can drop the mcpRequestContextStorage frame on some
     // runtimes, so re-run under `ctx` exactly as policedRegisterTool does, or the
     // handler would see a missing request context.
     const runHandler = () => handler(input, makeMinimalExtra());
-    const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
+    // cinatra#6324: a confirmed call was checked against the generation read
+    // above; the admission and boundary checks are awaited after it, and so is
+    // the edge reading of the pinned dispatch of an extension's tool. The live
+    // generation is read again at the invocation itself: here for a handler
+    // called directly, and by the pinned dispatch after its own awaits.
+    const overtaken = new Error("not executed");
+    const releasedId = decision.releasedPendingCallId;
+    if (releasedId !== undefined) {
+      atInvocation = (stillRegistered) => {
+        if (!stillRegistered || getActivationGeneration() !== registrationGeneration) throw overtaken;
+      };
+    }
+    let answered: unknown;
+    try {
+      atInvocation?.(true);
+      answered = await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler());
+    } catch (err) {
+      if (err !== overtaken || releasedId === undefined) throw err;
+      const { refuseOvertakenRelease } = await import("@/lib/authz/mcp-boundary");
+      const refused = await refuseOvertakenRelease(
+        { primitiveName, ctx, delegatedRestricted: !!ctx?.delegatedRestricted }, releasedId);
+      throw new Error(refused.allowed ? "not executed" : (refused.message ?? refused.reason));
+    }
+    const result = answered as
       | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
     // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool

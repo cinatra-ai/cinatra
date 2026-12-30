@@ -1297,3 +1297,56 @@ describe("wrapExtensionToolResult", () => {
     });
   });
 });
+
+// cinatra#6324: a caller's last check belongs to the invocation itself, not to the moment the dispatch starts.
+describe("dispatchPlannedExtensionMcpTool — the caller's last check (cinatra#6324)", () => {
+  function depsFor(kind: "default" | "versioned") {
+    const dependent = row({
+      id: DEP_ID,
+      packageName: "@x/consumer",
+      dependencyEdges: kind === "default" ? [] : [edgeTo(TARGET, "install-sib")],
+    });
+    const sibling = row({ id: "install-sib", isDefault: false, version: V });
+    return makeDeps({ dependentInstallId: DEP_ID, rows: { [DEP_ID]: dependent, "install-sib": sibling } });
+  }
+
+  it.each(["default", "versioned"] as const)(
+    "runs the check after the edge reading, right before the %s handler, and one that throws runs nothing",
+    async (kind) => {
+      const order: string[] = [];
+      const handler = vi.fn(async () => {
+        order.push("handler");
+        return { served: kind };
+      });
+      const sink = beginVersionKeyedRegistration(TARGET, V);
+      sink.retainMcpTool({ name: "the_tool", handler, packageName: TARGET });
+      sink.commit();
+      const planned = kind === "default"
+        ? ({ expected: "default", tool: { packageName: TARGET, name: "the_tool", handler } } as const)
+        : ({ expected: "versioned", packageName: TARGET, name: "the_tool", version: V } as const);
+      const base = depsFor(kind);
+      const deps: ResolveEdgeBoundExtensionDeps = {
+        ...base,
+        readInstalledExtensionById: async (id) => {
+          order.push("edge reading");
+          return base.readInstalledExtensionById!(id);
+        },
+      };
+      await dispatchPlannedExtensionMcpTool({ ...planned, beforeHandler: () => {
+        order.push("check");
+        queueMicrotask(() => order.push("next task"));
+      } }, {}, deps);
+      expect(order.filter((step) => step !== "edge reading")).toEqual(["check", "handler", "next task"]);
+      expect(order[0]).toBe("edge reading");
+
+      handler.mockClear();
+      const refused = new Error("refused at the invocation");
+      await expect(
+        dispatchPlannedExtensionMcpTool({ ...planned, beforeHandler: () => {
+          throw refused;
+        } }, {}, deps),
+      ).rejects.toBe(refused);
+      expect(handler).not.toHaveBeenCalled();
+    },
+  );
+});

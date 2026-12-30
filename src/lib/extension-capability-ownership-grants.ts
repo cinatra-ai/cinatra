@@ -960,6 +960,19 @@ function isSecretShapedContextKey(key: string): boolean {
   return SECRETISH_CONTEXT_KEY_SUBSTRINGS.some((s) => normalized.includes(s));
 }
 
+// cinatra#6324: the previews of parked calls read the list above too, without the names that ordinary fields also
+// contain ("rootPath" contains "otp"), and with every "pass" and "pwd".
+const PREVIEW_SECRET_PARTS = [
+  ...SECRETISH_CONTEXT_KEY_SUBSTRINGS.filter((part) => !["session", "cookie", "oauth", "otp"].includes(part)),
+  "pass", "pwd",
+];
+
+/** True when a preview must hide the value of a field of this name. */
+export function isSecretPreviewKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[\s_-]/g, "");
+  return PREVIEW_SECRET_PARTS.some((part) => normalized.includes(part));
+}
+
 const MAX_SLUG_LENGTH = 64;
 const MAX_FACTORY_LENGTH = 128;
 const MAX_CONFIG_KEY_LENGTH = 64;
