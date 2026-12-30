@@ -206,7 +206,7 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
 });
 
 describe("the listing of the store folder", () => {
-  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}", "setup-page.tsx": "" };
+  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}", "src/setup-page.tsx": "" };
 
   it.each([
     ["a failed read of a listed entry", "cinatra/config.json", "EIO"],

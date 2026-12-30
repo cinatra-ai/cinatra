@@ -70,6 +70,8 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * - `rules`: the values the rules compare with.
  * - `finished`: see `checkExtensionFiles`.
  * - `listed`: the findings about the limits of the list, when the caller has them already.
+ * - `onFileList`: is given the findings about the limits before any other rule runs, so a file
+ *   that a later rule cannot read does not lose them.
  * - `manifest`: the manifest for the rules that report a missing `cinatra` block.
  * - `code`: the paths that the rules about imports, steps and roles read.
  * - `shipped`: the paths that the rule about program files of an agent judges.
@@ -80,9 +82,9 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *
  * @param {ReturnType<typeof packageTree>} tree
  * @param {any} pkg
- * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, listed?: any[], code?: string[], shipped?: string[], stepReading?: any }} [options]
+ * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, listed?: any[], onFileList?: (findings: any[]) => void, code?: string[], shipped?: string[], stepReading?: any }} [options]
  */
-export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules = new Set(), finished = false, manifest = pkg, listed, code, shipped = tree.paths, stepReading } = {}) {
+export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules = new Set(), finished = false, manifest = pkg, listed, onFileList, code, shipped = tree.paths, stepReading } = {}) {
   const all = tree.paths.filter(outside(".git"));
   const regular = all.filter(outside("node_modules"));
   const read = code ?? regular;
@@ -92,8 +94,11 @@ export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules
   const used = (part) => RULES_BY_PART[part].some((rule) => !unusedRules.has(rule));
   const ifUsed = (part, run) => (used(part) ? run() : []);
 
+  const limits = listed ?? fileListFindings(tree.paths.map((path) => ({ path, size: tree.size(path) })));
+  onFileList?.(limits);
+
   return [
-    ...(listed ?? fileListFindings(tree.paths.map((path) => ({ path, size: tree.size(path) })))),
+    ...limits,
     ...fileNameCaseFindings(pkg, tree.paths, { readme: used("readme"), license: used("license") }),
     ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
     ...checkManifest(tree, manifest, rules, { unusedRules }),

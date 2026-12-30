@@ -207,7 +207,10 @@ async function regularFilesUnder(storeDir: string, rel: string, sizes: Map<strin
   return out;
 }
 
-/** The shared manifest rule already reports malformed lists. */
+/**
+ * The application's own rule: only it has the list of sign-in methods. The shared manifest
+ * rule already reports a malformed list, so such a list is not judged here.
+ */
 export function unknownSignInMethodFindings(signInMethods: unknown): KindRoleFinding[] {
   if (!Array.isArray(signInMethods) || connectorConnectionProblems({ signInMethods }, undefined).length) return [];
   const findings: KindRoleFinding[] = [];
@@ -274,13 +277,13 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const found: Array<KindRoleFinding & { severity?: string }> = packageFindings(tree, judged, {
     rules: manifestRuleValues(),
     unusedRules: NOT_RUN_AT_INSTALL,
+    onFileList: (limits: KindRoleFinding[]) => limits.forEach((f) => console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`)),
     code: files.filter((rel) => !rel.split("/").includes("node_modules")),
     shipped,
     // The step rule reads the one flow the compiler reads, and its calls only,
     // and only for an agent: nothing compiles a definition of another kind.
     stepReading: { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls },
   });
-  for (const f of found) if (FILE_LIMITS.has(f.rule)) console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`);
   // One fault, one finding: where the manifest rules already report a
   // definition that does not parse, the step rule does not report it again.
   const definitionReported = found.some((f) => f.rule === "manifest.agent-oas-invalid-json");

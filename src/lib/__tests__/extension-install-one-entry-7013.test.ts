@@ -2,8 +2,11 @@
 // package, and what does not refuse there stands in one list. That each refusal is
 // the same as before is held by the tests beside this one.
 
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import ts from "typescript";
+import { describe, expect, it, vi } from "vitest";
 
 import * as gate from "@/lib/extension-kind-role-install-gate";
 import * as check from "../../../packages/extensions/check/src/index.mjs";
@@ -32,13 +35,56 @@ describe("the rules that refuse no install", () => {
   });
 });
 
+/** All that the install gate may take from the check package. Of the rules it is `packageFindings` alone. */
+const TAKEN_FROM_THE_CHECK: Record<string, string> = {
+  FILE_LIST_RULES: "names of rules, for the list of settings",
+  MORE_ROLE_RULES: "names of rules, for the list of settings",
+  RULES_BY_PART: "names of rules, for the list of settings",
+  agentFilesShippedFromTree: "which files of a repository the agent ships: an input of the entry",
+  connectorConnectionProblems: "only asks whether the list of sign-in methods is well formed, before the application compares it with its own library; the entry reports what it finds, and nothing of it is reported here",
+  isAgentManifest: "which kind the manifest has: an input of the entry",
+  isAgentPack: "which kind the package has: an input of the entry",
+  loadTypeScriptParser: "hands the application's parser to the rules",
+  packageFindings: "the one entry",
+  packageTree: "the files of the package: an input of the entry",
+};
+
+/** Every name that a file imports from the shared rules, by any form of import. */
+function takenFromTheRules(path: string): string[] {
+  const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+  const names: string[] = [];
+  const visit = (node: ts.Node): void => {
+    const from = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
+    if (from && ts.isStringLiteral(from) && /(^|\/)(packages\/extensions\/check|scripts\/extensions)\//.test(from.text)) {
+      const named = ts.isImportDeclaration(node) && !node.importClause?.name ? node.importClause?.namedBindings : undefined;
+      if (named && ts.isNamedImports(named)) names.push(...named.elements.map((e) => (e.propertyName ?? e.name).text));
+      else names.push(`all of ${from.text}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return names.sort();
+}
+
 describe("the one entry", () => {
-  // red-first-expect: to deeply equal [ 'packageFindings' ]
-  it("is the only rule function of the check package that the install gate takes", () => {
-    const source = readFileSync(new URL("../extension-kind-role-install-gate.ts", import.meta.url), "utf8");
-    const [, taken] = /import \{([^}]*)\} from "[^"]*packages\/extensions\/check\/src\/index\.mjs"/.exec(source) ?? [];
-    expect(taken).toBeDefined();
-    expect(taken!.split(",").map((name) => name.trim()).filter((name) => /^check[A-Z]|Findings$/.test(name))).toEqual(["packageFindings"]);
+  // red-first-expect: to deeply equal [ 'FILE_LIST_RULES'
+  it("is the only rule that the install gate takes from the check package", () => {
+    expect(takenFromTheRules(join(process.cwd(), "src/lib/extension-kind-role-install-gate.ts"))).toEqual(Object.keys(TAKEN_FROM_THE_CHECK).sort());
+  });
+
+  // red-first-pin: logs a file limit also when a later rule cannot read a file
+  it("logs a file limit also when a later rule cannot read a file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "one-entry-"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      mkdirSync(join(dir, "src"));
+      for (const [path, text] of [["package.json", JSON.stringify(connector)], ["a\\b.txt", ""], ["src/a.ts", `import { Panel } from "${check.SHARING_PANELS_SPECIFIERS[0]}";\nimport {`]]) writeFileSync(join(dir, path), text);
+      await expect(gate.readKindRoleFindingsFromStore(dir, "connector")).rejects.toThrow("src/a.ts does not parse");
+      expect(warn.mock.calls.map(([line]) => /\[(files\.[a-z-]+)\]/.exec(String(line))?.[1])).toEqual(["files.unsafe-path"]);
+    } finally {
+      warn.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // red-first-expect: expected [ 'the entry is missing' ] to deeply equal
