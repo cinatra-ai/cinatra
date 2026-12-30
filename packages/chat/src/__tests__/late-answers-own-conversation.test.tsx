@@ -272,6 +272,9 @@ async function openThread(threadId: string) {
   await pass(200);
 }
 
+// The message list is a lazy part of the column: loaded here, its first load is inside no wait (cinatra#8802).
+await import("../chat-messages-view");
+
 beforeEach(() => {
   turns.length = 0;
   stored = [];
