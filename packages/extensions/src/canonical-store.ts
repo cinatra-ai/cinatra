@@ -396,7 +396,15 @@ async function replaceDependencyEdgesInTx(
   dependencies: readonly ExtensionDependency[],
   organizationId: string | null,
 ): Promise<void> {
-  const resolved = await resolveDeclaredEdges(tx, dependencies, organizationId);
+  await writeDependencyEdgesInTx(tx, dependentId, await resolveDeclaredEdges(tx, dependencies, organizationId));
+}
+
+/** The writing half of the replacement: these edges, bound as they are. Same caller duty. */
+async function writeDependencyEdgesInTx(
+  tx: CanonicalDbLike,
+  dependentId: string,
+  resolved: readonly ResolvedDependencyEdge[],
+): Promise<void> {
   await tx
     .delete(extensionDependencyEdgeTable)
     .where(eq(extensionDependencyEdgeTable.dependentInstallId, dependentId));
@@ -646,9 +654,31 @@ export async function _internalInsertInstalledExtension(
   });
 }
 
+/** The change stamp of a write: the time, but always later than the record's last one, by a
+ *  millisecond at least. So two writes on one record never share a stamp, whatever the clocks say. */
+function nextStamp() {
+  return sql<Date>`GREATEST(${new Date().toISOString()}::timestamptz, ${installedExtensionTable.updatedAt} + interval '1 millisecond')`;
+}
+
+/** The record still carries the write with this change stamp. A stamp the database set
+ *  itself is finer than a `Date`, so both are compared in milliseconds. */
+function unchangedSinceClause(stamp: Date) {
+  return sql`date_trunc('milliseconds', ${installedExtensionTable.updatedAt}) = ${stamp.toISOString()}::timestamptz`;
+}
+
+function notWritten(id: string, what: string, unchangedSince: Date | undefined): Error {
+  return unchangedSince
+    ? Object.assign(
+        new Error(`another operation changed install record '${id}' in the meantime; try again`),
+        { code: "ROW_CHANGED" },
+      )
+    : new Error(`installed_extension ${id} not found for ${what} update`);
+}
+
 export async function _internalUpdateInstalledExtensionStatus(
   id: string,
   status: ExtensionLifecycleStatus,
+  unchangedSince?: Date,
 ): Promise<InstalledExtension> {
   const db = await getDb();
   // Update + hydration in one transaction: the returned edges are the ones
@@ -656,10 +686,10 @@ export async function _internalUpdateInstalledExtensionStatus(
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
-      .set({ status, updatedAt: new Date() })
-      .where(eq(installedExtensionTable.id, id))
+      .set({ status, updatedAt: nextStamp() })
+      .where(and(eq(installedExtensionTable.id, id), unchangedSince && unchangedSinceClause(unchangedSince)))
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for status update`);
+    if (!result[0]) throw notWritten(id, "status", unchangedSince);
     return hydrateSingleRow(tx, result[0]);
   });
 }
@@ -668,15 +698,16 @@ export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
   version?: string,
+  unchangedSince?: Date,
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
-      .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
-      .where(eq(installedExtensionTable.id, id))
+      .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: nextStamp() })
+      .where(and(eq(installedExtensionTable.id, id), unchangedSince && unchangedSinceClause(unchangedSince)))
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
+    if (!result[0]) throw notWritten(id, "source", unchangedSince);
     return hydrateSingleRow(tx, result[0]);
   });
 }
@@ -684,6 +715,8 @@ export async function _internalUpdateInstalledExtensionSource(
 export async function _internalUpdateInstalledExtensionMetadata(
   id: string,
   patch: {
+    /** Not a column: write only while the row still carries this change stamp. */
+    unchangedSince?: Date;
     dependencies?: ExtensionDependency[];
     requiredInProd?: boolean;
     manifestHash?: string | null;
@@ -693,7 +726,7 @@ export async function _internalUpdateInstalledExtensionMetadata(
   },
 ): Promise<InstalledExtension> {
   const db = await getDb();
-  const setClause: Record<string, unknown> = { updatedAt: new Date() };
+  const setClause: Record<string, unknown> = { updatedAt: nextStamp() };
   if (patch.requiredInProd !== undefined) setClause.requiredInProd = patch.requiredInProd;
   if (patch.manifestHash !== undefined) setClause.manifestHash = patch.manifestHash;
   if (patch.accessDeclaration !== undefined) setClause.accessDeclaration = patch.accessDeclaration;
@@ -702,6 +735,14 @@ export async function _internalUpdateInstalledExtensionMetadata(
   // ONE transaction for the row patch + edge replacement + hydrated return
   // (cinatra#1040 S2): a failed edge write rolls the metadata patch back too.
   return db.transaction(async (tx) => {
+    if (patch.unchangedSince) {
+      const locked = await tx
+        .select({ id: installedExtensionTable.id })
+        .from(installedExtensionTable)
+        .where(and(eq(installedExtensionTable.id, id), unchangedSinceClause(patch.unchangedSince)))
+        .for("no key update"); // the update's own lock, see replaceDependencyEdgesInTx
+      if (!locked[0]) throw notWritten(id, "metadata", patch.unchangedSince);
+    }
     const result = await tx
       .update(installedExtensionTable)
       .set(setClause)
@@ -934,7 +975,7 @@ export async function _internalReanchorInstallRowAtomic(args: {
           ownerLevel: destination.ownerLevel,
           ownerId: destOwnerId,
           organizationId: destOrg,
-          updatedAt: new Date(),
+          updatedAt: nextStamp(),
         })
         .where(eq(installedExtensionTable.id, rowId))
         .returning();
@@ -945,7 +986,7 @@ export async function _internalReanchorInstallRowAtomic(args: {
       if (supersedeOrganizationRows) {
         const archived = await tx
           .update(installedExtensionTable)
-          .set({ status: "archived", updatedAt: new Date() })
+          .set({ status: "archived", updatedAt: nextStamp() })
           .where(
             and(
               eq(installedExtensionTable.packageName, packageName),
@@ -966,6 +1007,13 @@ export async function _internalReanchorInstallRowAtomic(args: {
         declaredEdgesOf(moved.dependencyEdges ?? []),
         destOrg,
       );
+      if (dependentIds.length > 0) {
+        // Their dependencies are written: an install that holds one of them must see it.
+        await tx
+          .update(installedExtensionTable)
+          .set({ updatedAt: nextStamp() })
+          .where(inArray(installedExtensionTable.id, dependentIds));
+      }
       for (const dependent of dependentsBefore) {
         await replaceDependencyEdgesInTx(
           tx,
@@ -1026,6 +1074,64 @@ export async function _internalReanchorInstallRowAtomic(args: {
  */
 function platformizeOwnerIdForAnchor(anchor: InstallRowOwnership): string {
   return anchor.ownerId ?? PLATFORM_OWNER_SENTINEL;
+}
+
+/**
+ * Write what an install writes on a record (status, source, version, declarations and
+ * dependencies) together, in one transaction, and only while the record still carries
+ * exactly this earlier write. Returns null, with nothing written, when it does not. The
+ * dependencies are bound as `row` has them, not resolved again; one whose installation is
+ * gone by now is bound to nothing, as its removal does.
+ */
+export async function _internalUpdateInstalledExtensionStatusAndContent(
+  row: InstalledExtension,
+  carries: Pick<InstalledExtension, "status" | "source" | "version" | "updatedAt">,
+): Promise<InstalledExtension | null> {
+  const db = await getDb();
+  return db.transaction(async (tx) => {
+    const result = await tx
+      .update(installedExtensionTable)
+      .set({
+        status: row.status,
+        source: row.source as unknown,
+        version: row.version,
+        accessDeclaration: row.accessDeclaration,
+        widgetAuthTokenKeys: row.widgetAuthTokenKeys,
+        connectorConnectionDeclaration: row.connectorConnectionDeclaration,
+        updatedAt: nextStamp(),
+      })
+      .where(
+        and(
+          eq(installedExtensionTable.id, row.id),
+          unchangedSinceClause(carries.updatedAt),
+          eq(installedExtensionTable.status, carries.status),
+          sql`${installedExtensionTable.version} IS NOT DISTINCT FROM ${carries.version ?? null}`,
+          sql`${installedExtensionTable.source} = ${JSON.stringify(carries.source)}::jsonb`,
+        ),
+      )
+      .returning();
+    if (!result[0]) return null;
+    const edges = row.dependencyEdges ?? [];
+    const bound = edges.flatMap((edge) => edge.resolvedInstallId ?? []);
+    const there = bound.length === 0 ? [] : await tx
+      .select({ id: installedExtensionTable.id })
+      .from(installedExtensionTable)
+      .where(and(
+        inArray(installedExtensionTable.id, bound),
+        // Only a target this record may use: it can belong to another organization by now.
+        or(
+          sql`${installedExtensionTable.organizationId} IS NULL`,
+          sql`${installedExtensionTable.organizationId} = ${row.organizationId}`,
+        ),
+      ))
+      .orderBy(asc(installedExtensionTable.id))
+      .for("key share");
+    const isThere = new Set<string | null>(there.map((target) => target.id));
+    await writeDependencyEdgesInTx(tx, row.id, edges.map((edge) =>
+      isThere.has(edge.resolvedInstallId) ? edge : { ...edge, resolvedInstallId: null },
+    ));
+    return hydrateSingleRow(tx, result[0]);
+  });
 }
 
 export async function _internalDeleteInstalledExtension(id: string): Promise<void> {
