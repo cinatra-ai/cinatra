@@ -86,7 +86,7 @@ import { LIFECYCLE_VIEW_SCHEMA_VERSION, ReviewGateCard } from "./review-gate-car
 // (cinatra#3007) from that same module.
 import { ReviewGateBlocked, ReviewGatePlaceholder, shortRunReference } from "./review-gate-states";
 import { toast } from "@/lib/cinatra-toast";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 // Shared gate-submit payload builders (cinatra#853) — the WayFlow
 // user_envelope attachment wrap, the setup/grouped/mid-run resume-payload
 // discrimination, and the #817 context-selector envelope synthesis all
@@ -1321,9 +1321,14 @@ export function AgenticRunPanel({
       clearAttachmentsOnSuccess: boolean;
       errorMode: "rethrow" | "toast";
       holdKey?: string | null;
+      automatic?: boolean;
     }) => {
       // Reported unsendable: nothing is sent and nothing is changed.
       if (args.holdKey !== undefined && gateValidity.isHeld(args.holdKey)) return;
+      if (args.automatic) {
+        const outcome = await readListAgain(args.reviewTaskId).catch(() => null);
+        if (!outcome?.ok || latestHitlContextRef.current?.reviewTaskId !== args.reviewTaskId) return;
+      }
       if (args.trackApproving) setIsApproving(true);
       // This submit's own token: a failure below releases only what it added,
       // never the pair or the claim of another submit (cinatra#3080).
@@ -1353,6 +1358,7 @@ export function AgenticRunPanel({
           }),
         );
       }
+      if (args.automatic) return;
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit; an answer put into
       // words here takes the pending attachments with it.
@@ -1587,7 +1593,8 @@ export function AgenticRunPanel({
         reviewTaskId: ctx.reviewTaskId,
         xRenderer: ctx.xRenderer,
         payload: send.payload,
-        trackApproving: true,
+        automatic: send.automatic,
+        trackApproving: !send.automatic,
         suppressGate: true,
         clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,
         errorMode: "toast",

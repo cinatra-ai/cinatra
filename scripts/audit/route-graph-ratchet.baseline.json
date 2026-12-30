@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1462,
+    "/chat": 1463,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,10 +27,10 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1459,
-      "to": 1462,
-      "reason": "Issue 6981 (the schedule card takes only a real time zone). The card in the chat, packages/agents/src/schedule-proposal-card.tsx, draws the Timezone field of the scheduling step in place of a text field. So packages/agents/src/timezone-field.tsx and the stock list it draws, src/components/ui/combobox.tsx, join the route. The card and the assistant's fill of the scheduling form (src/lib/lifecycle/bound-screen-controls.ts) ask one module what a time zone is, packages/agents/src/trigger-timezone.ts, a small module without an import. These three modules join the route and none leaves it. Each is imported by its own path, not through an index file, and the route walk follows dynamic imports, so no import form keeps them off. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 37ac2385: 1462, +3 over the main ceiling of 1459, and 1459 or less with the imports of the three taken out.",
-      "pr": 8604
+      "from": 1462,
+      "to": 1463,
+      "reason": "Issue 7280 (servers on one database take turns when they change extensions). The install lock in packages/agents/src/materialize-agent-package.ts is on this route, because a chat can install an extension. It now also takes a lock in the database, and that code is one new module, packages/agents/src/extension-lifecycle-database-lock.ts. It is a file of its own because the tests without a database replace exactly this file. The route walk follows dynamic imports, so a lazy import does not keep it off. No other module joins the route. Measured by scripts/audit/route-graph-ratchet.mjs in CI, on the merge of this change with main at 5dc68656: 1460, +1 over the main ceiling of 1459 there. Main has since raised the ceiling to 1462 for three other modules, so the ceiling here is one above that: 1463.",
+      "pr": 8784
     },
     "/sign-in": {
       "from": 165,

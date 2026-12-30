@@ -457,7 +457,7 @@ function ModalHero({
   return (
     // 0.5.0 §II hero row: 18px gap, the name + byline block CENTRED vertically
     // against the square logo; the price stays pinned to the top (self-start).
-    <div data-slot="marketplace-modal-hero" className="flex items-center gap-4.5">
+    <div data-slot="marketplace-modal-hero" className="flex flex-wrap items-center gap-4.5 sm:flex-nowrap">
       {/* §V logo tile: 64×64, radius 15, white surface, hairline + soft
           shadow, the 34px kind emblem in the extension's stable accent. */}
       <div
@@ -500,10 +500,16 @@ function ModalHero({
           packageName={detail.packageName}
         />
       </div>
-      {/* 0.5.0 §II price: pinned to the TOP of the centred header (self-start +
-          4px top pad) even though the name/byline block centres against the logo. */}
+      {/* Price line, extensions page section II.1: top right, 16px, weight 500.
+          Pinned to the TOP of the centred header (self-start + 4px top pad)
+          even though the name/byline block centres against the logo. The retro
+          pack keeps 14px bold (retro.css). Below sm the header wraps and the
+          price takes a line of its own, so it never squeezes the name. */}
       {detail.cost && (
-        <div className="shrink-0 self-start pt-1 text-sm font-bold text-foreground">
+        <div
+          data-slot="marketplace-modal-price"
+          className="w-full shrink-0 self-start pt-1 text-base font-medium text-foreground sm:w-auto"
+        >
           {detail.cost}
         </div>
       )}
