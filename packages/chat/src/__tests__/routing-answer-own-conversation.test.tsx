@@ -104,6 +104,9 @@ import { EXTERNAL_TAKEOVER_MS } from "../chat-routing";
 
 const THREAD = "thr-one";
 const OTHER = "thr-other";
+/** A conversation whose read is refused, and one that is there and holds nothing yet (cinatra#7807). */
+const REFUSED = "thr-refused";
+const EMPTY = "thr-empty";
 const thread = (id: string, messages: unknown[]) => ({
   id, title: id, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", messages,
 });
@@ -132,6 +135,8 @@ async function mount(together = false, initialThreadId = THREAD) {
     if (path === "/api/assistants/threads") return json([thread(THREAD, []), thread(OTHER, [])]);
     if (path === `/api/assistants/threads/${THREAD}`) return json({ ...thread(THREAD, stored), slackMode: together });
     if (path === `/api/assistants/threads/${OTHER}`) return json(thread(OTHER, [{ id: "u9", role: "user", content: "another question" }]));
+    if (path === `/api/assistants/threads/${REFUSED}`) return new Response('{"error":"Not found"}', { status: 404 });
+    if (path === `/api/assistants/threads/${EMPTY}`) return new Response('{"error":"Not found","empty":true}', { status: 404 });
     if (path.startsWith("/api/assistants/threads/")) return json(null);
     if (path === "/api/assistants/list") return json({ assistants: [] });
     return json({});
@@ -337,5 +342,27 @@ describe("the answer to who answers a message", () => {
     await openThread(THREAD);
     await answer(CINATRA);
     expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
+  });
+});
+
+describe("a conversation that could not be read", () => {
+  const saves = () => vi.mocked(fetch).mock.calls.filter(([path, init]) => path === "/api/assistants/threads" && init?.method === "POST");
+
+  it("gets nothing sent into it after a refused read", async () => {
+    const view = await mount(false, REFUSED);
+    await pass(200);
+    await send(view, "hello there");
+    expect(saves()).toEqual([]);
+    expect(turns).toEqual([]);
+    expect(resolveMessageRouting).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: takes a first message when it merely holds nothing yet
+  it("takes a first message when it merely holds nothing yet", async () => {
+    const view = await mount(false, EMPTY);
+    await pass(200);
+    await send(view, "hello there");
+    expect(saves()).not.toEqual([]);
+    expect(turns).toHaveLength(1);
   });
 });

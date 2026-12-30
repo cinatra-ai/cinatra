@@ -427,6 +427,53 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     }
   });
 
+  const saveOf = (id: string) =>
+    new Request("https://app.test/api/assistants/threads", {
+      method: "POST",
+      body: JSON.stringify({
+        id, title: "theirs", createdAt: at, updatedAt: at,
+        messages: [{ id: "typed", role: "user", content: "typed into an empty page", createdAt: at }],
+      }),
+    });
+
+  it.each(["workspace administrator", "organization administrator"] as const)(
+    "the owner's transcript stays as it is when an %s opens its address and sends",
+    async (person) => {
+      const id = randomUUID();
+      await write(id, "original", ownedBy("personal"));
+      const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
+      const http = await import("@/lib/assistant-thread-http");
+      const stored = reconstructThreadPayload(id);
+      signIn(person);
+      const opened = await http.handleGetAssistantThreadById(id);
+      expect([opened.status, await opened.json()]).toEqual([404, { error: "Not found" }]);
+      expect((await http.handleSaveAssistantThread(saveOf(id))).status).toBe(403);
+      // The start of a turn is refused too, so no turn is appended either.
+      const { authorizeThreadForTurn } = await import("@/lib/assistant-runtime/ag-ui-stream-route");
+      const isAdmin = people[person].role.includes("admin");
+      expect(authorizeThreadForTurn({ threadId: id, callerId: idOf(person), isAdmin, sessionOrgId: people[person].org }))
+        .toMatchObject({ ok: false, status: 403 });
+      expect(reconstructThreadPayload(id)).toEqual(stored);
+    },
+  );
+
+  it("only a reader the rule admits is told that a chat is there and holds nothing yet", async () => {
+    const id = randomUUID();
+    const { upsertChatThreadInDatabase } = await import("@/lib/database");
+    upsertChatThreadInDatabase(
+      { id, title: "nothing yet", createdAt: at, updatedAt: at, ...ownedBy("personal"), messages: [] },
+      { assistantMirrorOrgId: org },
+    );
+    const http = await import("@/lib/assistant-thread-http");
+    const answer = async (person: Person) => {
+      signIn(person, people[person].org);
+      const response = await http.handleGetAssistantThreadById(id);
+      return [response.status, await response.json()];
+    };
+    expect(await answer("owner")).toEqual([404, { error: "Not found", empty: true }]);
+    expect(await answer("workspace administrator")).toEqual([404, { error: "Not found" }]);
+  });
+
   it("the read for a reader and the plain reconstruction give the same payload of a personal chat", async () => {
     const id = randomUUID();
     await write(id, "original", ownedBy("personal"));

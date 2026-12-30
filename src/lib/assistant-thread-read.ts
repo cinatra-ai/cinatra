@@ -32,12 +32,18 @@ export async function readAssistantThreadPayloadForActor(input: {
   actorUserId: string;
   isPlatformAdmin: boolean;
   orgId?: string;
+  /** Called when the rule admits the reader, whether or not the thread has content. */
+  onAdmitted?: () => void;
 }): Promise<Record<string, unknown> | null> {
   const { threadId, actorUserId, isPlatformAdmin, orgId } = input;
   return readAssistantThreadSnapshot(threadId, {
     actorUserId,
-    admits: (thread) =>
-      (orgId === undefined || thread.orgId === orgId) &&
-      evaluateChatThreadAccess({ ...thread, actorUserId, isPlatformAdmin }),
+    admits: (thread) => {
+      const admitted =
+        (orgId === undefined || thread.orgId === orgId) &&
+        evaluateChatThreadAccess({ ...thread, actorUserId, isPlatformAdmin });
+      if (admitted) input.onAdmitted?.();
+      return admitted;
+    },
   });
 }

@@ -1071,8 +1071,26 @@ export function saveChatThreadInOrder(
   return result;
 }
 
+/** The threads whose read was refused: nothing is sent into them (cinatra#7807). */
+const refusedReads = new Set<string>();
+/** The threads this page started itself: a read may find none before the first save lands. */
+const startedHere = new Set<string>();
+
+export function startedOnThisPage(threadId: string): string {
+  startedHere.add(threadId);
+  return threadId;
+}
+
+/** True when this thread's read was refused. */
+export function mayNotSendInto(threadId: string | null): boolean {
+  return threadId !== null && refusedReads.has(threadId) && !startedHere.has(threadId);
+}
+
 export async function fetchThreadByIdViaFetch(threadId: string): Promise<Record<string, unknown> | null> {
   const res = await fetch(`/api/assistants/threads/${threadId}`);
+  // A 404 that does not say the thread is merely empty is a refusal.
+  if (res.status === 404 && !(await res.json().catch(() => null))?.empty) refusedReads.add(threadId);
+  else if (res.ok || res.status === 404) refusedReads.delete(threadId);
   if (!res.ok) return null;
   return res.json() as Promise<Record<string, unknown> | null>;
 }

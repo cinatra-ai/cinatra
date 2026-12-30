@@ -62,7 +62,7 @@ import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-re
 import {
   saveChatThreadInOrder,
   fetchThreadList,
-  fetchThreadById,
+  fetchThreadById, mayNotSendInto, startedOnThisPage,
   generateId,
   deriveThreadTitle,
   extractAgentName,
@@ -804,7 +804,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     if (!isSlackMode && hasActiveStream) return;
 
     // Until the opened conversation has loaded, the messages are those of another one: the text stays in the field.
-    if (onPage.of !== activeThreadId) return;
+    if (onPage.of !== activeThreadId || mayNotSendInto(activeThreadId)) return;
 
     // Create thread if needed.
     let threadId = activeThreadId;
@@ -816,7 +816,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // will create it. Saving empty first then saving with messages creates a
       // race condition where the empty write can arrive at the server second.
       skipNextThreadLoadRef.current = true;
-      loadedThreadIdRef.current = threadId;
+      loadedThreadIdRef.current = startedOnThisPage(threadId);
       // New thread — reset pause state so stale participants from previous thread don't bleed in.
       setPausedParticipants([]);
       setActiveThreadId(threadId);

@@ -56,6 +56,7 @@ describe("the thread read both routes call", () => {
       threadId: THREAD_ID,
       actorUserId: "u1",
       isPlatformAdmin: true,
+      onAdmitted: expect.any(Function),
     });
   });
 

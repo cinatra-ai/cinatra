@@ -12,6 +12,7 @@ import {
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
 import { readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
+import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import {
   getAuthSession,
   isPlatformAdmin,
@@ -40,9 +41,9 @@ import type { ProjectGrant } from "@/lib/authz/actor-context";
 // handlers and the legacy subroutes are then deletable (a later stage — they
 // stay in place, untouched, until then). The authorization primitives are the
 // SAME lib helpers the legacy routes import, so the ownership/tenant matrix is
-// byte-identical (personal → owner-or-admin; team → member-of-owning-org-or-
-// admin; legacy unowned → public; missing/denied read → 404, existence not
-// disclosed across tenants).
+// byte-identical (personal → owner; team → member-of-owning-org-or-admin;
+// legacy unowned → public; missing/denied read → 404, existence not disclosed
+// across tenants).
 // ---------------------------------------------------------------------------
 
 /**
@@ -131,19 +132,23 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   let teamId: string | null;
 
   if (existing) {
+    // Who may not read a thread may not save over it: the read's own rule
+    // (cinatra#7807).
+    const mayUse = evaluateChatThreadAccess({
+      ...existing,
+      actorUserId: callerId,
+      isPlatformAdmin: isAdmin,
+      isActorTeamMember:
+        !existing.ownerUserId && !!existing.teamId && isActorTeamMemberForChat(existing.teamId, callerId),
+    });
+    if (!mayUse) {
+      return Response.json({ error: "Forbidden" }, { status: 403 });
+    }
     if (existing.ownerUserId) {
-      // Personal thread — only the owner (or a platform admin) may overwrite it.
-      if (existing.ownerUserId !== callerId && !isAdmin) {
-        return Response.json({ error: "Forbidden" }, { status: 403 });
-      }
       ownerUserId = existing.ownerUserId;
       teamId = existing.teamId;
     } else if (existing.teamId) {
-      // Team-owned thread — writable by a member of the team's owning org (or a
-      // platform admin). Team ownership is preserved (never made personal).
-      if (!isAdmin && !isActorTeamMemberForChat(existing.teamId, callerId)) {
-        return Response.json({ error: "Forbidden" }, { status: 403 });
-      }
+      // Team ownership is preserved (never made personal).
       ownerUserId = null;
       teamId = existing.teamId;
     } else {
@@ -594,10 +599,13 @@ async function readAssistantThreadForActor(input: {
   orgId?: string;
 }): Promise<Response> {
   // A denied, a missing and a pre-cutover thread (no durable content) all read
-  // as null → 404, so a thread's existence is not disclosed.
-  const payload = await readAssistantThreadPayloadForActor(input);
+  // as null → 404, so a thread's existence is not disclosed. Only a reader the
+  // rule admits is told that the thread is there and merely holds nothing yet:
+  // the page sends nothing into a thread whose read is refused (cinatra#7807).
+  let admitted = false;
+  const payload = await readAssistantThreadPayloadForActor({ ...input, onAdmitted: () => (admitted = true) });
   if (payload === null) {
-    return Response.json({ error: "Not found" }, { status: 404 });
+    return Response.json({ error: "Not found", ...(admitted ? { empty: true } : {}) }, { status: 404 });
   }
   return Response.json(payload);
 }
