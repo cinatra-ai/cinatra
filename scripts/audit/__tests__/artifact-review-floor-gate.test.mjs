@@ -147,6 +147,63 @@ test("a host list that can change after its declaration is REFUSED", () => {
   assert.throws(() => floorGate.readListedForms(withList(open.replace("const ", "let "))), InfraError);
 });
 
+const LIST = "PREVIEW_INLINE_MIME_ALLOWLIST";
+for (const [place, around] of [
+  ["a function", (call) => `export function allowForm(mime: string) {\n  ${call}\n}`],
+  ["an arrow function", (call) => `export const allowForm = (mime: string) => { ${call} };`],
+  ["a block", (call) => `if (process.env.WIDER) {\n  ${call}\n}`],
+  ["an initializer", (call) => `const wider = [${call.replace(";", "")}];`],
+]) {
+  test(`a host list that ${place} changes is REFUSED`, () => {
+    for (const change of ["add(mime)", 'delete("text/csv")', "clear()"]) {
+      const changed = withList(`${NAMED} = new Set<string>([${FORMS}]);\n${around(`${LIST}.${change};`)}`);
+      assert.throws(() => floorGate.readListedForms(changed), /it is changed after its declaration/, change);
+    }
+  });
+}
+
+test("the host list reads the same with what does not run inside its value", () => {
+  for (const value of [
+    `new Set([${FORMS}] as const)`,
+    `new Set(<string[]>[${FORMS}])`,
+    `new Set([${FORMS}]!)`,
+    `new Set([${FORMS.replace('"text/plain"', '("text/plain" as string)')}])`,
+    `new (Set)([${FORMS}])`,
+    `new (Set<string>)([${FORMS}])`,
+    `new Set(Object.freeze([${FORMS}]))`,
+  ]) {
+    assert.deepEqual(floorGate.readListedForms(withList(`${TYPED} = ${value};`)), LIVE_LIST, value);
+  }
+});
+
+/** What TypeScript lets stand around a name and leaves out when the code runs. */
+const WRAPPED = {
+  "parentheses": (name) => `(${name})`,
+  "an exclamation mark": (name) => `${name}!`,
+  "as": (name) => `(${name} as Set<string>)`,
+  "satisfies": (name) => `(${name} satisfies Set<string>)`,
+  "a type in angle brackets": (name) => `(<Set<string>>${name})`,
+  "two of them": (name) => `(${name}! as Set<string>)`,
+};
+for (const [around, wrap] of Object.entries(WRAPPED)) {
+  for (const change of ['add("image/png")', 'delete("text/csv")', "clear()"]) {
+    test(`a host list that ${change} changes with ${around} around its name is REFUSED`, () => {
+      const changed = withList(`${TYPED} = new Set([${FORMS}]);\n${wrap(LIST)}.${change};`);
+      assert.throws(() => floorGate.readListedForms(changed), /it is changed after its declaration/);
+    });
+  }
+
+  test(`the same calls on another set with ${around} around its name leave the host list readable`, () => {
+    const other = ['add("image/png")', 'delete("text/csv")', "clear()"].map((change) => `${wrap("OTHER_FORMS")}.${change};`).join("\n");
+    const beside = withList(`${TYPED} = new Set([${FORMS}]);\nconst OTHER_FORMS = new Set(${wrap(LIST)});\n${other}`);
+    assert.deepEqual(floorGate.readListedForms(beside), LIVE_LIST);
+  });
+
+  test(`the host list reads the same with ${around} around its value`, () => {
+    assert.deepEqual(floorGate.readListedForms(withList(`${TYPED} = ${wrap(`new Set([${FORMS}])`)};`)), LIVE_LIST);
+  });
+}
+
 test("a listed form without a byte cap, or able to run script, is not counted as served (cinatra#4847)", () => {
   const wider = withList(`${TYPED} = new Set(["font/woff2", "text/html", ${FORMS}]);`);
   assert.deepEqual(floorGate.readListedForms(wider), ["font/woff2", "text/html", ...LIVE_LIST]);

@@ -82,7 +82,7 @@
 //
 // NOTHING IS RE-LISTED HERE. Every rule the classifier needs is read from the
 // CURRENT text of its single canonical source (the conformance-gate design
-// principle, scripts/extensions/lib/conformance-rules.mjs), comments stripped and
+// principle, scripts/extensions/lib/conformance-rules.mjs), without its comments and
 // parsed FAIL-CLOSED — a source whose shape this gate cannot fully account for is
 // exit 2, never a partial parse that passes.
 //
@@ -137,8 +137,8 @@ function readSource(repoRoot, relPath) {
 }
 
 // ---------------------------------------------------------------------------
-// Rule derivation. Each reader strips comments first (so a quoted example in
-// prose can never enter a rule set) and then ACCOUNTS FOR THE WHOLE construct:
+// Rule derivation. Each reader strips comments first, or reads with the parser (so
+// a quoted example in prose can never enter a rule set), and then ACCOUNTS FOR THE WHOLE construct:
 // a literal the reader cannot attribute to a parsed rule is an InfraError, not
 // a silently narrower rule set.
 // ---------------------------------------------------------------------------
@@ -167,18 +167,31 @@ export function isScriptCapableForm(mime) {
   return SCRIPT_CAPABLE_FORMS.has(essence);
 }
 
-/** `node` without the parentheses, `as`, `satisfies` and `Object.freeze()` around it. */
-function bare(node) {
-  if (!node) return node;
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return bare(node.expression);
-  const freezes = ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression)
-    && node.expression.expression.text === "Object" && node.expression.name.text === "freeze" && node.arguments.length === 1;
-  return freezes ? bare(node.arguments[0]) : node;
+/** `node` as it runs: without the parentheses, `!`, `as`, `satisfies`, `<T>` and the type arguments (`Set<string>`) around it. */
+function asItRuns(node) {
+  while (node && (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) || ts.isExpressionWithTypeArguments(node))) {
+    node = node.expression;
+  }
+  return node;
 }
 
-/** Whether `node` or a part of it calls `add`, `delete` or `clear` of the set `name`. */
+/** Whether `node` is the name `name` when it runs. */
+function isNamed(node, name) {
+  const found = asItRuns(node);
+  return found !== undefined && ts.isIdentifier(found) && found.text === name;
+}
+
+/** The value `node` gives, also when `Object.freeze()` stands around it. */
+function valueOf(node) {
+  const value = asItRuns(node);
+  if (!value || !ts.isCallExpression(value) || value.arguments.length !== 1) return value;
+  const called = asItRuns(value.expression);
+  return ts.isPropertyAccessExpression(called) && isNamed(called.expression, "Object") && called.name.text === "freeze" ? valueOf(value.arguments[0]) : value;
+}
+
+/** Whether `node` or a part of it names `add`, `delete` or `clear` of the set `name`. */
 function changesSet(node, name) {
-  return (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name && ["add", "delete", "clear"].includes(node.name.text))
+  return (ts.isPropertyAccessExpression(node) && isNamed(node.expression, name) && ["add", "delete", "clear"].includes(node.name.text))
     || ts.forEachChild(node, (part) => changesSet(part, name)) === true;
 }
 
@@ -197,14 +210,14 @@ export function readListedForms(text) {
   if (!list) throw new InfraError("could not read PREVIEW_INLINE_MIME_ALLOWLIST");
   const unparsed = (what) => new InfraError(`PREVIEW_INLINE_MIME_ALLOWLIST carries unparsed syntax (${what}) — this gate cannot derive it`);
   if (changesSet(file, list.name.text)) throw unparsed("it is changed after its declaration");
-  const set = bare(list.initializer);
-  if (!set || !ts.isNewExpression(set) || !ts.isIdentifier(set.expression) || set.expression.text !== "Set") throw unparsed("no new Set");
+  const set = valueOf(list.initializer);
+  if (!set || !ts.isNewExpression(set) || !isNamed(set.expression, "Set")) throw unparsed("no new Set");
   const [first, ...more] = set.arguments ?? [];
   if (first === undefined) return [];
-  const forms = bare(first);
+  const forms = valueOf(first);
   if (more.length > 0 || !ts.isArrayLiteralExpression(forms)) throw unparsed("no written-out array");
   return forms.elements.map((element) => {
-    const form = bare(element);
+    const form = asItRuns(element);
     if (!ts.isStringLiteralLike(form)) throw unparsed(ts.SyntaxKind[form.kind]);
     return form.text;
   });

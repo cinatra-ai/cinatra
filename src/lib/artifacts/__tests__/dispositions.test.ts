@@ -77,10 +77,15 @@ describe("previewDispositionFor — inline follows the resolved eligibility bool
 });
 
 describe("guardrail — helpers do not share a code path", () => {
-  it("downloadDispositionFor returns attachment for every form of the host list and for media forms", () => {
-    const media = ["application/pdf", "image/svg+xml", "video/mp4", "audio/mpeg"];
+  it("downloadDispositionFor returns attachment for every form of the host list and every form its packages name", () => {
+    const media = [
+      "application/pdf",
+      "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml",
+      "video/mp4", "video/webm", "video/ogg",
+      "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/ogg", "audio/wav", "audio/x-wav", "audio/webm", "audio/flac", "audio/aac",
+    ];
     for (const mime of [...PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS, ...media]) {
-      expect(downloadDispositionFor(mime, "x.bin")).toMatch(/^attachment;/);
+      expect(downloadDispositionFor(mime, "x.bin"), mime).toMatch(/^attachment;/);
     }
   });
 
@@ -94,7 +99,7 @@ describe("guardrail — helpers do not share a code path", () => {
 });
 
 describe("host safe-transport format set (the forms a system base need not name itself)", () => {
-  it("names the text forms only; every media form comes from its package (cinatra#4847)", () => {
+  it("names the text and JSON forms only; every media form comes from its package (cinatra#4847)", () => {
     // red-first-expect: to deeply equal
     const expected = new Set([
       "text/markdown",
