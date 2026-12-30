@@ -114,7 +114,7 @@ import {
   LIFECYCLE_VIEW_SCHEMA_VERSION,
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
 import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
 import { GateBoxContext, GateContinueHoldContext, readGateBox, SchemaOnlyFloorRenderer, useGateBoxSlot } from "./schema-field-renderer";
@@ -706,6 +706,7 @@ function HitlApprovalCard({
   onApproved,
   onApproveRejected,
   onApprovalSubmitted,
+  onAutomaticRead,
   onSetupAnswerAccepted,
   embedMode = false,
   surfaces,
@@ -723,6 +724,7 @@ function HitlApprovalCard({
   templateName: string;
   onApproved?: () => void;
   onApproveRejected?: () => void;
+  onAutomaticRead?: () => void;
   /** Called after the approval API call succeeds. Receives the submitted payload,
    *  the schema, and the xRenderer so the stepper can immediately populate the
    *  replay map without waiting for a DB refetch. */
@@ -1186,6 +1188,11 @@ function HitlApprovalCard({
   // Continue, and its answer goes through the same approval as the Continue.
   const gateSurface = selectGateSurface({ runId, gate: interruptContext, surfaces });
   const sendGateSurfaceAnswer = async (send: GateSurfaceSend) => {
+    if (send.automatic) {
+      const outcome = await readListAgain(interruptContext.reviewTaskId).catch(() => null);
+      if (outcome?.ok) onAutomaticRead?.();
+      return;
+    }
     if (!(await checkRunName())) return;
     onApproved?.();
     setIsApproving(true);
@@ -2844,7 +2851,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // transitions (i.e. user just submitted a HITL gate; the new row landed in
   // agent_run_hitl_prompts). This keeps same-session UX fresh without an
   // in-memory ref overlay.
-  const prevInterruptRef = useRef<unknown>(null);
+  const prevInterruptRef = useRef<typeof effectiveInterruptContext>(null);
   useEffect(() => {
     const prev = prevInterruptRef.current;
     prevInterruptRef.current = effectiveInterruptContext;
@@ -3444,6 +3451,10 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         isFirstStep={isFirstHitlStep}
         templateId={templateId}
         templateName={templateName}
+        onAutomaticRead={() => {
+          if (prevInterruptRef.current?.reviewTaskId === effectiveInterruptContext.reviewTaskId) setAwaitingNextStep(true);
+          if (!embedMode) router.refresh();
+        }}
         onApproved={() => setAwaitingNextStep(true)}
         onApproveRejected={() => setAwaitingNextStep(false)}
         onSetupAnswerAccepted={(gateKey, answer) => {

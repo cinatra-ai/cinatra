@@ -569,7 +569,16 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse. The same
      reading compares `cinatra.llmRequirements` with the flow (cinatra#7022), as
      warnings too: `manifest.agent-llm-requirements-missing` and
-     `manifest.agent-llm-requirements-differs`.
+     `manifest.agent-llm-requirements-differs`. `flow.model-step-data-as-text`, a
+     warning as well, names each model step whose `data` is a text with `{{`, `{%`
+     or `{#`, since a need stated there is not read.
+   - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
+     `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
+     `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
+     a Flow, less what `scripts/audit/lifecycle-content-gate.recorded.json` records for
+     the package; where that file is missing, as in an extension's own repository today,
+     the findings are warnings, except the last one. The product's import does not run them. What they read and
+     their limits: `scripts/audit/lifecycle-content-gate.md`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1375,16 +1384,19 @@ fail-closed reader; the build map, never a manifest's `ui` block, is the
 authority. Or by a content-type display (cinatra#3092): the extension's
 `cinatra.artifact.accepts` declares at least one form, names no key the SDK's
 contract does not name (`file`, `connectorRef`, `dashboard`), and every
-declared form is served — the form is in the application's preview-inline MIME
-allowlist (`src/lib/artifacts/artifact-read.ts`), in a transport class with a
-byte cap (`preview-transport-class-caps-mb.json` beside it) and not able to run script, and a build-map entry of
-`resolution: "required"` in the `detail` slot declares a representation that
-matches it exactly or by type wildcard, which is what the runtime binds as a
+declared form is served — a build-map entry of `resolution: "required"` in the
+`detail` slot declares a representation that matches it exactly or by type
+wildcard, and that entry's package may serve the form inline: the form is in the
+application's preview-inline MIME allowlist (`src/lib/artifacts/artifact-read.ts`)
+or the package's own `preview` display names it exactly, it is in a transport
+class with a byte cap (`preview-transport-class-caps-mb.json` beside the
+allowlist), and it is not able to run script. That is what the runtime binds as a
 system representation provider for every organization. The report prints each
 such extension on a `drawn by a content-type display` line with every form and
 the display that serves it. The gate reads the allowlist, the dashboard MIME
 and the build map through the floor gate's own readers, and names no
-extension and no type in code.
+extension and no type in code. Both audits read the allowlist where it is
+declared; a later `add`, `delete` or `clear` is not read.
 
 **Outside the gate by construction.** An artifact extension that declares no
 writable claim (no `objectTypes`, or only malformed claims or claims of
@@ -1699,7 +1711,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
-| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals; the file of a display entry (artifact renderer, registry item, chat view) that is there only in other capitals, with the endings the check tries | `manifest.file-name-case` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals; the file of a display entry (artifact renderer, registry item, chat view) that is there only in other capitals, with the endings the check tries; the same for a file of the package that an import names, below the server entry | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -1708,6 +1720,17 @@ own repository runs them on itself. What each rule reads is written beside it.
 | a HITL step a skill, a workflow or a connector declares | `roles.hitl-declaration-outside-agent` |
 | a copy of a design primitive under `src/components/ui/` in an agent, a skill or a workflow | `roles.primitive-copy-in-agent-skill-or-workflow` |
 | a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
+
+Limits of `manifest.file-name-case`: of the imports it reads `import`, re-export
+and `import()` by a relative path; `require()` and the package's own name are the
+next stage. It does not name the target of a
+display's `exports` key, and it does not report a folder in other capitals
+within a package below `node_modules` of an agent. Capitals are the letters A to Z.
+For a display entry and for an import only the first file is reported that the
+check would take. A name in other capitals beside an entry or an import that has
+a file is not reported. The imports of a file without an ending, of one that the
+server entry does not import and of one below `node_modules` are not read. A target whose file has the
+name only in other capitals is refused as `manifest.artifact-ui-entry-not-exported`.
 
 A package, or an entry of `cinatra.dependencies`, that names the retired kind
 `workflow` is a warning and refuses nothing (`manifest.kind-retired`,
@@ -1726,6 +1749,22 @@ An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRang
 gets a warning that says what to write and refuses nothing
 (`manifest.sdk-abi-range-missing`, cinatra#7023).
 
+**What only the finished package shows** (cinatra#7704,
+`packages/extensions/check/src/finished-package.mjs`). These rules run when the caller says that
+the files are the finished package (`finished: true`), so at a submission. The check of a
+repository does not run them: it reads the sources, before the build.
+
+| Refused | Rule |
+|---|---|
+| a name in `dependencies` whose library is not in `node_modules` of the package | `manifest.library-not-in-package` |
+| a start file whose path, as it is written, does not end in `.mjs`, `.cjs` or `.js` | `manifest.start-file-not-built` |
+| a path that the header of a package file has no room for | `files.path-too-long` |
+
+Only `node_modules` at the root of the package counts for a library, as at an installation. With
+`cinatra.dependencyMode: "closure"` the declared libraries come from a signed plan that is made
+when the package is published. The files do not show it, so they are not judged. What a file of the
+package imports is not read.
+
 **What the manifest says alone** (cinatra#7704,
 `packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with
 functions of its own; the check says it before. The kind rules of the installation do not
@@ -1740,12 +1779,41 @@ refuses another one for a connector.
 | a `cinatra.agentDependencies` that is no map of names to ranges, names the package itself, or names a package that `cinatra.dependencies` does not have as needed | `manifest.agent-dependencies-invalid` |
 | a needed package in `cinatra.dependencies`, no peer, at a Git reference | `manifest.dependency-git-reference` |
 | in `cinatra/config.json` of a connector: an unknown key at the top, in `access` or in `access.scope`; an unknown scope; a `protected` that is not true or false | `manifest.connector-access-config-invalid` |
+| a connector whose scope the SDK fixes (`PROTECTED_CONNECTOR_SLUGS`), with another scope in `cinatra/config.json` or with that scope as a default | `manifest.connector-fixed-scope` |
+| a connector without `cinatra.serverEntry` that does not declare `cinatra.uiSurface: "bundled-react"` | `manifest.connector-start-file-missing` |
+| a connector with `cinatra.visibility`, whatever its value | `manifest.connector-visibility` |
 | the retired field `cinatra.migrations` | `manifest.migrations-retired` |
+| in a connector or a skill, a `cinatra.migrationsDir` that is no path below the package, that has a backslash, that names no folder with a shipped file, or whose folder holds a visible entry that is no migration of this package (`ext_<scope>_<name>__NNNN_<description>.mjs`, each number once) | `manifest.migrations-folder-invalid` |
 
-Not read yet: the folder that `cinatra.migrationsDir` names, a connector without a start
-file, a connector with `cinatra.visibility`, and that a connector with a fixed scope
-declares that one. The form of a version and of a range is not judged, and neither is the
+The folder for migrations is read by the paths of the files that the package ships, not by
+their content, and only the first problem is named. The names are read with one file that the
+installation and the runner use too: `migration-files.mjs`, once in `packages/migrations/src/`
+and once in `packages/extensions/check/src/`, compared by a test. A link in the folder is not
+seen: the list of the shipped files holds none.
+
+A connector without a start file runs only from the image of the application. An uploaded
+package and a repository are refused without one, also with `"bundled-react"`; the check
+lets that form pass, because it is right for such a connector.
+
+The check package names no connector whose scope is
+fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
+hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and neither is the
 form of the name of an agent or a skill.
+
+**What an installation asks of the manifest of an agent** (cinatra#7704,
+`packages/extensions/check/src/agent-manifest.mjs`). An installation refuses these with
+functions of its own; the check says it before.
+
+| What is refused | Rule |
+|---|---|
+| in `cinatra`, one of the required fields that is missing or has another form: `packageType`, `manifestVersion`, `sourceTemplateId`, `sourceVersionId`, `sourceVersionNumber`, `riskLevel`, `hasApprovalGates`, `toolAccess`, `ownerOrgId`; or one of the optional fields with another form: `type`, `uiAdapter`, `apiVersion`, `connectorDependencies` | `manifest.agent-field-invalid` |
+| `dependencies` in `package.json`, an empty map too | `manifest.agent-top-level-dependencies` |
+| a `cinatra.entrypoint` that names another file than `cinatra/oas.json` | `manifest.agent-entrypoint` |
+| the `cinatra.executionProvider` "langgraph", whose graph the package cannot bring | `manifest.agent-graph-not-in-package` |
+
+Only the first of these rules says something about a field that is not there. Another
+`cinatra.executionProvider` is not judged: which ones an installation runs is a matter of the
+instance. The members of `produces`, `consumes` and `lifecycle` are not read.
 
 **Stated limits.**
 
@@ -2679,15 +2747,17 @@ only shrink. It was empty when the check landed.
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
   another base).
 
-## An agent's confirmation rows do not repeat the approved item (cinatra#7511, first stage)
+## An agent's confirmation rows do not repeat the approved item (cinatra#7511)
 
 Core puts the approved item on the confirmation card. An agent whose run has a
 review does not show the text of that item a second time in a row of its own.
 The check `scripts/audit/card-content-row-gate.mjs` reads every pinned agent on
 every change. Findings at the pins are recorded in
 `scripts/audit/card-content-row-gate.recorded.json` (`findings`, each
-`{ item, issue }`, item `<package>: cinatra/oas.json <step> <input>`); the list
-may only shrink.
+`{ item, issue }`, item `<package>: cinatra/oas.json <step> <input>`). The ones
+that came when the check began to read two ways through steps (see below) are in
+`scripts/audit/card-content-row-gate.recorded-through-steps.json`, in the same
+form. Both lists may only shrink.
 
 - **What it reads.** The `cinatra/oas.json` of each pinned agent at its pinned
   commit, when the agent has a review (an InputMessageNode with a readable
@@ -2707,11 +2777,24 @@ may only shrink.
     and no template is parsed. An agent that changes one of them is named (see
     below); its new step is added to that file when it gives the address of the
     approved item.
-- **What is a finding.** Such a row. The agent removes it. Only an edge from the
-  read to the row proves it.
+- **Two ways through steps.** The row may also take the output of one of these
+  steps, with no other step between. Both are named in the same file and read in
+  this one form:
+  - the title (`titles`): an extract step with the listed query. Its one data edge
+    comes from a template step with the listed template, both character for
+    character. That template step has two data edges: the text of the read, and the
+    title of the item's record, by the listed query, from the step that gives the
+    address of this read;
+  - the HTML (`html`): a model step with the listed `system` and `user` texts,
+    character for character, and an empty list `toolbox_ids` in its `data`. Its one
+    data edge is the text of the read into the listed input, and the row takes the
+    listed output. A publishing step is none.
+- **What is a finding.** Such a row. The agent removes it. Only the edges from the
+  read to the row prove it.
 - **Named and not judged.** Two kinds of a text or list row are listed on the run as
   "not read in this stage" and do not fail. First, a row that `text` or `contents`
-  of any content read can reach through steps in between, one or more, of any kind:
+  of any content read can reach through steps in between, one or more, of any kind,
+  but for a text row that takes one of the two ways above:
   a template, an extract step, a model, a tool, a sub-flow, also one that takes
   something else beside the text. What such a step makes of the text is not read. A
   publishing step, a question to a person and another content read end the way: they
@@ -2741,7 +2824,7 @@ may only shrink.
   that is missing is a scanner error.
 - **Where it runs.** In the root vitest suite (`pnpm test:root`) through its test
   of record `scripts/audit/__tests__/card-content-row-gate.test.mjs`. On a pull
-  request's run the list is compared with the base through the floor base guard
+  request's run each list is compared with the base through the floor base guard
   (`GITHUB_BASE_REF`; `CARD_CONTENT_ROW_BASE` names another base).
 
 ## Every tool call during a run passes core's MCP server boundary (cinatra#6474)

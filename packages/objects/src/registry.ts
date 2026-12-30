@@ -444,12 +444,13 @@ export const matcherManifestRegistry: MatcherManifestRegistryImpl =
 // it registers, on the SAME registration pass as the matcher channel, from the
 // manifest it validated: the manifest's version, its file accepts, its matcher
 // skill ids, and the record the bridge read it from (a store record at its
-// digest, or the image's development tree). A pack can have a store surface
+// digest, or the image's development tree) and the types it marks sensitive. A pack can have a store surface
 // and a development-tree surface at once: the registry warm runs the bundled
 // scan again after the store rescan, and the store rescan runs again on an
 // install, so neither kind of record replaces the other; a reader binds each
-// install to its own kind. The runtime-discovery dispatcher's artifact reader
-// facet is its one reader (`packages/extensions/src/artifact-handler.ts`), and
+// install to its own kind. The context slots read the sensitive types
+// (`src/lib/artifacts/context-resolver.ts`). The runtime-discovery dispatcher's
+// artifact reader facet reads the rest (`packages/extensions/src/artifact-handler.ts`), and
 // it keeps only lifecycle-live, scope-visible packages: an entry is reported
 // only while a live install of its package is visible to the reader. Each
 // store rescan pass removes the store surface of every package in its scope
@@ -480,6 +481,11 @@ export interface ArtifactPackSurfaceEntry {
   fileMimeTypes: readonly string[];
   /** `manifest.skills.matchers` (empty when the pack declares none). */
   matcherSkillIds: readonly string[];
+  /** The types of `manifest.objectTypes` the pack marks `sensitivity: sensitive`,
+   *  its own and those of others. The mark stands here also when no claim of the
+   *  pack was taken, because another pack claims the type (cinatra#7743). Absent when it marks
+   *  none. */
+  sensitiveTypeIds?: readonly string[];
   /** Where the bridge read the manifest, or null when its caller named no
    *  record (such an entry never binds to an install). */
   record: ArtifactPackRecord | null;

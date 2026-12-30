@@ -1,7 +1,8 @@
 "use client";
 
 import { useNotify } from "@/context/notification-context";
-import { saveDevelopmentLoggingAction, clearDevelopmentLogEntriesAction } from "@/app/campaigns/actions";
+import { clearDevelopmentLogEntriesAction } from "@/app/campaigns/actions";
+import { saveDevelopmentLoggingAction } from "@/app/configuration/telemetry/actions";
 import { DevelopmentLoggingSettingsPanel, type DevelopmentLoggingRow } from "@/components/development-logging-settings-panel";
 
 type DevelopmentLoggingFormProps = {

@@ -49,10 +49,15 @@ export type AgentContextSlotSelectionMode = "interactive" | "autonomous";
  *      context layers under narrower refinement. */
 export type AgentContextSlotResolutionMode = "override" | "accumulate";
 
+/** One alternative of what a slot accepts: every item of a package, or the items
+ *  whose stored file has one of these forms, of one package or of any. A form
+ *  is `application/pdf`, or a family such as `image/*`. */
+export type AgentContextSlotEntry = string | { artifact?: string; mimeTypes: string[] };
+
 /** A single context-slot declaration on an agent OAS. */
 export type AgentContextSlot = {
   slotId: string;
-  acceptedArtifactExtensions: string[];
+  acceptedArtifactExtensions: AgentContextSlotEntry[];
   selectionMode: AgentContextSlotSelectionMode;
   resolutionMode: AgentContextSlotResolutionMode;
   minItems?: number;
@@ -73,15 +78,27 @@ export function readAgentContextSlotsFromOas(oas: unknown): AgentContextSlot[] {
   if (slots === undefined || slots === null) return [];
   const problem = contextSlotsProblem(slots);
   if (problem) throw new Error(problem);
-  return (slots as AgentContextSlot[]).map((s) => ({
+  return (slots as DeclaredSlot[]).map((s) => ({
     slotId: s.slotId,
-    acceptedArtifactExtensions: [...s.acceptedArtifactExtensions],
+    acceptedArtifactExtensions: s.acceptedArtifactExtensions.map(readEntry),
     selectionMode: s.selectionMode,
     resolutionMode: s.resolutionMode,
     ...(typeof s.minItems === "number" ? { minItems: s.minItems } : {}),
     ...(typeof s.maxItems === "number" ? { maxItems: s.maxItems } : {}),
     ...(typeof s.readableOnly === "boolean" ? { readableOnly: s.readableOnly } : {}),
   }));
+}
+
+type DeclaredSlot = Omit<AgentContextSlot, "acceptedArtifactExtensions"> & {
+  acceptedArtifactExtensions: Array<string | { artifact?: string; mimeTypes?: string[] }>;
+};
+
+/** An object that names only a package is that package's name. */
+function readEntry(entry: DeclaredSlot["acceptedArtifactExtensions"][number]): AgentContextSlotEntry {
+  if (typeof entry === "string") return entry;
+  const { artifact, mimeTypes } = entry;
+  if (!mimeTypes) return artifact as string;
+  return { ...(artifact === undefined ? {} : { artifact }), mimeTypes: [...mimeTypes] };
 }
 
 // ---------------------------------------------------------------------------
