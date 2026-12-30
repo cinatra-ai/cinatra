@@ -26,7 +26,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 7). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 8). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
 The recorded dependencies today: none. A new one is not recorded; it fails.
 
@@ -318,16 +318,16 @@ arguments of its calls nor its default, and a URL is followed back through a nam
 only when the name holds one value. So a chain of comparisons is not read (see the limits). A comparison of the origin of an address with the origin of the product's
 own base URL, as a guard against a connection to itself, makes that base count.
 
-Not read: a text without a leading `/`, and a comparison that a function of another file
-makes. Not read, next stage: a `Set` or a `Map` of paths; a function for a list method
-with an explicit `this` in front of its first parameter
-(`LIST.some(function (this: Kite, path) { … })`); and of the members of a table or a list
-a member as a part of a longer text, a member that is a regular expression, a name taken
-out of a member or of a table (`({ path }) => …`, `const { view } = PAGES`), a list or a member that a call gives back
-(`Object.values(PAGES)`, `LIST.filter(…).some(…)`, `RULES.find(…)?.path`), a choice
-between two members as the compared text, a getter, a method given as the function
-(`LIST.some(this.matches)`), a text that a call passes to a parameter
-(`matches(PAGES.view)`), and a member in a join (`siteUrl + PAGES.view`).
+Not read: a text without a leading `/`, and a comparison that a function of another file makes.
+Not read, a stated limit (no place on main, see "Not read, stated limits"): a `Set` or a `Map`
+of paths; a function for a list method with an explicit `this` in front of its first parameter
+(`LIST.some(function (this: Kite, path) { … })`); and of the members of a table or a list a
+member as a part of a longer text, a member that is a regular expression, a name taken out of a
+member or of a table (`({ path }) => …`, `const { view } = PAGES`), a list or a member that a
+call gives back (`Object.values(PAGES)`, `LIST.filter(…).some(…)`, `RULES.find(…)?.path`), a
+choice between two members as the compared text, a getter, a method given as the function
+(`LIST.some(this.matches)`), a text that a call passes to a parameter (`matches(PAGES.view)`),
+and a member in a join (`siteUrl + PAGES.view`).
 Not read: what a regular expression can match. An expression with
 a group, a choice, an optional or repeated part, a class or a wildcard, or made
 from a part that is not written, reports nothing, such as `/\/kites\/[^/]+$/`.
@@ -362,7 +362,18 @@ B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
 In A–C, the plain name of a `const` counts as its text if this file declares the
 `const` with a written text, or with the name of such a `const` (stage 5): `const VIEW = "/kites/view"`, then
-`siteUrl + VIEW`. A `let`, a value that is put together and an import do not count so.
+`siteUrl + VIEW`. A value that is put together and an import do not count so.
+In A–C, a plain name also counts as each text that this file gives to it (stage 8):
+
+- as the default of a parameter, such as `function open(path = "/kites/view")`, then `siteUrl + path`
+- as its start value, such as `let path = "/kites/view"`
+- by an assignment with `=`, also to two names at once
+
+The text is written there or stands under another name of the file that has one. A name that comes
+out of a list or an object taken apart is not read so (see the limits). The join is read
+once for each text, and with two names once for each pair. What it gives without these texts stays
+a finding; for a parameter, a call can pass another text. Each value counts for itself: after
+`let path = url.pathname; if (id) path = "/kites/view"`, the join `url.origin + path` is refused.
 
 A and B require the added text to start with `/`. C resolves the first argument
 against `http://core.invalid/` and keeps only same-origin results. The URL class
@@ -421,19 +432,47 @@ Stated limits of the comparisons and of an address handed on, no stages:
   (`Readonly<Kite>`) and an object behind `Object.freeze`, or behind `satisfies` with a type
   that the file does not declare, are not read.
 
-### Not read, next stage
+### Not read, stated limits
 
-- Address names from record types of another file and from columns of database tables.
-- An address that comes in from another file as a parameter.
+Next stage: in a join, the texts of a name that comes out of a list or an object taken apart, in a
+parameter, a declaration, an assignment or the head of a loop, such as
+`function open({ path = "/kites/view" })`, `const [path] = [VIEW]` or `({ path } = row)`. None of its
+values counts, also not one that the file gives it later with `=`. Counted on main at 6139cb47b7c4 and
+in the 120 extensions pinned there: no join on the address of a connected system holds such a name.
+
+No other stage of this rule is planned. These forms were counted before that was decided:
+
+- Members of a table or a list in the other forms that the section on comparisons names, such as a
+  name taken out of a member, `Object.values(PAGES)`, a getter, a `Set` or a `Map`, or a member in a
+  join. Counted on main at 22ec9d201407: the rule knows an address in 42 files, and no written path
+  there stands in such a form.
+- Address names from record types of another file and from columns of database tables. Counted on
+  main at fa25d2d47f2d: of the names that end in `Url`, `Uri` or `Endpoint` and stand in a record
+  beside a key or a connection, only `siteUrl` and `serverUrl` hold the address of a connected
+  system, and the rule knows both. With every name that ends like an address taken as one, columns
+  included, the rule finds no further path of a connected system.
+- An address that comes in from another file as a parameter. Counted on main at fa25d2d47f2d: eight
+  places hand one over, and none leads to a path that the rule does not already find.
+
+The other limits:
 
 - `new URL(address, base)` with a second argument as an address.
-- A path in a plain constant that no address is near. Three such constants on main hold
+- A path in a plain constant that is joined to no address. Two such constants on main hold
   the path of the WordPress adapter's server, `/mcp/mcp-adapter-default-server`:
-  `DEFAULT_SERVER_REST_PATH` (`src/lib/connector-instance-server-store.ts`),
+  `DEFAULT_SERVER_REST_PATH` (`src/lib/connector-instance-server-store.ts`) and
   `DEFAULT_ADAPTER_SERVER_REST_PATH`
-  (`src/lib/connector-instance-site-inventory-contract.ts`) and `WP_MCP_ADAPTER_ROUTE`
-  (`src/lib/wordpress-mcp-connection.ts`). Paths of core's own services stand in the
-  same form, so the form alone does not tell them apart.
+  (`src/lib/connector-instance-site-inventory-contract.ts`). Core compares them with a path
+  that the site names, and stores the first one in a table. No code joins the constant itself to an
+  address: the stored path comes back from the table, and the rule does not follow a value
+  through a table. Paths of core's own services stand in the same form, so the form alone
+  does not tell them apart.
+- In a join, these texts of a name, although an address of the same form is read: one that a call
+  passes, also inside an object; one beside `??` or `||`; one in a field of a class. Also one
+  that is given by `?:` or put together, one added with `+=`, and one given inside the join, such as
+  `siteUrl + (path = "/kites/view")`, and the variable of a loop. A trial that read those a call
+  passes and those beside `??`, `||` and `?:`, and in a field, found no further path on main at
+  22ec9d201407. The one call there that passes such a path (`probeWordPressInstanceMcpAdapter`)
+  passes the one that the rule finds as a default.
 - In a join, `href`, `toString()` and other URL parts such as `hostname`, also an address that is
   put together from `protocol` and `host`.
 - A choice between two values before the path, such as `url.pathname === "/" ? "" : url.pathname`.
@@ -616,7 +655,7 @@ Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
   head must always have that array, even when empty. Its
-  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (7).
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (8).
   A missing stage on the base means stage 1. When the base stage is lower,
   the guard prints one line and skips the path comparison for that run.
   At the same or a higher base stage, each new path entry fails.

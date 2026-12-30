@@ -14,7 +14,7 @@ function check(files, paths = [], endpoints = {}) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 7, [rule]: paths,
+      [`${rule}-stage`]: 8, [rule]: paths,
       "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
@@ -167,14 +167,151 @@ describe("a path held in a constant", () => {
     ["in a template", 'const VIEW = `/kites/view`; const open = () => `${siteUrl}${(VIEW)}`;'],
     ["in new URL", 'const VIEW = "/kites/view" as const; const open = () => new URL(VIEW, siteUrl);'],
     ["in parts, declared below", 'const open = () => siteUrl + KITES + "/view"; const KITES = "/kites";'],
+    ["in a let (stage 8)", 'let VIEW = "/kites/view"; const open = () => siteUrl + VIEW;'],
     ["of the inner scope", 'const VIEW = "/api/flight"; function open() { const VIEW = "/kites/view"; return siteUrl + VIEW; }'],
   ])("refuses a path %s", (_, source) => refuses(source));
 
   it.each([
     ["a served path", 'const VIEW = "/api/flight"; siteUrl + VIEW;'],
     ["another base", 'const VIEW = "/kites/view"; other + VIEW;'],
-    ["a value that can change", 'let VIEW = "/kites/view"; siteUrl + VIEW;'],
     ["an imported name", 'import { VIEW } from "./view"; siteUrl + VIEW;'],
     ["a parameter of the same name", 'const VIEW = "/kites/view"; const open = (VIEW) => siteUrl + VIEW;'],
   ])("accepts %s", (_, source) => accepts(source, IN_A_CONST));
+});
+
+describe("a path that a name has by default", () => {
+  it.each([
+    ["a parameter", 'function open(path = "/kites/view") { return siteUrl + path; }'],
+    ["a parameter with a constant", 'const VIEW = "/kites/view"; function open(path: string = VIEW) { return `${siteUrl}${path}`; }'],
+    ["a constant behind a constant", 'const VIEW = "/kites/view" as const, SHOWN = VIEW; function open(path = SHOWN) { return new URL(path, siteUrl); }'],
+    ["another name of the parameter", 'function open(path = "/kites/view") { const at = path; return siteUrl + at; }'],
+    ["a parameter of a method", 'class Kite { open(path = "/kites/view") { return siteUrl + path; } }'],
+    ["a call that passes another text", 'function open(path = "/kites/view") { return siteUrl + path; } open("/api/flight");'],
+  ])("refuses %s", (_, source) => refuses(source));
+
+  it.each([
+    ["from the start", 'function open() { let path = "/kites/view"; if (id) path = other; return siteUrl + path; }'],
+    ["later", 'function open() { let path; if (id) path = "/kites/view"; return `${siteUrl}${path}`; }'],
+    ["together with another name", 'function open() { let path, shown; path = shown = "/kites/view"; return new URL(path, siteUrl); }'],
+    ["to a parameter", 'function open(path) { path = "/kites/view"; return siteUrl + path; }'],
+    ["in a circle", 'function open() { let path = shown; var shown = path; shown = "/kites/view"; return siteUrl + path; }'],
+  ])("refuses a text that the file gives a name %s", (_, source) => refuses(source));
+
+  it("reads the address in a template that holds one name", () => {
+    refuses('function open(id) { let base = other; if (id) base = siteUrl; return `${base}` + "/kites/view"; }');
+  });
+
+  it("reads every text of every name in a join", () => {
+    const source = 'function open(place = "/kites", path = "/view") { if (id) { place = "/boats"; path = "/list"; } return siteUrl + place + path; }';
+    expectFound(check({ "src/read.ts": source }),
+      ["/kites", "/kites/view", "/kites/list", "/boats", "/boats/view", "/boats/list"].map((path) => `src/read.ts:1 open ${path}`));
+  });
+
+  it("keeps the path in front of the name as a finding of its own", () => {
+    expectFound(check({ "src/read.ts": 'function open(path = "/view") { return `${siteUrl}/kites${path}`; }' }),
+      ["src/read.ts:1 open /kites", "src/read.ts:1 open /kites/view"]);
+  });
+
+  it("refuses a default that core does not serve behind a path that it serves", () => {
+    refuses('function open(path = "/view") { return `${siteUrl}/api/flight${path}`; }', "/api/flight/view");
+  });
+
+  const DEFAULT = 'function red(path = "/kites/red") { return siteUrl + path; }';
+  it.each([
+    ["a route of core", 'function open(path = "/api/flight") { return siteUrl + path; }'],
+    ["an empty text", 'function open(path = "") { return siteUrl + path; }'],
+    ["another address", 'function open(path = "/kites/view") { return other + path; }'],
+    ["another name with the same text", 'function open(path = "/kites/view") { { const path = other; return siteUrl + path; } }'],
+    ["another name with the same text set later", 'function open() { let path; { let path; path = "/kites/view"; } return siteUrl + path; }'],
+    ["a route of core set later", 'function open() { let path = ""; if (id) path = "/api/flight"; return siteUrl + path; }'],
+    ["a text in a field of a class (limit)", 'class Kite { path = "/kites/view"; open() { return siteUrl + this.path; } }'],
+    ["a text added to a name (limit)", 'function open() { let path = ""; path += "/kites/view"; return siteUrl + path; }'],
+    ["a text that is put together (limit)", 'function open(path = "/kites" + id) { return siteUrl + path; }'],
+    ["a text given inside the join (limit)", 'function open(path) { return siteUrl + (path = "/kites/view"); }'],
+    ["a text behind ?? (limit)", 'function open(row) { const path = row.path ?? "/kites/view"; return siteUrl + path; }'],
+    ["a text that a call passes (limit)", 'function open(path) { return siteUrl + path; } open("/kites/view");'],
+  ])("accepts %s", (_, source) => accepts(source, DEFAULT));
+});
+
+// A name that comes out of a list or an object taken apart: none of its values counts in a join (next stage).
+describe("a name taken out of a list or an object (limit)", () => {
+  it.each([
+    ["by default in a parameter", 'function open({ path = "/kites/view" }) { return siteUrl + path; }'],
+    ["by default in a declaration", 'function open(row) { const { shown: path = "/kites/view" } = row; return siteUrl + path; }'],
+    ["by default in a list", 'function open(row) { const [path = "/kites/view"] = row; return siteUrl + path; }'],
+    ["by default in an assignment", 'function open(row) { let path; ({ path = "/kites/view" } = row); return siteUrl + path; }'],
+    ["by default under another name", 'function open(row) { let path; ({ shown: path = "/kites/view" } = row); return siteUrl + path; }'],
+    ["by default in an assigned list", 'function open(row) { let path; [path = "/kites/view"] = row; return siteUrl + path; }'],
+    ["by default in the head of a loop", 'function open(rows) { let path; for ({ path = "/kites/view" } of rows) send(siteUrl + path); }'],
+    ["by default inside a part", 'function open(row) { let path; ({ view: { path = "/kites/view" } } = row); return siteUrl + path; }'],
+    ["from a default object", 'function open({ path } = { path: "/kites/view" }) { return siteUrl + path; }'],
+    ["under a key that a constant holds", 'const K = "view"; const { [K]: path } = { view: "/kites/view" }; siteUrl + path;'],
+    ["behind a list with three dots", 'const routes = ["/api/flight"]; const [path] = [...routes, "/kites/view"]; siteUrl + path;'],
+    ["with the rest of a list", 'function open(row) { let path = "/kites/view"; [, ...path] = row; return siteUrl + path; }'],
+    ["with the rest of an object", 'function open(row) { let path = "/kites/view"; ({ ...path } = row); return siteUrl + path; }'],
+    ["and given a text later", 'function open(row) { let [path] = row; if (id) path = "/kites/view"; return siteUrl + path; }'],
+    ["and held by another name", 'function open({ path = "/kites/view" }) { const at = path; return siteUrl + at; }'],
+    ["and a part of a text", 'function open() { let text = "/kites/view", length; ({ length } = text); return siteUrl + length; }'],
+  ])("accepts a text %s", (_, source) => accepts(source, 'function red(path = "/kites/red") { return siteUrl + path; }'));
+
+  it("reads another name beside it", () => {
+    refuses('function open(row) { let id, path = "/kites/view"; ({ id = path } = row); return siteUrl + path; }');
+  });
+});
+
+// Every place where a file gives a plain name a value, with every kind of value. One value never decides for another.
+describe("a value of a name in a join, by its place and its kind", () => {
+  const PLACES = {
+    "a start value": (value) => ["", `let path = ${value};`],
+    "an assignment": (value) => ["", `let path; path = ${value};`],
+    "a default of a parameter": (value) => [`, path = ${value}`, ""],
+  };
+  const JOINS = {
+    a: "`${url.origin}${path}`", b: "url.origin + path", c: "new URL(path, siteUrl)",
+    d: "url.origin + `${path}`", e: "`${url.origin}${`${path}`}`",
+  };
+  const PART = "new URL(siteUrl).pathname";
+  const TEXT = '"/kites/view"';
+  const later = (value) => `if (id) path = ${value};`;
+  /** One file for each form of a join. */
+  const files = (place, value, then = "") => Object.fromEntries(Object.entries(JOINS).map(([name, join]) => {
+    const [param, setup] = PLACES[place](value);
+    return [`src/${name}.ts`, `import { SHOWN } from "./shown"; const VIEW = ${TEXT}; ` +
+      `function open(row, id${param}) { const url = new URL(siteUrl); ${setup} { ${then} send(${join}); } }`];
+  }));
+  const everyJoin = Object.keys(JOINS).map((name) => `src/${name}.ts:1 open /kites/view`);
+
+  describe.each(Object.keys(PLACES))("%s", (place) => {
+    it.each([
+      ["a written text", TEXT],
+      ["the name of a text", "VIEW"],
+      ["a part of the address, with a text set later", PART, later(TEXT)],
+      ["a part of the address, with the name of a text set later", PART, later("VIEW")],
+      ["a call, with a text set later", "read(row)", later(TEXT)],
+      ["an imported name, with a text set later", "SHOWN", later(TEXT)],
+      ["a written text, with a part of the address set later", TEXT, later(PART)],
+      ["the name of a text, with a part of the address set later", "VIEW", later(PART)],
+      ["a written text, with a call set later", TEXT, later("read(row)")],
+    ])("refuses %s", (_, value, then) => {
+      expectFound(check(files(place, value, then)), everyJoin);
+    });
+
+    it.each([
+      ["a part of the address", PART],
+      ["a part of the address, with a route of core set later", PART, later('"/api/flight"')],
+      ["a call", "read(row)"],
+      ["an imported name (limit)", "SHOWN"],
+    ])("accepts %s", (_, value, then) => {
+      expectFound(check({ ...files(place, value, then), "src/red.ts": "const red = () => siteUrl + \"/kites/red\";" }), ["src/red.ts:1 red /kites/red"]);
+    });
+  });
+
+  it("keeps the text behind a name that holds a part of the address and a path", () => {
+    const source = 'function open(id) { const url = new URL(siteUrl); let path = url.pathname; if (id) path = "/kites"; return url.origin + path + "/a2a"; }';
+    expectFound(check({ "src/read.ts": source }), ["src/read.ts:1 open /a2a", "src/read.ts:1 open /kites/a2a"]);
+  });
+
+  it("accepts a text of the name that begins the join", () => {
+    accepts('function open(id) { let base = siteUrl; if (id) base = "/kites/view"; return base + id; }', IN_A_CONST);
+  });
 });
