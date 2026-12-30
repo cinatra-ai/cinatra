@@ -52,8 +52,8 @@ export type ChatThreadAccessInputs = {
 };
 
 /**
- * Tenant-safe single-thread loader for the authenticated HTTP read path
- * (GET /api/chat/thread/[threadId]).
+ * Tenant-safe single-thread loader for the route that resumes a run's stream.
+ * The thread read itself decides on the row it reads (`assistant-thread-read.ts`).
  *
  * Fetches the payload and, only on the branch that needs it, resolves the
  * actor's membership in the team's owning org, returning the raw inputs. The
@@ -119,14 +119,14 @@ export function readChatThreadPayloadById(
  */
 export function readChatThreadOwnershipById(
   threadId: string,
-): { ownerUserId: string | null; teamId: string | null } | null {
+): { ownerUserId: string | null; teamId: string | null; orgId: string | null } | null {
   // PR2 CUTOVER (cinatra#1037 P5.6): ownership axes from the structured mirror,
   // NOT chat_threads.payload. A missing mirror row is null == "create" for the
   // write path (POST /api/assistants/threads decides overwrite authz from the
   // EXISTING row; a null result means there is nothing to overwrite yet).
   const thread = getAssistantThread(threadId);
   if (!thread) return null;
-  return { ownerUserId: thread.ownerUserId, teamId: thread.teamId };
+  return { ownerUserId: thread.ownerUserId, teamId: thread.teamId, orgId: thread.orgId };
 }
 
 /**

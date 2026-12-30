@@ -1,6 +1,7 @@
 import "server-only";
 
 import { upsertChatThreadInDatabase } from "@/lib/database";
+import { THREAD_OWNER_CHANGED } from "@/lib/project-inheritance";
 import {
   reconstructThreadPayload,
   listAssistantThreadIdsWithDurableContent,
@@ -12,6 +13,7 @@ import {
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
 import { readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
+import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import {
   getAuthSession,
   isPlatformAdmin,
@@ -40,9 +42,9 @@ import type { ProjectGrant } from "@/lib/authz/actor-context";
 // handlers and the legacy subroutes are then deletable (a later stage — they
 // stay in place, untouched, until then). The authorization primitives are the
 // SAME lib helpers the legacy routes import, so the ownership/tenant matrix is
-// byte-identical (personal → owner-or-admin; team → member-of-owning-org-or-
-// admin; legacy unowned → public; missing/denied read → 404, existence not
-// disclosed across tenants).
+// byte-identical (personal → owner; team → member-of-owning-org-or-admin;
+// legacy unowned → public; missing/denied read → 404, existence not disclosed
+// across tenants).
 // ---------------------------------------------------------------------------
 
 /**
@@ -103,6 +105,21 @@ type ThreadSummary = {
   updatedAt: string;
 };
 
+/** The upsert that replaces only the row this request was permitted for
+ *  (cinatra#7807). False: the id holds another row by now, nothing was written. */
+function saveOverTheRowAskedAbout(
+  thread: Parameters<typeof upsertChatThreadInDatabase>[0],
+  options: NonNullable<Parameters<typeof upsertChatThreadInDatabase>[1]>,
+): boolean {
+  try {
+    upsertChatThreadInDatabase(thread, options);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes(THREAD_OWNER_CHANGED)) return false;
+    throw error;
+  }
+}
+
 /** POST /api/assistants/threads — upsert (save) a chat thread.
  *
  * Ownership axes are derived from the EXISTING persisted row (never from the
@@ -124,28 +141,30 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   const isAdmin = isPlatformAdmin(session);
   const orgId = session.session?.activeOrganizationId ?? null;
 
-  // Authorization derives from the existing row, never the body — same order
-  // the read path (evaluateChatThreadAccess) uses, so a caller can never write
-  // a thread they could not read.
+  // Authorization derives from the existing row, never the body.
   const existing = readChatThreadOwnershipById(body.id);
 
   let ownerUserId: string | null;
   let teamId: string | null;
 
   if (existing) {
+    // Who may not read a thread may not save over it: the read's own rule
+    // (cinatra#7807).
+    const mayUse = evaluateChatThreadAccess({
+      ...existing,
+      actorUserId: callerId,
+      isPlatformAdmin: isAdmin,
+      isActorTeamMember:
+        !existing.ownerUserId && !!existing.teamId && isActorTeamMemberForChat(existing.teamId, callerId),
+    });
+    if (!mayUse) {
+      return Response.json({ error: "Forbidden" }, { status: 403 });
+    }
     if (existing.ownerUserId) {
-      // Personal thread — only the owner (or a platform admin) may overwrite it.
-      if (existing.ownerUserId !== callerId && !isAdmin) {
-        return Response.json({ error: "Forbidden" }, { status: 403 });
-      }
       ownerUserId = existing.ownerUserId;
       teamId = existing.teamId;
     } else if (existing.teamId) {
-      // Team-owned thread — writable by a member of the team's owning org (or a
-      // platform admin). Team ownership is preserved (never made personal).
-      if (!isAdmin && !isActorTeamMemberForChat(existing.teamId, callerId)) {
-        return Response.json({ error: "Forbidden" }, { status: 403 });
-      }
+      // Team ownership is preserved (never made personal).
       ownerUserId = null;
       teamId = existing.teamId;
     } else {
@@ -202,14 +221,17 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   // tombstone authorizes against it and would hand back its whole self-harm
   // boundary to a spoofable field. On a team or legacy-unowned thread this
   // caller is one writer among several, and the tombstone refuses itself there.
-  upsertChatThreadInDatabase(thread, {
+  // The row was asked about before the lookups above; the write compares it.
+  const saved = saveOverTheRowAskedAbout(thread, {
     orgId,
     assistantMirrorOrgId: orgId,
     actorUserId: callerId,
     // The creator's teams for the creation-time scope freeze. Read above from
     // this caller's own membership, never from the body.
     creatorTeamIds: teamIds,
+    standing: existing && { ownerUserId: existing.ownerUserId, teamId: existing.teamId, orgId: existing.orgId },
   });
+  if (!saved) return Response.json({ error: "Forbidden" }, { status: 403 });
   return Response.json({ ok: true });
 }
 
@@ -277,16 +299,10 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
  *
  * THE RESIDUALS, STATED.
  *
- *   · THE READ AND THE WRITE ARE TWO ROUND TRIPS (codex round 0, HIGH; round 1
- *     confirmed it as narrowed rather than closed). What the gap can still carry
- *     is ONE case and it is remote: the row this caller owns is DELETED and a
- *     different principal recreates the same thread id in the window between
- *     them. It cannot carry the case codex first constructed — a row appearing
- *     where there was none — because an absent row is refused rather than
- *     created, and it cannot carry an ownership change, because `owner_user_id`
- *     and the mirror's `org_id` anchor are SET-ONCE on an existing row. Closing
- *     it properly means one atomic authorize-and-write, which is a change to the
- *     SHARED upsert both surfaces use; it is not smuggled in behind a widget.
+ *   · THE WRITE COMPARES THE ROW IT REPLACES. The permission is asked about the
+ *     stored row first; the upsert itself then replaces a row only with that
+ *     owner, team and organization (`saveOverTheRowAskedAbout`, cinatra#7807). A
+ *     row deleted in between is written anew, for this caller and organization.
  *   · A TURN THAT NEVER REACHED THE SERVER LEAVES NOTHING TO KEEP (codex round
  *     1). The row is bound by the turn, so a turn that failed before it was
  *     accepted — no provider, an unreachable app, an immediate abort — has no
@@ -414,14 +430,16 @@ export async function handleSaveAssistantThreadForWidget(
   // BOTH orgs are the TOKEN's org: the pin-sync scope and the structured
   // mirror's set-once anchor. The anchor already equals this value (the check
   // above proved it), so this states the invariant rather than moving anything.
-  upsertChatThreadInDatabase(thread, {
+  const saved = saveOverTheRowAskedAbout(thread, {
     orgId: principal.orgId,
     assistantMirrorOrgId: principal.orgId,
     // The token-verified widget principal. The write already proved this thread
     // is personally owned BY that principal (the `writable` check above), so the
     // tombstone's own ownership predicate simply re-states what was authorized.
     actorUserId: principal.userId,
+    standing: { ownerUserId: principal.userId, teamId: null, orgId: principal.orgId },
   });
+  if (!saved) return Response.json({ error: "Not found" }, { status: 404 });
   return Response.json({ ok: true });
 }
 
@@ -483,7 +501,7 @@ export async function handleListAssistantThreads(): Promise<Response> {
     // Non-admin: the caller's own durable-content threads anchored to the acting
     // org (team + ownerless + cross-org rows are excluded by the store op's
     // owner+org predicate + durable-content EXISTS gate).
-    result = listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId).map((t) => ({
+    result = listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId, 200, { forOwner: true }).map((t) => ({
       id: t.id,
       title: t.title ?? "",
       createdAt: t.createdAt,
@@ -576,14 +594,11 @@ export async function handleGetAssistantThreadByIdForWidget(
   // Team-owned threads mirror with a NULL anchor by policy, so they are not
   // readable through a widget — the narrowing direction, stated rather than
   // discovered.
-  const anchored = getAssistantThread(threadId);
-  if (!anchored || anchored.orgId !== principal.orgId) {
-    return Response.json({ error: "Not found" }, { status: 404 });
-  }
   return readAssistantThreadForActor({
     threadId,
     actorUserId: principal.userId,
     isPlatformAdmin: false,
+    orgId: principal.orgId,
   });
 }
 
@@ -596,10 +611,11 @@ async function readAssistantThreadForActor(input: {
   threadId: string;
   actorUserId: string;
   isPlatformAdmin: boolean;
+  orgId?: string;
 }): Promise<Response> {
   // A denied, a missing and a pre-cutover thread (no durable content) all read
   // as null → 404, so a thread's existence is not disclosed.
-  const payload = readAssistantThreadPayloadForActor(input);
+  const payload = await readAssistantThreadPayloadForActor(input);
   if (payload === null) {
     return Response.json({ error: "Not found" }, { status: 404 });
   }

@@ -798,6 +798,43 @@ WHERE id = $1`,
  * with the org anchor resolved centrally (resolveAssistantMirrorOrgId).
  * database.ts spreads the result into the legacy upsert's transaction.
  */
+/** What the database says when the row a save would replace is another one. */
+export const THREAD_OWNER_CHANGED = "chat-owner-changed";
+
+/** The owner, team and organization of a thread row. */
+export type ThreadRowAxes = { ownerUserId: string | null; teamId: string | null; orgId: string | null };
+
+/**
+ * The upsert that replaces an existing row only while that row has the owner,
+ * team and organization the caller was permitted for (cinatra#7807). `standing`
+ * is the row as it was asked about, null when there was none: then a row that has
+ * appeared must have what this write gives a new one. The comparison is made on
+ * the locked row before anything of it is changed, so an empty owner, team or
+ * organization of another row is not filled first. A row that fails it ends the
+ * transaction, and nothing of the save is written.
+ */
+function onlyOverTheRowAskedAbout(
+  upsert: { text: string; values: unknown[] },
+  standing: ThreadRowAxes | null,
+): { text: string; values: unknown[] } {
+  const [, ownerUserId, orgId, , teamId] = upsert.values;
+  const axes = standing ?? { ownerUserId, teamId, orgId };
+  const next = upsert.values.length + 1;
+  return {
+    text: `WITH written AS (
+${upsert.text}
+WHERE assistant_threads.owner_user_id IS NOT DISTINCT FROM $${next}::text
+  AND assistant_threads.team_id IS NOT DISTINCT FROM $${next + 1}::text
+  -- an organization that was still empty may have been filled with this one since
+  AND (assistant_threads.org_id IS NOT DISTINCT FROM $${next + 2}::text
+    OR ($${next + 2}::text IS NULL AND assistant_threads.org_id IS NOT DISTINCT FROM EXCLUDED.org_id))
+RETURNING 1
+)
+SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM written) THEN '1' ELSE '${THREAD_OWNER_CHANGED}' END AS integer)`,
+    values: [...upsert.values, axes.ownerUserId, axes.teamId, axes.orgId],
+  };
+}
+
 export function buildAssistantThreadMirrorQueries(args: {
   schemaName: string;
   thread: { id: string } & Record<string, unknown>;
@@ -811,6 +848,9 @@ export function buildAssistantThreadMirrorQueries(args: {
    *  principal — NEVER a payload field. Only the tombstone reads it, and only
    *  to refuse itself on a thread this actor does not personally own. */
   actorUserId?: string | null;
+  /** Given by a caller that was permitted for the row BEFORE this write: the row
+   *  as it was then, or null when there was none. Absent: nothing is compared. */
+  standing?: ThreadRowAxes | null;
 }): Array<{ text: string; values: unknown[] }> {
   const { schemaName, thread } = args;
   // Structured pause set (PR1 EXPAND): null == payload omitted the field, so
@@ -821,30 +861,31 @@ export function buildAssistantThreadMirrorQueries(args: {
   // content. The dormant-backfill `stripTurnContent` identity-only shadow path
   // was retired with the boot backfill it existed for.
   const turns = extractAssistantTurnMirrorRowsFromThread(thread);
+  const upsert = buildAssistantThreadMirrorUpsertQuery({
+    schemaName,
+    threadId: thread.id,
+    ownerUserId: extractRawStringFieldFromThread(thread, "ownerUserId"),
+    orgId: resolveAssistantMirrorOrgId(thread, args.explicitMirrorOrgId),
+    // Same source + trimming as buildChatThreadUpsertQuery's project_id.
+    projectId: extractStringFieldFromThread(thread, "projectId"),
+    // The creator's teams, from the route's membership read. Never a payload
+    // field: a team list a request could name would be a scope the caller
+    // granted itself, frozen for the life of the conversation.
+    creatorTeamIds: args.creatorTeamIds ?? null,
+    // Team ownership axis (cinatra#1037 P5.6 PR2 team-axis extension): same
+    // trimmed source as the org-null resolution above (resolveAssistantMirrorOrgId
+    // reads payload.teamId). SET-ONCE at the SQL layer, so a write that omits
+    // teamId (a personal thread, a partial writer) never NULLs an established
+    // team thread's ownership.
+    teamId: extractStringFieldFromThread(thread, "teamId"),
+    // Durable render-state scalars (activeAssistantHandle/tagged/slackMode).
+    scalars: extractThreadScalarsFromThread(thread),
+    title: extractRawStringFieldFromThread(thread, "title"),
+    createdAt: extractTimestampFieldFromThread(thread, "createdAt"),
+    updatedAt: extractTimestampFieldFromThread(thread, "updatedAt"),
+  });
   return [
-    buildAssistantThreadMirrorUpsertQuery({
-      schemaName,
-      threadId: thread.id,
-      ownerUserId: extractRawStringFieldFromThread(thread, "ownerUserId"),
-      orgId: resolveAssistantMirrorOrgId(thread, args.explicitMirrorOrgId),
-      // Same source + trimming as buildChatThreadUpsertQuery's project_id.
-      projectId: extractStringFieldFromThread(thread, "projectId"),
-      // The creator's teams, from the route's membership read. Never a payload
-      // field: a team list a request could name would be a scope the caller
-      // granted itself, frozen for the life of the conversation.
-      creatorTeamIds: args.creatorTeamIds ?? null,
-      // Team ownership axis (cinatra#1037 P5.6 PR2 team-axis extension): same
-      // trimmed source as the org-null resolution above (resolveAssistantMirrorOrgId
-      // reads payload.teamId). SET-ONCE at the SQL layer, so a write that omits
-      // teamId (a personal thread, a partial writer) never NULLs an established
-      // team thread's ownership.
-      teamId: extractStringFieldFromThread(thread, "teamId"),
-      // Durable render-state scalars (activeAssistantHandle/tagged/slackMode).
-      scalars: extractThreadScalarsFromThread(thread),
-      title: extractRawStringFieldFromThread(thread, "title"),
-      createdAt: extractTimestampFieldFromThread(thread, "createdAt"),
-      updatedAt: extractTimestampFieldFromThread(thread, "updatedAt"),
-    }),
+    args.standing === undefined ? upsert : onlyOverTheRowAskedAbout(upsert, args.standing),
     // The thread row precedes its turn rows + pause rows (both FK → threads).
     ...buildAssistantTurnMirrorReconcileQueries({
       schemaName,

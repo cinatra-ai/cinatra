@@ -35,6 +35,18 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   listAssistantThreadIdsWithDurableContent: () => [],
   listAssistantThreadSummariesForOwnerInOrg: () => [],
 }));
+// The widget's read of one thread: the reader's rule is asked about the stored row,
+// and only after a yes is the stored answer given, as the read itself does.
+vi.mock("@/lib/assistant-thread-snapshot", () => ({
+  readAssistantThreadSnapshot: async (id: string, reader: { admits: (thread: object) => boolean }) => {
+    const row = getAssistantThread(id);
+    if (!row) return null;
+    const axes = { ownerUserId: row.ownerUserId ?? null, teamId: row.teamId ?? null, orgId: row.orgId ?? null };
+    return reader.admits({ ...axes, isActorTeamMember: false, isActorOnTeamInActiveOrg: false })
+      ? reconstructThreadPayload(id)
+      : null;
+  },
+}));
 vi.mock("@/lib/chat-thread-store", () => ({
   loadChatThreadForActorAccess: () => ({
     ownerUserId: "widget-user",
@@ -44,7 +56,6 @@ vi.mock("@/lib/chat-thread-store", () => ({
   isActorTeamMemberForChat: () => false,
   readChatThreadOwnershipById: () => null,
 }));
-vi.mock("@/lib/chat-thread-access", () => ({ evaluateChatThreadAccess: () => true }));
 vi.mock("@/lib/database", () => ({
   upsertChatThreadInDatabase: (...a: unknown[]) => upsertChatThreadInDatabase(...a),
 }));
@@ -110,6 +121,7 @@ describe("the widget thread write — what it accepts", () => {
       orgId: "org-A",
       assistantMirrorOrgId: "org-A",
       actorUserId: "widget-user",
+      standing: { ownerUserId: "widget-user", teamId: null, orgId: "org-A" },
     });
   });
 
@@ -437,15 +449,20 @@ describe("the reconstruct assembles widget-written turns", () => {
     //    the store — no fixture invented in between.
     getAssistantThread.mockReturnValue(OWN_ROW);
     await handleSaveAssistantThreadForWidget(post(TRANSCRIPT), PRINCIPAL);
-    const [written] = upsertChatThreadInDatabase.mock.calls[0];
+    const [written, options] = upsertChatThreadInDatabase.mock.calls[0];
     reconstructThreadPayload.mockReturnValue({
       id: written.id,
       title: written.title,
       messages: written.messages,
     });
 
-    // 2. The widget reads, org-walled to the anchor the write set.
-    getAssistantThread.mockReturnValue({ id: "t-widget", orgId: "org-A" });
+    // 2. The widget reads, org-walled to the anchor the write set: the stored
+    //    row is what the writer handed the store.
+    getAssistantThread.mockReturnValue({
+      id: written.id,
+      ownerUserId: written.ownerUserId,
+      orgId: options.assistantMirrorOrgId,
+    });
     const res = await handleGetAssistantThreadByIdForWidget("t-widget", PRINCIPAL);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
@@ -515,7 +532,8 @@ describe("the reconstruct assembles widget-written turns", () => {
     const { handleGetAssistantThreadByIdForWidget } = await import(
       "@/lib/assistant-thread-http"
     );
-    getAssistantThread.mockReturnValue({ id: "t-widget", orgId: "org-A" });
+    // The caller's own row, so the missing content alone gives the 404.
+    getAssistantThread.mockReturnValue(OWN_ROW);
     reconstructThreadPayload.mockReturnValue(null);
     expect((await handleGetAssistantThreadByIdForWidget("t-widget", PRINCIPAL)).status).toBe(404);
   });

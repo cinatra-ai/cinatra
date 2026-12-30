@@ -13,6 +13,7 @@ import {
   buildUpsertSkillPackageQuery,
   buildWriteMetadataQuery,
 } from "@/lib/drizzle-store";
+import type { readAssistantThreadSnapshot } from "@/lib/assistant-thread-snapshot";
 import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
 // S6 un-fencing (cinatra#2093): global-default eligibility DERIVES from the ABI
 // v2 `defaultCapable` flag. Read from the SDK LEAF (not the agents policy leaf)
@@ -1077,6 +1078,9 @@ export function readChatThreadsFromDatabase(): Array<Record<string, unknown>> {
  * the ONE place that authorizes that intersection for the classifier
  * intake.
  *
+ * The rule is asked about the row whose messages are returned, in one snapshot
+ * (`readAssistantThreadSnapshot`, cinatra#7807).
+ *
  * Returns the stripped last-N messages on success, or `null` for any
  * deny case (best-effort intake — caller upgrades the upload silently
  * when null is returned; never a 4xx on the upload).
@@ -1092,91 +1096,28 @@ export function readChatThreadsFromDatabase(): Array<Record<string, unknown>> {
  * Server-only — never exposed to the client; the import-boundary test
  * pins the module's caller surface.
  */
-export function readChatThreadForClassifier(input: {
+export async function readChatThreadForClassifier(input: {
   threadId: string;
   actorUserId: string;
   activeOrgId: string;
-}): { threadId: string; messages: Array<{ role: "user" | "assistant"; content: string }> } | null {
-  ensurePostgresSchema();
-  const schema = postgresSchema.replaceAll('"', '""');
-  // SINGLE-SNAPSHOT authz read (cinatra#1037 P5.6 PR2 CUTOVER, codex hardening):
-  // the ownership axes, the org anchor, AND the team-membership decision are
-  // resolved in ONE statement against the AUTHORITATIVE structured mirror
-  // (assistant_threads) so they cannot straddle two concurrent revisions (a
-  // tenant-sensitive TOCTOU between "read ownership" and "check membership").
-  // The team-membership EXISTS keys on the mirror's OWN team_id column, evaluated
-  // on the same snapshot as the ownership fields. chat_threads is NO LONGER read:
-  // the messages are reconstructed from the durable assistant_turns.content below
-  // (a message-only TOCTOU is harmless — messages are not an authz input).
-  const [threadRes] = runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT
-                 at.owner_user_id AS owner_user_id,
-                 at.team_id       AS team_id,
-                 at.org_id        AS mirror_org_id,
-                 EXISTS (
-                   SELECT 1
-                   FROM public."team" t
-                   JOIN public."teamMember" tm ON tm."teamId" = t.id
-                   WHERE t.id = at.team_id
-                     AND tm."userId" = $2
-                     AND t."organizationId" = $3
-                 ) AS team_member_ok
-               FROM "${schema}"."assistant_threads" at
-               WHERE at.id = $1
-               LIMIT 1`,
-        values: [input.threadId, input.actorUserId, input.activeOrgId],
-      },
-    ],
+  /** Handed in by the caller: the store stays out of this module's graph, which every page reaches. */
+  readSnapshot: typeof readAssistantThreadSnapshot;
+}): Promise<{ threadId: string; messages: Array<{ role: "user" | "assistant"; content: string }> } | null> {
+  const thread = await input.readSnapshot(input.threadId, {
+    actorUserId: input.actorUserId,
+    activeOrgId: input.activeOrgId,
+    admits: (row) =>
+      // A global row without owner and team is never captured.
+      Boolean(row.ownerUserId || row.teamId) &&
+      // A personal chat: its owner's, and anchored in the active organization.
+      (!row.ownerUserId || (row.ownerUserId === input.actorUserId && row.orgId === input.activeOrgId)) &&
+      // A chat that names a team: the actor is on that team, in the active organization.
+      (!row.teamId || row.isActorOnTeamInActiveOrg),
   });
-  const row = threadRes?.rows?.[0] as
-    | {
-        owner_user_id?: string | null;
-        team_id?: string | null;
-        mirror_org_id?: string | null;
-        team_member_ok?: boolean;
-      }
-    | undefined;
-  if (!row) return null; // no structured row → thread absent → refuse capture.
-  const ownerUserId =
-    typeof row.owner_user_id === "string" ? row.owner_user_id : undefined;
-  const teamId = typeof row.team_id === "string" ? row.team_id : undefined;
-
-  // 1) Legacy global row — refuse classifier capture.
-  if (!ownerUserId && !teamId) return null;
-
-  // 2) Owner (personal) path — must match actorUserId AND be an ACTIVE-ORG
-  //    thread. The org predicate (codex hardening) prevents an Org-A chat from
-  //    influencing an Org-B upload: the mirror's org anchor MUST equal the
-  //    caller's activeOrgId. Fail-closed — a personal thread whose mirror org is
-  //    NULL / mismatched is refused (best-effort intake; null just skips capture).
-  if (ownerUserId) {
-    if (ownerUserId !== input.actorUserId) return null;
-    if ((row.mirror_org_id ?? null) !== input.activeOrgId) return null;
-  }
-
-  // 3) Team path — actor must be a member of the team AND the team must belong
-  //    to activeOrgId (the EXISTS above enforces both, on the same snapshot).
-  if (teamId && !row.team_member_ok) return null;
-
-  // 5) Authorized — strip the messages payload to {role, content}, cap
-  //    last-3, content cap 1000 (matches the leaf module's defaults).
-  //    Importing the leaf via dynamic require keeps this server-only
-  //    file out of `@cinatra-ai/objects`'s import-time graph (which
-  //    would pull in heavy mcp/registries surface). The dynamic require
-  //    is the same pattern used for `artifact-refs-store` above.
-  // Reconstruct the messages from the durable structured turns (NOT
-  // chat_threads.payload). Lazy require matches this module's cross-store
-  // convention (project-inheritance / artifact-refs-store) and keeps the
-  // sync-leaf assistant-thread-store out of the import-time graph.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const threadStore = require("@/lib/assistant-thread-store") as typeof import("@/lib/assistant-thread-store");
-  const reconstructed = threadStore.reconstructThreadPayload(input.threadId);
-  const rawMessages = Array.isArray(reconstructed?.messages) ? reconstructed.messages : [];
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const leaf = require("@cinatra-ai/objects/classifier-signals") as typeof import("@cinatra-ai/objects/classifier-signals");
+  if (!thread) return null;
+  const rawMessages = Array.isArray(thread.messages) ? thread.messages : [];
+  // The stripper keeps {role, content}, the last 3, content cap 1000.
+  const leaf = await import("@cinatra-ai/objects/classifier-signals");
   const stripped = leaf.stripChatMessagesForClassifier(
     rawMessages as Array<Record<string, unknown>>,
   );
@@ -1191,6 +1132,7 @@ export function upsertChatThreadInDatabase(
     // P2b). Distinct from `orgId` and NEVER falling back to it — option PRESENCE
     // distinguishes explicit null from "unspecified"; set-once SQL keeps it.
     assistantMirrorOrgId?: string | null;
+    standing?: { ownerUserId: string | null; teamId: string | null; orgId: string | null } | null; // the row the caller was permitted for; the write compares it (cinatra#7807)
     actorUserId?: string | null; creatorTeamIds?: readonly string[] | null; // TRANSPORT-VERIFIED acting writer, never a payload field — read by ONE statement: the self-harm-only truncation tombstone (src/lib/assistant-turn-supersede.ts). Null authorizes none. cinatra#2815 S3: creatorTeamIds is the team membership the calling route resolved for this person under this thread's organization; it reaches the mirror's creation-time scope freeze and nothing else, and it rides this line because this module is at its file-size ceiling.
   },
 ) {
@@ -1247,6 +1189,7 @@ export function upsertChatThreadInDatabase(
             ? (options.assistantMirrorOrgId ?? null)
             : null,
         actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null,
+        standing: options?.standing,
       }),
     ],
   });

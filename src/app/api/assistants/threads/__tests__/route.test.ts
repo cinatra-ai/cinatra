@@ -44,8 +44,8 @@ vi.mock("@/lib/database", () => ({
 // stubbed alongside the legacy read.
 vi.mock("@/lib/assistant-thread-store", () => ({
   listAssistantThreadIdsWithDurableContent: () => listAssistantThreadIdsWithDurableContent(),
-  listAssistantThreadSummariesForOwnerInOrg: (o: string, u: string) =>
-    listAssistantThreadSummariesForOwnerInOrg(o, u),
+  listAssistantThreadSummariesForOwnerInOrg: (...a: unknown[]) =>
+    listAssistantThreadSummariesForOwnerInOrg(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
   reconstructThreadPayload: (...a: unknown[]) => reconstructThreadPayload(...a),
 }));
@@ -53,9 +53,6 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
   loadChatThreadForActorAccess: (i: unknown) => loadChatThreadForActorAccess(i),
-}));
-vi.mock("@/lib/chat-thread-access", () => ({
-  evaluateChatThreadAccess: () => true,
 }));
 
 import { GET, POST } from "../route";
@@ -151,13 +148,23 @@ describe("POST /api/assistants/threads (save)", () => {
     expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
   });
 
-  it("lets a platform admin save another user's thread (owner preserved)", async () => {
+  it("403s a platform admin on another user's personal thread (no write)", async () => {
     getAuthSession.mockResolvedValue(sessionFor("admin-1", "org-1"));
     isPlatformAdmin.mockReturnValue(true);
     readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-other", teamId: null });
     const res = await POST(saveReq({ id: "t1", title: "edit" }));
-    expect(res.status).toBe(200);
-    expect(persistedThread().ownerUserId).toBe("user-other");
+    expect(res.status).toBe(403);
+    expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
+  });
+
+  it("403s when another person's thread took the id before the write", async () => {
+    getAuthSession.mockResolvedValue(sessionFor("user-self", "org-1"));
+    readChatThreadOwnershipById.mockReturnValue(null);
+    upsertChatThreadInDatabase.mockImplementationOnce(() => {
+      throw new Error('invalid input syntax for type integer: "chat-owner-changed"');
+    });
+    const res = await POST(saveReq({ id: "t1", title: "x" }));
+    expect(res.status).toBe(403);
   });
 
   it("passes the auth-derived org as both pin-sync and assistant-mirror anchor", async () => {
@@ -177,6 +184,7 @@ describe("POST /api/assistants/threads (save)", () => {
         assistantMirrorOrgId: "org-9",
         actorUserId: "user-self",
         creatorTeamIds: [],
+        standing: null,
       },
     );
   });
@@ -209,7 +217,7 @@ describe("GET /api/assistants/threads (list) — #134 org-scoped listing contrac
     expect(res.status).toBe(200);
     const list = (await res.json()) as Array<{ id: string }>;
     expect(list.map((t) => t.id)).toEqual(["mine-old"]);
-    expect(listAssistantThreadSummariesForOwnerInOrg).toHaveBeenCalledWith("org-1", "user-self");
+    expect(listAssistantThreadSummariesForOwnerInOrg).toHaveBeenCalledWith("org-1", "user-self", 200, { forOwner: true });
   });
 
   it("a platform admin bypasses org scope and sees ownerless legacy rows (quarantine visibility), newest first", async () => {
