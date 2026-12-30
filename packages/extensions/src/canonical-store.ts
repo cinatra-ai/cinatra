@@ -678,7 +678,12 @@ export async function _internalUpdateInstalledExtensionSource(
   version?: string,
   // `keepHeldVersion`: the identity is unique with its version, so a platform row
   // keeps its own when another record of its identity holds `version`.
-  { liveOnly = false, keepHeldVersion = false }: { liveOnly?: boolean; keepHeldVersion?: boolean } = {},
+  // `onVersionHeld` is told which record holds `version` when the row kept its own.
+  {
+    liveOnly = false,
+    keepHeldVersion = false,
+    onVersionHeld,
+  }: { liveOnly?: boolean; keepHeldVersion?: boolean; onVersionHeld?: (holderId: string) => void } = {},
 ): Promise<InstalledExtension> {
   const db = await getDb();
   const row = installedExtensionTable;
@@ -698,7 +703,20 @@ export async function _internalUpdateInstalledExtensionSource(
     if (!result[0]) {
       throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for source update`);
     }
-    return hydrateSingleRow(tx, result[0]);
+    const written = result[0];
+    if (version && keepHeldVersion && onVersionHeld && written.version !== version) {
+      const [holder] = await tx
+        .select({ id: row.id })
+        .from(row)
+        .where(
+          sql`${row.id} <> ${written.id} AND ${row.version} = ${version} AND ${row.organizationId} IS NULL
+            AND ${row.ownerLevel} = ${written.ownerLevel} AND ${row.ownerId} = ${written.ownerId}
+            AND ${row.packageName} = ${written.packageName}`,
+        )
+        .limit(1);
+      if (holder) onVersionHeld(holder.id);
+    }
+    return hydrateSingleRow(tx, written);
   });
 }
 

@@ -897,6 +897,8 @@ export async function sourceSwitchExtension(
     version?: string;
     /** Keep the row's own version when another record of its identity holds `version`. */
     keepHeldVersion?: boolean;
+    /** Told by the write which record holds `version` when the row kept its own. */
+    onVersionHeld?: (holderId: string) => void;
     /** Refuse a row that is archived by the time of the write. */
     liveOnly?: boolean;
   },
@@ -1022,6 +1024,7 @@ export async function sourceSwitchExtension(
   const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version, {
     liveOnly: opts.liveOnly,
     keepHeldVersion: opts.keepHeldVersion,
+    onVersionHeld: opts.onVersionHeld,
   });
   return updated;
 }

@@ -377,16 +377,10 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     reason: "static-bundle anchor seed (bundled serverEntry or required-in-prod package)",
   };
 
-  const sayVersionHeld = (
-    rec: NormalizedExtensionRecord,
-    written: InstalledExtension | undefined,
-    rows: InstalledExtension[],
-  ): void => {
-    if (!rec.version || !written?.version || written.version === rec.version) return;
-    const holder = rows.find((r) => r.ownerLevel === written.ownerLevel && r.id !== written.id && r.version === rec.version);
+  const sayVersionHeld = (rec: NormalizedExtensionRecord, kept: InstalledExtension, holderId: string): void => {
     console.error(
-      `[static-bundle-lifecycle] the record ${written.id} of ${rec.packageName} keeps version ${written.version}: ` +
-        `record ${holder?.id} already holds ${rec.version}`,
+      `[static-bundle-lifecycle] the record ${kept.id} of ${rec.packageName} keeps version ${kept.version}: ` +
+        `record ${holderId} already holds ${rec.version}`,
     );
   };
 
@@ -406,7 +400,6 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       const anchored = rows.find((r) => isStaticBundleAnchorSource(r.source));
       if (anchored) {
         if (anchored.status !== "active" && anchored.status !== "locked") continue;
-        liveAnchored.add(rec.packageName);
         const src = anchored.source;
         if (!isStaticBundleAnchorSource(src)) continue; // unreachable; narrows the type
         // Keep the cached access declaration current on every live anchor
@@ -416,12 +409,15 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         const versionDrift = src.version !== version;
         // The row's own version, which the dependency lookup reads, can be behind its source.
         // A version another platform record holds stays where it is, so it is no change to write.
-        const rowVersionDrift = rec.version !== undefined && anchored.version !== rec.version &&
-          !rows.some((r) => r.ownerLevel === anchored.ownerLevel && r.id !== anchored.id && r.version === rec.version);
+        const holder = rows.find(
+          (r) => r.ownerLevel === anchored.ownerLevel && r.id !== anchored.id && r.version === rec.version,
+        );
+        const rowVersionDrift = rec.version !== undefined && anchored.version !== rec.version && !holder;
         const digestDrift = digest !== undefined && src.digest !== digest;
         if (!versionDrift && !rowVersionDrift && !digestDrift) {
+          liveAnchored.add(rec.packageName);
           // A version that another record holds is said at every start, also with nothing to write.
-          sayVersionHeld(rec, anchored, rows);
+          if (holder && anchored.version !== rec.version) sayVersionHeld(rec, anchored, holder.id);
           continue;
         }
         // On a version bump with no (matching) recorded digest, the stale
@@ -434,6 +430,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // through to the outer catch: its anchored-row re-read would misread
         // "anchor exists" as a benign insert race and swallow the failure.
         try {
+          let heldBy: string | undefined;
           const written = await sourceSwitchExtension(
             anchored.id,
             staticBundleAnchorSource(rec.packageName, version, nextDigest),
@@ -442,11 +439,17 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
               reason: "static-bundle anchor refresh (image version/digest changed)",
               ...(rec.version ? { version: rec.version } : {}),
               keepHeldVersion: true,
+              onVersionHeld: (id) => {
+                heldBy = id;
+              },
               liveOnly: true,
             },
           );
+          // Only a refresh that was written establishes the package as live: a refused one
+          // may be refused because the record was archived since the read.
+          liveAnchored.add(rec.packageName);
           result.refreshed.push(rec.packageName);
-          sayVersionHeld(rec, written, rows);
+          if (heldBy) sayVersionHeld(rec, written, heldBy);
         } catch (err) {
           result.refreshFailed.push(rec.packageName);
           console.error(
@@ -474,20 +477,24 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       const platformRow = candidates.find((r) => r.isDefault) ?? candidates[0];
       if (platformRow) {
         const live = platformRow.status === "active" || platformRow.status === "locked";
+        let heldBy: string | undefined;
         const written = await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,
           liveOnly: live,
           keepHeldVersion: true,
+          onVersionHeld: (id) => {
+            heldBy = id;
+          },
           reason: "static-bundle anchor adoption (existing platform row)",
           ...(live && rec.version ? { version: rec.version } : {}),
         });
-        await ensureDeclarationCached(rec, platformRow.id, platformRow.accessDeclaration);
-        await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);
-        if (live) {
-          liveAnchored.add(rec.packageName);
-          sayVersionHeld(rec, written, rows);
-        }
-        (live ? result.seededLive : result.seededArchived).push(rec.packageName);
+        // From here on the written row decides, not the reading before it.
+        await ensureDeclarationCached(rec, written.id, written.accessDeclaration);
+        await ensureConnectionDeclarationStamped(rec, written.id, written.connectorConnectionDeclaration);
+        const writtenLive = written.status === "active" || written.status === "locked";
+        if (writtenLive) liveAnchored.add(rec.packageName);
+        if (heldBy) sayVersionHeld(rec, written, heldBy);
+        (writtenLive ? result.seededLive : result.seededArchived).push(rec.packageName);
         continue;
       }
 

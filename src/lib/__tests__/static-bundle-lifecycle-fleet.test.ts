@@ -413,4 +413,19 @@ describe("the boot seed set follows the image's fleet", () => {
     expect(ensureBundledAgentTemplateRecord).not.toHaveBeenCalled();
     expect(result.seededAgentTemplates).toEqual([]);
   });
+
+  it("an agent whose refresh was refused is given no template row", async () => {
+    // Live at the read, archived by the time of the write, so the write refuses it.
+    readBundledFleet.mockReturnValue("dev");
+    readInstalledExtensionsByPackageName.mockImplementation(async (pkg: string) =>
+      pkg === FLEET_AGENT
+        ? [row({ id: "iext_agent", packageName: FLEET_AGENT, kind: "agent", status: "active", source: staticBundleAnchorSource(FLEET_AGENT, "0.0.1") })]
+        : [],
+    );
+    sourceSwitchExtension.mockRejectedValue(new Error("not found or not live for source update"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await runSeeder();
+    expect(result.refreshFailed).toEqual([FLEET_AGENT]);
+    expect(ensureBundledAgentTemplateRecord).not.toHaveBeenCalled();
+  });
 });

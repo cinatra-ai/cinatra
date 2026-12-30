@@ -227,6 +227,8 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
 
   it("pre-existing ARCHIVED platform non-anchor row → adopted with status PRESERVED (no resurrection)", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("archived")]);
+    // The written record says what it is now.
+    sourceSwitchExtension.mockResolvedValue(platformNonAnchorRow("archived"));
     const result = await runSeeder();
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(sourceSwitchExtension).toHaveBeenCalledTimes(1); // status-preserving provenance switch
@@ -278,6 +280,7 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
       },
     });
     readInstalledExtensionsByPackageName.mockResolvedValue([legacyTombstone]);
+    sourceSwitchExtension.mockResolvedValue(legacyTombstone);
     const result = await runSeeder();
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(sourceSwitchExtension).toHaveBeenCalledTimes(1);

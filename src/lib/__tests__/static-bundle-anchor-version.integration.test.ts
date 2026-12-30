@@ -268,16 +268,42 @@ suite("built-in install records at start", () => {
       );
       return waiter;
     };
+    try {
     const holder = (await other.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
     const archiving = archive(id);
     const archiver = await waiterOn(holder);
     const run = start();
     await waiterOn(archiver);
     await other.query("COMMIT");
-    await other.end();
     await archiving;
     expect((await run).refreshFailed).toEqual(["@edge-test/leaving-late"]);
     expect((await sourceOf(id)).version).toBe("1.0.0");
     expect(await row(id)).toEqual(["1.0.0", OLD]);
+    } finally {
+      // Releases the row lock also when a step above fails.
+      await other.end();
+    }
+  });
+
+  it("names the holder that the write found when it appeared after the start's read", async () => {
+    const anchor = await installed("@edge-test/late-holder", { id: "iext_late_anchor" });
+    image.records.push(inImage("@edge-test/late-holder"));
+    image.afterRead = {
+      packageName: "@edge-test/late-holder",
+      run: () =>
+        installed("@edge-test/late-holder", {
+          id: "iext_late_sibling",
+          version: "2.0.0",
+          fromRegistry: true,
+          isDefault: false,
+        }),
+    };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await start();
+    const lines = logged.mock.calls.map((call) => String(call[0]));
+    logged.mockRestore();
+    expect(result.refreshFailed).toEqual([]);
+    expect(await row(anchor)).toEqual(["1.0.0", OLD]);
+    expect(lines.filter((line) => line.includes(anchor) && line.includes("iext_late_sibling"))).toHaveLength(1);
   });
 });
