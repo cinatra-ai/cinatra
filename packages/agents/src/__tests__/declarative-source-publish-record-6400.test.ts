@@ -373,9 +373,13 @@ describe("cinatra#6400: a package published by the source tools to the own regis
 });
 
 // The real publisher runs here, so the files are searched as they are before a real publish.
-// red-first-pin: artifact_source_publish refuses a key beside a placeholder in
-// red-first-pin: skill_source_publish refuses a key beside a placeholder in
-// red-first-pin: a package with placeholders alone is published
+// red-first-pin: artifact_source_publish refuses a key beside a placeholder in package.json
+// red-first-pin: artifact_source_publish refuses a key beside a placeholder in docs/notes.md
+// red-first-pin: skill_source_publish refuses a key beside a placeholder in package.json
+// red-first-pin: skill_source_publish refuses a key beside a placeholder in docs/notes.md
+// red-first-pin: skill_source_publish refuses a key beside a placeholder in skills/lantern-keys-skill/SKILL.md
+// red-first-pin: artifact: a package with placeholders alone is published
+// red-first-pin: skill: a package with placeholders alone is published
 describe("cinatra#8339: the source tools publish no package with a key in one of its files", () => {
   /** Write a package with the tool, put `text` into one of its files on disk, publish it with the tool. */
   async function publishWith(kind: "artifact" | "skill", file: string, text: string) {
@@ -515,7 +519,10 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
 });
 
 // The real template publisher runs here, so the files are searched as they are before a real publish.
-// red-first-expect: agent_registry_publish refuses a key in
+// red-first-expect: agent_registry_publish refuses a key in the instructions and names only its places
+// red-first-expect: agent_registry_publish refuses a key in the description and names only its places
+// red-first-expect: agent_registry_publish refuses a key in the release note and names only its places
+// red-first-expect: agent_registry_publish refuses a key in the instructions, the description and the release note and names only its places
 // red-first-expect: agent_registry_publish: a flow with a key in a step is not published
 // red-first-pin: agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden
 // red-first-pin: agent_registry_publish: an agent with placeholders alone is published
