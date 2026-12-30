@@ -70,7 +70,7 @@ workspace packages.
 
 Both stand only under `recorded`, and a further place of the same name in a file is `#2`.
 
-- **A type for tasks**: an `interface`, a `type` or a `class` with a name of its own, at any place in a
+- **A type for tasks**: an `interface`, a `type` or a `class`, or a type without a name, at any place in a
   `.ts`, `.tsx` or `.d.ts` file, that has one of `TASK_NAMES` together with one of `TASK_FIELDS`, spelled
   as for a table. TypeScript says which members it has, those it takes from another type or from another file of
   core among them, with the options of the product's `tsconfig.json`. Of a type that is one of several (`A | B`),
@@ -81,7 +81,14 @@ Both stand only under `recorded`, and a further place of the same name in a file
   members, and a type that takes one in (`Page<Task>`) by the members it then has. A member counts when its own type does not
   depend on a type parameter: `title: string` does, `title: X`, `title: keyof X` and `title: X[]` do not.
   Only what is written down as a type is read. Not read is one that takes in a part from an outside package or the type of a
-  value (`typeof x`), and one that is itself made of a type parameter (`X & { ... }`), see "Next stage". The failure names a type as `type <name>`. It cannot be put on the list, so nothing is compared with the base branch.
+  value (`typeof x`), and one that is itself made of a type parameter (`X & { ... }`), see "Next stage".
+  A type without a name is one written in braces (`tasks: { title: string; dueDate: string }[]`) or put together with `&`,
+  at a parameter, a result, a variable, a member or as what is given to another type (`useState<{ ... }[]>`), a mapped type
+  there, and a class without a name. Of an `A & B` that is read, and of a condition that is decided, the whole counts and not its parts; beside a part that is not
+  read, braces that hold a title and a planning field count by themselves
+  (`React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }`), and so do those in a condition that names a type
+  parameter (`X extends true ? { title: string; dueDate: string } : { error: string }`). One that stands inside a type for tasks is not
+  counted again. The failure names a type as `type <name>`, or as `type without a name in line <n>`. It cannot be put on the list, so nothing is compared with the base branch.
 
 A table or a type with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
 If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
@@ -173,6 +180,8 @@ Each row is one test with the same number.
 | 41 | a member taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one / the same one with a written key last | passes / fails |
 | 42 | a title or a planning field whose own type depends on a type parameter / the same one written down | passes / fails |
 | 43 | a type that is itself made of a type parameter / the same one with that part written down | passes / fails |
+| 44 | a type for tasks without a name, at each place where a type can stand, and a class without a name | fails |
+| 45 | other types without a name; one that has neither braces nor `&`, and one that has a title or a planning field only from a part that is not read | passes |
 
 ## Next stage
 
@@ -186,9 +195,9 @@ Each row is one test with the same number.
   not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
 - In SQL text a literal between dollar signs is read like the body of a `DO` block, so a statement in such a
   literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
-- A type that takes in a part from an outside package is not read as one for tasks, whatever core writes beside that part:
-  `React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }`. The check does not read those packages, so
-  it does not know what such a type holds. A `.mjs` file of core is not read either and counts the same.
+- A type that takes in a part from an outside package is not read as one for tasks, also when core writes both beside that part:
+  `interface Row extends React.HTMLAttributes<HTMLElement> { title: string; dueDate: string }`. The check does not read those packages, so
+  it does not know what such a type holds. Only braces that hold both by themselves are read there. A `.mjs` file of core is not read either and counts the same.
   So a title or a planning field that only the outside part has is not seen either; no test shows that case.
 - A type that takes in the type of a value is not read either, whatever the value is made of: `typeof task`,
   `ReturnType<typeof makeTask>`, `Awaited<ReturnType<typeof loadTask>>`, `(typeof TASKS)[number]`,
@@ -198,11 +207,12 @@ Each row is one test with the same number.
   (`Box<Task>["data"]`) or taken out of it (`X["row"]`), `infer`, a call signature with it
   (`{ title: string; dueDate: string; (x: X): void }`), the result of a function type that takes it or gives back just it
   (`type Fn<X> = (row: X) => Task`, `ReturnType<Fn<string>>`), and a condition that names it
-  (`X extends true ? { title: string; dueDate: string } : { error: string }`).
+  (`X extends true ? Task : { error: string }`). Only braces in it that hold both by themselves are read.
 - A title or a planning field whose own type depends on a type parameter does not count, also when it holds a value
   whatever is given (`assignees: X[]`), or when the parameter is only given to a type that makes nothing of it
   (`assignees: Ref<X>[]`). The type parameters of a function around the type count the same way; inside the parts of the field
-  (`dueDate: Due[]`) a name that such a function declares is taken as it stands.
+  (`dueDate: Due[]`) a name that such a function declares is taken as it stands, and
+  so is an interface or a class it declares (`dueDate: Due`).
 - TypeScript's own types (`Partial`, `Pick`, `Promise`, a list) are read with what they are given. Of a `Record` only the
   keys count; what it holds stands in its members. When a member is taken out by its written name, a `Record` or a mapped
   type whose keys cannot be that name says nothing about it: other names, `never`, `number`, `${string}-id`
@@ -224,11 +234,12 @@ Each row is one test with the same number.
   counts, not what it holds; a class with such a key, and one such key after another,
   are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a computed key
   last (`Rows["row"][keyof Row]`).
-- When this was built, 515 of the 6773 declarations in core were not read for one of these reasons, 33 of them only
+- When this was built, 515 of the 6780 declarations in core were not read for one of these reasons, 33 of them only
   because they are made of a type parameter.
-- A type without a name of its own is not read as one for tasks: one written at a parameter, a variable or a
-  member (`tasks: { title: string; dueDate: string }[]`), and a class expression. Neither is a member with a `#`
-  before its name.
+- A type without a name that has neither braces nor `&` is not read: `Record<"title" | "dueDate", string>` or
+  `Omit<Props["task"], "id">` at a parameter. Neither is the type TypeScript finds for a value (`const task = { title, dueDate }`),
+  nor a member with a `#` before its name.
+- Braces that are given to a type of TypeScript's own count as they stand: `Omit<{ title: string; dueDate: string }, "dueDate">` fails.
 - A table for tasks with none of the planning fields, for example only an id, a title and a status, is not
   seen. Neither is a function for tasks under a name of its own, such as `createProjectTask`, when it uses
   no contract of the SDK.

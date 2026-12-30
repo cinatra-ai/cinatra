@@ -919,10 +919,12 @@ const errorsIn = (files) => {
     .map((d) => `${d.file.fileName.slice(root.length)}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
 };
 /** The types for tasks the check finds in these files. */
-const typesIn = (files) => {
+const allTypesIn = (files) => {
   expect(errorsIn(files)).toEqual([]);
   return gate.scan(tree(files)).taskTypes?.sort();
 };
+/** Those with a name. The ones without a name are read in the tests 44 and 45. */
+const typesIn = (files) => allTypesIn(files).filter((found) => !found.includes(" type without a name "));
 /** Each source in a file of its own, `src/lib/form-<n>.ts`, beside a file with types and values to take from. */
 const PARTS = `import * as React from "react";
 export type Due = { dueDate: string };
@@ -1332,4 +1334,79 @@ it("41 a member taken out with one computed key after another, out of what a `Re
   const both = "src/lib/parts.ts type Both";
   expect(typesIn(inFiles(forms.map(([computed]) => computed)))).toEqual([both]);
   expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
+}, 120_000);
+
+it("44 a type for tasks without a name of its own fails, at each place, once", () => {
+  const forms = [
+    "export type Props = { id: string; tasks: { title: string; dueDate: string }[] };",
+    "export interface Props { task?: { title: string; dueDate: string } | null }",
+    "export function List({ tasks }: { tasks: { title: string; dueDate: string }[] }) { return tasks.length; }",
+    "export const save = async (task: { title: string; dueDate: string }) => task.title;",
+    "export async function load(): Promise<{ name: string; assignee: string }[]> { return []; }",
+    "export const tasks: { title: string; due_date?: string }[] = [];",
+    "export const read = (row: unknown) => (row as { title: string; dueDate: string }).title;",
+    "declare function useState<S>(first: S): [S, (next: S) => void]; export function View() { return useState<{ title: string; dueDate: string }[]>([]); }",
+    "export const byId = new Map<string, { title: string; dueDate: string }>();",
+    "export class Store { private rows: { title: string; dueDate: string }[] = []; count() { return this.rows.length; } }",
+    "export type Rows = Page<{ title: string; dueDate: string }>;",
+    "export function first<X>(row: { title: string; dueDate: string; more: X }) { return row.more; }",
+    // Put together from types of core.
+    "export const save = (task: Due & { title: string }) => task.title;",
+    "export const save = (task: { title: string } & { dueDate: string }) => task.title;",
+    "export const save = (task: ({ kind: 'note' } | { kind: 'task'; title: string }) & Due) => task.kind;",
+    "export const save = (task: { [K in 'title' | 'dueDate']: string }) => task.title;",
+    "export function save<X extends boolean>(task: X extends true ? { title: string; dueDate: string } : { note: string }) { return task; }",
+    // Each condition that names a type parameter, whatever stands in the other branch or around it.
+    "export type Result<X> = X extends true ? { title: string; dueDate: string } : { error: string };",
+    "export type Result<X> = (X extends true ? { title: string; dueDate: string } : never) & { id: string };",
+    "export type Result<X> = X extends 1 ? { error: string } : X extends 2 ? { id: string } : { title: string; dueDate: string };",
+    // One in another counts once.
+    "export type Props = { task: { title: string; dueDate: string; parent: { title: string; dueDate: string } } };",
+    // Beside a part that is not read, what stands in the braces counts by itself.
+    "export function Row(props: React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }) { return props.title; }",
+    "export type Row = React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string };",
+    "export type Row<X extends { of: unknown }> = X['of'] & { title: string; dueDate: string };",
+    // A class without a name.
+    "export const Task = class { title = ''; dueDate = ''; };",
+    "export default class { title = ''; dueDate = ''; }",
+    "class Base { title = ''; } export const Task = class extends Base { dueDate = ''; };",
+  ];
+  const expected = forms.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`);
+  expect(allTypesIn(inFiles(forms)).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(expected.sort());
+  const r = check({ [FILE]: `\n${forms[2]}\n` });
+  expect(r.ok, text(r)).toBe(false);
+  expect(text(r)).toContain(`+ ${FILE} type without a name in line 2`);
+}, 120_000);
+
+it("45 other types without a name pass, and these forms are not read (stated limits)", () => {
+  const other = [
+    "export const save = (team: { id: string; name: string; status: string }) => team.name;",
+    "export const save = (at: { startDate: string; dueDate: string }) => at.dueDate;",
+    "export const save = (row: { title: string; dueDate?: never; assignee: (id: string) => void }) => row.title;",
+    "export const save = (row: { title: string } | { dueDate: string }) => row;",
+    "export const save = (row: { title: string; at: Due }) => row.title;",
+    // The whole says which members there are, not one part.
+    "export type Row = Due extends string ? { title: string; dueDate: string } : { id: string };",
+    "export const save = (row: { title: string; dueDate?: string } & { dueDate?: never }) => row.title;",
+    "export const save = (row: ({ title: string; dueDate?: string } | { title: string; id: string }) & { dueDate?: never }) => row.title;",
+    "export function save<X extends { dueDate?: string }>(row: X & { title: string; dueDate?: never }) { return row.title; }",
+    "export function save<X extends () => void>(row: { title: string; assignee: X }) { return row.title; }",
+    "export const Clock = class { static deadline = 1; name = 'clock'; };",
+  ];
+  const found = (files) => allTypesIn(files).filter((one) => !one.startsWith("src/lib/parts.ts"));
+  expect(found(inFiles(other))).toEqual([]);
+  // The form that is not read, and the same one with that part written so that it is.
+  const limits = [
+    // Neither braces nor `&`.
+    ["export const save = (row: Record<'title' | 'dueDate', string>) => row.title;", "export const save = (row: Record<'title' | 'dueDate', string> & { id: string }) => row.title;"],
+    ["export const save = (row: Omit<import('./parts').Card['task'], 'id'>) => row.title;", "export const save = (row: Omit<import('./parts').Card['task'], 'id'> & { id: string }) => row.title;"],
+    // The braces hold no type for tasks by themselves, and the part beside them is not read.
+    ["export const save = (row: Dated & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
+    ["export const save = (row: typeof due & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
+    ["export const Task = class extends React.Component { title = ''; dueDate = ''; };", "class Part { id = ''; } export const Task = class extends Part { title = ''; dueDate = ''; };"],
+    // The type that TypeScript finds for a value.
+    ["export const value = { title: 'Review', dueDate: '2027-01-01' };", "export const value: { title: string; dueDate: string } = { title: 'Review', dueDate: '2027-01-01' };"],
+  ];
+  expect(found(inFiles(limits.map(([form]) => form)))).toEqual([]);
+  expect(found(inFiles(limits.map(([, read]) => read)))).toEqual(limits.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`));
 }, 120_000);
