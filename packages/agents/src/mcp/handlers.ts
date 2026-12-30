@@ -12,7 +12,6 @@ import {
   resolveWayflowUrl,
 } from "../wayflow-url";
 import { agentRuntimeNotLoaded, preflightWayflowAgent } from "../wayflow-preflight";
-import { writePackageFiles } from "../write-package-files";
 import {
   createAgentVersion,
   readAgentVersionsByTemplate,
@@ -157,7 +156,7 @@ import { installAgentFromPackage, syncCompiledTemplateToDb } from "../install-fr
 import { readStoredRegenerate } from "@/lib/lifecycle/lifecycle-policy";
 import { packageNameFromAgentLayout } from "../retained-regenerate";
 // The atomic source replace of agent_source_compile: one rename inside one directory.
-import { replaceFileInSameDir } from "../exdev-safe-move";
+import { replaceFileInSameDir, writePackageFiles } from "../exdev-safe-move";
 // WayFlow reload after a successful publish + DB sync.
 import { triggerWayflowReload, type ReloadResult } from "../wayflow-reload-client";
 import {
