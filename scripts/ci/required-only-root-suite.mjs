@@ -443,7 +443,7 @@
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
 // LIMITS, NEXT STAGE (not built). A record in an integration list would need its full-tree proof in a job with a database; no such job runs the proof today, and adding one is a workflow change (next stage).
-// The readers list takes only files of the root suite: a reader in another suite (agents, packages, root-integration-files; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
+// The readers list takes only files of the root suite and of the root integration tiers: a reader in another suite (agents, packages, root-integration-files; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
 // The single root integration test files a workflow runs (the suite root-integration-files) are not compared with the workflow's steps by any test: the list is written by hand from "Extension-anchor lifecycle DB tests" (next stage, cinatra#5528). The tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
 // cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts

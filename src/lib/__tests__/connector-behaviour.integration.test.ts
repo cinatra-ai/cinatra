@@ -113,8 +113,7 @@ it("matches every listed connector and writes a new record only on request outsi
   if (update && requiredOnly) throw new Error("A new record needs every listed connector")
   const actual = Object.fromEntries(names.map((key, index) => [key, value(observed[index])]))
   checkNames(names, actual)
-  const leftOut = Object.fromEntries(Object.entries(recorded.connectors).filter(([key]) => !names.includes(key)))
-  expect(unexplained(run.unused(), leftOut)).toEqual([])
+  expect(unexplained(run.unused(), recorded.connectors, listed, names)).toEqual([])
   if (update) return writeFileSync(file, JSON.stringify({ ...recorded, connectors: actual }, null, 2) + "\n")
   checkNames(listed, recorded.connectors)
   const differences = compare(Object.fromEntries(names.map(key => [key, recorded.connectors[key]])), actual)
@@ -128,15 +127,18 @@ it("runs all listed connectors, or with only the required extensions those of th
   expect(() => observedOf([], ["ink"], false)).toThrow("No listed connector is present in this run")
 })
 
-it("explains an unused entry only by the record of a connector that is left out", () => {
+it("explains an unused entry only by the record of a listed connector that is left out", () => {
   const explained = ["GET https://api.pen.invalid/v1/me", "metadata.value: iv", "metadata.value of pen: lists: []", "pen.id"]
   const others = ["POST https://api.pen.invalid/v1/me", "GET https://api.pen.invalid/v1", "metadata.key: iv", "pen.empty", "ink.id"]
   const pen = { person: { save: {
     requests: [{ method: "GET", address: "https://api.pen.invalid/v1/me?page=1" }],
     database: [{ table: "metadata", row: { value: "{}" } }, { table: "pen", row: { id: 1, empty: null } }],
   } } }
-  expect(unexplained([...explained, ...others], { pen })).toEqual(others)
-  expect(unexplained([...explained, ...others], {})).toEqual([...explained, ...others])
+  const all = [...explained, ...others]
+  expect(unexplained(all, { pen, ink: {} }, ["pen", "ink"], ["ink"])).toEqual(others)
+  expect(unexplained(all, { pen, ink: {} }, ["pen", "ink"], ["pen", "ink"])).toEqual(all)
+  // Taken off the list, and still in the record: a new record is written only when nothing is unused.
+  expect(unexplained(all, { pen, ink: {} }, ["ink"], ["ink"])).toEqual(all)
 })
 
 it("rejects empty records and connectors missing from either side", () => {

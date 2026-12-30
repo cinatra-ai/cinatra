@@ -15,11 +15,13 @@ const runsOf = (value: unknown): Recorded[] => !isObject(value) ? []
   : Array.isArray(value.requests) && Array.isArray(value.database) ? [value as Recorded] : Object.values(value).flatMap(runsOf)
 
 /**
- * The unused entries that no connector of `leftOut` explains. An answer is explained by a recorded request to its address,
- * an entry for a column by a recorded row with a value in this column. With nothing left out, that is every unused entry.
+ * The unused entries that no listed connector explains which this run leaves out. An answer is explained by a recorded
+ * request to its address, an entry for a column by a recorded row with a value in this column. A connector that is
+ * recorded and no longer listed explains nothing, so with all listed ones observed that is every unused entry.
  */
-export function unexplained(unused: string[], leftOut: Rows) {
-  const explained = new Set(Object.values(leftOut).flatMap(runsOf).flatMap(({ requests, database }) => [
+export function unexplained(unused: string[], recorded: Rows, listed: string[], observed: string[]) {
+  const leftOut = listed.filter(name => !observed.includes(name))
+  const explained = new Set(leftOut.map(name => recorded[name]).flatMap(runsOf).flatMap(({ requests, database }) => [
     ...requests!.map(({ method, address }) => method + " " + address.split("?")[0]),
     ...database!.flatMap(({ table, row }) => Object.entries(row ?? {}).filter(([, value]) => value !== null).map(([column]) => table + "." + column)),
   ]))
