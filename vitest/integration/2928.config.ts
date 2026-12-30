@@ -67,6 +67,8 @@ export default defineConfig({
       "src/lib/__tests__/organization-skills-of-a-limited-run-8305.integration.test.ts",
       // cinatra#7009: a tool reads the caller's rights for the organization of the call.
       "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
+      // cinatra#7751: the place of a file added in a chat, while the chat or a right changes.
+      "src/lib/artifacts/__tests__/chat-upload-place.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

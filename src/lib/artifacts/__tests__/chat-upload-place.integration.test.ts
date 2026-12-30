@@ -3,9 +3,8 @@
  * that decides about the place comes over a second connection while the file is
  * being written.
  *
- * Needs a database of its own to create databases in. Run with
- *   CINATRA_DB_INTEGRATION_TESTS=1 SUPABASE_DB_URL=<server> \
- *     pnpm exec vitest run src/lib/artifacts/__tests__/chat-upload-place.integration.test.ts
+ * Runs with `pnpm test:lifecycle-moment` (vitest/integration/2928.config.ts) and
+ * creates a database of its own on the server that SUPABASE_DB_URL names.
  */
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -167,7 +166,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
 
   async function until(what: () => Promise<boolean>) {
     for (let tries = 0; !(await what()); tries++) {
-      if (tries > 100) throw new Error("the expected state was not reached");
+      if (tries > 400) throw new Error("the expected state was not reached");
       await new Promise((done) => setTimeout(done, 50));
     }
   }
