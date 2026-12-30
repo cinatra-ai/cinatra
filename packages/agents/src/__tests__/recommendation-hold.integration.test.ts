@@ -15,7 +15,7 @@
  *   AC-7 the Skills-tab join labels a ledger skill by its selection source
  *        (confirmed / auto-applied / forced).
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
@@ -448,71 +448,63 @@ describe.skipIf(!HAS_DB)("cinatra#2148 — recommendation-hold consistency (real
 describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real database", () => {
   const USER = "user-2835";
 
-  // -------------------------------------------------------------------------
-  // A HEALTHY CLEAR HAS NO DEADLINE HERE (cinatra#8779). The product stops waiting
-  // for a clear after `BOUND_MS` and leaves it to the next pass. A busy runner can
-  // make a healthy clear that slow, so no case may expect ONE pass to be enough.
-  // `finishLateClears` runs the further passes, but only after a clear that really
-  // was late: one that failed in time is not retried, and its case still fails.
-  // -------------------------------------------------------------------------
-
-  let openClears: Promise<boolean>[] = [];
-  let lateClears = 0;
-  /** Makes the next real clear take this much longer, once. */
-  let slowDownNextClearByMs = 0;
-
-  /** The PRODUCTION host writer, not a double. Notes each clear that took as long as the bound. */
-  async function productionNotifier(): Promise<RunWaitNotifier> {
-    const { runWaitNotifier: real } = await import("@/lib/agent-run-wait-notifications");
-    const clearAndNote = async (input: { runId: string; parkId: string }) => {
-      const startedAt = performance.now();
-      const slowDownByMs = slowDownNextClearByMs;
-      slowDownNextClearByMs = 0;
-      try {
-        if (slowDownByMs > 0) await new Promise((r) => setTimeout(r, slowDownByMs));
-        return (await real.onClearRecommendationHold?.(input)) ?? false;
-      } finally {
-        // The product's timer starts just before this one, hence the margin.
-        if (performance.now() - startedAt >= BOUND_MS - 50) lateClears += 1;
-      }
-    };
-    return {
-      ...real,
-      onClearRecommendationHold: (input: { runId: string; parkId: string }) => {
-        const clear = clearAndNote(input);
-        openClears.push(clear);
-        return clear;
-      },
-    } as RunWaitNotifier;
-  }
-
-  /**
-   * Call after a pass that should have cleared `parkIds`. Without a late clear it
-   * does nothing and returns 0. Returns what the further passes cleared.
-   */
-  async function finishLateClears(parkIds: string[], limit?: number): Promise<number> {
-    await Promise.allSettled(openClears);
-    let cleared = 0;
-    for (let pass = 0; lateClears > 0 && pass < 10; pass++) {
-      const states = await Promise.all(parkIds.map((id) => parkState(id)));
-      if (states.every((state) => state?.hold_notification !== "live")) break;
-      cleared += (await parkStore.sweepParks({ limit })).holdNotificationsCleared;
-      await Promise.allSettled(openClears);
-    }
-    openClears = [];
-    lateClears = 0;
-    return cleared;
-  }
-
   beforeEach(async () => {
-    openClears = [];
-    lateClears = 0;
-    slowDownNextClearByMs = 0;
-    setRunWaitNotifier(await productionNotifier());
+    // The PRODUCTION host writer, not a recording double.
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    setRunWaitNotifier(hostNotifier.runWaitNotifier satisfies RunWaitNotifier);
   });
 
   // Never leak the wired notifier into another test file's module singleton.
-  afterEach(() => setRunWaitNotifier(null));
+  afterEach(() => {
+    endNoDeadline?.();
+    setRunWaitNotifier(null);
+  });
+
+  // -------------------------------------------------------------------------
+  // A HEALTHY CLEAR HAS NO DEADLINE (cinatra#8779). The product stops waiting for a
+  // clear after `BOUND_MS`, and a busy runner can make a healthy one that slow. So a
+  // case that expects a healthy clear calls `noDeadline()`: the product's timer of
+  // exactly `BOUND_MS` becomes a very long one, every other timer stays real. One
+  // pass stays one pass, and a clear that fails or is skipped is red at once.
+  // -------------------------------------------------------------------------
+
+  let endNoDeadline: (() => void) | null = null;
+  /** The last timer made long: the dispatch that is being started right now. */
+  let longTimer: { useRealBound: () => void } | null = null;
+
+  function noDeadline() {
+    const realSetTimeout = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (ms !== BOUND_MS) return realSetTimeout(callback, ms, ...args);
+      const handle = realSetTimeout(callback, 3_600_000);
+      longTimer = {
+        useRealBound: () => {
+          clearTimeout(handle);
+          realSetTimeout(callback, BOUND_MS);
+        },
+      };
+      return handle;
+    }) as typeof setTimeout);
+    endNoDeadline = () => {
+      spy.mockRestore();
+      longTimer = null;
+      endNoDeadline = null;
+    };
+  }
+
+  /**
+   * For a page with healthy AND wedged rows: gives the dispatch that is being started
+   * its real bound back. The product starts the timer and calls the port in one tick.
+   * If that ever changes, the wedged row never expires and its case is red.
+   */
+  function keepDeadlineOfThisDispatch() {
+    longTimer?.useRealBound();
+    longTimer = null;
+  }
 
   async function withClient<T>(fn: (c: Client) => Promise<T>): Promise<T> {
     const c = new Client({ connectionString: DB_URL });
@@ -872,12 +864,13 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
   // -------------------------------------------------------------------------
 
   it("the transition and the clear are ONE observable state: terminal park ⇒ no row", async () => {
+    noDeadline();
     const { runId, parkId } = await heldRun();
     expect(await notificationRows(runId)).toHaveLength(1);
 
     const swept = await parkStore.sweepParks({ releasedParkIds: [parkId] });
     expect(swept.released).toBe(1);
-    expect(swept.holdNotificationsCleared + (await finishLateClears([parkId]))).toBe(1);
+    expect(swept.holdNotificationsCleared).toBe(1);
 
     // Read the invariant in ONE DB state, not as two separate happenings.
     const [state, rows] = await Promise.all([parkState(parkId), notificationRows(runId)]);
@@ -886,6 +879,7 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
   });
 
   it("the END OF A STOPPED RUN'S HOLD clears too — the arm with no decision and no helper behind it", async () => {
+    noDeadline();
     // cinatra#6437: the hold has no expiry; the sweeper ends it, with no decision, once its run has ended.
     const { runId, parkId } = await heldRun();
     await withClient((c) =>
@@ -894,7 +888,6 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
 
     const swept = await parkStore.sweepParks();
     expect(swept.blocked).toBeGreaterThanOrEqual(1);
-    await finishLateClears([parkId]);
     expect(await parkState(parkId)).toMatchObject({
       status: "policy_unresolved",
       hold_notification: "cleared",
@@ -903,6 +896,7 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
   });
 
   it("cinatra#6437: the wait of a DELETED run ends at the next sweep and its notification row is gone", async () => {
+    noDeadline();
     const { runId, parkId } = await heldRun();
     expect(await notificationRows(runId)).toHaveLength(1);
     await withClient((c) =>
@@ -910,7 +904,6 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     );
 
     await parkStore.sweepParks();
-    await finishLateClears([parkId]);
     expect(await parkState(parkId)).toMatchObject({
       status: "policy_unresolved",
       hold_notification: "cleared",
@@ -919,28 +912,15 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
   });
 
   it("the hold helper's release clears too — it INHERITS the primitive", async () => {
+    noDeadline();
     const { runId, parkId } = await heldRun();
     expect(await hold.releaseRecommendationParkForRun(runId)).toBe(true);
-    await finishLateClears([parkId]);
     expect(await parkState(parkId)).toMatchObject({ hold_notification: "cleared" });
     expect(await notificationRows(runId)).toHaveLength(0);
   });
 
-  it("a HEALTHY clear that is slower than the bound ONCE is finished by the next pass", async () => {
-    const { runId, parkId } = await heldRun();
-    slowDownNextClearByMs = BOUND_MS * 2;
-
-    const first = await parkStore.sweepParks({ releasedParkIds: [parkId] });
-    expect(first.released).toBe(1);
-    expect(first.holdNotificationsCleared).toBe(0);
-    expect(await parkState(parkId)).toMatchObject({ status: "released", hold_notification: "live" });
-
-    expect(await finishLateClears([parkId])).toBe(1);
-    expect(await parkState(parkId)).toMatchObject({ status: "released", hold_notification: "cleared" });
-    expect(await notificationRows(runId)).toHaveLength(0);
-  });
-
   it("A CLEAR THAT DOES NOT COMMIT leaves the obligation — and the NEXT sweep discharges it", async () => {
+    noDeadline();
     // This is the round-3 finding stated as a test: under the old shape the clear
     // was dispatched after the CAS and its failure was swallowed, so a notifier
     // outage (or a process that died right here) stranded the row forever — the
@@ -961,8 +941,6 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     const first = await parkStore.sweepParks({ releasedParkIds: [parkId] });
     expect(first.released).toBe(1);
     expect(first.holdNotificationsCleared).toBe(0);
-    // It failed, it was not late: the helper runs no further pass that could hide it.
-    expect(await finishLateClears([parkId])).toBe(0);
     // Terminal park, row still standing — and, crucially, the obligation with it.
     expect(await parkState(parkId)).toMatchObject({
       status: "released",
@@ -972,24 +950,23 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
 
     // A later pass. It transitions NOTHING — the park is long terminal — and this
     // is exactly the case the old shape could not express.
-    setRunWaitNotifier(await productionNotifier());
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    setRunWaitNotifier(hostNotifier.runWaitNotifier satisfies RunWaitNotifier);
     const second = await parkStore.sweepParks();
     expect(second.released).toBe(0);
-    expect(
-      second.holdNotificationsCleared + (await finishLateClears([parkId])),
-    ).toBeGreaterThanOrEqual(1);
+    expect(second.holdNotificationsCleared).toBeGreaterThanOrEqual(1);
 
     expect(await notificationRows(runId)).toHaveLength(0);
     expect(await parkState(parkId)).toMatchObject({ hold_notification: "cleared" });
   });
 
   it("the clear names its OWN row — a later, unrelated wait on the same run survives it", async () => {
+    noDeadline();
     // The dedupeKey is per-RUN, and a retried clear can arrive arbitrarily late.
     // By then the key may legitimately belong to a different wait (a real approval
     // gate the run reached afterwards), which this hold has no business deleting.
     const { runId, parkId } = await heldRun();
     await parkStore.sweepParks({ releasedParkIds: [parkId] });
-    await finishLateClears([parkId]);
     expect(await notificationRows(runId)).toHaveLength(0);
 
     // A DIFFERENT writer takes the same per-run key, carrying no hold park id.
@@ -1012,7 +989,6 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
       ),
     );
     await parkStore.sweepParks();
-    await finishLateClears([parkId]);
 
     // The approval row is untouched: it carries no holdParkId, so no hold can
     // address it.
@@ -1135,7 +1111,8 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
    * obligation stands. Every other park clears for real, through the real service.
    */
   async function poisonedNotifier(poison: ReadonlySet<string>, seen: string[]) {
-    const real = await productionNotifier();
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    const real = hostNotifier.runWaitNotifier;
     setRunWaitNotifier({
       ...real,
       onClearRecommendationHold: async (input: { runId: string; parkId: string }) => {
@@ -1147,6 +1124,7 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
   }
 
   it("A PAGE OF POISON DELAYS, IT DOES NOT STARVE: the row behind it dispatches on the next sweep", async () => {
+    noDeadline();
     await clearOutstandingObligations();
     const LIMIT = 2; // == the number of poison rows, so they FILL a page exactly.
 
@@ -1186,9 +1164,7 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     seen.length = 0;
     const second = await parkStore.sweepParks({ limit: LIMIT });
     expect(seen).toContain(healthy.parkId);
-    expect(
-      second.holdNotificationsCleared + (await finishLateClears([healthy.parkId], LIMIT)),
-    ).toBe(1);
+    expect(second.holdNotificationsCleared).toBe(1);
     expect(await parkState(healthy.parkId)).toMatchObject({ hold_notification: "cleared" });
     expect(await notificationRows(healthy.runId)).toHaveLength(0);
 
@@ -1200,12 +1176,10 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     expect(await notificationRows(poisonA.runId)).toHaveLength(1);
     expect(await notificationRows(poisonB.runId)).toHaveLength(1);
 
-    setRunWaitNotifier(await productionNotifier());
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    setRunWaitNotifier(hostNotifier.runWaitNotifier satisfies RunWaitNotifier);
     const third = await parkStore.sweepParks({ limit: LIMIT });
-    expect(
-      third.holdNotificationsCleared +
-        (await finishLateClears([poisonA.parkId, poisonB.parkId], LIMIT)),
-    ).toBe(2);
+    expect(third.holdNotificationsCleared).toBe(2);
     expect(await parkState(poisonA.parkId)).toMatchObject({ hold_notification: "cleared" });
     expect(await parkState(poisonB.parkId)).toMatchObject({ hold_notification: "cleared" });
     expect(await notificationRows(poisonA.runId)).toHaveLength(0);
@@ -1262,7 +1236,8 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     expect(await parkState(parkId)).toBeDefined(); // still there to be retried
 
     // With the real writer the obligation discharges and the teardown proceeds.
-    setRunWaitNotifier(await productionNotifier());
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    setRunWaitNotifier(hostNotifier.runWaitNotifier satisfies RunWaitNotifier);
     await parkStore.strandPark(parkId);
     expect(await parkState(parkId)).toBeUndefined();
     expect(await notificationRows(runId)).toHaveLength(0);
@@ -1304,12 +1279,16 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
    * service, so a wedged row and a healthy one can share one page.
    */
   async function wedgedNotifier(wedged: ReadonlySet<string>, seen: string[]) {
-    const real = await productionNotifier();
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    const real = hostNotifier.runWaitNotifier;
     setRunWaitNotifier({
       ...real,
       onClearRecommendationHold: async (input: { runId: string; parkId: string }) => {
         seen.push(input.parkId);
-        if (wedged.has(input.parkId)) return new Promise<boolean>(() => {});
+        if (wedged.has(input.parkId)) {
+          keepDeadlineOfThisDispatch();
+          return new Promise<boolean>(() => {});
+        }
         return (await real.onClearRecommendationHold?.(input)) ?? false;
       },
     } as RunWaitNotifier);
@@ -1368,21 +1347,52 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     // Nothing on the row says "timed out", and that is the design: an expiry is
     // not a state, it is the ABSENCE of an ack — so the ordinary retry path, the
     // one a throwing port already used, applies unchanged.
-    setRunWaitNotifier(await productionNotifier());
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    setRunWaitNotifier(hostNotifier.runWaitNotifier satisfies RunWaitNotifier);
 
+    noDeadline();
     const second = await parkStore.sweepParks({ limit: 1 });
-    expect(
-      second.holdNotificationsCleared + (await finishLateClears([wedged.parkId], 1)),
-    ).toBe(1);
+    expect(second.holdNotificationsCleared).toBe(1);
     expect(await parkState(wedged.parkId)).toMatchObject({ hold_notification: "cleared" });
     expect(await notificationRows(wedged.runId)).toHaveLength(0);
   });
 
+  it("a HEALTHY clear slower than the bound ONCE is finished by exactly ONE further pass", async () => {
+    await clearOutstandingObligations();
+    const { runId, parkId } = await heldRun();
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    const real = hostNotifier.runWaitNotifier;
+    let slowClear: Promise<boolean> | null = null;
+    setRunWaitNotifier({
+      ...real,
+      onClearRecommendationHold: (input: { runId: string; parkId: string }) => {
+        const clear = async () => (await real.onClearRecommendationHold?.(input)) ?? false;
+        if (slowClear) return clear();
+        slowClear = new Promise((r) => setTimeout(r, BOUND_MS * 2)).then(clear);
+        return slowClear;
+      },
+    } as RunWaitNotifier);
+
+    // The real bound: the pass gives up on the slow clear and leaves it owed.
+    const first = await parkStore.sweepParks({ releasedParkIds: [parkId], limit: 1 });
+    expect(first.released).toBe(1);
+    expect(first.holdNotificationsCleared).toBe(0);
+    expect(await parkState(parkId)).toMatchObject({ status: "released", hold_notification: "live" });
+    expect(await slowClear).toBe(true); // it was healthy, only slow
+
+    noDeadline();
+    const second = await parkStore.sweepParks({ limit: 1 });
+    expect(second.holdNotificationsCleared).toBe(1);
+    expect(await parkState(parkId)).toMatchObject({ hold_notification: "cleared" });
+    expect(await notificationRows(runId)).toHaveLength(0);
+  });
+
   it("a HEALTHY page pays NOTHING for the bound — it is a ceiling, never a floor", async () => {
-    // A floor makes EVERY page slow, a busy runner makes one slow: so a slow page is
-    // measured again on fresh rows, at most three times, and the fastest one counts.
+    // The real bound, because its cost is the claim. A floor makes EVERY page slow, a
+    // busy runner makes one slow: so at most three tries on fresh rows, and a try
+    // counts only when its one pass cleared every row. No complete try is red.
     let elapsed = Infinity;
-    for (let page = 0; page < 3 && elapsed >= BOUND_MS * 2; page++) {
+    for (let attempt = 0; attempt < 3 && elapsed >= BOUND_MS * 2; attempt++) {
       await clearOutstandingObligations();
       const runs: Array<Awaited<ReturnType<typeof heldRun>>> = [];
       for (let i = 0; i < WAVE * 2; i++) runs.push(await heldRun());
@@ -1392,16 +1402,14 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
         releasedParkIds: runs.map((r) => r.parkId),
         limit: runs.length,
       });
-      elapsed = Math.min(elapsed, Date.now() - startedAt);
+      const took = Date.now() - startedAt;
+      if (swept.holdNotificationsCleared !== runs.length) continue;
 
-      const parkIds = runs.map((r) => r.parkId);
-      expect(
-        swept.holdNotificationsCleared + (await finishLateClears(parkIds, runs.length)),
-      ).toBe(runs.length);
       for (const r of runs) {
         expect(await parkState(r.parkId)).toMatchObject({ hold_notification: "cleared" });
         expect(await notificationRows(r.runId)).toHaveLength(0);
       }
+      elapsed = took;
     }
     // TWO full waves of settled dispatches. Each one clears its timer the instant
     // it settles, so the page never waits for the bound — a floor would have cost
@@ -1410,6 +1418,7 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
   });
 
   it("the bound does not LEAK ACROSS dispatches: a healthy row on a wedged page clears", async () => {
+    noDeadline();
     await clearOutstandingObligations();
     const wedged = await heldRun();
     const healthy = await heldRun();
@@ -1423,7 +1432,7 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     });
 
     // The wedged row costs itself one bound and costs its page-mate nothing.
-    expect(swept.holdNotificationsCleared + (await finishLateClears([healthy.parkId], 2))).toBe(1);
+    expect(swept.holdNotificationsCleared).toBe(1);
     expect(await parkState(healthy.parkId)).toMatchObject({ hold_notification: "cleared" });
     expect(await notificationRows(healthy.runId)).toHaveLength(0);
     expect(await parkState(wedged.parkId)).toMatchObject({ hold_notification: "live" });
@@ -1519,12 +1528,11 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     // AND THE SKIPPED ROWS ARE NOT LOST. With the notifier healthy again the very
     // next sweep discharges the entire page — including every obligation this pass
     // deliberately declined to dispatch.
-    setRunWaitNotifier(await productionNotifier());
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    setRunWaitNotifier(hostNotifier.runWaitNotifier satisfies RunWaitNotifier);
+    noDeadline();
     const second = await parkStore.sweepParks({ limit: PAGE });
-    expect(
-      second.holdNotificationsCleared +
-        (await finishLateClears(runs.map((r) => r.parkId), PAGE)),
-    ).toBe(PAGE);
+    expect(second.holdNotificationsCleared).toBe(PAGE);
     for (const r of runs) {
       expect(await parkState(r.parkId)).toMatchObject({ hold_notification: "cleared" });
       expect(await notificationRows(r.runId)).toHaveLength(0);
@@ -1590,20 +1598,17 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     // PASS 2 — THE PIN, and the notifier is STILL WEDGED. Nothing has recovered;
     // the only thing that changed is where the skipped rows sit in the queue.
     seen.length = 0;
+    noDeadline();
     const second = await parkStore.sweepParks({ limit: PAGE });
-    const seenInSecondPass = [...seen];
 
     // They lead: every healthy row is dispatched in the pass's FIRST WAVE, before
     // the wedge gets a single worker back. (Within one wave the four workers all
     // pull in the same tick, so the SET is the property, not the sequence.)
-    expect(seenInSecondPass.slice(0, WAVE)).toEqual(
+    expect(seen.slice(0, WAVE)).toEqual(
       expect.arrayContaining(healthyRuns.map((r) => r.parkId)),
     );
     // ...and they CLEAR. This is the number the starvation makes 0, pass after pass.
-    expect(
-      second.holdNotificationsCleared +
-        (await finishLateClears(healthyRuns.map((r) => r.parkId), PAGE)),
-    ).toBe(HEALTHY);
+    expect(second.holdNotificationsCleared).toBe(HEALTHY);
     for (const r of healthyRuns) {
       expect(await parkState(r.parkId)).toMatchObject({ hold_notification: "cleared" });
       expect(await notificationRows(r.runId)).toHaveLength(0);
@@ -1619,7 +1624,7 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
       expect(await notificationRows(r.runId)).toHaveLength(1);
     }
     // And the breaker still did its job on pass 2: it did not launch the whole page.
-    expect(seenInSecondPass.length).toBeLessThanOrEqual(HEALTHY + BREAKER + WAVE - 1);
+    expect(seen.length).toBeLessThanOrEqual(HEALTHY + BREAKER + WAVE - 1);
   });
 
   it("THE RESTORE IS A CAS: a row a CONCURRENT sweep re-stamped keeps ITS stamp", async () => {
@@ -1671,7 +1676,8 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     const seen: string[] = [];
     let restamped = false;
     let bStamp = "";
-    const real = await productionNotifier();
+    const hostNotifier = await import("@/lib/agent-run-wait-notifications");
+    const real = hostNotifier.runWaitNotifier;
     const wedgedIds = new Set(wedgedRuns.map((r) => r.parkId));
     setRunWaitNotifier({
       ...real,
