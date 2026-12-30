@@ -244,7 +244,7 @@ describe("the install", () => {
     });
   });
 
-  it("names the optional and peer dependencies that were not installed", async () => {
+  it("names the optional and peer dependencies that were not installed, read after the install", async () => {
     const notInstalledDependencies = [
       { packageName: "@example-org/wish", kind: "skill", edgeType: "runtime", requirement: "optional", version: "^1.0.0" },
       { packageName: "@example-org/peer", kind: "connector", edgeType: "peer", requirement: "required", version: "^2.0.0" },
@@ -255,6 +255,22 @@ describe("the install", () => {
     expect(seams.notInstalled.mock.calls).toEqual([
       [PACKAGE, { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" }],
     ]);
+    expect(seams.install.mock.invocationCallOrder[0]!).toBeLessThan(seams.notInstalled.mock.invocationCallOrder[0]!);
+  });
+
+  it("looks for them on the platform for the local operator, who has no organization", async () => {
+    seams.authorize.mockResolvedValue({
+      ok: true,
+      actor: { userId: null, isPlatformAdmin: true, organizationId: null, via: "dev-admin-bypass" },
+    });
+    await POST(post(INPUT));
+    expect(seams.notInstalled.mock.calls).toEqual([[PACKAGE, { ownerLevel: "platform", ownerId: null, organizationId: null }]]);
+  });
+
+  it("does not look for them after an install that failed", async () => {
+    seams.install.mockRejectedValue(new Error("stopped"));
+    expect((await POST(post(INPUT))).status).toBe(500);
+    expect(seams.notInstalled).not.toHaveBeenCalled();
   });
 
   it("names no user and no organization for the local operator, who has none", async () => {

@@ -1,7 +1,6 @@
 // cinatra#7014: after an install, the optional and the peer dependencies of the
-// package that are not installed are named. The store below is in memory and has
-// no writer, so a write would fail the test.
-// red-first-expect: Cannot find module
+// package that are not installed are named. The install records below are in
+// memory.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const rows = vi.hoisted(() => [] as Array<Record<string, unknown>>);
@@ -11,8 +10,11 @@ vi.mock("../canonical-store", () => ({
     new Map(names.map((name) => [name, rows.filter((row) => row.packageName === name)]))),
 }));
 
-import { readInstalledExtensionsByPackageName } from "../canonical-store";
-import { readNotInstalledDependencies } from "../not-installed-dependencies";
+import { readInstalledExtensionsByPackageName, readInstalledExtensionsByPackageNames } from "../canonical-store";
+
+// Loaded before each test, so that without the module each test fails on its absence.
+// red-first-expect: Cannot find module
+let readNotInstalledDependencies: typeof import("../not-installed-dependencies").readNotInstalledDependencies;
 
 const ROOT = "@acme/root-agent";
 const ORG_A = { ownerLevel: "organization", ownerId: "org-a", organizationId: "org-a" } as const;
@@ -28,7 +30,8 @@ const edge = (packageName: string, edgeType: string, requirement: string, versio
 const install = (packageName: string, more: Record<string, unknown> = {}) =>
   rows.push({ id: `${packageName}-${rows.length}`, packageName, status: "active", isDefault: true, ownerLevel: "organization", organizationId: "org-a", dependencies: [], ...more });
 
-beforeEach(() => {
+beforeEach(async () => {
+  ({ readNotInstalledDependencies } = await import("../not-installed-dependencies"));
   rows.length = 0;
 });
 
@@ -54,10 +57,11 @@ describe("readNotInstalledDependencies", () => {
   });
 
   it("leaves out what the package can already use, and only that", async () => {
-    const names = ["own", "platform", "locked", "other", "archived"].map((name) => `@acme/${name}-connector`);
+    const names = ["own", "platform", "workspace", "locked", "other", "archived"].map((name) => `@acme/${name}-connector`);
     install(ROOT, { dependencies: names.map((name) => edge(name, "peer", "required")) });
     install("@acme/own-connector");
     install("@acme/platform-connector", { ownerLevel: "platform", organizationId: null });
+    install("@acme/workspace-connector", WORKSPACE);
     install("@acme/locked-connector", { status: "locked" });
     install("@acme/other-connector", { organizationId: "org-b" });
     install("@acme/archived-connector", { status: "archived" });
@@ -71,7 +75,8 @@ describe("readNotInstalledDependencies", () => {
   it("looks from the place of the install: one for the platform cannot use what an organization has", async () => {
     install(ROOT, { ...PLATFORM, dependencies: [edge("@acme/own-connector", "peer", "required")] });
     install("@acme/own-connector");
-    expect((await readNotInstalledDependencies(ROOT, PLATFORM)).notInstalledDependencies).toHaveLength(1);
+    const answer = await readNotInstalledDependencies(ROOT, PLATFORM);
+    expect(answer.notInstalledDependencies?.map((dependency) => dependency.packageName)).toEqual(["@acme/own-connector"]);
   });
 
   it("reads the installation that was made, whatever other one of the package stands beside it", async () => {
@@ -106,8 +111,11 @@ describe("readNotInstalledDependencies", () => {
   it("says that nobody looked when the records cannot be read or hold no such package", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     expect(await readNotInstalledDependencies(ROOT, ORG_A)).toEqual({ dependenciesNotRead: expect.stringContaining(ROOT) });
-    vi.mocked(readInstalledExtensionsByPackageName).mockRejectedValueOnce(new Error("connection refused at db.internal"));
-    const answer = await readNotInstalledDependencies(ROOT, ORG_A);
-    expect(answer).toEqual({ dependenciesNotRead: "The installed extensions could not be read." });
+    // The first read is of the package, the second of its dependencies.
+    install(ROOT, { dependencies: [edge("@acme/peer-connector", "peer", "required")] });
+    for (const read of [readInstalledExtensionsByPackageName, readInstalledExtensionsByPackageNames]) {
+      vi.mocked(read).mockRejectedValueOnce(new Error("connection refused at db.internal"));
+      expect(await readNotInstalledDependencies(ROOT, ORG_A)).toEqual({ dependenciesNotRead: "The installed extensions could not be read." });
+    }
   });
 });

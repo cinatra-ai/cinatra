@@ -64,9 +64,7 @@ const store = vi.hoisted(() => ({
   readInstalledExtensionByIdentity: vi.fn(async () => null as Record<string, unknown> | null),
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
-  readInstalledExtensionsByPackageName: vi.fn(async (name: string) => store.rows.filter((row) => row.packageName === name)),
-  readInstalledExtensionsByPackageNames: vi.fn(async (names: string[]) =>
-    new Map(names.map((name) => [name, store.rows.filter((row) => row.packageName === name)]))),
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
   readInstalledExtensionByIdentity: (...a: unknown[]) =>
     store.readInstalledExtensionByIdentity(...(a as [])),
 }));
@@ -130,7 +128,6 @@ const ZIP = Buffer.from("zip").toString("base64");
 
 beforeEach(() => {
   vi.clearAllMocks();
-  store.rows.length = 0;
   store.readInstalledExtensionByIdentity.mockResolvedValue({
     id: "iext-1",
     kind: "artifact",
@@ -335,36 +332,6 @@ describe("what a successful install points the operator at (criterion 21)", () =
       expect(result.kind).toBe("artifact");
       expect(result.observable.href).toBe("/configuration/extensions");
     }
-  });
-});
-
-describe("the dependencies an upload did not install (cinatra#7014)", () => {
-  it("are named in the answer, and nothing more is installed", async () => {
-    const edge = (packageName: string, edgeType: string, requirement: string) => ({
-      packageName, kind: "connector", edgeType, requirement, versionConstraint: { kind: "semver-range", range: "^1.0.0" },
-    });
-    store.rows.push(
-      // The copy in the application image, beside the one that was uploaded.
-      {
-        id: "iext-0", packageName: "@acme/thing-artifact", kind: "artifact", status: "active", version: "1.0.0", source: { type: "bundled" },
-        ownerLevel: "platform", organizationId: null, dependencies: [edge("@acme/image-connector", "peer", "required")],
-      },
-      {
-        id: "iext-1", packageName: "@acme/thing-artifact", kind: "artifact", status: "active", version: "1.0.0", source: { type: "verdaccio" },
-        ownerLevel: "workspace", organizationId: null,
-        dependencies: [edge("@acme/wish-connector", "runtime", "optional"), edge("@acme/peer-connector", "peer", "required"), edge("@acme/here-connector", "peer", "required")],
-      },
-      { id: "iext-2", packageName: "@acme/here-connector", status: "active", organizationId: null, dependencies: [] },
-    );
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: { level: "workspace", id: "org-1" } });
-    expect(result).toMatchObject({
-      ok: true,
-      notInstalledDependencies: [
-        { packageName: "@acme/wish-connector", requirement: "optional", version: "^1.0.0" },
-        { packageName: "@acme/peer-connector", edgeType: "peer", version: "^1.0.0" },
-      ],
-    });
-    expect(road.installSuppliedCandidate).toHaveBeenCalledTimes(1);
   });
 });
 

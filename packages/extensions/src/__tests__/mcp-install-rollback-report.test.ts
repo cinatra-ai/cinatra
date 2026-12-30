@@ -97,9 +97,10 @@ describe("cinatra#4920: extensions_install results name the packages whose rollb
 });
 
 describe("cinatra#7014: the answer of extensions_install names what was not installed", () => {
-  it("carries the list, and installs what it installed before", async () => {
+  it("carries the list, read after the one install it asks for", async () => {
     const notInstalledDependencies = [
       { packageName: "@example-org/wish", kind: "skill", edgeType: "runtime", requirement: "optional", version: "^1.0.0" },
+      { packageName: "@example-org/peer", kind: "connector", edgeType: "peer", requirement: "required", version: "^2.0.0" },
     ];
     notInstalledMock.mockResolvedValueOnce({ notInstalledDependencies });
     const caller = { ...actor, orgId: "org-1" };
@@ -118,7 +119,7 @@ describe("cinatra#7014: the answer of extensions_install names what was not inst
 
   it("does not look after an install that did not happen", async () => {
     installBatchMock.mockRejectedValueOnce(Object.assign(new Error("requires a host rebuild"), { code: "REQUIRES_REBUILD" }));
-    await createExtensionsPrimitiveHandlers().extensions_install(input, actor);
+    expect(await createExtensionsPrimitiveHandlers().extensions_install(input, actor)).toMatchObject({ success: false });
     expect(notInstalledMock).not.toHaveBeenCalled();
   });
 });
