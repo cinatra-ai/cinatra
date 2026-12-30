@@ -14,6 +14,46 @@ fix it, each one anchored in a contract this repository already carries.
 9. **Gates are whole-suite and fail closed, so joining a check is the default.** The canonical extension invariants job "runs the WHOLE package … every carve-out is an explicit `exclude` entry … with a written reason and a filed follow-up issue"; host-side rules "DERIVE … from the LIVE kind-gates" (`scripts/extensions/lib/conformance-rules.mjs`), and pack source may not reach the filesystem directly (`scripts/audit/extension-fs-import-ban.mjs`).
 10. **Therefore exactly four crossings are legitimate:** the lock re-pin written by the updater script; the materializer's generated alias and renderer maps; the display map resolving a DECLARED type to a DECLARED renderer slot; and a passthrough tool admitted by name whose scope is the caller's own declared dependency or declared table. Everything else crosses — a package-name branch, a pack's type id or physical table spelled in the host, a host-invented duplicate of a pack's declaration, a host-authored renderer for a pack's type, growth of a shrink-only legacy list, and a materialized pack file committed into this tree.
 
+## Connector settings secrets
+
+Extensions declare secret paths by settings id in package.json under
+`cinatra.secretSettingsFields`, for example `{ "quill": ["ink", "pens[].color"]
+}`. Settings ids use lowercase letters, digits, underscores and hyphens. Each
+array contains one or more distinct paths of the form `field` or `list[].field`,
+with names that begin with a letter. One name is a field or the head of a list,
+never both, and the `id` of a list entry is not a secret path. The package check
+judges the declaration of every package. Core takes the declarations of the
+packages built into the image; those of several packages for one id add up. A
+declaration of a package that is installed later is checked and not used yet.
+
+The declaration counts at a save alone. The save turns the settings into plain JSON
+once, before it judges them, and stores what it judged. It encrypts each declared path, each
+path that a writer in core names for its save, and the client secret of core's own
+Google sign-in row, whose connector is not in every image. The manifest generator puts
+that field into the map of the declarations and judges them together. The save keeps the stored value when
+the field is blank or missing, encrypts it if it was stored plain, and removes it
+when the field is null. A value that is not text at a declared path, a head of a
+list that is neither a list nor null, or an entry that is neither an object nor
+null refuses the save, and the error names the path. Settings with such a
+path that are neither an object nor null as a whole refuse the save too, and that error names the settings id. A save that brings an encrypted
+value instead of text is refused when that value does not open at its path, or when
+it stands at another place that a read opens. An entry of a
+list is the same entry across saves when it carries the same text `id`; an entry
+without one, or with an `id` that two stored or two saved entries share, has to bring its values
+again. An entry or a list that is left out is removed with its values. A save of
+settings with such a path that finds the row changed while it ran reads it again before
+it writes, and is refused when that happens five times.
+
+Each encrypted value is bound to its settings id and its place, a field or a field in
+the entries of a list, so it does not open at another place. The entries of one list
+share their place.
+
+The answer of a read asks no declaration. It opens every value that is stored encrypted and
+answers the rest as it is stored. A value that cannot be opened is left out of the
+answer, and a warning names its path. A process keeps a row that it has read for some
+seconds as it is stored, once all declared fields of the row are encrypted, blank or
+missing. A save, a read and that check take the same walk over the places of a row.
+
 ## Family contracts stay in the SDK and are neutral
 
 A family contract is the port that core offers to every provider of one family of connectors:

@@ -4,7 +4,7 @@
 
 const VALUES = {
   hostPortNames: ["db", "settings", "secrets", "nango", "authSession", "mcp", "objects", "jobs", "notifications", "ui", "logger", "runtime", "capabilities", "telemetry"],
-  artifactAllowedCinatraKeys: ["kind", "apiVersion", "artifact", "dependencies", "roles", "displayName", "vendor", "logo", "views", "fieldRenderers", "dashboardContribution", "declaredTables"],
+  artifactAllowedCinatraKeys: ["kind", "apiVersion", "artifact", "dependencies", "roles", "displayName", "vendor", "logo", "views", "fieldRenderers", "dashboardContribution", "declaredTables", "secretSettingsFields"],
   connectorAccessConfigFormatVersion: 1,
   connectorAccessScopes: ["user", "project", "team", "organization", "workspace", "admin"],
   artifactUiSlots: ["detail", "preview", "listRow"],

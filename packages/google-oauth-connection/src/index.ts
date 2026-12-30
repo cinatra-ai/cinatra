@@ -687,6 +687,8 @@ export async function readGoogleOAuthConfigurationPresenceForPreflight(): Promis
   if (remote.state === "present") return remote;
   try {
     const local = await readConnectorConfigurationForPreflight("google_oauth");
+    // A stored secret of another form is no evidence that none is configured.
+    if (!["string", "undefined"].includes(typeof (local?.clientSecret ?? undefined))) return {state:"unknown"};
     if (typeof local?.clientId === "string" && local.clientId.trim() && typeof local?.clientSecret === "string" && local.clientSecret.trim()) return {state:"present"};
     return remote;
   } catch { return {state:"unknown"}; }

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { hasSecretFields } from "@/lib/connector-config-secret-fields";
+import { hasSealedField, prepareSealedWrite, secretFieldsFor } from "@/lib/connector-config-secret-fields";
 import {
   compareAndSwapMetadataValueInternal,
   readRawMetadataStringInternal,
@@ -27,13 +27,16 @@ export function updateConnectorConfigInDatabase(
   change: (stored: Record<string, unknown>) => Record<string, unknown>,
 ): void {
   // A field that is stored sealed has to pass `writeConnectorConfigToDatabase`.
-  if (hasSecretFields(connectorId)) throw new Error(`The settings "${connectorId}" have secret fields and cannot be updated in place.`);
+  const secret = () => new Error(`The settings "${connectorId}" have secret fields and cannot be updated in place.`);
+  if (secretFieldsFor(connectorId).length > 0) throw secret();
   const key = `connector_config:${connectorId}`;
   try {
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
       const raw = readRawMetadataStringInternal(key);
       // The change runs before anything is written, so one that fails leaves the row as it was, also a missing one.
-      const next = change(parseSettings(raw ?? "{}"));
+      const stored = parseSettings(raw ?? "{}");
+      if (hasSealedField(stored)) throw secret();
+      const next = prepareSealedWrite(connectorId, change(stored), stored);
       const saved =
         raw === null
           ? writeMetadataValueIfAbsentInternal(key, next)

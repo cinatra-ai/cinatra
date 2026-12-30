@@ -12,9 +12,8 @@ import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
 
 import type { GeneratedWidgetStreamAuth } from "@/lib/generated/extensions.server";
 import { WIDGET_BROKER_ROUTE_PATH } from "@/lib/widget-broker-route";
-import { readMetadataValueFromDatabase } from "@/lib/database";
 import { getActiveConnectSiteById } from "@/lib/connect-sites-store";
-import { isConfiguredOrigin } from "@/lib/widget-stream-auth";
+import { isConfiguredOrigin, readWidgetSettingsFresh } from "@/lib/widget-stream-auth";
 import { resolveHandshakeSiteBinding } from "@/lib/embed/frame-ancestors.server";
 import { readInstanceIdentityRequiringInstanceId } from "@/lib/instance-identity-store";
 import {
@@ -165,16 +164,11 @@ function streamRoutePath(_agentSlug: string): string {
 // consume-time configured-origin re-check) MUST bypass the 10s connector_config
 // in-process cache (codex finding): otherwise key rotation / instance removal /
 // disabling the legacy path could be bypassed for up to 10s across processes.
-// connector_config is stored under the metadata key `connector_config:<id>`, so
-// readMetadataValueFromDatabase reads the SAME row UNCACHED.
-function readTokenConfigFresh(auth: GeneratedWidgetStreamAuth): {
-  apiKey?: unknown;
-  widgetLongLivedTokenEnabled?: unknown;
-} | null {
-  return readMetadataValueFromDatabase<{
+function readTokenConfigFresh(auth: GeneratedWidgetStreamAuth) {
+  return readWidgetSettingsFresh<{
     apiKey?: unknown;
     widgetLongLivedTokenEnabled?: unknown;
-  } | null>(`connector_config:${auth.tokenConfigKey}`, null);
+  }>(auth.tokenConfigKey);
 }
 
 /** The long-lived integration key currently configured for this agent (or ""). */
