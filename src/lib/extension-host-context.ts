@@ -986,6 +986,9 @@ function makeMcp(
     registerTool: (tool) =>
       registerExtensionMcpTool(packageName, tool, {
         resolvedVersion: identity?.version ?? null,
+        // cinatra#4859: what the right to store records is bound to: the record that registered.
+        installId: identity?.installId ?? null,
+        imageCode: identity?.imageCode === true,
         // cinatra#3745: the loaded identity of this load attempt, beside the handler.
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),

@@ -32,6 +32,7 @@ import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { classifyObject } from "../classifier";
 import type { ClassifierOutput } from "../classifier/schema";
 import { resolveIdentity } from "../identity";
+import type { ObjectTypeDefinition } from "../types";
 import {
   searchNodes,
   identityHashToUuid,
@@ -1027,13 +1028,14 @@ async function enforceActivatedTypePayload(
   objectTypeId: string,
   orgId: string | null,
   data: unknown,
+  definition?: ObjectTypeDefinition<unknown>,
 ): Promise<void> {
   // No org context (the A2A_DEV_BYPASS sessionless-model path) → no scope to
   // resolve an org/platform claim against; the dev bypass is already a trusted
   // write path, so skip enforcement rather than probe with a null scope.
   if (orgId == null) return;
   if (process.env.CINATRA_DISABLE_ACTIVATED_TYPE_ENFORCEMENT === "true") return;
-  const def = objectTypeRegistry.resolve(objectTypeId);
+  const def = definition ?? objectTypeRegistry.resolve(objectTypeId);
   if (!def) return;
   // Lazy-import the app-layer gate so the objects_save handler graph gains NO
   // static edge to it — the route-graph budgets (and the in-flight #1473
@@ -2412,6 +2414,16 @@ export function createObjectsPrimitiveHandlers() {
         resolveMemoryConceptDefOrThrow();
       }
 
+      // `definedBy` (cinatra#4859): the definition is read ONCE, here. One of the
+      // named packages registered it, and identity and validation use this one.
+      let pinned: ObjectTypeDefinition<unknown> | undefined;
+      if (input.definedBy) {
+        const typeId = input.typeHint ?? "";
+        const definer = objectTypeRegistry.definerOf(typeId);
+        if (definer && input.definedBy.includes(definer)) pinned = objectTypeRegistry.resolve(typeId) ?? undefined;
+        if (!pinned) refuseUnregisteredWrite(typeId || null);
+      }
+
       // 1. Classify — used to MATCH the save to a type an installed artifact
       // extension defines. A classifier that throws (no LLM configured,
       // malformed output, or an LLM that tries to mint a now-rejected dynamic
@@ -2465,7 +2477,9 @@ export function createObjectsPrimitiveHandlers() {
         // Fail-closed registry check: even a "confident" match must resolve to a
         // type registered by an installed extension — otherwise there is no
         // defining extension and the write is refused.
-        !objectTypeRegistry.resolve(classification.type)
+        !(pinned ?? objectTypeRegistry.resolve(classification.type)) ||
+        // A pinned definition holds for the named type only.
+        (pinned !== undefined && classification.type !== pinned.type)
       ) {
         refuseUnregisteredWrite(attemptedType);
       }
@@ -2496,19 +2510,29 @@ export function createObjectsPrimitiveHandlers() {
       // identifier. We do NOT pass it as the Graphiti episode UUID:
       // knowledge-graph-mcp 1.0.x rejects custom UUIDs for new episodes;
       // Graphiti assigns its own and we locate episodes by _cinatra.objectId.
-      const identityHash = resolveIdentity(persistedType, persistedData);
-      if (ifAbsent && !identityHash) {
+      const identityHash = resolveIdentity(persistedType, persistedData, pinned);
+      // A save by `definedBy` is the host's own: without an identity a repeat would add a record.
+      if ((ifAbsent || input.definedBy) && !identityHash) {
         throw new PrimitiveInvocationError({
           code: OBJECTS_IF_ABSENT_NO_IDENTITY,
-          message: `"${persistedType}" gives this record no identity, so a save only if it is absent has nothing to be absent by`,
+          message: ifAbsent
+            ? `"${persistedType}" gives this record no identity, so a save only if it is absent has nothing to be absent by`
+            : `"${persistedType}" gives this record no identity, so a repeated save could not be told apart`,
           retryable: false,
           details: { attemptedType: persistedType },
         });
       }
 
       const groupId = resolveGroupId(orgId);
+      // A save by `definedBy` states its owner's record: the id takes the owner in, so the
+      // same key of another owner is another record and never writes onto this one.
       const objectId = identityHash
-        ? identityHashToUuid(identityHash, groupId)
+        ? identityHashToUuid(
+            input.definedBy
+              ? `${identityHash}\n${ownership.ownerLevel}:${ownership.ownerId}:${ownership.visibility}`
+              : identityHash,
+            groupId,
+          )
         : randomUUID();
 
       // --- Explicit binding vs substrate types (cinatra#1377) ---------------
@@ -2709,7 +2733,7 @@ export function createObjectsPrimitiveHandlers() {
       // invalid payload for an activated (dedicated-claimed + registered-schema)
       // type BEFORE it is persisted. No-op for the generic fallback type (its
       // schema accepts any object) and for unclaimed types.
-      await enforceActivatedTypePayload(persistedType, orgId, persistedData);
+      await enforceActivatedTypePayload(persistedType, orgId, persistedData, pinned);
       // The memory gates above key on the DECLARED `typeHint`, which is how
       // every memory write actually arrives — the type resolves statically on
       // an exact typeHint and the sync client always sends it. A save that

@@ -94,6 +94,9 @@ export const objectsSaveSchema = z.object({
   // the first wrote. A type with no identity key has nothing to be absent by,
   // so such a save is refused. Omitted or false: the ordinary upsert.
   ifAbsent: z.boolean().optional(),
+  // ONLY A TYPE OF THESE PACKAGES (cinatra#4859). The save then names its type,
+  // and one of the packages must have registered it. It only narrows.
+  definedBy: z.array(z.string().min(1)).optional(),
 }).strict();
 
 export const objectsListSchema = z.object({

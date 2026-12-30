@@ -1,0 +1,154 @@
+// The records of a tool's result, saved and read by the real objects handlers under
+// the real access check; only the rows are kept in memory.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+type Row = Record<string, unknown> & { id: string; version: number };
+const store = new Map<string, Row>();
+/** The install records the host reads. */
+let installed: Array<Record<string, unknown>> = [];
+
+vi.mock("@/lib/objects-store", async () => {
+  // The rule of the read's row filter, on the row as it was stored.
+  const { evaluateOwnershipVisibility, vantageFromActor } = await import("@/lib/derived-store-ownership");
+  return {
+  upsertObjectAndEnqueue: async ({ upsertInput }: { upsertInput: Record<string, unknown> & { id: string } }) => {
+    const before = store.get(upsertInput.id);
+    const row = { ...upsertInput, projectId: null, version: (before?.version ?? 0) + 1, deletedAt: null } as Row;
+    store.set(upsertInput.id, row);
+    return { ...row, changeSetId: "cs-1" };
+  },
+  getObjectById: (id: string, _scope: unknown, actor?: unknown) => {
+    const row = store.get(id);
+    if (!row || !actor) return row ?? null;
+    return evaluateOwnershipVisibility(vantageFromActor(actor as never), row as never) ? row : null;
+  },
+  listObjectsByFilter: () => [],
+  softDeleteObject: () => {},
+  };
+});
+vi.mock("../../../packages/objects/src/classifier", () => ({
+  classifyObject: async (rawData: Record<string, unknown>) => ({
+    type: "@example/record:sent", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
+    inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
+  }),
+}));
+vi.mock("../../../packages/objects/src/graphiti-client", () => ({
+  searchNodes: async () => ({ nodes: [] }),
+  identityHashToUuid: (hash: string, group: string) => "obj-" + group + "-" + hash,
+}));
+vi.mock("@/lib/objects/claim-activation-gate", () => ({
+  assertActivatedTypePayloadValid: () => {},
+  typeHasActiveDedicatedClaim: async () => true,
+}));
+vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
+vi.mock("@/lib/auth-session", () => ({
+  resolveOrgRoleForUser: async () => "member",
+  getActorContext: async () => undefined,
+}));
+
+vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
+  ensureArtifactTypesRegisteredWithStore: async () => {},
+}));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionById: async (id: string) => installed.find((r) => r.id === id) ?? null,
+  readInstalledExtensionsByPackageName: async (name: string) => installed.filter((r) => r.packageName === name),
+}));
+vi.mock("@/lib/generated/extensions.server", () => ({
+  STATIC_EXTENSION_RECORDS: [{ packageName: "@example/connector", version: "1.0.0" }],
+  GENERATED_EXTENSION_SERVER_ENTRIES: {},
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
+}));
+vi.mock("@/lib/objects/artifact-claim-store", () => ({
+  readArtifactTypeClaimsForOrg: () => [
+    {
+      objectTypeId: "@example/record:sent",
+      extensionPackage: "@example/records",
+      organizationId: null,
+      claimKind: "dedicated",
+    },
+  ],
+}));
+let admitted = true;
+vi.mock("@cinatra-ai/objects/claims", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveClaimWinner: () => (admitted ? { extensionPackage: "@example/records" } : null),
+}));
+
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+
+import { createObjectsPrimitiveHandlers } from "../../../packages/objects/src/mcp/handlers";
+import { actorContextToObjectsEnvelope } from "../../../packages/objects/src/objects-actor-envelope";
+
+import { objectTypeRegistry } from "../../../packages/objects/src/registry";
+
+import { extensionMcpRegistry, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
+
+const TYPE = "@example/record:sent";
+let note = "first";
+
+const person = (userId: string) => ({ userId, organizationId: "org-1" });
+
+async function call(userId: string) {
+  extensionMcpRegistry._clearForTests();
+  registerExtensionMcpTool("@example/connector", {
+    name: "example_send",
+    handler: async () => ({ record: { key: "k-1", note } }),
+    records: { typeId: TYPE, resultField: "record" },
+  } as never, { resolvedVersion: "1.0.0", installId: "iext-1" });
+  const handler = extensionMcpRegistry.listAll()[0]!.handler;
+  await mcpRequestContextStorage.run({ orgId: "org-1", userId, personOfCall: person(userId) } as never, () => handler({}));
+}
+const rows = () => [...store.values()].map((row) => [row.ownerLevel, row.ownerId, row.visibility, (row.data as { note: string }).note]);
+/** The read by id, as a member of the organisation asks it. */
+const read = (userId: string, objectId: string) =>
+  createObjectsPrimitiveHandlers()["objects_get"]({
+    primitiveName: "objects_get",
+    input: { objectId },
+    actor: actorContextToObjectsEnvelope({
+      principalType: "HumanUser", principalId: userId, organizationId: "org-1", orgRole: "member",
+      authSource: "worker", policyVersion: "v1",
+    } as never),
+    mode: "agentic",
+  } as never) as Promise<{ object: unknown }>;
+
+beforeEach(() => {
+  store.clear();
+  note = "first";
+  installed = [{
+    id: "iext-1", packageName: "@example/connector", organizationId: null, version: "1.0.0", status: "active",
+    dependencies: [{ packageName: "@example/records", kind: "artifact" }], source: { type: "verdaccio" },
+  }];
+  objectTypeRegistry.removeByPackage("@example/records");
+  objectTypeRegistry.register(
+    { type: TYPE, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: (data: unknown) => ({ success: true, data }) } } as never,
+    "@example/records",
+  );
+  vi.spyOn(console, "warn").mockImplementation(() => {}).mockClear();
+});
+
+describe("the records of a tool's result, saved", () => {
+  it("stores a record as the own, private record of the person who calls", async () => {
+    await call("user-1");
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(rows()).toEqual([["user", "user-1", "private", "first"]]);
+  });
+
+  it("lets its person read it and shows a second person of the organisation nothing", async () => {
+    await call("user-1");
+    const [objectId] = [...store.keys()];
+    expect((await read("user-1", objectId!)).object).toBeTruthy();
+    expect((await read("user-2", objectId!)).object).toBeNull();
+  });
+
+  it("gives a second person's record with the same key a row of its own", async () => {
+    await call("user-1");
+    note = "second";
+    await call("user-2");
+    note = "first again";
+    await call("user-1");
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(rows()).toEqual([["user", "user-1", "private", "first again"], ["user", "user-2", "private", "second"]]);
+  });
+});
