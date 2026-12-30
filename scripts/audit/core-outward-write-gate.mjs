@@ -436,10 +436,12 @@ export function scan(repoRoot = REPO_ROOT) {
 
   const waysOf = (type) => (type.isUnion() ? type.types : [type]);
   const isTypeScripts = (d) => program.isSourceFileDefaultLibrary(d.getSourceFile());
+  /** What a type parameter extends; any other type as it is. */
+  const known = (type) => checker.getBaseConstraintOfType(type) ?? type;
   const NO_VALUE = ts.TypeFlags.Any | ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
   /** False for a member that is only ever a function, never there or not known, and for one of TypeScript's own types (`name` of an `Error`). */
   const isField = (member) => TASK_WORDS.has(plain(member.name)) && !(member.declarations?.length && member.declarations.every(isTypeScripts))
-    && waysOf(checker.getTypeOfSymbol(member)).some((t) => !(t.flags & NO_VALUE) && !t.getCallSignatures().length);
+    && waysOf(known(checker.getTypeOfSymbol(member))).some((t) => !(t.flags & NO_VALUE) && !t.getCallSignatures().length);
   /** The names a key is written with: `"a"` or `"a" | "b"`. Undefined for a computed key. */
   const namesOfKey = (key) => {
     if (ts.isLiteralTypeNode(key) && ts.isStringLiteralLike(key.literal)) return [key.literal.text];
@@ -450,16 +452,20 @@ export function scan(repoRoot = REPO_ROOT) {
   /** `keys`: the written keys that take a member out of what is read, the next one first. `names`: what the key of a mapped type stands for then. */
   const unseen = (keys = [], names = new Map()) => ({ before: new Map(), keys, names });
   /** True when this was read before with the same keys: a type that holds itself. */
-  const wasSeen = ({ before, keys }, open, what) => {
-    const at = JSON.stringify([open, keys]);
+  const wasSeen = ({ before, keys, onTheWay }, open, what) => {
+    const at = JSON.stringify([open, keys, onTheWay]);
     const set = before.get(at) ?? before.set(at, new Set()).get(at);
     return set.has(what) || !set.add(what);
   };
   /** True for a list: an element is a part of how the type is written, not a member in it. */
-  const isList = (type) => waysOf(checker.getBaseConstraintOfType(type) ?? type).every((way) => {
+  const isList = (type) => waysOf(known(type)).every((way) => {
     const at = checker.getIndexInfoOfType(way, ts.IndexKind.Number)?.declaration;
     return at !== undefined && isTypeScripts(at);
   });
+  /** True for a type that is put together from a type parameter, the key of a mapped type apart. */
+  const namesParameter = (node) => Boolean((ts.isTypeReferenceNode(node)
+    && checker.getSymbolAtLocation(node.typeName)?.declarations?.some((d) => ts.isTypeParameterDeclaration(d) && !ts.isMappedTypeNode(d.parent)))
+    || ts.forEachChild(node, namesParameter));
   /** `hasUnread` for the member that a written key takes out of a type. */
   const memberUnread = (object, key, seen, open) => {
     const from = checker.getTypeFromTypeNode(object);
@@ -478,8 +484,8 @@ export function scan(repoRoot = REPO_ROOT) {
   };
   /**
    * True when a written type takes in a part that this check does not read, or when that is not clear: a part from
-   * outside the repository, the type of a value (`typeof`), or a declaration of core with type parameters, through as
-   * many names, bases and arguments as there are. What a member holds is a part only when the member is taken out: the
+   * outside the repository, the type of a value (`typeof`), or a member of a type parameter, through as many names, bases
+   * and arguments as there are. A type that is given to one with type parameters counts as a whole. What a member holds is a part only when the member is taken out: the
    * one that a written key names (`A["b"]`), and any (`open`) with a computed key.
    */
   const hasUnread = (node, seen, open = false) => {
@@ -491,6 +497,7 @@ export function scan(repoRoot = REPO_ROOT) {
       if (type.flags & ts.TypeFlags.Any && type !== checker.getAnyType()) return true;
     }
     if (ts.isIndexedAccessTypeNode(node)) {
+      if (namesParameter(node.objectType)) return true; // a member of a type that is not written here
       const key = ts.isTypeReferenceNode(node.indexType) ? seen.names.get(checker.getSymbolAtLocation(node.indexType.typeName)) : undefined;
       const keys = key === undefined ? namesOfKey(node.indexType) : [key];
       if (keys) return keys.some((key) => memberUnread(node.objectType, key, seen, open));
@@ -515,14 +522,19 @@ export function scan(repoRoot = REPO_ROOT) {
     const isRecord = symbol?.name === "Record" && symbol.declarations.every(isTypeScripts);
     const holdsMembers = ts.isTypeElement(node) || ts.isMappedTypeNode(node) || isRecord;
     const within = isRecord && !open ? { ...seen, keys: seen.keys.slice(1) } : seen;
-    return Boolean(ts.forEachChild(node, (child) => hasUnread(child, within, open && !holdsMembers)));
+    // What is given to a type of core with type parameters can be what the member holds, so it counts with its bases.
+    const given = symbol?.declarations?.some((d) => d.typeParameters && !isTypeScripts(d)) ? { ...seen, onTheWay: false } : within;
+    return Boolean(ts.forEachChild(node, (child) => hasUnread(child, node.typeArguments?.includes(child) ? given : within, open && !holdsMembers)));
   };
   const takesUnread = (symbol, seen = unseen(), open = false) => {
     if (wasSeen(seen, open, symbol)) return false;
     return (symbol.declarations ?? []).filter((d) => !isTypeScripts(d)).some((d) => {
-      if (ts.isTypeParameterDeclaration(d)) return !ts.isMappedTypeNode(d.parent); // the key of a mapped type is known
+      if (ts.isTypeParameterDeclaration(d)) {
+        if (ts.isMappedTypeNode(d.parent)) return false; // the key of a mapped type is known
+        // What a type parameter holds stands where the type is used, and is read there; what it extends and its default stand here.
+        return ts.isInferTypeNode(d.parent) || [d.constraint, d.default].some((part) => part && hasUnread(part, seen, open));
+      }
       if (!(ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d))) return false;
-      if (d.typeParameters?.length) return true;
       if (open && ts.isClassDeclaration(d)) return true; // its members can be values
       const bases = (d.heritageClauses ?? []).filter((h) => h.token === ts.SyntaxKind.ExtendsKeyword).flatMap((h) => h.types);
       const members = ts.isInterfaceDeclaration(d) ? d.members.filter((m) => open || isSignature(m)) : [];

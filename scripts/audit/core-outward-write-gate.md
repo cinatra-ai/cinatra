@@ -77,8 +77,10 @@ Both stand only under `recorded`, and a further place of the same name in a file
   each is read by itself. A member counts when it can hold a value: a method, a member whose type is only ever a
   function signature, a `static` member and one that is never there or only `null` (`dueDate?: never`) do not. Neither does a member of one of TypeScript's
   own types (`name` of an `Error`), nor one whose type is `any` or comes from an outside package.
+  A declaration with type parameters (`interface Page<X> { title: string; dueDate: string; body: X }`) is read by its
+  members, and a type that takes one in (`Page<Task>`) by the members it then has.
   Only what is written down as a type is read: one that takes in a part from an outside package, the type of a
-  value (`typeof x`) or a declaration of core with type parameters is not, see "Next stage". The failure names a type as `type <name>`. It cannot be put on the list, so nothing is compared with the base branch.
+  value (`typeof x`) or a member of a type parameter is not, see "Next stage". The failure names a type as `type <name>`. It cannot be put on the list, so nothing is compared with the base branch.
 
 A table or a type with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
 If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
@@ -166,8 +168,10 @@ Each row is one test with the same number.
 | 37 | other types; a type whose title, name or planning field is only a method, a function, `static`, never there or not known; a test, the SDK | passes |
 | 38 | a type that takes in a part from an outside package / the same one with a part of core, or with a generic type of TypeScript's own, in its place | passes / fails |
 | 39 | a type that takes in the type of a value / the same one written down as a type | passes / fails |
-| 40 | a type with type parameters, or that takes in such a type of core / the same one without them | passes / fails |
+| 40 | a type with type parameters, or that takes in such a type of core / one that is no type for tasks | fails / passes |
 | 41 | a member taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one / the same one with a written key last | passes / fails |
+| 42 | such a type that takes in a part from an outside package, also as what is given to it / the same one with a part of core | passes / fails |
+| 43 | a member taken out of a type parameter, or a part taken with `infer` / the same one with that member written down | passes / fails |
 
 ## Next stage
 
@@ -188,10 +192,13 @@ Each row is one test with the same number.
 - A type that takes in the type of a value is not read either, whatever the value is made of: `typeof task`,
   `ReturnType<typeof makeTask>`, `Awaited<ReturnType<typeof loadTask>>`, `(typeof TASKS)[number]`,
   a class whose base is made by a call.
-- A declaration of core with type parameters (`interface Page<X> { ... }`) is not read, whatever its members are, and
-  neither is a type that takes one in (`Page<string> & { dueDate: string }`) or that is put together from a type parameter, with
-  `infer` too. TypeScript's own ones (`Partial`, `Pick`, `Record`, `Promise`, a list) are read with what they are given.
-  When this was built, core had 70 declarations with type parameters.
+- A type with type parameters is not read when it takes a member out of one of them (`X["row"]`, `X[keyof X]`,
+  `X[number]`, `Partial<X>["row"]`) or a part of another type with `infer`, and neither is a type that takes such a one in.
+- What is given to a type of core with type parameters counts as a whole, also where only a member holds it:
+  `Page<React.ReactNode> & { dueDate: string }` is not read. What a type parameter extends, and its
+  default, count where the type itself is made of that parameter (`type Item<X extends React.AriaAttributes> = X & { ... }`);
+  the default counts also when another type is given.
+  TypeScript's own types (`Partial`, `Pick`, `Record`, `Promise`, a list) are read with what they are given in the same way.
 - Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
   clear, the type is not read. What a member holds (`{ icon: React.ReactNode; page: Page<string> }`) is no such part.
   When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member counts and
@@ -207,8 +214,7 @@ Each row is one test with the same number.
   counts, not what it holds; a class with such a key, and one such key after another,
   are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a computed key
   last (`Rows["row"][keyof Row]`).
-- When this was built, 579 of the 6776 declarations in core were not read for one of these reasons, 94 of them only
-  because of type parameters.
+- When this was built, 487 of the 6774 declarations in core were not read for one of these reasons.
 - A type without a name of its own is not read as one for tasks: one written at a parameter, a variable or a
   member (`tasks: { title: string; dueDate: string }[]`), and a class expression. Neither is a member with a `#`
   before its name.

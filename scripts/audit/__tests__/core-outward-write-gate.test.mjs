@@ -1187,28 +1187,97 @@ it("39 a type that takes in the type of a value is not read (a stated limit), an
   expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
 }, 120_000);
 
-it("40 a type with type parameters, and one that takes in such a type of core, is not read (a stated limit), and the same one without them fails", () => {
+it("40 a type with type parameters, and one that takes in such a type of core, is read by its members and fails", () => {
   const forms = [
-    ["export interface T<X> { title: string; dueDate: string; more: X }", "export interface T { title: string; dueDate: string; more: string }"],
-    ["export type T<X extends React.ElementType = 'li'> = { title: string; dueDate: string; as?: X };", "export type T = { title: string; dueDate: string; as?: React.ElementType };"],
-    ["export class T<X> { title = ''; dueDate = ''; more?: X; }", "export class T { title = ''; dueDate = ''; more?: string; }"],
-    ["export type T<X> = X & Both;", "export type T = { id: string } & Both;"],
+    "export interface T<X> { title: string; dueDate: string; body: X }",
+    "export type T<X extends React.ElementType = 'li'> = { title: string; dueDate: string; as?: X };",
+    "export class T<X> { title = ''; dueDate = ''; more?: X; }",
+    "export type T<X> = X & Both;",
+    "export type T<X extends Both> = X & { more: string };",
+    "export type T<X = string> = { title: X; dueDate: X };",
     // Through a name, a base, an argument, a key.
-    ["export type T = Page<string> & Due;", "export type T = PageOfText & Due;"],
-    ["export type T = import('./parts').Page<string> & Due;", "export type T = import('./parts').PageOfText & Due;"],
-    ["export interface T extends Page<string> { dueDate: string }", "export interface T extends PageOfText { dueDate: string }"],
-    ["class Base<X> { title = ''; more?: X; } export class T extends Base<string> { dueDate = ''; }", "class Base { title = ''; more?: string; } export class T extends Base { dueDate = ''; }"],
-    ["export type T = Partial<Page<string>> & Due;", "export type T = Partial<PageOfText> & Due;"],
-    ["type Held = { of: Both }; export type T = Held extends { of: infer X } ? X : never;", "type Held = { of: Both }; export type T = Held extends { of: object } ? Held['of'] : never;"],
-    ["interface Props<X> { row: Both; more: X } export type T = Props<string>['row'];", "interface Props { row: Both; more: string } export type T = Props['row'];"],
-    ["interface Props<X> extends React.HTMLAttributes<HTMLElement> { row: { title: string; dueDate: string; extra: X } } export type T = Props<string>['row'];", "interface Props extends React.HTMLAttributes<HTMLElement> { row: { title: string; dueDate: string; extra: string } } export type T = Props['row'];"],
-    ["interface Props<X> { row: Both; more: X } type Held = { props: Props<string> }; export type T = Held['props']['row'];", "interface Props { row: Both; more: string } type Held = { props: Props }; export type T = Held['props']['row'];"],
-    ["type Box<X> = { data: X; kind: Both['id'] }; export type T = Box<Both & { icon: React.ReactNode }>['data'];", "type Box = { data: Both & { icon: React.ReactNode }; kind: Both['id'] }; export type T = Box['data'];"],
-    ["export function f<X>() { type T = X & Both; return {} as T; }", "export function f() { type T = { id: string } & Both; return {} as T; }"],
+    "export type T = Page<string> & Due;",
+    "export type T = Page<Both> & Due;",
+    "export type T = import('./parts').Page<string> & Due;",
+    "export interface T extends Page<string> { dueDate: string }",
+    "class Base<X> { title = ''; more?: X; } export class T extends Base<string> { dueDate = ''; }",
+    "export type T = Partial<Page<string>> & Due;",
+    "type Id<X> = X; export type T = Id<Due> & { title: string };",
+    "type Same<X> = { [K in keyof X]?: X[K] }; export type T = Same<Both>;",
+    "interface Box<X> { data: X } export type T = Box<Both>['data'];",
+    "interface Box<X> { data: X[] } export type T = Box<Due>['data'][number] & { title: string };",
+    "interface Row<X> { of: X } interface Two<X> { row: Row<X> } export type T = Two<Due>['row']['of'] & { title: string };",
+    "interface Props<X> { row: Both; more: X } export type T = Props<string>['row'];",
+    "interface Props<X> extends React.HTMLAttributes<HTMLElement> { row: { title: string; dueDate: string; extra: X } } export type T = Props<string>['row'];",
+    "interface Props<X> { row: Both; more: X } type Held = { props: Props<string> }; export type T = Held['props']['row'];",
+    "type Box<X> = { data: X; kind: Both['id'] }; export type T = Box<Both & { icon: React.ReactNode }>['data'];",
+    "export function f<X>() { type T = X & Both; return {} as T; }",
+    // One that is given to itself.
+    "interface Deep<X> { next: Deep<X[]>; of: X } export type T = Deep<Due>['of'] & { title: string };",
+  ];
+  expect(typesIn(inFiles(forms))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), "src/lib/parts.ts type Both"].sort());
+}, 120_000);
+
+it("40 other types with type parameters pass, and so does one whose field can only be a function or is not known", () => {
+  expect(typesIn(inFiles([
+    "export interface Team<X> { id: string; name: string; more: X }",
+    "export interface Window<X> { dueDate: string; more: X }",
+    "export type Row = Page<Both>;", // the task is what a member holds
+    "export type Row = Page<Both>['title'] | Page<Both>[];",
+    "export interface Slots<X extends () => void> { title: string; assignee: X }",
+    "export interface Slots<X extends React.ElementType> { title: string; assignee: X }",
+    "export type Of<X extends 'a' | 'b'> = { a: { title: string }; b: Due }[X];",
+  ]))).toEqual(["src/lib/parts.ts type Both"]);
+}, 120_000);
+
+it("42 a type with type parameters that takes in a part from an outside package is not read (a stated limit), and the same one with a part of core fails", () => {
+  const forms = [
+    // Beside the type parameter.
+    "class Base<X> extends React.Component { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }",
+    "interface Base<X> extends React.AriaAttributes { more: X } export interface T extends Base<string> { title: string; dueDate: string }",
+    // What it extends, and its default.
+    "export type T<X extends Dated> = X & { title: string };",
+    "export function f<X extends Dated>() { type T = X & { title: string }; return {} as T; }",
+    "type Id<X = Dated> = X; export type T = Id & { title: string };",
+    "interface Box<X = Dated> { data: X } export type T = Box['data'] & { title: string };",
+    // What is given to it. It counts as a whole, also where only a member holds it.
+    "export type T = Page<React.ReactNode> & Due;",
+    "type Id<X> = X; export type T = Id<Dated> & { title: string };",
+    "type Same<X> = { [K in keyof X]: X[K] }; export type T = Same<Dated> & { title: string };",
+    "interface Box<X> { data: X } export type T = Box<Dated>['data'] & { title: string };",
+    "type Box<X> = { data: X }; export type T = Box<Dated>['data'] & { title: string };",
+    "interface Box<X> { data: X } export type T = Box<{ of: Dated }>['data']['of'] & { title: string };",
+    "interface Box<X> { data: X[] } export type T = Box<Dated>['data'][number] & { title: string };",
+    "interface Box<X> { data: X } export type T = Box<Dated>[keyof Box<Dated>] & { title: string };",
+    "interface Row<X> { of: X } interface Two<X> { row: Row<X> } export type T = Two<Dated>['row']['of'] & { title: string };",
+    "interface Row<X> { of: X } interface Two { row: Row<Dated> } export type T = Two['row']['of'] & { title: string };",
+    "interface Row<X> { of(): X } export type T = ReturnType<Row<Dated>['of']> & { title: string };",
+    "interface Row<X> { save(task: X): void } export type T = Parameters<Row<Dated>['save']>[0] & { title: string };",
+    "interface Box<X> { data: X } type Other<X> = Box<X>; export type T = Other<Dated>['data'] & { title: string };",
+    "interface Box<X> { data: X } interface More<X> extends Box<X> { id: string } export type T = More<Dated>['data'] & { title: string };",
+    "type Of<X extends () => unknown> = ReturnType<X>; export type T = Of<() => Dated> & { title: string };",
+    "type Deep<X> = { next: Deep<X[]>; of: X }; export type T = Deep<Dated>['of'] & { title: string };",
+  ];
+  const files = inFiles(forms);
+  const both = "src/lib/parts.ts type Both";
+  expect(typesIn(files)).toEqual([both]);
+  expect(typesIn(withUi(files))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
+}, 120_000);
+
+it("43 a type that takes a member out of a type parameter, or a part with `infer`, is not read (a stated limit), and the same one with that member written down fails", () => {
+  const forms = [
+    ["type Of<X extends { of: unknown }> = X['of'];", "Of<{ of: Due }>"],
+    ["type Of<X extends { of: unknown }> = Readonly<X>['of'];", "Of<{ of: Due }>"],
+    ["type Of<X extends { of: unknown }> = (X & { id: string })['of'];", "Of<{ of: Due }>"],
+    ["type Of<X, K extends keyof X> = X[K];", "Of<{ of: Due }, 'of'>"],
+    ["type Of<X> = X[keyof X];", "Of<{ of: Due }>"],
+    ["type Of<X extends unknown[]> = X[number];", "Of<Due[]>"],
+    ["type Of<X> = X extends { of: infer Y } ? Y : never;", "Of<{ of: Due }>"],
+    ["type Same<X> = { [K in keyof X]: X[K] };", "Same<{ of: Due }>['of']"],
   ];
   const both = "src/lib/parts.ts type Both";
-  expect(typesIn(inFiles(forms.map(([generic]) => generic)))).toEqual([both]);
-  expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
+  expect(typesIn(inFiles(forms.map(([part, made]) => `${part} export type T = ${made} & { title: string };`)))).toEqual([both]);
+  expect(typesIn(inFiles(forms.map(([part]) => `${part} export type T = { of: Due }['of'] & { title: string };`)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
 }, 120_000);
 
 it("41 a member taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one, is not read (a stated limit), and the same one with a written key last fails", () => {
