@@ -10,6 +10,8 @@ import { listNangoConnectionsByConnector, type NangoConnectionIdentity } from "@
 import { LLM_PROVIDER_SURFACE_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { prepareSealedWrite } from "@/lib/connector-config-secret-fields";
+import { readConnectorConfigFromDatabase } from "@/lib/database";
 import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { getLlmProviderSurfacePackageName } from "@/lib/llm-provider-surfaces";
 
@@ -37,12 +39,18 @@ vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
   readNangoConnectionByNaturalKey: async (connectorKey: string, connectionId: string) =>
     state.registrations.find((row) => row.connectorKey === connectorKey && row.connectionId === connectionId && row.deletedAt === null) ?? null,
 }));
+vi.mock("@/lib/database", () => import("../database"));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({
   readInstalledConnector: async () => state.install(),
   declaredConnectionKeys: (keys: unknown) => state.declared(keys),
 }));
 // The stored list is read by core's own reader, from the settings row that the test holds.
-vi.mock("@/lib/database-metadata", () => ({
+vi.mock("@/lib/database-metadata", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readMetadataValueInternal: (name: string, fallback: unknown) => {
+    const raw = state.metadata.get(name);
+    return raw === undefined ? fallback : JSON.parse(raw);
+  },
   readRawMetadataStringInternal: (name: string) => (state.readMetadata ? state.readMetadata() : (state.metadata.get(name) ?? null)),
   readConnectorConfigurationForPreflight: async (name: string) => {
     state.readRecords?.();
@@ -230,6 +238,66 @@ describe("the one owner", () => {
     expect(getLlmProviderSurfacePackageName("second")).toBeNull();
     registers("another package", { providerId: "first" });
     expect(getLlmProviderSurfacePackageName("first")).toBeNull();
+  });
+});
+
+describe("connection changes in another process", () => {
+  beforeEach(() => {
+    vi.stubGlobal("__cinatraConnectorConfigCache", new Map());
+    select("first");
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([null, "replacement"])("reads the current connection after a change to %s", async (next) => {
+    const row = "connector_config:example";
+    const readKey = () => readConnectorConfigFromDatabase<{ apiKey: string } | null>("example", null)?.apiKey;
+    connector("first", async () => {
+      await Promise.resolve();
+      return readKey() ?? null;
+    });
+    state.metadata.set(row, JSON.stringify({ apiKey: key }));
+    expect(readKey()).toBe(key);
+
+    if (next === null) state.metadata.delete(row);
+    else state.metadata.set(row, JSON.stringify({ apiKey: next }));
+    expect(await readIndexerKey()).toEqual(next === null
+      ? { state: "absent", provider: "first" }
+      : { state: "configured", provider: "first", key: next });
+    expect(readKey()).toBe(key);
+  });
+
+  it("shares the fresh read scope across database copies", async () => {
+    const startup = await import("../database");
+    vi.resetModules();
+    const route = await import("../database");
+    expect(route.withFreshConnectorConfig).not.toBe(startup.withFreshConnectorConfig);
+
+    const readSettings = () => startup.readConnectorConfigFromDatabase<string | null>("example", null);
+    const row = "connector_config:example";
+    state.metadata.set(row, JSON.stringify("original"));
+    expect(readSettings()).toBe("original");
+    state.metadata.set(row, JSON.stringify("replacement"));
+
+    const current = await route.withFreshConnectorConfig(async () => {
+      await Promise.resolve();
+      return readSettings();
+    });
+    expect(current).toBe("replacement");
+    expect(readSettings()).toBe("original");
+  });
+
+  it("unseals the replacement key on each lookup", async () => {
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "ab".repeat(32));
+    const readSettings = () => readConnectorConfigFromDatabase<{ secretKey: string } | null>("nango", null);
+    connector("first", async () => readSettings()?.secretKey ?? null);
+    for (const secretKey of [key, "replacement"]) {
+      state.metadata.set("connector_config:nango", JSON.stringify(prepareSealedWrite("nango", { secretKey }, null)));
+      expect(readSettings()?.secretKey).toBe(key);
+      expect(await readIndexerKey()).toEqual({ state: "configured", provider: "first", key: secretKey });
+    }
   });
 });
 

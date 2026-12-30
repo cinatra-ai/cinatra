@@ -1,6 +1,7 @@
 import "server-only";
 
 import { buildKnownDefaultCapableProviders, buildKnownWizardEligibleProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { withFreshConnectorConfig } from "@/lib/database";
 import { readRawMetadataStringInternal } from "@/lib/database-metadata";
 import { getLlmProviderSurfaceOwner } from "@/lib/llm-provider-surfaces";
 
@@ -50,7 +51,7 @@ export async function readIndexerKey(): Promise<IndexerKeyAnswer> {
     const owner = getLlmProviderSurfaceOwner(provider);
     const reader = owner?.surface.getConfiguredAPIKey;
     if (!owner || typeof reader !== "function") throw new Error();
-    const key: unknown = await Reflect.apply(reader, owner.surface, []);
+    const key: unknown = await withFreshConnectorConfig(() => Reflect.apply(reader, owner.surface, []));
     if (typeof key === "string" && key.trim()) return { state: "configured", provider, key };
     if (key !== null && typeof key !== "string") throw new Error();
     if (await isConnected(owner.packageName)) throw new Error();

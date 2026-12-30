@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import {
   runPostgresQueriesSync,
@@ -755,8 +756,24 @@ export function writeAgentConfigToDatabase(agentId: string, value: unknown) {
 // manager). Without a TTL the stale URL is cached forever per-process.
 const CONNECTOR_CONFIG_CACHE_TTL_MS = 10_000;
 
+// The route opens the scope and the service registered at startup reads it from another module copy.
+const FRESH_CONNECTOR_READS_KEY = Symbol.for("@cinatra-ai/host:fresh-connector-reads-als/v1");
+const holder = globalThis as typeof globalThis & {
+  [FRESH_CONNECTOR_READS_KEY]?: AsyncLocalStorage<boolean>;
+};
+const freshConnectorReads = (holder[FRESH_CONNECTOR_READS_KEY] ??= new AsyncLocalStorage<boolean>());
+
+// Scope fresh reads to the caller, including connector calls after an await.
+export function withFreshConnectorConfig<T>(read: () => T): T {
+  return freshConnectorReads.run(true, read);
+}
+
 export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback: T): T {
   const cacheKey = `connector_config:${connectorId}`;
+  if (freshConnectorReads.getStore()) {
+    const value = readMetadataValueInternal(cacheKey, fallback);
+    return unsealConnectorConfigForReturn(connectorId, clonePersistedValue(value));
+  }
   const cache = getConnectorConfigCache();
   const cached = cache.get(cacheKey);
 
@@ -839,7 +856,7 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
   return unsealed as T;
 }
 
-/** Unseal a cache-HIT clone for return without re-running the migration path. */
+/** Unseal a cloned value without writing to the store. */
 function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
   if (!hasSecretFields(connectorId)) return value;
   return unsealSecretFields(connectorId, value).value as T;
