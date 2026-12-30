@@ -328,7 +328,7 @@ describe("what a worker does, in one answer", () => {
 
   const worker = (code) => new URL(`data:text/javascript,${encodeURIComponent(`import { parentPort } from "node:worker_threads";\n${code}`)}`);
   // Far above what a worker that answers needs: the test waits for the answer itself.
-  const run = (code, limits = {}) => superviseRun({ files: [] }, { timeoutMs: 60_000, heapMb: 64, worker: worker(code), ...limits });
+  const run = (code, limits = {}, input = { files: [] }) => superviseRun(input, { timeoutMs: 60_000, heapMb: 64, worker: worker(code), ...limits });
   const couldNotRun = (reason) => ({ state: "could-not-run", reason });
   const stopped = { state: STOPPED, reason: "The check did not finish within 0.2 seconds." };
 
@@ -337,6 +337,8 @@ describe("what a worker does, in one answer", () => {
     const set = vi.spyOn(globalThis, "setTimeout");
     const terminate = Worker.prototype.terminate;
     let limits;
+    // A clock that stands still: the timer then gets the whole limit.
+    vi.spyOn(performance, "now").mockReturnValue(5000);
     vi.spyOn(Worker.prototype, "terminate").mockImplementation(function () {
       limits = this.resourceLimits;
       return terminate.call(this);
@@ -409,7 +411,8 @@ describe("what a worker does, in one answer", () => {
       const set = vi.spyOn(globalThis, "setTimeout").mockImplementationOnce(() => undefined);
       const answer = superviseRun({ files: flag }, { timeoutMs: LIMIT, heapMb: 64, worker: new URL(source(act)) });
       const armed = performance.now();
-      expect(set.mock.calls[0][1]).toBe(LIMIT);
+      // What is left of the limit after the construction.
+      expect(set.mock.calls[0][1]).toBeLessThanOrEqual(LIMIT);
       Atomics.wait(flag, 1, 0, 0);
       expect(Atomics.wait(flag, 0, 0, 20_000)).not.toBe("timed-out");
       expect(Atomics.load(flag, 0)).toBe(1);
@@ -438,38 +441,92 @@ describe("what a worker does, in one answer", () => {
     });
   });
 
-  // The clock runs on while the answer is put together: it is read when the answer is taken.
-  const runningClock = (after) => {
-    let clock = 5000 + after;
-    vi.spyOn(performance, "now").mockReturnValueOnce(5000).mockImplementation(() => clock);
+  // An injected clock. It runs on while the worker is ended: it is read when the answer is taken.
+  const injectedClock = () => {
+    let now = 5000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const spend = (ms) => (now += ms);
     const terminate = Worker.prototype.terminate;
     vi.spyOn(Worker.prototype, "terminate").mockImplementation(function () {
-      clock += 10_000;
+      spend(10_000);
       return terminate.call(this);
     });
-    return () => (clock += 10_000);
+    return spend;
   };
+  // The constructor reads this while it copies it, so the construction takes `ms`.
+  const slowToConstruct = (spend, ms, then = () => 0) => ({ files: { get slow() {
+    spend(ms);
+    return then();
+  } } });
+  const inTime = (input, code) => superviseRun(input, { timeoutMs: 1000, heapMb: 64, worker: worker(code) });
+  const answers = "parentPort.postMessage([]); setInterval(() => {}, 1000);";
+  const tooLate = { state: STOPPED, reason: "The check did not finish within 1 seconds." };
+  const checked = { state: "checked", findings: [] };
+  const timers = (set) => set.mock.calls.filter(([, , state]) => state === STOPPED).map(([, ms]) => ms);
+
+  // A limit of a minute, so that what is left for the worker to answer in is long in real time too.
+  const overMinute = { state: STOPPED, reason: "The check did not finish within 60 seconds." };
 
   it.each([
-    ["just before the limit", 999, { state: "checked", findings: [] }],
-    ["exactly at the limit", 1000, { state: STOPPED, reason: "The check did not finish within 1 seconds." }],
-  ])("an answer taken %s", async (_label, after, expected) => {
-    runningClock(after);
-    expect(await run("parentPort.postMessage([]); setInterval(() => {}, 1000);", { timeoutMs: 1000 })).toEqual(expected);
+    ["taken just before the limit", 0, 59_999, checked],
+    ["taken exactly at the limit", 0, 60_000, overMinute],
+    ["just in time after a slow construction", 40_000, 19_999, checked],
+    ["in time only if a slow construction did not count", 40_000, 30_000, overMinute],
+  ])("an answer %s", async (_label, build, after, expected) => {
+    const spend = injectedClock();
+    const on = EventEmitter.prototype.on;
+    vi.spyOn(Worker.prototype, "on").mockImplementation(function (event, listener) {
+      return on.call(this, event, event !== "message" ? listener : (value) => {
+        spend(after);
+        listener(value);
+      });
+    });
+    expect(await run(answers, { timeoutMs: 60_000 }, slowToConstruct(spend, build))).toEqual(expected);
+  });
+
+  it("the timer gets what is left of the time after the construction", async () => {
+    const spend = injectedClock();
+    const set = vi.spyOn(globalThis, "setTimeout");
+    expect(await inTime(slowToConstruct(spend, 700), "setInterval(() => {}, 1000);")).toEqual(tooLate);
+    expect(timers(set)).toEqual([300]);
+  });
+
+  it.each([
+    ["all of the time", 1000],
+    ["more than the time", 1500],
+  ])("a construction that takes %s is stopped at once, and the worker ended", async (_label, build) => {
+    const spend = injectedClock();
+    const set = vi.spyOn(globalThis, "setTimeout");
+    expect(await inTime(slowToConstruct(spend, build), answers)).toEqual(tooLate);
+    expect(timers(set)).toEqual([]);
+    expect(Worker.prototype.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it("a construction that fails after the time is up is stopped", async () => {
+    const spend = injectedClock();
+    const input = slowToConstruct(spend, 1000, () => {
+      throw new Error("made-up");
+    });
+    expect(await inTime(input, answers)).toEqual(tooLate);
   });
 
   it("a failure taken just before the limit, whatever reading it costs", async () => {
-    const spend = runningClock(999);
+    const spend = injectedClock();
     const on = EventEmitter.prototype.on;
     const slow = { get message() {
-      spend();
+      spend(10_000);
       return "made-up";
     } };
     vi.spyOn(Worker.prototype, "on").mockImplementation(function (event, listener) {
-      if (event === "messageerror") setImmediate(() => this.emit("messageerror", slow));
+      if (event === "messageerror") {
+        setImmediate(() => {
+          spend(999);
+          this.emit("messageerror", slow);
+        });
+      }
       return on.call(this, event, listener);
     });
-    expect(await run("setInterval(() => {}, 1000);", { timeoutMs: 1000 })).toEqual(couldNotRun("The answer of the check could not be read. made-up"));
+    expect(await inTime({ files: [] }, "setInterval(() => {}, 1000);")).toEqual(couldNotRun("The answer of the check could not be read. made-up"));
   });
 
   // What the worker really gets: the length of each content and of the memory under it.

@@ -18,11 +18,18 @@
 // the failure when it holds more than blanks, cut to 500 characters. It can name a
 // path of the host.
 //
-// The run is a worker thread, ended when the time is up, whatever it is doing. The
-// start of the worker is inside that time. Outside it: the copy of the input into
-// the worker, which this thread makes. The worker copies the answer while the time
-// runs. An answer that this thread has not taken when the time is up is "stopped",
-// also one the worker sent in time.
+// The run is a worker thread. Its time starts after the input is read and its
+// bytes are copied, right before the thread is constructed: the construction and
+// the start of the thread are inside it, the reading and that copy outside. The
+// construction also copies the paths of a list, or files that are no list, and
+// this thread cannot interrupt it: where it uses up the time, the thread is ended
+// as soon as it is constructed. Else it is told to end when the time is up,
+// whatever it is doing, and the answer does not wait for its end. The worker
+// copies the answer while the time runs. From the limit on, what the worker or
+// its construction brings is "stopped", also an answer the worker sent in time.
+// The time is read when this thread takes the answer, not after its clean-up. An
+// input refused before the time starts is "could-not-run", however long the
+// reading took.
 // The bytes of the tarball and of each file are copied at the call, also those on
 // shared memory, and only those of the view: of a tarball at most one byte more
 // than the reader takes.

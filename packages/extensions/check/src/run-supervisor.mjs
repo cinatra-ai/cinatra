@@ -69,17 +69,22 @@ export function superviseRun(input, { timeoutMs, heapMb, worker }) {
       if (Reflect.ownKeys(input).some((key) => key !== "bytes" && key !== "files")) throw new TypeError("Only bytes or files can be given.");
       const { bytes, files } = input;
       const options = { ...workerInput(bytes, files), resourceLimits: { maxOldGenerationSizeMb: heapMb } };
+      // Set before the worker is constructed: its construction is inside the time.
+      deadline = performance.now() + timeoutMs;
       // Written out, so that a bundler can find the file of the worker.
       thread = worker ? new Worker(worker, options) : new Worker(new URL("./run-worker.mjs", import.meta.url), options);
     } catch (error) {
       couldNotRun("The check could not be started.", error);
       return;
     }
-    deadline = performance.now() + timeoutMs;
-    timer = setTimeout(answer, timeoutMs, STOPPED, stopped);
     thread.on("message", (findings) => answer("checked", { findings }));
     thread.on("messageerror", (error) => couldNotRun("The answer of the check could not be read.", error));
     thread.on("error", (error) => couldNotRun(error?.code === "ERR_WORKER_OUT_OF_MEMORY" ? "The check ran out of memory." : "The check failed.", error));
     thread.on("exit", () => couldNotRun("The check ended without an answer."));
+    // The timer gets what the construction has left; with nothing left the worker
+    // is ended at once. The listeners are on before, so no error is left unheard.
+    const left = deadline - performance.now();
+    if (left > 0) timer = setTimeout(answer, left, STOPPED, stopped);
+    else answer(STOPPED, stopped);
   });
 }
