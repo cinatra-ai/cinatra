@@ -2057,7 +2057,10 @@ picture:
 - a condition that asks for the name with `===` or `==`, alone or joined by `&&` and `||`, and gives a
   picture: `name === "LinkedIn" ? <Mark /> : null`, `name === "LinkedIn" && <Mark />`,
   `if (name === "LinkedIn") return <Mark />`. Only a name with a capital letter in it is read here;
-  the vendor short-name rules read short names in a condition. Of an `if`, what it returns is read.
+  the vendor short-name rules read short names in a condition. Of an `if`, three things are read:
+  what it returns, what it assigns with `=`, `??=` or `||=` (`icon = <Mark />`, `row.icon = Mark`), and what it
+  hands to a call that is a statement of its own (`rows.push({ icon: <Mark /> })`, `setIcon(<Mark />)`), except to
+  one of `console`. A function written inside the `if` is not read.
   A picture that is only asked for is not given, so
   `if (name === "LinkedIn" && mark.blurDataURL) return "available"` and
   `(name === "LinkedIn" ? mark.src : null) === undefined` pass. Only asked for means: in the condition of
@@ -2079,6 +2082,8 @@ A picture is one of these, written beside the name or behind a name there:
 - a name imported from an icon package: `lucide-react`, `react-icons`, `@icons-pack/react-simple-icons`
 - a call that gives a picture: `createElement(…)` of React, a call of an icon package such as
   `createLucideIcon(…)`, and a call of a product function that returns a picture, with `await` or without
+- a call of `memo(…)`, `forwardRef(…)` or `useMemo(…)` of React whose first argument is, or returns, one of these
+- a component that `lazy(…)` of React or `dynamic(…)` of `next/dynamic` makes, whatever it draws
 
 It is also read inside a nested object, an array, a condition (`a ? b : c`, `a && b`, `a || b`,
 `a ?? b`), and a function, method or getter that returns it. Of `a && b` only `b` is read, because a
@@ -2126,7 +2131,9 @@ that is the display name of a pinned connector. A component or a function of cor
 refused beside a name whatever it draws, a whole page too, and so is a constant that holds a picture
 somewhere inside. A condition that gives a picture to a name or to a function is refused as well, even when
 that name or function only asks for it: `const has = name === "LinkedIn" && mark.src`. So is one whose result
-is compared with `<` or `>`.
+is compared with `<` or `>`. In an `if` on a name, a text written as JSX
+is refused where it is assigned or handed over, as it is where it is returned, and so is a picture handed to a
+call that only loads or checks it: `preload(mark.src);`.
 
 Path data as text (`"M4.98 3.5…"`) is not read either. The one table that core holds in this form is the
 row of share buttons (`src/components/svg-icons/share-network-icons.tsx`). It draws the networks a page can
@@ -2135,11 +2142,10 @@ be shared on, `linkedin` among them, and gives no extension a logo.
 Stated limits. In product code no extension's name stands beside a picture in one of these forms (searched by
 syntax in all files this rule reads):
 
-- An image address in a JSON file, a picture from a `.cjs` module, or one from `require(…)`, `import(…)` or
-  `new URL(…)`.
-- A picture that a library function hands on: `memo(…)`, `forwardRef(…)`, `lazy(…)`, `useMemo(…)`,
-  `Object.freeze(…)`, `React.cloneElement(…)`, `Promise.all(…)`, `Promise.resolve(…)`, `.then(…)`,
-  `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
+- An image address in a JSON file, a picture from a `.cjs` module, or one from `require(…)`, `import(…)` (outside
+  `lazy(…)` and `dynamic(…)`) or `new URL(…)`. No product file takes an image in one of these ways today.
+- A picture that another library function hands on: `useCallback(…)`, `Object.freeze(…)`,
+  `React.cloneElement(…)`, `Promise.all(…)`, `Promise.resolve(…)`, `.then(…)`, `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
 - Next stage: a property picked from an expression with a condition (a choice, `&&`, `||` or `??`):
   `(name === "LinkedIn" ? { icon: <Mark /> } : other).icon`. It needs the property in the branch of that name.
   Also when the condition stands behind a name, `const m = dark ? a : b; m.src`, or in what a called function
@@ -2152,7 +2158,11 @@ syntax in all files this rule reads):
 - The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
 - A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
 - A `switch` on a display name that returns a picture.
-- A picture that an `if` on a display name puts into a variable (`icon = <Mark />`).
+- A property of what `useMemo(…)` gives, `useMemo(() => marks, []).site`.
+- In an `if` on a display name: a picture that a function written there gives (`setRows((all) => [...all, <Mark />])`),
+  one that a call hands on whose result is used (`rows = add(rows, <Mark />)`), and one put somewhere after `&&`
+  (`name === "LinkedIn" && rows.push(<Mark />)`).
+- A getter of an object literal that has a setter of the same name before it.
 - A condition that asks for the name inside a call: `Boolean(name === "LinkedIn") && <Mark />`.
 - A condition with `!==`, `!` or a list (`["LinkedIn"].includes(name)`), and the picture in its other branch.
 - An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
