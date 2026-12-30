@@ -664,19 +664,40 @@ export async function _internalUpdateInstalledExtensionStatus(
   });
 }
 
+/** The row an update by id hits; with `liveOnly` it must be live in that same statement. */
+function rowToWrite(id: string, liveOnly: boolean) {
+  return and(
+    eq(installedExtensionTable.id, id),
+    liveOnly ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
+  );
+}
+
 export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
   version?: string,
+  // `keepHeldVersion`: the identity is unique with its version, so a platform row
+  // keeps its own when another record of its identity holds `version`.
+  { liveOnly = false, keepHeldVersion = false }: { liveOnly?: boolean; keepHeldVersion?: boolean } = {},
 ): Promise<InstalledExtension> {
   const db = await getDb();
+  const row = installedExtensionTable;
+  const nextVersion =
+    version && keepHeldVersion
+      ? sql`CASE WHEN EXISTS (SELECT 1 FROM ${row} AS other WHERE other.id <> ${row.id} AND other.version = ${version}
+          AND other.organization_id IS NULL AND ${row.organizationId} IS NULL AND other.owner_level = ${row.ownerLevel}
+          AND other.owner_id = ${row.ownerId} AND other.package_name = ${row.packageName})
+          THEN ${row.version} ELSE ${version} END`
+      : version;
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
-      .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
-      .where(eq(installedExtensionTable.id, id))
+      .set({ source: source as unknown, ...(nextVersion ? { version: nextVersion } : {}), updatedAt: new Date() })
+      .where(rowToWrite(id, liveOnly))
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
+    if (!result[0]) {
+      throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for source update`);
+    }
     return hydrateSingleRow(tx, result[0]);
   });
 }

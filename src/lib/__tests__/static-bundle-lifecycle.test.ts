@@ -91,6 +91,7 @@ const row = (over: Partial<InstalledExtension>): InstalledExtension => ({
   organizationId: "org-1",
   kind: "connector",
   status: "active",
+  version: "0.1.0",
   source: { type: "local", path: "connector:@cinatra-ai/bundled-connector", resolvedCommitOrTreeHash: "dev-fixture" },
   requiredInProd: false,
   dependencies: [],
@@ -100,6 +101,17 @@ const row = (over: Partial<InstalledExtension>): InstalledExtension => ({
   ...over,
 });
 
+/** The dependencies the image states for the bundled connector. */
+const imageDependencies: InstalledExtension["dependencies"] = [
+  {
+    packageName: "@cinatra-ai/dep-connector",
+    kind: "connector",
+    edgeType: "runtime",
+    versionConstraint: { kind: "semver-range", range: "*" },
+    requirement: "required",
+  },
+];
+
 const anchorRow = (status: InstalledExtension["status"]): InstalledExtension =>
   row({
     id: "iext_anchor",
@@ -108,6 +120,7 @@ const anchorRow = (status: InstalledExtension["status"]): InstalledExtension =>
     organizationId: null,
     status,
     source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.1.0"),
+    dependencies: imageDependencies,
   });
 
 /** A platform-scoped row that is NOT the anchor (e.g. a dispatcher install
@@ -161,8 +174,31 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["source", { source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.0.9") }],
+    ["own version alone", { version: "0.0.9" }],
+  ])("LIVE anchor whose %s is behind the image → the version moves, for a live row only", async (_name, over) => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([{ ...anchorRow("active"), ...over }]);
+    await runSeeder();
+    expect(sourceSwitchExtension.mock.calls.map((call) => [call[0], call[2].version, call[2].liveOnly])).toEqual([
+      ["iext_anchor", "0.1.0", true],
+    ]);
+  });
+
+  it("a platform record of the version does not hold it for a workspace anchor", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      { ...anchorRow("active"), ownerLevel: "workspace", version: "0.0.9" },
+      platformNonAnchorRow("active"),
+    ]);
+    await runSeeder();
+    expect(sourceSwitchExtension.mock.calls.map((call) => [call[0], call[2].version])).toEqual([["iext_anchor", "0.1.0"]]);
+  });
+
   it("anchor already exists (live) → no write", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([anchorRow("active")]);
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      // A field of the edge that the image does not declare is no difference.
+      { ...anchorRow("active"), dependencies: imageDependencies.map((d) => ({ ...d, resolvedInstallId: null })) },
+    ]);
     const result = await runSeeder();
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
@@ -364,6 +400,7 @@ describe("ensureStaticBundleLifecycleAnchors — bundled digest identity (cinatr
       organizationId: null,
       status,
       source: { type: "bundled", packageName: PKG, ...source },
+      dependencies: imageDependencies,
     });
 
   beforeEach(() => {
@@ -502,7 +539,6 @@ describe("ensureStaticBundleLifecycleAnchors — bundled digest identity (cinatr
     errorSpy.mockRestore();
   });
 });
-
 
 // ---------------------------------------------------------------------------
 // cinatra#951 — connector access-declaration caching at boot registration.
