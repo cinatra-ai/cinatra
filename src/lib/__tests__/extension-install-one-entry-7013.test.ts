@@ -109,6 +109,22 @@ describe("the one entry", () => {
     }
   });
 
+  // red-first-expect: expected [] to deeply equal [ 'manifest.file-name-case' ]
+  it("reads the capitals of the names in imports for a list of files, and not at install", async () => {
+    const pkg = { ...connector, cinatra: { kind: "connector", serverEntry: "./src/register.ts" } };
+    const files = { "package.json": JSON.stringify(pkg), "src/register.ts": 'import "./Helper";\nexport function register() {}\n', "src/helper.ts": "export {};\n" };
+    const ofCapitals = (findings: Array<{ rule: string }>) => findings.map((f) => f.rule).filter((rule) => rule === "manifest.file-name-case");
+    expect(ofCapitals(packageFindings(treeOf(files), pkg) as Array<{ rule: string }>)).toEqual(["manifest.file-name-case"]);
+    const dir = mkdtempSync(join(tmpdir(), "one-entry-"));
+    try {
+      mkdirSync(join(dir, "src"));
+      for (const [path, text] of Object.entries(files)) writeFileSync(join(dir, path), text);
+      expect(ofCapitals(await gate.readKindRoleFindingsFromStore(dir, "connector"))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // red-first-expect: expected [ 'the entry is missing' ] to deeply equal
   it("gives what checkExtensionFiles gives for the same files", () => {
     const files = { "package.json": JSON.stringify(connector), "src/a.ts": 'fetch("/api/chat");\n' };

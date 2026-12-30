@@ -374,6 +374,7 @@ export const RULE_DAYS = Object.freeze({
     "manifest.agent-llm-requirements-missing",
     "flow.model-step-data-as-text",
     "flow.model-step-not-read",
+    "flow.name-defined-twice",
     "flow.publish-list-row",
     "flow.publish-step-without-item",
     "flow.review-targets-not-supplied",
@@ -1884,6 +1885,7 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
 
 /** The rules on the review and publish steps of a flow (cinatra#7909; scripts/audit/lifecycle-content-gate.md says what each reads). */
 export const FLOW_STEP_RULES = Object.freeze({
+  definedTwice: "flow.name-defined-twice",
   listRow: "flow.publish-list-row",
   returns: "flow.step-reached-again",
   pairs: "flow.two-steps-of-one-kind",
@@ -1896,7 +1898,7 @@ export { readRecorded } from "./agent-flow-recorded.mjs";
 /**
  * What the review and publish steps of a package's flow files break and `recorded`, the list of
  * FLOW_RECORDED_REL as `readRecorded` gives it without a problem, does not hold for this package and file. Without `recorded` nothing is known to be
- * recorded, so the findings are warnings. A file that is no JSON, or whose root is
+ * recorded, so the findings are warnings, except a name with two definitions, which cannot be recorded. A file that is no JSON, or whose root is
  * no Flow, gives nothing here. An entry that matches nothing is no finding: the package may be ahead
  * of core's pin of it, and core's own check fails such an entry.
  */
@@ -1911,8 +1913,8 @@ export function flowStepFindings(pkg, files, readText, recorded = null) {
     }
     if (!isPlainObject(flow) || flow.component_type !== "Flow") return [];
     const listed = (part) => (recorded?.[part] ?? []).filter((e) => e.pack === pkg.name && e.file === rel);
-    const { returns, pairs } = readSteps(flow);
-    const out = [];
+    const { twice, returns, pairs } = readSteps(flow);
+    const out = twice.map((name) => finding(FLOW_STEP_RULES.definedTwice, rel, `the name ${name} is defined twice; give each its own name.`, `name[${name}]`));
     const rows = listRows(flow);
     const known = listed("flows")[0]?.count ?? 0;
     if (rows > known) {
@@ -1933,7 +1935,7 @@ export function flowStepFindings(pkg, files, readText, recorded = null) {
     return out;
   });
   if (recorded !== null) return found;
-  return found.map((f) => ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
+  return found.map((f) => f.rule === FLOW_STEP_RULES.definedTwice ? f : ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
 }
 
 /** The rules that compare `cinatra.llmRequirements` with the flow, and the one for step data that is not read for it (cinatra#7022). */
@@ -3299,30 +3301,43 @@ export function sdkCopyFindings(pkg, shipped, roleFiles = shipped) {
  * The specifiers `text` (the code file `rel`) loads at run time: an import or
  * re-export that is not type-only as a whole (`import { type X }` still loads
  * the module), `import x = require()`, `import()` and `require()`.
+ * What stands around the name of an `import()` or `require()` (brackets, a type, `!`) is taken off.
+ * Without `byRequire` only what is loaded as an import: neither `require()` in both its
+ * forms, nor the static imports of a `.cts` file, which TypeScript builds into calls of it.
  */
-export function runtimeModuleSpecifiers(rel, text) {
+export function runtimeModuleSpecifiers(rel, text, { byRequire = true } = {}) {
   const ts = loadTypeScriptParser();
   const found = new Set();
-  const take = (node) => {
+  const take = (written) => {
+    const node = unwrapped(ts, written);
     if (node && ts.isStringLiteralLike(node)) found.add(node.text);
   };
+  const staticallyRead = byRequire || !/\.cts$/i.test(rel);
   const isRequire = (callee) =>
     (ts.isIdentifier(callee) && callee.text === "require") ||
     (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
   const visit = (node) => {
     if (ts.isImportDeclaration(node)) {
-      if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier);
+      if (staticallyRead && !node.importClause?.isTypeOnly) take(node.moduleSpecifier);
     } else if (ts.isExportDeclaration(node)) {
-      if (!node.isTypeOnly) take(node.moduleSpecifier);
+      if (staticallyRead && !node.isTypeOnly) take(node.moduleSpecifier);
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      if (!node.isTypeOnly) take(node.moduleReference.expression);
-    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+      if (byRequire && !node.isTypeOnly) take(node.moduleReference.expression);
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (byRequire && isRequire(node.expression)))) take(node.arguments[0]);
   };
   walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return [...found].sort();
 }
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
+
+/** The first file that is tried for `path`, or null. With `anyCapitals` the ending of a built file counts in capitals too. */
+function fileTried(files, path, { anyCapitals = false } = {}) {
+  // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
+  const built = anyCapitals ? path.replace(/\.[mc]?jsx?$/i, (ending) => ending.toLowerCase()) : path;
+  const sources = /\.[mc]?jsx?$/.test(built) ? [built.replace(/js(x?)$/, "ts$1"), built.replace(/js$/, "tsx")] : [];
+  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
+}
 
 /** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
 function packageFileOf(pkg, files, from, spec) {
@@ -3333,9 +3348,52 @@ function packageFileOf(pkg, files, from, spec) {
     path = target === null ? null : normalizePackagePath(target);
   }
   if (path === null) return null;
-  // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
-  const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
-  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
+  return fileTried(files, path);
+}
+
+/**
+ * The path in the package that a file `from` imports by the relative name `spec`, or null. The name
+ * is an address, as Node reads it. The path of a folder is "" or ends in "/".
+ */
+function importedPath(from, spec) {
+  if (!/^\.\.?(\/|$)/.test(spec)) return null;
+  // The folders of `from` are names on a disk, so they are encoded for the address.
+  const address = new URL(spec, `file://${PACKAGE_FOLDER}${from.split("/").map(encodeURIComponent).join("/")}`).pathname;
+  if (!address.startsWith(PACKAGE_FOLDER) || /%2f|%5c/i.test(address)) return null;
+  try {
+    return decodeURIComponent(address.slice(PACKAGE_FOLDER.length)).replace(/\/{2,}/g, "/").replace(/^\//, "");
+  } catch {
+    return null; // a "%" that is no code of a character
+  }
+}
+
+/** The file that an imported `path` leads to, or null. `files` answers `has(path)`; `options` as in `fileTried`. */
+export function importedFile(files, path, options) {
+  // A folder is asked for its index file, and no file beside the folder.
+  if (path === "" || path.endsWith("/")) return RUNTIME_EXTENSIONS.map((ext) => `${path}index${ext}`).find((p) => files.has(p)) ?? null;
+  return fileTried(files, path, options);
+}
+
+/**
+ * What the files `start` import by a relative name, followed through the package's own code files: each
+ * `spec` of a file `rel`, and the `path` in the package it names. `filesAt(path)` gives the files that are
+ * read there. Each file stands under the name `as` that it should have: its own imports are looked up from that name.
+ * No file below node_modules is read. `require()` is not read.
+ */
+export function* serverEntryImports(start, filesAt, readText) {
+  const queue = new Map();
+  const follow = (files) => {
+    for (const { rel, as } of files) if (CODE_FILE_RE.test(rel) && !rel.split("/").includes("node_modules")) queue.set(JSON.stringify([rel, as]), { rel, as });
+  };
+  follow(start);
+  for (const { rel, as } of queue.values()) {
+    for (const spec of runtimeModuleSpecifiers(rel, readText(rel), { byRequire: false })) {
+      const path = importedPath(as, spec);
+      if (path === null) continue;
+      yield { rel, spec, path };
+      follow(filesAt(path));
+    }
+  }
 }
 
 /** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */

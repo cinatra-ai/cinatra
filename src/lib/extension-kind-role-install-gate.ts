@@ -276,6 +276,9 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const found: Array<KindRoleFinding & { severity?: string }> = packageFindings(tree, judged, {
     rules: manifestRuleValues(),
     unusedRules: NOT_RUN_AT_INSTALL,
+    // No installation has refused a package for the capitals of a name in an import so far
+    // (cinatra#7013). The rule itself refuses for the other names it reads.
+    importedNames: false,
     onFileList: (limits: KindRoleFinding[]) => limits.forEach((f) => console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`)),
     code: files.filter((rel) => !rel.split("/").includes("node_modules")),
     // It reads and parses files, so it is a function: the limits are logged before.

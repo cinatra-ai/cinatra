@@ -184,6 +184,7 @@ export function scanFlows(root) {
   const returns = [];
   const pairs = [];
   const withoutItem = [];
+  const twice = [];
   const notRead = [];
   const packs = pinnedPacks(root);
   const counts = { pinned: packs.length, packsRead: 0, flowsRead: 0 };
@@ -202,12 +203,13 @@ export function scanFlows(root) {
       const count = listRows(parsed);
       if (count) items.push({ pack: name, file: e.rel, count });
       const steps = readSteps(parsed);
+      for (const id of steps.twice) twice.push(`${name} :: ${e.rel} :: ${id} (is defined twice; give each its own name)`);
       for (const step of steps.returns) returns.push({ pack: name, file: e.rel, step });
       for (const two of steps.pairs) pairs.push({ pack: name, file: e.rel, ...two });
       for (const step of stepsWithoutItem(parsed)) withoutItem.push({ pack: name, file: e.rel, step });
     }
   }
-  return { items, returns, pairs, withoutItem, notRead: notRead.sort(), counts };
+  return { items, returns, pairs, withoutItem, twice, notRead: notRead.sort(), counts };
 }
 
 /**
@@ -296,6 +298,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     for (const key of listed) if (!found.has(key)) fewer.push(`${key} (0 found, 1 listed)`);
     return [...found].filter((key) => !listed.has(key)).map((key) => `${key} (${why})`).sort();
   };
+  fail("one name of a flow leads to two different components. The runtime refuses a name that it loads twice", flows.twice, "+");
   const [returned, paired] = [unlisted(REASONED[0], "comes back to one review or publish step"), unlisted(REASONED[1], "one run can pass both")];
   const noItem = unlisted(REASONED[2], "shows no item");
   fail(
