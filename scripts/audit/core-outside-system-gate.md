@@ -318,16 +318,16 @@ arguments of its calls nor its default, and a URL is followed back through a nam
 only when the name holds one value. So a chain of comparisons is not read (see the limits). A comparison of the origin of an address with the origin of the product's
 own base URL, as a guard against a connection to itself, makes that base count.
 
-Not read: a text without a leading `/`, and a comparison that a function of another file
-makes. Not read, next stage: a `Set` or a `Map` of paths; a function for a list method
-with an explicit `this` in front of its first parameter
-(`LIST.some(function (this: Kite, path) { … })`); and of the members of a table or a list
-a member as a part of a longer text, a member that is a regular expression, a name taken
-out of a member or of a table (`({ path }) => …`, `const { view } = PAGES`), a list or a member that a call gives back
-(`Object.values(PAGES)`, `LIST.filter(…).some(…)`, `RULES.find(…)?.path`), a choice
-between two members as the compared text, a getter, a method given as the function
-(`LIST.some(this.matches)`), a text that a call passes to a parameter
-(`matches(PAGES.view)`), and a member in a join (`siteUrl + PAGES.view`).
+Not read: a text without a leading `/`, and a comparison that a function of another file makes.
+Not read, a stated limit (no place on main, see "Not read, stated limits"): a `Set` or a `Map`
+of paths; a function for a list method with an explicit `this` in front of its first parameter
+(`LIST.some(function (this: Kite, path) { … })`); and of the members of a table or a list a
+member as a part of a longer text, a member that is a regular expression, a name taken out of a
+member or of a table (`({ path }) => …`, `const { view } = PAGES`), a list or a member that a
+call gives back (`Object.values(PAGES)`, `LIST.filter(…).some(…)`, `RULES.find(…)?.path`), a
+choice between two members as the compared text, a getter, a method given as the function
+(`LIST.some(this.matches)`), a text that a call passes to a parameter (`matches(PAGES.view)`),
+and a member in a join (`siteUrl + PAGES.view`).
 Not read: what a regular expression can match. An expression with
 a group, a choice, an optional or repeated part, a class or a wildcard, or made
 from a part that is not written, reports nothing, such as `/\/kites\/[^/]+$/`.
@@ -421,10 +421,23 @@ Stated limits of the comparisons and of an address handed on, no stages:
   (`Readonly<Kite>`) and an object behind `Object.freeze`, or behind `satisfies` with a type
   that the file does not declare, are not read.
 
-### Not read, next stage
+### Not read, stated limits
 
-- Address names from record types of another file and from columns of database tables.
-- An address that comes in from another file as a parameter.
+No further stage of this rule is planned. Three forms were counted before that was decided:
+
+- Members of a table or a list in the other forms that the section on comparisons names, such as a
+  name taken out of a member, `Object.values(PAGES)`, a getter, a `Set` or a `Map`, or a member in a
+  join. Counted on main at 22ec9d201407: the rule knows an address in 42 files, and no written path
+  there stands in such a form.
+- Address names from record types of another file and from columns of database tables. Counted on
+  main at fa25d2d47f2d: of the names that end in `Url`, `Uri` or `Endpoint` and stand in a record
+  beside a key or a connection, only `siteUrl` and `serverUrl` hold the address of a connected
+  system, and the rule knows both. With every name that ends like an address taken as one, columns
+  included, the rule finds no further path of a connected system.
+- An address that comes in from another file as a parameter. Counted on main at fa25d2d47f2d: eight
+  places hand one over, and none leads to a path that the rule does not already find.
+
+The other limits:
 
 - `new URL(address, base)` with a second argument as an address.
 - A path in a plain constant that no address is near. Three such constants on main hold

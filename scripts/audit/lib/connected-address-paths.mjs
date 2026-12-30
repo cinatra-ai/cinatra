@@ -659,7 +659,7 @@ function readPath(parts, joined) {
 // end: characters that stand for themselves, also `/`, `.`, `-`, `_` and `~`
 // behind a `\`, after an optional `^` and in front of an optional `$`. What an
 // expression with a group, a choice, an optional or repeated part, a class or a
-// wildcard can match is not read (next stage).
+// wildcard can match is not read (a stated limit).
 const plainExpression = /^(\^?)((?:[A-Za-z0-9_~%/-]|\\[/._~-])*)\$?$/;
 
 /** The path a plain regular expression names. `beginning` says that it stands right after `^`. */
