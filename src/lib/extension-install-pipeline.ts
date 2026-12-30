@@ -662,10 +662,11 @@ async function runInstallPipelineCore(
   // contract lives in assistant-declaration-host.ts (`enforceAssistantInstallGateInertly`);
   // `isLiveDigest` is a thunk so it is evaluated at the SAME points the inlined
   // gate evaluated it (reader, then constraint-catch).
-  await enforceAssistantInstallGateInertly(deps, {
+  const assistantDeclaration = await enforceAssistantInstallGateInertly(deps, {
     storeDir: mat.storeDir,
     orgId: input.orgId,
     packageName: input.packageName,
+    installedAs: input.expectedKind,
     isLiveDigest: () => priorOp?.phase === "finalized" && priorOp.digest === mat.digest,
   });
 
@@ -1572,6 +1573,7 @@ async function runInstallPipelineCore(
     digest: mat.digest,
     integrity: mat.integrity,
     contentHash: mat.contentHash,
+    assistantDeclaration,
     requestedPorts,
     grantStatus,
     installed: true,

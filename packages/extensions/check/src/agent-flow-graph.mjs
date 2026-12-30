@@ -321,3 +321,29 @@ export function isPlainObject(value) {
     Object.getPrototypeOf(value) === Object.prototype
   );
 }
+
+/**
+ * Visit every plain-object node in the tree (component-shaped or not), with its
+ * `$`-rooted path. Used by the riskClass scan, which must find riskClass on a
+ * node at any depth. Cycle-safe via a visited set (`$component_ref` graphs can
+ * in principle revisit an object).
+ * @param {Record<string, unknown>} root
+ * @param {(node: Record<string, unknown>, path: string) => void} visit
+ */
+export function walkComponentObjects(root, visit) {
+  /** @type {Set<object>} */
+  const seen = new Set();
+  /** @type {(value: unknown, path: string) => void} */
+  function go(value, path) {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) go(value[i], `${path}[${i}]`);
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    visit(value, path);
+    for (const [k, v] of Object.entries(value)) go(v, `${path}.${k}`);
+  }
+  go(root, "$");
+}

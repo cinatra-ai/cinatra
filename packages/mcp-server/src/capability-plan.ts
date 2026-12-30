@@ -35,6 +35,7 @@
 
 import {
   normalizeDelegatedChatToolClass,
+  isMarkedReadOnly,
   readDeclaredDelegatedChatClass,
   type DelegatedChatToolClass,
 } from "./delegated-chat-tool-policy";
@@ -255,6 +256,22 @@ const CORE_EXACT = {
   // verb token, so this name needs no bypass of the destructive-verb backstop.
   // Neither the calendar name nor the user id is ever taken from agent input.
   appointment_schedule_add: "dispatch",
+
+  // The proposal tools of artifact types and skill packages (cinatra#6304), the
+  // two-kind counterpart of the agent road's `agent_creation_request_*` (same
+  // classes). propose/edit store a proposal in an isolated store for an
+  // administrator's later approval and publish nothing (no instant grant, so
+  // no outward effect: each registration states `outward: "none"`); list/get
+  // read own proposals. In CORE_EXACT, not the override literal: no name
+  // carries a denied verb token.
+  artifact_creation_request_propose: "dispatch",
+  artifact_creation_request_edit: "dispatch",
+  artifact_creation_request_list: "read",
+  artifact_creation_request_get: "read",
+  skill_creation_request_propose: "dispatch",
+  skill_creation_request_edit: "dispatch",
+  skill_creation_request_list: "read",
+  skill_creation_request_get: "read",
 } as const;
 
 const CORE_PROPOSAL_OVERRIDE = {
@@ -590,6 +607,9 @@ export type PlannedPrimitive = {
    * (cinatra#4515). `"acts-outward"` exactly when `declaredOutward` is not null.
    */
   readonly outwardStatement: PlannedOutwardStatement;
+  /** True only when isMarkedReadOnly confirms a read and the tool does not state
+   * that it acts outward. A missing or unclear marking counts as a write. */
+  readonly onlyReads: boolean;
   /**
    * What this registration declared with `passthroughStep` (cinatra#3745), read
    * once with `readDeclaredPassthroughStep` when the registration happened.
@@ -1063,6 +1083,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declarationMalformed,
       declaredOutward,
       outwardStatement,
+      onlyReads: false,
       declaredPassthroughStep,
       declaredChatStep,
       ownerPackage: null,
@@ -1095,6 +1116,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declarationMalformed,
       declaredOutward,
       outwardStatement,
+      onlyReads: false,
       declaredPassthroughStep,
       declaredChatStep,
       ownerPackage: null,
@@ -1150,6 +1172,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
     declarationMalformed,
     declaredOutward,
     outwardStatement,
+    onlyReads: isMarkedReadOnly(input.config) && outwardStatement !== "acts-outward",
     declaredPassthroughStep,
     declaredChatStep,
     ownerPackage,
@@ -1225,6 +1248,8 @@ export class CapabilityPlanRecorder {
  * against the live server without lying. Projecting the normalized name instead
  * would collapse two case-distinct registrations into one entry and report a
  * catalog name the wire does not serve.
+ *
+ * @internal The tests compare a plan with the live server through this view.
  */
 export function plannedServableNames(plan: CapabilityPlan): string[] {
   return [...plan.servable.map((entry) => entry.registeredName)].sort();

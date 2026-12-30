@@ -317,6 +317,13 @@ export async function approveReviewTask(
   );
 }
 
+export async function readListAgain(taskId: string) {
+  "use server";
+  const actor = await requireHitlActor();
+  await approveReviewTaskInternal(taskId, actor.userId, undefined, undefined, undefined,
+    actor.actorContext, actor.roleHints, { readListAgain: true });
+}
+
 // rejectReviewTask
 
 export async function rejectReviewTask(taskId: string, reason?: string): Promise<void> {

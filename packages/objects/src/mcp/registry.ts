@@ -137,15 +137,15 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
  * "not resolved" state both gates read as NO grants, so the failure direction
  * is a refusal, never a widening.
  */
-async function resolveFrameProjectGrants(
+async function resolveFrameGrants(
   userId: string | null,
   orgId: string | null,
-): Promise<Array<{ projectId: string }> | undefined> {
+): Promise<{ projectGrants: Array<{ projectId: string }>; teamIds: string[] } | undefined> {
   if (!userId || !orgId) return undefined;
   try {
     const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
-    const { projectGrants } = await resolveActorGrantsForUserInOrg(userId, orgId);
-    return projectGrants;
+    const { projectGrants, teamIds } = await resolveActorGrantsForUserInOrg(userId, orgId);
+    return { projectGrants, teamIds };
   } catch {
     return undefined;
   }
@@ -232,8 +232,9 @@ export function registerObjectsPrimitives(server: McpRuntimeToolServer) {
         // (A2A carrier lineage). This registry has no A2A branch (identity is
         // the transport-resolved pair only), so it resolves the axis for that
         // pair through the canonical assembly instead of a carrier.
-        const projectGrants = await resolveFrameProjectGrants(userId, orgId);
-        if (projectGrants) {
+        const grants = await resolveFrameGrants(userId, orgId);
+        if (grants) {
+          const { projectGrants, teamIds } = grants;
           actorBase.projectGrants = projectGrants;
           // Single canonical derivation (sorted), never set independently of
           // the grants — mirrors `buildActorContextFromPrimitive`
@@ -242,6 +243,10 @@ export function registerObjectsPrimitives(server: McpRuntimeToolServer) {
           actorBase.projectIds = projectGrants
             .map((g) => g.projectId)
             .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+          // A run finds the rows that only the team of its place may see. Other
+          // teams of the person, and a call outside a run, are not named.
+          const place = requestCtx?.oboCeiling?.filter((part) => part.tier === "team");
+          if (place?.length) actorBase.teamIds = teamIds.filter((id) => place.some((part) => part.id === id));
         }
 
         const result = await handler({
