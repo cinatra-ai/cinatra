@@ -52,10 +52,11 @@ async function softDeleteConnectionIdentity(
 async function requireGoogleOAuthKeyOwner(options?: { scope: "user"; userId: string }): Promise<void> {
   const gateway = getNangoSystem();
   const { requireConnectionKeyOwner } = await import("@/lib/connection-identity-seam");
+  const { withFreshConnectorConfig } = await import("@/lib/connector-config-fresh-scope");
   await requireConnectionKeyOwner(
     {
       connectorKey: "googleOAuth",
-      connectionIds: (gateway?.listSavedNangoConnections("googleOAuth", options) ?? []).map((c) => c.connectionId),
+      connectionIds: (withFreshConnectorConfig(() => gateway?.listSavedNangoConnections("googleOAuth", options)) ?? []).map((c) => c.connectionId),
     },
     gateway,
   );

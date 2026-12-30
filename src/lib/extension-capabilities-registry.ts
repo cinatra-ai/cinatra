@@ -10,6 +10,7 @@ import { NANGO_CONNECTION_MATERIALIZER_CAPABILITY, NANGO_SYSTEM_CAPABILITY } fro
 // cinatra#5115: the activated `cinatra.llmProvider` declaration of a package
 // lives exactly as long as the package's capability providers (cleared below).
 import { clearActivatedLlmProviderDeclarationForPackage } from "@cinatra-ai/agents/llm-provider-policy";
+import { withFreshConnectorConfig } from "@/lib/connector-config-fresh-scope";
 
 // Generic, host-owned capability-provider registry.
 //
@@ -128,7 +129,7 @@ export function resolveCapabilityProviders(capability: string): CapabilityProvid
 export class ConnectionIdentityConflictError extends Error {}
 
 /**
- * The two install-record readings the ownership decision takes, installed by
+ * The readings the ownership decision takes (two of the install records, one of the person), installed by
  * src/lib/register-connection-ownership-readers.ts (at boot, and by every module
  * that changes a connection). They are not imported here: this registry is on
  * every route, the sign-in page included, and the stores are not (cinatra#5317).
@@ -140,6 +141,8 @@ export type ConnectionOwnershipReaders = {
   >;
   /** The live identity row of a connection, or null. */
   readConnectionIdentity(connectorKey: string, connectionId: string): Promise<{ connectorPackageId: string } | null>;
+  /** Whether the person of this request manages the connector. No person, no request: false. So it is where nothing can tell. */
+  mayManageConnector?(packageName: string): Promise<boolean>;
 };
 const OWNERSHIP_READERS = Symbol.for("cinatra.connection-ownership-readers");
 type ReadersHolder = { [OWNERSHIP_READERS]?: ConnectionOwnershipReaders };
@@ -187,15 +190,34 @@ export type ConnectionChange = {
   connectionIds?: readonly (string | undefined)[];
   /** Set when the road stores a connection: it says which saved ones of the key the new one replaces. */
   stores?: { multiple: boolean; scope: "app" | "user"; userId?: string };
+  /** Set for the provider's callback: no person makes it, and the gateway reads its signature. */
+  fromProvider?: true;
 };
 
 /** What the decision reads of the connection gateway. */
 type GatewayReadings = {
   providerConfigKeys?: Readonly<Record<string, string>>;
+  /** `oneForInstallation: true` states that the key holds one connection, which everybody uses. */
+  connectorDefinitions?: Readonly<Record<string, object>>;
+  getPrimarySavedNangoConnection?(connectorKey: string): { scope?: "app" | "user" } | null;
   listSavedNangoConnections?(
     connectorKey: string,
   ): readonly { connectionId: string; scope?: "app" | "user"; userId?: string }[];
 };
+
+/** Whether the change is about the one connection that the whole installation uses. */
+function holdsOneForAll(gateway: GatewayReadings | null, key: string, change: ConnectionChange): boolean {
+  const definitions = (gateway?.connectorDefinitions ?? {}) as Record<string, { oneForInstallation?: unknown; multiple?: unknown } | undefined>;
+  const states = (definition: (typeof definitions)[string]) => definition?.oneForInstallation === true;
+  if (Object.values(definitions).some(states)) return states(definitions[key]);
+  // This gateway states it for no key, so its answers have to tell. A read that names no person gets the connection of
+  // the workspace, and a person's own only where everybody uses it.
+  const forAll = gateway?.getPrimarySavedNangoConnection?.(key);
+  if (forAll?.scope === "user") return true;
+  // With the one of the workspace alone, no answer tells whether a person's own would stand beside it or replace it.
+  return !!forAll && change.stores?.scope === "user" && definitions[key]?.multiple !== true &&
+    (gateway?.listSavedNangoConnections?.(key) ?? []).every((saved) => saved.scope !== "user");
+}
 
 /**
  * THE OWNERSHIP DECISION of every road that changes a connection (cinatra#5317).
@@ -204,6 +226,8 @@ type GatewayReadings = {
  * gateway, stored or changed. It returns, or throws `ConnectionKeyOwnershipError`:
  *   - the key has exactly one owner now, read from the install records, and a
  *     connector that calls is that owner;
+ *   - the one connection of an installation is changed by a manager of that connector only, whatever
+ *     scope the road names;
  *   - every connection the road touches is recorded for that owner. That includes
  *     the saved ones a new connection would replace: the connection of an
  *     archived connector stays as it is until that connector is back.
@@ -225,7 +249,7 @@ export async function requireConnectionKeyOwner(
   // The host's own key keeps its rule.
   keys.delete("externalMcp");
   if (keys.size === 0) return;
-  const { readConnectionIdentity } = ownershipReaders();
+  const { readConnectionIdentity, mayManageConnector } = ownershipReaders();
   for (const key of keys) {
     const [owner, ...others] = await readConnectionKeyDeclarers(key);
     if (owner === undefined) {
@@ -242,10 +266,16 @@ export async function requireConnectionKeyOwner(
     if (callerPackage !== undefined && callerPackage !== owner) {
       throw new ConnectionKeyOwnershipError(`The connector ${callerPackage} does not own the connection key "${key}".`);
     }
+    // What is saved is read as it is stored now: another process can have saved it since this one read it.
+    if (withFreshConnectorConfig(() => holdsOneForAll(gateway, key, change)) && !change.fromProvider && !(await mayManageConnector?.(owner))) {
+      throw new ConnectionKeyOwnershipError(
+        `The "${key}" connection serves the whole installation, so only an admin can change it.`,
+      );
+    }
     const touched = new Set((change.connectionIds ?? []).filter((id): id is string => !!id));
     const { stores } = change;
     if (stores) {
-      for (const saved of gateway?.listSavedNangoConnections?.(key) ?? []) {
+      for (const saved of withFreshConnectorConfig(() => gateway?.listSavedNangoConnections?.(key)) ?? []) {
         const samePerson = stores.scope === "user" && saved.scope === "user" && saved.userId === stores.userId;
         if (!stores.multiple || samePerson) touched.add(saved.connectionId);
       }
@@ -534,7 +564,7 @@ const GATEWAY_MEMBER_RULES = {
   // without a wait in between.
   clearNangoConnectionRecords: async ({ gateway, args, decide, proceed }) => {
     const [connectorKey, options] = args as Parameters<NangoSystemSurface["clearNangoConnectionRecords"]>;
-    const saved = () => gateway.listSavedNangoConnections(connectorKey, options).map(({ connectionId, scope, userId }) =>
+    const saved = () => withFreshConnectorConfig(() => gateway.listSavedNangoConnections(connectorKey, options)).map(({ connectionId, scope, userId }) =>
       ({ connectionId, owner: scope === "user" ? { scope, userId } : { scope: "app" as const, userId: undefined } }));
     type Saved = ReturnType<typeof saved>[number];
     const isIn = (list: Saved[], one: Saved) => list.some(({ connectionId, owner }) =>
@@ -614,11 +644,11 @@ const GATEWAY_MEMBER_RULES = {
     const connectionId = text(body.connectionId);
     const connectorKey = Object.entries(gateway.providerConfigKeys).find(([, value]) => value === providerConfigKey)?.[0];
     const saved = connectorKey
-      ? gateway.listSavedNangoConnections(connectorKey).find((c) => c.connectionId === connectionId)
+      ? withFreshConnectorConfig(() => gateway.listSavedNangoConnections(connectorKey)).find((c) => c.connectionId === connectionId)
       : undefined;
     if (connectorKey && saved) {
       try {
-        await decide({ connectorKey, connectionIds: [connectionId], stores: storedUnder(gateway, connectorKey, saved) });
+        await decide({ connectorKey, connectionIds: [connectionId], stores: storedUnder(gateway, connectorKey, saved), fromProvider: true });
       } catch (err) {
         if (!(err instanceof ConnectionKeyOwnershipError)) throw err;
         console.warn("[connection-gateway] a provider callback was refused:", err.message);

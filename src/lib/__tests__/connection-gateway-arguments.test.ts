@@ -69,7 +69,8 @@ beforeEach(() => {
     packageName: "@example-org/made-up-gateway",
     impl: {
       providerConfigKeys: { chat: "made-up-chat", mail: "made-up-mail", single: "made-up-single" },
-      connectorDefinitions: { chat: { key: "chat", multiple: true }, single: { key: "single" } },
+      // One key is stated to hold one connection for all, so nothing else is asked about the others.
+      connectorDefinitions: { chat: { key: "chat", multiple: true }, single: { key: "single" }, stated: { key: "stated", oneForInstallation: true } },
       listSavedNangoConnections: (key: string, options?: { scope?: string; userId?: string }) => {
         lookUps++;
         return saved.filter((c) => (c.key ?? "chat") === key && (!options?.scope || (c.scope === options.scope && c.userId === options.userId)));
