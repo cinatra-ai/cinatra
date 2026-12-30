@@ -359,6 +359,11 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     expect(beside(connector(code))).toEqual([HOST]);
   });
 
+  it.each(["spark.4models", "4.spark", "api.spark.4m"])("is refused with the host %s without a scheme, which has a part that begins with a digit", (host) => {
+    const provider = { ...PROVIDER, "src/index.ts": `${PROVIDER["src/index.ts"]}\nexport const more = "https://${host}/v1";\n` };
+    expect(beside(connector(`export const options = { hostname: "${host}" };\n`), provider)).toEqual([["src/index.ts", `host ${host}`]]);
+  });
+
   // red-first-pin: passes with a text that is not as a whole a host of the provider's addresses
   it("passes with a text that is not as a whole a host of the provider's addresses", () => {
     const code = `// "api.spark.example"

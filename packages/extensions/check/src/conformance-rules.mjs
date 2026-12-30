@@ -2491,7 +2491,7 @@ export function connectorModelFindings(pkg, files, readText, facts) {
     const uses = modelUses(rel, text);
     const items = [
       ...libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
-      ...hosts.filter((host) => uses.hosts.has(host) || (/\.[a-z]/.test(host) && uses.texts.has(host))).map((host) => `host ${host}`),
+      ...hosts.filter((host) => uses.hosts.has(host) || (host.includes(".") && /[a-z]/.test(host) && uses.texts.has(host))).map((host) => `host ${host}`),
       ...[...uses.services].map((id) => `service ${id}`),
     ];
     for (const item of items.sort()) found.push(refused(rel, `uses the ${item}`, item));
