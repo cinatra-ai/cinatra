@@ -5,7 +5,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { gzipSync } from "node:zlib";
 import { applyConnectorKnownFindingsFloor, checkExtensionFiles, isInScope, modelFactsOf, NODE_IMPORT_CONDITIONS, nodePackageExportsResolve, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
-import { readPackageTarball } from "../../../packages/extensions/check/src/read-tarball.mjs";
+import { readPackageTarball, TarballError as exportedByTheReader } from "../../../packages/extensions/check/src/read-tarball.mjs";
 import { TarballError } from "../../../packages/extensions/check/src/tarball-error.mjs";
 
 const fileList = (files) => Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
@@ -36,12 +36,18 @@ describe("an export nested too deeply to be resolved", () => {
 describe("what the tarball reader calls a damaged archive", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("is refused with the class that the reader exports", () => {
+    expect(exportedByTheReader).toBe(TarballError);
+  });
+
   it.each([
     ["an ArrayBuffer", () => new ArrayBuffer(8)],
     ["a text", () => "made-up"],
     ["nothing", () => undefined],
   ])("is not %s given for the bytes", async (_label, make) => {
-    await expect(readPackageTarball(make())).rejects.toMatchObject({ name: "TypeError", message: "The archive must be given as bytes." });
+    const error = await readPackageTarball(make()).catch((e) => e);
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toBe("The archive must be given as bytes.");
   });
 
   it("is not an allocation that fails while it reads", async () => {
@@ -81,11 +87,11 @@ describe("a value of a package file that is no text is read as empty", () => {
       const list = make(value);
       const findings = [...checkExtensionFiles(list).findings, ...(await checkSubmissionFiles(list)).findings];
       // A message that quotes the value is compared with the value left out.
-      return findings.map((f) => `${f.rule} ${f.file} ${f.detail.replace(JSON.stringify(value), `""`)}`);
+      return findings.map((f) => ({ ...f, detail: f.detail.replace(JSON.stringify(value), `""`) }));
     };
     // Every finding that an empty text gets, and no other.
     const empty = await where("");
-    expect(empty.filter((found) => found.startsWith(`${rule} package.json `))).not.toEqual([]);
+    expect(empty.filter((found) => found.rule === rule && found.file === "package.json")).not.toEqual([]);
     expect(empty.length).toBeGreaterThan(1);
     expect(await where(NO_TEXT())).toEqual(empty);
   });
@@ -101,26 +107,26 @@ describe("a value of a package file that is no text is read as empty", () => {
       (more) => files({ version: "0.1.0", cinatra: { kind: "agent" }, ...more }, { "cinatra/oas.json": flow }),
       /^flow\./,
       [
-        ["flow.visible-input-not-asked", refusedFlow("visible_input_setup_omission", `visible Flow input "topic" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`)],
-        ["flow.environment-placeholder", refusedFlow("OAS-RUNTIME-017", "the flow carries {{BASE_URL}}; the only environment placeholder a flow may carry is {{CINATRA_BASE_URL}} (cinatra#5062). The flow service refuses to load it. Remove the placeholder, or pass the value as a flow input.")],
+        { rule: "flow.visible-input-not-asked", file: "cinatra/oas.json", item: `inputs[] "topic" (Flow "f")`, severity: "advisory", detail: refusedFlow("visible_input_setup_omission", `visible Flow input "topic" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`) },
+        { rule: "flow.environment-placeholder", file: "cinatra/oas.json", severity: "advisory", detail: refusedFlow("OAS-RUNTIME-017", "the flow carries {{BASE_URL}}; the only environment placeholder a flow may carry is {{CINATRA_BASE_URL}} (cinatra#5062). The flow service refuses to load it. Remove the placeholder, or pass the value as a flow input.") },
       ],
     ],
     [
       "a type claim of an artifact",
       (more) => files({ version: "0.1.0", cinatra: artifact({ objectTypes: [] }), ...more }),
       /^manifest\.artifact-descriptor-invalid$/,
-      [["manifest.artifact-descriptor-invalid", "cinatra.artifact: : cinatra.artifact.objectTypes must be a non-empty array of claim entries."]],
+      [{ rule: "manifest.artifact-descriptor-invalid", file: "package.json", detail: "cinatra.artifact: : cinatra.artifact.objectTypes must be a non-empty array of claim entries." }],
     ],
     [
       "a display without exports",
       (more) => files({ version: "0.1.0", cinatra: artifact({ ui: { abiVersion: 1, renderers: { detail: { entry: "./src/view.ts" } } } }), ...more }, { "src/view.ts": "export const a = 1;\n" }),
       /^manifest\.artifact-ui-exports-missing$/,
-      [["manifest.artifact-ui-exports-missing", `cinatra.artifact.ui.renderers.detail declares a display but the package declares NO "exports" subpath map — an artifact extension publishes its display through its OWN exports, so a consumer imports "/src/view" rather than a deep internal path the host has to keep alive with a per-extension alias. Add "exports": { "./src/view": "./src/view.ts" }.`]],
+      [{ rule: "manifest.artifact-ui-exports-missing", file: "package.json", detail: `cinatra.artifact.ui.renderers.detail declares a display but the package declares NO "exports" subpath map — an artifact extension publishes its display through its OWN exports, so a consumer imports "/src/view" rather than a deep internal path the host has to keep alive with a per-extension alias. Add "exports": { "./src/view": "./src/view.ts" }.` }],
     ],
   ])("a name that is empty, an object or missing is left out of %s", (_label, make, asked, expected) => {
     for (const more of [{ name: "" }, { name: {} }, { name: NO_TEXT() }, {}]) {
       const found = checkExtensionFiles(make(more)).findings.filter((f) => asked.test(f.rule));
-      expect(found.map((f) => [f.rule, f.detail]), JSON.stringify(more)).toEqual(expected);
+      expect(found, JSON.stringify(more)).toStrictEqual(expected);
     }
   });
 
@@ -199,6 +205,7 @@ describe("a value of a package file that is no text is read as empty", () => {
     // Which finding the rules give differs from place to place; only that there is one is claimed.
     const unanswered = [];
     const compiled = { path: "vendor/made-up.node", bytes: Buffer.from("made-up") };
+    expect(inside(base).length).toBeGreaterThan(0);
     for (const path of inside(base)) {
       for (const make of VALUES) {
         const docs = structuredClone(base);
