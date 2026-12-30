@@ -152,16 +152,17 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
       // The reason can quote the text, so it is left out.
       throw new ScannerError(`the search for tokens failed in ${entry}; the check fails closed.`);
     }
-    const say = (rule, detail, line) => found.push({ path, finding: { rule, file, ...(line === undefined ? {} : { line }), severity, detail } });
+    const finding = (rule, detail, line) => (line === undefined ? { rule, file, severity, detail } : { rule, file, line, severity, detail });
+    const say = (told) => found.push({ path, finding: told });
     left -= lines.length;
-    for (const line of lines) say(SUBMISSION_RULES.secret, "Remove the token from the package and make it invalid where it was issued.", line);
+    for (const line of lines) say(finding(SUBMISSION_RULES.secret, "Remove the token from the package and make it invalid where it was issued.", line));
     const name = posix.basename(path);
     if (name === "binding.gyp" || name.endsWith(".node") || isProgram(bytes)) {
-      say(SUBMISSION_RULES.machineCode, "Remove native build files and compiled programs from the package.");
+      say(finding(SUBMISSION_RULES.machineCode, "Remove native build files and compiled programs from the package."));
     }
     if (name !== "package.json") continue;
     for (const script of installScripts(file, bytes)) {
-      say(SUBMISSION_RULES.installScript, `Remove scripts.${script}: a package runs nothing when it is installed.`);
+      say(finding(SUBMISSION_RULES.installScript, `Remove scripts.${script}: a package runs nothing when it is installed.`));
     }
   }
   // By the path of the list, also where the number of the entry stands in its place.
