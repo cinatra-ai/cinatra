@@ -149,9 +149,9 @@ export function harness(service: string, list: Record<string, string>, idList: R
   }
 
   async function sampleSaves(mode: string) {
-    const first = await attempt(ink, saveInk, "administrator", seed, 0, mode)
+    const [first, member] = await Promise.all(["administrator", "member"].map(person => attempt(ink, saveInk, person, seed, 0, mode)))
     const second = await attempt(ink, saveInk, "administrator", first, 1, mode)
-    return { administrator: { "first save": first.result, "second save": second.result } }
+    return { administrator: { "first save": first.result, "second save": second.result }, member: { "first save": member.result } }
   }
 
   async function close() {

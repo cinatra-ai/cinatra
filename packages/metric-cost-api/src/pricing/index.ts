@@ -80,116 +80,11 @@ export const APOLLO_PRICING = {
   peopleEnrichmentPerCredit: 0.04,  // TODO: Verify against current Apollo plan
 };
 
-// ---------------------------------------------------------------------------
-// PER-IMAGE rate card (cinatra#2641)
-// ---------------------------------------------------------------------------
-
-/**
- * What one image model costs, in every unit its provider bills it in.
- *
- * Image charges are separate because token rates alone can miss the image fee.
- *
- * EVERY COMPONENT A PROVIDER BILLS MUST APPEAR HERE. A card that lists only the
- * per-image charge for a provider that ALSO bills the prompt produces a partial
- * total, and a partial total stored in `cost_usd` renders exactly like a
- * complete one — the same laundering `SUM(cost_usd)` does over NULLs.
- */
-export type ImagePricing = {
-  /** USD per produced image. */
-  perImageUsd: number;
-  /**
-   * USD per MILLION prompt tokens, when the provider bills the request as well
-   * as the images. Omitted only for a provider that bills a flat per-image price
-   * and nothing else.
-   *
-   * DECLARING IT MAKES THE PROMPT-TOKEN COUNT MANDATORY: without it
-   * {@link computeImageCostUsd} answers null rather than pricing the images and
-   * silently dropping the rest of the bill.
-   */
-  inputPerMillion?: number;
-  /**
-   * The provider SERVICE TIER these rates are quoted at. Providers publish
-   * several (Google lists Standard, Batch, Flex and Priority for its image
-   * models, spanning a 3.6x range on the same model), so a rate with no tier is
-   * ambiguous. The card carries the tier the adapter path actually uses; a call
-   * issued on another tier is a different rate and needs its own entry.
-   */
-  tier: string;
-  /**
-   * The date these rates were read off {@link source}. Provider prices move —
-   * this model's input rate has moved within the last quarter — and a rate with
-   * no date is a claim nobody can re-check.
-   */
-  asOf: string;
-  /** The provider's own published pricing page the rates came from. */
-  source: string;
-};
-
-/**
- * Per-image rates, keyed by `provider` and then by the model identifier the
- * adapter ADDRESSED for the image.
- *
- * KEYED BY PROVIDER TOO, not by model alone: a model NAME is a string an adapter
- * chooses, so a non-Google adapter reporting "gemini-2.5-flash-image" would
- * otherwise be billed at Google's rate. The provider comes from the adapter the
- * seam wrapped, which is the one identity in the row a connector cannot spoof by
- * naming a string.
- *
- * WHAT IS IN HERE, AND WHY SO LITTLE. A model earns an entry only when its
- * provider publishes an unambiguous price for the way this repo calls it. The
- * image models whose price depends on output RESOLUTION are deliberately ABSENT
- * — as of the date below Google prices Gemini 3 Pro Image at $0.134/image for
- * 1K-2K and $0.24/image for 4K, and Gemini 3.1 Flash Image across four
- * resolution tiers, while the ABI's image response reports no resolution.
- * Picking one of those tiers would be inventing a number. A missing entry yields
- * `null`, this module's "unknown" signal, which the dashboard surfaces as an
- * explicit unknown cost — the same honest outcome the path had before it was
- * priceable at all.
- *
- * Adding a model here is the whole act of pricing it: no other code changes.
- */
-export const IMAGE_PRICING: Record<string, Record<string, ImagePricing>> = {
-  gemini: {
-    // https://ai.google.dev/gemini-api/docs/pricing, STANDARD tier, read
-    // 2026-08-11. Image output, verbatim: "Image output is priced at $30 per
-    // 1,000,000 tokens. Output images up to 1024x1024px consume 1290 tokens and
-    // are equivalent to $0.039 per image." The page states no resolution or
-    // aspect-ratio tiers for this model, and the connector's image path requests
-    // no resolution. Input, same row: "$0.30 (text / image)" per 1M tokens.
-    //
-    // STANDARD is the tier the connector's synchronous `generateContent` call
-    // lands on — it selects no service tier. The same page prices Batch and Flex
-    // at $0.0195/image + $0.15/1M and Priority at $0.0702/image + $0.54/1M, so a
-    // future image path that opts into a tier is a DIFFERENT rate and needs its
-    // own entry rather than this one.
-    "gemini-2.5-flash-image": {
-      perImageUsd: 0.039,
-      inputPerMillion: 0.3,
-      tier: "standard",
-      asOf: "2026-08-11",
-      source: "https://ai.google.dev/gemini-api/docs/pricing",
-    },
-  },
-};
-
-/** Prototype-safe two-level lookup. See {@link computeImageCostUsd}. */
-function lookupImagePricing(
-  provider: string | null | undefined,
-  model: string | null | undefined,
-): ImagePricing | null {
-  if (!provider || !model) return null;
-  // `hasOwnProperty` and not plain indexing: a provider or model literally named
-  // "constructor" or "toString" would otherwise resolve to a prototype member
-  // and be treated as a rate table / a rate.
-  if (!Object.prototype.hasOwnProperty.call(IMAGE_PRICING, provider)) return null;
-  const byModel = IMAGE_PRICING[provider];
-  if (!Object.prototype.hasOwnProperty.call(byModel, model)) return null;
-  return byModel[model];
-}
-
 /**
  * Cost of an image invocation: images x the per-image rate, PLUS the prompt
- * charge when the provider bills one.
+ * charge when the provider bills one. Both rates are what the provider's own
+ * connector states; core holds none (cinatra#5066). The provider is part of the
+ * rate identity: a model name alone is a string an adapter chooses.
  *
  * Returns `null` — never `0`, and never a partial — for every case where the
  * complete answer is not known:
@@ -198,9 +93,9 @@ function lookupImagePricing(
  *     "billed nothing" are different claims and only one of them is safe;
  *   - the count is not a positive safe integer, so it cannot be multiplied by a
  *     dollar rate without inventing a number;
- *   - the provider/model pair has no entry, including the "unknown" the seam
- *     writes when no model was attested;
- *   - the entry declares an input rate and no prompt-token count was reported.
+ *   - no connector states an image rate for the provider/model pair, including
+ *     the "unknown" the seam writes when no model was attested;
+ *   - the statement has an input rate and no prompt-token count was reported.
  *     Pricing the images alone would store a number that is short by the whole
  *     prompt charge and looks complete.
  *
@@ -225,18 +120,12 @@ export function computeImageCostUsd(params: {
     return null;
   }
 
-  // The connector's own statement first; it is used only when it carries the
-  // per-image rate, so a text-only statement leaves the card below in charge.
   const stated = readStatedModelPrice(params.provider, params.model);
-  const pricing: Pick<ImagePricing, "perImageUsd" | "inputPerMillion"> | null =
-    stated?.perImageUsd !== undefined
-      ? { perImageUsd: stated.perImageUsd, inputPerMillion: stated.inputPerMillion }
-      : lookupImagePricing(params.provider, params.model);
-  if (!pricing) return null;
+  if (stated?.perImageUsd === undefined) return null;
 
-  let cost = images * pricing.perImageUsd;
+  let cost = images * stated.perImageUsd;
 
-  if (pricing.inputPerMillion !== undefined) {
+  if (stated.inputPerMillion !== undefined) {
     if (
       typeof inputTokens !== "number" ||
       !Number.isSafeInteger(inputTokens) ||
@@ -244,7 +133,7 @@ export function computeImageCostUsd(params: {
     ) {
       return null;
     }
-    cost += (inputTokens / 1_000_000) * pricing.inputPerMillion;
+    cost += (inputTokens / 1_000_000) * stated.inputPerMillion;
   }
 
   return cost;

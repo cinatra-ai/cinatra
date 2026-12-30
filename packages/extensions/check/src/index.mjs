@@ -48,7 +48,8 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *
  * - `expectedKind`: the kind the caller accepted the package as.
  * - `rules`: the values the rules compare with; the written ones by
- *   default.
+ *   default. `protectedConnectorSlugs`, the connectors whose scope the SDK
+ *   fixes, is not written in: a caller that has the SDK adds it.
  * - `finished`: the files are the finished package, as it is submitted, and not
  *   the files of a repository; only then the rules of ./finished-package.mjs run.
  *

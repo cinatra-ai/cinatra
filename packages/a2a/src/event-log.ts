@@ -19,6 +19,7 @@ import { Redis } from "ioredis";
 //   - readRunEvents : two-phase (XRANGE catch-up + notify-driven live tail).
 //                     Yields { id, event } pairs; id is the SSE id: value.
 //   - expireRunStream : set TTL on the stream key; call on terminal state.
+//   - keepRunStream   : clear that TTL; call when an ended run goes on.
 //
 // ORDERING: within a single runId, Redis Streams guarantees monotonic IDs
 // and strict append order. Cross-run ordering is not guaranteed and not needed.
@@ -162,6 +163,16 @@ export async function expireRunStream(
 ): Promise<void> {
   const r = getPublisher();
   await r.expire(streamKey(runId), ttlSeconds);
+}
+
+/**
+ * Clear the TTL that `expireRunStream` set. Call when an ended run goes on:
+ * appending an event does not clear it, and the log would be gone while the
+ * run works or waits at a question. A log that is gone already stays gone;
+ * the next event starts a new one, which has no TTL.
+ */
+export async function keepRunStream(runId: string): Promise<void> {
+  await getPublisher().persist(streamKey(runId));
 }
 
 /**
