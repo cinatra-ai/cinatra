@@ -89,11 +89,14 @@ describe.skipIf(!enabled)("the project of a chat that is saved, on a real databa
     await db.query(rows);
   });
 
+  const byThePage = async (request: Request) => (await import("@/app/api/assistants/threads/route")).POST(request);
+  const byTheWebsiteWindow = async (request: Request) =>
+    (await import("@/lib/assistant-thread-http")).handleSaveAssistantThreadForWidget(request, { userId: "ada", orgId: "org" });
+
   /** Saves the chat with the fields the chat page sends, and with `more`. */
-  async function save(id: string, more: Record<string, unknown> = {}) {
-    const { POST } = await import("@/app/api/assistants/threads/route");
+  async function save(id: string, more: Record<string, unknown> = {}, by = byThePage) {
     const now = new Date().toISOString();
-    const response = await POST(new Request("http://localhost:3000/api/assistants/threads", {
+    const response = await by(new Request("http://localhost:3000/api/assistants/threads", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -118,6 +121,21 @@ describe.skipIf(!enabled)("the project of a chat that is saved, on a real databa
     const kept = { status: 200, chat: { ...saved, ...place, project_id: "first" } };
     expect(await save(id)).toEqual(kept);
     expect(await save(id)).toEqual(kept);
+  });
+
+  it.each([
+    ["the page", byThePage],
+    ["the website's chat window", byTheWebsiteWindow],
+  ])("a chat that was moved into a project stays there when %s saves it", async (_name, by) => {
+    expect(await save("without a project", {}, by)).toMatchObject({ status: 200, chat: { ...saved, project_id: null } });
+    await db.query("UPDATE cinatra.assistant_threads SET project_id = 'second' WHERE id = 'without a project'");
+    expect(await save("without a project", {}, by)).toMatchObject({ status: 200, chat: { ...saved, project_id: "second" } });
+  });
+
+  it("the website's chat window moves no chat", async () => {
+    expect(await save("personal", { projectId: "second" }, byTheWebsiteWindow)).toMatchObject({
+      status: 200, chat: { ...saved, project_id: "first" },
+    });
   });
 
   it.each([null, "", " "])("a save whose project is %j names none", async (projectId) => {
