@@ -3,7 +3,6 @@
  * connection-service setup provider (SDK S2), after the same administrator rule
  * the page asks, and then returns the operator to the wizard.
  */
-// red-first-expect: Cannot find module '/src/app/setup/secrets/actions'
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { SETUP_FLASH_TOASTS } from "../../setup-flash";
 
@@ -77,9 +76,8 @@ describe("saveConnectionServiceSetupAction", () => {
   ])("stays on the step and says why, when the provider refuses with %s", async (code, shown, message) => {
     save.mockRejectedValue(Object.assign(new Error("a text that is not shown"), { code }));
     const { saveConnectionServiceSetupAction } = await import("../actions");
-    await expect(saveConnectionServiceSetupAction(form())).rejects.toStrictEqual(
-      new Error(`NEXT_REDIRECT:/setup/secrets?stay=1&error=${shown}`),
-    );
+    const end = await saveConnectionServiceSetupAction(form()).catch((reason: unknown) => String(reason));
+    expect(end).toBe(`Error: NEXT_REDIRECT:/setup/secrets?stay=1&error=${shown}`);
     expect(SETUP_FLASH_TOASTS.filter((toast) => toast.value === shown)).toStrictEqual([
       { param: "error", value: shown, message, variant: "error" },
     ]);
