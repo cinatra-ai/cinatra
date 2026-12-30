@@ -352,6 +352,25 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     expect(beside(connector(`export const LINK = "${link}";\n`))).toEqual([]);
   });
 
+  it.each([
+    ["as an option of a request", 'import { request } from "node:https";\nexport const ask = () => request({ hostname: "api.spark.example", path: "/v1/ask" });\n'],
+    ["as a constant", "const HOST = `api.spark.example`;\nexport const ask = () => fetch(`https://${HOST}/v1/ask`);\n"],
+  ])("is refused with the provider's host without a scheme, %s", (_what, code) => {
+    expect(beside(connector(code))).toEqual([HOST]);
+  });
+
+  // red-first-pin: passes with a text that is not as a whole a host of the provider's addresses
+  it("passes with a text that is not as a whole a host of the provider's addresses", () => {
+    const code = `// "api.spark.example"
+type Host = "api.spark.example";
+export const texts: Array<Host | string> = ["spark.example", "docs.api.spark.example", "api.spark.example.org", "Ask api.spark.example for it", "node.spark.example", "localhost"];
+`;
+    const provider = { ...PROVIDER, "src/index.ts": `${PROVIDER["src/index.ts"]}\nexport const more = ["http://localhost:1234/v1", "node.spark.example"];\n` };
+    const { pkg, files, readText } = asPackage(provider);
+    expect(rules.modelFactsOf(pkg, files, readText).hosts).toEqual(["api.spark.example", "localhost"]);
+    expect(beside(connector(code), provider)).toEqual([]);
+  });
+
   it("passes with the provider's host in a link of a page, as the plain value of an attribute", () => {
     const page = (value) => connector(NONE, { more: { "src/help.tsx": `export const Help = () => <a href=${value}>Help</a>;\n` } });
     expect(beside(page('"https://api.spark.example/start"'))).toEqual([]);
