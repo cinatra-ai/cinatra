@@ -21,11 +21,13 @@ import {
   _internalUpdateInstalledExtensionMetadata as updateRowMetadata,
   _internalUpdateInstalledExtensionSource as updateRowSource,
   _internalUpdateInstalledExtensionStatus as updateRowStatus,
+  _internalUpdateInstalledExtensionStatusAndContent as updateRowStatusAndContent,
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
 } from "./canonical-store";
 import { deleteExtensionPermissions } from "./permissions-store";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
+import { lastOwnRowWrite, noteOwnRowWrite, noteRowTakenOver, type OwnRowWrite } from "./own-row-writes";
 import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
 import {
   isWorkspaceAnchoredRow,
@@ -107,10 +109,20 @@ async function signalAfter<R>(write: Promise<R>, packageNameOf: (result: R) => s
 
 // The store bindings are read at call time, never at load (a test may mock the store partially).
 const rowPackage = (row: { packageName: string }) => row.packageName;
+const ownRowPackage = (wrote: Partial<OwnRowWrite>) => (row: InstalledExtension) => {
+  noteOwnRowWrite(row, wrote);
+  return row.packageName;
+};
 const _internalInsertInstalledExtension: typeof insertRow = (...a) => signalAfter(insertRow(...a), rowPackage);
-const _internalUpdateInstalledExtensionStatus: typeof updateRowStatus = (...a) => signalAfter(updateRowStatus(...a), rowPackage);
-const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) => signalAfter(updateRowSource(...a), rowPackage);
-const _internalUpdateInstalledExtensionMetadata: typeof updateRowMetadata = (...a) => signalAfter(updateRowMetadata(...a), rowPackage);
+const _internalUpdateInstalledExtensionStatus: typeof updateRowStatus = (...a) => signalAfter(updateRowStatus(...a), ownRowPackage({ status: a[1] }));
+const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) =>
+  signalAfter(updateRowSource(...a), ownRowPackage({ source: a[1], ...(a[2] ? { version: a[2] } : {}) }));
+const _internalUpdateInstalledExtensionMetadata: typeof updateRowMetadata = (id, patch, ...rest) => {
+  const unchangedSince = lastOwnRowWrite(id)?.updatedAt;
+  return signalAfter(updateRowMetadata(id, unchangedSince ? { ...patch, unchangedSince } : patch, ...rest), ownRowPackage({}));
+};
+const _internalUpdateInstalledExtensionStatusAndContent: typeof updateRowStatusAndContent = (...a) =>
+  signalAfter(updateRowStatusAndContent(...a), (row) => row && ownRowPackage(a[0])(row));
 const _internalReanchorInstallRowAtomic: typeof reanchorRow = (...a) => signalAfter(reanchorRow(...a));
 const _internalDeleteInstalledExtension: typeof deleteRow = (...a) => signalAfter(deleteRow(...a));
 
@@ -126,6 +138,7 @@ export class LifecycleTransitionError extends Error {
       | "ILLEGAL_TRANSITION"
       | "DEP_CLOSURE_BREAK"
       | "EXT_NOT_FOUND"
+      | "ROW_CHANGED"
       | "INVALID_INPUT",
     message: string,
     public readonly details?: Record<string, unknown>,
@@ -146,7 +159,26 @@ export type TransitionOpts = {
    * general transition call sites.
    */
   allowUnlock?: boolean;
+  /**
+   * The change stamp of the archived row as an install that takes it over read it. The
+   * write happens only while the row still carries it; otherwise it is refused with
+   * `ROW_CHANGED`. From this write on the install attempt keeps its own last write on
+   * the row (`own-row-writes.ts`).
+   */
+  unchangedSince?: Date;
 };
+
+/** Refuse a row that another operation changed since. For a row this install attempt
+ *  took over, that is any change after the attempt's own last write. The store checks
+ *  the same again in the transaction that writes. */
+function assertUnchanged(ext: InstalledExtension, since = lastOwnRowWrite(ext.id)?.updatedAt): void {
+  if (since && ext.updatedAt.getTime() !== since.getTime()) {
+    throw new LifecycleTransitionError(
+      "ROW_CHANGED",
+      `another operation changed install record '${ext.id}' of ${ext.packageName} in the meantime; try again`,
+    );
+  }
+}
 
 /**
  * The canonical transition matrix. Returns the new status, or throws.
@@ -363,6 +395,7 @@ export async function transitionExtensionLifecycle(
     }
   }
 
+  if (opts.unchangedSince) assertUnchanged(ext, opts.unchangedSince);
   const newStatus = transitionMatrix(ext.status, op);
 
   // Hard-delete paths: remove the row from the manifest. Verdaccio is NOT
@@ -413,7 +446,10 @@ export async function transitionExtensionLifecycle(
   }
 
   if (newStatus === ext.status && op !== "update") return ext;
-  return _internalUpdateInstalledExtensionStatus(id, newStatus);
+  if (!opts.unchangedSince) return _internalUpdateInstalledExtensionStatus(id, newStatus);
+  const taken = await _internalUpdateInstalledExtensionStatus(id, newStatus, opts.unchangedSince);
+  noteRowTakenOver(taken);
+  return taken;
 }
 
 // ---------------------------------------------------------------------------
@@ -902,6 +938,7 @@ export async function sourceSwitchExtension(
       `installed_extension '${id}' not found`,
     );
   }
+  assertUnchanged(ext, opts.unchangedSince);
   // Re-verify provenance on the NEW source before switching.
   const sourceErrors = validateExtensionSource(newSource);
   if (sourceErrors.length > 0) {
@@ -1013,8 +1050,22 @@ export async function sourceSwitchExtension(
     }
   }
   // status preserved (locked stays locked, archived stays archived).
-  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version);
+  const since = opts.unchangedSince ?? lastOwnRowWrite(id)?.updatedAt;
+  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version, ...(since ? [since] : []));
+  if (opts.unchangedSince) noteRowTakenOver(updated);
   return updated;
+}
+
+/**
+ * Undo this attempt's take-over of an archived row: archived again, with the source,
+ * version, declarations and dependencies it held. Only while the row still carries this attempt's own
+ * last write (`own-row-writes.ts`): false, and nothing is written, when another
+ * operation changed the row since.
+ */
+export async function putArchivedExtensionBack(row: InstalledExtension): Promise<boolean> {
+  const own = lastOwnRowWrite(row.id);
+  if (own === undefined) return false;
+  return (await _internalUpdateInstalledExtensionStatusAndContent({ ...row, status: "archived" }, own)) !== null;
 }
 
 /**

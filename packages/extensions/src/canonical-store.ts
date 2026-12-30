@@ -646,9 +646,25 @@ export async function _internalInsertInstalledExtension(
   });
 }
 
+/** The record still carries the write with this change stamp. A stamp the database set
+ *  itself is finer than a `Date`, so both are compared in milliseconds. */
+function unchangedSinceClause(stamp: Date) {
+  return sql`date_trunc('milliseconds', ${installedExtensionTable.updatedAt}) = ${stamp.toISOString()}::timestamptz`;
+}
+
+function notWritten(id: string, what: string, unchangedSince: Date | undefined): Error {
+  return unchangedSince
+    ? Object.assign(
+        new Error(`another operation changed install record '${id}' in the meantime; try again`),
+        { code: "ROW_CHANGED" },
+      )
+    : new Error(`installed_extension ${id} not found for ${what} update`);
+}
+
 export async function _internalUpdateInstalledExtensionStatus(
   id: string,
   status: ExtensionLifecycleStatus,
+  unchangedSince?: Date,
 ): Promise<InstalledExtension> {
   const db = await getDb();
   // Update + hydration in one transaction: the returned edges are the ones
@@ -657,9 +673,9 @@ export async function _internalUpdateInstalledExtensionStatus(
     const result = await tx
       .update(installedExtensionTable)
       .set({ status, updatedAt: new Date() })
-      .where(eq(installedExtensionTable.id, id))
+      .where(and(eq(installedExtensionTable.id, id), unchangedSince && unchangedSinceClause(unchangedSince)))
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for status update`);
+    if (!result[0]) throw notWritten(id, "status", unchangedSince);
     return hydrateSingleRow(tx, result[0]);
   });
 }
@@ -668,15 +684,54 @@ export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
   version?: string,
+  unchangedSince?: Date,
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
       .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
-      .where(eq(installedExtensionTable.id, id))
+      .where(and(eq(installedExtensionTable.id, id), unchangedSince && unchangedSinceClause(unchangedSince)))
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
+    if (!result[0]) throw notWritten(id, "source", unchangedSince);
+    return hydrateSingleRow(tx, result[0]);
+  });
+}
+
+/**
+ * Write what an install writes on a record (status, source, version, declarations and
+ * dependencies) together, in one transaction, and only while the record still carries
+ * exactly this earlier write. Returns null, with nothing written, when it does not.
+ */
+export async function _internalUpdateInstalledExtensionStatusAndContent(
+  row: InstalledExtension,
+  carries: Pick<InstalledExtension, "status" | "source" | "version" | "updatedAt">,
+): Promise<InstalledExtension | null> {
+  const db = await getDb();
+  return db.transaction(async (tx) => {
+    const result = await tx
+      .update(installedExtensionTable)
+      .set({
+        status: row.status,
+        source: row.source as unknown,
+        version: row.version,
+        accessDeclaration: row.accessDeclaration,
+        widgetAuthTokenKeys: row.widgetAuthTokenKeys,
+        connectorConnectionDeclaration: row.connectorConnectionDeclaration,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(installedExtensionTable.id, row.id),
+          unchangedSinceClause(carries.updatedAt),
+          eq(installedExtensionTable.status, carries.status),
+          sql`${installedExtensionTable.version} IS NOT DISTINCT FROM ${carries.version ?? null}`,
+          sql`${installedExtensionTable.source} = ${JSON.stringify(carries.source)}::jsonb`,
+        ),
+      )
+      .returning();
+    if (!result[0]) return null;
+    await replaceDependencyEdgesInTx(tx, row.id, row.dependencies, result[0].organizationId);
     return hydrateSingleRow(tx, result[0]);
   });
 }
@@ -684,6 +739,8 @@ export async function _internalUpdateInstalledExtensionSource(
 export async function _internalUpdateInstalledExtensionMetadata(
   id: string,
   patch: {
+    /** Not a column: write only while the row still carries this change stamp. */
+    unchangedSince?: Date;
     dependencies?: ExtensionDependency[];
     requiredInProd?: boolean;
     manifestHash?: string | null;
@@ -702,6 +759,14 @@ export async function _internalUpdateInstalledExtensionMetadata(
   // ONE transaction for the row patch + edge replacement + hydrated return
   // (cinatra#1040 S2): a failed edge write rolls the metadata patch back too.
   return db.transaction(async (tx) => {
+    if (patch.unchangedSince) {
+      const locked = await tx
+        .select({ id: installedExtensionTable.id })
+        .from(installedExtensionTable)
+        .where(and(eq(installedExtensionTable.id, id), unchangedSinceClause(patch.unchangedSince)))
+        .for("update");
+      if (!locked[0]) throw notWritten(id, "metadata", patch.unchangedSince);
+    }
     const result = await tx
       .update(installedExtensionTable)
       .set(setClause)

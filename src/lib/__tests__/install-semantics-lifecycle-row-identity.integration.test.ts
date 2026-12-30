@@ -47,6 +47,7 @@
  *     pnpm test:install-semantics
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import type { Actor } from "@cinatra-ai/extension-types";
@@ -660,6 +661,7 @@ describe.skipIf(!HAS_DB)("a registry install over an archived record that fails 
       if (!finalized) return { activated: false, finalized: false, reason: "refused" };
       await lifecycle.sourceSwitchExtension(id, source(packageName, version!) as never, { ...by, version });
       await lifecycle.recordExtensionDependencies(id, [edge("@cinatra-ai/new-dep-2698")] as never, by);
+      await lifecycle.recordExtensionWidgetAuthTokenKeys(id, ["new.key"], by);
       return { activated: false, finalized: true };
     });
     handlerThat(handlerRefuses);
@@ -676,6 +678,107 @@ describe.skipIf(!HAS_DB)("a registry install over an archived record that fails 
     const after = await canonicalStore.readInstalledExtensionById(id);
     expect({ ...after, updatedAt: null }).toEqual({ ...before, updatedAt: null });
     expect(await rawRows(PKG)).toHaveLength(1);
+  });
+
+  // The install lock holds inside one process. The other process is played by the real
+  // writer, called outside the attempt: nothing of the attempt reaches it.
+  const upload = { type: "local", path: "snapshots/new.tgz", contentDigest: "c".repeat(64) };
+  describe.each([
+    ["registry", {}],
+    ["upload", { provenance: upload }],
+  ])("another process changes the record during the attempt (%s)", (_road, given) => {
+    it.each([
+      ["before the pipeline refuses", "refuses", false],
+      ["before the pipeline writes the version it installed", "writes", false],
+      ["after the pipeline wrote, before the handler refuses", "writes", true],
+    ] as const)("%s: its record stays, and the attempt says so", async (_when, pipeline, changedInHandler) => {
+      const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+      await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+      const outsideTheAttempt = AsyncLocalStorage.snapshot();
+      let theirs: RawRow | null = null;
+      const otherProcess = async () => {
+        expect((await rawRowById(id))?.status).toBe("active");
+        await outsideTheAttempt(() => lifecycle.sourceSwitchExtension(id, source(PKG, "3.0.0") as never, { ...by, version: "3.0.0" }));
+        theirs = await rawRowById(id);
+      };
+      ext.setExtensionActivateHook(async (packageName, _orgId, version) => {
+        if (!changedInHandler) await otherProcess();
+        if (pipeline === "refuses") return { activated: false, finalized: false, reason: "refused" };
+        try {
+          await lifecycle.sourceSwitchExtension(id, source(packageName, version!) as never, { ...by, version });
+        } catch (err) {
+          return { activated: false, finalized: false, reason: String(err) };
+        }
+        return { activated: false, finalized: true };
+      });
+      const run = async () => {
+        await otherProcess();
+        throw new Error("the handler refused");
+      };
+      ext.extensionRegistry.register({ typeId: "artifact", install: run, update: run } as never);
+
+      const outcome = await ext.extensionRegistry
+        .install("artifact", { registryUrl: "http://localhost:4873", packageName: PKG, version: "2.0.0", ...given } as never, platformAdmin)
+        .catch((err: Error) => err);
+
+      expect(theirs).toMatchObject({ status: "active", version: "3.0.0" });
+      expect(await rawRowById(id)).toEqual(theirs);
+      expect(String(outcome)).toMatch(changedInHandler ? /the handler refused/ : /did not finalize/);
+      expect(String(outcome)).toContain(`record '${id}' was changed by another operation in the meantime`);
+    });
+  });
+
+  // The record is held locked until both writers wait for it, the other process first. So
+  // the attempt has read the record as its own, and writes it after the other process did.
+  it("does not write its dependencies over the same version that another process installed meanwhile", async () => {
+    const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+    await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+    const outsideTheAttempt = AsyncLocalStorage.snapshot();
+    const table = `"${q(TEST_SCHEMA)}"."installed_extension"`;
+    const untilWaiting = (writers: number) =>
+      vi.waitFor(async () => {
+        const { rows } = await client.query("SELECT count(DISTINCT pid)::int AS n FROM pg_locks WHERE NOT granted");
+        expect(rows[0].n).toBe(writers);
+      }, 5_000);
+    let theirs: unknown;
+    ext.setExtensionActivateHook(async (packageName, _orgId, version) => {
+      const installed = source(packageName, version!) as never;
+      await lifecycle.sourceSwitchExtension(id, installed, { ...by, version });
+      await client.query("BEGIN");
+      await client.query(`SELECT 1 FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
+      const other = outsideTheAttempt(() => lifecycle.sourceSwitchExtension(id, installed, { ...by, version }));
+      await untilWaiting(1);
+      const own = lifecycle.recordExtensionDependencies(id, [edge("@cinatra-ai/new-dep-2698")] as never, by).catch((err) => err);
+      await untilWaiting(2);
+      await client.query("COMMIT");
+      theirs = await other;
+      const refused = await own;
+      return refused instanceof Error
+        ? { activated: false, finalized: false, reason: refused.message }
+        : { activated: false, finalized: true };
+    });
+    handlerThat(true);
+
+    const outcome = await ext.extensionRegistry
+      .install("artifact", { registryUrl: "http://localhost:4873", packageName: PKG, version: "2.0.0" } as never, platformAdmin)
+      .catch((err: Error) => err);
+
+    expect(theirs).toMatchObject({ status: "active", version: "2.0.0", dependencies: [] });
+    expect(await canonicalStore.readInstalledExtensionById(id)).toEqual(theirs);
+    expect(String(outcome)).toContain(`record '${id}' was changed by another operation in the meantime`);
+  });
+
+  it("does not take over a record that another process changed after it was read", async () => {
+    const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+    await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+    const { updatedAt: unchangedSince } = (await canonicalStore.readInstalledExtensionById(id))!;
+    await lifecycle.sourceSwitchExtension(id, source(PKG, "3.0.0") as never, { ...by, version: "3.0.0" });
+    const theirs = await rawRowById(id);
+
+    const outcome = await lifecycle.transitionExtensionLifecycle(id, "activate", { ...by, unchangedSince } as never).catch((err) => err);
+
+    expect(outcome).toMatchObject({ code: "ROW_CHANGED" });
+    expect(await rawRowById(id)).toEqual(theirs);
   });
 });
 
