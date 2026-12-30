@@ -10,6 +10,7 @@ import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types"
 const readInstalledExtensionsByPackageName = vi.fn();
 const installExtensionManifest = vi.fn();
 const sourceSwitchExtension = vi.fn();
+const followSourceVersion = vi.fn(async (..._a: unknown[]) => ({}));
 const recordExtensionAccessDeclaration = vi.fn();
 const isPackageRequiredInProd = vi.fn<(pkg: string) => boolean>(() => false);
 
@@ -21,7 +22,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
   installExtensionManifest: (...args: unknown[]) => installExtensionManifest(...args),
   sourceSwitchExtension: (...args: unknown[]) => sourceSwitchExtension(...args),
-  followSourceVersion: vi.fn(async () => ({})),
+  followSourceVersion: (...args: unknown[]) => followSourceVersion(...args),
   // cinatra#951: the access-declaration cache writer (drift-gated per record).
   recordExtensionAccessDeclaration: (...args: unknown[]) =>
     recordExtensionAccessDeclaration(...args),
@@ -160,6 +161,13 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(arg.status).toBe("active");
     expect(isStaticBundleAnchorSource(arg.source)).toBe(true);
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
+  });
+
+  it("an anchor whose own version column is behind the image → the column follows", async () => {
+    followSourceVersion.mockClear();
+    readInstalledExtensionsByPackageName.mockResolvedValue([{ ...anchorRow("active"), version: "0.0.9" }]);
+    await runSeeder();
+    expect(followSourceVersion.mock.calls).toEqual([["iext_anchor", "0.1.0"]]);
   });
 
   it("anchor already exists (live) → no write", async () => {
