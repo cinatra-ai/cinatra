@@ -1132,10 +1132,10 @@ export type UploadChatAttachmentsResult = {
 };
 
 export type UploadChatAttachmentsOptions = {
-  /** The active chat thread id — sent as `X-Artifact-Chat-Thread-Id` so the
-   *  server's classifier-signals composer captures the conversation context.
-   *  Omitted (or absent thread) means no thread context is captured; the upload
-   *  still succeeds. */
+  /** The active chat thread id — sent encoded as `X-Artifact-Encoded-Chat-Id` so the
+   *  server files the upload in the place of the chat and captures the
+   *  conversation context. Omitted (or absent thread) means a private file of the
+   *  person without context. */
   threadId?: string;
   /**
    * The BROKER seam (cinatra#2683, epic #2564 S8f) — the same pair the turn
@@ -1154,9 +1154,9 @@ export type UploadChatAttachmentsOptions = {
 
 /** Upload picked files to /api/artifacts/upload.
  *
- *  Sends `X-Artifact-Chat-Thread-Id` when a thread id is supplied so the
- *  server captures chat context into the upload's classifier signals
- *  (cinatra#1890). Returns BOTH the enriched refs AND per-file refusals — a
+ *  Sends `X-Artifact-Encoded-Chat-Id` when a thread id is supplied so the
+ *  server files the upload in the place of the chat (cinatra#7751) and captures
+ *  chat context into the upload's classifier signals (cinatra#1890). Returns BOTH the enriched refs AND per-file refusals — a
  *  refused upload is no longer swallowed silently; the caller surfaces it with
  *  recourse. */
 export async function uploadChatAttachments(
@@ -1178,8 +1178,8 @@ export async function uploadChatAttachments(
           "Content-Type": file.type || "application/octet-stream",
           "X-Artifact-Filename": file.name,
           "X-Artifact-Title": file.name,
-          // Opt-in chat-context signal — only when a thread id is known.
-          ...(threadId ? { "X-Artifact-Chat-Thread-Id": threadId } : {}),
+          // The chat the file is added in — only when a thread id is known.
+          ...(threadId ? { "X-Artifact-Encoded-Chat-Id": encodeURIComponent(threadId) } : {}),
           // Built at call time, never held — see the options doc.
           ...(options.authHeaders?.() ?? {}),
         },

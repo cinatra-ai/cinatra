@@ -7,12 +7,16 @@
 // `src/lib/chat-thread-access.ts` and is applied by the route.
 //
 // Imports only SYNC LEAF primitives (postgres-sync / postgres-config /
-// postgres-schema-init) and inlines a local JSON parse, so it never reaches an
-// async-root module.
+// postgres-schema-init) and the SQL builder of drizzle, and inlines a local JSON
+// parse, so it never reaches an async-root module. `readChatForFile` runs on a
+// connection that its caller gives.
+import { sql } from "drizzle-orm";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
-import { getPostgresConnectionString } from "@/lib/postgres-config";
+import type { AuthReadExecutor } from "@/lib/better-auth-db";
+import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { getAssistantThread, reconstructThreadPayload } from "@/lib/assistant-thread-store";
+import { lastChatMessagesSql } from "@/lib/chat-thread-access";
 
 /**
  * May `actorUserId` access team `teamId`'s chat thread? A team chat is visible
@@ -86,6 +90,104 @@ export function loadChatThreadForActorAccess(input: {
   }
 
   return { ownerUserId, teamId, isActorTeamMember };
+}
+
+export type ChatForFile = ChatThreadAccessInputs & {
+  orgId: string | null;
+  projectId: string | null;
+  /** The project that `projectId` names, or `null` if it is not stored. */
+  project: { id: string; orgId: string | null; archivedAt: Date | string | null } | null;
+  /** Is the actor a platform administrator now? */
+  isPlatformAdmin: boolean;
+  /** May the actor write for the team of the chat in the active organization? */
+  mayWriteForTeam: boolean;
+  /** The last messages, or none if they may not go with a file of this actor. */
+  messages: Array<Record<string, unknown>>;
+};
+
+/**
+ * The chat that a file is added in: its place, the rights of the actor in it and the
+ * messages that may go with the file, or `null` if no such chat is stored.
+ *
+ * ONE statement, so all of it is one state of the database, the role of the actor
+ * included: a caller names the person, never a right of theirs. It runs on `exec`,
+ * the caller's transaction, which reads the grants of a project beside it. It reads
+ * the messages only for the actor's own chat in the active organization and for the
+ * chat of a team that the actor sees and may write for. The file of a project
+ * carries none, because a project is open to more people than the chat. As in the
+ * loader above, the caller decides with `evaluateChatThreadAccess` whether the actor
+ * sees the chat.
+ */
+export async function readChatForFile(
+  input: { threadId: string; actorUserId: string; activeOrgId: string },
+  exec: AuthReadExecutor,
+): Promise<ChatForFile | null> {
+  ensurePostgresSchema();
+  const { threadId, actorUserId, activeOrgId } = input;
+  const schema = postgresSchema.replaceAll('"', '""');
+  const table = (name: string) => sql.raw(`"${schema}"."${name}"`);
+  const { rows } = await exec.execute(sql`
+    SELECT chat.owner_user_id, chat.team_id, chat.org_id, chat.project_id,
+           project.id AS found_project_id, project.organization_id AS project_org_id, project.archived_at,
+           person.is_admin, team.sees, team.writes,
+           CASE WHEN chat.project_id IS NULL AND (
+             (chat.owner_user_id = ${actorUserId} AND chat.org_id = ${activeOrgId})
+             OR (chat.owner_user_id IS NULL AND (team.sees OR person.is_admin) AND team.writes)
+           ) THEN ${sql.raw(lastChatMessagesSql({ schema, threadId: "chat.id" }))} END AS messages
+    FROM ${table("assistant_threads")} chat
+    LEFT JOIN ${table("projects")} project ON project.id = chat.project_id
+    CROSS JOIN LATERAL (
+      -- One text with commas, read as by isPlatformAdmin (src/lib/auth-session.ts).
+      SELECT EXISTS (
+        SELECT 1 FROM public."user" u
+        WHERE u.id = ${actorUserId} AND u.role ~ '(^|,)[[:space:]]*admin[[:space:]]*(,|$)'
+      ) AS is_admin
+    ) person
+    CROSS JOIN LATERAL (
+      SELECT
+        EXISTS (
+          SELECT 1 FROM public."team" t
+          JOIN public."member" m ON m."organizationId" = t."organizationId"
+          WHERE t.id = chat.team_id AND m."userId" = ${actorUserId}
+        ) AS sees,
+        EXISTS (
+          SELECT 1 FROM public."team" t
+          WHERE t.id = chat.team_id AND t."organizationId" = ${activeOrgId}
+            AND (person.is_admin OR EXISTS (
+              SELECT 1 FROM public."teamMember" tm WHERE tm."teamId" = t.id AND tm."userId" = ${actorUserId}
+            ))
+        ) AS writes
+    ) team
+    WHERE chat.id = ${threadId}`);
+  const row = rows[0] as
+    | {
+        owner_user_id: string | null;
+        team_id: string | null;
+        org_id: string | null;
+        project_id: string | null;
+        found_project_id: string | null;
+        project_org_id: string | null;
+        archived_at: Date | string | null;
+        is_admin: boolean;
+        sees: boolean;
+        writes: boolean;
+        messages: Array<Record<string, unknown>> | null;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    ownerUserId: row.owner_user_id,
+    teamId: row.team_id,
+    orgId: row.org_id,
+    projectId: row.project_id,
+    project: row.found_project_id
+      ? { id: row.found_project_id, orgId: row.project_org_id, archivedAt: row.archived_at }
+      : null,
+    isPlatformAdmin: row.is_admin,
+    isActorTeamMember: row.sees,
+    mayWriteForTeam: row.writes,
+    messages: row.messages ?? [],
+  };
 }
 
 /**

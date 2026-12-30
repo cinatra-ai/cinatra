@@ -9,8 +9,8 @@ type Conversation = { threadId: string | null };
 // Owns the paperclip upload concern (cinatra#1218) plus the cinatra#1890
 // visible-refusal surface, keeping ChatPage under its file-size ratchet. The
 // active thread id is read from a ref at upload time (state would be stale in a
-// []-dep handler) so the server can capture chat context into the upload's
-// classifier signals, and refused uploads are surfaced instead of swallowed.
+// []-dep handler) so the server can find the place of the chat, to which the file
+// belongs, and its last messages, and refused uploads are surfaced instead of swallowed.
 //
 // cinatra#2683 (epic #2564 S8f) gave it the TRANSPORT seam, and that is the only
 // change: the widget's composer draws the same upload row and refuses files the

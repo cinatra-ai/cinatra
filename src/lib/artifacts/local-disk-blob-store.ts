@@ -508,15 +508,20 @@ function applyQuotaVerdict(
   );
 }
 
+type LocalDiskBlobStore = BlobStore & {
+  /** `beforeKeep` runs once the bytes are received. If it throws, they are discarded. */
+  put(input: BlobPutInput, beforeKeep?: () => Promise<void>): Promise<BlobRecord>;
+};
+
 export function createLocalDiskBlobStore(
   options?: LocalDiskBlobStoreOptions,
-): BlobStore {
+): LocalDiskBlobStore {
   const isReferenced =
     options?.isStorageKeyReferenced ?? defaultIsStorageKeyReferenced;
   const orgUsageBytes = options?.getOrgUsageBytes ?? defaultGetOrgUsageBytes;
 
   return {
-    async put(input: BlobPutInput): Promise<BlobRecord> {
+    async put(input: BlobPutInput, beforeKeep?: () => Promise<void>): Promise<BlobRecord> {
       // The blobId stays a fresh UUID (it is the artifact_blobs row id);
       // it is no longer part of the on-disk path for new writes.
       const blobId = randomUUID();
@@ -603,6 +608,7 @@ export function createLocalDiskBlobStore(
       };
 
       try {
+        await beforeKeep?.();
         // Reuse-or-publish runs under the per-storage-key critical section,
         // serialized against the guarded delete's stale→probe→unlink (see
         // the storageKeyLocks header): entering second means observing the

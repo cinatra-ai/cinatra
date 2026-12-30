@@ -31,6 +31,7 @@ import type {
 import { shadowUpsertObject } from "./objects-dual-write";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import { lastChatMessagesSql } from "@/lib/chat-thread-access";
 import { buildSkillLifecycleRevisionQueries, buildSkillRollbackQuery, deriveSkillPackageIdentity, buildSkillUploadConsentLockQuery, buildSkillUploadProjectionQuery, buildInsertReconcileOutboxQuery, buildInsertUploadGcOutboxQuery, buildGrantSkillUploadConsentQuery, buildRevokeSkillUploadConsentQuery, buildBulkSkillUploadConsentQuery, buildSelectSkillUploadConsentQuery, type SkillLifecycleRevisionWrite, type SkillRollbackWrite, type SkillUploadConsentScopeKind, type SkillUploadConsentSourceEvent } from "@/lib/skill-lifecycle-store";
 import { buildRevisionBundleQueries, readRevisionBundleFromDatabase } from "@/lib/skill-bundle-store";
 // cinatra#2092 (S5): best-effort promptness kick after a catalog/consent COMMIT.
@@ -1069,13 +1070,10 @@ export function readChatThreadsFromDatabase(): Array<Record<string, unknown>> {
 /**
  * Tenant-safe chat-thread reader for the classifier signal capture path.
  *
- * The `chat_threads` table is keyed only by `(id, payload)` with NO
- * `org_id` column — by design, threads are global rows (chat thread IDs
- * are globally unique UUIDs, never reused across tenants). Authorization
- * must therefore be derived from the THREAD PAYLOAD'S OWN FIELDS plus a
- * trusted auth-derived `actorUserId` + `activeOrgId`. This function is
- * the ONE place that authorizes that intersection for the classifier
- * intake.
+ * For a file that does not take the place of its chat (the chat window on another
+ * website). A file that does is read by `readChatForFile` (src/lib/chat-thread-store.ts).
+ * Authorization rests on the stored owner, team and organization of the chat plus a
+ * trusted auth-derived `actorUserId` + `activeOrgId`.
  *
  * Returns the stripped last-N messages on success, or `null` for any
  * deny case (best-effort intake — caller upgrades the upload silently
@@ -1099,87 +1097,42 @@ export function readChatThreadForClassifier(input: {
 }): { threadId: string; messages: Array<{ role: "user" | "assistant"; content: string }> } | null {
   ensurePostgresSchema();
   const schema = postgresSchema.replaceAll('"', '""');
-  // SINGLE-SNAPSHOT authz read (cinatra#1037 P5.6 PR2 CUTOVER, codex hardening):
-  // the ownership axes, the org anchor, AND the team-membership decision are
-  // resolved in ONE statement against the AUTHORITATIVE structured mirror
-  // (assistant_threads) so they cannot straddle two concurrent revisions (a
-  // tenant-sensitive TOCTOU between "read ownership" and "check membership").
-  // The team-membership EXISTS keys on the mirror's OWN team_id column, evaluated
-  // on the same snapshot as the ownership fields. chat_threads is NO LONGER read:
-  // the messages are reconstructed from the durable assistant_turns.content below
-  // (a message-only TOCTOU is harmless — messages are not an authz input).
+  // ONE statement returns the last messages if the actor may read them, else no
+  // row: the right and the messages are one state of the database, also when the
+  // chat is stored anew at the same moment. The ownership comes from the structured
+  // mirror (`assistant_threads`), the messages from its turns; `chat_threads` is not
+  // read. A chat of a person has to be the actor's own AND of the active
+  // organization, so that a chat of one organization never influences an upload in
+  // another; a chat without an organization is refused.
   const [threadRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT
-                 at.owner_user_id AS owner_user_id,
-                 at.team_id       AS team_id,
-                 at.org_id        AS mirror_org_id,
-                 EXISTS (
+        text: `SELECT ${lastChatMessagesSql({ schema, threadId: "at.id" })} AS messages
+               FROM "${schema}"."assistant_threads" at
+               WHERE at.id = $1
+                 AND (at.owner_user_id IS NOT NULL OR at.team_id IS NOT NULL)
+                 AND (at.owner_user_id IS NULL OR (at.owner_user_id = $2 AND at.org_id = $3))
+                 AND (at.team_id IS NULL OR EXISTS (
                    SELECT 1
                    FROM public."team" t
                    JOIN public."teamMember" tm ON tm."teamId" = t.id
                    WHERE t.id = at.team_id
                      AND tm."userId" = $2
                      AND t."organizationId" = $3
-                 ) AS team_member_ok
-               FROM "${schema}"."assistant_threads" at
-               WHERE at.id = $1
-               LIMIT 1`,
+                 ))`,
         values: [input.threadId, input.actorUserId, input.activeOrgId],
       },
     ],
   });
-  const row = threadRes?.rows?.[0] as
-    | {
-        owner_user_id?: string | null;
-        team_id?: string | null;
-        mirror_org_id?: string | null;
-        team_member_ok?: boolean;
-      }
-    | undefined;
-  if (!row) return null; // no structured row → thread absent → refuse capture.
-  const ownerUserId =
-    typeof row.owner_user_id === "string" ? row.owner_user_id : undefined;
-  const teamId = typeof row.team_id === "string" ? row.team_id : undefined;
+  const row = threadRes?.rows?.[0] as { messages: Array<Record<string, unknown>> | null } | undefined;
+  if (!row) return null;
 
-  // 1) Legacy global row — refuse classifier capture.
-  if (!ownerUserId && !teamId) return null;
-
-  // 2) Owner (personal) path — must match actorUserId AND be an ACTIVE-ORG
-  //    thread. The org predicate (codex hardening) prevents an Org-A chat from
-  //    influencing an Org-B upload: the mirror's org anchor MUST equal the
-  //    caller's activeOrgId. Fail-closed — a personal thread whose mirror org is
-  //    NULL / mismatched is refused (best-effort intake; null just skips capture).
-  if (ownerUserId) {
-    if (ownerUserId !== input.actorUserId) return null;
-    if ((row.mirror_org_id ?? null) !== input.activeOrgId) return null;
-  }
-
-  // 3) Team path — actor must be a member of the team AND the team must belong
-  //    to activeOrgId (the EXISTS above enforces both, on the same snapshot).
-  if (teamId && !row.team_member_ok) return null;
-
-  // 5) Authorized — strip the messages payload to {role, content}, cap
-  //    last-3, content cap 1000 (matches the leaf module's defaults).
-  //    Importing the leaf via dynamic require keeps this server-only
-  //    file out of `@cinatra-ai/objects`'s import-time graph (which
-  //    would pull in heavy mcp/registries surface). The dynamic require
-  //    is the same pattern used for `artifact-refs-store` above.
-  // Reconstruct the messages from the durable structured turns (NOT
-  // chat_threads.payload). Lazy require matches this module's cross-store
-  // convention (project-inheritance / artifact-refs-store) and keeps the
-  // sync-leaf assistant-thread-store out of the import-time graph.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const threadStore = require("@/lib/assistant-thread-store") as typeof import("@/lib/assistant-thread-store");
-  const reconstructed = threadStore.reconstructThreadPayload(input.threadId);
-  const rawMessages = Array.isArray(reconstructed?.messages) ? reconstructed.messages : [];
+  // The leaf is required at run time, like `artifact-refs-store` above, to stay out
+  // of the import-time graph of `@cinatra-ai/objects`.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const leaf = require("@cinatra-ai/objects/classifier-signals") as typeof import("@cinatra-ai/objects/classifier-signals");
-  const stripped = leaf.stripChatMessagesForClassifier(
-    rawMessages as Array<Record<string, unknown>>,
-  );
+  const stripped = leaf.stripChatMessagesForClassifier(row.messages ?? []);
   return { threadId: input.threadId, messages: stripped };
 }
 
