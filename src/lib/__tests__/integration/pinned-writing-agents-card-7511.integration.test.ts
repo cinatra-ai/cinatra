@@ -9,15 +9,16 @@
  * We seed the approved review and step inputs. Neither the flow runtime nor a
  * model runs. Only pinned versions.
  *
- * For a step that passes its values on, the item is the page the flow's own check step makes: its templates and check
- * programs are run as written, and every read and model answers plain sample words, and a read's `error` is empty. A
- * read whose answer a check program takes apart answers a sample of that tool's form (`SAMPLE_READS`).
+ * A filed item is the page the flow's own check step makes: its templates and check programs are run as written, and
+ * every read and model answers plain sample words, and a read's `error` is empty. A read whose answer a check program
+ * takes apart answers a sample of that tool's form (`SAMPLE_READS`).
  *
  * Read: the pinned writers; the publishing steps their flow declares; the tools each publishing step lists; that the
- * card opens for the step; and that Do not allow stops the run with nothing delivered. Not read (next stage,
- * cinatra#7511): Allow, by the real action with the resume of the flow stood in; what arrives at the tool; what the
- * card's rows hold. The call after the decline has to be refused, but without Allow this does not show that the same
- * call would have been delivered, so a refusal for another reason is not told apart.
+ * card opens, read through the card's own reader as pending and open to decide; and that Do not allow stops the run with
+ * nothing delivered. Not read (next stage, cinatra#7511): Allow, by the real action with the resume of the flow stood
+ * in; what arrives at the tool; what the card's rows hold. The call after the decline has to be refused, but without
+ * Allow this does not show that the same call would have been delivered, so a refusal for another reason is not told
+ * apart.
  *
  * An agent that does not pass yet stands in `scripts/audit/pinned-writing-agents-card.known-gaps.json` with the
  * failure it is known for and the open issue. That list only shrinks, also against the base branch.
@@ -25,10 +26,10 @@
  * A flow is read with the product's readers: its data edges (`readStepDataEdges`), its component references
  * (`resolveHeldComponent`), its review (`readArtifactReviewTargetsInput`) and a step's `data` (`readStepData`, the
  * checks' copy of the compiler's reading). Above every publishing step, along the written data edges of the flow,
- * every template and check program is run. A value comes from a `PluginTemplateNode`, a `PluginExtractNode`, or, as a
+ * every template and every program of every check step is run. A value comes from a `PluginTemplateNode`, a `PluginExtractNode`, or, as a
  * sample, from a `StartNode`, `ApiNode`, `InputMessageNode` or `FlowNode`; what a `FlowNode` holds inside is not read.
  * A template is read in the forms `{{ name | tojson }}` with more `tojson` and the backtick `replace` after it, a
- * step's `data.input` as `{{ name }}` or `{{ name | tojson }}`. The item of an items row is read where its step, or the
+ * writing passthrough step's `data.input` as `{{ name }}` or `{{ name | tojson }}`. The item of an items row is read where its step, or the
  * step an `artifacts_get` takes its id from, is an `artifact_materialize` step whose content is one
  * `{{ name | tojson }}`; a row fed by a step of another kind or tool gets an ordinary item. Another form of any of
  * these fails the test. A writing call outside every publishing step is judged by the publishing-step checks, not here.
@@ -277,11 +278,11 @@ async function writableTextForm() {
 type Item = { artifactId: string; representationRevisionId: string };
 type Page = { title: string; content: string; objectType: string; declaredMime: string };
 
-/** `count` different items of one run, all approved in one review. */
-async function reviewedItems(runId: string, count: number, page?: Page): Promise<Item[]> {
+/** One item of one run for each entry, all approved in one review: the entry's page, or an ordinary text item. */
+async function reviewedItems(runId: string, pages: (Page | undefined)[]): Promise<Item[]> {
   const { createSemanticArtifact } = await import("@/lib/artifacts/artifact-creation");
   const items: Item[] = [];
-  for (let i = 0; i < count; i++) {
+  for (const [i, page] of pages.entries()) {
     const { artifactId, representationRevisionId } = await createSemanticArtifact({
       ...(page ? { objectType: page.objectType, declaredMime: page.declaredMime } : await writableTextForm()),
       orgId, ownerLevel: "organization", ownerId: orgId, createdBy: userId, createdByRunId: runId,
@@ -296,10 +297,6 @@ async function reviewedItems(runId: string, count: number, page?: Page): Promise
     fingerprint=$2, resolved_by=$3, resolved_at=now() WHERE id=$1`, [gateId, mac(gateId), userId]);
   return items;
 }
-
-/** One item for each artifacts row, and one for a step without such a row. */
-const itemCount = (t: Pick<Trial, "rows" | "nodeId">) =>
-  Math.max(1, (t.rows[t.nodeId] ?? []).filter(row => row.kind === "artifacts").length);
 
 type Step = {
   component_type?: string;
@@ -484,7 +481,7 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   }
   if (part.component_type === "PluginTemplateNode") {
     if (typeof part.template !== "string") throw unread("a template step without a template");
-    return fill(part.template, /\{\{\s*(\w+)((?:\s*\|\s*(?:tojson|replace\('`', '\\\\u0060'\)))+)\s*\}\}/g,
+    return fill(part.template, /\{\{\s*(\w+)(\s*\|\s*tojson(?:\s*\|\s*(?:tojson|replace\('`', '\\\\u0060'\)))*)\s*\}\}/g,
       handed(flow, part, words),
       // Each filter takes what the one before it made, as the flow runs them.
       (given, filters) => filters.match(/tojson|replace/g)!.reduce<unknown>((written, filter) => filter === "tojson"
@@ -518,24 +515,23 @@ function runAbove(flow: Flow, nodeId: string, words: string) {
     seen.add(to);
     for (const edge of edgesInto(flow, to)) {
       made(flow, edge.source, edge.output, words);
+      // Every program of a check step runs, also one whose output no road to the publishing step takes.
+      for (const output of Object.keys(edge.source.output_values ?? {})) made(flow, edge.source, output, words);
       open.push(edge.source);
     }
   }
 }
 
-/** For a step that passes its values on: the page the flow files for its items row, and the values its check step
- * hands to the publishing step. Nothing when the step shows no item of a filing step. */
-function filed(t: Pick<Trial, "flow" | "rows" | "nodeId" | "kind">, words: string) {
-  if (t.kind !== "passthrough") return undefined;
+/** The page the flow files for each items row of a publishing step, in the order of the rows; nothing for a row whose
+ * item no filing step makes. A step without an items row has one ordinary item. */
+function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page | undefined)[] {
   const flow = t.flow as Flow;
-  const into = edgesInto(flow, partOf(flow, t.nodeId));
   const feeding = (to: Part, input: string): Part | undefined => {
     const sources = [...new Set(edgesInto(flow, to).filter(edge => edge.input === input).map(edge => edge.source))];
     if (sources.length > 1) throw new Error(`${nameOf(to)}.${input} is fed by two steps, which this test cannot read`);
     return sources[0];
   };
-  for (const row of t.rows[t.nodeId] ?? []) {
-    if (row.kind !== "artifacts") continue;
+  const pages = (t.rows[t.nodeId] ?? []).filter(row => row.kind === "artifacts").map((row): Page | undefined => {
     let source = feeding(partOf(flow, t.nodeId), row.input);
     let call = source && passedCall(source);
     // A step that only reads the filed item on: follow its id back to the step that files it.
@@ -545,7 +541,7 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId" | "kind">, words: strin
       if (!source) throw new Error(`${t.nodeId}: the item is read in a form this test cannot read`);
       call = passedCall(source);
     }
-    if (call?.tool !== "artifact_materialize") continue;
+    if (call?.tool !== "artifact_materialize") return undefined;
     const input = call.input ?? {};
     const written = String(input.content ?? "").replace(/\{#[\s\S]*?#\}/g, "").trim();
     const member = /^\{\{\s*(\w+)\s*\|\s*tojson\s*\}\}$/.exec(written)?.[1];
@@ -558,19 +554,27 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId" | "kind">, words: strin
     const first = Array.isArray(content) ? content[0]
       : content && { title: String(given.pageTitle), content: JSON.stringify(content) };
     if (!first) throw new Error(`${t.nodeId}: the flow's check step files nothing for the sample words`);
-    const page: Page = { title: first.title, content: first.content,
+    return { title: first.title, content: first.content,
       objectType: String(input.objectTypeId), declaredMime: String(input.declaredMime) };
-    const values: Values = {};
-    // A check program's values, and every other value the flow hands to an input that no row shows: the product holds
-    // the latter against what the shown page says. Where two roads feed one input, the check program's wins.
-    const rowed = new Set((t.rows[t.nodeId] ?? []).map(r => r.input));
-    const checked = (edge: Edge) => Number(edge.source.component_type === "PluginExtractNode");
-    for (const edge of [...into].sort((a, b) => checked(a) - checked(b))) {
-      if (checked(edge) || !rowed.has(edge.input)) values[edge.input] = made(flow, edge.source, edge.output, words);
+  });
+  return pages.length ? pages : [undefined];
+}
+
+/** The values a publishing step holds at its card. What the flow feeds an input that no row shows replaces the made-up
+ * value: the product holds it against what the card shows. Where an item is a filed page, a check program's value
+ * replaces a row's too; where two roads feed one input, the check program's wins. */
+function gateValues(t: Trial, items: Item[], pages: (Page | undefined)[], config: unknown, words: string) {
+  const flow = t.flow as Flow;
+  const { values, args } = inputs(t, items, config);
+  const rowed = new Set((t.rows[t.nodeId] ?? []).map(r => r.input));
+  const shown = pages.some(page => !!page);
+  const checked = (edge: Edge) => Number(edge.source.component_type === "PluginExtractNode");
+  for (const edge of [...edgesInto(flow, partOf(flow, t.nodeId))].sort((a, b) => checked(a) - checked(b))) {
+    if (!rowed.has(edge.input) || (shown && checked(edge))) {
+      values[edge.input] = made(flow, edge.source, edge.output, words);
     }
-    return { page, values };
   }
-  return undefined;
+  return { values, args };
 }
 
 async function exercise(t: Trial) {
@@ -591,9 +595,8 @@ async function exercise(t: Trial) {
   const { mintRunWriteAuthorityForMcp } = await import("@/lib/org-write/run-authority-mint");
   const orgWriteAuthority = await mintRunWriteAuthorityForMcp({ runId, orgId, executionAttemptId });
   expect(orgWriteAuthority).toBeDefined();
-  const sent = filed(t, "New words");
-  const { values, args } = inputs(t, await reviewedItems(runId, itemCount(t), sent?.page), configs.get(t.tool));
-  Object.assign(values, sent?.values);
+  const pages = filed(t, "New words");
+  const { values, args } = gateValues(t, await reviewedItems(runId, pages), pages, configs.get(t.tool), "New words");
   const actions = await import("../../../../packages/agents/src/publish-decision-actions");
   const { readAgentRunById } = await import("../../../../packages/agents/src/store");
   const run = await readAgentRunById(runId);
@@ -610,10 +613,14 @@ async function exercise(t: Trial) {
     WHERE run_id=$1 AND status='parked'`, [runId]);
   expect(open.rows).toEqual([{ id: expect.any(String), node_id: t.nodeId }]);
   const decisionId: string = open.rows[0].id;
-  expect(await actions.declinePublishDecision({
-    runId, decisionId, actorContext: { actorType: "human", source: "ui", userId, orgId },
-    roleHints: { orgRole: "org_owner", actorOrganizationId: orgId, platformRole: "member" },
-  })).toEqual({ ok: true, runStopped: true });
+  const actorContext = { actorType: "human", source: "ui", userId, orgId } as const;
+  const roleHints = { orgRole: "org_owner", actorOrganizationId: orgId, platformRole: "member" } as const;
+  // The card opens: what its reader answers this person is a pending card they may decide.
+  const card = await import("../../../../packages/agents/src/publish-decision-card-core");
+  expect(await card.resolvePublishDecisionCardStateForActor({ runId, who: { actor: actorContext, roleHints, orgId } }))
+    .toMatchObject({ state: "pending", decisionId, mayDecide: true });
+  expect(await actions.declinePublishDecision({ runId, decisionId, actorContext, roleHints }))
+    .toEqual({ ok: true, runStopped: true });
   const decision = await admin.query(`SELECT status FROM "${schema}".agent_run_publish_decisions WHERE id=$1`, [decisionId]);
   expect(decision.rows).toEqual([{ status: "declined" }]);
   expect(await status()).toBe("stopped");
@@ -684,9 +691,56 @@ function madeUpFiling(input: Record<string, string>, words = '{"title": {{ x | t
   return { flow, rows, nodeId: "publish", kind: "passthrough" as const };
 }
 
+/** The values at the card of a made-up publishing step. */
+const valuesAt = (made: Pick<Trial, "flow" | "rows" | "nodeId">, kind: Call["kind"] = "passthrough") =>
+  gateValues({ ...made, kind, gate: { inputs: [{ title: "items" }, { title: "binding" }] } } as unknown as Trial,
+    [{ artifactId: "a", representationRevisionId: "a-1" }], filed(made, "w"), { outward: {} }, "w").values;
+
+it("hands an input without a row what the flow feeds it on a step with text rows only, also a model step", () => {
+  const flow = madeUpFlow({ form: template("{{ x | tojson }}", "a"), publish: passing("note_send") },
+    [["form", "output", "publish", "binding"]]);
+  const rows = { publish: [{ kind: "text", input: "items" }] } as unknown as PublishRowsMap;
+  for (const kind of ["passthrough", "model"] as const) {
+    expect(valuesAt({ flow, rows, nodeId: "publish" }, kind), kind)
+      .toEqual({ items: "row-1@example.test", binding: '"a"' });
+  }
+});
+
+it("reads the filed item of every items row, each for itself", () => {
+  const made = madeUpFiling({ content: "{{ page | tojson }}" });
+  const refs = made.flow.$referenced_components;
+  const filing = (id: string, content: string) => ({ ...passing("artifact_materialize",
+    { objectTypeId: id, declaredMime: "text/plain", content }), id, outputs: [{ title: "items", type: "array" }] });
+  refs.second = filing("second", "{{ page | tojson }}");
+  refs.other = { ...template('{"title": {{ x | tojson }}}', "b"), id: "other" };
+  const ref = (id: string) => ({ $component_ref: id });
+  made.flow.data_flow_connections!.push(
+    { source_node: ref("other"), source_output: "output", destination_node: ref("second"), destination_input: "page" },
+    { source_node: ref("second"), source_output: "items", destination_node: ref("publish"), destination_input: "more" });
+  (made.rows.publish as unknown[]).push({ kind: "artifacts", input: "more" });
+  // The filed words are the input the filing step was handed, so two rows show two pages.
+  const [first, second] = filed(made, "w");
+  expect([first?.objectType, second?.objectType]).toEqual(["note", "second"]);
+  expect(first?.content).not.toBe(second?.content);
+  refs.second = filing("second", "{{ page }}");
+  expect(() => filed(made, "w")).toThrow("second files in a form this test cannot read");
+});
+
+it("runs every program of a check step above a publishing step", () => {
+  const flow = madeUpFlow({
+    form: template('{"title": {{ x | tojson }}}', "a"),
+    check: { component_type: "PluginExtractNode", inputs: [{ title: "text" }],
+      output_values: { title: ".title", other: ".title + 1" } },
+    publish: passing("note_send"),
+  }, [["form", "output", "check", "text"], ["check", "title", "publish", "words"]]);
+  expect(() => runAbove(flow, "publish", "w")).toThrow("check.other");
+  flow.$referenced_components.check!.output_values!.other = ".title";
+  expect(() => runAbove(flow, "publish", "w")).not.toThrow();
+});
+
 it("hands an input without a row what the flow feeds it, and fails on a filing form it does not know", () => {
   const known = madeUpFiling({ content: "{# hint #}{{ page | tojson }}" });
-  expect(filed(known, "w")?.values).toEqual({ binding: { id: "w" } });
+  expect(valuesAt(known).binding).toEqual({ id: "w" });
   for (const input of [{ content: "{{ page }}" }, { content: "{{ page.members | tojson }}" },
     { content: "{{ page | tojson }}", memberContentField: "body" }] as Record<string, string>[]) {
     expect(() => filed(madeUpFiling(input), "w")).toThrow("files in a form this test cannot read");
@@ -697,7 +751,7 @@ it("reads a filing step whose data is written as a text, and fails on a text tha
   const known = madeUpFiling({ content: "{{ page | tojson }}" });
   const file = known.flow.$referenced_components.file!;
   file.data = JSON.stringify(file.data);
-  expect(filed(known, "w")?.page.objectType).toBe("note");
+  expect(filed(known, "w")[0]?.objectType).toBe("note");
   file.data = "{{ payload }}";
   expect(() => filed(known, "w")).toThrow("file holds data this test cannot read");
 });
@@ -733,7 +787,8 @@ it("fills a template's filters in their order, and fails on any other form", () 
   };
   expect(filled("{{ x | tojson | tojson }}")).toBe(JSON.stringify(JSON.stringify("a`b")));
   expect(filled("{{ x | tojson | replace('`', '\\\\u0060') }}")).toBe('"a\\u0060b"');
-  for (const text of ["{{ x | tojson | upper }}", "{{ x }}", "{% if x %}a{% endif %}", "{{ y | tojson }}"]) {
+  for (const text of ["{{ x | tojson | upper }}", "{{ x }}", "{{ x | replace('`', '\\\\u0060') }}",
+    "{{ x | replace('`', '\\\\u0060') | tojson }}", "{% if x %}a{% endif %}", "{{ y | tojson }}"]) {
     expect(() => filled(text), text).toThrow("cannot fill");
   }
   expect(() => render("{{ x.y }}", { x: 1 })).toThrow("cannot fill");
@@ -748,7 +803,7 @@ it("gives each row of a publishing step its own item and value", () => {
   ] } as unknown as PublishRowsMap;
   const gate = { inputs: rows.publish!.map(row => ({ title: row.input })) };
   const trial = { nodeId: "publish", gate, rows } as unknown as Trial;
-  expect(itemCount(trial)).toBe(2);
+  expect(filed({ ...trial, flow: madeUpFlow({ publish: passing("note_send") }) }, "w")).toEqual([undefined, undefined]);
   const { values } = inputs(trial, items, { outward: {} });
   expect(values).toEqual({ first: [items[0]], second: [items[1]], title: "row-3@example.test", note: "row-4@example.test" });
 });
