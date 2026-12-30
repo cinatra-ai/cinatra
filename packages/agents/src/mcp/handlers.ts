@@ -5749,7 +5749,13 @@ async function handleAgentBuilderRegistryPublish(
     registryPublishConfig,
     // cinatra#6400 — the checks a version must pass before it is recorded.
     { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
-);
+  ).catch((err: unknown) => {
+    // cinatra#8339 — a key in a file of the package: nothing was sent. The answer
+    // has the form of the other publish tools; every other failure is thrown on.
+    if (err instanceof Error && err.name === "PackageKeyRefusal") return { refusal: `Publish failed: ${err.message}` };
+    throw err;
+  });
+  if ("refusal" in result) return { error: result.refusal };
 
   // persist origin coordinates after successful publish.
   // single source of truth: scope comes from registryPublishConfig.packageScope,
