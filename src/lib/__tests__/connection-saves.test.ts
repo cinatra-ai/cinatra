@@ -197,7 +197,9 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     expect(modules).toContain("@/lib/register-host-connector-services");
     for (const name of modules) await import(/* @vite-ignore */ name);
     const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
-    expect((await loadStaticBundleExtensions()).filter((result) => result.status === "failed")).toEqual([]);
+    const loaded = await loadStaticBundleExtensions();
+    expect(loaded.filter((result) => result.status === "failed")).toEqual([]);
+    const registered = new Set(loaded.filter((result) => result.status === "registered").map((result) => result.packageName));
 
     // The pinned manifests stand in for the install records. No connection has an owner yet.
     const { readConnectionKeyDeclarers, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
@@ -212,8 +214,12 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     system = requireNangoSystem();
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
+      const owners = await readConnectionKeyDeclarers(key);
       // With only the required extensions on disk, the connector of a key may not be there.
-      if (requiredOnly && (await readConnectionKeyDeclarers(key)).length === 0) continue;
+      if (requiredOnly && owners.length === 0) continue;
+      // The records say active for each pinned connector, so what was really loaded is asked here.
+      expect(owners.length, `No pinned connector owns ${key}`).toBeGreaterThan(0);
+      expect(owners.filter((owner) => !registered.has(owner)), `Connectors of ${key} that were not loaded`).toEqual([]);
       flowKeys.push({ key, providerConfigKey });
     }
   }, 300_000);
@@ -244,31 +250,30 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     );
 
   it("works for every key of the connect flow, with only the fields of one kind of credential", async () => {
-    let judged = 0;
-    for (const scope of scopes) {
-      const unknown = new Map<Kind, string>();
+    /** The answers to one key in one scope: one for each kind, until a save succeeds; and what is stored then. */
+    const attempt = async (key: string, providerConfigKey: string, scope: (typeof scopes)[number]) => {
+      const answers: string[] = [];
       for (kind of kinds) {
         empty();
-        unknown.set(kind, JSON.stringify(await save(noKey, noKey, scope)));
-      }
-      for (const { key, providerConfigKey } of flowKeys) {
-        const answers: Array<{ kind: Kind; answer: unknown }> = [];
-        let saved: unknown[] = [];
-        for (kind of kinds) {
-          empty();
-          const answer = await save(key, providerConfigKey, scope);
-          const { status = 200, body } = answer;
-          answers.push({ kind, answer });
-          if (status >= 200 && status < 300 && body.success === true) {
-            saved = system.listSavedNangoConnections(key as Parameters<System["listSavedNangoConnections"]>[0]);
-            break;
-          }
+        const answer = await save(key, providerConfigKey, scope);
+        const { status = 200, body } = answer;
+        answers.push(JSON.stringify(answer));
+        if (status >= 200 && status < 300 && body.success === true) {
+          return { scope, answers, saved: system.listSavedNangoConnections(key as Parameters<System["listSavedNangoConnections"]>[0]) };
         }
-        // The answer to the key that does not exist, as it would read for this one.
-        if (answers.every((given) => JSON.stringify(given.answer) === unknown.get(given.kind)!.replaceAll(noKey, key))) continue;
-        judged += 1;
+      }
+      return { scope, answers, saved: [] };
+    };
+    const unknown = [await attempt(noKey, noKey, "app"), await attempt(noKey, noKey, "user")];
+    let judged = 0;
+    for (const { key, providerConfigKey } of flowKeys) {
+      const attempts = [await attempt(key, providerConfigKey, "app"), await attempt(key, providerConfigKey, "user")];
+      // Left out only when every answer, in both scopes, is the one to the key that does not exist, as it would read for this one.
+      if (JSON.stringify(attempts) === JSON.stringify(unknown).replaceAll(noKey, key)) continue;
+      judged += 1;
+      for (const { scope, answers, saved } of attempts) {
         const user = scope === "user" ? { userId: "probe" } : {};
-        expect.soft(saved, `${key} ${scope}: ${JSON.stringify(answers)}`).toEqual(
+        expect.soft(saved, `${key} ${scope}: ${answers.join(" ")}`).toEqual(
           [expect.objectContaining({ connectorKey: key, connectionId, providerConfigKey, scope, ...user })]);
       }
     }
