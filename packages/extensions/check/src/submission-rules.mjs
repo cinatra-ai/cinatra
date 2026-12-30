@@ -19,23 +19,25 @@
 //   or `*.spec.*`, or any file under `__tests__`;
 // - private key blocks, in every file, also a README or a test file: the first line
 //   `BEGIN ... PRIVATE KEY` with at most one word of up to 20 capitals and digits before
-//   PRIVATE, then the encoded body, of which 40 characters stand at once. Between the
-//   two may stand up to 200 marks that are no letter and no digit. A line end or tab
-//   that is written with a backslash (`\n`, `\r`, `\t`, or their numbers as in `\u000a`,
-//   `\x0a` and `\012`) and a word that begins a comment line (REM or dnl) count as one
-//   mark, and no part of it is read as the start of the body. There may stand up to five
-//   headers of an encrypted key, each on its line with up to 200 characters and again up
-//   to 200 such marks behind it;
+//   PRIVATE, then the encoded body, of which 40 characters stand at once. Behind the
+//   first line a character can be written with one or more backslashes: `\n`, `\r`, `\t`,
+//   `\/`, `\+`, a number as in `\u000a` and `\x0a`, or `\011`, `\012` and `\015`. It is
+//   read as the character it stands for. Between the first line and the body may stand
+//   up to 200 marks that are no letter from A to Z and no digit; a word that begins a
+//   comment line (REM or dnl), also alone on its line, counts as one mark. There may
+//   stand up to five headers of an encrypted key, each up to the end of its line: a name
+//   of up to 40 letters and hyphens, a colon and up to 200 characters. Behind each may
+//   again stand up to 200 such marks;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
 //   program by the first bytes of the file, whatever it is called.
 // Nothing beyond these forms is found. Known and not read: a key block with more marks
-// or headers than that, one whose line ends are written in another way (`&#10;`,
-// `%0D%0A`), PGP key blocks, the binary key files of a cloud service (.p12), a key that
-// is encoded once more as a whole, a key whose headers stand on one line with its body,
-// and native build files other than `binding.gyp`. A placeholder that reads as an
-// encoded body is reported.
+// or headers than that, one with characters that are written in another way (`&#10;`,
+// `%0D%0A`, or a backslash that is itself written as a number), PGP key blocks, the
+// binary key files of a cloud service (.p12), a key that is encoded once more as a
+// whole, a key whose headers stand on one line with its body, and native build files
+// other than `binding.gyp`. A placeholder that reads as an encoded body is reported.
 //
 // NO TEXT OF A FILE LEAVES THIS MODULE. A finding holds the rule, the path, the line
 // and a fixed sentence. The path comes from the list; when the search finds a password
@@ -72,20 +74,22 @@ function isProgram(bytes) {
 }
 
 // The recommended rules without the filter that lets a comment switch a rule off, and without
-// the two for private keys: they miss short and encrypted keys, which KEY_BLOCK reads.
+// the two for private keys: they miss short and encrypted keys, which `search` reads itself.
 const NOT_USED = new Set(["filter-comments", "privatekey", "gcp"]);
 const DETECTORS = recommendedRules.filter((rule) => !NOT_USED.has(rule.meta.id.replace(/^@secretlint\/secretlint-rule-/, "")));
 const CONFIG = { rules: DETECTORS.map((rule) => ({ id: rule.meta.id, rule })) };
 
-// The first line of a private key block, up to the start of its encoded body, as stated above.
-// A plus sign or a slash of the body can be written with a backslash or as a number, as in JSON.
-const LINE_END = String.raw`\\(?:[nrt]|u000[9adAD]|x0[9adAD]|01[125])`;
-const COMMENT_WORD = String.raw`(?:[Rr][Ee][Mm]|dnl)(?=[ \t])`;
-const WRITTEN_SIGN = String.raw`\\{1,7}u002[bBfF]`;
-const SIGN = String.raw`(?:\\{0,7}[+/]|${WRITTEN_SIGN})`;
-const BETWEEN = `(?:${LINE_END}|${COMMENT_WORD}|(?!${LINE_END})[^A-Za-z0-9]){0,200}`;
-const HEADER = String.raw`[A-Za-z][A-Za-z-]{0,39}: [^\r\n\\]{1,200}(?=[\r\n\\])`;
-const KEY_BLOCK = new RegExp(`-{5}BEGIN (?:[A-Z0-9]{1,20} )?PRIVATE KEY-{5}${BETWEEN}(?:${HEADER}${BETWEEN}){0,5}(?=(?:[A-Za-z0-9]|${SIGN}){40})(?=${SIGN}{0,39}[A-Za-z0-9])`, "g");
+const KEY_FIRST_LINE = /-{5}BEGIN (?:[A-Z0-9]{1,20} )?PRIVATE KEY-{5}/g;
+/** A character that is written with backslashes. More than one stands before it in a text of another text. */
+const WRITTEN = /(?<!\\)\\+(?:([nrt/+])|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(01[125]))/g;
+const NAMED = { n: "\n", r: "\r", t: "\t" };
+const plain = (text) => text.replace(WRITTEN, (_written, name, four, two, octal) =>
+  name ? NAMED[name] ?? name : String.fromCharCode(octal ? parseInt(octal, 8) : parseInt(four ?? two, 16)));
+
+// What stands behind the first line, up to the start of the encoded body, as stated above. It is read in plain text.
+const MARKS = String.raw`(?:[Rr][Ee][Mm](?=\s)|dnl(?=\s)|[^A-Za-z0-9]){0,200}`;
+const HEADER = String.raw`[A-Za-z][A-Za-z-]{0,39}:[^\r\n\u2028\u2029]{0,200}(?=[\r\n\u2028\u2029])`;
+const KEY_BODY = new RegExp(String.raw`^${MARKS}(?:${HEADER}${MARKS}){0,5}(?=[A-Za-z0-9+/]{40})(?=[+/]{0,39}[A-Za-z0-9])`);
 
 /** How texts write the form of an address with a login: `user:pass@`. */
 const DOCUMENTED_LOGIN = /^[a-z]+:\/\/[^:/\s@]+:pass@/;
@@ -102,7 +106,10 @@ async function search(path, text) {
   let line = 1;
   const lineEnds = text.matchAll(/\r\n|[\r\n\u2028\u2029]/g);
   let lineEnd = lineEnds.next();
-  for (const { index } of text.matchAll(KEY_BLOCK)) {
+  const firstLines = [...text.matchAll(KEY_FIRST_LINE)];
+  for (const [at, { 0: firstLine, index }] of firstLines.entries()) {
+    // Only up to the next first line, so that no part of a text is read twice.
+    if (!KEY_BODY.test(plain(text.slice(index + firstLine.length, firstLines[at + 1]?.index)))) continue;
     for (; !lineEnd.done && lineEnd.value.index < index; lineEnd = lineEnds.next()) line += 1;
     matches.push({ line, example: false });
   }

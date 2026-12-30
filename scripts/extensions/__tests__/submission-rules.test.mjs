@@ -228,35 +228,81 @@ describe("passwords and keys", () => {
   });
 });
 
-describe("private key blocks", () => {
+/** Each character of a text as a number. */
+const numbers = (text, start, size) => text.replace(/[^]/g, (sign) => start + sign.charCodeAt(0).toString(16).padStart(size, "0"));
+/** What stands behind the first line of a key block, written in another way. */
+const behind = (write) => (text) => text.replace(/^([^]*?(?:KEY|CERTIFICATE)-{5})([^]*)$/, (_, begin, rest) => begin + write(rest));
+const marks = (write) => behind((rest) => rest.replace(/[^A-Za-z0-9]/g, write));
+// The same table is read as it stands and in each of these forms.
+const WRITINGS = [
+  ["as it stands", (text) => text],
+  ["in a document", (text) => JSON.stringify({ text })],
+  ["in a document that is a text of another one", (text) => JSON.stringify({ file: JSON.stringify({ text }) })],
+  ["with each mark as a number", marks((sign) => numbers(sign, "\\u", 4))],
+  ["with each mark as a number, in a text of another one", marks((sign) => numbers(sign, "\\\\u", 4).toUpperCase().replaceAll("U", "u"))],
+  // Two digits name only the first 256 characters.
+  ["with each mark as a byte", marks((sign) => (sign > "\u00ff" ? numbers(sign, "\\u", 4) : numbers(sign, "\\x", 2)))],
+  ["with each character as a number", behind((rest) => numbers(rest, "\\u", 4))],
+];
+
+describe.each(WRITINGS)("private key blocks, %s", (_form, write) => {
   it.each([
     ["a key on its own lines", keyBlock().join("\n")],
     ["lines that end with a carriage return", keyBlock().join("\r\n")],
     ["a short key, one line of 64 characters", keyBlock("", 48).join("\n")],
     ...["RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED "].map((type) => [`a block of the type ${type}`, keyBlock(type).join("\n")]),
-    ["a key with the headers of an encrypted one", keyBlock("RSA ", 120, ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0A1B2C3D4E5F60718293A4B5C6D7E8F9", ""]).join("\n")],
-    ["a key in a document", JSON.stringify({ private_key: keyBlock().join("\n") })],
-    ["a key in a document that is a text of another one", JSON.stringify({ file: JSON.stringify({ private_key: keyBlock().join("\n") }) })],
-    ["a key put together from texts", keyBlock().map((line) => `"${line}\\n"`).join(" +\n  ")],
+    ...[["a space", " "], ["nothing", ""], ["a tab", "\t"], ["three spaces", "   "]].map(([what, gap]) => [`a key with the headers of an encrypted one, ${what} behind the colon`, keyBlock("RSA ", 120, [`Proc-Type:${gap}4,ENCRYPTED`, `DEK-Info:${gap}AES-128-CBC,0A1B2C3D4E5F60718293A4B5C6D7E8F9`, ""]).join("\n")]),
+    ["a key with a header, whose lines end with the line separator", keyBlock("RSA ", 120, ["Proc-Type: 4,ENCRYPTED", ""]).join("\u2028")],
     ["a key in a list of texts", JSON.stringify(keyBlock(), null, 2).slice(1).trim()],
     ["an indented key", keyBlock().join("\n    ")],
     ...["#", "//", "///", "--", ";", "%", "*", "!", ">", "'", '"', "|", "+", "REM", "rem", "dnl"].map((mark) => [`a key in a comment with ${mark} on each line`, keyBlock().map((line) => `${mark} ${line}`).join("\n")]),
+    // An empty line of the block is the mark alone.
+    ...["#", "//", "REM", "rem", "dnl"].flatMap((mark) => ["\n", "\r\n"].map((end) => [`an encrypted key in a comment with ${mark}, its lines ended by ${JSON.stringify(end)}`,
+      keyBlock("RSA ", 120, ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0A1B2C3D4E5F60718293A4B5C6D7E8F9", ""]).map((line) => `${mark} ${line}`.trimEnd()).join(end)])),
+    ["a key behind a comment word alone on its line", keyBlock("", 120, ["REM", "dnl"]).join("\n")],
     ["a key in a comment without a space behind the mark", `//${keyBlock().join("\n//")}`],
     ["a key in a block comment", `/*${keyBlock().join("\n * ")}\n */`],
     ["a key in a comment of a page", `<!-- ${keyBlock().join("\n")} -->`],
     ["a key on one line", keyBlock().join("")],
     ["a key on one line with spaces", keyBlock().join(" ")],
-    ["a key whose line ends are written as numbers", keyBlock().join("\\u000a")],
     ["a key whose last line is missing", keyBlock().slice(0, -1).join("\n")],
-    ["a key whose slashes have a backslash", [keyBlock()[0], "Ab/9".repeat(16), keyBlock().at(-1)].join("\\n").replaceAll("/", "\\/")],
-    ["a key whose signs are written as numbers", [keyBlock()[0], "+Ab/".repeat(16), keyBlock().at(-1)].join("\\n").replaceAll("+", "\\u002B").replaceAll("/", "\\u002f")],
-    ["a key whose line ends are written as bytes", keyBlock().join("\\x0a")],
-    ...["\\r\\n", "\\t\\n", "\\012 ", "\\u0009"].map((end) => [`a key whose lines are parted by ${end}`, keyBlock().join(end)]),
     ["a key in the comments of a Basic program", keyBlock().map((line) => `Rem ${line}`).join("\n")],
     // 30 bytes are 40 characters, the shortest body that is read.
     ...["+", "/", "+/+"].map((start) => [`the shortest key, starting with ${start}`, [keyBlock()[0], start + keyBlock("", 30)[1].slice(start.length), keyBlock().at(-1)].join("\n")]),
   ])("reports %s, where it starts", async (_what, text) => {
-    expect(await scan("a.txt", `made-up\n${text}`)).toEqual([secret("a.txt", 2)]);
+    expect(await scan("a.txt", `made-up\n${write(text)}`)).toEqual([secret("a.txt", 2)]);
+  });
+
+  const [first, ...rest] = keyBlock();
+  it.each([
+    ["a block with dots in place of the key", [first, "...", rest.at(-1)].join("\n")],
+    ["a block with words in place of the key", [first, "PASTE YOUR KEY HERE", rest.at(-1)].join("\n")],
+    ["the first line alone", first],
+    ["code that looks for the first line", `if (text.includes("${first}")) return readTheWholeFileOfTheMadeUpExampleAndNothingElse(text);`],
+    ...["", "+", "/", "+/+"].map((start) => [`a body of 39 characters, starting with ${start || "a letter"}`, [first, start + keyBlock("", 30)[1].slice(start.length + 1), rest.at(-1)].join("\n")]),
+    ...["\r", "\t", " ", "\u2028"].map((mark) => [`a body of 39 characters between two of ${JSON.stringify(mark)}`, `${first}${mark}${keyBlock("", 30)[1].slice(1)}${mark}${rest.at(-1)}`]),
+    ...["+", "/", "+/"].map((sign) => [`a line of ${sign} in place of the key`, [first, sign.repeat(40), rest.at(-1)].join("\n")]),
+    ["a public key", keyBlock().join("\n").replaceAll("PRIVATE", "PUBLIC")],
+    ["a certificate", keyBlock().join("\n").replaceAll(["PRIVATE", "KEY"].join(" "), "CERTIFICATE")],
+  ])("says nothing of %s", async (_what, text) => {
+    expect(await scan("a.txt", write(text))).toEqual([]);
+  });
+
+  it("reads up to 200 marks before the body, and up to five headers, as stated", async () => {
+    const withMarks = (count) => write([first, " ".repeat(count - 1) + rest.join("\n")].join("\n"));
+    const withHeaders = (count) => write([first, ...Array.from({ length: count }, (_, n) => `Made-Up: ${n}`), "", ...rest].join("\n"));
+    expect([await scan("a.txt", withMarks(200)), await scan("a.txt", withHeaders(5))]).toEqual([[secret("a.txt", 1)], [secret("a.txt", 1)]]);
+    expect([await scan("a.txt", withMarks(201)), await scan("a.txt", withHeaders(6))]).toEqual([[], []]);
+  });
+});
+
+describe("private key blocks", () => {
+  it.each([
+    ...["\\r\\n", "\\t\\n", "\\011", "\\012", "\\015"].map((end) => [`a key whose lines are parted by ${end}`, keyBlock().join(end)]),
+    ...[(text) => text, (text) => JSON.stringify({ text })].map((write, at) => [`a key put together from texts${at ? ", in a document" : ""}`, write(keyBlock().map((line) => `"${line}\\n"`).join(" +\n  "))]),
+    ["a key whose signs have a backslash", [keyBlock()[0], "+b/9".repeat(16), keyBlock().at(-1)].join("\\n").replace(/[+/]/g, "\\$&")],
+  ])("reports %s", async (_what, text) => {
+    expect(await scan("a.txt", text)).toEqual([secret("a.txt", 1)]);
   });
 
   it("counts the lines as the detector does, whatever ends them", async () => {
@@ -274,26 +320,21 @@ describe("private key blocks", () => {
     }
   });
 
-  const [first, ...rest] = keyBlock();
-  it.each([
-    ["a block with dots in place of the key", [first, "...", rest.at(-1)].join("\n")],
-    ["a block with words in place of the key", [first, "PASTE YOUR KEY HERE", rest.at(-1)].join("\n")],
-    ["the first line alone", first],
-    ["code that looks for the first line", `if (text.includes("${first}")) return readTheWholeFileOfTheMadeUpExampleAndNothingElse(text);`],
-    ["a body of 39 characters", [first, keyBlock("", 30)[1].slice(1), rest.at(-1)].join("\n")],
-    // The last sign of the written mark would be the 40th.
-    ...["\\n", "\\r", "\\t", "\\u000a", "\\x0D", "\\012", "\\u0009"].map((mark) => [`a body of 39 characters behind a written ${mark}`, `${first}${mark}${keyBlock("", 30)[1].slice(1)}${mark}${rest.at(-1)}`]),
-    ["a line of plus signs and slashes in place of the key", [first, "+/".repeat(32), rest.at(-1)].join("\n")],
-    ["a public key", keyBlock().join("\n").replaceAll("PRIVATE", "PUBLIC")],
-    // Stated limits: line ends that are written in another way.
-    ...["&#10;", "%0D%0A"].map((end) => [`a key whose line ends are written as ${end}`, keyBlock().join(end)]),
-    ["a certificate", keyBlock().join("\n").replaceAll(["PRIVATE", "KEY"].join(" "), "CERTIFICATE")],
-  ])("says nothing of %s", async (_what, text) => {
-    expect(await scan("a.txt", text)).toEqual([]);
+  const [first] = keyBlock();
+  // The last sign of the written character would be the 40th.
+  it.each(["\\n", "\\r", "\\t", "\\011", "\\012", "\\015", "\\\\n"])("says nothing of a body of 39 characters behind a written %s", async (mark) => {
+    expect(await scan("a.txt", `${first}${mark}${keyBlock("", 30)[1].slice(1)}${mark}`)).toEqual([]);
+  });
+
+  // Stated limits: characters that are written in another way.
+  it.each(["&#10;", "%0D%0A"])("says nothing of a key whose line ends are written as %s", async (end) => {
+    expect(await scan("a.txt", keyBlock().join(end))).toEqual([]);
   });
 
   it("ends in good time for a text made to keep the search busy", async () => {
-    const busy = [`${first}\n${`${"-".repeat(39)}: x\n`.repeat(6)}`, `${first}\n${`${"\\".repeat(8)}na: x`.repeat(6)}`, `${first}\n${"a: .".repeat(5000)}`, `${first}\n${"/+".repeat(5000)}`, `${first}${"\\".repeat(5000)}`, `${first}\n${"a: \n".repeat(5000)}`, `${first}\n${`${"A".repeat(39)} `.repeat(5000)}`, `${first}\n`.repeat(5000)].join("!");
+    // Header names made of comment words: only a blank behind the word makes it one.
+    const words = `${first}\n${`${"rem-".repeat(9)}rem: x\n`.repeat(5)}`.repeat(1500);
+    const busy = [words, `${first}\n${`${"-".repeat(39)}: x\n`.repeat(6)}`, `${first}\n${`${"\\".repeat(8)}na: x`.repeat(6)}`, `${first}\n${"a: .".repeat(5000)}`, `${first}\n${"/+".repeat(5000)}`, `${first}${"\\".repeat(200_000)}`, `${first}${"\\u00".repeat(5000)}`, `${first}\n${"a: \n".repeat(5000)}`, `${first}\n${`${"A".repeat(39)} `.repeat(5000)}`, `${first}\n`.repeat(5000)].join("!");
     const started = Date.now();
     expect(await scan("a.txt", busy)).toEqual([]);
     expect(Date.now() - started).toBeLessThan(5000);
@@ -306,14 +347,6 @@ it("finds each of very many keys in good time, on its line", async () => {
   const { findings } = await checkSubmissionFiles([file("a.txt", text)]);
   expect(Date.now() - started).toBeLessThan(5000);
   expect(findings.map(({ line }) => line)).toEqual(Array.from({ length: 60_000 }, (_, at) => at + 1));
-});
-
-it("reads up to 200 marks before the body of a key, and up to five headers, as stated", async () => {
-  const [begin, ...body] = keyBlock();
-  const withMarks = (marks) => [begin, " ".repeat(marks - 1) + body.join("\n")].join("\n");
-  const withHeaders = (count) => [begin, ...Array.from({ length: count }, (_, n) => `Made-Up: ${n}`), "", ...body].join("\n");
-  expect([await scan("a.txt", withMarks(200)), await scan("a.txt", withHeaders(5))]).toEqual([[secret("a.txt", 1)], [secret("a.txt", 1)]]);
-  expect([await scan("a.txt", withMarks(201)), await scan("a.txt", withHeaders(6))]).toEqual([[], []]);
 });
 
 describe("values marked as an example", () => {
