@@ -170,12 +170,9 @@ export function scanForToolboxIdsInSource(parsed) {
 // application's tools the step uses. The list is read by the step's id and
 // validated with the flow. Names are checked for their form only; which names
 // the application serves is decided where the tools are served. Since
-// cinatra#6459 the run's offer does not read the list: the step is offered every
-// tool, built-in tools and skills included. Two readers still read it: the
-// publish decision's binding of an action to its step
-// (run-action-decision-consumption.ts), and a model step inside an optional step
-// (findOptionalStepToolLimit), which the optional-step check admitted as
-// read-only on exactly its list.
+// cinatra#6459 the run ignores this list for offers and call preparation.
+// Optional model steps get only marked reads and the web search. The publish
+// decision still reads the list to bind an action to its step.
 
 /**
  * @param {Record<string, unknown>} node

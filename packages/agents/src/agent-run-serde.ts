@@ -785,22 +785,17 @@ function trustedStepToolReading(value: unknown): StepToolReading {
   return Object.freeze({ kind: "declared", tools: Object.freeze([...r.tools]) });
 }
 
-/**
- * cinatra#6459: the tool list a run still enforces for its step. Only a model
- * step inside an optional step (`metadata.cinatra.optional`) keeps one: the
- * optional-step check admitted it as read-only on exactly that list, so the
- * model bridge offers and the call preparation admits only the listed tools
- * (an empty list: none). Every other step reads `undeclared`. Any failure to
- * read is a refusal, never `undeclared`.
- */
-export function readTrustedOptionalStepToolLimit(
+/** Whether this is a model step inside an optional step. Any failure to read is a refusal, never false. */
+export function readTrustedOptionalModelStep(
   source: string, stepId: string,
-  trustedReaders: { findOptionalStepToolLimit?: unknown } = invariantReaders as { findOptionalStepToolLimit?: unknown },
-): StepToolReading {
-  if (!text(stepId) || typeof trustedReaders.findOptionalStepToolLimit !== "function") {
+  trustedReaders: { isModelStepInsideOptionalStep?: unknown } = invariantReaders as { isModelStepInsideOptionalStep?: unknown },
+): boolean {
+  if (!text(stepId) || typeof trustedReaders?.isModelStepInsideOptionalStep !== "function") {
     throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
   }
-  return trustedStepToolReading(trustedReaders.findOptionalStepToolLimit(parseDocument(source), stepId));
+  const result = trustedReaders.isModelStepInsideOptionalStep(parseDocument(source), stepId);
+  if (typeof result !== "boolean") throw new RunStepToolPolicyRefusal("step_tool_reader_incompatible");
+  return result;
 }
 
 /** Bind the selected graph before dispatch, not from callback body/header data. */
