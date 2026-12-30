@@ -216,6 +216,7 @@ describe("schema-config action results — the error-banner verdict (#2752)", ()
     ["the server's own give-up", () => Response.json({ error: "We stopped waiting for it." }, { status: 504 }), IN_TIME],
     ["a gateway that waited too long", () => Response.json({ error: "Gateway Timeout" }, { status: 504 }), IN_TIME],
     ["a request that took too long", () => Response.json({ error: "Request Timeout" }, { status: 408 }), IN_TIME],
+    ["a gateway that cannot do it", () => Response.json({ error: "Not Implemented" }, { status: 501 }), UNREADABLE],
     ["a gateway that lost the server", () => Response.json({ error: "Bad Gateway" }, { status: 502 }), UNREADABLE],
     ["a server that is not available", () => Response.json({ error: "Service Unavailable" }, { status: 503 }), UNREADABLE],
     ["a gateway with a status of its own", () => Response.json({ error: "A timeout occurred" }, { status: 524 }), UNREADABLE],
@@ -242,6 +243,7 @@ describe("schema-config action results — the error-banner verdict (#2752)", ()
     ["the handler's error", () => Response.json({ error: "Upstream said no." }, { status: 500 })],
     ["a refusal", () => Response.json({ error: "Authentication required." }, { status: 401 })],
     ["a refusal without a readable text", () => new Response("<html>Forbidden</html>", { status: 403 })],
+    ["a refusal that says null", () => Response.json(null, { status: 403 })],
   ])("%s keeps the error text the connector declares", async (_what, answer) => {
     vi.stubGlobal("fetch", vi.fn(async () => answer()) as unknown as typeof fetch);
     await renderForm(surfaceOf(DECLARED_BANNER_SURFACE));

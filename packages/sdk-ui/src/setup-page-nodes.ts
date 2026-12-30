@@ -85,9 +85,9 @@ export type SetupPageStatusCardNode = {
  * A button that runs a registered action. With a `role` it is the Connect or
  * the Disconnect button of the design. The drawer shows only those that work
  * now: Connect while nothing is connected, then Disconnect and, for the connect
- * action, Save. Disconnect has its own confirmation, and they stand in one row
- * below all else beside them, so a button with a role takes no `confirm` and no
- * `description`.
+ * action, Save. The buttons with a role that stand in the same list of children
+ * share one row below all else in that list. Disconnect has its own confirmation.
+ * So a button with a role takes no `confirm` and no `description`.
  */
 export type SetupPageActionButtonNode = {
   component: "action-button";

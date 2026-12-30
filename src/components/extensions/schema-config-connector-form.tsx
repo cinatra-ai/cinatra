@@ -228,7 +228,7 @@ async function invokeAction(installId: string, actionId: string, input: unknown)
     // An answer counts only when its text can be read: the sign-in page of a lost
     // session answers OK too, and a connection can end in the middle. Any other
     // refusal (4xx) stands without its text, for nothing has run then.
-    const body = (await (res.status >= 400 && res.status < 500 ? res.json().catch(() => ({})) : res.json())) as {
+    const body = (await (res.status >= 400 && res.status < 500 ? res.json().then((read) => read ?? {}, () => ({})) : res.json())) as {
       result?: unknown;
       error?: string;
     };

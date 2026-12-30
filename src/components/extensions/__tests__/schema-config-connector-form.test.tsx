@@ -650,6 +650,8 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     ["is refused", { error: "No." }, 500],
     ["is the sign-in page of a lost session", "<!DOCTYPE html><title>Sign in</title>", 200],
     ["is empty", "", 200],
+    ["comes too late (408)", { error: "Request Timeout" }, 408],
+    ["is the give-up of the server (504)", { error: "We stopped waiting for it." }, 504],
   ];
 
   // Catches: reading "the action ran" as "the action succeeded".
