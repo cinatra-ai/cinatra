@@ -14,7 +14,7 @@ function check(files, paths = [], endpoints = {}) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 7, [rule]: paths,
+      [`${rule}-stage`]: 8, [rule]: paths,
       "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
@@ -177,4 +177,37 @@ describe("a path held in a constant", () => {
     ["an imported name", 'import { VIEW } from "./view"; siteUrl + VIEW;'],
     ["a parameter of the same name", 'const VIEW = "/kites/view"; const open = (VIEW) => siteUrl + VIEW;'],
   ])("accepts %s", (_, source) => accepts(source, IN_A_CONST));
+});
+
+describe("a path that a name has by default", () => {
+  it.each([
+    ["a parameter", 'function open(path = "/kites/view") { return siteUrl + path; }'],
+    ["a parameter with a constant", 'const VIEW = "/kites/view"; function open(path: string = VIEW) { return `${siteUrl}${path}`; }'],
+    ["a constant behind a constant", 'const VIEW = "/kites/view" as const, SHOWN = VIEW; function open(path = SHOWN) { return new URL(path, siteUrl); }'],
+    ["a name taken out in a parameter", 'function open({ path = "/kites/view" }) { return siteUrl + path; }'],
+    ["a name taken out later", 'function open(row) { const { shown: path = "/kites/view" } = row; return siteUrl + path; }'],
+    ["another name of the parameter", 'function open(path = "/kites/view") { const at = path; return siteUrl + at; }'],
+    ["a parameter of a method", 'class Kite { open(path = "/kites/view") { return siteUrl + path; } }'],
+    ["a call that passes another text", 'function open(path = "/kites/view") { return siteUrl + path; } open("/api/flight");'],
+  ])("refuses %s", (_, source) => refuses(source));
+
+  it("keeps the path in front of the name as a finding of its own", () => {
+    expectFound(check({ "src/read.ts": 'function open(path = "/view") { return `${siteUrl}/kites${path}`; }' }),
+      ["src/read.ts:1 open /kites", "src/read.ts:1 open /kites/view"]);
+  });
+
+  it("refuses a default that core does not serve behind a path that it serves", () => {
+    refuses('function open(path = "/view") { return `${siteUrl}/api/flight${path}`; }', "/api/flight/view");
+  });
+
+  const DEFAULT = 'function red(path = "/kites/red") { return siteUrl + path; }';
+  it.each([
+    ["a route of core", 'function open(path = "/api/flight") { return siteUrl + path; }'],
+    ["an empty text", 'function open(path = "") { return siteUrl + path; }'],
+    ["another address", 'function open(path = "/kites/view") { return other + path; }'],
+    ["another name with the same text", 'function open(path = "/kites/view") { { const path = other; return siteUrl + path; } }'],
+    ["a text that is put together (limit)", 'function open(path = "/kites" + id) { return siteUrl + path; }'],
+    ["a text behind ?? (limit)", 'function open(row) { const path = row.path ?? "/kites/view"; return siteUrl + path; }'],
+    ["a text that a call passes (limit)", 'function open(path) { return siteUrl + path; } open("/kites/view");'],
+  ])("accepts %s", (_, source) => accepts(source, DEFAULT));
 });

@@ -363,6 +363,11 @@ one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
 In A–C, the plain name of a `const` counts as its text if this file declares the
 `const` with a written text, or with the name of such a `const` (stage 5): `const VIEW = "/kites/view"`, then
 `siteUrl + VIEW`. A `let`, a value that is put together and an import do not count so.
+In A–C, a parameter and a name taken out of an object also count as the text they have by
+default (stage 8): `function open(path = "/kites/view")`, then `siteUrl + path`, or
+`const { path = VIEW } = options`. The default is a written text or the name of a `const` of
+the file with one. The join is read a second time with that text. What it gives without the
+text stays a finding, because a call can pass another text.
 
 A and B require the added text to start with `/`. C resolves the first argument
 against `http://core.invalid/` and keeps only same-origin results. The URL class
@@ -423,7 +428,7 @@ Stated limits of the comparisons and of an address handed on, no stages:
 
 ### Not read, stated limits
 
-No further stage of this rule is planned. Three forms were counted before that was decided:
+No further stage of this rule is planned. These forms were counted before that was decided:
 
 - Members of a table or a list in the other forms that the section on comparisons names, such as a
   name taken out of a member, `Object.values(PAGES)`, a getter, a `Set` or a `Map`, or a member in a
@@ -440,13 +445,18 @@ No further stage of this rule is planned. Three forms were counted before that w
 The other limits:
 
 - `new URL(address, base)` with a second argument as an address.
-- A path in a plain constant that no address is near. Three such constants on main hold
+- A path in a plain constant that is joined to no address. Two such constants on main hold
   the path of the WordPress adapter's server, `/mcp/mcp-adapter-default-server`:
-  `DEFAULT_SERVER_REST_PATH` (`src/lib/connector-instance-server-store.ts`),
+  `DEFAULT_SERVER_REST_PATH` (`src/lib/connector-instance-server-store.ts`) and
   `DEFAULT_ADAPTER_SERVER_REST_PATH`
-  (`src/lib/connector-instance-site-inventory-contract.ts`) and `WP_MCP_ADAPTER_ROUTE`
-  (`src/lib/wordpress-mcp-connection.ts`). Paths of core's own services stand in the
-  same form, so the form alone does not tell them apart.
+  (`src/lib/connector-instance-site-inventory-contract.ts`). Core compares them with a path
+  that the site names, and stores the first one in a table. No code joins the constant itself to an
+  address: the stored path comes back from the table, and the rule does not follow a value
+  through a table. Paths of core's own services stand in the same form, so the form alone
+  does not tell them apart.
+- In a join, a path that a call passes to a parameter, a path behind `??`, and a default that is
+  put together. One call on main passes such a path (`probeWordPressInstanceMcpAdapter`); it is the path
+  that the rule finds as a default.
 - In a join, `href`, `toString()` and other URL parts such as `hostname`, also an address that is
   put together from `protocol` and `host`.
 - A choice between two values before the path, such as `url.pathname === "/" ? "" : url.pathname`.
@@ -629,7 +639,7 @@ Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
   head must always have that array, even when empty. Its
-  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (7).
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (8).
   A missing stage on the base means stage 1. When the base stage is lower,
   the guard prints one line and skips the path comparison for that run.
   At the same or a higher base stage, each new path entry fails.

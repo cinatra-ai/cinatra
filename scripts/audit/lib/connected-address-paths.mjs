@@ -602,8 +602,17 @@ function addressReader(sf, unwrap, keeping = joined) {
     return found.length > 0 ? found : [e];
   }
 
+  /** The text that a parameter or a name taken out of an object has by default: `(path = VIEW) => ...`. */
+  function defaultText(expr) {
+    const e = valueBehind(expr, unwrap, constantValue);
+    const decl = e && declarationOf(e);
+    if (!decl || !ts.isIdentifier(decl.name) || !(ts.isParameter(decl) || ts.isBindingElement(decl))) return;
+    return literal(valueBehind(decl.initializer, unwrap, constantValue));
+  }
+
   return {
     members,
+    defaultText,
     listed: (expr) => members(expr).filter(ts.isArrayLiteralExpression).flatMap((list) => elementsOf(list)),
     savedAddress(expr) {
       seen = new Set();
@@ -762,9 +771,12 @@ function tablePaths(n, unwrap, constantValue) {
 }
 
 export function readPaths(sf, serves, unwrap, enclosingName) {
-  const { savedAddress, constantText, constantValue, listed, members, written, parts: partsOf } = addressReader(sf, unwrap);
+  const { savedAddress, constantText, defaultText, constantValue, listed, members, written, parts: partsOf } = addressReader(sf, unwrap);
   const { savedAddress: comparedAddress, isOrigin } = addressReader(sf, unwrap, compared);
-  const read = (e) => pieces(e, constantText);
+  // A join is read twice: as it stands, and with the text that a name has by default. Another call can pass
+  // another text, so what the first read finds stays a finding.
+  const texts = [constantText, (e) => constantText(e) ?? defaultText(e)];
+  const joinedPaths = (pathOf) => new Set(texts.map(pathOf));
   const empty = (part) => part === "" || (typeof part !== "string" && written(part) === "");
   /** What follows the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`. */
   function afterAddress(parts) {
@@ -809,14 +821,16 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     const template = ts.isTemplateExpression(n) && n.parent.template !== n ? pieces(n, () => undefined) : undefined;
     if (template && beginsWithAddress(template)) {
       const parts = afterAddress(template);
-      report(n, readPath(parts.map((part) => (typeof part === "string" ? part : constantText(part) ?? part)), true));
+      const paths = joinedPaths((textOf) => readPath(parts.map((part) => (typeof part === "string" ? part : textOf(part) ?? part)), true));
+      for (const path of paths) report(n, path);
     } else if (addition(n) && !leftSpine.has(n)) {
       const parts = operands(n, unwrap, leftSpine);
-      if (beginsWithAddress(parts)) report(n, readPath(afterAddress(parts).flatMap(read), true));
+      if (!beginsWithAddress(parts)) return;
+      for (const path of joinedPaths((textOf) => readPath(afterAddress(parts).flatMap((e) => pieces(e, textOf)), true))) report(n, path);
     } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1])) {
-      const arg = unwrap(n.arguments[0]);
-      report(n, readPath(operands(arg, unwrap, leftSpine).flatMap(read), false));
+      const parts = operands(unwrap(n.arguments[0]), unwrap, leftSpine);
+      for (const path of joinedPaths((textOf) => readPath(parts.flatMap((e) => pieces(e, textOf)), false))) report(n, path);
     }
   });
   return findings;
