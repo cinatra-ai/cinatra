@@ -374,7 +374,8 @@ In A–C, a plain name also counts as each text that this file gives to it (stag
 
 The text is written there or stands under another name of the file that has one. The join is read
 once for each text, and with two names once for each pair. What it gives without these texts stays
-a finding, because a call can pass another text.
+a finding, because a call can pass another text. Each value counts for itself: after
+`let path = url.pathname; if (id) path = "/kites/view"`, the join `url.origin + path` is refused.
 
 A and B require the added text to start with `/`. C resolves the first argument
 against `http://core.invalid/` and keeps only same-origin results. The URL class

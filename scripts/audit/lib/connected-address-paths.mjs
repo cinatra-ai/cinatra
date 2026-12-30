@@ -156,7 +156,8 @@ function addressReader(sf, unwrap, keeping = joined) {
   let seen = new Set();
   // Set while the sides of the origin comparisons are judged: no parameter takes the arguments of its calls then.
   let inPlace = false;
-  const symbolOf = (id) => ts.isShorthandPropertyAssignment(id.parent)
+  // In `{ path = VIEW }` only `path` is the short form; `VIEW` is a name of its own.
+  const symbolOf = (id) => ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id
     ? checker.getShorthandAssignmentValueSymbol(id.parent) : checker.getSymbolAtLocation(id);
   /** The values a template of values only, or a `+` chain, holds. An empty text adds nothing. */
   const summed = (e) => (addition(e) ? [e.left, e.right] : e.templateSpans.map((s) => s.expression))
@@ -789,17 +790,27 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
   function joinedPaths(parts, joined) {
     let reads = [[]];
     for (const part of parts) {
-      const isName = typeof part !== "string" && ts.isIdentifier(unwrap(part));
-      const choices = isName ? [part, ...new Set(givenTexts(part))] : [part];
+      const choices = [part, ...new Set(nameTexts(part))];
       reads = reads.flatMap((read) => choices.map((choice) => [...read, choice]));
     }
     return new Set(reads.map((read) => readPath(read, joined)));
   }
   const empty = (part) => part === "" || (typeof part !== "string" && written(part) === "");
-  /** What follows the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`. */
+  const nameTexts = (part) => (typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? givenTexts(part) : []);
+  /**
+   * What can follow the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`.
+   * Behind its first part, a name that holds a part of an address and also a text ends the address with that text.
+   */
   function afterAddress(parts) {
-    const at = parts.findIndex((part) => !empty(part) && (typeof part === "string" || !savedAddress(part)));
-    return at < 0 ? [] : parts.slice(at);
+    const rests = [];
+    let begun = false;
+    for (const [i, part] of parts.entries()) {
+      if (empty(part)) continue;
+      if (typeof part === "string" || !savedAddress(part)) return [...rests, parts.slice(i)];
+      if (begun) rests.push(...nameTexts(part).filter(Boolean).map((text) => [text, ...parts.slice(i + 1)]));
+      begun = true;
+    }
+    return rests;
   }
   const findings = [];
   const leftSpine = new WeakSet();
@@ -838,11 +849,13 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     // Find the end of the address first: the name of an address can be a constant with a text.
     const template = ts.isTemplateExpression(n) && n.parent.template !== n ? pieces(n, () => undefined) : undefined;
     if (template && beginsWithAddress(template)) {
-      for (const path of joinedPaths(afterAddress(template).map((part) => (typeof part === "string" ? part : constantText(part) ?? part)), true)) report(n, path);
+      const read = (part) => (typeof part === "string" ? part : constantText(part) ?? part);
+      for (const path of new Set(afterAddress(template).flatMap((rest) => [...joinedPaths(rest.map(read), true)]))) report(n, path);
     } else if (addition(n) && !leftSpine.has(n)) {
       const parts = operands(n, unwrap, leftSpine);
       if (!beginsWithAddress(parts)) return;
-      for (const path of joinedPaths(afterAddress(parts).flatMap((e) => pieces(e, constantText)), true)) report(n, path);
+      const read = (part) => (typeof part === "string" ? [part] : pieces(part, constantText));
+      for (const path of new Set(afterAddress(parts).flatMap((rest) => [...joinedPaths(rest.flatMap(read), true)]))) report(n, path);
     } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1])) {
       const parts = operands(unwrap(n.arguments[0]), unwrap, leftSpine);

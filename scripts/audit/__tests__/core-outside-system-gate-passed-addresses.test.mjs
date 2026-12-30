@@ -73,6 +73,7 @@ describe("addresses passed on in a file", () => {
     ["a renamed part with a default taken out later", 'function open() { let base; ({ root: base = other } = parseRoot(siteUrl)); return base + "/kites/view"; }'],
     ["a default of a renamed part taken out later", 'function open() { let base; ({ root: base = siteUrl } = row); return base + "/kites/view"; }'],
     ["a default of a part taken out later", 'function open() { let root; ({ root = siteUrl } = row); return root + "/kites/view"; }'],
+    ["a named default of a part taken out later", 'function open(at = siteUrl) { let root; ({ root = at } = row); return root + "/kites/view"; }'],
     ["a default of a named part", 'function open() { const { root = siteUrl } = row; return root + "/kites/view"; }'],
     ["a value set later to a part of a list", 'function open() { let [base] = row; base = siteUrl; return base + "/kites/view"; }'],
     ["a function called where it stands", '(function open(base) { return base + "/kites/view"; })(siteUrl);', "(module)"],
@@ -243,4 +244,61 @@ describe("a path that a name has by default", () => {
     ["a text behind ?? (limit)", 'function open(row) { const path = row.path ?? "/kites/view"; return siteUrl + path; }'],
     ["a text that a call passes (limit)", 'function open(path) { return siteUrl + path; } open("/kites/view");'],
   ])("accepts %s", (_, source) => accepts(source, DEFAULT));
+});
+
+// Every place where a file gives a name a value, with every kind of value. One value never decides for another.
+describe("a value of a name in a join, by its place and its kind", () => {
+  const PLACES = {
+    "a start value": (value) => ["", `let path = ${value};`],
+    "an assignment": (value) => ["", `let path; path = ${value};`],
+    "a default of a parameter": (value) => [`, path = ${value}`, ""],
+    "a default in the short form, declared": (value) => ["", `let { path = ${value} } = row;`],
+    "a default in the short form, assigned": (value) => ["", `let path; ({ path = ${value} } = row);`],
+    "a default under another name, declared": (value) => ["", `let { shown: path = ${value} } = row;`],
+    "a default under another name, assigned": (value) => ["", `let path; ({ shown: path = ${value} } = row);`],
+    "a default in a list, declared": (value) => ["", `let [path = ${value}] = row;`],
+    "a default in a list, assigned": (value) => ["", `let path; [path = ${value}] = row;`],
+    "a default in the head of a loop, declared": (value) => ["", `for (let { path = ${value} } of rows)`],
+    "a default in the head of a loop, assigned": (value) => ["", `let path; for ({ path = ${value} } of rows)`],
+  };
+  const JOINS = { a: "`${url.origin}${path}`", b: "url.origin + path", c: "new URL(path, siteUrl)" };
+  const PART = "new URL(siteUrl).pathname";
+  const TEXT = '"/kites/view"';
+  const later = (value) => `if (id) path = ${value};`;
+  /** One file for each form of a join. */
+  const files = (place, value, then = "") => Object.fromEntries(Object.entries(JOINS).map(([name, join]) => {
+    const [param, setup] = PLACES[place](value);
+    return [`src/${name}.ts`, `import { SHOWN } from "./shown"; const VIEW = ${TEXT}; ` +
+      `function open(row, rows, id${param}) { const url = new URL(siteUrl); ${setup} { ${then} send(${join}); } }`];
+  }));
+  const everyJoin = Object.keys(JOINS).map((name) => `src/${name}.ts:1 open /kites/view`);
+
+  describe.each(Object.keys(PLACES))("%s", (place) => {
+    it.each([
+      ["a written text", TEXT],
+      ["the name of a text", "VIEW"],
+      ["a part of the address, with a text set later", PART, later(TEXT)],
+      ["a part of the address, with the name of a text set later", PART, later("VIEW")],
+      ["a call, with a text set later", "read(row)", later(TEXT)],
+      ["an imported name, with a text set later", "SHOWN", later(TEXT)],
+      ["a written text, with a part of the address set later", TEXT, later(PART)],
+      ["the name of a text, with a part of the address set later", "VIEW", later(PART)],
+      ["a written text, with a call set later", TEXT, later("read(row)")],
+    ])("refuses %s", (_, value, then) => {
+      expectFound(check(files(place, value, then)), everyJoin);
+    });
+
+    it.each([
+      ["a part of the address", PART],
+      ["a part of the address, with a route of core set later", PART, later('"/api/flight"')],
+      ["a call", "read(row)"],
+      ["an imported name (limit)", "SHOWN"],
+    ])("accepts %s", (_, value, then) => {
+      expectFound(check({ ...files(place, value, then), "src/red.ts": "const red = () => siteUrl + \"/kites/red\";" }), ["src/red.ts:1 red /kites/red"]);
+    });
+  });
+
+  it("accepts a text of the name that begins the join", () => {
+    accepts('function open(id) { let base = siteUrl; if (id) base = "/kites/view"; return base + id; }', IN_A_CONST);
+  });
 });
