@@ -434,7 +434,8 @@ describe("ExtensionRegistry", () => {
         return { dataDeleted: fired.length > 1 };
       });
       vi.mocked(transitionExtensionLifecycle).mockClear();
-      await expect(extensionRegistry.uninstall("agent", ref, makeActor())).rejects.toThrow("could not be deleted");
+      const outcome = await extensionRegistry.uninstall("agent", ref, makeActor()).then(() => "uninstalled", (error: Error) => error.message);
+      expect(outcome).toContain("could not be deleted");
       expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
       mockNeverUsedNoDepScenario();
       await extensionRegistry.uninstall("agent", ref, makeActor());

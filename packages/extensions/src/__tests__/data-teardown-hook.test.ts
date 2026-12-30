@@ -10,7 +10,7 @@ describe("data-teardown-hook — durable settings/secrets cleanup", () => {
   afterEach(() => setExtensionDataTeardownHook(null));
 
   it("no-ops when no host hook is wired", async () => {
-    await expect(fireExtensionDataTeardown("@scope/pkg")).resolves.toEqual({ dataDeleted: true });
+    expect(await fireExtensionDataTeardown("@scope/pkg")).toEqual({ dataDeleted: true });
   });
 
   it("invokes the wired hook with the package name", async () => {
@@ -39,7 +39,7 @@ describe("data-teardown-hook — durable settings/secrets cleanup", () => {
     setExtensionDataTeardownHook(() => {
       throw new Error("durable teardown boom");
     });
-    await expect(fireExtensionDataTeardown("@scope/pkg")).resolves.toEqual({ dataDeleted: false });
+    expect(await fireExtensionDataTeardown("@scope/pkg")).toEqual({ dataDeleted: false });
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -49,7 +49,7 @@ describe("data-teardown-hook — durable settings/secrets cleanup", () => {
     setExtensionDataTeardownHook(async () => {
       throw new Error("async durable teardown boom");
     });
-    await expect(fireExtensionDataTeardown("@scope/pkg")).resolves.toEqual({ dataDeleted: false });
+    expect(await fireExtensionDataTeardown("@scope/pkg")).toEqual({ dataDeleted: false });
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
