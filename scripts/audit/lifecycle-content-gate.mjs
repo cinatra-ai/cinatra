@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import { listRows, readSteps, stepsWithoutItem } from "../../packages/extensions/check/src/agent-flow-steps.mjs";
-import { FLOW_RECORDED_REL, ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
+import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
@@ -37,8 +37,6 @@ export const ISSUE = "cinatra#7909";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const GATE_REL = "scripts/audit/lifecycle-content-gate.mjs";
 export const RECORDED_REL = "scripts/audit/lifecycle-content-gate.recorded.json";
-/** The two recorded files and the parts of each. The second one is read in an agent's own repository too. */
-const RECORDED_FILES = [[RECORDED_REL, ["code"]], [FLOW_RECORDED_REL, ["flows", "returns", "pairs", "withoutItem"]]];
 export const BASE_VAR = "LIFECYCLE_CONTENT_BASE";
 const TAG = `[${GATE}]`;
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
@@ -220,12 +218,10 @@ const pairKey = (e) => `${e.pack} :: ${e.file} :: ${e.first}, then ${e.second}`;
 /** The parts whose entries carry a reason instead of a count. */
 const REASONED = [["returns", returnKey], ["pairs", pairKey], ["withoutItem", returnKey]];
 
-/** What is wrong with the shape of a recorded file that holds these parts (one line each). */
-export function dataProblems(recorded, parts) {
+/** What is wrong with the shape of the recorded list (one line each). */
+export function dataProblems(recorded) {
   if (!isPlainObject(recorded)) return ["the list is not an object"];
-  const foreign = Object.keys(recorded).filter((key) => key !== "note" && !parts.includes(key));
-  if (foreign.length) return foreign.map((key) => `${key} is no part of this file`);
-  const sections = [...SECTIONS, ...REASONED].filter(([s]) => parts.includes(s));
+  const sections = [...SECTIONS, ...REASONED];
   const out = sections.filter(([s]) => !Array.isArray(recorded[s])).map(([s]) => `${s} is not an array`);
   if (out.length) return out;
   for (const [s, keyOf] of sections) {
@@ -267,33 +263,40 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     lines.push(`${TAG} FAIL — ${title}:`);
     for (const i of items) lines.push(`  ${mark} ${i}`);
   };
-  const recorded = {};
-  let guardOk = true;
-  for (const [rel, parts] of RECORDED_FILES) {
-    let list;
-    try {
-      list = JSON.parse(readFileSync(join(repoRoot, rel), "utf8"));
-    } catch (e) {
-      return { ok: false, lines: [`${TAG} FAIL — ${rel} cannot be read: ${e?.message ?? e}`], counts: null };
-    }
-    const shape = dataProblems(list, parts);
-    if (shape.length) {
-      fail(`${rel} is not well formed`, shape, "!");
-      return { ok: false, lines, counts: null };
-    }
-    Object.assign(recorded, list);
-
-    const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: rel, headFloor: list, parse: (text) => JSON.parse(text), grown: recordedGrowth, repoRoot, env });
-    if (!guard.ok && guard.status === "unreadable" && guard.ref) {
-      const onBase = readFileAtBase(repoRoot, guard.ref, rel);
-      if (!onBase.ok && onBase.reason.includes("is not on the base")) {
-        lines.push(`${TAG} floor base guard: the base "${guard.ref}" does not hold ${rel} (the change that brings the file); it is not compared on this run.`);
-        continue;
-      }
-    }
-    guardOk &&= guard.ok;
-    lines.push(...guard.lines);
+  let recorded;
+  try {
+    recorded = JSON.parse(readFileSync(join(repoRoot, RECORDED_REL), "utf8"));
+  } catch (e) {
+    return { ok: false, lines: [`${TAG} FAIL — ${RECORDED_REL} cannot be read: ${e?.message ?? e}`], counts: null };
   }
+  const shape = dataProblems(recorded);
+  if (shape.length) {
+    fail(`${RECORDED_REL} is not well formed`, shape, "!");
+    return { ok: false, lines, counts: null };
+  }
+
+  const guard = compareFloorWithBase({
+    gate: GATE,
+    envVar: BASE_VAR,
+    floorPath: RECORDED_REL,
+    headFloor: recorded,
+    parse: (text) => JSON.parse(text),
+    grown: recordedGrowth,
+    repoRoot,
+    env,
+  });
+  let guardOk = guard.ok;
+  if (!guard.ok && guard.status === "unreadable" && guard.ref) {
+    const notOnBase = (path) => {
+      const r = readFileAtBase(repoRoot, guard.ref, path);
+      return !r.ok && r.reason.includes("is not on the base");
+    };
+    if (notOnBase(GATE_REL) && notOnBase(RECORDED_REL)) {
+      guardOk = true;
+      lines.push(`${TAG} floor base guard: the base "${guard.ref}" holds neither ${GATE_REL} nor ${RECORDED_REL} (the change that introduces the check); the list is not compared on this run.`);
+    }
+  }
+  if (guard.ok || !guardOk) lines.push(...guard.lines);
 
   let code;
   let flows;
@@ -327,24 +330,24 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
   const noItem = unlisted(REASONED[2], "shows no item");
   fail(
     "a flow can reach one review or publish step more than once. One item gets one review and one publish card, in one whole revision. " +
-      `When the flow has to come back, for example with a new revision after a refusal, record the step with its reason under "returns" in ${FLOW_RECORDED_REL}`,
+      `When the flow has to come back, for example with a new revision after a refusal, record the step with its reason under "returns" in ${RECORDED_REL}`,
     returned,
     "+",
   );
   fail(
     "one run can pass two review steps, or two publish steps. One item gets one review and one publish card, in one whole revision, never one for each part. " +
-      `When the two steps are not two parts of one item, record the pair with its reason under "pairs" in ${FLOW_RECORDED_REL}: say what each of them carries`,
+      `When the two steps are not two parts of one item, record the pair with its reason under "pairs" in ${RECORDED_REL}: say what each of them carries`,
     paired,
     "+",
   );
   fail(
     'a publish step shows no item. One release names one whole item revision, and the publish card shows it: file the item and give the step a publish row of kind "artifacts" with it. ' +
-      `When the step releases no item, record it with its reason under "withoutItem" in ${FLOW_RECORDED_REL}`,
+      `When the step releases no item, record it with its reason under "withoutItem" in ${RECORDED_REL}`,
     noItem,
     "+",
   );
   fail(`the lifecycle draws or is handed the content of an item in a place that is not on the list. ${WHAT_TO_DO}`, more.sort(), "+");
-  fail(`a listed place is gone (lower or remove its entry in ${RECORDED_REL} or ${FLOW_RECORDED_REL})`, fewer.sort(), "-");
+  fail(`a listed place is gone (lower or remove its entry in ${RECORDED_REL})`, fewer.sort(), "-");
   if (flows.notRead.length && requiredOnly) lines.push(`${TAG} not read (the tree holds only the required extensions; pinned only for development): ${flows.notRead.join(", ")}.`);
   else fail("a pinned pack is not checked out, so its flows are not read (run `node scripts/ci/sync-dev-extensions.mjs --pinned --shallow`)", flows.notRead, "!");
 

@@ -186,36 +186,39 @@ name is taken or what the element shows.
 ## In an agent's own repository
 
 The shared conformance check (`scripts/extensions/conformance-gate.mjs`, called by the
-workflow of the agent's repository) refuses the same four things in a flow file, with
+workflow of the agent's repository) finds the same four things in a flow file, with
 `flowStepFindings` of `packages/extensions/check/src/conformance-rules.mjs`:
 
-| Rule | Refuses |
+| Rule | Finds |
 | --- | --- |
 | `flow.publish-list-row` | more rows of kind `list` than recorded |
 | `flow.step-reached-again` | a review or publish step that one run can reach more than once |
 | `flow.two-steps-of-one-kind` | two review steps, or two publish steps, that one run can pass both |
 | `flow.publish-step-without-item` | a publish step with no row of kind `artifacts` |
 
-It reads every `cinatra/*.json` whose root is a Flow, in a package of any kind. What is
-recorded for the package is no finding there, and neither is a recorded entry whose step is
-gone, so an agent can be cured before core pins the cure. An agent's repository runs the rules
-and the recorded file of the commit of core that its workflow names: a new entry counts there
-once it names a commit that has it.
+It reads every `cinatra/*.json` whose root is a Flow, in a package of any kind. Where the
+recorded list below stands beside the check, a finding is refused, less what is recorded for
+the package. Where the list is missing, the same findings are warnings, which say that core
+refuses them at the pin. A list that is there and cannot be read, or lacks a part, is an
+error of the check. Today the workflow of an agent's repository does not take the list
+along, so the author gets warnings there; next stage: one line in the file list of
+`.github/workflows/extension-conformance-gate-reusable.yml` turns them into refusals. A new exception is then recorded in core only with the pin of the
+commit that needs it, so that stage also has to say how such a commit gets to its pin.
 
-The import of a package in the product does not run these four rules, because its author has
-no recorded file to write into.
+A recorded entry whose step is gone is no finding there, so an agent can be cured before
+core pins the cure. A flow file that is no JSON, or is a link, gives nothing there, while core's
+check fails on it. The import of a package in the product does not run these four rules.
 
-## The recorded lists
+## The recorded list
 
-Two files hold today's places: `scripts/audit/lifecycle-content-gate.recorded.json` the part
-`code`, and `packages/extensions/check/src/agent-flow-recorded.json` the parts about flow
-files, `flows`, `returns`, `pairs` and `withoutItem`. A part in the other file fails. Those
+`scripts/audit/lifecycle-content-gate.recorded.json` holds today's places. Those
 under `code` and `flows` have a count, and they only shrink: a new place or a higher count fails, a place that
 is gone fails until its entry is lowered or removed, and against the base branch
 (`LIFECYCLE_CONTENT_BASE`, else the merge group's base commit or the pull
 request's base) growth fails. A run with
 no base, such as a run on `main`, does not compare with one.
-A file that is not on the base yet is not compared in the change that brings it. A listed file that is renamed counts as a new place.
+The change that introduces the check is not compared, because its base holds
+neither the check nor the list. A listed file that is renamed counts as a new place.
 `--census` prints what the check finds.
 
 Under `returns` stands a step that a flow really has to come back to, for example
@@ -251,8 +254,8 @@ Not read, and so not caught:
   path, or a string in parentheses);
 - content read through another module than the four named, or through a
   re-export elsewhere, and a run result drawing handed on by another module;
-- a new list row, way back, pair or publish step without its item in an agent's repository
-  whose workflow names a commit of core without these rules, until core pins that commit;
+- a new list row, way back, pair or publish step without its item in an agent's repository,
+  which is a warning there until core pins that commit;
 - which part of an item a flow hands to a step: every way back to a review or
   publish step is refused, also one with a new revision, until it is recorded;
 - whether a recorded reason is true: a person reads it in the review;

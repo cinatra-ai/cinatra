@@ -1,5 +1,5 @@
 {
-  "note": "The places on main where the agent lifecycle draws rows or raw content itself, when the check landed (cinatra#7909; see scripts/audit/lifecycle-content-gate.md). The part code only shrinks: a place not on it fails, a listed place that is gone fails until its entry is lowered or removed, and against the base branch a new entry or a higher count fails. What is recorded of the agents' flows stands in packages/extensions/check/src/agent-flow-recorded.json.",
+  "note": "The places on main where the agent lifecycle draws rows or raw content itself, and the pinned agents whose flow passes a list row to the publish card, when the check landed (cinatra#7909; see scripts/audit/lifecycle-content-gate.md). The parts code and flows only shrink: a place not on it fails, a listed place that is gone fails until its entry is lowered or removed, and against the base branch a new entry or a higher count fails. The part returns names a review or publish step that a flow has to come back to, each with its reason; a new one may be added. The part pairs names two review steps, or two publish steps, that one run passes, each pair with the reason why they are not two parts of one item; a new one may be added.",
   "code": [
     {"file":"packages/agents/src/agent-hitl-screen-card.tsx","what":"import of a run result drawing","count":1,"issue":"cinatra#7909"},
     {"file":"packages/agents/src/agentic-run-panel.tsx","what":"import of a run result drawing","count":1,"issue":"cinatra#7909"},
@@ -11,5 +11,22 @@
     {"file":"packages/agents/src/verification-summary-card.tsx","what":"<Table>","count":1,"issue":"cinatra#7909"},
     {"file":"packages/chat/src/mermaid-block.tsx","what":"<pre>","count":1,"issue":"cinatra#7909"},
     {"file":"packages/chat/src/pending-tool-confirmation-card.tsx","what":"<pre>","count":1,"issue":"cinatra#7909"}
+  ],
+  "flows": [
+    {"pack":"@cinatra-ai/drupal-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
+    {"pack":"@cinatra-ai/email-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
+    {"pack":"@cinatra-ai/email-outreach-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
+    {"pack":"@cinatra-ai/email-test-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"}
+  ],
+  "returns": [],
+  "pairs": [
+    {"pack":"@cinatra-ai/blog-pipeline-agent","file":"cinatra/oas.json","first":"draft_review_gate","second":"linkedin_review_gate","issue":"cinatra#7909","reason":"Different items: the first step reviews the blog post and its image, each whole, the second the LinkedIn post, which the flow writes afterwards and files as an item of its own."},
+    {"pack":"@cinatra-ai/blog-wordpress-publish-agent","file":"cinatra/oas.json","first":"create_draft","second":"publish","issue":"cinatra#7909","reason":"Not parts: the first step sends the whole post, title and HTML, to the site once, as a draft that is not public. The second sends no content, only the id of that draft and the status that makes it public."}
+  ],
+  "withoutItem": [
+    { "pack": "@cinatra-ai/blog-linkedin-publish-agent", "file": "cinatra/oas.json", "step": "publish", "issue": "cinatra#7909", "reason": "To be changed: the step is handed the post and its revision, but its card shows the post as a text row." },
+    { "pack": "@cinatra-ai/blog-wordpress-publish-agent", "file": "cinatra/oas.json", "step": "create_draft", "issue": "cinatra#7909", "reason": "To be changed: the step sends the title and the HTML of the post, and its card shows both as text rows." },
+    { "pack": "@cinatra-ai/blog-wordpress-publish-agent", "file": "cinatra/oas.json", "step": "publish", "issue": "cinatra#7909", "reason": "To be changed: the step is handed the post and its revision, but its card shows the title, the draft on the site and a note as text rows." },
+    { "pack": "@cinatra-ai/drupal-agent", "file": "cinatra/oas.json", "step": "load_node", "issue": "cinatra#7909", "reason": "To be changed: the step is handed the filed page and its revision, but its card shows the new field values as a list row." }
   ]
 }

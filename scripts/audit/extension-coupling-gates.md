@@ -573,9 +573,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`
      and `flow.publish-step-without-item`. They read every `cinatra/*.json` whose root is
-     a Flow, less what `packages/extensions/check/src/agent-flow-recorded.json` records
-     for the package. The product's import does not run them. What they read and their
-     limits: `scripts/audit/lifecycle-content-gate.md`.
+     a Flow, less what `scripts/audit/lifecycle-content-gate.recorded.json` records for
+     the package; where that file is missing, as in an extension's own repository today,
+     the findings are warnings. The product's import does not run them. What they read and
+     their limits: `scripts/audit/lifecycle-content-gate.md`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to

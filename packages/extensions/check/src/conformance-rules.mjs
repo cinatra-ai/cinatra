@@ -1835,17 +1835,18 @@ export const FLOW_STEP_RULES = Object.freeze({
   pairs: "flow.two-steps-of-one-kind",
   withoutItem: "flow.publish-step-without-item",
 });
-/** The file with what is recorded for a package, each step with its reason. */
-export const FLOW_RECORDED_REL = "packages/extensions/check/src/agent-flow-recorded.json";
+/** Core's file with what is recorded for a package, each step with its reason. A caller hands its content over. */
+export const FLOW_RECORDED_REL = "scripts/audit/lifecycle-content-gate.recorded.json";
 
 /**
  * What the review and publish steps of a package's flow files break and `recorded`, the content of
- * FLOW_RECORDED_REL, does not hold for this package and file. A file that is no JSON, or whose root is
+ * FLOW_RECORDED_REL, does not hold for this package and file. Without `recorded` nothing is known to be
+ * recorded, so the findings are warnings. A file that is no JSON, or whose root is
  * no Flow, gives nothing here. An entry that matches nothing is no finding: the package may be ahead
  * of core's pin of it, and core's own check fails such an entry.
  */
-export function flowStepFindings(pkg, files, readText, recorded) {
-  return files.filter((rel) => FLOW_FILE_RE.test(rel)).sort().flatMap((rel) => {
+export function flowStepFindings(pkg, files, readText, recorded = null) {
+  const found = files.filter((rel) => FLOW_FILE_RE.test(rel)).sort().flatMap((rel) => {
     let flow;
     try {
       flow = JSON.parse(readText(rel));
@@ -1854,7 +1855,7 @@ export function flowStepFindings(pkg, files, readText, recorded) {
       throw err;
     }
     if (!isPlainObject(flow) || flow.component_type !== "Flow") return [];
-    const listed = (part) => recorded[part].filter((e) => e.pack === pkg.name && e.file === rel);
+    const listed = (part) => (recorded?.[part] ?? []).filter((e) => e.pack === pkg.name && e.file === rel);
     const { returns, pairs } = readSteps(flow);
     const out = [];
     const rows = listRows(flow);
@@ -1864,18 +1865,20 @@ export function flowStepFindings(pkg, files, readText, recorded) {
     }
     for (const step of returns) {
       if (listed("returns").some((e) => e.step === step)) continue;
-      out.push(finding(FLOW_STEP_RULES.returns, rel, `one run can reach the review or publish step ${step} more than once. One item gets one review and one publish card, in one whole revision. When the flow has to come back, for example with a new revision after a refusal, record the step with its reason under "returns" in ${FLOW_RECORDED_REL} of core.`, `returns[${step}]`));
+      out.push(finding(FLOW_STEP_RULES.returns, rel, `one run can reach the review or publish step ${step} more than once. One item gets one review and one publish card, in one whole revision. When the flow has to come back, for example with a new revision after a refusal, the change of core that pins this commit records the step, with an issue and the reason, under "returns" in ${FLOW_RECORDED_REL}.`, `returns[${step}]`));
     }
     for (const { first, second } of pairs) {
       if (listed("pairs").some((e) => e.first === first && e.second === second)) continue;
-      out.push(finding(FLOW_STEP_RULES.pairs, rel, `one run can pass both ${first} and ${second}, two review steps or two publish steps. One item gets one of each, never one for each part. When they are not two parts of one item, record the pair under "pairs" in ${FLOW_RECORDED_REL} of core, with what each of them carries.`, `pairs[${first}, then ${second}]`));
+      out.push(finding(FLOW_STEP_RULES.pairs, rel, `one run can pass both ${first} and ${second}, two review steps or two publish steps. One item gets one of each, never one for each part. When they are not two parts of one item, the change of core that pins this commit records the pair, with an issue and what each of them carries, under "pairs" in ${FLOW_RECORDED_REL}.`, `pairs[${first}, then ${second}]`));
     }
     for (const step of stepsWithoutItem(flow)) {
       if (listed("withoutItem").some((e) => e.step === step)) continue;
-      out.push(finding(FLOW_STEP_RULES.withoutItem, rel, `the publish step ${step} shows no item. File the item and give the step a publish row of kind "artifacts" with it. When the step releases no item, record it with its reason under "withoutItem" in ${FLOW_RECORDED_REL} of core.`, `withoutItem[${step}]`));
+      out.push(finding(FLOW_STEP_RULES.withoutItem, rel, `the publish step ${step} shows no item. File the item and give the step a publish row of kind "artifacts" with it. When the step releases no item, the change of core that pins this commit records it, with an issue and the reason, under "withoutItem" in ${FLOW_RECORDED_REL}.`, `withoutItem[${step}]`));
     }
     return out;
   });
+  if (recorded !== null) return found;
+  return found.map((f) => ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
 }
 
 /** The rules that compare `cinatra.llmRequirements` with the flow (cinatra#7022). */

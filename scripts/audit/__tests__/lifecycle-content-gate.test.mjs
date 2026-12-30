@@ -12,7 +12,6 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { RECORDED_REL, REPO_ROOT, isLifecycleFile, placesIn, recordedGrowth, runCheck } from "../lifecycle-content-gate.mjs";
-import { FLOW_RECORDED_REL } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 import { envWithoutBase } from "./floor-base-fixture.mjs";
 
@@ -38,18 +37,12 @@ const LIST_ROW = { kind: "list", label: "Rows", input: "rows", columns: [{ label
 const EMPTY = { note: "fixture", code: [], flows: [], returns: [], pairs: [], withoutItem: [] };
 const CARD = "packages/agents/src/publish-decision-card-view.tsx";
 
-/** Writes the recorded parts into the two files that hold them. */
-function writeRecorded(at, { note, code, ...flows }) {
-  writeFile(join(at, RECORDED_REL), { note, code });
-  writeFile(join(at, FLOW_RECORDED_REL), { note, ...flows });
-}
-
 /** A tree with one pinned pack and its flow `doc`; `otherFile` is a second flow file of it, `otherPack` the flow of a second pack. */
 function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW], doc = flow(rows), otherFile, otherPack } = {}) {
   const at = mkdtempSync(join(tmpdir(), "lifecycle-content-"));
   roots.push(at);
   for (const [rel, text] of Object.entries(files)) writeFile(join(at, rel), text);
-  writeRecorded(at, recorded);
+  writeFile(join(at, RECORDED_REL), recorded);
   const pins = [];
   const devExtensions = {};
   const pin = (slug, flows) => {
@@ -371,7 +364,7 @@ describe("a flow that comes back to a review or publish step", () => {
     git(at, "init", "-q");
     git(at, "add", "-A", "--", ".", ":!extensions");
     git(at, "commit", "-qm", "base");
-    writeRecorded(at, listed(entry));
+    writeFile(join(at, RECORDED_REL), listed(entry));
     const r = runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
     expect(r.ok, text(r)).toBe(true);
   });
@@ -556,7 +549,7 @@ describe("two review steps, or two publish steps, in one run", () => {
     git(at, "init", "-q");
     git(at, "add", "-A", "--", ".", ":!extensions");
     git(at, "commit", "-qm", "base");
-    writeRecorded(at, listed(entry));
+    writeFile(join(at, RECORDED_REL), listed(entry));
     const r = runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
     expect(r.ok, text(r)).toBe(true);
   });
@@ -1258,40 +1251,10 @@ describe("what fails the run beside the places", () => {
     git(at, "add", "-A");
     git(at, "commit", "-qm", "base");
     writeFile(join(at, CARD), "export const C = () => <Table />;\n");
-    writeRecorded(at, { ...EMPTY, code: [{ file: CARD, what: "<Table>", count: 1, issue: "cinatra#1" }] });
+    writeFile(join(at, RECORDED_REL), { ...EMPTY, code: [{ file: CARD, what: "<Table>", count: 1, issue: "cinatra#1" }] });
     const r = runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
     expect(r.ok).toBe(false);
     expect(refused(r)).toContain("0 on the base, 1 now");
-  });
-
-  it("growth of the list rows against the base", () => {
-    const at = makeRoot({ rows: [LIST_ROW] });
-    git(at, "init", "-q");
-    git(at, "add", "-A", "--", ".", ":!extensions");
-    git(at, "commit", "-qm", "base");
-    writeRecorded(at, { ...EMPTY, flows: [{ pack: "@example-org/plain-agent", file: "cinatra/oas.json", count: 1, issue: "cinatra#1" }] });
-    const r = runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
-    expect(refused(r)).toContain("flows @example-org/plain-agent :: cinatra/oas.json (0 on the base, 1 now)");
-  });
-
-  it("a part that stands in the other recorded file, where nothing reads it", () => {
-    const at = makeRoot({});
-    writeFile(join(at, RECORDED_REL), { note: "fixture", code: [], pairs: [] });
-    expect(refused(runCheck({ repoRoot: at, env: envWithoutBase() }))).toContain("! pairs is no part of this file");
-  });
-
-  it("a recorded file that is not on the base is not compared, and the other one is", () => {
-    const at = makeRoot({});
-    git(at, "init", "-q");
-    git(at, "add", "-A", "--", ".", ":!extensions", `:!${FLOW_RECORDED_REL}`);
-    git(at, "commit", "-qm", "base");
-    const env = { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" };
-    const first = runCheck({ repoRoot: at, env });
-    expect(first.ok, text(first)).toBe(true);
-    expect(text(first)).toContain(`does not hold ${FLOW_RECORDED_REL}`);
-    writeFile(join(at, CARD), "export const C = () => <Table />;\n");
-    writeRecorded(at, { ...EMPTY, code: [{ file: CARD, what: "<Table>", count: 1, issue: "cinatra#1" }] });
-    expect(refused(runCheck({ repoRoot: at, env }))).toContain("0 on the base, 1 now");
   });
 
   it("a pinned pack that is not checked out", () => {

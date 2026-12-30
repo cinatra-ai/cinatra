@@ -6,9 +6,9 @@ import { expect, it } from "vitest";
 import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
 
 const src = fileURLToPath(new URL("../../../packages/extensions/check/src/", import.meta.url));
-// Every source of the package is read, so a new rule file cannot be left out. The recorded exceptions are data and hold no rule id.
+// Every source of the package is read, so a new rule file cannot be left out.
 const sources = readdirSync(src, { recursive: true, withFileTypes: true })
-  .filter((entry) => entry.isFile() && entry.name !== "agent-flow-recorded.json")
+  .filter((entry) => entry.isFile())
   .map((entry) => relative(src, join(entry.parentPath, entry.name))).sort();
 
 // These functions serve other callers. Assert below that no code here calls them.

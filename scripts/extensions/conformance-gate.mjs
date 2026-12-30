@@ -877,6 +877,28 @@ function parseArgs(argv) {
   return args;
 }
 
+/**
+ * What core records about the review and publish steps of its pinned agents. Null where the file is
+ * missing: an extension's own repository checks out only some files of core. A file that is there and
+ * cannot be read is an error of the check, never a pass.
+ */
+function recordedFlowSteps() {
+  const path = resolve(DEFAULT_SDK_ROOT, FLOW_RECORDED_REL);
+  let recorded;
+  try {
+    recorded = JSON.parse(readFileSync(path, "utf8"));
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw new ScannerError(`${FLOW_RECORDED_REL} cannot be read (${err?.code ?? err?.message ?? err}); the check fails closed`);
+  }
+  const missing = ["flows", "returns", "pairs", "withoutItem"].filter((part) => !Array.isArray(recorded?.[part]));
+  if (missing.length > 0) throw new ScannerError(`${FLOW_RECORDED_REL} holds no list ${missing.join(", ")}; the check fails closed`);
+  // Core's own check judges the rest of an entry.
+  const broken = [...recorded.flows, ...recorded.returns, ...recorded.pairs, ...recorded.withoutItem].some((entry) => entry === null || typeof entry !== "object") || recorded.flows.some((entry) => !Number.isInteger(entry.count));
+  if (broken) throw new ScannerError(`${FLOW_RECORDED_REL} holds an entry that is no object, or one under flows without a whole number; the check fails closed`);
+  return recorded;
+}
+
 export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseline: givenBaseline }) {
   const rules = loadLiveRules(sdkRoot);
   if (!rules.ok) {
@@ -999,7 +1021,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
     findings.push(...agentFlowFindings(pkg, regularFiles, readText, rules));
     // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
-    findings.push(...flowStepFindings(pkg, regularFiles, readText, JSON.parse(readFileSync(resolve(DEFAULT_SDK_ROOT, FLOW_RECORDED_REL), "utf8"))));
+    findings.push(...flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;

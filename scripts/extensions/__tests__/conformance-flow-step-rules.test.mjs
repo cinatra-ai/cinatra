@@ -10,11 +10,14 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import * as rules from "../lib/conformance-rules.mjs";
 
-/** Made-up content for the file at one path, so that no test needs an entry in the recorded file. */
+/** Made-up content for the file at one path, null for no file, so that no test needs an entry in the recorded file. */
 const madeUp = vi.hoisted(() => new Map());
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal();
-  return { ...fs, readFileSync: (path, ...rest) => madeUp.get(path) ?? fs.readFileSync(path, ...rest) };
+  return { ...fs, readFileSync: (path, ...rest) => {
+    if (madeUp.get(path) === null) throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+    return madeUp.get(path) ?? fs.readFileSync(path, ...rest);
+  } };
 });
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -31,6 +34,7 @@ afterAll(() => {
 });
 
 const ITEM = { kind: "artifacts", label: "Post", input: "post" };
+const LIST = { kind: "list", label: "Rows", input: "rows", columns: [{ label: "Name", field: "name" }] };
 const TEXT = { label: "Text", input: "text" };
 const review = { component_type: "InputMessageNode", metadata: { cinatra: { artifactReview: { targetsInput: "reviewTargets" } } } };
 const publish = (...publishRows) => ({ component_type: "ApiNode", metadata: { cinatra: { publishes: true, publishRows } } });
@@ -46,26 +50,41 @@ const flow = (steps, edges = []) => ({
 const SOUND = flow({ review, send: publish(TEXT, ITEM) }, [["review", "send"]]);
 /** One flow for each rule: what it breaks, and the item of the finding. */
 const BROKEN = [
-  ["a list row on the publish card", "flow.publish-list-row", flow({ send: publish(ITEM, { kind: "list", label: "Rows", input: "rows" }) }), undefined],
+  ["a list row on the publish card", "flow.publish-list-row", flow({ send: publish(ITEM, LIST) }), undefined],
   ["a way back to a review", "flow.step-reached-again", flow({ review, write: { component_type: "ApiNode" } }, [["review", "write"], ["write", "review"]]), "returns[review]"],
   ["two publish steps in one run", "flow.two-steps-of-one-kind", flow({ one: publish(ITEM), two: publish(ITEM) }, [["one", "two"]]), "pairs[one, then two]"],
   ["a publish step that shows a text only", "flow.publish-step-without-item", flow({ send: publish(TEXT) }), "withoutItem[send]"],
 ];
 
-/** The findings of the shared check about the steps of a made-up package, as `[rule, file, item]`. */
-function found(files, name = NAME) {
+/** The result of the shared check of a made-up package. */
+function checked(files) {
   const root = mkdtempSync(join(tmpdir(), "conformance-flow-steps-"));
   temps.push(root);
-  const manifest = { name, version: "0.0.1", license: "Apache-2.0", files: ["cinatra"], cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] } };
+  const manifest = { name: NAME, version: "0.0.1", license: "Apache-2.0", files: ["cinatra"], cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] } };
   for (const [rel, content] of Object.entries({ "package.json": manifest, "README.md": "# Sample\n", ...files })) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), typeof content === "string" ? content : JSON.stringify(content));
   }
-  const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
-  expect(result.infra, result.message).toBe(false);
-  return result.blocking.filter((f) => STEP_RULES.includes(f.rule)).map((f) => [f.rule, f.file, f.item]);
+  return runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
 }
 const STEP_RULES = BROKEN.map(([, rule]) => rule);
+/** The refused findings about the steps, as `[rule, file, item]`; none of them is only a warning. */
+function found(files) {
+  const result = checked(files);
+  expect(result.infra, result.message).toBe(false);
+  expect(result.advisory.filter((f) => STEP_RULES.includes(f.rule))).toEqual([]);
+  return result.blocking.filter((f) => STEP_RULES.includes(f.rule)).map((f) => [f.rule, f.file, f.item]);
+}
+/** Runs `ask` while core's recorded file has the text `content`, or is missing for null. */
+function withRecorded(content, ask) {
+  madeUp.set(join(REPO_ROOT, "scripts/audit/lifecycle-content-gate.recorded.json"), content);
+  try {
+    return ask();
+  } finally {
+    madeUp.clear();
+  }
+}
+const NONE = { flows: [], returns: [], pairs: [], withoutItem: [] };
 
 describe("the check in an agent's own repository", () => {
   it.each(BROKEN)("refuses %s", (_name, rule, doc, item) => {
@@ -88,24 +107,33 @@ describe("the check in an agent's own repository", () => {
     expect(found({ ...others, [FILE]: doc })).toEqual([[rule, FILE, item]]);
   }, TIMEOUT);
 
-  it("takes what is recorded from the file in the folder of the rules", () => {
-    expect(rules.FLOW_RECORDED_REL).toBe("packages/extensions/check/src/agent-flow-recorded.json");
+  it("takes what is recorded from core's recorded file", () => {
     const [, rule, doc, item] = BROKEN[2];
-    const at = join(REPO_ROOT, rules.FLOW_RECORDED_REL);
-    const recorded = (...pairs) => madeUp.set(at, JSON.stringify({ flows: [], returns: [], pairs, withoutItem: [] }));
-    try {
-      recorded();
-      expect(found({ [FILE]: doc })).toEqual([[rule, FILE, item]]);
-      recorded({ pack: NAME, file: FILE, first: "one", second: "two" });
-      expect(found({ [FILE]: doc })).toEqual([]);
-    } finally {
-      madeUp.clear();
-    }
+    const entry = { pack: NAME, file: FILE, first: "one", second: "two" };
+    const files = { [FILE]: doc };
+    expect(withRecorded(JSON.stringify(NONE), () => found(files))).toEqual([[rule, FILE, item]]);
+    expect(withRecorded(JSON.stringify({ ...NONE, pairs: [entry] }), () => found(files))).toEqual([]);
+  }, TIMEOUT);
+
+  it.each(BROKEN)("warns of %s where the recorded file is missing, and says that core refuses it", (_name, rule, doc, item) => {
+    const result = withRecorded(null, () => checked({ [FILE]: doc }));
+    expect(result.blocking.filter((f) => STEP_RULES.includes(f.rule))).toEqual([]);
+    expect(result.advisory.filter((f) => STEP_RULES.includes(f.rule)).map((f) => [f.rule, f.file, f.item, f.detail])).toEqual([[rule, FILE, item, expect.stringMatching(/Core refuses it when it pins this commit, unless it is recorded\.$/)]]);
+  }, TIMEOUT);
+
+  it.each([
+    ["is no JSON", "{", "cannot be read"],
+    ["is empty", "", "cannot be read"],
+    ["is no object", "null", "holds no list flows, returns, pairs, withoutItem"],
+    ["holds an entry that is no object", JSON.stringify({ ...NONE, returns: [null] }), "holds an entry that is no object"],
+    ["holds a number of list rows that is none", JSON.stringify({ ...NONE, flows: [{ pack: NAME, file: FILE }] }), "without a whole number"],
+    ["lacks a part", JSON.stringify({ ...NONE, pairs: undefined }), "holds no list pairs;"],
+  ])("is an error, not a pass and not a warning, where the recorded file %s", (_name, content, message) => {
+    expect(withRecorded(content, () => checked({ [FILE]: SOUND }))).toEqual({ infra: true, message: expect.stringContaining(message) });
   }, TIMEOUT);
 });
 
 describe("what a recorded entry covers", () => {
-  const NONE = { flows: [], returns: [], pairs: [], withoutItem: [] };
   const at = { pack: NAME, file: FILE };
   const other = [{ pack: "@example-org/other-agent" }, { file: "cinatra/other.json" }];
   const left = (doc, recorded) => flowStepFindings({ name: NAME }, [FILE], () => JSON.stringify(doc), { ...NONE, ...recorded }).map((f) => [f.rule, f.item]);
@@ -125,10 +153,24 @@ describe("what a recorded entry covers", () => {
   });
 
   it("an entry under flows covers its number of list rows in its package and file, and no more", () => {
-    const row = { kind: "list", label: "Rows", input: "rows" };
-    const under = (rows, change) => left(flow({ send: publish(ITEM, ...Array(rows).fill(row)) }), { flows: [{ ...at, count: 1, ...change }] });
+    const under = (rows, change) => left(flow({ send: publish(ITEM, ...Array(rows).fill(LIST)) }), { flows: [{ ...at, count: 1, ...change }] });
     expect(under(1, {})).toEqual([]);
+    expect(under(2, { count: 2 })).toEqual([]);
     for (const [rows, change] of [[2, {}], [1, { count: 0 }], ...other.map((change) => [1, change])]) expect(under(rows, change)).toEqual([["flow.publish-list-row", undefined]]);
+  });
+
+  it("an entry covers its step for its own rule only", () => {
+    const doc = flow({ review, send: publish(TEXT) }, [["review", "send"], ["send", "review"]]);
+    const [again, bare] = [["flow.step-reached-again", "returns[send]"], ["flow.publish-step-without-item", "withoutItem[send]"]];
+    const back = ["flow.step-reached-again", "returns[review]"];
+    expect(left(doc, {})).toEqual([back, again, bare]);
+    expect(left(doc, { withoutItem: [{ ...at, step: "send" }] })).toEqual([back, again]);
+    expect(left(doc, { returns: [{ ...at, step: "send" }] })).toEqual([back, bare]);
+  });
+
+  it.each(["agent", "skill", "connector", "artifact", undefined])("reads the flow of a package of kind %s", (kind) => {
+    const [, rule, doc, item] = BROKEN[1];
+    expect(flowStepFindings({ name: NAME, cinatra: { kind } }, [FILE], () => JSON.stringify(doc), NONE).map((f) => [f.rule, f.item])).toEqual([[rule, item]]);
   });
 
   it("an entry whose step is gone is no finding: the package may be ahead of its pin", () => {
