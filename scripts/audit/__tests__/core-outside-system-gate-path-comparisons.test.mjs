@@ -457,15 +457,37 @@ const LIST = ["/kites", "/api/flight"] as const; const RULES = [{ path: "/kites"
     ["every over a list written there", `return ["/kites", "/boats"].every((path) => !${at}.includes(path));`, ["/kites", "/boats"]],
     ["a list in a table, one by one", `return PAGES.all.filter((path) => path === ${at});`, ["/kites"]],
     ["a property of each member", `return RULES.some((rule) => ${at} === rule.path);`, ["/kites"]],
+    ["a short property under a key that changes", `const kites = "/kites"; const TABLE = { kites }; return ${at} === TABLE[other];`, ["/kites"]],
+    ["a short property by its name", `const kites = "/kites"; const TABLE = { kites }; return ${at} === TABLE.kites;`, ["/kites"]],
+    ["a number as the key", `const TABLE = { 0: "/kites", 1: "/boats" }; return ${at} === TABLE[0];`, ["/kites"]],
+    ["a number in a const as the key", `const FIRST = 1; const TABLE = { 0: "/kites", 1: "/boats" }; return ${at} === TABLE[FIRST];`, ["/boats"]],
+    ["a constant as the key", `const VIEW = "view"; const TABLE = { [VIEW]: "/kites", list: "/boats" }; return ${at} === TABLE[VIEW];`, ["/kites"]],
+    ["a constant as the key, read by its text", `const VIEW = "view"; const TABLE = { [VIEW]: "/kites" }; return ${at} === TABLE.view;`, ["/kites"]],
+    ["a member of a table as the key", `const KIND = { view: "v" }; const TABLE = { [KIND.view]: "/kites", b: "/boats" }; return ${at} === TABLE[KIND.view];`, ["/kites"]],
+    ["a key of another file", `const TABLE = { [Kind.View]: "/kites" }; return ${at} === TABLE[Kind.View];`, ["/kites"]],
+    ["a table in a table with three dots", `const TABLE = { ...PAGES.old, view: "/kites" }; return ${at} === TABLE.list;`, ["/boats"]],
+    ["the last of two properties of one name", `const TABLE = { ...PAGES, view: "/boats" }; return ${at} === TABLE.view;`, ["/boats"]],
+    ["a list in a list with three dots", `const ALL = ["/boats", ...LIST]; return ALL.some((path) => path === ${at}) || ${at} === ALL[1];`, ["/kites", "/boats", "/kites"]],
+    ["a list with three dots in includes", `return ["/boats", ...LIST].includes(${at});`, ["/boats", "/kites"]],
+    ["a function given by its name", `function matches(path) { return ${at} === path; } return LIST.some(matches);`, ["/kites"], "matches"],
+    ["a function in a const given by its name", `const matches = (path) => ${at} === path; return LIST.find(matches as Test) ?? ["/boats"].find(matches);`, ["/kites", "/boats"], "matches"],
     ["a loop", `for (const path of LIST) if (${at}.endsWith(path)) return path;`, ["/kites"]],
     ["a loop over objects", `for (const rule of RULES) if (${at} === rule.path) return 1;`, ["/kites"]],
-  ])("%s fails", (_, body, expected) => expect(paths(body, held)).toEqual(expected));
+  ])("%s fails", (_, body, expected, name = "open") => {
+    const lines = found(check(`${held}\nfunction open(siteUrl, other) {\n${body}\n}`));
+    expect(lines.map((line) => line.split(` ${name} `)[1]).sort()).toEqual([...expected].sort());
+  });
 
   it.each([
     ["a member that core serves", `return ${at} === PAGES.flight;`],
     ["a list of core's paths", `return FLIGHTS.some((path) => ${at}.startsWith(path));`],
     ["another value", "return LIST.some((path) => other.pathname.startsWith(path)) || other.pathname === PAGES.view;"],
     ["a member that is not there", `return ${at} === PAGES.none || ${at} === LIST[9] || ${at} === LIST["length"];`],
+    ["another key", `const VIEW = "view"; const TABLE = { [VIEW]: "/kites", 1: "/kites", list: "/api/flight" }; return ${at} === TABLE.list || ${at} === TABLE[0];`],
+    ["a place behind three dots of another value", `const ALL = [...other, "/kites"]; return ${at} === ALL[0] || ${at} === ALL[1];`],
+    ["a function given to something that is no list method", `const matches = (path) => ${at} === path; LIST.concat(matches); return LIST.map(other);`],
+    ["the second parameter of a function given by its name", `function matches(path, index) { return ${at} === index; } return LIST.some(matches);`],
+    ["a table that holds itself with three dots", `const RING = { ...RING, a: other }; const ROW = [...ROW]; return ${at} === RING[other] || ROW.includes(${at});`],
     ["the place in the list", `return LIST.some((path, index) => ${at} === index);`],
     ["the first value of another list method", `return LIST.reduce((path) => ${at} === path, other);`],
     ["a name of an inner function", `return LIST.some((path) => FLIGHTS.some((path) => ${at} === path));`],

@@ -157,6 +157,8 @@ describe("an address taken out in a parameter", () => {
     ["from an object with a short property", 'function open({ base }) { return base + "/kites/view"; } function go() { const base = siteUrl.trim(); open({ base }); }'],
     ["from an object kept in a const", 'function open({ base }) { return base + "/kites/view"; } const options = { base: siteUrl } as const; open(options);'],
     ["from an object given to a constructor", 'class Kite { constructor({ base }) { this.base = base; } base; open() { return this.base + "/kites/view"; } } new Kite({ base: siteUrl });'],
+    ["from an object with a constant as the key", 'function open({ base }) { return base + "/kites/view"; } const BASE = "base"; open({ [BASE]: siteUrl });'],
+    ["from an object in an object with three dots", 'function open({ base }) { return base + "/kites/view"; } const options = { base: siteUrl }; open({ id: 1, ...options });'],
     ["from a parsed URL", 'function open({ origin }) { return origin + "/kites/view"; } open(new URL(siteUrl));'],
     ["from a helper's result", 'function open({ root }) { return root + "/kites/view"; } open(parseRoot(siteUrl));'],
     ["with a default", 'function open({ base = siteUrl }) { return base + "/kites/view"; }'],

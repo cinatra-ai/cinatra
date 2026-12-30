@@ -243,6 +243,18 @@ literal, written there or kept in a `const` of the file, also inside one another
 | Each member in turn: the first parameter of a function given to `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `filter`, `forEach`, `map` or `flatMap`, and the name of a `for … of` loop | `LIST.some((path) => url.pathname.startsWith(path))` | the same, if core serves each member |
 | A property of each member | `RULES.some((rule) => url.pathname === rule.path)` | the same, if core serves each path |
 
+Forms of a table that these reads know: `key: value` with a name, a text or a number as
+the key, or `[key]`; the short form `{ view }`; and the properties of another table of the
+file behind `...`. Of two properties with one key the last counts. A key in brackets is
+read in the table and in the use alike: a text, a number, the name of a `const` that holds
+one, or a member of a table of the file. A key that the file does not show, such as
+`[Kind.View]` with an imported `Kind`, stands for each member.
+Forms of a list: its elements, and those of another list of the file behind `...`. Behind
+`...` of any other value no element is read by its place.
+Forms of a function for a list method: written in the call, or given by its name, as in
+`LIST.some(matches)`. The name is that of a function declaration of the file or of the
+variable that holds the function.
+
 A path table that D finds and whose member is compared gives two findings: the table
 and the comparison.
 
@@ -280,8 +292,9 @@ own base URL, as a guard against a connection to itself, makes that base count.
 Not read: a text without a leading `/`, a comparison that a function of another file makes, and a `Set` or a `Map` of paths. Of the members of a table or a
 list, not read: a member as a part of a longer text, a member that is a regular
 expression, a name taken out of a member (`({ path }) => …`), a list that a call gives
-back (`Object.values(PAGES)`, `LIST.filter(…).some(…)`), a list with a spread, and a
-member in a join (`siteUrl + PAGES.view`).
+back (`Object.values(PAGES)`, `LIST.filter(…).some(…)`), a getter, a method given as the
+function (`LIST.some(this.matches)`), a text that a call passes to a parameter
+(`matches(PAGES.view)`), and a member in a join (`siteUrl + PAGES.view`).
 Not read: what a regular expression can match. An expression with
 a group, a choice, an optional or repeated part, a class or a wildcard, or made
 from a part that is not written, reports nothing, such as `/\/kites\/[^/]+$/`.
