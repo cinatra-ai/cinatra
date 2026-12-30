@@ -188,10 +188,19 @@ function addressReader(sf, unwrap, keeping = joined) {
     else if (ts.isSpreadElement(e)) markTaken(e.expression);
   }
 
+  /** Does the value contain the name itself, as in `path = path + "/view"`? */
+  function holds(value, name) {
+    let found = false;
+    walk(value, (n) => {
+      if (ts.isIdentifier(n) && n.text === name.text && symbolOf(n) === symbolOf(name)) found = true;
+    });
+    return found;
+  }
+
   /** For each name of the file: the values assigned to it, and the calls of it. */
   function collect() {
     checker = fileChecker(sf);
-    given = { assigned: new Map(), taken: new Set(), calls: new Map(), methodCalls: new Map(), listCalls: new Map(), sameOrigin: new Map() };
+    given = { assigned: new Map(), taken: new Set(), changed: new Set(), calls: new Map(), methodCalls: new Map(), listCalls: new Map(), sameOrigin: new Map() };
     const add = (map, symbol, value) => {
       if (symbol) map.set(symbol, [...(map.get(symbol) ?? []), value]);
     };
@@ -200,8 +209,11 @@ function addressReader(sf, unwrap, keeping = joined) {
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) {
         const left = unwrap(n.left);
         if (idOf(left)) add(given.assigned, symbolOf(idOf(left)), n.right);
+        if (idOf(left) && holds(n.right, idOf(left))) given.changed.add(symbolOf(idOf(left)));
         if (ts.isObjectLiteralExpression(left)) for (const [symbol, value] of taken(left, n.right)) add(given.assigned, symbol, value);
         if (!idOf(left)) markTaken(left);
+      } else if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstCompoundAssignment && n.operatorToken.kind <= K.LastCompoundAssignment) {
+        if (idOf(unwrap(n.left))) given.changed.add(symbolOf(idOf(unwrap(n.left)))); // path += "/view", path ||= "/view"
       } else if (ts.isForOfStatement(n) && !ts.isVariableDeclarationList(n.initializer)) {
         markTaken(n.initializer);
       } else if (ts.isCallExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
@@ -618,7 +630,8 @@ function addressReader(sf, unwrap, keeping = joined) {
   /**
    * The values that this file gives to a name: by the default of a parameter, from the start or by an assignment. A
    * value that is no written text is `undefined`. A name that comes out of a list or an object taken apart has no
-   * text here, whatever else it gets (next stage).
+   * text here, whatever else it gets (next stage). The same holds for a name whose value is built from the name
+   * itself, for then none of its texts stands for it alone.
    */
   function givenValues(expr, names = new Set()) {
     const e = valueBehind(expr, unwrap, constantValue);
@@ -627,7 +640,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) return givenValues(e.right, names); // a = b = "/kites"
     const decl = declarationOf(e);
     if (names.has(decl)) return []; // Stop circles.
-    if (!decl || ts.isBindingElement(decl) || given.taken.has(symbolOf(e))) return [undefined];
+    if (!decl || ts.isBindingElement(decl) || given.taken.has(symbolOf(e)) || given.changed.has(symbolOf(e))) return [undefined];
     names.add(decl);
     const values = [decl.initializer, ...(given.assigned.get(symbolOf(e)) ?? [])].flatMap((value) => givenValues(value, names));
     return values.length === 0 || (ts.isParameter(decl) && !decl.initializer) ? [...values, undefined] : values;
@@ -827,7 +840,9 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     return new Set(reads.map((read) => readPath(read, joined)));
   }
   const empty = (part) => part === "" || (typeof part !== "string" && written(part) === "");
-  const nameValues = (part) => (typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? givenValues(part) : []);
+  // A text that begins with `&` goes on with a query, so it is no path.
+  const nameValues = (part) => (typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? givenValues(part) : [])
+    .map((text) => (text?.startsWith("&") ? undefined : text));
   /**
    * What can follow the address of a join, as `[parts, held]` (see `joinedPaths`). The address can stand in parts:
    * `${url.origin}${url.pathname}/kites/view`.

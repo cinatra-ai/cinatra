@@ -372,8 +372,9 @@ In A–C, a plain name also counts as each text that this file gives to it (stag
 The text is written there or stands under another name of the file that has one. A name that comes
 out of a list or an object taken apart is not read so (see the limits). The texts of all names in a
 join are filled in at once, one reading for each text: after `let prefix = "/api"; let path = "/mcp";`
-the join `siteUrl + prefix + path` gives `/api/mcp`, and no part of it. What the join gives without
-these texts stays a finding; for a parameter, a call can pass another text. Each value counts for
+the join `siteUrl + prefix + path` gives `/api/mcp`. What the join gives without these texts stays a
+finding: with `const prefix = "/api"` it gives `/api` too, and for a parameter, a call can pass another text.
+A text that begins with `&` goes on with a query and is not read as a path. Each value counts for
 itself: after `let path = url.pathname; if (id) path = "/kites/view"`, the join `url.origin + path`
 is refused.
 
@@ -477,8 +478,11 @@ The other limits:
   does not tell them apart.
 - In a join, these texts of a name, although an address of the same form is read: one that a call
   passes, also inside an object; one beside `??` or `||`; one in a field of a class. Also one
-  that is given by `?:` or put together, one added with `+=`, and one given inside the join, such as
-  `siteUrl + (path = "/kites/view")`, and the variable of a loop. A trial that read those a call
+  that is given by `?:` or put together, and one given inside the join, such as
+  `siteUrl + (path = "/kites/view")`, and the variable of a loop. A name whose value is built from the
+  name itself has no text at all, for none of its texts stands for it alone: one changed with `+=`,
+  `??=`, `||=` or `&&=`, or set as in `path = path + "/view"`. A start value of `null` counts as a
+  value that is not known, so such a name has several values as soon as it gets a text. A trial that read those a call
   passes and those beside `??`, `||` and `?:`, and in a field, found no further path on main at
   22ec9d201407. The one call there that passes such a path (`probeWordPressInstanceMcpAdapter`)
   passes the one that the rule finds as a default.

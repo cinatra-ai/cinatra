@@ -259,11 +259,50 @@ describe("a path that a name has by default", () => {
     ["a route of core set later", 'function open() { let path = ""; if (id) path = "/api/flight"; return siteUrl + path; }'],
     ["a text in a field of a class (limit)", 'class Kite { path = "/kites/view"; open() { return siteUrl + this.path; } }'],
     ["a text added to a name (limit)", 'function open() { let path = ""; path += "/kites/view"; return siteUrl + path; }'],
+    ["a text set only when the name is empty (limit)", 'function open() { let path = ""; path ||= "/kites/view"; return siteUrl + path; }'],
+    ["a text in a choice (limit)", 'function open(id) { let path = id ? "/kites/view" : "/kites/list"; return siteUrl + path; }'],
+    ["a text behind || (limit)", 'function open(row) { const path = row.path || "/kites/view"; return siteUrl + path; }'],
+    ["a text of a list that a loop goes over (limit)", 'function open() { for (const path of ["/kites/view"]) send(siteUrl + path); }'],
+    ["two names with a text each, one of them null at first (limit)", 'function open(id) { let place = null, path = "/view"; if (id) { place = "/kites"; path = "/list"; } return siteUrl + place + path; }'],
     ["a text that is put together (limit)", 'function open(path = "/kites" + id) { return siteUrl + path; }'],
     ["a text given inside the join (limit)", 'function open(path) { return siteUrl + (path = "/kites/view"); }'],
     ["a text behind ?? (limit)", 'function open(row) { const path = row.path ?? "/kites/view"; return siteUrl + path; }'],
     ["a text that a call passes (limit)", 'function open(path) { return siteUrl + path; } open("/kites/view");'],
   ])("accepts %s", (_, source) => accepts(source, DEFAULT));
+});
+
+// What such a name holds is put together from more than one of its values, so none of them stands for it alone.
+describe("a name whose value is built from the name itself (limit)", () => {
+  const CHANGES = {
+    "by +=": 'path += "/flight";',
+    "by a sum": 'path = path + "/flight";',
+    "by a template": "path = `${path}/flight`;",
+    "by a method": 'path = path.concat("/flight");',
+    "by a call": 'path = join(path, "/flight");',
+    "by &&=": 'path &&= "/api/flight";',
+    "inside a function": 'const add = () => { path += "/flight"; }; add();',
+    "in a chain": 'let at; at = path = path + "/flight";',
+  };
+  const JOINS = ["siteUrl + path", "`${siteUrl}${path}`", "new URL(path, siteUrl)"];
+  const DEFAULT = 'function red(path = "/kites/red") { return siteUrl + path; }';
+  it.each(Object.entries(CHANGES).flatMap(([name, change]) => JOINS.map((join) => [name, join, change])))(
+    "accepts a route of core that is put together %s: %s", (_, join, change) => {
+      accepts(`function open() { let path = "/api"; ${change} return ${join}; }`, DEFAULT);
+    });
+
+  it("accepts a route of core with an id added to it", () => {
+    accepts('function open(id) { let path = "/api/data/v1"; path += "/" + id; return siteUrl + path; }', DEFAULT);
+  });
+
+  it("reads another name of the same text, and a name that takes its value from it", () => {
+    refuses('function open(id) { let path = "/kites/view"; { let path = "/api"; path += "/flight"; send(path); } return siteUrl + path; }');
+    refuses('function open(id) { let at = "/api", path = "/kites/view"; at = path; return siteUrl + path; }');
+  });
+});
+
+it("accepts a query that a name opens or goes on with", () => {
+  accepts('function open(id) { let sep = "?"; if (id) sep = "&"; return siteUrl + "/api/flight" + sep + "to=1"; }',
+    'function red(path = "/kites/red") { return siteUrl + path; }');
 });
 
 // A name that comes out of a list or an object taken apart: none of its values counts in a join (next stage).
