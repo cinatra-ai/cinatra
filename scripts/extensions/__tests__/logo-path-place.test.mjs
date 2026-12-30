@@ -89,7 +89,7 @@ describe("the finding about cinatra.logo", () => {
     "README.md": "# Made-up connector\n\nThis package lets a workspace store a short report and open it again later. Each report includes a title and a summary of the latest changes.\n\n## Capabilities\n\n- Save a report with a title and a summary for the team.\n- Open a saved report and review the changes since the last update.\n",
     "package.json": JSON.stringify({
       name: "@example-org/made-up-connector", version: "0.1.0", license: "MIT", files: ["src", "cinatra", "assets"],
-      cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", logo },
+      cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", serverEntry: "./src/index.ts", logo },
     }),
     "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
     "src/index.ts": "export const made = 1;\n",

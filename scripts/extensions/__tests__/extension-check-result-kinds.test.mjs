@@ -21,7 +21,7 @@ const capabilities = "\n\n## Capabilities\n\n- Read\n- Write";
 const bases = {
   skill: [{ kind: "skill", sdkAbiRange: "^2" }, {}],
   agent: [{ kind: "agent", sdkAbiRange: "^2" }, { [oas]: {} }],
-  connector: [{ kind: "connector", sdkAbiRange: "^2" }, { [config]: access }],
+  connector: [{ kind: "connector", sdkAbiRange: "^2", serverEntry: "./register.mjs" }, { [config]: access, "register.mjs": "export const register = () => {};\n" }],
   artifact: [{ kind: "artifact", artifact: { accepts: { dashboard: true } } }, {}],
 };
 

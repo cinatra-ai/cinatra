@@ -33,7 +33,7 @@ const connector = (code, { manifest = {}, block = {}, more = {} } = {}) => ({
     license: "MIT",
     files: ["src", "cinatra"],
     ...manifest,
-    cinatra: { kind: "connector", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", ...block },
+    cinatra: { kind: "connector", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", serverEntry: "./src/index.ts", ...block },
   }),
   "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
   "README.md": README,

@@ -102,6 +102,7 @@ This package lets a workspace store a short report and open it again later. Each
 const OF_KIND = {
   agent: { files: { "cinatra/oas.json": '{ "component_type": "Flow" }' } },
   connector: {
+    cinatra: { serverEntry: "./src/index.ts" },
     files: { "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }), "src/index.ts": "export const made = 1;\n" },
   },
   artifact: { cinatra: { artifact: { accepts: { dashboard: true } } }, files: {} },
