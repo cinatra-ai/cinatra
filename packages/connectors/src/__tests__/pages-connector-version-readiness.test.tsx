@@ -9,6 +9,7 @@
  * The cases that hold before this change too:
  * red-first-pin: the default version keeps the built-in answer
  * red-first-pin: the built-in answer stays for a person who can use the default version too
+ * red-first-pin: a copy is not asked when this person can use a default from any source, in either order
  * red-first-pin: a connector without an installation keeps the built-in answer
  * red-first-pin: a version that only another organization uses is not asked
  * red-first-pin: a version that is not loaded keeps the built-in answer, beside a version that is
@@ -129,17 +130,17 @@ function catalogConnector(builtIn: boolean): void {
   state.catalog.push({ packageId: NAME, slug, displayName: slug, builtIn });
 }
 
-function installed(...rows: Array<{ org: string; version: string; isDefault: boolean }>): void {
+function installed(...rows: Array<{ org: string; version: string; isDefault: boolean; source?: string }>): void {
   state.rows.set(
     NAME,
-    rows.map(({ org, version, isDefault }) => ({
+    rows.map(({ org, version, isDefault, source = "verdaccio" }) => ({
       id: `${org}-${version}`,
       packageName: NAME,
       status: "active",
       organizationId: org,
       ownerLevel: "organization",
       ownerId: org,
-      source: { type: "verdaccio" },
+      source: { type: source },
       version,
       isDefault,
     })),
@@ -192,6 +193,19 @@ describe("a version that is not the default one answers itself", () => {
     expect(await card()).toMatchObject({ connected: true, connectedLabel: "2 calendars" });
     expect(own.read.mock.calls).toEqual([[{ userId: "user-1" }]]);
     expect(other.read).not.toHaveBeenCalled();
+  });
+
+  it("shows it beside a default from any source that this person cannot use, in either order", async () => {
+    catalogConnector(false);
+    versionAnswers("2.0.0", { connected: true });
+    const copy = { org: "org-1", version: "2.0.0", isDefault: false };
+    for (const source of ["bundled", "git", "local", "verdaccio"]) {
+      const other = { org: "org-2", version: "1.0.0", isDefault: true, source };
+      for (const rows of [[other, copy], [copy, other]]) {
+        installed(...rows);
+        expect(await card(), JSON.stringify(rows)).toMatchObject({ connected: true });
+      }
+    }
   });
 
   it("shows it over a built-in answer that says connected", async () => {
@@ -407,6 +421,20 @@ describe("in every other case the built-in answer is shown", () => {
     installed({ org: "org-1", version: "2.0.0", isDefault: false }, { org: "org-1", version: "1.0.0", isDefault: true });
     const own = versionAnswers("2.0.0", { connected: true });
     expect(await card()).toMatchObject({ connected: false });
+    expect(own.read).not.toHaveBeenCalled();
+  });
+
+  it("a copy is not asked when this person can use a default from any source, in either order", async () => {
+    catalogConnector(true);
+    const own = versionAnswers("2.0.0", { connected: false });
+    const copy = { org: "org-1", version: "2.0.0", isDefault: false };
+    for (const source of ["bundled", "git", "local", "verdaccio"]) {
+      const usable = { org: "org-1", version: "1.0.0", isDefault: true, source };
+      for (const rows of [[usable, copy], [copy, usable], [{ ...copy, source }, usable, { ...usable, source: "verdaccio" }]]) {
+        installed(...rows);
+        expect(await card(), JSON.stringify(rows)).toMatchObject({ connected: true });
+      }
+    }
     expect(own.read).not.toHaveBeenCalled();
   });
 

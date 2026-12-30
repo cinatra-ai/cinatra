@@ -17,27 +17,35 @@ import "server-only";
 // An answer that fails or is malformed reads "not connected". The log names the
 // package only: what a connector throws may carry a secret.
 
+import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
+
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { ConnectorReadiness } from "@/lib/connectors-registry.server";
-import { resolveActiveInstallForActor } from "@/lib/extension-install-resolution";
+import { buildActorScopeForPick, pickActiveInstall } from "@/lib/extension-install-resolution";
 import { readVersionKeyedReadiness, type VersionKeyedReadiness } from "@/lib/extension-version-keyed-serving";
 import { lookAfter, take } from "@/lib/foreign-value";
 
-/** The version this person uses, when that is not the default one and a version registered an answer. */
+/**
+ * The version this person uses, when that is not the default one and a version registered an answer. The default
+ * counts whenever this person can use it, whatever its source and the order of the stored rows.
+ */
 async function versionThatMayAnswer(
   packageId: string,
   actor: ActorContext | null | undefined,
 ): Promise<string | null> {
   // Without a version that registered an answer the installations are not read.
-  if (readVersionKeyedReadiness(packageId).size === 0) return null;
-  let install: Awaited<ReturnType<typeof resolveActiveInstallForActor>>;
+  if (!actor || readVersionKeyedReadiness(packageId).size === 0) return null;
+  let rows: Awaited<ReturnType<typeof readInstalledExtensionsByPackageName>>;
   try {
-    install = await resolveActiveInstallForActor(packageId, actor);
+    rows = await readInstalledExtensionsByPackageName(packageId);
   } catch {
     console.warn('[connector-readiness] "%s": its installations could not be read, so its own answer is not asked', packageId);
     return null;
   }
-  return install?.version && !install.isDefault ? install.version : null;
+  const scope = buildActorScopeForPick(actor);
+  // Each default is asked by itself, so no other row decides whether this person can use it.
+  if (rows.some((row) => row.isDefault !== false && pickActiveInstall([row], scope))) return null;
+  return pickActiveInstall(rows, scope)?.version ?? null;
 }
 
 /** Asks what a version registered, and copies its answer. A promise in place of a value is never one. */
