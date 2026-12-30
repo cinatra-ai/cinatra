@@ -149,7 +149,12 @@ describe("attestation signature", () => {
     expect(parseContextAttestationHeader("v2:-5:" + sig)).toBeNull();
     expect(parseContextAttestationHeader("v2:1.5:" + sig)).toBeNull();
     expect(parseContextAttestationHeader(`v2:1760000300:not-hex!!`)).toBeNull();
-    expect(parseContextAttestationHeader("v3:1760000300:" + sig)).toBeNull();
+    expect(parseContextAttestationHeader("v4:1760000300:" + sig)).toBeNull();
+    expect(parseContextAttestationHeader("v3:1760000300:" + sig)).toEqual({
+      version: "v3",
+      sigHex: sig,
+      expiryEpochSeconds: 1_760_000_300,
+    });
     expect(parseContextAttestationHeader("v1:not-hex!!")).toBeNull();
     expect(parseContextAttestationHeader("no-colon")).toBeNull();
     expect(parseContextAttestationHeader(":" + sig)).toBeNull();
