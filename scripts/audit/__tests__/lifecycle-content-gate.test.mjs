@@ -839,6 +839,72 @@ describe("the forms in which a flow is written", () => {
     for (const more of [run("PluginRetryNode", 2), run("ExtendedMapNode", 1)]) expect(refusals(more)).toEqual([returned("hold/check(facts)")]);
   });
 
+  // A context provider computes a value for the steps of a flow, or for the messages of an agent. The
+  // runtime runs its flow again each time the value is read.
+  const constant = { component_type: "PluginConstantContextProvider", id: "today", value: "Monday" };
+  const provider = (flow, component_type = "PluginFlowContextProvider") => ({ component_type, id: "day", flow });
+  /** An extended flow of two plain steps, `draw` and `send`, with these context providers. */
+  const extended = (...context_providers) => ({ ...other, id: "extended", component_type: "ExtendedFlow", context_providers });
+  const one = (step) => two("look", "check", { ...calls, look: { ...step, id: "text" } });
+  // The node with the provider at its place, and the provider's flow as it is printed.
+  const PROVIDED = {
+    "an extended flow": [(p) => ({ component_type: "FlowNode", subflow: extended(constant, p) }), "hold/[context_providers][1][flow]"],
+    "an extended flow of an agent": [(p) => runs(agent("a", { flows: [extended(p)] })), "hold[agent][flows][0]/[context_providers][0][flow]"],
+    "an agent": [(p) => runs(agent("a", { context_providers: [constant, p] })), "hold[agent][context_providers][1][flow]"],
+    "an agent of an agent": [(p) => runs(agent("a", { agents: [agent("b", { context_providers: [p] })] })), "hold[agent][agents][0][context_providers][0][flow]"],
+    "a flow that another provider runs": [
+      (p) => ({ component_type: "FlowNode", subflow: extended({ ...provider(extended(p)), id: "outer" }) }),
+      "hold/[context_providers][0][flow]/[context_providers][0][flow]",
+    ],
+  };
+
+  it.each(Object.entries(PROVIDED))("refuses one publish or review step in the flow of a context provider of %s", (_name, [holder, at]) => {
+    /** The provider in place, by a reference, and by a reference with one to its flow. */
+    const forms = (flow) => [
+      inPlace(holder(provider(flow))),
+      inPlace(holder(ref("asked")), { asked: provider(flow) }),
+      inPlace(holder(ref("asked")), { asked: provider(ref("shared")), shared: flow }),
+    ].map(apart);
+    for (const doc of [...forms(one(PUBLISH)), ...forms(one(REVIEW))]) expect(refusals(check({ doc }))).toEqual([returned(`${at}/look(text)`)]);
+    for (const doc of forms(one(STEP))) {
+      const fine = check({ doc });
+      expect(fine.ok, text(fine)).toBe(true);
+    }
+  });
+
+  it.each([["publish", PUBLISH], ["review", REVIEW]])("names a %s step of a context provider with each other one that the run can pass", (_kind, step) => {
+    const at = "hold/[context_providers][0][flow]/look(text)";
+    const doc = (flowOfProvider, send = STEP, make = STEP) => {
+      const held = extended(provider(flowOfProvider));
+      held.$referenced_components = { ...held.$referenced_components, send: { ...send, id: "send" } };
+      const root = inPlace({ component_type: "FlowNode", subflow: held });
+      root.$referenced_components.make = { ...make, id: "make" };
+      return root;
+    };
+    const pairs = (given) => refusals(check({ doc: given })).filter((line) => line.includes(", then "));
+    expect(pairs(doc(one(step)))).toEqual([]);
+    expect(pairs(doc(one(step), step))).toEqual([both("hold/send", at)]);
+    expect(pairs(doc(one(step), STEP, step))).toEqual([both("make", at)]);
+    expect(pairs(doc(two("look", "check", { look: { ...step, id: "text" }, check: { ...step, id: "facts" } })))).toEqual([both(at, "hold/[context_providers][0][flow]/check(facts)")]);
+  });
+
+  // The runtime drops these flows or refuses the file.
+  it.each(Object.entries({
+    "of a plain flow": { component_type: "FlowNode", subflow: { ...extended(provider(one(PUBLISH))), component_type: "Flow" } },
+    "of a plain agent": runs({ component_type: "Agent", id: "a", context_providers: [provider(one(PUBLISH))] }),
+    "that gives a constant": { component_type: "FlowNode", subflow: extended(provider(one(PUBLISH), "PluginConstantContextProvider")) },
+    "that calls a tool": { component_type: "FlowNode", subflow: extended(provider(one(PUBLISH), "PluginToolContextProvider")) },
+    "that stands without a list": { component_type: "FlowNode", subflow: { ...extended(), context_providers: provider(one(PUBLISH)) } },
+  }))("passes a flow under a context provider %s", (_name, node) => {
+    const r = check({ doc: inPlace(node) });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("ends at a context provider whose flow is the flow around it", () => {
+    const r = check({ doc: inPlace({ component_type: "FlowNode", subflow: ref("shared") }, { shared: extended(provider(ref("shared"))) }) });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
   it("ends at agents that hold each other", () => {
     const doc = inPlace(runs(ref("a")), { a: agent("a", { agents: [ref("b")] }), b: agent("b", { agents: [ref("a")] }) });
     const r = check({ doc });

@@ -114,6 +114,15 @@ describe("the check in an agent's own repository", () => {
     expect(found({ "cinatra/a.json": one, [FILE]: SOUND, "cinatra/z.json": two })).toEqual([[first, "cinatra/a.json", item], [second, "cinatra/z.json", step]]);
   }, TIMEOUT);
 
+  it.each([["publish", publish(ITEM)], ["review", review]])("refuses a %s step in the flow of a context provider", (_kind, step) => {
+    const asking = (held) => {
+      const extended = { ...flow({ write: { component_type: "OutputMessageNode" } }), component_type: "ExtendedFlow", context_providers: [{ component_type: "PluginFlowContextProvider", id: "day", flow: flow({ step: held }) }] };
+      return { [FILE]: flow({ hold: { component_type: "FlowNode", subflow: extended } }) };
+    };
+    expect(found(asking(step))).toEqual([["flow.step-reached-again", FILE, "returns[hold/[context_providers][0][flow]/step]"]]);
+    expect(found(asking({ component_type: "ApiNode" }))).toEqual([]);
+  }, TIMEOUT);
+
   // red-first-pin: accepts one review, then one publish step that shows the item
   it("accepts one review, then one publish step that shows the item", () => {
     expect(found({ [FILE]: SOUND })).toEqual([]);

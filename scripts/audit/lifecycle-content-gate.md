@@ -52,14 +52,17 @@ that is not checked out fails the check.
 A review step is a node with a text in
 `metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
 `metadata.cinatra.publishes: true`. The nodes are the entries of a flow's `nodes`,
-in the root flow and in every flow a node or its agent holds (see "Forms of a flow"), at
-any depth. Such a step can be reached more than once when:
+in the root flow and in every flow that a node, its agent or a context provider holds (see
+"Forms of a flow"), at any depth. Such a step can be reached more than once when:
 
 - it stands on a loop of the flow's `control_flow_connections`, or
 - a node whose flow holds it stands on such a loop, or
 - a node that can run its flow more than once holds it: a `MapNode`, `ParallelMapNode`,
   `ExtendedMapNode`, `ExtendedParallelMapNode` or `PluginRetryNode`, or
-- an agent holds the flow, because an agent calls its flows as often as it wants.
+- an agent holds the flow, because an agent calls its flows as often as it wants, or
+- a context provider holds the flow, because the runtime runs it again each time a step of
+  the flow, or a message of the agent, reads its value. How many read it, or whether any does,
+  is not read: one step in such a flow is refused.
 
 A loop that does not pass through the step, two ways that meet at it, and a loop
 through an input step that reviews no item are fine.
@@ -69,7 +72,9 @@ One run can pass both of two steps when:
 - the second can be reached from the first over the `control_flow_connections`; a
   step in a held flow stands where the node that holds the flow stands, or
 - one node holds both: in two of its flows, or one as the node itself and one in
-  its flow.
+  its flow, or
+- one is in the flow of a context provider and the other in the flow or the agent that has
+  this provider. Which step reads the value is not read.
 
 Two places that hold the same flow count as two. One review step followed by one
 publish step is fine, and so are two steps on ways of which a run takes only one.
@@ -109,9 +114,18 @@ Read too are the flows of an agent that a node runs: the entries of the list `fl
 in the list `agents` of another `ExtendedAgent`, as the `group_manager` or one of the
 `workers` of a `ManagerWorkers`, or as the `first_agent` or in the `relationships` of a
 `Swarm`, at any depth. An agent that a node holds in several of these places is read at
-the first one. Core's own rules on review and publish steps do not enter a flow in place in
-the `flows` of a node or of an agent: core neither refuses a marked step there nor makes it a
-review or a publish card. A publish step of such a flow that stands in the root flow's
+the first one.
+
+Read too is the flow of a context provider: the `flow` of a `PluginFlowContextProvider` in
+the list `context_providers` of an `ExtendedFlow` or of an `ExtendedAgent` that is read. The
+runtime takes that list from these two only, and the other two kinds of provider hold no
+flow: `PluginConstantContextProvider` has a value and `PluginToolContextProvider` a tool. The
+runtime refuses a provider's flow that waits for a person, as a review does; a step marked as
+a review is read there all the same.
+
+Core's own rules on review and publish steps do not enter a flow in place in the `flows` of a
+node or of an agent, or in a context provider: core neither refuses a marked step there nor
+makes it a review or a publish card. A publish step of such a flow that stands in the root flow's
 `$referenced_components` is refused by core's compile.
 
 Each place is read in every form in which the runtime loads it (tried with core's loader
@@ -141,6 +155,8 @@ alike. A step is printed as the nodes that lead to it, joined with `/`:
 - for a flow of an agent, after the node, each place that leads to it in brackets:
   `[agent][flows][0]`, `[agent][agents][1][flows][0]`, `[agent][workers][0][flows][0]`. A
   position in `relationships` counts the agents of all its pairs in a row;
+- for a context provider, `[context_providers][0][flow]`: after the agent that has it, or as
+  a part of its own in the flow that has it, `<node>/[context_providers][0][flow]/<step>`;
 - a name or an `id` with one of the characters `/ [ ] ( ) , "` in it stands in quotes.
 
 Core's compile takes all of these forms in a flow that a node holds. In the root flow it
@@ -162,7 +178,8 @@ Not read, because the runtime refuses the file:
 
 Not read, because the runtime drops it and no run reaches it: a flow under any other key of
 a node than the one in the table, and one under a key that its holder does not have, such as
-the `flow` or `subflow` of a tool and the `flows` of a plain `Agent`.
+the `flow` or `subflow` of a tool, the `flows` of a plain `Agent` and the `context_providers`
+of a plain `Flow` or `Agent`.
 No tool of the runtime holds a flow.
 
 A name that stands in no list around the place, and more than once in the rest of the
@@ -266,8 +283,6 @@ Not read, and so not caught:
   coming back, and the pair is not named beside them;
 - one step that is handed several items or several parts at once, one item that an
   agent files as several, and the steps of a second agent that a tool starts;
-- the flow of a context provider, of an agent or of an `ExtendedFlow`. The runtime refuses
-  one that waits for a person, so it holds no review step; a publish step there is not seen;
 - two different components of a file with one `id`, in two flows or agents: each is read as it
   stands in the file, but the runtime can run the first one in both places;
 - a step, a way back or a pair behind a place that passes unread (see "Forms of a
