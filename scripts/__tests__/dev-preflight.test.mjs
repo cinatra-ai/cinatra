@@ -3372,7 +3372,7 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
   // with it set in that command's environment — the road that replaced the
   // decrypted key file the indexer used to read (cinatra#2582). Pinned here so
   // the indirection cannot quietly become a step that starts nothing.
-  it("delegates the graphiti bring-up to a step that starts the indexer with the key", () => {
+  it("delegates the graphiti bring-up to the generator's start command", () => {
     expect(PKG.scripts["kg:refresh"]).toContain("npm run kg:up");
     expect(PKG.scripts["kg:up"]).toContain("scripts/gen-graphiti-env.mjs --start development");
     expect(indexerStartCommand("development").slice(-3)).toEqual(["up", "-d", "graphiti"]);
@@ -3381,8 +3381,8 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
   // …and no other shell setting stands in for the key: the resolver behind `kg:up`
   // has a documented `OPENAI_API_KEY` fallback, which it reads from this checkout's
   // `.env.local`. The shared step strips the provider variables in the shell that
-  // evals it (`make dev` runs `kg:up` in another one); the list is read from the generator so a
-  // variable added there cannot escape the strip (cinatra#2582).
+  // evals it (`make dev` runs `kg:up` in another one); the list is read from the
+  // generator so a variable added there cannot escape the strip (cinatra#2582).
   it("strips every provider variable in the step the whole-stack bring-ups eval", () => {
     const emitted = spawnSync("node", [SHARED_STEP], { encoding: "utf8" });
     expect(emitted.status).toBe(0);
@@ -3404,7 +3404,7 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
   // That the whole-stack `up` starts the indexer keyless is the compose file's
   // doing alone: it reads no provider's usual name. The setup script needs no list
   // of its own for that.
-  it("keeps no second list of the provider variables in the setup script", () => {
+  it("strips no provider variable by name in the setup script", () => {
     const setup = readFileSync(path.join(REPO_ROOT, "scripts", "setup.sh"), "utf8");
     for (const name of GRAPHITI_GENERATED_NAMES) expect(setup).not.toContain(`-u ${name}`);
   });

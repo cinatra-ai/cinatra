@@ -302,6 +302,11 @@ start_graphiti() {
   # value under test.
   if [ "$tier" = "generated-keyed" ]; then
     load_generated_env openai
+    # The configuration without a key boots just as well, with the same embedder.
+    case "$GENERATED_ENV_SUMMARY" in
+      "hasKey=true "*) ;;
+      *) fail "the generator made a configuration without a key for a keyed install (${GENERATED_ENV_SUMMARY})." ;;
+    esac
     docker run -d --name "$GR" --network "$NET" -p 127.0.0.1::8000 \
       -v "${REPO_ROOT}/docker/graphiti/config.yaml:/app/mcp/config/cinatra.yaml:ro" \
       -e CONFIG_PATH=/app/mcp/config/cinatra.yaml \
@@ -323,7 +328,17 @@ start_graphiti() {
     if [ "$emb_url" != "http://kg-embedder:8080/v1" ] || [ "$emb_dim" != "384" ]; then
       fail "generated keyed env points the embedder at '${emb_url}' with ${emb_dim} dims; it must be the local embedder at 384, as without a key."
     fi
-    wa_info "generated keyed env verified IN THE CONTAINER: embedder ${emb_url} at ${emb_dim} dims"
+    # The extraction settings as well. The key is compared and never printed.
+    local llm_provider_seen llm_url
+    llm_provider_seen="$(docker exec "$GR" printenv LLM__PROVIDER || echo "")"
+    llm_url="$(docker exec "$GR" printenv LLM__PROVIDERS__OPENAI__API_URL || echo "")"
+    if [ "$llm_provider_seen" != "openai" ] || [ "$llm_url" != "https://api.openai.com/v1" ]; then
+      fail "generated keyed env gives the container the extraction provider '${llm_provider_seen}' at '${llm_url}'; expected openai at its own address."
+    fi
+    if [ "$(docker exec "$GR" printenv LLM__PROVIDERS__OPENAI__API_KEY || echo "")" != "$GRAPHITI_TIER_KEY" ]; then
+      fail "generated keyed env does not give the container this tier's extraction key."
+    fi
+    wa_info "generated keyed env verified IN THE CONTAINER: extraction by ${llm_provider_seen} at ${llm_url} with this tier's key; embedder ${emb_url} at ${emb_dim} dims"
     return 0
   fi
   if [ "$tier" = "keyed" ]; then
@@ -438,7 +453,7 @@ wa_group_end
 # ---------------------------------------------------------------------------
 wa_group_start "works-after graphiti tier 1c — the generator's keyed configuration boots (no secret)"
 GRAPHITI_TIER_KEY="sk-fake-works-after-wiring-proof-2591" start_graphiti generated-keyed
-wa_info "tier 1c: boot + embedder wiring proven on buildGraphitiEnv's own output; the key is fake, so extraction and ranking are NOT claimed here"
+wa_info "tier 1c: boot + extraction and embedder wiring proven on buildGraphitiEnv's own output; the key is fake, so extraction and ranking are NOT claimed here"
 wa_group_end
 
 # ---------------------------------------------------------------------------
@@ -456,5 +471,5 @@ if [ "$RUN_KEYED" = "1" ]; then
   wa_group_end
   echo "${_WA_GREEN}==> works-after graphiti PASSED${_WA_RST} — tier 1 (substrate + local embedder + deterministic recovery), tier 1b (anthropic selection), tier 1c (the generator's keyed configuration boots) AND tier 2 (extraction on that same generated configuration) all green."
 else
-  echo "${_WA_GREEN}==> works-after graphiti PASSED (tiers 1, 1b, 1c)${_WA_RST} — substrate + local embedder + deterministic recovery green, and the generator's keyed configuration BOOTS with its embedder wiring asserted in the container; extraction tier skipped (no key), so extraction is not claimed."
+  echo "${_WA_GREEN}==> works-after graphiti PASSED (tiers 1, 1b, 1c)${_WA_RST} — substrate + local embedder + deterministic recovery green, and the generator's keyed configuration BOOTS with its extraction and embedder wiring asserted in the container; extraction tier skipped (no key), so extraction is not claimed."
 fi

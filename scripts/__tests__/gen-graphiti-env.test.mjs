@@ -133,7 +133,7 @@ const BUILT = {
 /** The text of a compose file of the checkout. */
 const composeText = (file) => readFileSync(path.join(CHECKOUT_ROOT, file), "utf8");
 
-/** The file names compose reads, `compose.yaml` and its override included. */
+/** The files these tests check, by name, in the root of the checkout. */
 const COMPOSE_FILE = /^(docker-)?compose[^/]*\.ya?ml$/;
 
 /** A `$` that compose fills in; `$$` is a written dollar. */
@@ -175,8 +175,8 @@ function tagsOnReadSettings(document) {
   return found;
 }
 
-/** A compose file as compose reads it: comments, anchors, aliases and merge keys
- *  resolved. A parse error is a problem, and so is a tag the parser does not
+/** A compose file, read with the yaml parser: comments, anchors, aliases and merge
+ *  keys resolved. A parse error is a problem, and so is a tag the parser does not
  *  resolve where these tests read. A whole number is kept apart from `384.0`. */
 function readCompose(text) {
   const document = parseDocument(text, { merge: true, intAsBigInt: true });
@@ -229,13 +229,12 @@ function mountOf(volume) {
   if (typeof volume !== "string") {
     return { source: volume.source, target: volume.target, readOnly: volume.read_only === true };
   }
-  // A colon inside `${…}` separates nothing.
-  const [source, target, mode = ""] = volume.match(/(?:\$\{[^}]*\}|[^:])+/g) ?? [];
+  const [source, target, mode = ""] = volume.split(":");
   return { source, target: target ?? source, readOnly: mode.split(",").includes("ro") };
 }
 
-/** The graphiti service of these files as compose merges them: provider settings
- *  by name and mounts by target, a later file winning. */
+/** The graphiti service of these files, merged here and not by compose: settings by
+ *  name and mounts by target, a later file winning. */
 function graphiti(...texts) {
   const services = texts.map((text) => {
     const { problems, file } = readCompose(text);
@@ -289,28 +288,12 @@ const wordsOf = (written) =>
     (word) => typeof word === "string",
   );
 
-/** Where the server is told to read our configuration. */
-const CONFIGURATION = "/app/mcp/config/cinatra.yaml";
-
-/** Whether a mount target with a variable can be the configuration's place: with
- *  the default of each variable, or with any value where it has no plain one. */
-function canCoverConfiguration(target) {
-  if (!VARIABLE.test(target)) return false;
-  const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const parts = target.split(/(\$\{[^{}]*\}|\$[A-Za-z_]\w*)/);
-  // What is left of a nested variable.
-  if (parts.some((part, i) => i % 2 === 0 && VARIABLE.test(part))) return true;
-  const pattern = parts.map((part, i) => {
-    if (i % 2 === 0) return literal(part);
-    const preset = part.match(/^\$\{\w+:?-(.*)\}$/);
-    return preset ? literal(preset[1]) : ".*";
-  });
-  return new RegExp(`^${pattern.join("")}$`).test(CONFIGURATION);
-}
-
 const ENV_FILE = /\.env(\.|$)/;
 
-/** What one compose file, for itself, could let into the indexer. */
+/** What these tests refuse in one compose file, for itself: a provider setting
+ *  that takes its value from outside, a variable in the command or in a mount of
+ *  the service, and the usual ways to bring in an env file. A variable in any
+ *  other setting is not looked at. */
 function providerFaults(text) {
   const { problems, file } = readCompose(text);
   const service = file.services?.graphiti ?? {};
@@ -320,14 +303,11 @@ function providerFaults(text) {
   if ([service.command, service.entrypoint].flatMap(wordsOf).some((word) => VARIABLE.test(word))) {
     faults.push("a variable in the command");
   }
-  // An env file carries keys, mounted as well as read; a variable can name one
-  // as the source. The place of a fixed source matters only where it can cover our
-  // configuration.
+  // An env file carries keys, mounted as well as read, and a variable can name one,
+  // or the place of our configuration. The files here need none in a mount.
   for (const volume of service.volumes ?? []) {
-    const { source = "", target = "" } = mountOf(volume);
-    if (canCoverConfiguration(target)) faults.push("a variable that can cover the configuration");
-    if (VARIABLE.test(source)) faults.push("a variable as the source of a mount");
-    if (ENV_FILE.test(path.basename(source))) faults.push("a mount of an env file");
+    if (wordsOf(volume).some((word) => VARIABLE.test(word))) faults.push("a variable in a mount");
+    if (ENV_FILE.test(path.basename(mountOf(volume).source ?? ""))) faults.push("a mount of an env file");
   }
   // A config or secret is a file in the container too.
   for (const kind of ["configs", "secrets"]) {
@@ -346,8 +326,8 @@ function providerFaults(text) {
   return faults;
 }
 
-/** What the container gets under the generated names from these file texts when
- *  compose holds `variables`. `:?` refuses a variable that is not set. Another
+/** What these file texts give the container under the generated names when compose
+ *  holds `variables`, worked out here: no compose runs. `:?` refuses a variable that is not set. Another
  *  provider setting may stand in a file; `providerFaults` refuses it a variable. */
 function containerSettings(texts, variables = {}) {
   const fill = (text) =>
@@ -1062,19 +1042,20 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     expect(graphiti(composeText("docker-compose.yml")).settings).toMatchObject(KEYLESS);
   });
 
-  it.each(Object.entries(BUILT))("takes no provider setting from a shell or a `.env` file on an ordinary start (`%s`)", (_, [start]) => {
+  it.each(Object.entries(BUILT))("takes no generated setting from a shell or a `.env` file on an ordinary start (`%s`)", (_, [start]) => {
     // The file list of the command, without the generator's file. `CINATRA_KG_…`
-    // included: a value kept in `.env` gives the indexer nothing.
+    // included: a value kept in `.env` changes none of these settings.
     const words = indexerStartCommand(start);
     const files = words.flatMap((word, i) => (word === "-f" ? [words[i + 1]] : []));
     const texts = files.filter((file) => file !== GENERATOR_FILE).map(composeText);
     expect(containerSettings(texts, strayValues())).toEqual(KEYLESS);
   });
 
-  // Each file for itself, before any merge: a variable of ANY name would be a
-  // road for a key, and its default could pass for the keyless value.
+  // Each file for itself, before any merge: a variable of ANY name in a provider
+  // setting would be a road for a key, and its default could pass for the keyless
+  // value.
   it.each(readdirSync(CHECKOUT_ROOT).filter((name) => COMPOSE_FILE.test(name)))(
-    "lets no variable into the indexer through %s",
+    "gives the indexer's provider settings, command and mounts no variable in %s",
     (file) => {
       expect(providerFaults(composeText(file))).toEqual([]);
     },
@@ -1111,27 +1092,6 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     const text = service("    environment:", `      ${name}: ${value}`);
     expect.soft(providerFaults(text)).toEqual([`${name} reads a variable`]);
     expect.soft(graphiti(text).settings).toEqual({ [name]: value });
-  });
-
-  it.each([
-    ["short", ["      - ./a.yaml:${PLACE:-/x}/a.yaml:ro"]],
-    ["long", ["      - type: bind", "        source: ./a.yaml", "        target: ${PLACE:-/x}", "        read_only: true"]],
-    ["no default, another name", ["      - ./a.yaml:${PLACE}/a.yaml:ro"]],
-  ])("allows a variable place for a fixed file (%s)", (_, volume) => {
-    expect(providerFaults(service("    volumes:", ...volume))).toEqual([]);
-  });
-
-  it.each([
-    "./a.yaml:${PLACE:-/app/mcp/config/cinatra.yaml}:ro",
-    "./a.yaml:${PLACE-/app/mcp/config}/cinatra.yaml",
-    "./a.yaml:/app/mcp/config/cinatra.yaml${END:-}",
-    "./a.yaml:${PLACE}",
-    "./a.yaml:$PLACE/cinatra.yaml",
-    "./a.yaml:${PLACE:-${OTHER}}",
-  ])("finds a variable that can cover the configuration (%s)", (volume) => {
-    expect(providerFaults(service("    volumes:", `      - ${volume}`))).toEqual([
-      "a variable that can cover the configuration",
-    ]);
   });
 
   it("allows a semaphore limit from the environment", () => {
@@ -1178,9 +1138,8 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     ["include", "include:\n  - other.yml"],
     ["a mount of the old key file", service("    volumes:", "      - ./docker/graphiti/.graphiti.env:/x")],
     ["a mount of the project's env file", service("    volumes:", "      - ./.env.local:/app/mcp/.env")],
-    ["a variable as a mount", service("    volumes:", "      - ${OTHER_MOUNT}")],
     ["a variable as the source of a mount", service("    volumes:", "      - ${OTHER_PATH:-./a}:/x:ro")],
-    ["a variable in the source of a mount", service("    volumes:", "      - ./${OTHER_FILE}:/x")],
+    ["a variable as the target of a mount", service("    volumes:", "      - ./a.yaml:${PLACE:-/x}:ro")],
     ["a tag of compose", service("    environment: !reset []")],
   ])("finds %s", (_, text) => {
     expect(providerFaults(text)).not.toEqual([]);
@@ -1205,6 +1164,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     ["a command word with a variable", service("    command:", "      - run", "      - ${OTHER_KEY}")],
     ["a long mount of an env file", service("    volumes:", "      - type: bind", "        source: ./.env", "        target: /x")],
     ["a long mount with a variable source", service("    volumes:", "      - type: bind", "        source: ${OTHER_PATH}", "        target: /x")],
+    ["a long mount with a variable target", service("    volumes:", "      - type: bind", "        source: ./a.yaml", "        target: ${PLACE:-/x}")],
   ])("finds %s as well", (_, text) => {
     expect(providerFaults(text)).not.toEqual([]);
   });
@@ -1219,7 +1179,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     expect(providerFaults(text)).toEqual([]);
   });
 
-  it("does not fail on what gives the indexer nothing from outside", () => {
+  it("does not fail on a variable outside the provider settings, or on a written dollar", () => {
     const text = service(
       "    restart: unless-stopped",
       "    environment:",
@@ -1233,7 +1193,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   it("reads the generator's names, all of them and no others, in the generator's file", async () => {
     // Imported here, so that this test names what is missing in an older generator.
     const { composeOverrideText } = await import("../gen-graphiti-env.mjs");
-    expect(graphiti(composeOverrideText()).settings).toEqual(
+    expect(graphiti(composeOverrideText()).environment).toEqual(
       Object.fromEntries(
         GRAPHITI_GENERATED_NAMES.map((name) => [
           name,
@@ -1247,7 +1207,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     ["no key", null, undefined],
     ["openai", FAKE_KEY, "openai"],
     ["anthropic", FAKE_ANTHROPIC_KEY, "anthropic"],
-  ])("gives the container what the generator set, over `.env` (%s)", (_, key, provider) => {
+  ])("puts what the generator set before a value in `.env` (%s)", (_, key, provider) => {
     const { env } = buildGraphitiEnv(key, provider);
     // Compose takes its process environment before the `.env` file.
     const variables = { ...strayValues(), ...composeChildEnv(env, {}) };
@@ -1257,7 +1217,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     });
   });
 
-  it.each(Object.entries(BUILT))("`%s` starts exactly its command", async (script, [start, command]) => {
+  it.each(Object.entries(BUILT))("`%s` asks for exactly its command", async (script, [start, command]) => {
     const { scripts } = JSON.parse(composeText("package.json"));
     expect(scripts[script]).toBe(
       `node --conditions=react-server --env-file-if-exists=.env.local --import tsx scripts/gen-graphiti-env.mjs --start ${start}`,
@@ -1267,7 +1227,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     expect(received()).toEqual({ ...KEYLESS, ...buildGraphitiEnv(FAKE_KEY).env });
   });
 
-  it("writes that file to the standard input of the compose command, without a value", async () => {
+  it("writes that file to the standard input of the compose command, without the key", async () => {
     // A stand-in `docker` that keeps what it reads.
     const docker = path.join(sweepDir, "docker");
     const seen = path.join(sweepDir, "stdin.txt");
@@ -1319,8 +1279,8 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   });
 
   // Reads the compose files of this repository as they stand: those of each command
-  // of the generator, which the whole-stack bring-ups use too. No variable is filled
-  // in; `providerFaults` refuses one that can cover the configuration.
+  // of the generator, which the whole-stack bring-ups use too. No mount of the
+  // service has a variable (`providerFaults`), so a target is what is written.
   it.each(Object.entries(BUILT))("mounts the configuration the server is told to read (`%s`)", (_, [start]) => {
     const files = indexerStartCommand(start).flatMap((word, i, words) => (words[i - 1] === "-f" ? [word] : []));
     const texts = files.map((file) => (file === GENERATOR_FILE ? composeOverrideText() : composeText(file)));
@@ -1329,8 +1289,8 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     // The server takes the last `--config`; words after its path are its own.
     const at = words.lastIndexOf("--config");
     expect(at).toBeGreaterThan(-1);
-    // Neither the image nor the service has an entrypoint, so this command replaces all of its CMD: the
-    // program and its start have to be written out here as well.
+    // Neither the image nor the service has an entrypoint, so this command replaces
+    // all of its CMD: the program and its start have to be written out here as well.
     const dockerfile = composeText("docker/graphiti/Dockerfile");
     expect(dockerfile).not.toMatch(/^ENTRYPOINT\b/m);
     for (const text of texts) expect(readCompose(text).file.services?.graphiti ?? {}).not.toHaveProperty("entrypoint");
@@ -1338,7 +1298,6 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     expect(words.slice(0, at)).toEqual(JSON.parse(imageCommand));
     expect(words.filter((word) => typeof word === "string" && word.startsWith("--config="))).toEqual([]);
     const target = words[at + 1];
-    expect(target).toBe(CONFIGURATION);
     expect(mounts[target]).toEqual({ source: "./docker/graphiti/config.yaml", target, readOnly: true });
     expect(environment).not.toHaveProperty("CONFIG_PATH");
   });
