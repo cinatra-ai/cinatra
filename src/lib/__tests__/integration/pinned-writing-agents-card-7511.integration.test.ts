@@ -23,6 +23,11 @@
  * An agent that does not pass yet stands in `scripts/audit/pinned-writing-agents-card.known-gaps.json` with the
  * failure it is known for and the open issue. That list only shrinks, also against the base branch.
  *
+ * A flow's template is filled for its `tojson` filters and the backtick `replace` after them; any other filter fails
+ * the test. A filed item is read
+ * where its content is one `{{ name | tojson }}`; another filing form leaves an ordinary item in its place. A writing
+ * call outside every publishing step is judged by the publishing-step checks, not here.
+ *
  * A publishing step has to list a tool that acts outward. A listed tool that states nothing about acting outward is
  * not taken for a write: it is a failure of its own that names the tool.
  *
@@ -93,6 +98,15 @@ vi.mock("@/lib/connector-mcp-registration.server", async (original) => {
 
 type Handler = (input: unknown, extra: object) => Promise<{ isError?: boolean; content: unknown }>;
 let tools: Record<string, { handler: Handler }>;
+let served: Map<string, { inputSchema?: unknown }>;
+
+/** What a passthrough step's tool is handed: the product passes the built arguments through the tool's input schema. */
+async function asParsed(schema: unknown, value: unknown): Promise<unknown> {
+  const standard = (schema as { "~standard"?: { validate?: (v: unknown) => unknown } } | undefined)?.["~standard"];
+  if (typeof standard?.validate !== "function") return value;
+  const answer = (await standard.validate(value)) as { issues?: unknown; value?: unknown };
+  return answer.issues ? value : answer.value;
+}
 let runtime: Awaited<ReturnType<typeof import("../../../../packages/mcp-server/src/runtime-server").createMcpRuntimeServer>>;
 
 /** What discovery takes from one served registration: whether it writes outside, and whether the run here serves it.
@@ -180,6 +194,7 @@ async function register(repo: string, absent: string[], recorded: Set<string>) {
     },
   });
   tools = (runtime as unknown as { _registeredTools: typeof tools })._registeredTools;
+  served = handlers as unknown as typeof served;
   vi.spyOn(host, "buildHostSelfPrimitiveHandlers").mockResolvedValue(handlers);
 }
 
@@ -427,7 +442,11 @@ function made(flow: Flow, ref: string, output: string, words: string): unknown {
   if (part.template !== undefined) {
     const values = handed(flow, ref, words);
     const text = part.template.replace(/\{#[\s\S]*?#\}/g, "")
-      .replace(/\{\{\s*(\w+)\s*\|\s*tojson[^}]*\}\}/g, (_, name: string) => JSON.stringify(values[name] ?? ""));
+      .replace(/\{\{\s*(\w+)((?:\s*\|\s*(?:tojson|replace\('`', '\\\\u0060'\)))+)\s*\}\}/g,
+        (_, name: string, filters: string) =>
+          // Each filter takes what the one before it made, as the flow runs them.
+          filters.match(/tojson|replace/g)!.reduce<unknown>((written, filter) => filter === "tojson"
+            ? JSON.stringify(written) : String(written).replaceAll("`", "\\u0060"), values[name] ?? "") as string);
     if (/\{[{%]/.test(text)) throw new Error(`${ref} holds a template this test cannot fill`);
     return text;
   }
@@ -461,19 +480,26 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId" | "kind">, words: strin
       filing = source ? flow.$referenced_components[source]?.data : undefined;
     }
     if (filing?.tool !== "artifact_materialize") continue;
-    const member = /\{\{\s*(\w+)\s*\|\s*tojson/.exec(filing.input?.content ?? "")?.[1];
+    const written = (filing.input?.content ?? "").replace(/\{#[\s\S]*?#\}/g, "").trim();
+    const member = /^\{\{\s*(\w+)\s*\|\s*tojson\s*\}\}$/.exec(written)?.[1];
+    // Another form, or one field of each member, is not read: the step gets an ordinary item.
+    if (!member || filing.input?.memberContentField) continue;
     const given = handed(flow, source!, words);
     // A list of pages files its first member; one page as an object files itself under the step's title.
-    const content = given[member ?? ""] as { title: string; content: string }[] | object | undefined;
+    const content = given[member] as { title: string; content: string }[] | object | undefined;
     const first = Array.isArray(content) ? content[0]
       : content && { title: String(given.pageTitle), content: JSON.stringify(content) };
     if (!first) throw new Error(`${t.nodeId}: the flow's check step files nothing for the sample words`);
     const page: Page = { title: first.title, content: first.content,
       objectType: filing.input!.objectTypeId!, declaredMime: filing.input!.declaredMime! };
     const values: Values = {};
-    for (const edge of into) {
+    // A check program's values, and every other value the flow hands to an input that no row shows: the product holds
+    // the latter against what the shown page says. Where two roads feed one input, the check program's wins.
+    const rowed = new Set((t.rows[t.nodeId] ?? []).map(r => r.input));
+    const checked = (from: string) => Number(!!flow.$referenced_components[from]?.output_values);
+    for (const edge of [...into].sort((a, b) => checked(a.source_node.$component_ref) - checked(b.source_node.$component_ref))) {
       const from = edge.source_node.$component_ref;
-      if (flow.$referenced_components[from]?.output_values) {
+      if (checked(from) || !rowed.has(edge.destination_input)) {
         values[edge.destination_input] = made(flow, from, edge.source_output, words);
       }
     }
@@ -556,7 +582,8 @@ async function exercise(t: Trial, allow: boolean) {
     const words = sent?.page.content ?? `Reviewed words 1 of ${runId}`;
     const data = typeof t.step.data === "string" ? JSON.parse(t.step.data) : t.step.data;
     expect(arrived).toEqual([
-      t.kind === "model" ? arriving(args, values, configs.get(t.tool), words) : render(data?.input ?? {}, values, true),
+      t.kind === "model" ? arriving(args, values, configs.get(t.tool), words)
+        : await asParsed(served.get(t.tool)?.inputSchema, render(data?.input ?? {}, values, true)),
     ]);
     // Once: the released decision is used up, so the same call again delivers nothing.
     const again = await call();
@@ -592,6 +619,45 @@ it("expects a whole-JSON argument as the product writes it, and a text argument 
     .toEqual({ body: '{"to":"a@example.test","count":2}', note: " to  a@example.test " });
   expect(render(written, values))
     .toEqual({ body: '{\n  "to": "a@example.test",\n  "count": 2\n}', note: " to  a@example.test " });
+});
+
+it("expects what the tool's input schema makes of a passthrough step's arguments", async () => {
+  const { z } = await import("zod");
+  const schema = z.object({ to: z.string().trim(), notify: z.boolean().default(false) });
+  expect(await asParsed(schema, { to: " a ", extra: 1 })).toEqual({ to: "a", notify: false });
+  expect(await asParsed(undefined, { to: " a " })).toEqual({ to: " a " });
+});
+
+/** A made-up step that files a page in the given form and hands a read's answer on to an input no row shows. */
+function madeUpFiling(input: Record<string, string>) {
+  const edge = (from: string, output: string, to: string, port: string) =>
+    ({ source_node: { $component_ref: from }, source_output: output, destination_node: { $component_ref: to }, destination_input: port });
+  const flow = { $referenced_components: {
+    read: { data: { tool: "note_read" }, outputs: [{ title: "binding", type: "object", json_schema: { properties: { id: {} } } }] },
+    form: { template: '{"title": {{ words | tojson | tojson }}}' },
+    file: { data: { tool: "artifact_materialize", input: { objectTypeId: "note", declaredMime: "text/plain", ...input } } },
+  }, data_flow_connections: [
+    edge("file", "items", "publish", "items"), edge("read", "binding", "publish", "binding"),
+    edge("form", "output", "file", "page"),
+  ] };
+  const rows = { publish: [{ kind: "artifacts", input: "items" }] } as unknown as PublishRowsMap;
+  return { flow, rows, nodeId: "publish", kind: "passthrough" as const };
+}
+
+it("hands an input without a row what the flow feeds it, and reads only a filing form it knows", () => {
+  const known = madeUpFiling({ content: "{# hint #}{{ page | tojson }}" });
+  expect(filed(known, "w")?.values).toEqual({ binding: { id: "w" } });
+  expect(filed(madeUpFiling({ content: "{{ page }}" }), "w")).toBeUndefined();
+  expect(filed(madeUpFiling({ content: "{{ page.members | tojson }}" }), "w")).toBeUndefined();
+  expect(filed(madeUpFiling({ content: "{{ page | tojson }}", memberContentField: "body" }), "w")).toBeUndefined();
+});
+
+it("fills a template's filters in their order, and no other filter", () => {
+  const filled = (template: string) => made({ $referenced_components: { a: { template,
+    inputs: [{ title: "x", default: "a`b" }] } } }, "a", "output", "w");
+  expect(filled("{{ x | tojson | tojson }}")).toBe(JSON.stringify(JSON.stringify("a`b")));
+  expect(filled("{{ x | tojson | replace('`', '\\\\u0060') }}")).toBe('"a\\u0060b"');
+  expect(() => filled("{{ x | tojson | upper }}")).toThrow("holds a template this test cannot fill");
 });
 
 it("gives each row of a publishing step its own item and value", () => {
