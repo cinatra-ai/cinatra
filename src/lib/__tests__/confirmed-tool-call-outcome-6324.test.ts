@@ -3,7 +3,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 // cinatra#6324 — how the end of a confirmed tool call is told: "not executed" until the line that starts the tool's
 // handler, "outcome unknown" from there on. Real here: the executor, the in-process primitive call, the pinned
 // dispatch and the extension registry. Stood in: the host's primitive map, the boundary's and the chat admission's
-// answers, the role store and the pending row. An extension's tool has two functions: the one the map captured and the
+// answers, the role store, the pending row and the audit log. An extension's tool has two functions: the one the map captured and the
 // one its registration carries, so that a case sees which one ran.
 
 const hoisted = vi.hoisted(() => ({
@@ -11,6 +11,8 @@ const hoisted = vi.hoisted(() => ({
   refused: false,
   end: (async () => ({ structuredContent: { ok: true } })) as () => Promise<unknown>,
   tools: new Map<string, unknown>(),
+  // The pending row the store reads for a case that goes through the chat's surface.
+  row: null as null | Record<string, unknown>,
 }));
 
 vi.mock("@/lib/mcp-server", () => ({ buildHostSelfPrimitiveHandlers: async () => new Map(hoisted.tools) }));
@@ -26,10 +28,21 @@ vi.mock("@cinatra-ai/mcp-server/delegated-chat-admission", async (importOriginal
   evaluateDelegatedChatAdmission: () => ({ allowed: true }),
 }));
 vi.mock("@/lib/delegated-chat-admission-store", () => ({ loadDelegatedChatAdmissionSnapshot: async () => ({}) }));
+vi.mock("@/lib/connector-instance-pending-call-store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readPendingCall: async () => hoisted.row,
+  consumePendingCall: async () => hoisted.row,
+  recordOutcome: async (_id: string, end: object) => ({ record: { ...hoisted.row, ...end }, lateUpgrade: false }),
+}));
+vi.mock("@/lib/authz/audit", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  logAuditEvent: async () => {},
+}));
 vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: async () => "member" }));
 
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { callHostPrimitive, readCallerBoundToolPlan, __resetHostSelfPrimitiveHandlers } from "@/lib/extension-self-mcp";
+import * as registry from "@/lib/extension-mcp-registry";
 import { _resetExtensionMcpForTests, listExtensionMcpTools, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
 import {
   computeOutwardTargetFingerprint,
@@ -37,6 +50,8 @@ import {
   type ConnectorInstancePendingCallRecord,
 } from "@/lib/connector-instance-pending-call-store";
 import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { decidePendingToolCallFor } from "@/lib/chat/pending-tool-call-surface";
+import { issuePendingCallDecisionToken } from "@/lib/connector-instance-pending-call-decision-token";
 
 const OWN = "records_publish";
 const HOST = "host_publish";
@@ -54,25 +69,32 @@ function register(name: string, target: Record<string, unknown>, captured: () =>
   });
 }
 
-async function confirm(
-  name: string,
-  surface: "session" | "chat" = "session",
-  over: Partial<PendingCallExecutorDeps> = {},
-) {
+const SESSION = { userId: "u1", orgId: "org1", sessionId: "s1" };
+const ACTOR = { principalType: "HumanUser", principalId: "u1", platformRole: "member" } as never;
+
+function pendingRow(name: string, surface: "session" | "chat") {
   const owner = (hoisted.tools.get(name) as { planned: { dispatchTarget: Record<string, string> } }).planned.dispatchTarget;
   const { kind, packageName, version } = owner as { kind: "host"; packageName: string; version: string };
-  const row = {
+  return {
     id: "cipc_o1", callKind: "tool", connectorKey: packageName, instanceId: `tool:${version}`, serverId: `tool:${kind}`,
     toolName: name, args: { id: "r1" }, argsPreview: "{…}",
     toolFingerprint: computeOutwardToolFingerprint({ name, declaredOutward: { subject: null } }),
     targetFingerprint: computeOutwardTargetFingerprint({ kind, packageName, version, name }), surface, userId: "u1",
     orgId: "org1", context: null, status: "pending", failureCode: null,
   } as unknown as ConnectorInstancePendingCallRecord;
+}
+
+async function confirm(
+  name: string,
+  surface: "session" | "chat" = "session",
+  over: Partial<PendingCallExecutorDeps> = {},
+) {
+  const row = pendingRow(name, surface);
   return decidePendingCall(
     {
       pendingCallId: row.id, action: "confirm", token: "t",
-      session: { userId: "u1", orgId: "org1", sessionId: "s1" },
-      actor: { principalType: "HumanUser", principalId: "u1", platformRole: "member" } as never,
+      session: SESSION,
+      actor: ACTOR,
     },
     {
       verifyToken: (() => ({ pendingCallId: row.id, userId: "u1", orgId: "org1", sessionId: "s1", act: "confirm", jti: "j" })) as never,
@@ -180,6 +202,33 @@ describe.each(["session", "chat"] as const)("a confirmed %s call of an extension
   );
 });
 
+it("runs a confirmed call through the chat's surface, which hands the executor its door (cinatra#6324)", async () => {
+  vi.stubEnv("BETTER_AUTH_SECRET", "made-up-secret");
+  const row = pendingRow(OWN, "chat");
+  hoisted.row = row as unknown as Record<string, unknown>;
+  const token = issuePendingCallDecisionToken({ pendingCallId: row.id, ...SESSION, act: "confirm" });
+  const end = await decidePendingToolCallFor({
+    pendingCallId: row.id, action: "confirm", token, principal: SESSION, actor: ACTOR,
+  });
+  vi.unstubAllEnvs();
+  expect(end).toMatchObject({ status: "executed" });
+  expect(hoisted.ran).toEqual(["registration"]);
+});
+
+it.each(["session", "chat"] as const)(
+  "tells a confirmed %s call as not executed when its registration is torn down at the last read (cinatra#6324)",
+  async (surface) => {
+    const installed = [...listExtensionMcpTools()];
+    let reads = 0;
+    // Listed when the dispatch is chosen, gone when the handler would start.
+    const listed = vi.spyOn(registry, "listExtensionMcpTools").mockImplementation(() => (reads++ === 0 ? installed : []));
+    const end = await confirm(OWN, surface);
+    listed.mockRestore();
+    expect(end).toMatchObject({ status: "failed", failureCode: "error" });
+    expect(hoisted.ran).toEqual([]);
+  },
+);
+
 it("leaves a call that nobody confirmed on the captured function (cinatra#6324)", async () => {
   await expect(callHostPrimitive(OWN, {})).resolves.toEqual({ ok: true });
   expect(hoisted.ran).toEqual(["captured"]);
@@ -205,6 +254,18 @@ describe("a confirmed call of a tool of the host (cinatra#6324)", () => {
   });
 
   it("is told as outcome unknown when its end cannot be written", async () => {
+    const written: unknown[] = [];
+    const recordOutcome = vi.fn<NonNullable<PendingCallExecutorDeps["recordOutcome"]>>(async (_id, end) => {
+      written.push(end);
+      return { record: { status: end.status, failureCode: end.failureCode ?? null } as never, lateUpgrade: false };
+    });
+    recordOutcome.mockRejectedValueOnce(new Error("database down"));
+    expect(await confirm(HOST, "session", { recordOutcome })).toMatchObject({ failureCode: "outcome_unknown" });
+    expect(written).toEqual([expect.objectContaining({ status: "failed", failureCode: "outcome_unknown" })]);
+  });
+
+  it("is told as outcome unknown when the tool throws and its end cannot be written at first", async () => {
+    hoisted.end = throws;
     const written: unknown[] = [];
     const recordOutcome = vi.fn<NonNullable<PendingCallExecutorDeps["recordOutcome"]>>(async (_id, end) => {
       written.push(end);

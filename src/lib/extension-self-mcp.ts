@@ -275,7 +275,9 @@ export async function callHostPrimitive(
     const confirmed = outwardHoldReleaseAwaits(primitiveName);
     // What serves the call when that line is reached: the planned target, or the one a dispatch below is pinned to.
     let runs = captured.planned.dispatchTarget;
-    const starts = () => markOutwardHoldReleaseStarted(primitiveName, runs);
+    const starts = (stillRegistered = true) => {
+      if (stillRegistered) markOutwardHoldReleaseStarted(primitiveName, runs);
+    };
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.

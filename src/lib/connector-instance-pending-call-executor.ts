@@ -702,9 +702,9 @@ async function executeConfirmedToolCall(
 
   try {
     const current = await readToolIdentity(frame);
-    if (!current) return failTerminal("tool_not_found", true);
+    if (!current) return await failTerminal("tool_not_found", true);
     if (computeOutwardTargetFingerprint(current.owner) !== row.targetFingerprint) {
-      return failTerminal("target_changed", true);
+      return await failTerminal("target_changed", true);
     }
     if (
       current.declaredOutward === null ||
@@ -712,7 +712,7 @@ async function executeConfirmedToolCall(
       computeOutwardToolFingerprint({ name: row.toolName, declaredOutward: current.declaredOutward }) !==
         row.toolFingerprint
     ) {
-      return failTerminal("tool_changed", true);
+      return await failTerminal("tool_changed", true);
     }
 
     // What was checked above is what may run; the dispatch refuses anything else (cinatra#6324).
@@ -745,14 +745,14 @@ async function executeConfirmedToolCall(
       });
       return interrupted;
     }
-    if (!raced.ok) return failTerminal(failureCode(), false);
+    if (!raced.ok) return await failTerminal(failureCode(), false);
     const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
     if (recorded) return decidedFromRow(recorded, false);
     const now = await d.readRow(row.id, d.storeDeps);
     return now ? decidedFromRow(now, true) : { outcome: "refused" };
   } catch {
     // A write that fails past the time limit can leave a call that still goes on and may still start.
-    return failTerminal(timedOut ? OUTCOME_UNKNOWN : failureCode(), false);
+    return await failTerminal(timedOut ? OUTCOME_UNKNOWN : failureCode(), false);
   }
 }
 
