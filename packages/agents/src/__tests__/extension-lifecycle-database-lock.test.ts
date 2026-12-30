@@ -23,7 +23,12 @@ async function change() {
   return { error, ran: run.mock.calls.length };
 }
 
-beforeEach(() => { db.calls = []; db.granted = true; });
+beforeEach(() => {
+  db.calls = []; db.granted = true;
+  // Each test gets its own queues: one that fails does not hold the lock of the next.
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("@cinatra-ai/agents:extension-lifecycle-lock/v1")];
+  vi.resetModules();
+});
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it("pins one transaction and uses only local settings before acquisition", async () => {
@@ -295,39 +300,104 @@ it.each([
   ]);
 });
 
-it.each([
-  { left: "the outer call", fromNested: false },
-  { left: "a nested call that nobody waits for", fromNested: true },
-])("work that $left left behind waits until the last call of the turn has ended", async ({ fromNested }) => {
-  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
-  const goOn = Promise.withResolvers<void>();
-  const late = Promise.withResolvers<void>();
-  const leaveTimer = () => {
-    setTimeout(() => {
-      db.calls.push("timer fires");
-      void withGlobalExtensionLifecycleLock(async () => { db.calls.push("late change"); }).then(late.resolve, late.reject);
-    }, 20);
+const schedules = {
+  timer: (work: () => void) => { setTimeout(work, 20); },
+  microtask: (work: () => void) => { queueMicrotask(work); },
+  "promise reaction": (work: () => void) => { void Promise.resolve().then(work); },
+  "next tick": (work: () => void) => { process.nextTick(work); },
+};
+const callers = ["the outer call", "a nested call", "a package call", "a package call inside one of the same package"] as const;
+
+it.each(callers.flatMap((left) => (Object.keys(schedules) as (keyof typeof schedules)[]).map((how) => ({ left, how }))))(
+  "work that $left left behind as a $how waits until the last call of the turn has ended",
+  async ({ left, how }) => {
+    const { withGlobalExtensionLifecycleLock, withInstallLock } = await import("../materialize-agent-package");
+    const goOn = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    const leave = async () => {
+      schedules[how](() => {
+        db.calls.push("left work runs");
+        void withGlobalExtensionLifecycleLock(async () => { db.calls.push("late change"); }).then(late.resolve, late.reject);
+      });
+    };
+    const operation = withGlobalExtensionLifecycleLock(async () => {
+      void withGlobalExtensionLifecycleLock(async () => {
+        db.calls.push("child starts");
+        await goOn.promise;
+        // The child's own handle is open, although the outer call has ended.
+        await withGlobalExtensionLifecycleLock(async () => { db.calls.push("grandchild"); });
+        db.calls.push("child ends");
+      });
+      if (left === "a nested call") void withGlobalExtensionLifecycleLock(leave);
+      else if (left === "a package call") void withInstallLock("@a/one", leave);
+      else if (left !== "the outer call") void withInstallLock("@a/one", () => withInstallLock("@a/one", leave));
+      // Not awaited: the outer call ends in the step that leaves the work behind.
+      else void leave();
+    });
+    await vi.waitFor(() => expect(db.calls).toContain("left work runs"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(db.calls).not.toContain("late change");
+    goOn.resolve();
+    await operation;
+    await late.promise;
+    expect(db.calls.filter((call) => /^child ends$|^grandchild$|^late/.test(call))).toEqual(["grandchild", "child ends", "late change"]);
+    // Two turns: the late change asked the database for one of its own.
+    expect(db.calls.filter((call) => call.startsWith("BEGIN"))).toHaveLength(2);
+  },
+);
+
+/** Two changes of one package that nobody orders; says how many ran at the same time. */
+async function overlapOfTwo(change: (work: () => Promise<void>) => Promise<unknown>) {
+  let [running, most] = [0, 0];
+  const work = async () => {
+    most = Math.max(most, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    running -= 1;
   };
-  const operation = withGlobalExtensionLifecycleLock(async () => {
-    if (fromNested) void withGlobalExtensionLifecycleLock(async () => { leaveTimer(); });
-    else leaveTimer();
-    void withGlobalExtensionLifecycleLock(async () => {
-      db.calls.push("child starts");
-      await goOn.promise;
-      // The child's own handle is open, although the outer call has ended.
-      await withGlobalExtensionLifecycleLock(async () => { db.calls.push("grandchild"); });
-      db.calls.push("child ends");
+  await Promise.all([change(work), change(work)]);
+  return most;
+}
+
+it("a new turn holds no package, also when a package call left the work that asks for it", async () => {
+  const { withGlobalExtensionLifecycleLock, withInstallLock } = await import("../materialize-agent-package");
+  const most = Promise.withResolvers<number>();
+  await withInstallLock("@a/one", async () => {
+    setTimeout(() => {
+      withGlobalExtensionLifecycleLock(() => overlapOfTwo((work) => withInstallLock("@a/one", work))).then(most.resolve, most.reject);
+    }, 5);
+  });
+  expect(await most.promise).toBe(1);
+});
+
+it("a package stays held until a call made inside, which nobody waits for, has ended", async () => {
+  const { withGlobalExtensionLifecycleLock, withInstallLock } = await import("../materialize-agent-package");
+  const most = await withGlobalExtensionLifecycleLock(() => {
+    let first = true;
+    return overlapOfTwo(async (work) => {
+      if (!first) return withInstallLock("@a/one", work);
+      first = false;
+      let inner: Promise<void> | undefined;
+      await withInstallLock("@a/one", async () => {
+        inner = withInstallLock("@a/two", () => withInstallLock("@a/one", work));
+      });
+      await inner;
     });
   });
-  await vi.waitFor(() => expect(db.calls).toContain("timer fires"));
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  expect(db.calls).not.toContain("late change");
-  goOn.resolve();
-  await operation;
-  await late.promise;
-  expect(db.calls.filter((call) => /timer|late|child/.test(call))).toEqual([
-    "child starts", "timer fires", "grandchild", "child ends", "late change",
-  ]);
-  // Two turns: the late change asked the database for one of its own.
-  expect(db.calls.filter((call) => call === "BEGIN" || call.startsWith("BEGIN"))).toHaveLength(2);
+  expect(most).toBe(1);
+});
+
+it("a call made before its caller throws at once still shares the caller's turn", async () => {
+  const { withGlobalExtensionLifecycleLock, withInstallLock } = await import("../materialize-agent-package");
+  const refused = new Error("refused at once");
+  let inner: Promise<void> | undefined;
+  await withGlobalExtensionLifecycleLock(async () => {
+    const error = await withInstallLock("@a/one", () => {
+      inner = withInstallLock("@a/two", async () => { db.calls.push("inner change"); });
+      throw refused;
+    }).catch((err: unknown) => err);
+    expect(error).toBe(refused);
+    await inner;
+  });
+  expect(db.calls).toContain("inner change");
+  expect(db.calls.filter((call) => call.startsWith("BEGIN"))).toHaveLength(1);
 });

@@ -45,9 +45,9 @@ import { moveDirExdevSafe } from "./exdev-safe-move";
 // flow while install-from-package's nested acquire is a no-op.
 // ---------------------------------------------------------------------------
 
-/** One turn, which ends when no call in it is open any more. */
+/** One turn, for all extensions or for one package. It ends when no call in it is open any more. */
 type LifecycleTurn = { openCalls: number; ended: PromiseWithResolvers<void> };
-/** One call of the global lock. It is open exactly as long as its own function runs. */
+/** One call of a lock. It is open exactly as long as its own function runs. */
 type LifecycleCall = { open: boolean; turn: LifecycleTurn };
 
 // Next.js compilations share the queues and their re-entry context.
@@ -98,8 +98,9 @@ async function _withInstallLockInner<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   const currentlyHeld = locks.heldLocks.getStore();
-  if (currentlyHeld && currentlyHeld.has(packageName)) {
-    return fn();
+  if (currentlyHeld?.has(packageName)) {
+    const caller = locks.globalHeld.getStore();
+    return caller ? runInTurn(caller.turn, fn) : fn();
   }
   let resolveOurDone!: () => void;
   const ourDone = new Promise<void>((res) => {
@@ -115,7 +116,7 @@ async function _withInstallLockInner<T>(
   );
   newHeld.add(packageName);
   try {
-    return await locks.heldLocks.run(newHeld, fn);
+    return await runWholeTurn(newHeld, fn);
   } finally {
     resolveOurDone();
     if (locks.installLocks.get(packageName) === ourDone) {
@@ -145,13 +146,31 @@ const inBootPhase = () =>
 async function runInTurn<T>(turn: LifecycleTurn, fn: () => Promise<T>): Promise<T> {
   const call: LifecycleCall = { open: true, turn };
   turn.openCalls += 1;
+  let work: Promise<T>;
   try {
-    return await locks.globalHeld.run(call, fn);
+    work = locks.globalHeld.run(call, fn);
+  } catch (error) {
+    // Thrown before the first await: it ends the call one step later, like any other error.
+    work = Promise.reject(error);
+  }
+  try {
+    return await work;
   } finally {
     // In one step, so that no call can join a turn that has ended.
     call.open = false;
     turn.openCalls -= 1;
     if (turn.openCalls === 0) turn.ended.resolve();
+  }
+}
+
+/** Runs `fn` as a new turn that holds `packages`, until every call made inside has ended. */
+async function runWholeTurn<T>(packages: Set<string>, fn: () => Promise<T>): Promise<T> {
+  const turn: LifecycleTurn = { openCalls: 0, ended: Promise.withResolvers<void>() };
+  try {
+    return await locks.heldLocks.run(packages, () => runInTurn(turn, fn));
+  } finally {
+    // A call made inside can still run, when nobody waited for it. Each reports its own error.
+    await turn.ended.promise;
   }
 }
 
@@ -163,7 +182,12 @@ export async function withGlobalExtensionLifecycleLock<T>(
   // call left behind, for example a timer, waits for a turn of its own, also while
   // another call of the old turn is still running.
   const caller = locks.globalHeld.getStore();
-  if (caller?.open) return runInTurn(caller.turn, fn);
+  if (caller) {
+    // A microtask that the caller left behind runs before its handle can be closed. One step
+    // later the handle is closed if the caller had ended, and still open if it had not.
+    await null;
+    if (caller.open) return runInTurn(caller.turn, fn);
+  }
   const deadline = Date.now() + waitMs;
   const timeout = Object.assign(new Error("Another installation is running. Try again in a moment."), {
     code: "EXTENSION_CHANGE_IN_PROGRESS",
@@ -175,16 +199,8 @@ export async function withGlobalExtensionLifecycleLock<T>(
   locks.globalChain = prev.then(() => done);
   try {
     await beforeDeadline(prev, deadline, timeout);
-    return await withDatabaseLock(deadline, timeout, async () => {
-      const turn: LifecycleTurn = { openCalls: 0, ended: Promise.withResolvers<void>() };
-      try {
-        return await runInTurn(turn, fn);
-      } finally {
-        // A call made inside this one can still run, when nobody waited for it. The lock is
-        // given back when all of them have ended; each reports its own error.
-        await turn.ended.promise;
-      }
-    });
+    // A new turn holds no package, also when the work that asks for it was left by one that did.
+    return await withDatabaseLock(deadline, timeout, () => runWholeTurn(new Set(), fn));
   } finally {
     release();
   }
