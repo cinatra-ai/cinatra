@@ -32,6 +32,7 @@ import {
   computeOutwardTargetFingerprint,
   computeOutwardToolFingerprint,
   parkPendingToolCall,
+  parkRunToolCall,
   pendingToolCallOwner,
   readPendingCall,
   redactArgsPreview,
@@ -135,6 +136,23 @@ describe("parkPendingToolCall", () => {
       call_kind: "tool",
     });
     expect(JSON.parse(row.args as string)).toEqual(ARGS);
+  });
+
+  // The release of a run's call compares these four fields of the registration (cinatra#6470).
+  it("binds a run's call to kind, package, version and name, also for an owner that names an install", async () => {
+    let written: readonly unknown[] = [];
+    const query = (async (text: string, values: readonly unknown[] = []) => {
+      if (text.includes("FOR SHARE")) return [{ id: "run-1" }];
+      if (text.trimStart().startsWith("INSERT")) written = values;
+      return text.includes("count(*)") ? [{ n: 0, bytes: 0 }] : [];
+    }) as unknown as PendingCallStoreQuery;
+    const visit = { orgId: "org1", runId: "run-1", generation: 0, attemptId: "a1", stepId: "s1", stepCallId: "c1" };
+    const parked = await parkRunToolCall(
+      { visit, toolName: "mail_send", args: ARGS, owner: { ...OWNER, installId: "i1", digest: "d1" }, userId: "u1" },
+      { query, transaction: async (fn) => fn(query), audit: vi.fn() },
+    );
+    expect(parked.outcome).toBe("parked");
+    expect(written).toContain(computeOutwardTargetFingerprint(OWNER));
   });
 
   it("refuses arguments over the cap before any write", async () => {

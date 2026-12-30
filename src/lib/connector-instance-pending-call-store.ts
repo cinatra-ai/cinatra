@@ -375,8 +375,9 @@ export function computeOutwardToolFingerprint(input: { name: string; declaredOut
 }
 
 /** Park-time TARGET fingerprint of a plain tool call (cinatra#6324): sha256 over
- * the canonical planned owner `{kind, packageName, version, name}`. Another
- * owner or another version of it at resume refuses `target_changed`. */
+ * the canonical planned owner `{kind, packageName, version, name}`, and the
+ * install id and digest of a verified install where the owner carries them.
+ * Another owner, version or install of it at resume refuses `target_changed`. */
 export function computeOutwardTargetFingerprint(owner: PendingToolCallOwner): string {
   const canonical = JSON.stringify(
     canonicalize({
@@ -1150,7 +1151,9 @@ export async function parkRunToolCall(
     markings: input.markings,
     declaredOutward: input.declaredOutward,
   });
-  const targetFingerprint = computeOutwardTargetFingerprint(input.owner);
+  // The four fields the release compares (cinatra#6470): a verified install is not part of a run's call.
+  const { kind, packageName, version, name } = input.owner;
+  const targetFingerprint = computeOutwardTargetFingerprint({ kind, packageName, version, name });
 
   const { transaction, query, pendingCallTable, runsTable } = resolveDeps(deps);
 
@@ -1540,10 +1543,10 @@ export async function setConfirmationPolicy(
 // A chat call of a tool whose registration declares an outward effect is held
 // in the pending-call record until the person confirms it. On the confirmation
 // the resume executor runs the PARKED arguments itself, inside
-// `runWithOutwardHoldRelease`. The boundary asks `takeOutwardHoldRelease`
-// before it decides a call of the released tool.
+// `runWithOutwardHoldRelease`. The boundary asks `takeBoundOutwardRelease`
+// before a call of the released tool runs.
 //
-// The release is BOUND TO A REGISTRATION: the owner and outward declaration the
+// A chat's release is BOUND TO A REGISTRATION: the owner and outward declaration the
 // call was parked against (the park's fingerprints) and the registration
 // generation the executor read when it checked them. The executor's identity
 // check and the run are two reads of the host's primitive map, so an activation
