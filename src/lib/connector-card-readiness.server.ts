@@ -73,8 +73,10 @@ export async function readConnectorCardReadiness(
   ctx: ConnectorReadinessContext,
   builtIn: ConnectorReadinessProbe,
 ): Promise<ConnectorReadiness> {
-  // Without a registered answer the rows are not read at all.
-  if (!registeredAnswer(packageId) || !(await onlyImageCopyIsInstalled(packageId))) return builtIn(ctx);
+  // Without a registered answer of an image copy in service the rows are not read at all.
+  if (!registeredAnswer(packageId) || !imageCopyIsInService(packageId)) return builtIn(ctx);
+  if (!(await onlyImageCopyIsInstalled(packageId))) return builtIn(ctx);
+  // Both are read again: they can change while the rows are read.
   const registered = registeredAnswer(packageId);
   if (!registered || !imageCopyIsInService(packageId)) return builtIn(ctx);
   try {

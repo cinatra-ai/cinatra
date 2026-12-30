@@ -173,6 +173,12 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+function recordStart(packageName: string): void {
+  promoteBundledExtensionIdentity(
+    mintLoadedExtensionIdentity({ packageName, version: "1.0.0", installId: "image-row", digest: "d1" }),
+  );
+}
+
 let count = 0;
 /** A connector whose own answer is the opposite of its built-in one. Its image's copy started in full. */
 function connector(builtIn: boolean, rows: Row[], started = true) {
@@ -183,11 +189,7 @@ function connector(builtIn: boolean, rows: Row[], started = true) {
   const own = answers(!builtIn);
   registerAnswer(name, own);
   // What the loader records once the copy registered and started without a failure.
-  if (started) {
-    promoteBundledExtensionIdentity(
-      mintLoadedExtensionIdentity({ packageName: name, version: "1.0.0", installId: "image-row", digest: "d1" }),
-    );
-  }
+  if (started) recordStart(name);
   return { name, own };
 }
 
@@ -291,9 +293,11 @@ describe("the card keeps the built-in answer in every other case (cinatra#4518)"
     await expectBuiltIn([{ ...IMAGE_ROW, source: null }]);
   });
 
-  // red-first-pin: when the image's copy registered its answer but did not start in full
-  it("when the image's copy registered its answer but did not start in full", async () => {
+  // red-first-pin: when the image's copy registered its answer but did not start in full, and then the installations are not read
+  it("when the image's copy registered its answer but did not start in full, and then the installations are not read", async () => {
+    vi.mocked(readInstalledExtensionsByPackageName).mockClear();
     await expectBuiltIn([IMAGE_ROW], () => {}, false);
+    expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
   });
 
   // red-first-pin: while a removed installation can still be registered
@@ -329,6 +333,7 @@ describe("the card keeps the built-in answer in every other case (cinatra#4518)"
   it("without an answer of its own, and then the installations are not read", async () => {
     const name = "@example-vendor/silent-connector";
     addCatalog(name, true);
+    recordStart(name);
     vi.mocked(readInstalledExtensionsByPackageName).mockClear();
     expect(await card(name)).toMatchObject({ connected: true });
     expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
