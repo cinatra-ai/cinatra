@@ -67,6 +67,7 @@ const CLASSIFIER_OUTPUT_JSON_SCHEMA: Record<string, unknown> = {
 export async function classifyObject(
   rawData: unknown,
   typeHint?: string,
+  options?: { exact?: boolean },
 ): Promise<ClassifierOutput> {
   // ---------------------------------------------------------------------------
   // Fast-path: typeHint exactly matches a registered static type.
@@ -90,6 +91,11 @@ export async function classifyObject(
         canonicalKeys: null,
       };
     }
+  }
+
+  // The caller named the type: without its definition nothing goes to a model.
+  if (options?.exact) {
+    throw new Error(`[objects:classifier] the type "${typeHint ?? ""}" is not registered`);
   }
 
   const runtime = await resolveConfiguredLlmRuntime();

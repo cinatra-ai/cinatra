@@ -910,6 +910,8 @@ export async function loadRuntimePackageExtensions(
       // records the declaration of the connector this version activates.
       const llmProviderDeclaration =
         (record as { llmProviderDeclaration?: unknown }).llmProviderDeclaration ?? null;
+      // cinatra#4859: what this very code declares it depends on.
+      const declaredDependencies = (record as { declaredDependencies?: unknown }).declaredDependencies;
       // cinatra#4893: for every version, the default one included.
       const registration = registrationCommits.begin(record);
       if (record.isDefault === false) {
@@ -930,6 +932,7 @@ export async function loadRuntimePackageExtensions(
             loadedIdentity,
             consumesDeclaration,
             llmProviderDeclaration,
+            declaredDependencies,
             registration,
           },
         );
@@ -945,6 +948,7 @@ export async function loadRuntimePackageExtensions(
           loadedIdentity,
           consumesDeclaration,
           llmProviderDeclaration,
+          declaredDependencies,
           registration,
         },
       );

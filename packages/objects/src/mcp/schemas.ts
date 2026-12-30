@@ -94,6 +94,9 @@ export const objectsSaveSchema = z.object({
   // the first wrote. A type with no identity key has nothing to be absent by,
   // so such a save is refused. Omitted or false: the ordinary upsert.
   ifAbsent: z.boolean().optional(),
+  // SAVE AS THE NAMED TYPE OR NOT AT ALL. With `exactType: true` a `typeHint` that
+  // is not registered is refused: no model is asked to find a type for the data.
+  exactType: z.boolean().optional(),
 }).strict();
 
 export const objectsListSchema = z.object({
