@@ -456,7 +456,7 @@ export function scan(repoRoot = REPO_ROOT) {
     return set.has(what) || !set.add(what);
   };
   /** True for a list: an element is a part of how the type is written, not a member in it. */
-  const isList = (type) => waysOf(type).every((way) => {
+  const isList = (type) => waysOf(checker.getBaseConstraintOfType(type) ?? type).every((way) => {
     const at = checker.getIndexInfoOfType(way, ts.IndexKind.Number)?.declaration;
     return at !== undefined && isTypeScripts(at);
   });

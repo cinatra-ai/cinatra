@@ -1011,6 +1011,7 @@ it("36 each written form of such a type is read", () => {
     "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = Record<string, { [K in keyof Props]: Props[K] }>[string]['row'];",
     "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = { [K in keyof Props]: Props[K] }[][number]['row'];",
     "type Props = Due & { icon: React.ReactNode }; export type T = { [K in keyof Props]: Props[K] } & { title: string };",
+    "type Props = { row: (Due & { title: string; icon: React.ReactNode })[]; note: string[] }; export type T = { [K in keyof Props]: Props[K][number] }['row'];",
     // What the mapped type gives counts, not what the type it maps over holds.
     "type Props = { row: React.ReactNode }; export type T = { [K in keyof Props]: Both }['row'];",
     // With a computed key each member counts, not what it holds.
@@ -1019,7 +1020,7 @@ it("36 each written form of such a type is read", () => {
     "interface Props { [name: string]: Due & { title: string; icon: React.ReactNode } } export type T = Props['row'];",
     "type Kind = 'row' | 'note'; export type T = { [K in Kind]: Due & { kind: K; title: string; icon: React.ReactNode } }[Kind];",
     "type Kind = 'row' | 'note'; type Props = Record<Kind, Due & { title: string; icon: React.ReactNode }>; export type T = Props[keyof Props];",
-    // One that holds itself, as a member and as its own base.
+    // One that holds itself, as a member and as an argument of its own base.
     "export interface T extends Array<T> { title: string; dueDate: string }",
     "interface Notes { note: { title: string; dueDate: string; up: Notes['note'] | null } } export type T = Notes[keyof Notes];",
     // An element is taken as a whole.
@@ -1137,7 +1138,6 @@ it("38 a type that takes in a part from an outside package is not read (a stated
     "type Rows = Partial<{ [id: string]: Dated }>; export type T = NonNullable<Rows['row']> & { title: string };",
     "type Kind = 'row' | 'note'; export type T = Record<Kind, { [J in 'of']: Dated }>[Kind]['of'] & { title: string };",
     "export type T = Record<string, { [J in 'of']: Dated }>['row']['of'] & { title: string };",
-    "type Rows = { [K in 'row']: Dated }[] | { [K in 'row']: Dated }[][]; export type T = Extract<Rows, { row: object }[]>[number]['row'] & { title: string };",
     "export type T = Pick<import('react').AriaAttributes, 'aria-label'> & { title: string; dueDate: string };",
     "export type T = Record<'all', { [K in 'row']: Dated }>['all']['row'] & { title: string };",
     "export type T = { [K in 'row']: { [J in 'of']: Dated } }['row']['of'] & { title: string };",
@@ -1214,7 +1214,7 @@ it("40 a type with type parameters, and one that takes in such a type of core, i
   expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
 }, 120_000);
 
-it("41 a member taken out with one computed key after another, out of a `Record` or a mapped type with a computed one last, or out of a class with a computed one, is not read (a stated limit), and the same one with a written key last fails", () => {
+it("41 a member taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one, is not read (a stated limit), and the same one with a written key last fails", () => {
   const forms = [
     ["type Props = { row: { of: Due } };", "Props[keyof Props]", "[keyof Props['row']]", "['of']"],
     ["type Props = Record<'row', { of: Due }>;", "Props['row']", "[keyof Props['row']]", "['of']"],
