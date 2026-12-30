@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { uploadChatAttachments } from "../ag-ui-chat-client";
+import { fetchThreadById, uploadChatAttachments } from "../ag-ui-chat-client";
 
 // cinatra#1890 — the chat upload client: sends the chat-thread header so the
 // server captures conversation context into classifier signals, and SURFACES
@@ -68,6 +68,21 @@ describe("uploadChatAttachments — thread header", () => {
     const sent = new Headers(sentHeaders(fetchMock)).get("X-Artifact-Encoded-Chat-Id");
     expect(decodeURIComponent(sent ?? "")).toBe("отчёт 1 ");
   });
+
+  it.each(["report ", "report?a", "report#a", "report/a", "report%20", "отчёт"])(
+    "%j: reads a chat and adds a file to it under the same id",
+    async (threadId) => {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(okRef(), 201));
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      await uploadChatAttachments([file("a.txt", "text/plain")], { threadId });
+      await fetchThreadById(threadId);
+      const uploaded = new Headers(sentHeaders(fetchMock)).get("X-Artifact-Encoded-Chat-Id");
+      const read = new URL(fetchMock.mock.calls[1][0], "http://localhost");
+      expect(read.pathname).toBe(`/api/assistants/threads/${uploaded}`);
+      expect(read.search + read.hash).toBe("");
+      expect(decodeURIComponent(uploaded ?? "")).toBe(threadId);
+    },
+  );
 
   it("omits the header when no threadId (back-compat invariant)", async () => {
     const fetchMock = vi.fn(

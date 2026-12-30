@@ -543,6 +543,45 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     expect(await chatOfFile()).toEqual(saidIn("report"));
   });
 
+  /** Answers the client of the chat page with the routes themselves, the id in the address matched as the server does. */
+  async function serveTheClient() {
+    const { getRouteRegex } = await import("next/dist/shared/lib/router/utils/route-regex");
+    const { getRouteMatcher } = await import("next/dist/shared/lib/router/utils/route-matcher");
+    const { GET } = await import("@/app/api/assistants/threads/[threadId]/route");
+    const { POST } = await import("@/app/api/artifacts/upload/route");
+    const chat = getRouteMatcher(getRouteRegex("/api/assistants/threads/[threadId]"));
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (address, init) => {
+      const request = new Request(new URL(String(address), "http://localhost:3000"), init);
+      const { pathname } = new URL(request.url);
+      if (pathname === "/api/artifacts/upload") return POST(request);
+      const params = chat(pathname) as { threadId: string } | false;
+      return params ? GET(request, { params: Promise.resolve(params) }) : new Response(null, { status: 404 });
+    });
+  }
+
+  // Beside each chat of the team stands a personal chat `report`, and `report%20` is an id as it stands.
+  it.each(["report ", " report", "report?a", "report#a", "report/a", "report%20", "report%", "отчёт"])(
+    "%j: the client shows a chat and adds a file to the same chat",
+    async (threadId) => {
+      await db.query("INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id) VALUES ('report', 'ada', 'org')");
+      await db.query("INSERT INTO cinatra.assistant_threads (id, team_id) VALUES ($1, 'team')", [threadId]);
+      await db.query("DELETE FROM cinatra.assistant_turns");
+      await db.query(messages);
+      const { fetchThreadById, uploadChatAttachments } = await import("@cinatra-ai/chat/ag-ui-chat-client");
+      const served = await serveTheClient();
+      try {
+        const shown = await fetchThreadById(threadId);
+        expect(shown).toMatchObject({ id: threadId, messages: [{ content: `said in ${threadId}` }] });
+        const file = new File([randomUUID()], "a.txt", { type: "text/plain" });
+        expect(await uploadChatAttachments([file], { threadId })).toMatchObject({ refs: [{ filename: "a.txt" }], refusals: [] });
+      } finally {
+        served.mockRestore();
+      }
+      expect((await db.query("SELECT owner_level, owner_id, visibility, project_id FROM cinatra.objects")).rows).toEqual([inTeam("team")]);
+      expect(await chatOfFile()).toEqual(saidIn(threadId));
+    },
+  );
+
   it("takes a chat id with letters that a header cannot carry", async () => {
     await db.query("INSERT INTO cinatra.assistant_threads (id, team_id) VALUES ('отчёт', 'team')");
     expect(await upload("отчёт")).toMatchObject({ status: 201, files: [inTeam("team")] });

@@ -1072,7 +1072,7 @@ export function saveChatThreadInOrder(
 }
 
 export async function fetchThreadByIdViaFetch(threadId: string): Promise<Record<string, unknown> | null> {
-  const res = await fetch(`/api/assistants/threads/${threadId}`);
+  const res = await fetch(`/api/assistants/threads/${encodeURIComponent(threadId)}`);
   if (!res.ok) return null;
   return res.json() as Promise<Record<string, unknown> | null>;
 }
