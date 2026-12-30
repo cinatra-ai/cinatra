@@ -4,9 +4,9 @@
  * trusted OAS manifest ... honest empty state when the manifest declares no
  * slots".
  *
- * The manifest is the installed OAS, never a caller body. A slot id declared
- * twice is ambiguous and offered by neither copy; a missing or unreadable
- * manifest is reported as such, never as "declares nothing".
+ * The manifest is the installed OAS, never a caller body. A missing or
+ * unreadable manifest, one that declares a slot id twice included, is reported
+ * as such, never as "declares nothing".
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -41,16 +41,19 @@ describe("readTrustedContextSlots", () => {
     });
   });
 
-  it("offers neither copy of a slot id declared twice", async () => {
+  it("reports a slot id declared twice as unreadable, and offers neither copy", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const result = await readTrustedContextSlots("@acme/writer", {
       readInstalledOas: async () => oas(slot("brand-voice"), slot("brand-voice"), slot("posts")),
     });
-    expect(result.ok && result.slots.map((s) => s.slotId)).toEqual(["posts"]);
+    expect(result).toEqual({ ok: false, reason: "manifest-unreadable" });
+    expect(log.mock.calls.flat().join()).toContain('context slot "brand-voice": slotId is declared twice');
     expect(
       await readTrustedContextSlot("@acme/writer", "brand-voice", {
         readInstalledOas: async () => oas(slot("brand-voice"), slot("brand-voice")),
       }),
     ).toBeNull();
+    log.mockRestore();
   });
 
   it("reports a wrong slot list as unreadable, never as no slots, and logs the slot (cinatra#7743)", async () => {

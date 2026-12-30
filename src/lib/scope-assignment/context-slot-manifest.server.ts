@@ -10,10 +10,9 @@ import "server-only";
 // routes read: the INSTALLED OAS on disk, resolved by the shared resolver from
 // the canonical package name. Never a caller-supplied body.
 //
-// A slot id declared twice is ambiguous (the context routes refuse it as
-// `slot_ambiguous`), so neither copy is offered and neither can be written.
-// An unreadable manifest, or one whose slot list is wrong, is an outage, not an empty manifest: the caller is
-// told which, so the pane can say "could not be read" instead of the honest
+// An unreadable manifest, or one whose slot list is wrong (a slot id declared
+// twice included), is an outage, not an empty manifest: the caller is told
+// which, so the pane can say "could not be read" instead of the honest
 // "declares no slots" empty state.
 // ---------------------------------------------------------------------------
 
@@ -37,7 +36,7 @@ async function readInstalledOasDefault(packageName: string): Promise<Record<stri
   return JSON.parse(await readFile(probe.path, "utf8")) as Record<string, unknown>;
 }
 
-/** Every slot the package's installed manifest declares exactly once. */
+/** Every slot the package's installed manifest declares. */
 export async function readTrustedContextSlots(
   packageName: string,
   deps: TrustedContextSlotsDeps = {},
@@ -52,19 +51,15 @@ export async function readTrustedContextSlots(
   const { readAgentContextSlotsFromOas } = await import(
     "@cinatra-ai/extensions/agent-context-slots-reader"
   );
-  let declared: AgentContextSlot[];
   try {
-    declared = readAgentContextSlotsFromOas(oas);
+    return { ok: true, slots: readAgentContextSlotsFromOas(oas) };
   } catch (err) {
     console.error(`[scope-assignment] ${packageName}: ${err instanceof Error ? err.message : String(err)}`);
     return { ok: false, reason: "manifest-unreadable" };
   }
-  const counts = new Map<string, number>();
-  for (const slot of declared) counts.set(slot.slotId, (counts.get(slot.slotId) ?? 0) + 1);
-  return { ok: true, slots: declared.filter((slot) => counts.get(slot.slotId) === 1) };
 }
 
-/** The one slot with this id, or `null` (absent, ambiguous or unreadable). */
+/** The slot with this id, or `null` (absent or unreadable). */
 export async function readTrustedContextSlot(
   packageName: string,
   slotId: string,

@@ -110,7 +110,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
-  usePathname: () => "/agents/cinatra-ai/email-recipient-selection-agent/run-3222",
+  usePathname: () => "/agents/example/guest-list-agent/run-3222",
 }));
 vi.mock("../run-window-actions", () => ({
   loadRunWindowConversation: vi.fn(async () => []),
@@ -175,7 +175,7 @@ const OPEN_GATE = {
     properties: { subject: { type: "string" } },
     required: ["subject"],
   },
-  xRenderer: "@cinatra-ai/email-recipient-selection-agent:output",
+  xRenderer: "@example/guest-list-agent:output",
   values: { campaignId: "c1", recipients: [] },
   reviewTaskId: "lg-run-3222",
 };
@@ -256,12 +256,12 @@ const READINGS: Reading[] = [
           initialStatus="pending_approval"
           initialError={null}
           agUiEnabled={true}
-          agentPackageName="cinatra-ai/email-recipient-selection-agent"
+          agentPackageName="example/guest-list-agent"
           inputParams={{}}
           stepperSteps={[
             { index: 1, stepNumber: 0, label: "Setup", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID },
           ]}
-          agentId="cinatra-ai/email-recipient-selection-agent"
+          agentId="example/guest-list-agent"
           lgThreadId={null}
           templateId="tmpl-3222"
           templateName="Recipient selection"
@@ -278,7 +278,7 @@ const READINGS: Reading[] = [
       const { TriggerScreenClient } = await import("../trigger-screen-client");
       return (
         <TriggerScreenClient
-          agentId="cinatra-ai/email-recipient-selection-agent"
+          agentId="example/guest-list-agent"
           instanceId="run-3222"
           templateId="tmpl-3222"
           runId="run-3222"

@@ -1442,6 +1442,8 @@ type ReleaseState = {
   readonly pendingCallId: string;
   readonly toolName: string;
   readonly argsHash: string;
+  /** The run whose held call this is (cinatra#6470); absent for a call of a chat. */
+  readonly runId: string | null;
   used: boolean;
 };
 
@@ -1449,13 +1451,14 @@ const releaseStorage = new AsyncLocalStorage<ReleaseState>();
 
 /** Run `fn` with the release of one confirmed pending call in scope. */
 export function runWithOutwardHoldRelease<T>(
-  release: { pendingCallId: string; toolName: string; args: Record<string, unknown> },
+  release: { pendingCallId: string; toolName: string; args: Record<string, unknown>; runId?: string },
   fn: () => Promise<T>,
 ): Promise<T> {
   const state: ReleaseState = {
     pendingCallId: release.pendingCallId,
     toolName: release.toolName,
     argsHash: computeArgsDigest(release.args).hash,
+    runId: release.runId ?? null,
     used: false,
   };
   return releaseStorage.run(state, fn);
@@ -1464,11 +1467,12 @@ export function runWithOutwardHoldRelease<T>(
 /**
  * Use up the release in scope for this call. Returns the released pending-call
  * id when the call is exactly the released one and the release is unused;
- * otherwise null.
+ * otherwise null. A release of a run's held call serves that run only, and only a
+ * caller that names it (`runId`); a chat's release serves no run.
  */
-export function takeOutwardHoldRelease(toolName: string, args: unknown): string | null {
+export function takeOutwardHoldRelease(toolName: string, args: unknown, runId?: string): string | null {
   const state = releaseStorage.getStore();
-  if (!state || state.used || state.toolName !== toolName) return null;
+  if (!state || state.used || state.toolName !== toolName || state.runId !== (runId ?? null)) return null;
   const record =
     args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
   if (!record || computeArgsDigest(record).hash !== state.argsHash) return null;
