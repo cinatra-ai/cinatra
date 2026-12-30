@@ -55,7 +55,9 @@ not certain before the run then. In step data that is an object, a member name t
 template fills in can be the one of the settings: it stops the step beside settings and
 above an object. Step data that is written as a text is read only when it is JSON and has
 no sign of a template (`{{`, `{%`, `{#`) at all; any other text adds nothing to the entry
-and stops nothing. Write such data as an object, and its need is in the entry. The entry
+and stops nothing. Write such data as an object, and its need is in the entry. The shared
+extension check gives an advisory finding for each model step whose data is a text with
+such a sign (`flow.model-step-data-as-text`). The entry
 states a need: nothing in the product picks a model from it, and it is no
 dependency on a connector.
 

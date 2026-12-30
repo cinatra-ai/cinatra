@@ -31,7 +31,8 @@ const needsOf = (entry, blocks, root) => {
   const flow = { component_type: "Flow", ...(root && { metadata: { cinatra: { llm: root } } }), $referenced_components: steps };
   return textsOf(entry === undefined ? {} : { llmRequirements: entry }, { "cinatra/oas.json": JSON.stringify(flow) });
 };
-const NEED_RULES = [MISSING, DIFFERS, RULE];
+const AS_TEXT = "flow.model-step-data-as-text";
+const NEED_RULES = [MISSING, DIFFERS, RULE, AS_TEXT];
 const needFindings = (texts, options) => checkExtensionFiles(Object.entries(texts).map(([path, text]) => ({ path, bytes: Buffer.from(text) })), options).findings.filter((f) => NEED_RULES.includes(f.rule));
 const A = { preferredProvider: "example-a" };
 const B = { preferredProvider: "example-b", capabilityRequired: "media_input" };
@@ -92,6 +93,41 @@ describe("a written cinatra.llmRequirements beside the flow (cinatra#7022)", () 
     expect(found).toHaveLength(1);
     expect(found[0].detail).toContain("2000");
     expect(found[0].detail.length).toBeLessThan(700);
+  });
+});
+
+/** The package whose flow has these components. */
+const flowOf = (components) => textsOf({}, { "cinatra/oas.json": JSON.stringify({ component_type: "Flow", $referenced_components: components }) });
+const model = (data) => ({ component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data });
+const REFS = "$.$referenced_components";
+
+describe("the data of a model step that is written as template text (cinatra#7022)", () => {
+  it.each([
+    ["a value", '{"note": "{{ topic }}"}'],
+    ["a condition", '{"note": "a"{% if more %}, "more": 1{% endif %}}'],
+    ["a comment", '{"note": "a"} {# later #}'],
+    ["the whole data", "{{ payload }}"],
+  ])("advises to write an object when a template is %s in the text", (_, data) => {
+    const found = needFindings(flowOf({ ask: model(data) }));
+    expect(found.map((f) => [f.rule, f.file, f.item, f.severity])).toEqual([[AS_TEXT, "cinatra/oas.json", `${REFS}.ask.data`, "advisory"]]);
+    expect(found[0].detail).toContain("Write the data as an object");
+  });
+
+  it("names each such step, in a subflow too", () => {
+    const inner = { component_type: "Flow", $referenced_components: { inside: model("{{ b }}") } };
+    const found = needFindings(flowOf({ ask: model("{{ a }}"), good: model({ note: "{{ a }}" }), sub: { component_type: "FlowNode", subflow: inner } }));
+    expect(found.map((f) => f.item)).toEqual([`${REFS}.ask.data`, `${REFS}.sub.subflow.$referenced_components.inside.data`]);
+  });
+
+  it.each([
+    ["an object with a template in a value", model({ note: "{{ topic }}" })],
+    ["a list with a template in an item", model(["{{ topic }}"])],
+    ["a text without a sign of a template", model('{"note": "a"}')],
+    ["no data", model(undefined)],
+    ["template text in a step that calls no model", { ...model("{{ payload }}"), url: "{{CINATRA_BASE_URL}}/api/example" }],
+  ])("says nothing on %s", (_, step) => {
+    expect(needFindings(flowOf({ ask: step }))).toEqual([]);
+    expect(needFindings(flowOf({ ask: step, other: model("{{ payload }}") })).map((f) => f.item)).toEqual([`${REFS}.other.data`]);
   });
 });
 
@@ -191,6 +227,7 @@ describe("the form of a written cinatra.llmRequirements (cinatra#7022)", () => {
     ["the form", RULE, textsOf({ llmRequirements: [] }, ASSISTANT)],
     ["a missing entry", MISSING, needsOf(undefined, [A])],
     ["another entry than the flow", DIFFERS, needsOf([B], [A])],
+    ["step data as template text", AS_TEXT, flowOf({ ask: model("{{ payload }}") })],
   ])("%s is advice in the folder gate of the extension repositories too, and never blocks", (_, rule, texts) => {
     const root = mkdtempSync(join(tmpdir(), "written-requirements-"));
     try {

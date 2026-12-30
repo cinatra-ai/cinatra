@@ -569,7 +569,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse. The same
      reading compares `cinatra.llmRequirements` with the flow (cinatra#7022), as
      warnings too: `manifest.agent-llm-requirements-missing` and
-     `manifest.agent-llm-requirements-differs`.
+     `manifest.agent-llm-requirements-differs`. `flow.model-step-data-as-text`, a
+     warning as well, names each model step whose `data` is a text with `{{`, `{%`
+     or `{#`, since a need stated there is not read.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
