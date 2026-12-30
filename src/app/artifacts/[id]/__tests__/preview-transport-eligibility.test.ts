@@ -4,11 +4,11 @@
  * registries + the real generated build map (the four system `-artifact` bases),
  * so the security boundary is proven, not mocked:
  *
- *  - a `preview`-slot provider (system image/pdf, OR an admitted marketplace
+ *  - a `preview`-slot provider (a system media base, OR an admitted marketplace
  *    provider — capability EXPANSION) opens the byte route;
- *  - a detail-ONLY SYSTEM base (audio/video) opens it (their bytes are
- *    range-served) — but a THIRD-PARTY detail-only renderer does NOT (Codex
- *    convergence: shipping a detail view must not silently grant byte authority);
+ *  - a detail-ONLY SYSTEM base (text) opens it — but a THIRD-PARTY
+ *    detail-only renderer does NOT (shipping a detail view must not silently grant
+ *    byte authority);
  *  - the markdown/text first-party floor stays eligible;
  *  - an unbound MIME (e.g. image/bmp, video/quicktime, application/zip) is
  *    ineligible; and retiring a marketplace provider FAILS CLOSED;
@@ -41,20 +41,22 @@ describe("isInlineTransportEligible — capability-resolved byte-route eligibili
     expect(isInlineTransportEligible(ORG, "application/pdf")).toBe(true);
   });
 
-  it("admits a detail-ONLY system base (audio/video) via the system-detail branch (preview slot is genuinely empty)", () => {
-    // audio/video ship detail-only (no preview renderer) AND pickHandler yields no
-    // first-party preview default for them — so the `preview` slot has NO provider.
-    // Eligibility MUST therefore come from the SYSTEM-detail branch (their bytes are
-    // range-served). Prove BOTH: eligible, yet the preview slot resolves to nothing,
-    // while the detail slot resolves the system base (so a future regression that
-    // wrongly seeded a preview default, OR broke the detail branch, is caught).
-    expect(isInlineTransportEligible(ORG, "audio/mpeg")).toBe(true);
-    expect(isInlineTransportEligible(ORG, "video/mp4")).toBe(true);
-    // The reconcile + first-party seed already ran inside isInlineTransportEligible:
-    expect(representationProviderRegistry.resolve(ORG, "audio/mpeg", "preview")).toBeNull();
-    expect(representationProviderRegistry.resolve(ORG, "audio/mpeg", "detail")?.tier).toBe("extension");
-    expect(representationProviderRegistry.resolve(ORG, "video/mp4", "preview")).toBeNull();
-    expect(representationProviderRegistry.resolve(ORG, "video/mp4", "detail")?.tier).toBe("extension");
+  it("admits the audio and video bases through the forms they name on `preview` (cinatra#4847)", () => {
+    // red-first-expect: expected undefined to be 'extension'
+    for (const mime of ["audio/mpeg", "video/mp4"]) {
+      expect(isInlineTransportEligible(ORG, mime)).toBe(true);
+      expect(representationProviderRegistry.resolve(ORG, mime, "preview")?.tier).toBe("extension");
+      expect(representationProviderRegistry.resolve(ORG, mime, "detail")?.tier).toBe("extension");
+    }
+  });
+
+  it("admits a detail-ONLY system base (text) via the system-detail branch (preview slot is genuinely empty)", () => {
+    // The text base ships no preview renderer, and no first-party default stands in for
+    // CSV — so eligibility MUST come from the SYSTEM-detail branch. Prove BOTH: eligible,
+    // yet the preview slot resolves to nothing, while the detail slot resolves the base.
+    expect(isInlineTransportEligible(ORG, "text/csv")).toBe(true);
+    expect(representationProviderRegistry.resolve(ORG, "text/csv", "preview")).toBeNull();
+    expect(representationProviderRegistry.resolve(ORG, "text/csv", "detail")?.tier).toBe("extension");
   });
 
   it("keeps the markdown/text first-party floor eligible", () => {
@@ -125,7 +127,7 @@ describe("isInlineTransportEligible — capability-resolved byte-route eligibili
   // are DOWNLOAD SHELLS (their detail renderers never touch urls.preview), so
   // their MIMEs stay OUT of the allowlist and remain byte-INELIGIBLE — a system
   // base shipping a detail renderer does NOT auto-open the byte route unless the
-  // type is in the safe-transport bound.
+  // type is on the allowlist or on its own `preview` renderer.
   it("admits the inline text/JSON bases (text/csv, application/json) via the allowlist", () => {
     expect(isInlineTransportEligible(ORG, "text/csv")).toBe(true);
     expect(isInlineTransportEligible(ORG, "application/json")).toBe(true);
@@ -136,7 +138,8 @@ describe("isInlineTransportEligible — capability-resolved byte-route eligibili
 
   it("keeps the download-shell bases (zip, office documents) byte-INELIGIBLE (not allowlisted)", () => {
     // zip-artifact is now a system base declaring `application/zip`, yet the type
-    // is NOT in the safe-transport allowlist, so no provider binds ⇒ 415. This is
+    // is NOT in the safe-transport allowlist and the base names it on no `preview`
+    // renderer, so no provider binds ⇒ 415. This is
     // the download-shell contract (the renderer serves `actions.download`, never
     // `urls.preview`).
     expect(isInlineTransportEligible(ORG, "application/zip")).toBe(false);
