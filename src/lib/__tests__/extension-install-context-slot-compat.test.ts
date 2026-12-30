@@ -14,7 +14,8 @@
  * materialized dir reclaimed, exactly as the host/SDK compatibility gate beside
  * it behaves.
  */
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   checkParentSatisfiedContextSlots,
@@ -25,6 +26,7 @@ import {
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
+import { contextSlotProblemsInFlow, flowIndex } from "../../../packages/extensions/check/src/context-slots.mjs";
 
 const REGISTRY = "https://registry.cinatra.ai";
 const PARENT = "@cinatra-ai/pipeline-agent";
@@ -447,4 +449,88 @@ describe("installExtensionFromRegistry — the context-slot gate refuses the ins
     );
     expect(r.installed).toBe(true);
   });
+});
+
+// The flows the loader reads, in the table of the loader's own test: the install gate and the package check
+// read the slot declarations of the same ones.
+const PLACED_ROWS = JSON.parse(
+  readFileSync(new URL("../../../docker/wayflow/tests/fixtures/placed_context_steps.json", import.meta.url), "utf8"),
+) as { name: string; flow: Record<string, unknown>; flows: string[] }[];
+
+type Node = Record<string, unknown>;
+/** The document with a slot list on every component, and on everything in the data that looks like one. */
+function declaring(value: unknown, contextSlots: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => declaring(item, contextSlots));
+  if (!value || typeof value !== "object") return value;
+  const out = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, declaring(v, contextSlots)])) as Node;
+  if (typeof out.id !== "string" && !("component_type" in out)) return out;
+  const meta = (out.metadata ?? {}) as { cinatra?: Node };
+  const packageName = `@made-up/${String(out.id || "no-id")}`;
+  return { ...out, metadata: { ...meta, cinatra: { ...meta.cinatra, packageName, contextSlots } } };
+}
+
+describe("the slot lists the loader reads are the ones the gate and the check read", () => {
+  it.each(PLACED_ROWS)("$name", (row) => {
+    const embedded = [...row.flows];
+    embedded.splice(embedded.indexOf(String(row.flow.id ?? "")), 1);
+    const gate = readContextSlotComposition(declaring(row.flow, [slot("x")]));
+    expect((gate.carriers ?? []).slice(1).map((c) => c.packageName).sort())
+      .toEqual(embedded.map((id) => `@made-up/${id || "no-id"}`).sort());
+    expect(contextSlotProblemsInFlow(declaring(row.flow, "none"))).toHaveLength(row.flows.length);
+  });
+});
+
+it("reads a slot with a file form as the loader does, also in an embedded flow (one table with the loader's test)", () => {
+  const { fileFormDocument: row } = JSON.parse(
+    readFileSync(new URL("../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
+  ) as { fileFormDocument: { document: Node; slots: Record<string, Record<string, unknown>> } };
+  const gate = readContextSlotComposition(row.document);
+  expect(gate.malformed).toEqual([]);
+  expect(Object.fromEntries((gate.carriers ?? []).map((c) =>
+    [c.packageName, Object.fromEntries(c.slots.map((s) => [s.slotId, s.acceptedArtifactExtensions]))]))).toEqual(row.slots);
+  expect(contextSlotProblemsInFlow(row.document)).toEqual([]);
+  // The check judges the same two lists: a wrong form in either is its problem.
+  for (const form of ["application/pdf", "image/*"]) {
+    const wrong = JSON.parse(JSON.stringify(row.document).replace(`"${form}"`, '"*/*"')) as Node;
+    expect(contextSlotProblemsInFlow(wrong)).toEqual([expect.stringMatching(/mimeTypes\[0\] must be a file form/)]);
+    expect(readContextSlotComposition(wrong).malformed).toEqual([expect.stringMatching(/mimeTypes\[0\] must be a file form/)]);
+  }
+});
+
+it("refuses a line that two different embedded agents fit, in the loader's sentence (one case with the loader's test)", () => {
+  const { twoAgentsForOneLine: row } = JSON.parse(
+    readFileSync(new URL("../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
+  ) as { twoAgentsForOneLine: { document: Node; sentence: string } };
+  const judged = (document: Node) => checkParentSatisfiedContextSlots(readContextSlotComposition(document));
+  expect(judged(row.document)).toEqual({ compatible: false, conflicts: [expect.stringContaining(row.sentence)] });
+  // One agent run by two nodes is one agent: this rule does not refuse it.
+  const one = JSON.parse(JSON.stringify(row.document)) as { $referenced_components: Record<string, Node> };
+  delete one.$referenced_components["child-b"];
+  one.$referenced_components["call-b"]!.subflow = { $component_ref: "child-a" };
+  expect(judged(one as unknown as Node)).toEqual({ compatible: true });
+});
+
+it("makes one scope per table over the whole reading, however many edges a flow has, with that table's entries only", () => {
+  const made = (edges: number) => {
+    const table: Record<string, Node> = Object.fromEntries(
+      Array.from({ length: 50 }, (_, i) => [`n${i}`, { component_type: "ApiNode", id: `n${i}` }]),
+    );
+    table.n2!.$referenced_components = { inner: { component_type: "ApiNode", id: "inner" } };
+    const ends = { from_node: { $component_ref: "n0" }, to_node: { $component_ref: "n1" } };
+    const doc = {
+      component_type: "Flow",
+      id: "root",
+      nodes: Object.keys(table).map((name) => ({ $component_ref: name })),
+      control_flow_connections: Array.from({ length: edges }, (_, i) => ({ component_type: "ControlFlowEdge", id: `e${i}`, ...ends })),
+      $referenced_components: table,
+    };
+    const create = vi.spyOn(Object, "create");
+    flowIndex(doc);
+    // A scope with a table is made over the one around it: the number of entries each one made holds itself.
+    const sizes = create.mock.calls.filter((call) => call.length === 2).map((call) => Object.keys(call[1]!).length);
+    create.mockRestore();
+    return sizes.sort((a, b) => a - b);
+  };
+  expect(made(10)).toEqual([1, 50]);
+  expect(made(1000)).toEqual([1, 50]);
 });
