@@ -427,11 +427,6 @@
       "reason": "The backfill of this migration selects the email pack's sent-mail rows by their type id. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#4523 removes it, as for the same type id in src/lib/email-correlation-queries.ts."
     },
     {
-      "rule": "pack-named-core-tool-table",
-      "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
-      "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
       "rule": "pack-named-value-in-core",
       "key": "packages/mcp-server/src/capability-plan.ts::email_outreach_campaign_get",
       "reason": "A row for one tool in core's plan of what the assistant is offered. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
@@ -448,26 +443,6 @@
     },
     {
       "rule": "pack-named-value-in-core",
-      "key": "src/lib/authz/inventory-augment.ts::blog_post_update",
-      "reason": "A row for one tool in core's access table. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/blog/mcp/client/deterministic-client.ts::blog_post_update",
-      "reason": "Core's own blog tool, called by its client in core. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update",
-      "reason": "Core's own blog tool, a key of its handler map. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update_mixed_input",
-      "reason": "An error code of core's own blog tool. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
       "key": "src/lib/dashboards/ref-swap-primitives.ts::blog_post_update",
       "reason": "The alias under which a stored dashboard tile saves a blog post. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
     },
@@ -476,21 +451,13 @@
       "key": "src/lib/blog",
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
-        "src/lib/blog/application/use-cases.ts": 163,
-        "src/lib/blog/generation.ts": 233,
-        "src/lib/blog/index.ts": 11,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
-        "src/lib/blog/integration/blog-content-adapters.ts": 115,
-        "src/lib/blog/integration/module.ts": 19,
+        "src/lib/blog/integration/module.ts": 11,
         "src/lib/blog/integration/register-object-types.ts": 200,
-        "src/lib/blog/mcp/client/deterministic-client.ts": 46,
-        "src/lib/blog/mcp/handlers.ts": 37,
-        "src/lib/blog/mcp/registry.ts": 58,
-        "src/lib/blog/mcp/schemas.ts": 47,
-        "src/lib/blog/ports/blog-content.ts": 118,
-        "src/lib/blog/store.ts": 1287,
-        "src/lib/blog/wordpress.ts": 458
+        "src/lib/blog/mcp/handlers.ts": 5,
+        "src/lib/blog/mcp/registry.ts": 5,
+        "src/lib/blog/store.ts": 929
       }
     },
     {
@@ -1494,11 +1461,6 @@
       "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
     },
     {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::author-agent (@cinatra-ai/author-agent) at /cinatra/vendoredSkillBundles/0/skills/skill-creator/matchWhen/agent_id",
-      "reason": "The vendored skill-creator bundle is bound to one agent pack by its package name (matchWhen.agent_id), so core names the pack that may use a vendored skill. It stood in core when this rule landed. cinatra#5320 removes it."
-    },
-    {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
@@ -1552,11 +1514,6 @@
       "rule": "role-named-after-pack",
       "key": "packages/agents/src/creation-flow-packages.ts::agent-author (@cinatra-ai/author-agent)",
       "reason": "Core finds the drafting agent by this role. cinatra#8060 names the role after its duty."
-    },
-    {
-      "rule": "role-named-after-pack",
-      "key": "src/lib/blog-post-artifact-materializer.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
-      "reason": "Core finds the package that stores a blog post by this role. cinatra#4865 removes the uses in core and with them the role."
     },
     {
       "rule": "role-named-after-pack",
@@ -2025,43 +1982,13 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export deleteWordPressDraft carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export refreshWordPressDraftStatus carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/store.ts::export BlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export deleteWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/store.ts::export getDefaultBlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export updateWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/wordpress.ts::export publishBlogPostDraftToWordPress carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/wordpress.ts::file wordpress carries wordpress [vendor-short-name-in-core-name]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
@@ -2096,11 +2023,6 @@
     {
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/connector-client-providers.ts::export requireDrupalInstanceAdmin carries drupal [vendor-short-name-in-core-export]",
-      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/connector-client-providers.ts::export requireWordPressContentClient carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
     {
@@ -2606,11 +2528,6 @@
     {
       "rule": "vendor-name-in-host-service-id",
       "key": "src/lib/connector-client-providers.ts::host service id linkedin-connection carries linkedin",
-      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-host-service-id",
-      "key": "src/lib/connector-client-providers.ts::host service id wordpress-content carries wordpress",
       "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
@@ -3415,16 +3332,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/blog/wordpress.ts::constant WORDPRESS_INVOKER_CONNECTOR_KEY carries wordpress",
-      "reason": "A constant of the publishing to one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/blog/wordpress.ts::value of constant WORDPRESS_INVOKER_CONNECTOR_KEY carries wordpress",
-      "reason": "A constant of the publishing to one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "src/lib/boot/phases/provider-connection-bootstrap.ts::value of constant BOOTSTRAP_PROVIDER carries openai",
       "reason": "A constant for the connection of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
     },
@@ -3490,11 +3397,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/connector-client-providers.ts::constant WORDPRESS_CONTENT_CAPABILITY carries wordpress",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "src/lib/connector-client-providers.ts::constant WORDPRESS_MCP_CAPABILITY carries wordpress",
       "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
@@ -3521,11 +3423,6 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/connector-client-providers.ts::constant isLinkedInConnectionClient carries linkedin",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/connector-client-providers.ts::constant isWordPressContentClient carries wordpress",
       "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
@@ -3566,11 +3463,6 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/connector-client-providers.ts::value of constant WORDPRESS_CONNECTOR_SLUG carries wordpress",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/connector-client-providers.ts::value of constant WORDPRESS_CONTENT_CAPABILITY carries wordpress",
       "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
@@ -3907,21 +3799,6 @@
       "rule": "vendor-name-in-local-function",
       "key": "src/lib/background-jobs-registry.ts::function resolveAnthropicSkillReconcileRunner carries anthropic",
       "reason": "A function of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/blog/wordpress.ts::function buildWordPressAdminEditUrl carries wordpress",
-      "reason": "A function of the blog publishing for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/blog/wordpress.ts::function invokeWordPressSiteAbility carries wordpress",
-      "reason": "A function of the blog publishing for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/blog/wordpress.ts::function readLatestPublishedWordPressPostViaInvoker carries wordpress",
-      "reason": "A function of the blog publishing for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-name-in-local-function",
@@ -6570,32 +6447,12 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export startLinkedInDraftCreation carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export stopLinkedInDraftGeneration carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/store.ts::export BlogPostLinkedInDraftState carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/store.ts::export getDefaultBlogPostLinkedInDraftState carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/store.ts::export updateBlogPostLinkedInDraftGenerationState carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/store.ts::export updateLinkedInDraftReference carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {

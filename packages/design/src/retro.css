@@ -2603,9 +2603,213 @@
   height: calc(var(--spacing) * 3.5);
 }
 
+/* Page title: the retro h1 is the display face, italic 800. The page header
+   and the shell title draw the title of the default theme (sans 600, upright).
+   The tight title tracking is the same in both themes: it comes with the
+   text-page-title-* sizes. cinatra#6724. */
+[data-theme="retro"] [data-slot="page-title"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+}
+
+/* Page title lift: the retro display face takes an 8px optical lift on a lg
+   title with no label above it, in a top-aligned header. PageHeader marks
+   that title with `data-optical-lift`; the default title has no top margin. */
+[data-theme="retro"] [data-slot="page-title"][data-optical-lift] {
+  margin-top: -0.5rem;
+}
+
 /* A box that is not a card (a row, a table frame, a banner) keeps its own
    14px corner in the default theme. The retro theme gives it the corner of
    the retro card, as before. */
 [data-theme="retro"] [data-corner="box"] {
   border-radius: var(--radius-card);
+}
+
+/* Notifications toolbar and loading rail. */
+[data-theme="retro"] :is([data-slot="notifications-feed"], [data-slot="notifications-list-skeleton"]) {
+  gap: 1rem;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"] {
+  border-radius: var(--radius-chip);
+  background-color: var(--toolbar);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"] [data-slot="toolbar-button"] > svg {
+  width: 13px;
+  height: 13px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] > * {
+  border-radius: 7px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] > div:not([data-slot]) {
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] > div:not([data-slot]) > [data-slot="skeleton"] {
+  height: 30px;
+  border-radius: 0;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] [data-slot="skeleton"] {
+  background-color: var(--muted);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] > [data-slot="skeleton"] {
+  height: 30px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] {
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-slot="toggle-group-item"] {
+  height: 32px;
+  padding-inline: 8px;
+  gap: 4px;
+  border: 0;
+  border-radius: 0;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-slot="toggle-group-item"]:first-child {
+  border-radius: 7px 0 0 7px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-slot="toggle-group-item"]:last-child {
+  border-radius: 0 7px 7px 0;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-slot="toggle-group-item"]:not(:first-child) {
+  border-left: 1px solid var(--line);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-state="off"]:not(:hover) {
+  background-color: var(--surface-muted);
+  color: var(--muted-foreground);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-state="on"] {
+  background-color: var(--foreground);
+  color: var(--background);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > button > [data-slot="badge"][data-variant] {
+  height: auto;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: calc(infinity * 1px);
+  line-height: 1;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--badge-text-xs);
+  background-color: var(--surface-strong);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-state="on"] > [data-slot="badge"][data-variant] {
+  background-color: color-mix(in oklab, var(--background) 20%, transparent);
+  color: var(--background);
+}
+
+/* Keep the deep-link ring when changing the card shadow. */
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li,
+[data-theme="retro"] [data-slot="feed-row-skeleton"] {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 14px;
+  box-shadow: none;
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li {
+  transition-duration: 150ms;
+  transition-timing-function: var(--default-transition-timing-function);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li:hover {
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--brand-navy) 10%, transparent);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li[data-highlighted] {
+  box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notifications-list"] > li[data-highlighted]:hover {
+  box-shadow: var(--tw-ring-offset-shadow), var(--tw-ring-shadow), 0 2px 6px color-mix(in srgb, var(--brand-navy) 10%, transparent);
+}
+[data-theme="retro"] [data-slot="feed-row-skeleton"] > [data-slot="skeleton"]:last-child {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+}
+[data-theme="retro"] [data-slot="feed-title"] {
+  font-weight: 600;
+}
+[data-theme="retro"] [data-conformance-id="notification-row"] [data-slot="feed-meta"] {
+  margin-top: 4px;
+}
+[data-theme="retro"] [data-conformance-id="approval-row"] [data-slot="feed-meta"] {
+  margin-top: 2px;
+}
+[data-theme="retro"] [data-slot="feed-no-action"] {
+  font-size: var(--badge-text-xs);
+  line-height: inherit;
+}
+[data-theme="retro"] [data-slot="feed-glyph-approval"] {
+  background-color: color-mix(in oklab, var(--warning) 16%, transparent);
+  color: var(--warning);
+}
+[data-theme="retro"] [data-slot="feed-glyph-info"] {
+  background-color: color-mix(in oklab, var(--info) 12%, transparent);
+  color: var(--info);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notification-row"] > [data-action="toggle-read -> toggled"] {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+}
+[data-theme="retro"] [data-slot="notifications-feed"] [data-conformance-id="notification-row"] > [data-action="toggle-read -> toggled"]:hover {
+  color: var(--foreground);
+}
+
+/* The line for approvals that could not be read. */
+[data-theme="retro"] [data-conformance-id="notifications-degraded"] {
+  gap: 8px;
+  padding-block: 8px;
+  border-radius: var(--radius-lg);
+  border-color: color-mix(in oklab, var(--warning) 40%, transparent);
+  background-color: color-mix(in oklab, var(--warning) 12%, transparent);
+  color: var(--warning);
+}
+
+/* The empty state. */
+[data-theme="retro"] [data-conformance-id="notifications-empty"] [data-slot="empty-icon"] {
+  margin-bottom: calc(var(--spacing) * 2);
+  color: var(--foreground);
+}
+/* Numbered pages and arrows. */
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] {
+  margin-top: 4px;
+  gap: 8px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] > div {
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] :is(button, [aria-current="page"]) {
+  width: auto;
+  height: auto;
+  padding: 5px 10px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] button {
+  border-color: var(--line);
+  background-color: var(--surface-strong);
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] button:focus-visible {
+  border-color: var(--ring);
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] button:is(.dark *, [data-mode="dark"] *):hover {
+  background-color: color-mix(in oklab, var(--muted) 50%, transparent);
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] button[data-action] {
+  padding-inline: 8px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] [aria-current="page"] {
+  display: block;
+  font-weight: inherit;
+  border-color: var(--foreground);
+  background-color: var(--foreground);
+  color: var(--background);
 }

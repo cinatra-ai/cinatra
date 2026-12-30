@@ -1,4 +1,6 @@
 import "server-only";
+
+import { types } from "node:util";
 // cinatra#5317: the readings of the ownership decision of every road that changes a connection.
 import "@/lib/register-connection-ownership-readers";
 
@@ -117,6 +119,7 @@ import {
 // classification. Read here so the env-override env-var NAMES come SOLELY from
 // a connector's own manifest, never hardcoded in core.
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
 import { computeConnectorConfigEnvOverrides } from "@/lib/connector-config-env-overrides";
 import {
   getGoogleOAuthStatus,
@@ -976,6 +979,46 @@ function writeConnectorConfigForConnector(connectorId: string, value: unknown): 
   writeConnectorConfigToDatabase(connectorId, value);
 }
 
+/**
+ * The answer of a change as JSON gives it. It becomes JSON once, and only this copy is looked at, stored and returned:
+ * what JSON changes or leaves out is stored that way. Refused is an answer that JSON cannot write or that gives no
+ * object, and a promise: JSON would make empty settings of it.
+ */
+function settingsAnswer(answer: unknown): Record<string, unknown> {
+  let copy: unknown;
+  try {
+    // The handler: a refused promise that fails later does not end the server.
+    if (types.isPromise(answer)) Promise.prototype.then.call(answer, undefined, () => undefined);
+    else copy = JSON.parse(JSON.stringify(answer));
+  } catch {
+    // Refused below, like an answer that is no object.
+  }
+  if (typeof copy !== "object" || copy === null || Array.isArray(copy)) {
+    throw new Error("The change of the connector settings has to answer the new settings as one plain object. Nothing was saved.");
+  }
+  return copy as Record<string, unknown>;
+}
+
+/**
+ * Applies `change` to the settings of a row as they are stored now. `change` may run more than once, so it only computes
+ * the new settings. It answers the whole settings: what it leaves out is removed. The instance's own MCP client is not
+ * shown to it and stays as it is stored.
+ */
+function updateConnectorConfigForConnector(
+  connectorId: string,
+  change: (stored: Record<string, unknown>) => Record<string, unknown>,
+): void {
+  assertConnectorConfigId(connectorId);
+  updateConnectorConfigInDatabase(connectorId, (stored) => {
+    const { selfClient, ...shown } = stored;
+    const isMcpServer = connectorId === MCP_SERVER_SETTINGS_KEY;
+    const next = settingsAnswer(change(isMcpServer ? shown : stored));
+    if (!isMcpServer) return next;
+    delete next.selfClient;
+    return selfClient === undefined ? next : { ...next, selfClient };
+  });
+}
+
 function deleteConnectorConfigForConnector(connectorId: string): void {
   assertConnectorConfigId(connectorId);
   deleteConnectorConfig(connectorId);
@@ -1001,6 +1044,8 @@ export function registerHostConnectorServices(): void {
   register(svc.connectorConfig, {
     read: readConnectorConfigForConnector,
     write: writeConnectorConfigForConnector,
+    // ADDITIVE member: a connector finds it structurally, as `resolveEnvOverrides` below.
+    update: updateConnectorConfigForConnector,
     // PHYSICAL row delete — the nango legacy-key purge (security-reviewed:
     // the dead, untrusted key must be REMOVED, never blanked) binds this
     // member through its injected config store.
@@ -1501,9 +1546,7 @@ export function registerHostConnectorServices(): void {
   // the wordpress-mcp-connector registers the full content service from its
   // own `register(ctx)` (cinatra#975 Wave 3 — the relocated client), and its
   // deps slot's non-self preference falls back to its own registration on
-  // this post-eviction host. Core's blog publish/status/delete flows resolve
-  // the connector-owned provider through `@/lib/connector-client-providers`
-  // (fail-loud degradation).
+  // this post-eviction host. Core itself asks for that provider no longer.
 
   // Per-user / per-connector-instance WRITE authority (cinatra#409). The
   // wordpress/drupal content-editor MCP connectors resolve this service and

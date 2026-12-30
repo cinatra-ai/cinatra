@@ -56,6 +56,7 @@ import { getAuthSession, resolveUserContextForUserId } from "@/lib/auth-session"
 // PROJECT grant as often as by an owner, and hand-built hints would deny them.
 import { resolveBoundTurnActor } from "./bound-turn-actor";
 import { encodeScheduleFormRef, encodeScheduleRunRef } from "./lifecycle-card-ref";
+import { openTurnStop, stopTurn } from "@/lib/assistant-runtime/turn-stop";
 
 // THE ASSISTANT RUNTIME IS REACHED LAZILY, and that is load-bearing rather
 // than a style choice. `canRespondInRunWindow` below is called by the SERVER
@@ -107,6 +108,9 @@ export const RUN_WINDOW_TOOL_LESS_NOTICE =
  */
 const LENT_ACTION_TOOL_NAME = "lifecycle_bound_card_decide";
 
+/** What the exchange says when an answer was stopped before it had any text. */
+export const RUN_WINDOW_STOPPED_NOTICE = "The answer was stopped.";
+
 /** The one answer this module gives to a caller it will not serve. */
 export class RunWindowAccessDenied extends Error {
   constructor() {
@@ -136,7 +140,30 @@ export type RunWindowTurnInput = {
    * it behind when the answer is finally sent".
    */
   attachments?: readonly Record<string, unknown>[];
+  /** The page's own name for this message, so that it can stop the answer (cinatra#7836). */
+  turnKey?: string;
 };
+
+/** The stop of one message's answer, or null for a name the page cannot have made. */
+function windowTurnStopKey(runId: string, turnKey: unknown): string | null {
+  return typeof turnKey === "string" && /^[\w-]{8,64}$/.test(turnKey)
+    ? `run-window:${runId}:${turnKey}`
+    : null;
+}
+
+/**
+ * Stop the answer to one message (cinatra#7836). The access is the one for
+ * writing in the box. The run itself is not touched. False when no answer to
+ * this message is running here, null for an unusable name.
+ */
+export async function stopRunWindowTurn(input: {
+  runId: string;
+  turnKey: unknown;
+}): Promise<boolean | null> {
+  await requireRunWindowAccess(input.runId, "respondToHitl");
+  const key = windowTurnStopKey(input.runId, input.turnKey);
+  return key ? stopTurn(key) : null;
+}
 
 /**
  * The fills ONE turn placed, selected by that turn's own identity
@@ -186,6 +213,9 @@ export type RunWindowTurnResult = {
    * one that does not is an ordinary answer and moves nothing.
    */
   acted: boolean;
+  /** True when the answer was stopped. A tool may have finished before the stop
+   *  without being reported, so the screen reads its state again. */
+  stopped: boolean;
 };
 
 /** The longest message a window accepts, matched to the chat composer's own bound. */
@@ -440,10 +470,26 @@ export async function runWindowTurn(
     throw new Error("That message is too long for this window.");
   }
 
-  const { actor, run, template } = await requireRunWindowAccess(
-    input.runId,
-    "respondToHitl",
-  );
+  const access = await requireRunWindowAccess(input.runId, "respondToHitl");
+
+  // Open from here until the assistant has finished, so a stop also reaches an answer
+  // that is still being prepared. A refused message opens nothing.
+  const stopKey = windowTurnStopKey(input.runId, input.turnKey);
+  const stop = stopKey ? openTurnStop(stopKey) : null;
+  try {
+    return await answerInWindow(input, prompt, access, stop);
+  } finally {
+    stop?.close();
+  }
+}
+
+/** The turn itself. A person can stop it until the assistant has finished. */
+async function answerInWindow(
+  input: RunWindowTurnInput,
+  prompt: string,
+  { actor, run, template }: Awaited<ReturnType<typeof requireRunWindowAccess>>,
+  stop: ReturnType<typeof openTurnStop> | null,
+): Promise<RunWindowTurnResult> {
   const claim = boundedClaim(input.boundCard);
   // ONE IDENTITY FOR THE TURN, minted before anything is written. The runtime
   // mints the lent-action grant against `turnIdentity.turnId`, so naming it here
@@ -565,6 +611,9 @@ export async function runWindowTurn(
         turnId: messageId,
         runId: `run-window:${input.runId}`,
       },
+      // A stop that comes after the end finds no answer, also while the runtime
+      // still stores its record.
+      ...(stop ? { stopSignal: stop.signal, onAnswerEnded: stop.close } : {}),
       // W5a's claim, bounded and then passed through. The runtime re-resolves
       // it under this person's access and mints the single-use grant, or does
       // not; nothing here concludes anything from it.
@@ -609,9 +658,11 @@ export async function runWindowTurn(
     // The raw fault stays server-side; the window shows the platform's own line.
     runtimeError = runtimeError ?? "the assistant turn failed";
   }
+  stop?.close();
+  const stopped = stop?.signal.aborted ?? false;
 
   const answer = composeWindowAnswer({
-    text, toolLess, platformToolsUnavailable, runtimeError, platformSentence,
+    text, toolLess, platformToolsUnavailable, runtimeError, platformSentence, stopped,
   });
   try {
     await appendRunWindowMessage({
@@ -656,6 +707,7 @@ export async function runWindowTurn(
       entries: unstoredEntries,
       fills: fillsPlacedByMessage(unstoredEntries, messageId),
       toolLess,
+      stopped,
     };
   }
 
@@ -664,6 +716,7 @@ export async function runWindowTurn(
     entries,
     toolLess,
     acted,
+    stopped,
     fills: fillsPlacedByMessage(entries, messageId),
   };
 }
@@ -715,12 +768,14 @@ export function composeWindowAnswer(args: {
   platformToolsUnavailable?: boolean;
   runtimeError: string | null;
   platformSentence?: string | null;
+  stopped?: boolean;
 }): string {
   const body = args.text.trim();
   if (args.platformToolsUnavailable) {
     // A reduced attempt can still fail after emitting text. Keep that failure
     // visible instead of presenting either the partial answer or a success notice.
-    return args.runtimeError
+    // A stop is no failure, and its partial answer is not presented either.
+    return args.runtimeError && !args.stopped
       ? "The assistant could not answer just now — please try again."
       : RUN_WINDOW_TOOL_LESS_NOTICE;
   }
@@ -733,6 +788,7 @@ export function composeWindowAnswer(args: {
   const sentence = args.platformSentence?.trim();
   if (sentence) return sentence;
   if (body) return body;
+  if (args.stopped) return RUN_WINDOW_STOPPED_NOTICE;
   if (args.runtimeError) {
     return "The assistant could not answer just now — please try again.";
   }
