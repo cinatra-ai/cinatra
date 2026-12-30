@@ -90,7 +90,9 @@ const storeMock = vi.hoisted(() => ({
   transitionRunStatus: vi.fn(async () => undefined),
 }));
 vi.mock("../store", () => storeMock);
+const storedGate = vi.hoisted(() => ({ current: null as null | { inputSchema: unknown; xRenderer: string } }));
 vi.mock("../agent-run-hitl-prompts", () => ({
+  readDurableHitlGateForContinue: async () => storedGate.current,
   captureHitlPromptForContinue: async (input: never) => {
     await storeMock.writeHitlPrompt(input); return "captured-prompt";
   },
@@ -198,13 +200,20 @@ describe("agent-run resume + WayFlow text-only envelope", () => {
     expect(call?.message?.parts?.[0]?.text).toBe(envelope);
   });
 
-  it("envelope userResponse: writeHitlPrompt records the named fields, without the files", async () => {
-    await approveReviewTaskInternal("wayflow-task-r1", "actor-1", {
-      userResponse: JSON.stringify({ text: "see attached", attachments: [REF] }),
-    }, undefined, undefined, undefined, undefined, { answeredFields: { comment: "see attached" } });
+  it.each([
+    ["the named fields, without the files, when the stored question declares them", true],
+    ["only the text when no question is stored", false],
+  ])("envelope userResponse: writeHitlPrompt records %s", async (_what, isStored) => {
+    storedGate.current = isStored
+      ? { inputSchema: { type: "object", properties: { comment: { type: "string" } } }, xRenderer: "" } : null;
+    const userResponse = JSON.stringify({ text: "see attached", attachments: [REF] });
+    await approveReviewTaskInternal("wayflow-task-r1", "actor-1", { userResponse },
+      undefined, undefined, undefined, undefined, { answeredFields: { comment: "see attached" } });
+    storedGate.current = null;
     expect(storeMock.writeHitlPrompt).toHaveBeenCalledTimes(1);
     const arg = storeMock.writeHitlPrompt.mock.calls[0]?.[0] as unknown as { submittedValues?: unknown };
-    expect(arg?.submittedValues).toEqual({ comment: "see attached" });
+    expect(arg?.submittedValues).toEqual(isStored ? { comment: "see attached" } : { userResponse });
+    expect(sendTaskMock.mock.calls[0]?.[0].message).toMatchObject({ parts: [{ kind: "text", text: userResponse }] });
   });
 
   it("bare approval (no userResponse, no note): sendTask text is the canonical marker", async () => {
