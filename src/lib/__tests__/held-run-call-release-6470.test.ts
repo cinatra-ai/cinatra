@@ -1,4 +1,3 @@
-// red-first-expect: readRunToolRegistration
 /**
  * cinatra#6470: the release of one held call of an agent run.
  *
@@ -36,7 +35,8 @@ const h = vi.hoisted(() => {
     /** The run is bound to one version of the extension. */
     pinned: false,
     onPinnedVersionRead: null as null | (() => unknown),
-    limit: { kind: "undeclared" } as { kind: string; tools?: string[] },
+    /** The call's step is a model step inside an optional step. */
+    insideOptionalStep: false,
     consumeDecision: vi.fn(),
   };
 });
@@ -47,7 +47,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
     if (!h.sourceIsCurrent) throw new h.RunStepToolPolicyRefusal("step_tool_run_source_inactive");
     return { source: "bound-source-under-test" };
   },
-  readTrustedOptionalStepToolLimit: () => h.limit,
+  readTrustedOptionalModelStep: () => h.insideOptionalStep,
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
   consumeRunActionDecision: (...args: unknown[]) => h.consumeDecision(...args),
 }));
@@ -196,7 +196,7 @@ beforeEach(async () => {
   h.pinned = false;
   h.onPinnedVersionRead = null;
   __resetVersionKeyedServingForTests();
-  h.limit = { kind: "undeclared" };
+  h.insideOptionalStep = false;
   audit.mockClear();
   h.consumeDecision.mockReset().mockRejectedValue(new h.RunStepToolPolicyRefusal("action_person_decision_missing"));
   const realLookup = augmentModule.lookupPrimitiveClassification;
@@ -486,9 +486,9 @@ describe("the checks of every other call of a run hold for a released one", () =
     await refused("action_executed_source_missing_or_stale");
   });
 
-  it("the step is limited to other tools", async () => {
-    h.limit = { kind: "declared", tools: ["example_other_tool"] };
-    await refused("step_tool_not_declared");
+  it("the step is inside an optional step, which may only read", async () => {
+    h.insideOptionalStep = true;
+    await refused("optional_step_only_reads");
   });
 
   it("a tool that is never admitted on a run", async () => {
