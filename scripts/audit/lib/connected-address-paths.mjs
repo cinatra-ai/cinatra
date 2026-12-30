@@ -68,13 +68,6 @@ function fileChecker(sf) {
   return ts.createProgram([sf.fileName], options, host).getTypeChecker();
 }
 
-/** The list of statements that a node stands in: a block, a case or the file. */
-function blockOf(n) {
-  let at = n.parent;
-  while (!ts.isBlock(at) && !ts.isCaseOrDefaultClause(at) && !ts.isSourceFile(at)) at = at.parent;
-  return at;
-}
-
 /** The name that a value stands under: itself, or `base` in `this.base`. */
 function idOf(e) {
   if (ts.isIdentifier(e)) return e;
@@ -623,25 +616,21 @@ function addressReader(sf, unwrap, keeping = joined) {
   }
 
   /**
-   * The values that this file gives to a name, each as `{ text, at }`: by the default of a parameter, from the start
-   * or by an assignment. A value that is no written text has no `text`. `at` is the block of the assignment, or
-   * "start". A name that comes out of a list or an object taken apart has no text here, whatever else it gets (next
-   * stage).
+   * The values that this file gives to a name: by the default of a parameter, from the start or by an assignment. A
+   * value that is no written text is `undefined`. A name that comes out of a list or an object taken apart has no
+   * text here, whatever else it gets (next stage).
    */
-  function givenValues(expr, at = "start", names = new Set()) {
+  function givenValues(expr, names = new Set()) {
     const e = valueBehind(expr, unwrap, constantValue);
     if (!e) return [];
-    if (literal(e) !== undefined) return [{ text: literal(e), at }];
-    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) return givenValues(e.right, at, names); // a = b = "/kites"
+    if (literal(e) !== undefined) return [literal(e)];
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) return givenValues(e.right, names); // a = b = "/kites"
     const decl = declarationOf(e);
     if (names.has(decl)) return []; // Stop circles.
-    if (!decl || ts.isBindingElement(decl) || given.taken.has(symbolOf(e))) return [{ at }];
+    if (!decl || ts.isBindingElement(decl) || given.taken.has(symbolOf(e))) return [undefined];
     names.add(decl);
-    const values = [
-      ...givenValues(decl.initializer, "start", names),
-      ...(given.assigned.get(symbolOf(e)) ?? []).flatMap((value) => givenValues(value, blockOf(value), names)),
-    ];
-    return values.length === 0 || (ts.isParameter(decl) && !decl.initializer) ? [...values, { at: "start" }] : values;
+    const values = [decl.initializer, ...(given.assigned.get(symbolOf(e)) ?? [])].flatMap((value) => givenValues(value, names));
+    return values.length === 0 || (ts.isParameter(decl) && !decl.initializer) ? [...values, undefined] : values;
   }
 
   return {
@@ -810,42 +799,38 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
   /**
    * The paths of a join: as it stands, and with the texts that the file gives to the names in it, all of them filled
    * in at once. What the join gives as it stands stays a finding: another call can pass a parameter another text.
-   * When more than one name has several values, only values given in the same place belong together: from the start,
-   * or in one block. Any other pair of their values is not read, nor are two names with several texts each in one
-   * place (stated limits). So the readings of a join are never more than the texts that the file writes for its names.
+   * When more than one name has several values, their texts are not read, for no one knows which belong together (a
+   * stated limit). `held` says that the first text is itself one of several values of a name. Then the join has a
+   * path only with every other text filled in.
    */
-  function joinedPaths(parts, joined) {
+  function joinedPaths(parts, joined, held = false) {
     const names = new Map();
     for (const part of parts) {
-      const values = nameValues(part);
-      if (values.some(({ text }) => text !== undefined)) names.set(unwrap(part).text, values);
+      const values = [...new Set(nameValues(part))];
+      if (values.some((text) => text !== undefined)) names.set(unwrap(part).text, values);
     }
-    const reads = [parts];
-    /** Fills in the texts of each name, given in one place or in any. */
-    function fill(at) {
-      const texts = new Map();
-      for (const [name, values] of names) {
-        const here = at && several.includes(name) ? values.filter((value) => value.at === at) : values;
-        texts.set(name, [...new Set(here.map(({ text }) => text).filter((text) => text !== undefined))]);
-      }
-      const counts = [...texts.values()].map((list) => list.length);
-      if (counts.includes(0) || counts.filter((count) => count > 1).length > 1) return;
-      for (let turn = 0; turn < Math.max(0, ...counts); turn++) {
-        reads.push(parts.map((part) => {
-          const list = typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? texts.get(unwrap(part).text) : undefined;
-          return list ? list[turn % list.length] : part;
-        }));
-      }
+    const reads = held && names.size > 0 ? [] : [parts];
+    const several = [...names.values()].filter((values) => values.length > 1).length + (held ? 1 : 0);
+    const texts = new Map([...names].map(([name, values]) => [name, values.filter((text) => text !== undefined)]));
+    const most = several > 1 ? 0 : Math.max(0, ...[...texts.values()].map((list) => list.length));
+    for (let turn = 0; turn < most; turn++) {
+      let before = "";
+      reads.push(parts.map((part) => {
+        const list = typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? texts.get(unwrap(part).text) : undefined;
+        const text = list?.[turn % list.length];
+        // An empty text in the place of a segment, as in `/agents/${id}`, only says that the name is not set yet.
+        const now = text === undefined || (text === "" && before.endsWith("/")) ? part : text;
+        before = typeof now === "string" ? before + now : "";
+        return now;
+      }));
     }
-    const several = [...names.keys()].filter((name) => new Set(names.get(name).map(({ text }) => text)).size > 1);
-    if (several.length <= 1) fill();
-    else for (const at of new Set(names.get(several[0]).map((value) => value.at))) fill(at);
     return new Set(reads.map((read) => readPath(read, joined)));
   }
   const empty = (part) => part === "" || (typeof part !== "string" && written(part) === "");
   const nameValues = (part) => (typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? givenValues(part) : []);
   /**
-   * What can follow the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`.
+   * What can follow the address of a join, as `[parts, held]` (see `joinedPaths`). The address can stand in parts:
+   * `${url.origin}${url.pathname}/kites/view`.
    * Behind its first part, a name that holds a part of an address and also a text ends the address with that text.
    */
   function afterAddress(operands) {
@@ -857,8 +842,8 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     let begun = false;
     for (const [i, part] of parts.entries()) {
       if (empty(part)) continue;
-      if (typeof part === "string" || !savedAddress(part)) return [...rests, parts.slice(i)];
-      if (begun) rests.push(...nameValues(part).map(({ text }) => text).filter(Boolean).map((text) => [text, ...parts.slice(i + 1)]));
+      if (typeof part === "string" || !savedAddress(part)) return [...rests, [parts.slice(i), false]];
+      if (begun) rests.push(...nameValues(part).filter(Boolean).map((text) => [[text, ...parts.slice(i + 1)], true]));
       begun = true;
     }
     return rests;
@@ -901,12 +886,12 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     const template = ts.isTemplateExpression(n) && n.parent.template !== n ? pieces(n, () => undefined) : undefined;
     if (template && beginsWithAddress(template)) {
       const read = (part) => (typeof part === "string" ? part : constantText(part) ?? part);
-      for (const path of new Set(afterAddress(template).flatMap((rest) => [...joinedPaths(rest.map(read), true)]))) report(n, path);
+      for (const path of new Set(afterAddress(template).flatMap(([rest, held]) => [...joinedPaths(rest.map(read), true, held)]))) report(n, path);
     } else if (addition(n) && !leftSpine.has(n)) {
       const parts = operands(n, unwrap, leftSpine);
       if (!beginsWithAddress(parts)) return;
       const read = (part) => (typeof part === "string" ? [part] : pieces(part, constantText));
-      for (const path of new Set(afterAddress(parts).flatMap((rest) => [...joinedPaths(rest.flatMap(read), true)]))) report(n, path);
+      for (const path of new Set(afterAddress(parts).flatMap(([rest, held]) => [...joinedPaths(rest.flatMap(read), true, held)]))) report(n, path);
     } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1])) {
       const parts = operands(unwrap(n.arguments[0]), unwrap, leftSpine);

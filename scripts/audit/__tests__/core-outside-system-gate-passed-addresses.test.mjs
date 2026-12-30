@@ -206,12 +206,22 @@ describe("a path that a name has by default", () => {
   });
 
   it.each([
-    ["given in the same place", 'function open(place = "/kites", path = "/view") { if (id) { place = "/boats"; path = "/list"; } return siteUrl + place + path; }', ["/kites/view", "/boats/list"]],
     ["when one name has several", 'function open(path = "/view") { let place = "/kites"; if (id) path = "/list"; return siteUrl + place + path; }', ["/kites/view", "/kites/list"]],
     ["when both have one", 'function open() { let place = "/kites"; let path = "/view"; return siteUrl + place + path; }', ["/kites/view"]],
-    ["set in the cases of a switch", 'function open() { let place, path; switch (id) { case 1: place = "/kites"; path = "/view"; break; default: place = "/boats"; path = "/list"; } return siteUrl + place + path; }', ["/kites/view", "/boats/list"]],
   ])("reads the texts of two names in a join: %s", (_, source, paths) => {
     expectFound(check({ "src/read.ts": source }), paths.map((path) => `src/read.ts:1 open ${path}`));
+  });
+
+  it("refuses a path behind a name that is empty in one case", () => {
+    refuses('function open(id) { let root = ""; if (id) root = "/api"; return siteUrl + root + "/flight"; }', "/flight");
+  });
+
+  it("refuses a segment that is empty from the start in a path that core does not serve", () => {
+    expectFound(check({ "src/read.ts": 'function open(row) { let id = ""; if (row) id = row.id; return siteUrl + "/kites/" + id; }' }), ["src/read.ts:1 open /kites/${}"]);
+  });
+
+  it("refuses a text that a name gets from another name beside one with one text", () => {
+    refuses('function open(id, root = "/kites") { let place, path = "/view"; if (id) place = root; return siteUrl + place + path; }');
   });
 
   it("reads a join of many names with many texts in a short time", () => {
@@ -219,7 +229,7 @@ describe("a path that a name has by default", () => {
     const source = `function open() { let ${names.map((name) => `${name} = "/a"`).join(", ")}; ` +
       `${names.map((name) => `if (id) ${name} = "/b"; if (id) ${name} = "/c"; if (id) ${name} = "/d";`).join(" ")} return siteUrl + ${names.join(" + ")}; }`;
     const begun = performance.now();
-    expect(check({ "src/read.ts": source }).counts.pathFindings).toBe(1);
+    expect(check({ "src/read.ts": source }).counts.pathFindings).toBe(0);
     expect(performance.now() - begun).toBeLessThan(5000);
   });
 
@@ -242,7 +252,10 @@ describe("a path that a name has by default", () => {
     ["a route of core in two names", 'function open() { let place = "/api"; let path = "/flight"; return siteUrl + place + path; }'],
     ["a route of core in two names, one of them with a value that is not known", 'function open(path = "/flight") { let place = "/api"; if (id) path = other; return siteUrl + place + path; }'],
     ["routes of core in two names set together", 'function open() { let place = "/api", path = "/flight"; if (id) { place = "/api/data"; path = "/v1/list"; } return siteUrl + place + path; }'],
-    ["two names set in different places (limit)", 'function open() { let place = other, path = "/view"; if (id) place = "/kites"; if (row) { path = "/list"; } return siteUrl + place + path; }'],
+    ["routes of core in two names, one set through a parameter", 'function open(id, root = "/api/data") { let place = "/api", path = "/flight"; if (id) { place = root; path = "/v1/list"; } return siteUrl + place + path; }'],
+    ["two names with several values each (limit)", 'function open() { let place = "/kites", path = "/view"; if (id) { place = "/boats"; path = "/list"; } return siteUrl + place + path; }'],
+    ["a segment that is empty from the start", 'function open(row) { let id = ""; if (row) id = row.id; return siteUrl + "/api/data/v1/" + id; }'],
+    ["a segment that is empty by default", 'function open(id = "") { return `${siteUrl}/api/data/v1/${id}`; }'],
     ["a route of core set later", 'function open() { let path = ""; if (id) path = "/api/flight"; return siteUrl + path; }'],
     ["a text in a field of a class (limit)", 'class Kite { path = "/kites/view"; open() { return siteUrl + this.path; } }'],
     ["a text added to a name (limit)", 'function open() { let path = ""; path += "/kites/view"; return siteUrl + path; }'],
@@ -329,6 +342,15 @@ describe("a value of a name in a join, by its place and its kind", () => {
   it("keeps the text behind a name that holds a part of the address and a path", () => {
     const source = 'function open(id) { const url = new URL(siteUrl); let path = url.pathname; if (id) path = "/kites"; return url.origin + path + "/a2a"; }';
     expectFound(check({ "src/read.ts": source }), ["src/read.ts:1 open /a2a", "src/read.ts:1 open /kites/a2a"]);
+  });
+
+  // Behind the part of the address stands `/flight`. Behind `/api` it makes a route of core, and no part of that counts.
+  it.each([
+    ["from the start", 'function open(id) { const url = new URL(siteUrl); let place = url.pathname; let path = "/flight"; if (id) place = "/api"; return url.origin + place + path; }', ["/flight"]],
+    ["by default", 'function open(id, path = "/flight") { const url = new URL(siteUrl); let place = url.pathname; if (id) place = "/api"; return url.origin + place + path; }', ["/flight"]],
+    ["one of several (limit)", 'function open(id) { const url = new URL(siteUrl); let place = url.pathname, path = "/flight"; if (id) { place = "/kites"; path = "/view"; } return url.origin + place + path; }', ["/flight", "/view"]],
+  ])("reads the text of another name behind such a name, given %s", (_, source, paths) => {
+    expectFound(check({ "src/read.ts": source }), paths.map((path) => `src/read.ts:1 open ${path}`));
   });
 
   it("accepts a text of the name that begins the join", () => {

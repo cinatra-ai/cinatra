@@ -377,11 +377,11 @@ these texts stays a finding; for a parameter, a call can pass another text. Each
 itself: after `let path = url.pathname; if (id) path = "/kites/view"`, the join `url.origin + path`
 is refused.
 
-When more than one name in a join has several values, those given in one place belong together:
-from the start, or in one block. After `let place = "/kites", path = "/view";
-if (id) { place = "/boats"; path = "/list"; }` the join gives `/kites/view` and `/boats/list`. Any other
-pair of their values is not read, nor are two names with several texts each in one place (stated
-limits). So a join has no more readings than the file writes texts for its names.
+When more than one name in a join has several values, their texts are not read: nothing says which of
+them belong together (stated limit). So a join has no more readings than the file writes texts for one name.
+A name that holds a part of the address in one case and a text in another counts as such a name.
+An empty text in the place of a segment, as in `let id = ""` and `siteUrl + "/agents/" + id`, says only
+that the name is not set yet: it counts as `${}`.
 
 A and B require the added text to start with `/`. C resolves the first argument
 against `http://core.invalid/` and keeps only same-origin results. The URL class
