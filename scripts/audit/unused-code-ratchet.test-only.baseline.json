@@ -3153,12 +3153,22 @@
     [
       "exports",
       "src/lib/static-bundle-lifecycle.ts",
+      "declaredConnectionKeys"
+    ],
+    [
+      "exports",
+      "src/lib/static-bundle-lifecycle.ts",
       "isInstalledConnectorViewLoaded"
     ],
     [
       "exports",
       "src/lib/static-bundle-lifecycle.ts",
       "listInstalledConnectors"
+    ],
+    [
+      "exports",
+      "src/lib/static-bundle-lifecycle.ts",
+      "readInstalledConnector"
     ],
     [
       "exports",
