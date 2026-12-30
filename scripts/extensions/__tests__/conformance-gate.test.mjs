@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
-import { PINNED_MODEL_FACTS } from "../../../packages/extensions/check/src/model-provider-facts.mjs";
 import { parse } from "yaml";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -2375,13 +2374,20 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
     const run = sparseRun("connector", false);
     expect(run.status, run.stderr).not.toBe(2);
   });
-  it.each([
-    ["a library", `import Client from ${JSON.stringify(PINNED_MODEL_FACTS.libraries[0])};\nexport default Client;\n`],
-    ["a host", `export const BASE = ${JSON.stringify(`https://${PINNED_MODEL_FACTS.hosts[0]}/v1`)};\n`],
-  ])("a connector that writes %s of a pinned model provider fails closed with exit 2 without the parser package", (_what, code) => {
+  // Read inside the test: the list is new with this rule, and the file's other tests run without it.
+  const pinnedFacts = async () => (await import("../../../packages/extensions/check/src/model-provider-facts.mjs")).PINNED_MODEL_FACTS;
+  const expectClosed = (code) => {
     const run = sparseRun("connector", false, { "src/ask.ts": code });
     expect(run.status, run.stderr).toBe(2);
     expect(run.stderr).toMatch(/cannot load the TypeScript parser/);
+  };
+  it("a connector that writes a library of a pinned model provider fails closed with exit 2 without the parser package", async () => {
+    // red-first-expect: Cannot find module
+    expectClosed(`import Client from ${JSON.stringify((await pinnedFacts()).libraries[0])};\nexport default Client;\n`);
+  });
+  it("a connector that writes a host of a pinned model provider fails closed with exit 2 without the parser package", async () => {
+    // red-first-expect: Cannot find module
+    expectClosed(`export const BASE = ${JSON.stringify(`https://${(await pinnedFacts()).hosts[0]}/v1`)};\n`);
   });
   it("both workflows install the parser next to the checker, at the version core's own install resolves", () => {
     const version = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;
