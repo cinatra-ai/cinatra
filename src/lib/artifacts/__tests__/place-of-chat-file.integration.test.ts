@@ -13,7 +13,7 @@ import path from "node:path";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLASSIFIER_SIGNALS_CAPS } from "@cinatra-ai/objects/classifier-signals";
-import { LAST_CHAT_MESSAGES } from "@/lib/last-chat-messages-sql";
+import { LAST_CHAT_MESSAGES } from "@/lib/chat-thread-access";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 let role = "user";

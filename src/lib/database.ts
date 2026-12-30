@@ -31,7 +31,7 @@ import type {
 import { shadowUpsertObject } from "./objects-dual-write";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
-import { lastChatMessagesSql } from "@/lib/last-chat-messages-sql";
+import { lastChatMessagesSql } from "@/lib/chat-thread-access";
 import { buildSkillLifecycleRevisionQueries, buildSkillRollbackQuery, deriveSkillPackageIdentity, buildSkillUploadConsentLockQuery, buildSkillUploadProjectionQuery, buildInsertReconcileOutboxQuery, buildInsertUploadGcOutboxQuery, buildGrantSkillUploadConsentQuery, buildRevokeSkillUploadConsentQuery, buildBulkSkillUploadConsentQuery, buildSelectSkillUploadConsentQuery, type SkillLifecycleRevisionWrite, type SkillRollbackWrite, type SkillUploadConsentScopeKind, type SkillUploadConsentSourceEvent } from "@/lib/skill-lifecycle-store";
 import { buildRevisionBundleQueries, readRevisionBundleFromDatabase } from "@/lib/skill-bundle-store";
 // cinatra#2092 (S5): best-effort promptness kick after a catalog/consent COMMIT.

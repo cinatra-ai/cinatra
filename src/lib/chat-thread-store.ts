@@ -13,7 +13,7 @@ import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { getAssistantThread, reconstructThreadPayload } from "@/lib/assistant-thread-store";
-import { lastChatMessagesSql } from "@/lib/last-chat-messages-sql";
+import { lastChatMessagesSql } from "@/lib/chat-thread-access";
 
 /**
  * May `actorUserId` access team `teamId`'s chat thread? A team chat is visible
