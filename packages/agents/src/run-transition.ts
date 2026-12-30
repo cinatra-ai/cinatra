@@ -884,6 +884,18 @@ export async function bindDispatchAnswer(input: {
   return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)]);
 }
 
+/** Whether no retry has set the run back since the answer's dispatch: the condition of bindDispatchAnswer, for an answer
+ *  whose task is written later (cinatra#6469, the stop for held calls). */
+export async function runIsAtGeneration(
+  input: { runId: string; orgId: string; attemptGeneration: number },
+  /** Locks the run row FOR SHARE in this transaction, so a retry waits until the transaction has ended. */
+  tx?: Pick<typeof db, "select">,
+): Promise<boolean> {
+  const rows = (tx ?? db).select({ id: agentRuns.id }).from(agentRuns)
+    .where(and(eq(agentRuns.id, input.runId), eq(agentRuns.orgId, input.orgId), eq(agentRuns.resetGeneration, input.attemptGeneration)));
+  return (await (tx ? rows.for("share") : rows)).length === 1;
+}
+
 /** The one write of an answer's task and context on the run's row, only while every condition holds. */
 async function bindAnswerTask(
   input: { runId: string; orgId: string; taskId: string; contextId?: string | null },
@@ -1060,6 +1072,7 @@ const CONTROL_META_KEYS = [
   "attemptGeneration",
   "endParkedDecisions",
   "onLegStarted",
+  "inTransaction",
 ] as const;
 
 /**
@@ -1119,6 +1132,9 @@ export async function transitionRunStatus(
          *  dispatch and three resume roads ask for it, and hand it to the end record
          *  (`recordExecutionLegEnded`). Not a meta column. */
         onLegStarted?: (leg: number) => void;
+        /** cinatra#6469: runs in the transaction of this edge, right after its CAS won, while the run row is locked. What
+         *  it throws rolls the edge back with it. Not legal with derivationOutbox. Not a meta column. */
+        inTransaction?: (tx: typeof db) => Promise<void>;
       }
     | undefined,
   // cinatra#1939 wave 2 — REQUIRED host-minted authority (the compile-time
@@ -1191,7 +1207,7 @@ export async function transitionRunStatus(
   if (meta?.derivationOutbox) {
     // cinatra#4245: the pause claim control fields ride only the plain CAS
     // below; the outbox delegate (→completed) clears the claim itself (rule 1).
-    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined || meta.sendFence !== undefined) {
+    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined || meta.sendFence !== undefined || meta.inTransaction) {
       throw new Error(
         `transitionRunStatus: pause claim fields supplied with derivationOutbox for ${from}→${to} on run ${runId}`,
       );
@@ -1266,6 +1282,7 @@ export async function transitionRunStatus(
     if (meta?.resumeIntentLease) {
       await fenceResumeIntentLeaseInTx(guardedTx, { runId, from, to, lease: meta.resumeIntentLease });
     }
+    if (meta?.inTransaction) await meta.inTransaction(guardedTx as unknown as typeof db);
     // cinatra#4150: the reset won at its generation; the attempt it ended leaves no open publish decision.
     if (meta?.resetGeneration !== undefined) {
       await endResetAttemptDecisionsInTx(guardedTx, runId, meta.resetGeneration);

@@ -1437,11 +1437,6 @@
     ],
     [
       "types",
-      "packages/agents/src/regenerate-segment.ts",
-      "RegenerateEntry"
-    ],
-    [
-      "types",
       "packages/agents/src/trigger-screen-client.tsx",
       "TriggerScreenFormValues"
     ],
