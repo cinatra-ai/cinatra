@@ -5,21 +5,25 @@ import "server-only";
 // connection (`cinatra.connectionKeys`), and which connections are saved under
 // those keys.
 
-import { getConnectorDescriptorByPackageId } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { ConnectorReadiness, ConnectorReadinessContext } from "@/lib/connectors-registry.server";
 
 /**
- * The keys under which the connector saves connections: from its live install
- * record, else from the manifest that this image was built with.
+ * What the connector states about its connection: in its live install records,
+ * else in the manifest that this image was built with.
  */
-async function statedConnectionKeys(packageId: string): Promise<string[]> {
-  const { readInstalledConnector, declaredConnectionKeys } = await import("@/lib/static-bundle-lifecycle");
+async function statedConnections(packageId: string): Promise<Readonly<Record<string, unknown>>[]> {
+  const { readInstalledConnector } = await import("@/lib/static-bundle-lifecycle");
   const installed = await readInstalledConnector(packageId);
-  if (installed.length > 0) return [...new Set(installed.flatMap(declaredConnectionKeys))];
+  if (installed.length > 0) return installed.map((record) => record.connectionDeclaration ?? {});
   const { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: built } = await import("@/lib/generated/extensions.server");
-  const keys = Object.hasOwn(built, packageId) ? built[packageId]!.connectionKeys : undefined;
-  return Array.isArray(keys) ? keys.filter((key): key is string => typeof key === "string" && key.length > 0) : [];
+  return Object.hasOwn(built, packageId) ? [built[packageId]!] : [];
+}
+
+/** The keys under which the connector saves connections. */
+function keysOf(stated: readonly Readonly<Record<string, unknown>>[]): string[] {
+  const keys = stated.flatMap(({ connectionKeys }) => (Array.isArray(connectionKeys) ? connectionKeys : []));
+  return [...new Set(keys.filter((key): key is string => typeof key === "string" && key.length > 0))];
 }
 
 const UNDECIDED: ConnectorReadiness = { connected: false, undecided: true };
@@ -35,7 +39,7 @@ export async function readStoredConnectionReadiness(
   { userId }: ConnectorReadinessContext,
 ): Promise<ConnectorReadiness> {
   try {
-    const keys = await statedConnectionKeys(packageId);
+    const keys = keysOf(await statedConnections(packageId));
     if (keys.length === 0) return UNDECIDED;
     const { readStoredConnectionRecords } = await import("@/lib/connection-use-gate");
     const records = await readStoredConnectionRecords();
@@ -60,25 +64,26 @@ export async function readStoredConnectionReadiness(
 
 /**
  * Whether being installed is all that a start can ask of the connector: core has
- * no check for it, it uses no other connector's connection, and it states no key
- * under which it would save one of its own.
+ * no check for it, it uses no other connector's connection, it does more than
+ * configure a client, and it states no key under which it would save a connection.
+ * When any of it cannot be read, the usual check of the connection decides.
  */
 export async function savesNoConnection(packageId: string, actor: ActorContext): Promise<boolean> {
-  const descriptor = getConnectorDescriptorByPackageId(packageId);
-  if (!descriptor || descriptor.consumesConnectionFrom || descriptor.connectionConfigurationOnly) return false;
-  const { hasConnectorReadinessProbe, isConnectorInstalledForActor } = await import("@/lib/connectors-registry.server");
-  if (hasConnectorReadinessProbe(packageId)) return false;
   try {
-    if ((await statedConnectionKeys(packageId)).length > 0) return false;
+    const stated = await statedConnections(packageId);
+    if (keysOf(stated).length > 0) return false;
+    if (stated.some((s) => s.consumesConnectionFrom || s.connectionConfigurationOnly)) return false;
+    const { hasConnectorReadinessProbe, isConnectorInstalledForActor } = await import("@/lib/connectors-registry.server");
+    if (hasConnectorReadinessProbe(packageId)) return false;
+    // Without the platform-wide standing, which would also find an install that
+    // belongs to another organization.
+    return await isConnectorInstalledForActor(packageId, { ...actor, platformRole: undefined });
   } catch (err) {
     console.warn(
-      "[connector-stored-connection] what \"%s\" states about its connection could not be read:",
+      "[connector-stored-connection] whether \"%s\" saves a connection could not be read:",
       packageId,
       err instanceof Error ? err.name : typeof err,
     );
     return false;
   }
-  // Without the platform-wide standing, which would also find an install that
-  // belongs to another organization.
-  return isConnectorInstalledForActor(packageId, { ...actor, platformRole: undefined });
 }

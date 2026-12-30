@@ -9,6 +9,8 @@ const stored = vi.hoisted(() => ({
   recordsDown: false,
   /** `undefined`: no install record. */
   installedKeys: undefined as unknown,
+  /** What else the install record states. */
+  installedMore: {} as object,
   installDown: false,
   rows: [] as unknown[],
 }));
@@ -23,7 +25,7 @@ vi.mock("@/lib/static-bundle-lifecycle", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readInstalledConnector: async () => {
     if (stored.installDown) throw new Error("store down");
-    return stored.installedKeys === undefined ? [] : [{ connectionDeclaration: { connectionKeys: stored.installedKeys } }];
+    return stored.installedKeys === undefined ? [] : [{ connectionDeclaration: { connectionKeys: stored.installedKeys, ...stored.installedMore } }];
   },
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
@@ -45,16 +47,14 @@ const PKG = "@one/mail";
 const host = globalThis as Record<symbol, unknown>;
 const key = Symbol.for("cinatra.built-in-connector-descriptors");
 const published = host[key] as unknown[] | undefined;
-const descriptor = (packageId: string, more: object = {}) => ({ packageId, slug: packageId.split("/")[1], displayName: "Mail", setupSubroute: "setup", mcpPrimitivePrefixes: [], ...more });
+const descriptor = (packageId: string) => ({ packageId, slug: packageId.split("/")[1], displayName: "Mail", setupSubroute: "setup", mcpPrimitivePrefixes: [] });
 
 beforeEach(() => {
-  Object.assign(stored, { records: undefined, recordsDown: false, installedKeys: ["mail"], installDown: false, rows: [] });
+  Object.assign(stored, { records: undefined, recordsDown: false, installedKeys: ["mail"], installedMore: {}, installDown: false, rows: [] });
   host[key] = [
     ...(published ?? []),
     descriptor(PKG),
     descriptor("@one/checked"),
-    descriptor("@one/uses-another", { consumesConnectionFrom: "mail" }),
-    descriptor("@one/client-only", { connectionConfigurationOnly: true }),
   ];
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -172,10 +172,13 @@ describe("the start of a run that requires it", () => {
     await expect(start(PKG, { platformRole: "platform_admin" })).rejects.toBeInstanceOf(ConnectorNotConfiguredError);
   });
 
-  it.each(["@one/checked", "@one/uses-another", "@one/client-only"])("still needs a usable connection when more than its own keys says so: %s", async (name) => {
+  it.each([
+    ["core has a check for it", "@one/checked", {}],
+    ["it uses another connector's connection", PKG, { consumesConnectionFrom: "@one/other" }],
+    ["its setup only configures a client", PKG, { connectionConfigurationOnly: true }],
+  ])("still needs a usable connection without a key of its own when %s", async (_name, name, more) => {
     registerConnectorReadinessProbe("@one/checked", async () => ({ connected: true }));
-    stored.installedKeys = [];
-    stored.rows = [row];
+    Object.assign(stored, { installedKeys: [], installedMore: more, rows: [row] });
     await expect(start(name)).rejects.toMatchObject({ packageId: name, reason: "no_usable_connection" });
   });
 });
