@@ -52,7 +52,7 @@ describe("SchemaConfigConnectorForm composition (shadcn contract)", () => {
   });
 
   it("handles every vocabulary field kind", () => {
-    for (const kind of ['case "text"', 'case "secret"', 'case "copyable-credential"', 'case "nango-connect"', 'case "status-probe"', 'case "named-action"', 'case "repeatable-list"']) {
+    for (const kind of ['case "text"', 'case "secret"', 'case "copyable-credential"', 'kind === "nango-connect"', 'case "value-line"', 'case "status-probe"', 'case "named-action"', 'case "repeatable-list"']) {
       expect(SRC).toContain(kind);
     }
   });

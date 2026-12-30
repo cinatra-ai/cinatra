@@ -19,6 +19,7 @@ import "@/lib/connector-readiness.server";
 import "@/lib/extensions";
 import { resolveExtensionUiAction } from "@/lib/extension-ui-registry";
 import { resolveSchemaConfigInitialValues } from "@/lib/extension-config-hydration";
+import { resolveSchemaConfigSignIn } from "@/lib/schema-config-sign-in.server";
 import { resolveConnectorRouteIdentity } from "@/lib/connector-route-identity.server";
 import { resolveConnectorSetupRedirect } from "@/lib/connector-setup-redirect";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
@@ -293,6 +294,11 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
         surface={render.surface}
         isAdmin={isAdmin}
         initialValues={initialValues}
+        signIn={await resolveSchemaConfigSignIn(
+          render.surface,
+          readinessUserId,
+          createExtensionHostContext(packageId).nango,
+        )}
         {...(statusProbeActionId ? { statusProbeActionId } : {})}
         connected={badgeState.connected}
         connectedLabel={badgeState.connectedLabel}
