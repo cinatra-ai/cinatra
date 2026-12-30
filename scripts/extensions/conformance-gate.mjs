@@ -1144,8 +1144,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // cinatra#7012: the private name and internal host rules read the files npm publishes,
   // whatever their ending. A file with a zero byte is not read as text. Without npm's
   // list they read nothing, and `checkPacklist` fails the package.
+  // npm's list for this run: made once, here, and handed on. The next run makes its own.
+  const packlist = resolvePacklist(packageDir);
   const publishedTexts = new Map();
-  for (const rel of resolvePacklist(packageDir).files ?? []) {
+  for (const rel of packlist.files ?? []) {
     const bytes = readFileSync(join(packageDir, rel));
     if (!bytes.includes(0)) publishedTexts.set(rel, bytes.toString("utf8"));
   }
@@ -1166,13 +1168,13 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // among the regular files of the tree and among the published ones. Where npm
     // gives no list, every file counts as published, as at install.
     ...fileNameCaseFindings(pkg, namedFiles, {
-      published: resolvePacklist(packageDir).files ?? namedFiles,
+      published: packlist.files ?? namedFiles,
       readme: true,
     }),
     ...checkImports(packageDir, pkg, rules, inScopeSource),
-    ...checkManifest(packageDir, pkg, rules),
+    ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
     ...checkCtxPorts(packageDir, rules, pkg),
-    ...checkPacklist(pkg, resolvePacklist(packageDir), () => existsSync(join(packageDir, ".npmignore"))),
+    ...checkPacklist(pkg, packlist, () => existsSync(join(packageDir, ".npmignore"))),
     ...checkHygiene((rel) => publishedTexts.get(rel), [...publishedTexts.keys()]),
     ...checkFsAndEnvBans(pkg, inScopeSource),
     // cinatra#3828: the kind role rules, over this package's manifest and its
@@ -1186,7 +1188,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       setupPageRuleFiles(
         packageDir,
         regularFiles,
-        (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+        (packlist.files ?? inScope).filter((rel) => {
           try {
             return lstatSync(join(packageDir, rel)).isFile();
           } catch {
@@ -1216,7 +1218,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
-    const published = resolvePacklist(packageDir).files ?? inScope;
+    const published = packlist.files ?? inScope;
     const packed = new Set(published);
     const serverEntry = declaredServerEntry(pkg)?.rel;
     const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel) || rel === serverEntry);

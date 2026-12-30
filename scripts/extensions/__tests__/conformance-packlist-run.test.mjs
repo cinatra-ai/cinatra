@@ -136,9 +136,9 @@ describe("the packlist run's time limit (cinatra#6387)", () => {
 
       // The made-up run would have listed only package.json (the logo not
       // shipped); the fallback reads the files list, which ships it.
-      expect(checkDeclaredLogo(dir, pkg)).toEqual([]);
+      expect(checkDeclaredLogo(dir, pkg, { packed: result })).toEqual([]);
       const outside = { ...pkg, files: ["src"] };
-      expect(checkDeclaredLogo(dir, outside).map((f) => [f.rule, /was unavailable/.test(f.detail)])).toEqual([["manifest.logo-out-of-scope", true]]);
+      expect(checkDeclaredLogo(dir, outside, { packed: result }).map((f) => [f.rule, /was unavailable/.test(f.detail)])).toEqual([["manifest.logo-out-of-scope", true]]);
     },
     30_000,
   );
@@ -279,20 +279,36 @@ describe("a package whose tree the dry run would load from outside its folder (c
   });
 });
 
-describe("the packlist cache is bounded (cinatra#6387)", () => {
-  it(
-    "an old folder is read again after many others",
-    () => {
-      const npm = fakeNpm({ ships: ["package.json"] });
-      const first = pkgFolder({ "package.json": "{}" });
-      resolvePacklist(first);
-      for (let i = 0; i < 66; i += 1) resolvePacklist(pkgFolder({ "package.json": "{}" }));
-      const before = npm.runs().length;
-      resolvePacklist(first);
-      expect(npm.runs().length).toBe(before + 1);
-    },
-    120_000,
-  );
+describe("the list lives for one run of the check (cinatra#7012)", () => {
+  const PRIVATE = `${PRIVATE_ORG_REPO_SLUGS[0]}\n`;
+  const files = { "package.json": JSON.stringify({ name: "made-up", version: "1.0.0", files: ["assets"], cinatra: { kind: "skill", logo: "./assets/logo.svg" } }), "assets/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>', "assets/a.md": "text" };
+  const over = (dir) => {
+    const { infra, blocking } = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+    expect(infra).toBe(false);
+    return blocking.map((f) => [f.rule, f.file]).filter(([rule]) => /^(hygiene|packlist)\.|logo/.test(rule));
+  };
+
+  it("a second run in the same process sees a file that came, one that went and a logo that is not published any more", () => {
+    process.env.PATH = ORIGINAL_PATH;
+    const dir = pkgFolder(files);
+    expect(over(dir)).toEqual([]);
+    writeFileSync(join(dir, "assets/new.md"), PRIVATE);
+    expect(over(dir)).toEqual([["hygiene.private-repo-reference", "assets/new.md"]]);
+    rmSync(join(dir, "assets/new.md"));
+    rmSync(join(dir, "assets/a.md"));
+    expect(over(dir)).toEqual([]);
+    writeFileSync(join(dir, "assets/.npmignore"), "logo.svg\n");
+    expect(over(dir).map(([rule]) => rule)).toEqual(["manifest.logo-out-of-scope"]);
+  }, 60_000);
+
+  it("npm runs once for each run of the check", () => {
+    const npm = fakeNpm({ ships: ["package.json", "assets/logo.svg", "assets/a.md"] });
+    const dir = pkgFolder(files);
+    over(dir);
+    expect(npm.runs()).toHaveLength(1);
+    over(dir);
+    expect(npm.runs()).toHaveLength(2);
+  });
 });
 
 describe("checkManifest's unusedRules option (cinatra#6387)", () => {
