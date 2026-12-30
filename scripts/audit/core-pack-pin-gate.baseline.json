@@ -346,8 +346,7 @@
       "@cinatra-ai/zip-artifact": 1
     },
     "packages/objects/src/__tests__/artifact-bridge.test.ts": {
-      "@cinatra-ai/dashboard-artifact": 2,
-      "@cinatra-ai/marketing-strategy-artifact": 5
+      "@cinatra-ai/marketing-strategy-artifact": 1
     },
     "packages/objects/src/__tests__/blog-image-artifact-manifest.test.ts": {
       "@cinatra-ai/blog-image-artifact": 2
