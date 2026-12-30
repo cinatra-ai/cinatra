@@ -617,7 +617,7 @@ export async function reanchorInstallRow(args: {
   //
   // Imported from the lock's OWN module rather than the agents barrel: the
   // barrel would drag the whole agents graph onto every route that can reach a
-  // §V save, and the lock module itself imports only node builtins. Dynamic
+  // §V save, and the lock module itself imports only node builtins and the Postgres client. Dynamic
   // import because @cinatra-ai/agents → @cinatra-ai/extensions is a static
   // cycle (the same reason the dispatcher imports it this way).
   const { withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
