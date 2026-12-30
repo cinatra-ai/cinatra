@@ -534,6 +534,16 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
      `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
      installation; no pinned package breaks it.
+   - The connector model rule (`connector.asks-model`, cinatra#7999,
+     `connectorModelFindings`): a connector asks no model unless its manifest
+     declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
+     package, in CI and at the installation, and reads there the ids of the two
+     host services that reach a model. Core's tests run it over all pinned
+     extensions together (`connectorModelFindingsTogether`) and read the
+     libraries and hosts too. The rule holds no name of a provider: the libraries
+     are what the declared providers list in `cinatra.serverExternalPackages` and
+     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
+     the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in
@@ -550,7 +560,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      installation refuses in `cinatra/oas.json` of a package of kind `agent`,
      as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
      text and the parsed document; `flow.catch-node-or-reserved-name`
-     (OAS-RUNTIME-018) reads every component; `flow.visible-input-not-asked`
+     (OAS-RUNTIME-018) reads every component; `flow.model-step-not-read`
+     (OAS-RUNTIME-016) reads where a model step stands; `flow.visible-input-not-asked`
      (visible_input_setup_omission) reads the inputs and the start step of the
      root flow. The install roads call the same functions
      (`packages/extensions/check/src/agent-flow.mjs` and
@@ -1710,9 +1721,11 @@ gets a warning that says what to write and refuses nothing
 (`manifest.sdk-abi-range-missing`, cinatra#7023).
 
 **What the manifest says alone** (cinatra#7704,
-`packages/extensions/check/src/manifest-values.mjs`). An installation refuses each of
-these with a function of its own; the check says it before. The kind rules of the
-installation do not call this file.
+`packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with
+functions of its own; the check says it before. The kind rules of the installation do not
+call this file. The form of a name is narrower here than at every installation: an
+installation from a registry refuses a name without a scope, and the loader of the
+extensions folder one with another sign, such as a dot.
 
 | What is refused | Rule |
 |---|---|

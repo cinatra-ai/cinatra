@@ -10,8 +10,9 @@ import { afterAll, describe, expect, it } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { parseManifestDependencyEdges } from "../../../packages/extensions/src/manifest-dependencies";
-import { isInstallBlockingEdge } from "../../../packages/extensions/src/dependency-closure";
+import { isAutoInstallableEdge } from "../../../packages/extensions/src/dependency-closure";
 import { CONNECTOR_ACCESS_SCOPES, parseConnectorAccessConfig } from "../../../packages/sdk-extensions/src/access-config";
+import { planDependencyInstall } from "../../../src/lib/extension-dependency-plan";
 import { preflightExtensionMigrationsFromStore } from "../../../src/lib/extension-migration-host";
 import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
 
@@ -154,21 +155,50 @@ describe("dependencies: as the installation reads them", () => {
     expect(ofNew(listed(packageOf({ kind: "agent", cinatra })))).toEqual([]);
   });
 
-  it("a malformed list is one finding, not also a difference to the map", () => {
-    const cinatra = { agentDependencies: { [other]: "^1.0.0" }, dependencies: [edge({ requirement: "maybe" })] };
+  it.each([
+    ["not also a difference to the map", { agentDependencies: { [other]: "^1.0.0" }, dependencies: [edge({ requirement: "maybe" })] }],
+    ["not also a Git reference", { dependencies: [edge({ edgeType: undefined, versionConstraint: { kind: "git-ref", ref: "main" } })] }],
+  ])("a malformed list is one finding, %s", (_, cinatra) => {
     const found = listed(packageOf({ kind: "agent", cinatra }));
     expect(ofNew(found)).toEqual([]);
     expect(found.map((f) => f.rule)).toContain("manifest.dependencies-malformed");
   });
 
-  const git = { kind: "git-ref", ref: "main" };
-  it.each(["runtime", "install-time", "peer"].flatMap((edgeType) => ["required", "optional"].map((requirement) => [edgeType, requirement])))(
-    "a Git reference in a dependency %s, %s is refused only when the installation has to fetch it",
-    (edgeType, requirement) => {
-      const dep = edge({ edgeType, requirement, versionConstraint: git });
-      expect(ofNew(listed(packageOf({ cinatra: { dependencies: [dep] } })))).toEqual(isInstallBlockingEdge(dep) ? one(GIT) : []);
-    },
-  );
+  /** The plan of an installation from a registry in memory, in which the package has this one dependency: the names it installs, or the code of its refusal. */
+  const planOf = async (dep) => {
+    const cinatraOf = (name) => (name === NAME ? { kind: "connector", dependencies: [dep] } : { kind: "agent", dependencies: [] });
+    try {
+      const plan = await planDependencyInstall(
+        { root: { packageName: NAME, version: "0.1.0" }, orgId: null, closure: null },
+        {
+          fetchSummary: async (name) => ({ resolvedVersion: name === NAME ? "0.1.0" : "1.2.3", kind: cinatraOf(name).kind, manifest: { name, cinatra: cinatraOf(name) } }),
+          parseEdges: (manifest, packageName) => parseManifestDependencyEdges(manifest, { packageName }).edges,
+          isAutoInstallableEdge,
+          readInstalledRows: async () => [],
+        },
+      );
+      return plan.ordered.map((member) => member.packageName);
+    } catch (err) {
+      return err.code;
+    }
+  };
+
+  it.each([
+    ["runtime", "required", true],
+    ["install-time", "required", true],
+    ["peer", "required", false],
+    ["runtime", "optional", false],
+    ["install-time", "optional", false],
+    ["peer", "optional", false],
+  ])("a Git reference in a dependency %s, %s: refused is %s, as the installation plans it", async (edgeType, requirement, isRefused) => {
+    const dep = edge({ edgeType, requirement, versionConstraint: { kind: "git-ref", ref: "main" } });
+    expect(await planOf(dep)).toEqual(isRefused ? "UNSUPPORTED_CONSTRAINT" : [NAME]);
+    expect(ofNew(listed(packageOf({ cinatra: { dependencies: [dep] } })))).toEqual(isRefused ? one(GIT) : []);
+    // The same dependency with a range: the installation takes it, and so does the check.
+    const ranged = edge({ edgeType, requirement });
+    expect(await planOf(ranged)).toEqual(isRefused ? [ranged.packageName, NAME] : [NAME]);
+    expect(ofNew(listed(packageOf({ cinatra: { dependencies: [ranged] } })))).toEqual([]);
+  });
 });
 
 describe("the access declaration of a connector: as the installation reads it", () => {
@@ -221,7 +251,7 @@ describe("the access declaration of a connector: as the installation reads it", 
 });
 
 describe("migrations: as the installation reads them", () => {
-  const files = { "cinatra/migrations/0001_first.mjs": "export const up = () => {};\nexport const down = () => {};\n", "src/a..b/0001_first.mjs": "export {};\n" };
+  const files = Object.fromEntries(["cinatra/migrations", "src/a..b"].map((dir) => [`${dir}/ext_example-org_sample__0001_first.mjs`, "export const up = () => {};\nexport const down = () => {};\n"]));
   const says = async (cinatra) => {
     try {
       await preflightExtensionMigrationsFromStore({ storeDir: onDisk(packageOf({ cinatra, files })) });
@@ -245,7 +275,7 @@ describe("migrations: as the installation reads them", () => {
   });
 
   it.each(["cinatra/migrations", "./cinatra/migrations/", "cinatra//migrations/.", "src/a..b"])("cinatra.migrationsDir takes %s", async (migrationsDir) => {
-    expect(await says({ migrationsDir })).not.toMatch(/unsafe|outside|not a directory|non-empty/);
+    expect(await says({ migrationsDir })).toBe("");
     expect(ofNew(listed(packageOf({ cinatra: { migrationsDir }, files })))).toEqual([]);
   });
 

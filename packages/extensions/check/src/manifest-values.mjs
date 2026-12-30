@@ -20,7 +20,13 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const isFilledText = (value) => typeof value === "string" && value.trim() !== "";
 const found = (rule, detail, file = "package.json") => ({ rule, file, detail });
 
-/** A name and a version (`packages/extension-types/src/index.ts`); a connector and an artifact have a name with a scope (their handlers in `packages/extensions/src/`). */
+/** The needed packages, as they can be compared: a list with a finding of its own is corrected first. */
+const readList = (pkg) => {
+  const { dependencies: list } = pkg.cinatra;
+  return Array.isArray(list) && dependenciesFindings(pkg).every((f) => f.severity === "advisory") ? list : undefined;
+};
+
+/** A name and a version (`packages/extension-types/src/index.ts`); a connector and an artifact have a name of the form that their handlers in `packages/extensions/src/` state. */
 function identityFindings(pkg) {
   const { kind } = pkg.cinatra;
   const findings = [];
@@ -34,17 +40,16 @@ function identityFindings(pkg) {
 
 /** The older map of needed packages: well formed, and nothing in it that the list says otherwise (`parseManifestDependencyEdges`, packages/extensions/src/manifest-dependencies.ts). */
 function agentDependenciesFindings(pkg) {
-  const { agentDependencies: map, dependencies: list, kind } = pkg.cinatra;
+  const { agentDependencies: map, kind } = pkg.cinatra;
   if (map === undefined || kind === "artifact") return [];
   const at = "cinatra.agentDependencies";
   if (!isObject(map)) return [found(RULES.agentDependencies, `${at} is ${JSON.stringify(map)}; write it as a map from the name of a package to a version range, or leave it out.`)];
   const problems = [];
-  // A list with a finding of its own is corrected first.
-  const isListRead = Array.isArray(list) && dependenciesFindings(pkg).every((f) => f.severity === "advisory");
+  const list = readList(pkg);
   for (const [name, range] of Object.entries(map)) {
     if (name === "" || typeof range !== "string" || range === "") problems.push(`${JSON.stringify(name)} needs a name and a version range`);
     else if (name === pkg.name) problems.push("a package cannot depend on itself");
-    else if (isListRead) {
+    else if (list) {
       const entry = list.find((dep) => dep.packageName === name);
       if (!entry) problems.push(`${name} is missing in cinatra.dependencies`);
       else if (entry.requirement !== "required" || entry.edgeType === "peer") problems.push(`${name} is needed here, but ${entry.edgeType} and ${entry.requirement} in cinatra.dependencies`);
@@ -55,9 +60,8 @@ function agentDependenciesFindings(pkg) {
 
 /** A needed package is fetched by its version (`assertPinSatisfiesConstraint`, src/lib/extension-dependency-plan.ts). A peer and an optional package are not fetched (`isInstallBlockingEdge`). */
 function gitReferenceFindings(pkg) {
-  const { dependencies } = pkg.cinatra;
-  return (Array.isArray(dependencies) ? dependencies : []).flatMap((dep, i) =>
-    dep?.versionConstraint?.kind === "git-ref" && dep.requirement === "required" && dep.edgeType !== "peer"
+  return (readList(pkg) ?? []).flatMap((dep, i) =>
+    dep.versionConstraint?.kind === "git-ref" && dep.requirement === "required" && dep.edgeType !== "peer"
       ? [found(RULES.gitReference, `cinatra.dependencies[${i}] needs ${JSON.stringify(dep.packageName)} at a Git reference, and an installation fetches a needed package by its version only. Name a version or a range in versionConstraint.`)]
       : [],
   );
