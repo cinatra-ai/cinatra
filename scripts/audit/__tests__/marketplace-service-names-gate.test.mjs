@@ -19,6 +19,8 @@ const RECORDED = "scripts/audit/marketplace-service-names-gate.recorded.json";
 const CLIENT = "packages/marketplace-mcp-client/src/client.ts";
 const HTTP = "packages/marketplace-mcp-client/src/http-client.ts";
 const TYPES = "packages/marketplace-mcp-client/src/types.ts";
+/** Core always has its folder of pages. */
+const APP = { "src/app/layout.tsx": "export default ({ children }) => children;\n" };
 
 const cleanups = [];
 afterEach(() => {
@@ -62,7 +64,7 @@ async function run({ files = {}, record = RECORD } = {}) {
   const { runCheck } = await load();
   const root = mkdtempSync(join(tmpdir(), "marketplace-service-names-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  for (const [rel, text] of Object.entries({ [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), [RECORDED]: JSON.stringify({ uses: [], ...record }), ...files })) {
+  for (const [rel, text] of Object.entries({ ...APP, [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), [RECORDED]: JSON.stringify({ uses: [], ...record }), ...files })) {
     if (text === null) continue;
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
@@ -487,6 +489,33 @@ describe("where core uses a function that has to leave", () => {
     expect((await run({ files: { [file]: "export const run = (client) => client.approve({});\n" } })).ok).toBe(ok);
   });
 
+  const USE = 'export const GET = (client) => client.approve({ id: "1" });\n';
+  it.each(["test", "tests", "dist", "e2e", "fixtures"])("a page or route that core serves is read, also below a folder %s", async (folder) => {
+    const file = `src/app/market/${folder}/route.ts`;
+    expect(await run({ files: { [file]: USE } })).toMatchObject({ ok: false, findings: [`+ approve in ${file}, line 1 (0 recorded)`] });
+  });
+
+  it.each(["__tests__", "__mocks__", "__fixtures__", "__stubs__"])("a route file in a folder for test doubles is not read: %s", async (folder) => {
+    expect(await run({ files: { [`src/app/market/${folder}/route.ts`]: USE } })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a page that only shows the design is not read", async () => {
+    expect(await run({ files: { "src/app/design-fixtures/market/page.tsx": USE } })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it.each(["fixtures.ts", "conformance-fixtures.ts", "testing.ts", "test-host-context.mjs", "client.d.ts", "client.d.mts", "client.d.cts"])("a fixture, a test helper or a declaration of this name is not read: %s", async (name) => {
+    expect(await run({ files: { [`src/lib/market/${name}`]: USE } })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it.each(["test-support", "testing", "test", "fixtures", "mocks", "e2e"])("a file that core does not serve is not read in a folder %s", async (folder) => {
+    expect(await run({ files: { [`src/lib/${folder}/seed.ts`]: USE } })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it.each(["ts", "tsx", "mts", "cts", "mjs", "cjs", "js", "jsx"])("a file with the ending .%s is read", async (ending) => {
+    const file = `src/lib/market-view.${ending}`;
+    expect(await run({ files: { [file]: USE } })).toMatchObject({ ok: false, findings: [`+ approve in ${file}, line 1 (0 recorded)`] });
+  });
+
   it.each([
     ["no list", { uses: undefined }],
     ["no issue", { uses: [{ file: PAGE, functions: { approve: 1 } }] }],
@@ -505,7 +534,7 @@ describe("against the base branch what has to leave only shrinks", () => {
   async function against(baseRecord, headRecord, { gate = "// the check\n", base = {}, head = {} } = {}) {
     const { runCheck } = await load();
     const repo = makeFloorRepo({
-      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], ...baseRecord } }), ...base },
+      base: { ...APP, [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], ...baseRecord } }), ...base },
       head: { [RECORDED]: { uses: [], ...headRecord }, ...head },
     });
     cleanups.push(repo.cleanup);

@@ -47,7 +47,14 @@ It also reads where core uses a function in `leaving`:
 
 4. Every `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` and `.jsx` file under
    `src/` and `packages/` that the core border check takes as product code: no tests,
-   fixtures, stories or generated files. The client package itself is left out. A use is the name of
+   fixtures, stories, declarations or generated files. The folders `test`, `testing`,
+   `test-support`, `fixtures`, `mocks` and `e2e` are left out as
+   `capability-lookup-gate.mjs` leaves them out, and so are the files `fixtures`,
+   `conformance-fixtures`, `testing` and `test-host-context`. A page or route that core
+   serves is read in every folder of `src/app` that is not for test doubles (`__tests__`,
+   `__mocks__`, `__fixtures__`, `__stubs__`). The pages under `src/app/design-fixtures`
+   are left out: they only show the design. A test helper with any other name is read as
+   product code. The client package itself is left out. A use is the name of
    the function anywhere in the code, as a name or as a whole text in quotes:
    `client.x(…)`, `client["x"](…)`, `const { x } = client`, `Pick<Client, "x">`, a
    declaration of that name. A comment, a longer name and a longer text are none.
@@ -120,7 +127,8 @@ for themselves.
 - The answers of the marketplace.
 - Which files and pages of core use a function in `stays`.
 - A page that reaches a function in `leaving` through another file of core, such as a
-  server action that is recorded for its own use.
+  server action that is recorded for its own use: which files import from a recorded
+  file is the next stage.
 - A function in `leaving` whose name is put together at run time.
 - A place where the name `callMarketplaceTool` stands and is not called: a
   declaration, an import, an export, a type, or the function as a value. It is

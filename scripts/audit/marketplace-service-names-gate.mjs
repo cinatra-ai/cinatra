@@ -14,7 +14,8 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
-import { PRODUCT_ROOTS, walkProductFiles } from "../ci/core-extension-border-gate.mjs";
+import { PRODUCT_ROOTS, routeEntryFiles, walkProductFiles } from "../ci/core-extension-border-gate.mjs";
+import { coreProduct } from "./capability-lookup-gate.mjs";
 import { compareFloorWithBase, introducesList, isPermitReason } from "./lib/floor-base-guard.mjs";
 
 const GATE = "marketplace-service-names";
@@ -113,13 +114,16 @@ function readNames(repoRoot) {
   return { members, services, fields, refused: [...refused] };
 }
 
+/** The product files of core by their path in the repository, without the client package: as capability-lookup-gate.mjs takes them, with the pages and routes that core serves whatever their folder is called. */
+const coreFiles = (repoRoot) =>
+  [...new Set([...PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(repoRoot, dir), [], repoRoot)).map((abs) => relative(repoRoot, abs).split(sep).join("/")), ...routeEntryFiles(repoRoot)])]
+    .filter((file) => !file.startsWith(CLIENT_DIR) && coreProduct(file));
+
 /** Where core uses one of these functions: its name as a name in the code or as a whole text in quotes. By `<function> in <file>`, the lines. */
 function readUses(repoRoot, functions) {
   const uses = new Map();
-  for (const abs of PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(repoRoot, dir), [], repoRoot))) {
-    const file = relative(repoRoot, abs).split(sep).join("/");
-    if (file.startsWith(CLIENT_DIR)) continue;
-    const text = readFileSync(abs, "utf8");
+  for (const file of coreFiles(repoRoot)) {
+    const text = readFileSync(join(repoRoot, file), "utf8");
     if (![...functions].some((name) => text.includes(name))) continue;
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
     const visit = (node) => {
