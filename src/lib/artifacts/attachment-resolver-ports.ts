@@ -14,8 +14,12 @@ import {
   getCachedProviderFile,
   putCachedProviderFile,
 } from "@/lib/artifacts/provider-file-cache";
-import { resolveArtifactVersionForServe } from "@/lib/artifacts/artifact-read";
+import {
+  readArtifactRowForActor,
+  resolveArtifactVersionForServe,
+} from "@/lib/artifacts/artifact-read";
 import { createLocalDiskBlobStore } from "@/lib/artifacts/local-disk-blob-store";
+import type { ActorContext } from "@/lib/authz/actor-context";
 
 // Shared app-side attachment resolver ports factory. The orchestration layer
 // never imports @/lib; this module supplies the cache + provider-upload +
@@ -28,14 +32,49 @@ import { createLocalDiskBlobStore } from "@/lib/artifacts/local-disk-blob-store"
 // Cache reads, blob reads, and cache writes are all scoped to that orgId
 // so a hijacked credential cannot pivot to another tenant’s artifacts.
 
+//
+// THE RIGHTS ARE THOSE OF THE PERSON OF THE TURN. A reference is what a caller
+// names, so before a file is taken from the cache and before it is uploaded, the
+// person must be able to read the artifact, by the decision of the artifact
+// page, and the revision must be one of that artifact.
+
 const blobStore = createLocalDiskBlobStore();
+
+/** For whom the files are opened. A caller that works for no person says why;
+ *  the revision and the organization are checked for it all the same. */
+export type AttachmentReader =
+  | { actor: ActorContext }
+  | { withoutPerson: string };
 
 export function buildAttachmentResolverPorts(input: {
   orgId: string;
+  reader: AttachmentReader;
 }): AttachmentResolverPorts {
-  const { orgId } = input;
+  const { orgId, reader } = input;
+
+  const mayRead = (ref: LlmAttachmentRef): boolean => {
+    if ("withoutPerson" in reader) return reader.withoutPerson.trim() !== "";
+    // Without a person nothing is read: the row read takes a missing actor for
+    // a trusted caller.
+    if (!reader.actor) return false;
+    return (
+      readArtifactRowForActor({ artifactId: ref.artifactId, orgId, actor: reader.actor }) !== null
+    );
+  };
+  /** The named version, or null when it may not be read or is not there. */
+  const versionFor = (ref: LlmAttachmentRef) =>
+    mayRead(ref)
+      ? resolveArtifactVersionForServe({
+          orgId,
+          artifactId: ref.artifactId,
+          representationRevisionId: ref.representationRevisionId,
+          liveOnly: true,
+        })
+      : null;
+
   return {
     cacheGet: (ref: LlmAttachmentRef, provider) => {
+      if (!versionFor(ref)) return null;
       const hit = getCachedProviderFile({
         orgId,
         artifactId: ref.artifactId,
@@ -63,15 +102,9 @@ export function buildAttachmentResolverPorts(input: {
       // The bridge path passes `liveOnly: true` so a tombstoned-but-pinned
       // representation is NOT resolvable through the LLM bridge. The deleted-
       // allowed pin override is route-only (gated by the route's
-      // actor-visibility check); the bridge does not currently enforce
-      // per-actor visibility, so widening its read surface would let an LLM
-      // read tombstoned bytes outside the tombstone-respecting flow.
-      const resolved = resolveArtifactVersionForServe({
-        orgId,
-        artifactId: ref.artifactId,
-        representationRevisionId: ref.representationRevisionId,
-        liveOnly: true,
-      });
+      // actor-visibility check). A file the person may not read answers like one
+      // that is not there.
+      const resolved = versionFor(ref);
       if (!resolved) {
         throw new Error(
           `artifact version not resolvable for upload: ${ref.artifactId}/${ref.representationRevisionId} (orgId scope)`,

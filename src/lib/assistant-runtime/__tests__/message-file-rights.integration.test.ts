@@ -1,0 +1,318 @@
+/**
+ * THE FILES OF A MESSAGE, ON A REAL POSTGRES.
+ *
+ * A turn of the assistant opens the files that its messages name with the
+ * rights of the person of the turn. The runtime, the opener of the files, the
+ * decision who may read an artifact, the cache of provider files and the store
+ * are the product's own. Only the AI provider and the skills and tools around
+ * the turn are substituted.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import type { AttachmentResolverPorts, LlmAttachmentRef } from "@cinatra-ai/llm";
+import type { ActorContext } from "@/lib/authz/actor-context";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
+
+/** This file makes and drops a schema of its own. Set before the product code reads it. */
+const SCHEMA = vi.hoisted(() => {
+  const own = `cinatra_message_file_rights_${process.pid}_${Date.now()}`;
+  process.env.SUPABASE_SCHEMA = own;
+  return own;
+});
+
+const SYSTEM_BODY = "SYSTEM_PROMPT_BODY";
+/** The files the provider was sent, as text. */
+const sent: string[] = [];
+let streamBehaviour: (input: Record<string, unknown>) => Promise<void> = async () => {};
+
+vi.mock("@/lib/register-host-connector-services", () => ({}));
+vi.mock("@/app/api/chat/chat-user-context", () => ({
+  buildChatUserContextSections: vi.fn(async () => []),
+}));
+vi.mock("@/app/api/chat/extension-confirmation", () => ({
+  buildExtensionImplementationConfirmationPolicy: () => "",
+}));
+vi.mock("@cinatra-ai/skills/mcp-client", () => ({
+  createDeterministicSkillsClient: () => ({
+    installed: { get: async () => ({ body: SYSTEM_BODY }) },
+  }),
+}));
+vi.mock("@cinatra-ai/skills", () => ({
+  ensureInstalledSkillsRegistered: vi.fn(async () => undefined),
+  resolveInstalledSkillSourcePath: vi.fn(async () => null),
+  retireSupersededChatSkillsOnce: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/wizard-staging-store", () => ({ getAllStagedByType: () => [] }));
+vi.mock("@/lib/wizard-manifest-registry", () => ({
+  getAllManifests: vi.fn(async () => []),
+}));
+vi.mock("@/lib/chat-mcp-actor-token", () => ({
+  issueChatMcpActorToken: vi.fn(),
+}));
+vi.mock("@/lib/instance-identity-store", () => ({
+  readInstanceIdentity: () => null,
+}));
+vi.mock("@cinatra-ai/llm", () => ({
+  hasConfiguredLlmRuntime: vi.fn(async () => true),
+  checkPublicMcpReachability: vi.fn(async () => ({
+    status: "reachable",
+    url: "https://mcp.example.test/api/mcp",
+  })),
+  resolveDefaultAdapter: vi.fn(async () => ({
+    provider: "openai",
+    defaultModel: "test-model",
+  })),
+  resolveBoundDefaultAdapter: vi.fn(async () => ({
+    provider: "openai",
+    defaultModel: "test-model",
+  })),
+  BoundDefaultProviderUnavailableError: class BoundDefaultProviderUnavailableError extends Error {},
+  selectSkillDeliveryAdapter: vi.fn(() => ({
+    provider: "openai",
+    deliver: vi.fn(async () => ({
+      tools: [{ type: "function", name: "skill_file_read" }],
+      systemContext: "",
+      exposure: [],
+    })),
+  })),
+  deliverInjectedSkillsInline: vi.fn(async () => ({
+    systemContext: "",
+    exposure: [],
+    dropped: [],
+  })),
+  resolveChatExternalMcpTools: vi.fn(async () => []),
+  buildLlmMcpServerToolForChat: vi.fn(async () => ({
+    type: "mcp",
+    name: "cinatra",
+    serverLabel: "cinatra",
+  })),
+  uploadFile: async (i: { content: Buffer }) => { sent.push(i.content.toString("utf8")); return { id: `prov-${sent.length}` }; },
+  stream: vi.fn(async (input: Record<string, unknown>) => {
+    await streamBehaviour(input);
+  }),
+}));
+
+
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
+if (process.env.CINATRA_EXTENSION_TABLES_REALDB === "1" && !HAS_DB) {
+  throw new Error("the rights on the files of a message are proven on a live Postgres: set SUPABASE_DB_URL");
+}
+const describeDb = HAS_DB ? describe : describe.skip;
+
+const S = `"${SCHEMA}"`;
+const PACK = "@example/message-file-artifact";
+const TYPE = `${PACK}:file`;
+const ORG = `org-${randomUUID()}`;
+const PERSON = `usr-${randomUUID()}`;
+const COLLEAGUE = `usr-${randomUUID()}`;
+
+let admin: Client;
+let dataRoot: string;
+let schemaMade = false;
+/** The tables of the user directory that this file made. The product names them in `public`. */
+const madePublic: string[] = [];
+
+async function seedVersion(artifactId: string, revision: number, content: string | Buffer, mime: string) {
+  const revisionId = `${artifactId}-rev-${revision}`;
+  const bytes = Buffer.from(content as string);
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const blobId = `blob-${revisionId}`;
+  const storageKey = `orgs/${ORG}/artifacts/${artifactId}/versions/${revisionId}/${blobId}.bin`;
+  const file = join(dataRoot, storageKey);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, bytes);
+  await admin.query(
+    `INSERT INTO ${S}."artifact_blobs" (id, org_id, storage_backend, storage_key, sha256, size_bytes, mime_detected, created_by)
+     VALUES ($1,$2,'local-disk',$3,$4,$5,$6,$7)`,
+    [blobId, ORG, storageKey, sha, bytes.length, mime, PERSON],
+  );
+  await admin.query(
+    `INSERT INTO ${S}."resource" (id, org_id, kind, substance_key, mime, size_bytes, metadata, created_by)
+     VALUES ($1,$2,'blob',$3,$4,$5,$6::jsonb,$7)`,
+    [`res-${revisionId}`, ORG, `${sha}:${revisionId}`, mime, bytes.length, JSON.stringify({ blobId, storageKey }), PERSON],
+  );
+  await admin.query(
+    `INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by)
+     VALUES ($1,$2,$3,$4,$5,'file',$6)`,
+    [revisionId, ORG, artifactId, `res-${revisionId}`, revision, PERSON],
+  );
+  return { revisionId, file };
+}
+
+
+type Owner = { level: "user" | "team" | "organization"; id: string };
+
+/** A stored file and the reference that a message names it by. */
+async function file(content: string, owner: Owner = { level: "user", id: PERSON }): Promise<LlmAttachmentRef> {
+  const artifactId = `file-${randomUUID()}`;
+  const { revisionId } = await seedVersion(artifactId, 1, content, "text/markdown");
+  await admin.query(
+    `INSERT INTO ${S}."objects" (id, type, data, org_id, created_by, owner_level, owner_id, visibility, source)
+     VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7,$8,'test')`,
+    [
+      artifactId,
+      TYPE,
+      JSON.stringify({ title: "A file", mime: "text/markdown", latestRepresentationRevisionId: revisionId }),
+      ORG,
+      PERSON,
+      owner.level,
+      owner.id,
+      owner.level === "user" ? "private" : owner.level,
+    ],
+  );
+  return {
+    artifactId,
+    representationRevisionId: revisionId,
+    digest: createHash("sha256").update(content).digest("hex"),
+    mime: "text/markdown",
+    originKind: "upload",
+  };
+}
+
+/** A person as the chat sees one. */
+const inTheChat = (userId: string, teamIds: string[] = []): ActorContext =>
+  ({
+    principalType: "HumanUser",
+    principalId: userId,
+    organizationId: ORG,
+    teamIds,
+    projectGrants: [],
+    projectIds: [],
+    platformRole: "member",
+    orgRole: "member",
+    authSource: "ui",
+  }) as unknown as ActorContext;
+/** The same person as the chat window on a website sees one: no teams, no grants. */
+const onAWebsite = (userId: string): ActorContext => ({ ...inTheChat(userId), authSource: "a2a" }) as ActorContext;
+
+/** Send one message with one file, and give back what the provider can use of it. */
+async function send(actor: ActorContext, ref: LlmAttachmentRef) {
+  sent.length = 0;
+  let providerFile: string | null = null;
+  streamBehaviour = async (input) => {
+    const ports = input.attachmentResolverPorts as AttachmentResolverPorts;
+    const [message] = input.messages as { attachments: LlmAttachmentRef[] }[];
+    const [named] = message!.attachments;
+    const hit = await ports.cacheGet(named!, "openai");
+    if (hit) {
+      providerFile = hit.providerFileId;
+      return;
+    }
+    const uploaded = await ports
+      .providerUpload(named!, "openai", { maxBytes: 1_000_000, nativeKind: "file" })
+      .catch(() => null);
+    if (!uploaded) return;
+    providerFile = uploaded.providerFileId;
+    await ports.cachePut(named!, "openai", { ...uploaded, ttlMs: 60_000 });
+  };
+  const [{ runAssistantTurn }, { buildCinatraAssistantRuntimeConfig }] = await Promise.all([
+    import("../runtime"),
+    import("../cinatra-assistant-config"),
+  ]);
+  await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
+    messages: [{ role: "user", content: "Read the file.", attachments: [ref] }],
+    actorContext: actor,
+    userId: actor.principalId,
+    platformRole: "member",
+    sessionOrgId: ORG,
+    send: () => {},
+    turnIdentity: { turnId: randomUUID(), runId: randomUUID() },
+  });
+  return { providerFile, uploaded: [...sent] };
+}
+const NOTHING = { providerFile: null, uploaded: [] };
+
+describeDb("the files of a message, opened with the rights of the person of the turn", () => {
+  beforeAll(async () => {
+    dataRoot = await mkdtemp(join(tmpdir(), "message-file-rights-"));
+    process.env.CINATRA_ARTIFACT_DATA_ROOT = dataRoot;
+    admin = new Client({ connectionString: DB_URL });
+    await admin.connect();
+    const { postgresSchema } = await import("@/lib/postgres-config");
+    if (postgresSchema !== SCHEMA) throw new Error(`the product code uses the schema ${postgresSchema}, not this file's own`);
+    await admin.query(`CREATE SCHEMA ${S}`);
+    schemaMade = true;
+    for (const [name, columns] of [
+      ["user", `id text PRIMARY KEY, username text, name text NOT NULL, email text NOT NULL, "emailVerified" boolean NOT NULL`],
+      ["organization", `id text PRIMARY KEY, slug text NOT NULL, name text NOT NULL, "createdAt" timestamptz NOT NULL, "archivedAt" timestamptz, "archiveEpoch" int`],
+      ["team", `id text PRIMARY KEY, "organizationId" text, name text`],
+      ["teamMember", `id text PRIMARY KEY, "teamId" text, "userId" text`],
+      ["member", `id text PRIMARY KEY, "organizationId" text, "userId" text, "createdAt" timestamptz, role text`],
+      ["oauthClient", `id text PRIMARY KEY, "clientId" text`],
+    ]) {
+      const { rows } = await admin.query("SELECT to_regclass($1) AS known", [`public."${name}"`]);
+      if (rows[0].known) continue;
+      await admin.query(`CREATE TABLE public."${name}" (${columns})`);
+      madePublic.push(name);
+    }
+    const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+    await replayStoreSchema(admin, buildCreateStoreSchemaQueries(SCHEMA));
+    const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+    objectTypeRegistry.register(
+      {
+        type: TYPE,
+        category: "content",
+        schema: z.record(z.string(), z.unknown()),
+        lifecycle: { states: ["active"], initial: "active", transitions: {} },
+        renderers: {},
+        isArtifact: true,
+      } as never,
+      PACK,
+    );
+  }, 180_000);
+
+  afterAll(async () => {
+    delete process.env.CINATRA_ARTIFACT_DATA_ROOT;
+    if (dataRoot) await rm(dataRoot, { recursive: true, force: true });
+    if (!admin) return;
+    if (schemaMade) await admin.query(`DROP SCHEMA ${S} CASCADE`);
+    for (const name of madePublic) await admin.query(`DROP TABLE public."${name}"`);
+    await admin.end();
+  });
+
+  it("gives a person the own file", async () => {
+    expect((await send(inTheChat(PERSON), await file("own"))).uploaded).toEqual(["own"]);
+  });
+
+  it("gives a person the own file in the chat window on a website", async () => {
+    expect((await send(onAWebsite(PERSON), await file("own, on a website"))).uploaded).toEqual(["own, on a website"]);
+  });
+
+  it("gives everyone in the organization a file that is open to it", async () => {
+    const open = await file("open", { level: "organization", id: ORG });
+    expect((await send(inTheChat(COLLEAGUE), open)).uploaded).toEqual(["open"]);
+  });
+
+  it("gives nothing of a file the person may not read", async () => {
+    expect(await send(inTheChat(COLLEAGUE), await file("private"))).toEqual(NOTHING);
+  });
+
+  it("gives nothing of it from the cache of provider files", async () => {
+    const own = await file("private, sent before");
+    expect((await send(inTheChat(PERSON), own)).providerFile).not.toBeNull();
+    const again = await send(inTheChat(PERSON), own);
+    expect(again.providerFile).not.toBeNull();
+    expect(again.uploaded).toEqual([]);
+    expect(await send(inTheChat(COLLEAGUE), own)).toEqual(NOTHING);
+  });
+
+  it("gives nothing when the revision is not one of the named file", async () => {
+    const first = await file("the first file");
+    await send(inTheChat(PERSON), first);
+    const second = await file("the second file", { level: "user", id: COLLEAGUE });
+    expect(await send(inTheChat(COLLEAGUE), { ...first, artifactId: second.artifactId })).toEqual(NOTHING);
+  });
+
+  it("gives nothing any more to a person who has lost the right", async () => {
+    const shared = await file("for the team", { level: "team", id: "team-1" });
+    expect((await send(inTheChat(COLLEAGUE, ["team-1"]), shared)).uploaded).toEqual(["for the team"]);
+    expect(await send(inTheChat(COLLEAGUE), shared)).toEqual(NOTHING);
+  });
+});
