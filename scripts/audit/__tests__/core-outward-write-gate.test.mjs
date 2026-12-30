@@ -178,6 +178,7 @@ it("2 a file that names what it takes is judged by that, also over a file in bet
     "src/lib/b.ts": `export const f = () => { const { deliverOutbound } = require("@cinatra-ai/webhooks") as { deliverOutbound: () => void }; deliverOutbound(); };`,
     "src/lib/c.ts": `const deliverOutbound = () => 1;\nexport const f = async () => { const { verifyInbound } = await import("@cinatra-ai/webhooks"); return [verifyInbound, deliverOutbound()]; };`,
     "src/lib/d.ts": `import { verifyInbound } from "@cinatra-ai/webhooks";\nconst deliverOutbound = () => 1;\nexport const f = [verifyInbound, deliverOutbound()];`,
+    "src/lib/e.ts": `import type * as hooks from "@cinatra-ai/webhooks";\nexport type V = typeof hooks.verifyInbound;`,
     "src/lib/f.ts": `export const f = async () => (await import("@cinatra-ai/skills")).pushSkillStoreToGitHub(1);`,
     "src/lib/g.ts": `export const f = async () => (await import("@/lib/own/mail")).address;`,
     "src/lib/own/mail.ts": `export { sendPlatformEmail } from "@/lib/email-system";\nexport const address = 1;`,
@@ -943,6 +944,7 @@ const TAKES = 'import * as React from "react"; import type { Both, Dated, Due, D
 const inFiles = (forms) => ({ ...Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, `${TAKES}\n${source}\nexport {};\n`])), "src/lib/parts.ts": PARTS });
 
 it("35 a type for the tasks of a project tool fails, and no list lets it pass", () => {
+  expect(typesIn({ [FILE]: TASK_TYPE })).toEqual([`${FILE} type ProjectTask`]);
   const entry = { file: FILE, imports: ["type ProjectTask"] };
   for (const list of [{}, { recorded: [{ ...entry, issue: "cinatra#1" }] }, { allowed: [{ ...ALLOWED, ...entry }] }]) {
     const r = check({ [FILE]: TASK_TYPE }, list);
@@ -1001,6 +1003,14 @@ it("36 each written form of such a type is read", () => {
     "type Props = { rows: Record<string, Due & { title: string; icon: React.ReactNode }> }; export type T = Props['rows'][string];",
     "class Props { get row(): Due & { title: string } { return {} as Both; } set row(to) {} } export type T = Props['row'];",
     "class Props extends React.Component { constructor(readonly row: Due & { title: string }) { super({}); } } export type T = Props['row'];",
+    // A mapped type is read with the key that is taken out of it, not with each key it has.
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = { [K in keyof Props]: Props[K] }['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; type Same = { [K in keyof Props]?: Props[K] }; export type T = Same['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = { [K in 'row' | 'icon']: Props[K] }['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = Record<'all', { [K in keyof Props]: Props[K] }>['all']['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = Record<string, { [K in keyof Props]: Props[K] }>[string]['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = { [K in keyof Props]: Props[K] }[][number]['row'];",
+    "type Props = Due & { icon: React.ReactNode }; export type T = { [K in keyof Props]: Props[K] } & { title: string };",
     // With a computed key each member counts, not what it holds.
     "type Props = { row: Due & { title: string; icon: React.ReactNode } }; export type T = Props[keyof Props];",
     "export type T = { [K in 'row' | 'note']: Due & { title: string; icon: React.ReactNode } }['row' | 'note'];",
@@ -1119,6 +1129,11 @@ it("38 a type that takes in a part from an outside package is not read (a stated
     "type Kind = 'row' | 'note'; export type T = { [K in Kind]: Dated }[Kind] & { title: string };",
     "type Kind = 'row' | 'note'; export type T = Record<Kind, Dated>[Kind] & { title: string };",
     "type Props = { row: Dated; id: Due }; export type T = { [K in keyof Props]: Props[K] }[keyof Props] & { title: string };",
+    "type Props = { row: Dated; id: Due }; export type T = { [K in keyof Props]: Props[K] }['row'] & { title: string };",
+    "type Props = { row: Dated; id: Due }; type Same = { [K in 'row' | 'id']: Props[K] }; export type T = Same['id' | 'row'] & { title: string };",
+    "export type T = { [K in string]: Dated }[string] & { title: string };",
+    "export type T = Record<'all', { [K in 'row']: Dated }>['all']['row'] & { title: string };",
+    "export type T = { [K in 'row']: { [J in 'of']: Dated } }['row']['of'] & { title: string };",
     "interface Saves { save(task: Dated): void } export type T = Parameters<Saves['save']>[0] & { title: string };",
     "export type T = (Due extends object ? Dated : never) & { title: string };",
     // What core writes here is one for tasks only together with the outside part.

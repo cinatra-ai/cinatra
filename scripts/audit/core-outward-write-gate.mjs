@@ -447,7 +447,14 @@ export function scan(repoRoot = REPO_ROOT) {
     return each.includes(undefined) ? undefined : each.flat();
   };
   const isSignature = (n) => ts.isCallSignatureDeclaration(n) || ts.isConstructSignatureDeclaration(n);
-  const unseen = () => ({ true: new Set(), false: new Set() });
+  /** `keys`: the written keys that take a member out of what is read, the next one first; null for any member of a `Record` or a mapped type. `names`: what the key of a mapped type stands for then. */
+  const unseen = (keys = [], names = new Map()) => ({ before: new Map(), keys, names });
+  /** True when this was read before with the same keys: a type that holds itself. */
+  const wasSeen = ({ before, keys }, open, what) => {
+    const at = JSON.stringify([open, keys]);
+    const set = before.get(at) ?? before.set(at, new Set()).get(at);
+    return set.has(what) || !set.add(what);
+  };
   /** True for a list and for a `Record`: what a key gives is a part of how the type is written, not a member in it. */
   const givesWhole = (type, kind) => {
     const at = checker.getIndexInfoOfType(type, kind);
@@ -463,13 +470,9 @@ export function scan(repoRoot = REPO_ROOT) {
     if (open && !written.length) return true; // a member of a member that no source writes
     // What an interface or a class writes itself does not depend on its bases: only a value or a generic type on the way there counts.
     const isOwn = written.length > 0 && written.every((d) => from.symbol?.declarations?.includes(ts.isParameter(d) ? d.parent.parent : d.parent));
-    if (hasUnread(object, isOwn && !seen.onTheWay ? { ...unseen(), onTheWay: true } : seen)) return true;
-    return types.some((type) => {
-      if (!type) return true;
-      if (seen[open].has(type)) return false; // a type that holds itself
-      seen[open].add(type);
-      return hasUnread(type, seen, open);
-    });
+    const keys = [key, ...seen.keys];
+    if (hasUnread(object, isOwn && !seen.onTheWay ? { ...unseen(keys, seen.names), onTheWay: true } : { ...seen, keys })) return true;
+    return types.some((type) => !type || (!wasSeen(seen, open, type) && hasUnread(type, seen, open)));
   };
   /**
    * True when a written type takes in a part that this check does not read, or when that is not clear: a part from
@@ -486,25 +489,37 @@ export function scan(repoRoot = REPO_ROOT) {
       if (type.flags & ts.TypeFlags.Any && type !== checker.getAnyType()) return true;
     }
     if (ts.isIndexedAccessTypeNode(node)) {
-      const keys = namesOfKey(node.indexType);
+      const key = ts.isTypeReferenceNode(node.indexType) ? seen.names.get(checker.getSymbolAtLocation(node.indexType.typeName)) : undefined;
+      const keys = key === undefined ? namesOfKey(node.indexType) : [key];
       if (keys) return keys.some((key) => memberUnread(node.objectType, key, seen, open));
       // An element of a list is taken as a whole.
-      const key = checker.getTypeFromTypeNode(node.indexType);
-      const kind = waysOf(key).every((t) => t.flags & ts.TypeFlags.NumberLike) ? ts.IndexKind.Number : ts.IndexKind.String;
-      const isElement = (kind === ts.IndexKind.Number || key.flags & ts.TypeFlags.String) && givesWhole(checker.getTypeFromTypeNode(node.objectType), kind);
+      const index = checker.getTypeFromTypeNode(node.indexType);
+      const kind = waysOf(index).every((t) => t.flags & ts.TypeFlags.NumberLike) ? ts.IndexKind.Number : ts.IndexKind.String;
+      const isElement = (kind === ts.IndexKind.Number || index.flags & ts.TypeFlags.String) && givesWhole(checker.getTypeFromTypeNode(node.objectType), kind);
       if (open && !isElement) return true; // a member of a member
-      return hasUnread(node.objectType, seen, open || !isElement) || hasUnread(node.indexType, seen);
+      // The index signature of a list is written in TypeScript's own files, that of a `Record` or a mapped type nowhere.
+      const isOfRecord = isElement && !checker.getIndexInfoOfType(checker.getTypeFromTypeNode(node.objectType), kind).declaration;
+      return hasUnread(node.objectType, isOfRecord ? { ...seen, keys: [null, ...seen.keys] } : seen, open || !isElement) || hasUnread(node.indexType, { ...seen, keys: [] });
+    }
+    if (ts.isMappedTypeNode(node) && !open) {
+      if (hasUnread(node.typeParameter, { ...seen, keys: [] })) return true;
+      if (!seen.keys.length) return false; // what its members hold
+      const [taken, ...keys] = seen.keys;
+      const names = new Map(seen.names);
+      if (taken !== null && !node.nameType) names.set(checker.getSymbolAtLocation(node.typeParameter.name), taken);
+      return hasUnread(node.type, { ...seen, keys, names });
     }
     const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : ts.isImportTypeNode(node) ? node.qualifier : undefined;
     const symbol = name && declared(checker.getSymbolAtLocation(name));
     if (symbol && takesUnread(symbol, seen, open)) return true;
     // Below a member only the member itself counts: also one of a mapped type or of a `Record`.
-    const holdsMembers = ts.isTypeElement(node) || ts.isMappedTypeNode(node) || (symbol?.name === "Record" && symbol.declarations.every(isTypeScripts));
-    return Boolean(ts.forEachChild(node, (child) => hasUnread(child, seen, open && !holdsMembers)));
+    const isRecord = symbol?.name === "Record" && symbol.declarations.every(isTypeScripts);
+    const holdsMembers = ts.isTypeElement(node) || ts.isMappedTypeNode(node) || isRecord;
+    const within = isRecord ? { ...seen, keys: seen.keys.slice(1) } : seen;
+    return Boolean(ts.forEachChild(node, (child) => hasUnread(child, within, open && !holdsMembers)));
   };
   const takesUnread = (symbol, seen = unseen(), open = false) => {
-    if (seen[open].has(symbol)) return false;
-    seen[open].add(symbol);
+    if (wasSeen(seen, open, symbol)) return false;
     return (symbol.declarations ?? []).filter((d) => !isTypeScripts(d)).some((d) => {
       if (ts.isTypeParameterDeclaration(d)) return !ts.isMappedTypeNode(d.parent); // the key of a mapped type is known
       if (!(ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d))) return false;

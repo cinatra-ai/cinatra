@@ -198,7 +198,8 @@ Each row is one test with the same number.
   writes itself as an interface or a class, not for one that comes from its base or through another type
   (`Partial<Props>["row"]`). Of a method the parameters and the result count together. An element (`Rows[number]`,
   `Rows[0]`) and what a `Record` holds (`Rows[string]`) count as a whole, with all that the list or the `Record` is
-  written with. With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
+  written with. A mapped type is followed with the key that is taken out: `{ [K in keyof Props]: Props[K] }["row"]` is
+  read as `Props["row"]`. When it renames its keys (`as`), each member counts. With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
   counts, not what it holds; a class with such a key, and one such key after another,
   are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a written key and
   then a computed one (`Rows["row"][keyof Row]`).
