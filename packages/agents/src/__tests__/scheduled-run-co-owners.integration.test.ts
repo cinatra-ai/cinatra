@@ -26,15 +26,16 @@ const ROLES: Record<string, string> = {
   [unknownRole]: "guest,nonmember",
 };
 const own = `"${schema}".run_co_owners`;
+const shared = `"${schema}".extension_co_owners`;
 const templates = `"${schema}".agent_templates`;
-const OPEN = JSON.stringify(policy(["workspace"], ["owner"]));
-const OWNER_ONLY = JSON.stringify(policy(["owner"], ["workspace"]));
+const policies = `"${schema}".extension_access_policy`;
 
 /** A policy as the product stores it. The other two lists say the opposite of the list of runs. */
 function policy(list: unknown, others: string[]) {
   return { runListVisibility: list, runDataVisibility: others, runExecuteVisibility: others, allowRunSharing: false };
 }
-const shared = `"${schema}".extension_co_owners`;
+const OPEN = JSON.stringify(policy(["workspace"], ["owner"]));
+const OWNER_ONLY = JSON.stringify(policy(["owner"], ["workspace"]));
 
 describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () => {
   let c: Client;
@@ -82,12 +83,30 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     }
   });
 
-  async function seedTemplate(id: string, stored: string | null) {
+  /**
+   * An agent with the two places its policy stands in: the row the run's page reads
+   * (`row`) and the column on the template (`column`), which the copy does not ask.
+   */
+  async function seedTemplate(id: string, row: string | null, column: string | null = row) {
     await c.query(
       `INSERT INTO ${templates} (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, agent_auth_policy)
-       VALUES ($1, $2, $1, '', '[]', '{}', '{}', $1, $3)`, [id, orgId, stored],
+       VALUES ($1, $2, $1, '', '[]', '{}', '{}', $1, $3)`, [id, orgId, column],
     );
+    if (row !== null) {
+      await c.query(
+        `INSERT INTO ${policies} (resource_kind, resource_id, policy) VALUES ('agent_template', $1, $2::jsonb)`, [id, row],
+      );
+    }
     return id;
+  }
+
+  const narrow = (templateId: string) =>
+    [`UPDATE ${policies} SET policy = $2::jsonb WHERE resource_kind = 'agent_template' AND resource_id = $1`,
+      [templateId, OWNER_ONLY]] as const;
+
+  /** The backends that wait for the lock of `pid`. */
+  async function waitsFor(watcher: Client, pid: number) {
+    return (await watcher.query(`SELECT pid FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))`, [pid])).rows;
   }
 
   /** A schedule's run with one co-owner, and a new run of the agent `templateId`. */
@@ -181,6 +200,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
   it.each([
     ["the workspace", JSON.stringify(policy(["workspace"], ["owner"]))],
     ["one organization", JSON.stringify(policy([`org:${orgId}`], ["owner"]))],
+    ["the owner and the workspace", JSON.stringify(policy(["owner", "workspace"], ["owner"]))],
     ["the workspace, stored as one word", JSON.stringify(policy("workspace", ["owner"]))],
   ])("carries when the list of runs is opened to %s", async (_name, stored) => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
@@ -193,11 +213,13 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     ["the list of runs is for the owner only", OWNER_ONLY],
     ["that rule is stored as one word", JSON.stringify(policy("owner", ["workspace"]))],
     ["the list of runs names no audience", JSON.stringify(policy([], ["workspace"]))],
-    ["the agent has no policy", null],
+    ["the list of runs names an audience the product does not know", JSON.stringify(policy(["unknown"], ["owner"]))],
+    ["the list of runs is an empty word", JSON.stringify(policy("", ["owner"]))],
     ["the policy names no list of runs", JSON.stringify({ allowRunSharing: true })],
+    ["the parser refuses the policy for another field", JSON.stringify({ ...policy(["workspace"], ["owner"]), allowRunSharing: "no" })],
   ])("carries nobody when %s", async (_name, stored) => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
-    const run = await scheduleAndRun(await seedTemplate(randomUUID(), stored));
+    const run = await scheduleAndRun(await seedTemplate(randomUUID(), stored, OPEN));
     const warn = vi.spyOn(console, "warn");
     try {
       await carryCoOwnersToScheduledRun(run);
@@ -208,11 +230,35 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     }
   });
 
+  it.each([
+    ["nobody: the row is for the owner only and the column is open", OWNER_ONLY, OPEN, false],
+    ["nobody: there is no row and the column is open", null, OPEN, false],
+    ["the co-owner: the row is open and the column is for the owner only", OPEN, OWNER_ONLY, true],
+    ["the co-owner: the row is open and there is no column", OPEN, null, true],
+  ])("asks the row the run's page reads, so it carries %s", async (_name, row, column, carried) => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const run = await scheduleAndRun(await seedTemplate(randomUUID(), row, column));
+    const warn = vi.spyOn(console, "warn");
+    try {
+      await carryCoOwnersToScheduledRun(run);
+      expect(await lists(run.runId)).toEqual(carried ? [GRANT, GRANT] : [[], []]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("carries nobody when the agent of the new run is gone", async () => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const run = await scheduleAndRun(randomUUID());
-    await carryCoOwnersToScheduledRun(run);
-    expect(await lists(run.runId)).toEqual([[], []]);
+    const warn = vi.spyOn(console, "warn");
+    try {
+      await carryCoOwnersToScheduledRun(run);
+      expect(await lists(run.runId)).toEqual([[], []]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("asks the rule of the agent of the new run, not of the schedule's run", async () => {
@@ -226,28 +272,48 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     expect(await lists(opened.runId)).toEqual([GRANT, GRANT]);
   });
 
-  it("carries although the stored policy of another agent cannot be read", async () => {
-    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
-    const other = await seedTemplate(randomUUID(), "not json");
-    const run = await scheduleAndRun(`${tag}-template`);
-    await carryCoOwnersToScheduledRun(run);
-    expect(await lists(run.runId)).toEqual([GRANT, GRANT]);
-    await c.query(`DELETE FROM ${templates} WHERE id = $1`, [other]);
-  });
-
   // Two connections: `c` stands for the other writer.
-  it("carries nobody once another writer has narrowed the list of runs", async () => {
+  it("waits for a narrowing that is under way, and then carries nobody", async () => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const templateId = await seedTemplate(randomUUID(), OPEN);
-    const before = await scheduleAndRun(templateId);
-    const after = await scheduleAndRun(templateId);
-    await carryCoOwnersToScheduledRun(before);
-    expect(await lists(before.runId)).toEqual([GRANT, GRANT]);
+    const run = await scheduleAndRun(templateId);
+    const watcher = new Client({ connectionString: url });
+    await watcher.connect();
+    const { rows } = await c.query(`SELECT pg_backend_pid() AS pid`);
     await c.query("BEGIN");
-    await c.query(`UPDATE ${templates} SET agent_auth_policy = $2 WHERE id = $1`, [templateId, OWNER_ONLY]);
-    await c.query("COMMIT");
-    await carryCoOwnersToScheduledRun(after);
-    expect(await lists(after.runId)).toEqual([[], []]);
+    await c.query(...narrow(templateId));
+    const copy = carryCoOwnersToScheduledRun(run);
+    try {
+      await vi.waitFor(async () => expect((await waitsFor(watcher, rows[0].pid)).length).toBeGreaterThan(0), 10_000);
+    } finally {
+      await c.query("COMMIT");
+      await copy;
+      await watcher.end();
+    }
+    expect(await lists(run.runId)).toEqual([[], []]);
+  });
+
+  it("holds a narrowing back until the copy is committed", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const templateId = await seedTemplate(randomUUID(), OPEN);
+    const run = await scheduleAndRun(templateId);
+    const writer = new Client({ connectionString: url });
+    await writer.connect();
+    // An open write of the same new row holds the copy between its read and its end.
+    await c.query("BEGIN");
+    await c.query(`INSERT INTO ${own} (run_id, user_id, granted_by) VALUES ($1, $2, $3)`, [run.runId, member, owner]);
+    const copy = carryCoOwnersToScheduledRun(run);
+    try {
+      const { rows } = await c.query(`SELECT pg_backend_pid() AS pid`);
+      await vi.waitFor(async () => expect((await waitsFor(writer, rows[0].pid)).length).toBeGreaterThan(0), 10_000);
+      await writer.query(`SET lock_timeout = '1s'`);
+      await expect(writer.query(...narrow(templateId))).rejects.toThrow(/lock timeout/);
+    } finally {
+      await c.query("ROLLBACK");
+      await copy;
+      await writer.end();
+    }
+    expect(await lists(run.runId)).toEqual([GRANT, GRANT]);
   });
 
   it("does not carry a person whose membership is ending while the copy runs", async () => {
