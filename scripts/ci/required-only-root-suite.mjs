@@ -1541,6 +1541,10 @@ export const passEnv = (suite, env = process.env, readers = undefined) => ({ ...
 /** The file the run-errors reporter writes its record to (see THE RUNNER'S OWN ERRORS); set by vitest() per run. */
 export const RUN_ERRORS_VAR = "CINATRA_REQUIRED_ONLY_RUN_ERRORS";
 
+/** How long a test file is open before the reporter names it (see THE OPEN FILES). */
+const OPEN_FILES_AFTER_MS = 180_000;
+const OPEN_FILES_AFTER_VAR = "CINATRA_REQUIRED_ONLY_OPEN_FILES_AFTER_MS";
+
 /**
  * THE RUNNER'S OWN ERRORS. vitest 4.1.10's JSON reporter writes no unhandled
  * error (JsonReporter.onTestRunEnd(testModules) takes none:
@@ -1555,9 +1559,36 @@ export const RUN_ERRORS_VAR = "CINATRA_REQUIRED_ONLY_RUN_ERRORS";
  * hold a test declared with `.fails`, by the runner's own mark
  * (TestCase.options.fails, dist/chunks/reporters.d.DtoKVV2s.d.ts:339); the
  * JSON report carries no such mark (see A TEST DECLARED TO FAIL).
+ *
+ * THE OPEN FILES (cinatra#8270). The time limit of the step that runs the tests
+ * ends a silent run without a word from vitest, and no hook runs then. So the
+ * reporter names, while the run goes on, each test file that has been open for
+ * OPEN_FILES_AFTER_MS, and then every minute: the names stand in the log when the
+ * limit hits. A file that only takes long is named too.
  */
 export default class RunErrorsReporter {
+  open = new Map();
+
+  // Each file has its own timer, so its first report comes exactly that long after it was opened.
+  onTestModuleQueued(testModule) {
+    const file = testModule.moduleId;
+    const after = Number(process.env[OPEN_FILES_AFTER_VAR]) || OPEN_FILES_AFTER_MS;
+    const since = Date.now();
+    this.onTestModuleEnd(testModule);
+    const report = () => {
+      process.stdout.write(`[open test files] still running:\n  ${relative(process.cwd(), file)} (open for ${Math.round((Date.now() - since) / 1000)} s)\n`);
+      this.open.set(file, setTimeout(report, Math.min(after, 60_000)).unref());
+    };
+    this.open.set(file, setTimeout(report, after).unref());
+  }
+
+  onTestModuleEnd(testModule) {
+    clearTimeout(this.open.get(testModule.moduleId));
+    this.open.delete(testModule.moduleId);
+  }
+
   onTestRunEnd(testModules, unhandledErrors = []) {
+    for (const timer of this.open.values()) clearTimeout(timer);
     const out = process.env[RUN_ERRORS_VAR];
     if (!out) return;
     const errors = [...unhandledErrors];
