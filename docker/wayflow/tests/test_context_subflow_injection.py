@@ -1494,6 +1494,58 @@ def test_data_that_refers_to_an_agent_names_no_owner():
     assert inject_context_subflows(doc, "t")[1]
 
 
+def _runs(kind, call_id, flow_id):
+    """A node of ``kind`` that runs the flow ``flow_id``, as that kind holds it."""
+    held = {"$component_ref": flow_id}
+    key = {"ParallelFlowNode": ("subflows", [held]), "PluginCatchExceptionNode": ("flow", held)}.get(kind, ("subflow", held))
+    return {"component_type": kind, "id": call_id, "name": call_id, key[0]: key[1]}
+
+
+@pytest.mark.parametrize(
+    "kind, port",
+    [
+        ("FlowNode", "cContextSlotBindings"),
+        ("MapNode", "iterated_cContextSlotBindings"),
+        ("ParallelMapNode", "iterated_cContextSlotBindings"),
+        ("ParallelFlowNode", "cContextSlotBindings"),
+        ("CatchExceptionNode", "cContextSlotBindings"),
+        ("PluginCatchExceptionNode", "cContextSlotBindings"),
+    ],
+)
+def test_a_handed_pick_reaches_each_kind_of_node_that_runs_the_agent(kind, port):
+    """Beside a FlowNode that runs the same agent: each caller is fed the input that its own kind takes."""
+    doc, leaf = _agent("root", ["b"]), _agent("leaf", ["c"])
+    # The first version of the format that has the catch node.
+    doc["agentspec_version"] = "26.1.2"
+    # The library takes each component id once in a document.
+    leaf = json.loads(re.sub(r'"(start|work|end)"', r'"leaf-\1"', json.dumps(leaf)))
+    # A handed pick arrives as text, so the step that uses it takes text.
+    for taken in leaf["$referenced_components"]["leaf-work"]["inputs"]:
+        taken["type"] = "string"
+    # A catch node takes only a flow whose outputs have a value to fall back to.
+    leaf = json.loads(json.dumps(leaf).replace('"title": "result",', '"title": "result", "default": "",'))
+    _embed(doc, leaf, "call-leaf")
+    _add_step(doc, _runs(kind, "again", "leaf"))
+    doc["$referenced_components"]["call-leaf"]["name"] = "call-leaf"
+    doc["metadata"]["cinatra"]["parentSatisfiedContextSlots"] = [
+        {"parentSlotId": "b", "childPackage": "@example-org/leaf", "childSlotId": "c"}
+    ]
+    composed, _ = inject_context_subflows(doc, "t")
+    handed = [
+        (e["destination_node"]["$component_ref"], e["destination_input"], e["source_node"]["$component_ref"])
+        for e in composed["data_flow_connections"]
+        if e["name"].startswith("parent_satisfied")
+    ]
+    assert handed == [("call-leaf", "cContextSlotBindings", "context_b"), ("again", port, "context_b")]
+    if kind == "PluginCatchExceptionNode":
+        return
+    # The library refuses an edge into an input that the node does not have.
+    pytest.importorskip("wayflowcore")
+    from pyagentspec.serialization import AgentSpecDeserializer
+
+    AgentSpecDeserializer().from_json(json.dumps(composed).replace("{{CINATRA_BASE_URL}}", "http://host.test"))
+
+
 def test_the_index_holds_every_key_the_loader_reads_components_through():
     from agent_loader import _NESTING_KEYS
 
@@ -1572,6 +1624,22 @@ def _runnable(flow: Dict[str, Any]) -> Dict[str, Any]:
     return doc
 
 
+#: The nodes that run the flow of each slot of the shared table, by row: one entry for each caller.
+_CALLERS = {
+    "root only": {"first": [()]},
+    "two embedded slots": {"first": [("root-call-leaf",)], "second": [("root-call-leaf",)]},
+    "two callers two levels down": {
+        "first": [("root-call-left", "left-call-leaf"), ("root-call-right", "right-call-leaf")],
+    },
+    "outer supplies first": {"outer": [()], "second": [("root-call-leaf",)]},
+    "intermediate without slots": {"first": [("root-call-middle", "middle-call-leaf")]},
+    "only definition names package": {"first": [("root-call-leaf",)]},
+    "embedded supplies same slot": {"first": [("root-call-middle",)]},
+    "parent supplies one of three": {"b": [("root-call-leaf",)], "c": [("root-call-leaf",)]},
+    "also mapped": {"first": [("root-call-leaf",), ("each",)]},
+}
+
+
 @pytest.mark.parametrize("row", _RECORDS["rows"], ids=lambda row: row["name"])
 def test_each_context_step_is_signed_where_it_stands(monkeypatch, tmp_path, row):
     """Each step of the shared table, as the mounted agent holds it at every place it stands, a nested flow and a mapped
@@ -1602,7 +1670,7 @@ def test_each_context_step_is_signed_where_it_stands(monkeypatch, tmp_path, row)
             if isinstance(step, ApiCallStep):
                 yield path, step
             elif getattr(step, "flow", None) is not None:
-                yield from placed(step.flow, (*path, type(step).__name__))
+                yield from placed(step.flow, (*path, name))
 
     class Sent(BaseException):
         pass
@@ -1639,13 +1707,16 @@ def test_each_context_step_is_signed_where_it_stands(monkeypatch, tmp_path, row)
             assert request.headers.get("X-Cinatra-Context-Node") == step.id, path
             assert request.headers.get("X-Cinatra-Context-Attestation") == expected[step.id]["attestation"], path
             assert json.loads(request.content).get("contextRecord", "") == expected[step.id]["encoded"], path
-            sent_from.setdefault(step.id, set()).add(path)
+            sent_from.setdefault(step.id, []).append(path)
     finally:
         al._WAYFLOW_CONTEXT_RECORDS.reset(records_mark)
         al._WAYFLOW_CONTEXT_ID.reset(context_mark)
-    assert set(sent_from) == set(expected)
-    if row["name"] == "also mapped":
-        assert all(any("MapStep" in path for path in paths) for paths in sent_from.values())
+    # Each step leaves from every place it stands: a place is the nodes that lead to it, the context step last.
+    assert {step_id: sorted(paths) for step_id, paths in sent_from.items()} == {
+        step_id: sorted((*caller, f"Resolve {slot}") for caller in _CALLERS[row["name"]][slot])
+        for step_id in expected
+        for slot in [step_id.split("-")[1]]
+    }
 
 
 @pytest.mark.parametrize("field", ["flows", "context_providers"])

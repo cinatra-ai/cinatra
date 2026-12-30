@@ -971,6 +971,17 @@ def _satisfied_child_slots(
     return satisfied
 
 
+#: The nodes that run a flow once for each item of a list. They take each input of
+#: that flow as ``iterated_<title>``, also one that does not iterate.
+_MAPPING_KINDS = ("MapNode", "ParallelMapNode")
+
+
+def _flows_of(node: Dict[str, Any]) -> List[Any]:
+    """What a node holds to run: ``subflow``, a parallel node's ``subflows``, a catch node's ``flow``."""
+    subflows = node.get("subflows")
+    return [node.get("subflow"), node.get("flow"), *(subflows if isinstance(subflows, list) else [])]
+
+
 def _hand_down_to_child(
     index: _FlowIndex,
     definition: Dict[str, Any],
@@ -999,27 +1010,29 @@ def _hand_down_to_child(
         )
     # Each node this flow lists that runs the agent. Only names are read, the form
     # the product's check of a flow takes: a node or an agent written in full is not.
-    found: Dict[str, None] = {}
+    found: Dict[str, str] = {}
     scope = index._scope_in(definition)
     for entry in nodes:
         node = index._named(entry, scope, "") if _is_reference(entry) else None
         # A context step, injected or placed, runs no embedded agent.
-        if node is None or _marker_slot(node) is not None or not _is_reference(node.get("subflow")):
+        if node is None or _marker_slot(node) is not None:
             continue
-        if index._named(node["subflow"], index._scope_in(node), "") is child_definition:
-            found[_component_ref(entry)] = None
-    holders = list(found)
-    if not holders:
+        if any(
+            _is_reference(flow) and index._named(flow, index._scope_in(node), "") is child_definition
+            for flow in _flows_of(node)
+        ):
+            prefix = "iterated_" if node.get("component_type") in _MAPPING_KINDS else ""
+            found[_component_ref(entry)] = f"{prefix}{child_slot}ContextSlotBindings"
+    if not found:
         raise ContextInjectionError(
             f"{def_label}: parent-satisfied line for {line['childPackage']} "
             f"slot {child_slot!r} resolves no node running that agent — there is "
             "none to hand a pick down to"
         )
-    destination_input = f"{child_slot}ContextSlotBindings"
     existing = definition.get("data_flow_connections")
     edges: List[Dict[str, Any]] = []
     # One agent run by several nodes declares one input, so each of them is fed.
-    for holder in holders:
+    for holder, destination_input in found.items():
         edge_name = f"parent_satisfied_{child_slot}_to_{holder}"
         # THE SAME REFUSAL THE CONSUMER EDGES TAKE: an input that already has a
         # source would end up fed by both the author's own wiring and the
