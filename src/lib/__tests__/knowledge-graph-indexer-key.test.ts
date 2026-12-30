@@ -357,11 +357,13 @@ describe("a connector without a key", () => {
     });
   });
 
-  it("fails with a saved record, under every declared key", async () => {
+  it("fails with a saved record, under any declared key", async () => {
     state.stored = { first: [{ connectionId: "one" }] };
     await fails();
     state.install = () => [["first", "also first"]];
     state.stored = { first: [], "also first": [{ connectionId: "one" }] };
+    await fails();
+    state.stored = { first: [{ connectionId: "one" }], "also first": [] };
     await fails();
   });
 

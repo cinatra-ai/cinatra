@@ -18,6 +18,31 @@ vi.mock("@/lib/instance-secrets", async (importOriginal) => {
   return { ...real, encryptSecret: vi.fn(real.encryptSecret), decryptSecret: vi.fn(real.decryptSecret) };
 });
 const search = vi.fn();
+
+/** Who the application's session reader gives. Nobody, unless a test signs somebody in. */
+const signedIn = vi.hoisted(() => ({ role: null as "user" | "admin" | null }));
+vi.mock("@/lib/auth-session", async (importOriginal) => {
+  const session = () =>
+    signedIn.role && {
+      user: { id: `made-up-${signedIn.role}`, role: signedIn.role },
+      session: { id: "made-up-session", activeOrganizationId: "made-up-organization" },
+    };
+  const actor = () =>
+    signedIn.role
+      ? {
+          principalType: "HumanUser", principalId: `made-up-${signedIn.role}`, organizationId: "made-up-organization",
+          platformRole: signedIn.role === "admin" ? "platform_admin" : "member", authSource: "ui", policyVersion: "test",
+        }
+      : undefined;
+  return {
+    ...(await importOriginal<object>()),
+    getAuthSession: async () => session(),
+    requireAuthSession: async () => session(),
+    requireAdminSession: async () => session(),
+    getActorContext: async () => actor(),
+    requireActorContext: async () => actor(),
+  };
+});
 vi.mock("@/lib/knowledge-graph-indexer-key", () => ({ readIndexerKey: () => search() }));
 
 const path = "/api/knowledge-graph/indexer-key";
@@ -65,6 +90,7 @@ const leaky = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  signedIn.role = null;
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "01".repeat(32));
   vi.stubEnv("CINATRA_BRIDGE_TOKEN", "pretend bridge pass");
   search.mockResolvedValue(found);
@@ -103,8 +129,6 @@ describe("everyone else gets the same plain 404", () => {
   };
   it.each<[string, () => NextRequest]>([
     ["no session", () => request(null)],
-    ["a signed-in person", () => request(null, "GET", path, { cookie: "better-auth.session_token=pretend" })],
-    ["an administrator", () => request(null, "GET", path, { cookie: "better-auth.session_token=pretend-admin" })],
     ["the bridge token", () => request(null, "GET", path, { "x-cinatra-bridge-token": "pretend bridge pass", authorization: "Bearer pretend bridge pass" })],
     ["another instance key", () => request(sealedByAnotherInstance())],
     ["another purpose", () => request(seal(fresh(), Date.now(), "another purpose"))],
@@ -124,6 +148,18 @@ describe("everyone else gets the same plain 404", () => {
     expect(await call(make())).toEqual(refused);
     expect(search).not.toHaveBeenCalled();
   });
+
+  it.each([["a signed-in member", "user"], ["an administrator", "admin"]] as const)(
+    "%s without the sealed request",
+    async (_, role) => {
+      signedIn.role = role;
+      const reader = await import("@/lib/auth-session");
+      expect((await reader.getAuthSession())?.user.role).toBe(role);
+      expect((await reader.getActorContext())?.principalType).toBe("HumanUser");
+      expect(await call(request(null, "GET", path, { cookie: "better-auth.session_token=pretend" }))).toEqual(refused);
+      expect(search).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])("%s, also with a sealed request", async (method) => {
     expect(await call(request(seal(), method))).toEqual(refused);
@@ -201,6 +237,7 @@ describe("a header without the sealed form is refused and never decrypted", () =
     // The sender's own request needs no padding.
     ["a padding sign where none belongs", () => {
       const sealed = JSON.parse(seal()) as Sealed;
+      expect(sealed.ciphertext).not.toContain("=");
       return JSON.stringify({ ...sealed, ciphertext: `${sealed.ciphertext}=` });
     }],
     ["surplus padding", text((s) => ({ ciphertext: `${s.ciphertext}=` }))],
