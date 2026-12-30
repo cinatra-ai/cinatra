@@ -16,7 +16,7 @@ vi.mock("@/lib/auth-session", () => ({ resolveUserContextForUserId: mock.userCon
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { isByteRoadForm } from "@/lib/lifecycle/review-island-byte-road";
+import { buildIslandArtifactByteMinter, isByteRoadForm } from "@/lib/lifecycle/review-island-byte-road";
 import { sniffMime } from "@/lib/artifacts/local-disk-blob-store";
 import { crc32, mediaKindSamples } from "../../../scripts/fixtures/lib/media-kind-samples";
 import {
@@ -67,10 +67,18 @@ function zipEntries(bytes: Buffer) {
 
 describe("development media kind samples (#3459)", () => {
   // red-first-expect: isByteRoadForm is not a function
-  it("are six, each under a form that the byte road serves", () => {
+  it("are six, each with a preview and a download address in the embedded review", () => {
     const samples = mediaKindSamples();
     expect(samples.map((s) => s.kind).sort()).toEqual(["archive", "audio", "document", "image", "pdf", "video"]);
-    for (const s of samples) expect(isByteRoadForm(s.mime), s.kind).toBe(true);
+    const mint = buildIslandArtifactByteMinter({
+      principal: { orgId: "o", userId: "u", jti: "j", siteId: "s", client: "c", instanceId: "i", agentSlug: "a" }, runId: "r", reviewTaskId: "t",
+    });
+    for (const s of samples) {
+      expect(isByteRoadForm(s.mime), s.kind).toBe(true);
+      expect(mint({ artifactId: s.kind, representationRevisionId: "1", mime: s.mime }), s.kind).toEqual({
+        preview: expect.stringMatching(/^\/api\//), download: expect.stringMatching(/^\/api\//),
+      });
+    }
   });
 
   it("are detected by the blob store as the form they are filed under", () => {

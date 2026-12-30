@@ -96,6 +96,24 @@ describe("which forms the byte road takes (cinatra#4847)", () => {
     expect(isByteRoadForm("application/x-made-up-too")).toBe(false);
   });
 
+  it("takes a form that is declared with a parameter for itself alone", () => {
+    const form = "application/x-made-up; profile=image/*";
+    declare(form);
+    expect(isByteRoadForm(form)).toBe(true);
+    expect(isByteRoadForm("application/x-made-up; profile=image/png")).toBe(false);
+    expect(isByteRoadForm("application/x-made-up")).toBe(false);
+  });
+
+  it("takes a form with a parameter when a renderer declares the form without one", () => {
+    declare("application/x-made-up");
+    expect(isByteRoadForm("application/x-made-up; version=1.7")).toBe(true);
+  });
+
+  it.each(["text/html", "text/plain", "application/json", "application/octet-stream"])("refuses %s with a parameter, also when a renderer declares exactly that", (form) => {
+    declare(`${form}; profile=made-up`);
+    expect(isByteRoadForm(`${form}; profile=made-up`)).toBe(false);
+  });
+
   it("takes every form of a declared family, and no other family", () => {
     declare("model/*");
     expect(isByteRoadForm("model/x-made-up")).toBe(true);
