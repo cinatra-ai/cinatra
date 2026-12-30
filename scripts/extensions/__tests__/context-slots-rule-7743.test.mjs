@@ -42,14 +42,14 @@ describe("the context slots of an extension package", () => {
   it("names the slot, the entry and the file -7743", () => {
     const oas = flow([slot("voice"), slot("ideas", [VOICE, {}])]);
     expect(findings({ "cinatra/oas.json": JSON.stringify(oas) }).filter((finding) => finding.rule === RULE)).toEqual([
-      { rule: RULE, file: "cinatra/oas.json", detail: 'context slot "ideas": acceptedArtifactExtensions[1] must be a package name such as @vendor/name' },
+      { rule: RULE, file: "cinatra/oas.json", detail: 'context slot "ideas": acceptedArtifactExtensions[1] names neither a package (artifact) nor a file form (mimeTypes)' },
     ]);
   });
 
   // Catches a rule that asks for one kind: the loader starts the flow of any package.
   it.each(KNOWN_KINDS)("judges the flow of a package of the kind %s -7743", (kind) => {
     expect(problems(flow([slot("ideas", [""])]), kind)).toEqual([
-      'context slot "ideas": acceptedArtifactExtensions[0] must be a package name such as @vendor/name',
+      'context slot "ideas": acceptedArtifactExtensions[0] must be a package name such as @vendor/name, or an object with artifact, mimeTypes or both',
     ]);
     expect(problems(flow([slot("ideas")]), kind)).toEqual([]);
   });
@@ -57,8 +57,8 @@ describe("the context slots of an extension package", () => {
   // Catches a rule that reads the flow file itself and not the flows inside it, or stops at the first wrong flow.
   it("judges a flow inside the flow -7743", () => {
     expect(problems(flow([slot("voice", [7])], { inner: flow([slot("deep", [""])]) }))).toEqual([
-      'context slot "voice": acceptedArtifactExtensions[0] must be a package name such as @vendor/name',
-      'context slot "deep": acceptedArtifactExtensions[0] must be a package name such as @vendor/name',
+      'context slot "voice": acceptedArtifactExtensions[0] must be a package name such as @vendor/name, or an object with artifact, mimeTypes or both',
+      'context slot "deep": acceptedArtifactExtensions[0] must be a package name such as @vendor/name, or an object with artifact, mimeTypes or both',
     ]);
   });
 
