@@ -696,6 +696,10 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    // A word is still being composed, for example in Japanese: every key belongs to that, and
+    // Enter confirms the word. Safari ends the word before this Enter and marks it with 229.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+
     // @-mention flyout keyboard navigation — intercept before submit logic
     if (mentionOpen && filteredMentionables.length > 0) {
       if (event.key === "ArrowDown") {
