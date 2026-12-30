@@ -1327,6 +1327,60 @@ def test_a_line_that_one_agent_fits_names_it(calls):
     assert _who(_one_agent(calls)) == [("child-a", ("picture",)), ("root", ())]
 
 
+def _named_on(on_definition, on_node, other=None):
+    """The shared two-agent document with the second agent named on its flow, on the node that runs it, or both."""
+    doc = copy.deepcopy(_TWO_AGENTS["document"])
+    table = doc["$referenced_components"]
+    name = table["child-b"]["metadata"]["cinatra"]["packageName"]
+    if not on_definition:
+        del table["child-b"]["metadata"]["cinatra"]["packageName"]
+    if on_node:
+        table["call-b"]["metadata"] = {"cinatra": {"packageName": other or name}}
+    return doc
+
+
+@pytest.mark.parametrize(
+    "on_definition, on_node", [(True, False), (False, True), (True, True)], ids=["definition", "node", "both"]
+)
+def test_an_agent_counts_for_a_line_by_the_name_it_asks_as(on_definition, on_node):
+    with pytest.raises(ContextInjectionError, match=re.escape(_TWO_AGENTS["sentence"])):
+        inject_context_subflows(_named_on(on_definition, on_node), "t")
+
+
+def test_two_different_names_of_one_agent_are_refused_where_a_line_stands():
+    with pytest.raises(ContextInjectionError, match="ambiguous owner package for declared contextSlots"):
+        inject_context_subflows(_named_on(True, True, other="@made-up/other-agent"), "t")
+
+
+@pytest.mark.parametrize(
+    "on_definition, on_node", [(True, False), (False, True), (True, True)], ids=["definition", "node", "both"]
+)
+@pytest.mark.parametrize("embedded", [False, True], ids=["the line at the root", "the line in an embedded agent"])
+def test_the_pick_reaches_the_agent_by_the_name_it_asks_as(on_definition, on_node, embedded):
+    doc, leaf = _agent("root", ["b"]), _agent("leaf", ["c"])
+    doc["metadata"]["cinatra"]["parentSatisfiedContextSlots"] = [
+        {"parentSlotId": "b", "childPackage": "@example-org/leaf", "childSlotId": "c"}
+    ]
+    _embed(doc, leaf, "call-leaf")
+    if not on_definition:
+        del leaf["metadata"]["cinatra"]["packageName"]
+    if not on_node:
+        del doc["$referenced_components"]["call-leaf"]["metadata"]
+    if embedded:
+        outer = _agent("outer")
+        _embed(outer, doc, "call-root")
+        doc = outer
+    out, report = inject_context_subflows(doc, "t")
+    composite = out["$referenced_components"]["root"] if embedded else out
+    assert [(entry["slot"], entry.get("satisfies")) for entry in report] == [
+        ("b", None),
+        ("b", {"childPackage": "@example-org/leaf", "childSlotId": "c"}),
+    ]
+    assert [(edge["source_node"], edge["destination_input"]) for edge in composite["data_flow_connections"]
+            if edge["destination_node"] == {"$component_ref": "call-leaf"}
+            ] == [({"$component_ref": "context_b"}, "cContextSlotBindings")]
+
+
 def test_no_scope_copies_the_tables_of_a_flow_above(monkeypatch):
     """Counted: the scopes made depend on the tables, not on the edges. Each scope is its component's own table in
     front of the very tables around it, none of them copied."""

@@ -459,24 +459,28 @@ const PLACED_ROWS = JSON.parse(
 
 type Node = Record<string, unknown>;
 /** The document with a slot list on every component, and on everything in the data that looks like one. */
-function declaring(value: unknown, contextSlots: unknown): unknown {
-  if (Array.isArray(value)) return value.map((item) => declaring(item, contextSlots));
+function declaring(value: unknown, slotsFor: (id: string) => unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => declaring(item, slotsFor));
   if (!value || typeof value !== "object") return value;
-  const out = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, declaring(v, contextSlots)])) as Node;
+  const out = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, declaring(v, slotsFor)])) as Node;
   if (typeof out.id !== "string" && !("component_type" in out)) return out;
   const meta = (out.metadata ?? {}) as { cinatra?: Node };
-  const packageName = `@made-up/${String(out.id || "no-id")}`;
-  return { ...out, metadata: { ...meta, cinatra: { ...meta.cinatra, packageName, contextSlots } } };
+  const id = String(out.id || "no-id");
+  const packageName = `@made-up/${id}`;
+  return { ...out, metadata: { ...meta, cinatra: { ...meta.cinatra, packageName, contextSlots: slotsFor(id) } } };
 }
 
 describe("the slot lists the loader reads are the ones the gate and the check read", () => {
   it.each(PLACED_ROWS)("$name", (row) => {
     const embedded = [...row.flows];
     embedded.splice(embedded.indexOf(String(row.flow.id ?? "")), 1);
-    const gate = readContextSlotComposition(declaring(row.flow, [slot("x")]));
+    const gate = readContextSlotComposition(declaring(row.flow, () => [slot("x")]));
     expect((gate.carriers ?? []).slice(1).map((c) => c.packageName).sort())
       .toEqual(embedded.map((id) => `@made-up/${id || "no-id"}`).sort());
-    expect(contextSlotProblemsInFlow(declaring(row.flow, "none"))).toHaveLength(row.flows.length);
+    // Each declaration has an error of its own, so the check names which ones it read.
+    const wrong = declaring(row.flow, (id) => [{ slotId: `of-${id}` }]);
+    expect(contextSlotProblemsInFlow(wrong).map((problem) => problem.split(":")[0]).sort())
+      .toEqual(row.flows.map((id) => `context slot "of-${id || "no-id"}"`).sort());
   });
 });
 
@@ -508,6 +512,81 @@ it("refuses a line that two different embedded agents fit, in the loader's sente
   delete one.$referenced_components["child-b"];
   one.$referenced_components["call-b"]!.subflow = { $component_ref: "child-a" };
   expect(judged(one as unknown as Node)).toEqual({ compatible: true });
+});
+
+describe("an embedded agent is counted and owned by the name the loader asks under", () => {
+  const { twoAgentsForOneLine: row } = JSON.parse(
+    readFileSync(new URL("../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
+  ) as { twoAgentsForOneLine: { document: Node; sentence: string } };
+  /** The second agent named on its flow, on the node that runs it, or both. */
+  const namedOn = (onDefinition: boolean, onNode: boolean, other?: string) => {
+    const document = JSON.parse(JSON.stringify(row.document)) as { $referenced_components: Record<string, Node> };
+    const table = document.$referenced_components;
+    const cinatra = (table["child-b"]!.metadata as { cinatra: { packageName?: string } }).cinatra;
+    const name = cinatra.packageName;
+    if (!onDefinition) delete cinatra.packageName;
+    if (onNode) table["call-b"]!.metadata = { cinatra: { packageName: other ?? name } };
+    return document;
+  };
+  const judged = (document: unknown) => checkParentSatisfiedContextSlots(readContextSlotComposition(document));
+
+  it.each([
+    ["on the definition", true, false],
+    ["on the node", false, true],
+    ["on both", true, true],
+  ])("the name %s: two agents fit the line", (_where, onDefinition, onNode) => {
+    expect(judged(namedOn(onDefinition, onNode))).toEqual({
+      compatible: false,
+      conflicts: [expect.stringContaining(row.sentence)],
+    });
+    // Alone, the same agent is the one the line names.
+    const alone = namedOn(onDefinition, onNode);
+    delete alone.$referenced_components["child-a"];
+    delete alone.$referenced_components["call-a"];
+    (alone as unknown as { nodes: unknown[] }).nodes.shift();
+    expect(judged(alone)).toEqual({ compatible: true });
+  });
+
+  const twoNames = (own: string) =>
+    `ambiguous owner package for declared contextSlots: ${[own, "@made-up/other-agent"].sort().join(", ")}`;
+  const refusedWith = (conflict: string) => ({ compatible: false, conflicts: expect.arrayContaining([conflict]) });
+  /** The document as an agent that another one embeds: its line stands in an embedded flow. */
+  const embedded = (document: Node) => ({
+    component_type: "Flow",
+    id: "outer",
+    nodes: [{ $component_ref: "call-root" }],
+    $referenced_components: {
+      "call-root": { component_type: "FlowNode", id: "call-root", subflow: { $component_ref: "root" } },
+      root: document,
+    },
+  });
+
+  it("two different names are refused where a line stands, at the root or in an embedded agent", () => {
+    const document = namedOn(true, true, "@made-up/other-agent") as unknown as Node;
+    expect(judged(document)).toEqual(refusedWith(twoNames("@made-up/child-agent")));
+    expect(judged(embedded(document))).toEqual(refusedWith(twoNames("@made-up/child-agent")));
+  });
+
+  it("two different names of the root agent are refused too", () => {
+    const document = namedOn(true, false) as unknown as { $referenced_components: Record<string, Node> };
+    delete document.$referenced_components["child-b"];
+    document.$referenced_components["call-b"] = {
+      component_type: "FlowNode",
+      id: "call-b",
+      subflow: { $component_ref: "root" },
+      metadata: { cinatra: { packageName: "@made-up/other-agent" } },
+    };
+    expect(judged(document)).toEqual(refusedWith(twoNames("@made-up/root-agent")));
+  });
+
+  it("without a line no owner is judged", () => {
+    const document = namedOn(true, true, "@made-up/other-agent") as unknown as {
+      metadata: { cinatra: { parentSatisfiedContextSlots?: unknown } };
+    };
+    delete document.metadata.cinatra.parentSatisfiedContextSlots;
+    expect(judged(document)).toEqual({ compatible: true });
+    expect(readContextSlotComposition(document).malformed).toEqual([]);
+  });
 });
 
 it("makes one scope per table over the whole reading, however many edges a flow has, with that table's entries only", () => {

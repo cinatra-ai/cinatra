@@ -655,6 +655,19 @@ def _find_declaration_carriers(
     return carriers
 
 
+def _owner_names(index: _FlowIndex, definition: Dict[str, Any]) -> set:
+    """The package names that stand for ``definition``: its own and those of the
+    components that hold it by name.
+    """
+    names: set = set()
+    for component in (definition, *index.referrers.get(id(definition), [])):
+        cin = _metadata_cinatra(component)
+        pkg = cin.get("packageName") if cin else None
+        if isinstance(pkg, str) and pkg:
+            names.add(pkg)
+    return names
+
+
 def _resolve_owner_package(
     index: _FlowIndex, definition: Dict[str, Any], def_label: str
 ) -> str:
@@ -665,17 +678,7 @@ def _resolve_owner_package(
     holds the definition by name (``_FlowIndex.referrers``).
     Disagreement, absence, or ambiguity → mount error.
     """
-    candidates: set = set()
-    cin = _metadata_cinatra(definition)
-    own = cin.get("packageName") if cin else None
-    if isinstance(own, str) and own:
-        candidates.add(own)
-
-    for referrer in index.referrers.get(id(definition), []):
-        cin = _metadata_cinatra(referrer)
-        pkg = cin.get("packageName") if cin else None
-        if isinstance(pkg, str) and pkg:
-            candidates.add(pkg)
+    candidates = _owner_names(index, definition)
 
     if not candidates:
         raise ContextInjectionError(
@@ -871,6 +874,36 @@ def _consumer_edges_for_slot(
     return edges
 
 
+def _slot_declarations(
+    index: _FlowIndex, label: str
+) -> List[Tuple[Dict[str, Any], str, set]]:
+    """(flow, owner package, slot ids) of every flow that declares slots. The
+    owner is the one the injection asks as, so a line finds the agents that
+    would ask under its name. A flow with no name anywhere gets the empty one.
+    Owners matter only where a line names one, so without a line none is judged.
+    """
+    carriers = _find_declaration_carriers(index)
+    has_lines = any(
+        _read_parent_satisfied_lines(definition, label) for definition, _ in carriers
+    )
+    declarations: List[Tuple[Dict[str, Any], str, set]] = []
+    for definition, raw in carriers:
+        def_id = definition.get("id")
+        def_label = (
+            f"{label}: definition '{def_id}'"
+            if isinstance(def_id, str)
+            else f"{label}: root flow"
+        )
+        slots = _validate_declared_slots(raw, def_label)
+        if not slots:
+            continue
+        pkg = ""
+        if has_lines and _owner_names(index, definition):
+            pkg = _resolve_owner_package(index, definition, def_label)
+        declarations.append((definition, pkg, {s["slotId"] for s in slots}))
+    return declarations
+
+
 def _satisfied_child_slots(
     index: _FlowIndex, label: str
 ) -> Dict[int, set]:
@@ -890,27 +923,7 @@ def _satisfied_child_slots(
     """
     satisfied: Dict[int, set] = {}
     carriers = _find_declaration_carriers(index)
-    # Every carrier's own package + slots, so a line can be resolved to one.
-    owned: List[Tuple[Dict[str, Any], str, set]] = []
-    for definition, raw in carriers:
-        def_id = definition.get("id")
-        def_label = (
-            f"{label}: definition '{def_id}'"
-            if isinstance(def_id, str)
-            else f"{label}: root flow"
-        )
-        slots = _validate_declared_slots(raw, def_label)
-        if not slots:
-            continue
-        cin = _metadata_cinatra(definition) or {}
-        pkg = cin.get("packageName")
-        owned.append(
-            (
-                definition,
-                pkg if isinstance(pkg, str) and pkg else "",
-                {s["slotId"] for s in slots},
-            )
-        )
+    owned = _slot_declarations(index, label)
 
     own_slot_ids = {id(definition): slot_ids for definition, _pkg, slot_ids in owned}
 
@@ -1617,26 +1630,7 @@ def inject_context_subflows(
     all_ids = composed_index.ids()
     # Which definition each line's child IS, on the copy — resolved once, by the
     # same rule the map above used.
-    copy_owned = []
-    for definition, raw in copy_carriers:
-        def_id = definition.get("id")
-        def_label = (
-            f"{label}: definition '{def_id}'"
-            if isinstance(def_id, str)
-            else f"{label}: root flow"
-        )
-        slots = _validate_declared_slots(raw, def_label)
-        if not slots:
-            continue
-        cin = _metadata_cinatra(definition) or {}
-        pkg = cin.get("packageName")
-        copy_owned.append(
-            (
-                definition,
-                pkg if isinstance(pkg, str) and pkg else "",
-                {s["slotId"] for s in slots},
-            )
-        )
+    copy_owned = _slot_declarations(composed_index, label)
 
     report: List[Dict[str, Any]] = []
     for definition, raw in copy_carriers:
