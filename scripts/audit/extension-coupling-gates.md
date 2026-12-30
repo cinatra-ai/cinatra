@@ -1701,7 +1701,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
-| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals; the file of a display entry (artifact renderer, registry item, chat view) that is there only in other capitals, with the endings the check tries | `manifest.file-name-case` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals; the file of a display entry (artifact renderer, registry item, chat view) that is there only in other capitals, with the endings the check tries; the same for a file of the package that an import names, below the server entry | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -1710,6 +1710,12 @@ own repository runs them on itself. What each rule reads is written beside it.
 | a HITL step a skill, a workflow or a connector declares | `roles.hitl-declaration-outside-agent` |
 | a copy of a design primitive under `src/components/ui/` in an agent, a skill or a workflow | `roles.primitive-copy-in-agent-skill-or-workflow` |
 | a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
+
+Limits of `manifest.file-name-case`: of the imports it reads `import`, re-export
+and `import()`, and not `require()` (next stage). It does not name the target of a
+display's `exports` key, and it does not report a folder in other capitals
+within a package below `node_modules` of an agent. A target whose file has the
+name only in other capitals is refused as `manifest.artifact-ui-entry-not-exported`.
 
 A package, or an entry of `cinatra.dependencies`, that names the retired kind
 `workflow` is a warning and refuses nothing (`manifest.kind-retired`,

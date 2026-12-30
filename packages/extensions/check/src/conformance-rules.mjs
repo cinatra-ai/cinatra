@@ -810,7 +810,7 @@ function nodePatternKeyCompare(a, b) {
 function nodeOutcome(resolve, key, exact) {
   try {
     const result = resolve();
-    return { outcome: result === null || result === undefined ? "not-exported" : "served", key, exact };
+    return result === null || result === undefined ? { outcome: "not-exported", key, exact } : { outcome: "served", key, exact, address: result.pathname };
   } catch (e) {
     return { outcome: e?.code ?? "unexpected-error", key, exact };
   }
@@ -820,7 +820,8 @@ function nodeOutcome(resolve, key, exact) {
  * Node's packageExportsResolve over the map of subpath keys `exportsMap` for the request
  * `packageSubpath` (`"./setup-page"`), with the condition sets `conditions` (anything with `has(key)`):
  * `{ outcome, key, exact }`, `key` being the key of the map Node selects (null when none), `exact`
- * whether it is an exact key and not a pattern.
+ * whether it is an exact key and not a pattern. A served request also has `address`, the path of the
+ * target in the address below `file:///package/`.
  */
 export function nodePackageExportsResolve(exportsMap, packageSubpath, conditions) {
   if (Object.prototype.hasOwnProperty.call(exportsMap, packageSubpath) && !packageSubpath.includes("*") && !packageSubpath.endsWith("/")) {
@@ -3203,30 +3204,40 @@ export function sdkCopyFindings(pkg, shipped, roleFiles = shipped) {
  * The specifiers `text` (the code file `rel`) loads at run time: an import or
  * re-export that is not type-only as a whole (`import { type X }` still loads
  * the module), `import x = require()`, `import()` and `require()`.
+ * Without `byRequire` only what is loaded as an import: neither `require()` in both its
+ * forms, nor the static imports of a `.cts` file, which TypeScript builds into calls of it.
  */
-export function runtimeModuleSpecifiers(rel, text) {
+export function runtimeModuleSpecifiers(rel, text, { byRequire = true } = {}) {
   const ts = loadTypeScriptParser();
   const found = new Set();
   const take = (node) => {
     if (node && ts.isStringLiteralLike(node)) found.add(node.text);
   };
+  const staticallyRead = byRequire || !/\.cts$/i.test(rel);
   const isRequire = (callee) =>
     (ts.isIdentifier(callee) && callee.text === "require") ||
     (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
   const visit = (node) => {
     if (ts.isImportDeclaration(node)) {
-      if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier);
+      if (staticallyRead && !node.importClause?.isTypeOnly) take(node.moduleSpecifier);
     } else if (ts.isExportDeclaration(node)) {
-      if (!node.isTypeOnly) take(node.moduleSpecifier);
+      if (staticallyRead && !node.isTypeOnly) take(node.moduleSpecifier);
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      if (!node.isTypeOnly) take(node.moduleReference.expression);
-    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+      if (byRequire && !node.isTypeOnly) take(node.moduleReference.expression);
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (byRequire && isRequire(node.expression)))) take(node.arguments[0]);
   };
   walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return [...found].sort();
 }
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
+
+/** The first file that is tried for `path`, or null. */
+function fileTried(files, path) {
+  // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
+  const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
+  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
+}
 
 /** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
 function packageFileOf(pkg, files, from, spec) {
@@ -3237,9 +3248,59 @@ function packageFileOf(pkg, files, from, spec) {
     path = target === null ? null : normalizePackagePath(target);
   }
   if (path === null) return null;
-  // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
-  const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
-  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
+  return fileTried(files, path);
+}
+
+/** The address of the module that the package's own name leads to through `exports` for an import, as Node picks it, or null. */
+function ownNameAddress(pkg, spec) {
+  if (absent(pkg.exports)) return null;
+  // A map without a key that starts with "." is the value of ".".
+  const paths = isPlainObject(pkg.exports) ? Object.keys(pkg.exports).map((key) => key.startsWith(".")) : [];
+  if (paths.includes(true) && paths.includes(false)) return null; // Node refuses a map of both
+  const map = paths.includes(true) ? pkg.exports : { ".": pkg.exports };
+  return nodePackageExportsResolve(map, `.${spec.slice(pkg.name.length)}`, NODE_IMPORT_CONDITIONS).address ?? null;
+}
+
+/**
+ * The file of the package that a file `from` imports by `spec`, or null: a relative path, or the
+ * package's own name through `exports`. Both are addresses, as Node reads them; the file is then
+ * tried as above. `files` answers `has(path)`.
+ */
+export function importedFileOf(pkg, files, from, spec) {
+  let folder = PACKAGE_FOLDER;
+  let address = null;
+  // The folders of `from` are names on a disk, so they are encoded for the address.
+  if (/^\.\.?(\/|$)/.test(spec)) address = new URL(spec, `file://${folder}${from.split("/").map(encodeURIComponent).join("/")}`).pathname;
+  else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`))) {
+    folder = new URL(".", NODE_PACKAGE_JSON_URL).pathname;
+    address = ownNameAddress(pkg, spec);
+  }
+  if (address === null || !address.startsWith(folder) || /%2f|%5c/i.test(address)) return null;
+  let path;
+  try {
+    path = decodeURIComponent(address.slice(folder.length)).replace(/\/{2,}/g, "/").replace(/^\//, "");
+  } catch {
+    return null; // a "%" that is no code of a character
+  }
+  // An address that ends in "/" names a folder: its index file is loaded, and no file beside the folder.
+  if (path === "" || path.endsWith("/")) return RUNTIME_EXTENSIONS.map((ext) => `${path}index${ext}`).find((p) => files.has(p)) ?? null;
+  return fileTried(files, path);
+}
+
+/** What the server entry imports, followed through the package's own files: each `spec` of a file `rel`, and `next`, the file of the package it names or null. `require()` is not read. */
+export function* serverEntryImports(pkg, files, readText) {
+  const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
+  const all = new Set(files);
+  if (!entry?.rel || !all.has(entry.rel)) return;
+  const queue = new Set([entry.rel]);
+  for (const rel of queue) {
+    if (!CODE_FILE_RE.test(rel)) continue;
+    for (const spec of runtimeModuleSpecifiers(rel, readText(rel), { byRequire: false })) {
+      const next = importedFileOf(pkg, all, rel, spec);
+      yield { rel, spec, next };
+      if (next !== null) queue.add(next);
+    }
+  }
 }
 
 /** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
