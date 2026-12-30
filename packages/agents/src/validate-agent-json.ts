@@ -215,19 +215,55 @@ const ENTROPY_MIN_LENGTH = 24;
 // below the level of typical opaque credentials and above natural text.
 const ENTROPY_THRESHOLD = 4.5;
 
-// Token splitter — separates words, JSON punctuation, and brackets. A reference to
-// a value that is kept elsewhere, ${TOKEN} or <API_KEY>, separates words too: it
-// excuses only itself, never the text beside it (cinatra#8339).
-const TOKEN_SPLIT_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|[\s,;:|()\[\]<>{}"'`]/;
+// Token splitter — separates words, JSON punctuation, and brackets.
+const TOKEN_SPLIT_RE = /[\s,;:|()\[\]<>{}"'`]/;
 
-// How a word behind `Bearer` is cut further. Every sign but
-// letters, digits, `_`, `-` and `$` separates; the dot behind `ya29` belongs to the key.
-const KEY_PART_SPLIT_RE = /(?<!ya29(?=\.))[^A-Za-z0-9_$-]/;
-// A token in JWT shape is one word with its dots.
-const JWT_WORD_RE = /(?<![A-Za-z0-9_$-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/;
-// A sample or a mask. Without it the text beside it is judged like the text beside
-// a reference; an opaque token may hold signs that separate other words.
-const SAMPLE_WORD_RE = new RegExp(`(?<![A-Za-z0-9_$-])[A-Za-z0-9_$-]*(?:${PLACEHOLDER_SUBSTRINGS.join("|")})[A-Za-z0-9_$-]*|\\*+`, "i");
+// A reference to a value that is kept elsewhere: ${TOKEN} or <API_KEY>. It is cut
+// out and excuses only itself, never the text beside it (cinatra#8339).
+const REFERENCE = "\\$\\{[A-Z0-9_]+\\}|<[A-Z0-9_]+>";
+const REFERENCE_RE = new RegExp(REFERENCE);
+
+// Behind `Bearer` a sample is cut out in the same way: a token in JWT shape with its
+// dots (only a masked one is left when this is used), a word that holds a sample
+// word, or stars.
+const WORD_START = "(?<![A-Za-z0-9_$-])";
+const SAMPLE_WORDS = PLACEHOLDER_SUBSTRINGS.map((word) => word.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`)).join("|");
+const REFERENCE_OR_SAMPLE_RE = new RegExp(
+  [
+    REFERENCE,
+    `${WORD_START}eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+`,
+    `${WORD_START}[A-Za-z0-9_$-]*(?:${SAMPLE_WORDS})[A-Za-z0-9_$-]*`,
+    "\\*{2,}",
+  ].join("|"),
+);
+
+// Every sign but letters, digits, `_`, `-` and `$` separates the words of a piece;
+// the dot behind `ya29` belongs to the key.
+const PIECE_SPLIT_RE = /(?<!ya29(?=\.))[^A-Za-z0-9_$-]/;
+const WORD_SIGN_RE = /[A-Za-z0-9_$-]/;
+
+/** A piece without the separators at both of its ends. */
+function withoutOuterSeparators(piece: string): string {
+  let from = 0;
+  let to = piece.length;
+  while (from < to && !WORD_SIGN_RE.test(piece[from])) from++;
+  while (to > from && !WORD_SIGN_RE.test(piece[to - 1])) to--;
+  return piece.slice(from, to);
+}
+
+/** The words of a text from which every match of `cut` is taken out. A word that
+ *  nothing is cut from stays as it stands. One beside a cut loses the separators at
+ *  both of its ends: they joined it to what is gone and are no part of a key. */
+function wordsBeside(text: string, cut: RegExp): string[] {
+  const texts = text.split(cut);
+  return texts.flatMap((one, i) => {
+    const words = one.split(TOKEN_SPLIT_RE);
+    const last = words.length - 1;
+    return words.map((word, k) =>
+      (k === 0 && i > 0) || (k === last && i < texts.length - 1) ? withoutOuterSeparators(word) : word,
+    );
+  });
+}
 
 function computeShannonEntropy(s: string): number {
   if (!s) return 0;
@@ -304,12 +340,13 @@ export function detectCredentialPattern(value: string): string | null {
   if (bearerMatch) {
     const inner = value.slice(bearerMatch[0].length).trimEnd();
     if (!/\s/.test(inner) && isPlaceholderValue(inner)) return null;
-    const words = inner.split(JWT_WORD_RE).flatMap((text) => text.split(TOKEN_SPLIT_RE));
-    const parts = words.flatMap((word) => word.split(KEY_PART_SPLIT_RE));
-    const besideSamples = words.flatMap((word) => word.split(SAMPLE_WORD_RE));
-    return firstKeyIn([...parts, ...words, ...besideSamples].filter((word) => !isPlaceholderToken(word)));
+    // Each piece is judged in its words and whole, with the separators inside it.
+    const pieces = wordsBeside(inner, REFERENCE_OR_SAMPLE_RE);
+    const inWords = pieces.flatMap((piece) => piece.split(PIECE_SPLIT_RE));
+    const words = [...inWords, ...pieces, ...wordsBeside(inner, REFERENCE_RE)];
+    return firstKeyIn(words.filter((word) => !isPlaceholderToken(word)));
   }
-  return firstKeyIn(value.split(TOKEN_SPLIT_RE));
+  return firstKeyIn(wordsBeside(value, REFERENCE_RE));
 }
 
 /** The first kind of key in a list of words, each judged by itself. */

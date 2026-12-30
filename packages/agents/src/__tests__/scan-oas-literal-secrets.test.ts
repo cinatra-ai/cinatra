@@ -387,7 +387,7 @@ describe("a value with a reference in it (cinatra#8339)", () => {
     ["slack-token", ["xo", "xb-"].join(""), 16, ["B", "8", "-"]],
     ["aws-access-key", ["AK", "IA"].join(""), 12, ["B", "8"]],
     ["jwt", ["ey" + "Ja", "ey" + "Jb", ""].join("."), 1, ["B", "8", "_", "-"]],
-    ["high-entropy-token", "", 24, ["1", "_", "-", "=", ".", "+"]],
+    ["high-entropy-token", "", 24, ["1", "_", "-"]],
   ];
   const real = shortest.flatMap(([kind, start, length, ends]) =>
     ends.map((end) => [kind, start + (kind === "aws-access-key" ? "QZ7LM2XC9RVT" : tail).slice(0, length - 1) + end] as const),
@@ -420,6 +420,47 @@ describe("a value with a reference in it (cinatra#8339)", () => {
     }
     expect(wrong.slice(0, 12)).toEqual([]);
   }, 60_000);
+
+  // An opaque key at its shortest length and one sign below it, plain and with two equal
+  // separators inside, beside a sample or a reference. The separator between the two is
+  // no part of the key: it neither fills up a text that is too short nor hides a key.
+  it("counts no separator beside a sample or a reference, and every one inside an opaque key", () => {
+    const inside = ["/", ".", "=", "&", "?", "+", "@", "%", "#", "!", "~", "^", "\\"];
+    const beside = [...inside, "//", "=/", " ", "\n", ",", ";", ":", "|", "(", ")", "[", "]", "<", ">", "{", "}", '"', "'", "`", ", "];
+    const text = (length: number, sign: string) => (sign ? tail.slice(0, 7) + sign + tail.slice(7, 14) + sign + tail.slice(14, length - 2) : tail.slice(0, length));
+    const wrong: string[] = [];
+    const check = (value: string, expected: string | null) => {
+      if (detectCredentialPattern(value) !== expected) wrong.push(`${expected}: ${value}`);
+    };
+    for (const separator of beside) {
+      for (const sign of ["", ...inside]) {
+        for (const [length, expected] of [[23, null], [24, "high-entropy-token"]] as const) {
+          const key = text(length, sign);
+          for (const sample of ["REDACTED", "sk-EXAMPLE", masked[0], "${HOST}", "<API_URL>"]) {
+            for (const joined of [[sample, key], [key, sample], [sample, key, sample], [sample, "${HOST}", key], ["<API_URL>", key, sample]]) check(`Bearer ${joined.join(separator)}`, expected);
+          }
+          for (const ref of ["${HOST}", "<API_URL>"]) {
+            for (const joined of [[ref, key], [key, ref], [ref, key, ref]]) check(joined.join(separator), expected);
+          }
+        }
+      }
+    }
+    expect(wrong.slice(0, 12)).toEqual([]);
+  });
+
+  it("finds an opaque key with separators inside beside stars, and random text with stars in its middle as before", () => {
+    const [one, two] = [tail.slice(0, 12), tail.slice(12, 24)];
+    const inner = `${tail.slice(0, 7)}/${tail.slice(7, 14)}/${tail.slice(14, 22)}`;
+    for (const text of [`***/${inner}`, `${inner}/***`, `${one}***${two}`]) expect([text, detectCredentialPattern(`Bearer ${text}`)]).toEqual([text, "high-entropy-token"]);
+    for (const text of ["***", "******", `***/${one}`, `${one}/***`]) expect([text, detectCredentialPattern(`Bearer ${text}`)]).toEqual([text, null]);
+  });
+
+  it("judges a key whose last sign is a separator as before when it stands alone", () => {
+    for (const end of ["=", "+", "/", "."]) {
+      for (const start of ["", "Bearer ", "Bearer REDACTED "]) expect(detectCredentialPattern(start + tail.slice(0, 23) + end)).toBe("high-entropy-token");
+      expect(detectCredentialPattern(`Bearer REDACTED/${tail.slice(0, 24)}${end}`)).toBe("high-entropy-token");
+    }
+  });
 
   it("finds a token of three parts behind a piece that begins like one", () => {
     const token = keys.find(([kind]) => kind === "jwt")![1];
