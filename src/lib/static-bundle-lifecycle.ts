@@ -211,7 +211,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
   const { readInstalledExtensionsByPackageName } = await import(
     "@cinatra-ai/extensions/canonical-store"
   );
-  const { installExtensionManifest, sourceSwitchExtension, recordExtensionAccessDeclaration } =
+  const { installExtensionManifest, sourceSwitchExtension, followSourceVersion, recordExtensionAccessDeclaration } =
     await import("@cinatra-ai/extensions/lifecycle-primitive");
   const { parseConnectorAccessConfig, resolveAbsentConnectorAccessConfig } = await import(
     "@cinatra-ai/sdk-extensions/access-config"
@@ -377,6 +377,24 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     reason: "static-bundle anchor seed (bundled serverEntry or required-in-prod package)",
   };
 
+  // A built-in record carries the version the image has, in its column too: the dependency
+  // lookup reads the column. Never blocks the start.
+  const carryVersion = async (rec: NormalizedExtensionRecord, row: InstalledExtension): Promise<void> => {
+    if (!rec.version || row.version === rec.version) return;
+    try {
+      if (await followSourceVersion(row.id, rec.version)) return;
+      console.error(
+        `[static-bundle-lifecycle] the record ${row.id} of ${rec.packageName} keeps version ${row.version}, ` +
+          `not ${rec.version}: the package has another platform record, or the record changed since the read`,
+      );
+    } catch (err) {
+      console.error(
+        `[static-bundle-lifecycle] could not move the version of the record ${row.id} of ${rec.packageName}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  };
+
   for (const rec of records) {
     try {
       const rows = await readInstalledExtensionsByPackageName(rec.packageName);
@@ -402,7 +420,10 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
         const versionDrift = src.version !== version;
         const digestDrift = digest !== undefined && src.digest !== digest;
-        if (!versionDrift && !digestDrift) continue;
+        if (!versionDrift && !digestDrift) {
+          await carryVersion(rec, anchored);
+          continue;
+        }
         // On a version bump with no (matching) recorded digest, the stale
         // digest is DROPPED — a digest describing the previous payload would
         // be a false identity claim. Same version + no recorded digest never
@@ -413,7 +434,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // through to the outer catch: its anchored-row re-read would misread
         // "anchor exists" as a benign insert race and swallow the failure.
         try {
-          await sourceSwitchExtension(
+          const written = await sourceSwitchExtension(
             anchored.id,
             staticBundleAnchorSource(rec.packageName, version, nextDigest),
             {
@@ -422,6 +443,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
             },
           );
           result.refreshed.push(rec.packageName);
+          await carryVersion(rec, written);
         } catch (err) {
           result.refreshFailed.push(rec.packageName);
           console.error(
@@ -441,12 +463,18 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // row IS the package's platform lifecycle state. Adopt it as the anchor
       // (provenance switch only; STATUS PRESERVED — an archived platform row
       // stays archived, so adoption can never resurrect a retired package).
-      const platformRow = rows.find((r) => r.ownerLevel === "platform");
+      // Of several platform records: the live default one, else a live one; with none live,
+      // the default one.
+      const platformRows = rows.filter((r) => r.ownerLevel === "platform");
+      const livePlatformRows = platformRows.filter((r) => r.status === "active" || r.status === "locked");
+      const candidates = livePlatformRows.length > 0 ? livePlatformRows : platformRows;
+      const platformRow = candidates.find((r) => r.isDefault) ?? candidates[0];
       if (platformRow) {
-        await sourceSwitchExtension(platformRow.id, anchorSource, {
+        const written = await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,
           reason: "static-bundle anchor adoption (existing platform row)",
         });
+        await carryVersion(rec, written);
         await ensureDeclarationCached(rec, platformRow.id, platformRow.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);
         const live = platformRow.status === "active" || platformRow.status === "locked";
