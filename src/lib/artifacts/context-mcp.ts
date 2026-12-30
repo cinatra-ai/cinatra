@@ -178,27 +178,19 @@ export function getInstalledExtensionDescriptors(): InstalledExtensionDescriptor
 }
 
 // ---------------------------------------------------------------------------
-// Duplicate-slot-id rejection
+// The slot of a call
 // ---------------------------------------------------------------------------
 
-/** Find the named slot in an agent's contextSlots. Throws if the OAS
- *  declares duplicate slot ids. The reader intentionally does NOT enforce
- *  uniqueness — the consumer side does. */
+/** Find the named slot in an agent's contextSlots. The reader throws when the
+ *  list is wrong, a slot id declared twice included. */
 function findSlotOrThrow(oas: unknown, slotId: string) {
-  const slots = readAgentContextSlotsFromOas(oas);
-  const matches = slots.filter((s) => s.slotId === slotId);
-  if (matches.length === 0) {
+  const slot = readAgentContextSlotsFromOas(oas).find((s) => s.slotId === slotId);
+  if (!slot) {
     throw new Error(
       `[context_resolve] no contextSlot with slotId='${slotId}' found on the parent agent OAS`,
     );
   }
-  if (matches.length > 1) {
-    throw new Error(
-      `[context_resolve] duplicate slotId='${slotId}' on the parent agent OAS — ` +
-        `slot ids must be unique per agent (resolver rejects ambiguity)`,
-    );
-  }
-  return matches[0];
+  return slot;
 }
 
 // ---------------------------------------------------------------------------

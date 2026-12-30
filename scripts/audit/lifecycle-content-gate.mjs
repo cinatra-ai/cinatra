@@ -93,10 +93,38 @@ function isTypeOnly(node) {
   return !!named && (ts.isNamedImports(named) || ts.isNamedExports(named)) && named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly);
 }
 
+/** The names under which a file has `createElement` of React, and React itself, by its imports. */
+function reactNames(sf) {
+  const made = new Set();
+  const react = new Set();
+  for (const n of sf.statements) {
+    if (!ts.isImportDeclaration(n) || n.moduleSpecifier.text !== "react" || !n.importClause) continue;
+    const { name, namedBindings } = n.importClause;
+    if (name) react.add(name.text);
+    if (namedBindings && ts.isNamespaceImport(namedBindings)) react.add(namedBindings.name.text);
+    if (!namedBindings || !ts.isNamedImports(namedBindings)) continue;
+    for (const e of namedBindings.elements) {
+      const from = (e.propertyName ?? e.name).text;
+      if (from === "createElement") made.add(e.name.text);
+      if (from === "default") react.add(e.name.text);
+    }
+  }
+  return { made, react };
+}
+
 /** The refused places of one lifecycle file: one string per place. */
 export function placesIn(source, file) {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, /\.jsx?$/.test(file) ? ts.ScriptKind.JSX : file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out = [];
+  const { made, react } = reactNames(sf);
+  /** An element by its name: `Table`, and the member form `Ui.Table`. */
+  const drawn = (element) => {
+    const tag = ts.isPropertyAccessExpression(element) ? element.name : element;
+    if ((ts.isIdentifier(tag) || ts.isStringLiteralLike(tag)) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
+  };
+  /** Whether a call makes an element: `createElement(…)` or `React.createElement(…)`, not the one of `document`. */
+  const makesElement = ({ expression: e }) =>
+    ts.isIdentifier(e) ? made.has(e.text) : ts.isPropertyAccessExpression(e) && e.name.text === "createElement" && ts.isIdentifier(e.expression) && react.has(e.expression.text);
   const imported = (specifier) => {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
     const module = moduleOf(specifier.text, file);
@@ -105,11 +133,8 @@ export function placesIn(source, file) {
     if (RESULT_DRAWING_RE.test(module) && !file.startsWith("packages/agents/src/result-renderers/")) out.push("import of a run result drawing");
   };
   const walk = (n) => {
-    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
-      // `<Table>` and the member form `<Ui.Table>`.
-      const tag = ts.isPropertyAccessExpression(n.tagName) ? n.tagName.name : n.tagName;
-      if (ts.isIdentifier(tag) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
-    }
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) drawn(n.tagName);
+    if (ts.isCallExpression(n) && makesElement(n) && n.arguments.length > 0) drawn(ts.skipOuterExpressions(n.arguments[0]));
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && !isTypeOnly(n)) imported(n.moduleSpecifier);
     if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
       imported(n.arguments[0]);
@@ -158,8 +183,33 @@ function listRows(doc) {
   return count;
 }
 
-/** The node kinds that run their flow once for each part of a list. */
-const MAP_KINDS = new Set(["MapNode", "ParallelMapNode"]);
+/**
+ * The one key under which each kind of node holds its flow, or its list of flows; the runtime drops a
+ * flow under any other key. `again`: the node can run it more than once, for each part of a list or
+ * after a failure. `trials`: the key with the number of runs, when the node has one. Source: the fields of type `Flow` in the runtime's own component definitions
+ * (pyagentspec and wayflowcore 26.1.2, the versions that docker/wayflow/Dockerfile pins), of the kinds
+ * that its loader takes in a flow.
+ */
+const FLOW_PLACES = new Map([
+  ["FlowNode", { key: "subflow" }],
+  ["MapNode", { key: "subflow", again: true }],
+  ["ParallelMapNode", { key: "subflow", again: true }],
+  ["ParallelFlowNode", { key: "subflows", list: true }],
+  ["ExtendedMapNode", { key: "flow", again: true }],
+  ["ExtendedParallelMapNode", { key: "flow", again: true }],
+  ["ExtendedParallelFlowNode", { key: "flows", list: true }],
+  ["PluginCatchExceptionNode", { key: "flow" }],
+  ["PluginRetryNode", { key: "flow", again: true, trials: "max_num_trials" }],
+]);
+const FLOW_KINDS = new Set(["Flow", "ExtendedFlow"]);
+/** The places in which a node, an agent or a group of agents holds agents that a run calls. */
+const AGENT_PLACES = new Map([
+  ["AgentNode", ["agent"]],
+  ["ExtendedAgentNode", ["agent"]],
+  ["ExtendedAgent", ["agents"]],
+  ["ManagerWorkers", ["group_manager", "workers"]],
+  ["Swarm", ["first_agent", "relationships"]],
+]);
 /** What a step does with an item: "review", "publish", both or nothing. */
 function kindsOf(node) {
   const own = node.metadata?.cinatra;
@@ -167,22 +217,38 @@ function kindsOf(node) {
   return [...(typeof targets === "string" && targets.length > 0 ? ["review"] : []), ...(own?.publishes === true ? ["publish"] : [])];
 }
 
-/** The id of a plain reference, `{ "$component_ref": id }` and nothing else; undefined for every other form. */
-const refOf = (v) => (isPlainObject(v) && Object.keys(v).length === 1 && typeof v.$component_ref === "string" ? v.$component_ref : undefined);
+/** A reference: `{ "$component_ref": id }`, whatever stands beside it, as the runtime reads it. */
+const isReference = (v) => isPlainObject(v) && Object.hasOwn(v, "$component_ref");
+/** The lists of names in which the references of a component are looked up, the nearest first: its own before those around it. */
+const namesFor = (component, around) => (isPlainObject(component?.$referenced_components) ? [component.$referenced_components, ...around] : around);
+
+/** A name or an id as it stands in a printed step: in quotes when it has a character that also joins steps. */
+const word = (text) => (/^[^/[\](),"]+$/.test(text) ? text : JSON.stringify(text));
+/**
+ * A step of one flow as it is printed and recorded. No two steps of a flow print alike, because
+ * the recorded list matches on this text: the name, with the `id` in brackets when it is another
+ * one; the `id` of a node in place; the position of a node in place without an `id`.
+ */
+function printed(name, component, index) {
+  const id = typeof component.id === "string" ? component.id : undefined;
+  if (name === undefined) return id === undefined ? `[${index}]` : word(id);
+  return name === id ? word(name) : `${word(name)}(${id === undefined ? "" : word(id)})`;
+}
 
 /**
  * `returns`: the review and publish steps of a parsed flow that one run can reach
  * more than once. The step, or a node whose flow holds it, stands on a loop of
- * control edges, or a map node runs its flow. Each step is named by the node ids
- * that lead to it.
+ * control edges, or its flow is run more than once: by a node that repeats it, or by an
+ * agent, which calls its flows as often as it wants. Each step is named by the names of
+ * the nodes that lead to it.
  *
  * `pairs`: two steps of one kind (`first`, `second`) that one run can pass both. The
  * second, or the node whose flow holds it, can be reached from the first; or one node
  * holds both, in two of its flows or as a step of its own.
  *
- * Read are plain references, to the names of the flow and of the flows around it, and a
- * held flow written in place. A place in another form is passed over and is no finding,
- * whether the runtime loads it or not; lifecycle-content-gate.md lists both.
+ * A place holds a component or a reference to one, and is read as the runtime reads it;
+ * lifecycle-content-gate.md lists the forms and what is not read. A place that leads to no
+ * component is passed over and is no finding.
  */
 export function readSteps(doc) {
   const returns = new Set();
@@ -190,33 +256,70 @@ export function readSteps(doc) {
   const pair = (before, after) => {
     for (const a of before) for (const b of after) if (a.kind === b.kind) pairs.set(`${a.step}, then ${b.step}`, { first: a.step, second: b.step });
   };
+  /** The components of every list of names in the file, by name. */
+  const everywhere = new Map();
+  const collect = (value) => {
+    if (Array.isArray(value)) return value.forEach(collect);
+    if (!isPlainObject(value)) return;
+    for (const names of namesFor(value, [])) for (const [id, c] of Object.entries(names)) everywhere.set(id, [...(everywhere.get(id) ?? []), c]);
+    Object.values(value).forEach(collect);
+  };
+  collect(doc);
+  /**
+   * The component at a place: `name`, the reference there (undefined for a component in
+   * place), and `names`, the lists for its own references. A name is looked up in the lists
+   * around it, then in the whole file when it stands there once, because the runtime keeps
+   * one list. A name can lead to another reference; a circle of names leads nowhere.
+   */
+  const componentAt = (value, around) => {
+    const passed = [];
+    let at = value;
+    let names = isReference(at) ? around : namesFor(at, around);
+    while (isReference(at)) {
+      const id = at.$component_ref;
+      if (passed.includes(id)) return undefined;
+      passed.push(id);
+      const list = names.find((n) => Object.hasOwn(n, id));
+      const all = everywhere.get(id) ?? [];
+      at = list ? list[id] : all.length === 1 ? all[0] : undefined;
+      names = namesFor(at, names);
+    }
+    return isPlainObject(at) ? { component: at, name: passed[0], names } : undefined;
+  };
+  /** What makes two places of one flow one step: the `id` of the component. Without one, the component itself. */
+  const stepOf = ({ component }) => (typeof component.id === "string" ? component.id : component);
+  /**
+   * The flows of the agents that a component holds, with the place of each as it is printed.
+   * An agent that stands in several places is read at the first one.
+   */
+  const flowsOfAgents = ({ component, names }, path, seen) =>
+    (AGENT_PLACES.get(component.component_type) ?? []).flatMap((key) => {
+      const value = component[key];
+      const held = Array.isArray(value) ? value.flat().map((v, i) => [v, `${path}[${key}][${i}]`]) : [[value, `${path}[${key}]`]];
+      return held.flatMap(([v, at]) => {
+        const agent = componentAt(v, names);
+        if (!agent || seen.has(stepOf(agent))) return [];
+        seen.add(stepOf(agent));
+        const own = agent.component.component_type === "ExtendedAgent" && Array.isArray(agent.component.flows) ? agent.component.flows : [];
+        return [...own.map((flow, i) => [flow, `${at}[flows][${i}]`, agent.names, true]), ...flowsOfAgents(agent, at, seen)];
+      });
+    });
   /**
    * Reads one flow; answers its review and publish steps, those of the flows it holds
-   * included. `around`: the flows that hold it, the nearest first.
+   * included. `flows`: this flow and those that hold it. `names`: the lists of names here.
    */
-  const visit = (flow, prefix, again, around) => {
-    const flows = [flow, ...around];
+  const visit = (flow, prefix, again, flows, names) => {
     const listOf = (value) => (Array.isArray(value) ? value : []);
-    /** The id of a plain reference; undefined also where the holder brings names of its own. */
-    const idIn = (holder, value) => (holder.$referenced_components == null ? refOf(value) : undefined);
-    /** A component that stands in place; undefined for a reference and for no component. */
-    const inPlace = (value) => (isPlainObject(value) && !Object.hasOwn(value, "$component_ref") ? value : undefined);
-    /** The component of this id in the names of this flow or of the nearest flow around that has it; undefined when there is none or it is a reference itself. */
-    const named = (id) => {
-      const holder = id === undefined ? undefined : flows.find((f) => isPlainObject(f.$referenced_components) && Object.hasOwn(f.$referenced_components, id));
-      return inPlace(holder?.$referenced_components[id]);
-    };
-    /** The flow a node holds, by a plain reference or in place. */
-    const heldBy = (node, value) => {
-      const found = named(idIn(node, value)) ?? inPlace(value);
-      // A flow that holds itself ends here; the runtime refuses it.
-      return found?.component_type === "Flow" && !flows.includes(found) ? found : undefined;
+    /** The step at an end of an edge. A name that stands nowhere leads on as itself. */
+    const endAt = (value, around) => {
+      const found = componentAt(value, around);
+      return found ? stepOf(found) : value?.$component_ref;
     };
 
     const next = new Map();
-    for (const edge of listOf(flow.control_flow_connections).filter(isPlainObject)) {
-      if (Object.hasOwn(edge, "$component_ref")) continue;
-      const [from, to] = [idIn(edge, edge.from_node), idIn(edge, edge.to_node)];
+    for (const edge of listOf(flow.control_flow_connections).map((value) => componentAt(value, names))) {
+      if (!edge) continue;
+      const [from, to] = [endAt(edge.component.from_node, edge.names), endAt(edge.component.to_node, edge.names)];
       if (from !== undefined && to !== undefined) next.set(from, [...(next.get(from) ?? []), to]);
     }
     /** The nodes a run can come to after this one. */
@@ -233,32 +336,40 @@ export function readSteps(doc) {
     };
     const read = [];
 
-    for (const id of listOf(flow.nodes).map(refOf)) {
-      const node = named(id);
-      if (!node) continue;
+    for (const [index, value] of listOf(flow.nodes).entries()) {
+      const found = componentAt(value, names);
+      const id = found && stepOf(found);
+      // A step that the list names twice is one step.
+      if (!found || read.some((r) => r.id === id)) continue;
+      const node = found.component;
+      const name = printed(found.name, node, index);
       const later = after(id);
       const repeated = again || later.has(id);
-      const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${id}` }));
+      const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${name}` }));
       if (repeated && steps.length) returns.add(steps[0].step);
-      const places = [[node.subflow, id], [node.flow, id], ...listOf(node.subflows).map((f, i) => [f, `${id}[${i}]`])];
-      for (const [value, name] of places) {
-        const held = heldBy(node, value);
-        if (!held) continue;
-        const inside = visit(held, `${prefix}${name}/`, repeated || MAP_KINDS.has(node.component_type), flows);
+      const { key, list, again: canRepeat = false, trials } = FLOW_PLACES.get(node.component_type) ?? {};
+      const runsAgain = canRepeat && !(trials && node[trials] <= 1);
+      const own = list ? listOf(node[key]).map((f, i) => [f, `${name}[${i}]`]) : key ? [[node[key], name]] : [];
+      const places = [...own.map((place) => [...place, found.names, runsAgain]), ...flowsOfAgents(found, name, new Set())];
+      for (const [place, held, around, calledAgain] of places) {
+        const inner = componentAt(place, around);
+        // A flow that holds itself ends here; the runtime refuses it.
+        if (!FLOW_KINDS.has(inner?.component.component_type) || flows.includes(inner.component)) continue;
+        const inside = visit(inner.component, `${prefix}${held}/`, repeated || calledAgain, [inner.component, ...flows], inner.names);
         pair(steps, inside);
         steps.push(...inside);
       }
       for (const other of read) {
         const [on, back] = [other.later.has(id), later.has(other.id)];
-        // Two nodes on one loop are named by their ids, so the order of `nodes` does not matter.
-        if (on && !(back && id < other.id)) pair(other.steps, steps);
+        // Two nodes on one loop are named by their names, so the order of `nodes` does not matter.
+        if (on && !(back && name < other.name)) pair(other.steps, steps);
         else if (back) pair(steps, other.steps);
       }
-      read.push({ id, later, steps });
+      read.push({ id, name, later, steps });
     }
     return read.flatMap((r) => r.steps);
   };
-  visit(doc, "", false, []);
+  visit(doc, "", false, [doc], namesFor(doc, []));
   return { returns: [...returns].sort(), pairs: [...pairs.keys()].sort().map((key) => pairs.get(key)) };
 }
 

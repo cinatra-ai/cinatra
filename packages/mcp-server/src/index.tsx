@@ -57,7 +57,7 @@ import { McpConsentScreen } from "./components/mcp-consent-screen";
 import { writeMcpServerLogFile } from "@/lib/mcp-logging";
 import { betterAuthPool } from "@/lib/better-auth-db";
 import { readServiceAccountByClientId } from "./service-accounts";
-import { resolveOrgRoleFromMembership, composeBearerActorContext, resolvedUserIsCaller } from "./actor-identity";
+import { resolveOrgRoleFromMembership, composeBearerActorContext, resolvePersonOfCall, resolveSessionOrganization, resolvedUserIsCaller } from "./actor-identity";
 import {
   unavailableDelegatedChatAdmissionSnapshot,
   type DelegatedChatAdmissionSnapshot,
@@ -78,9 +78,11 @@ type BetterAuthLike = {
 
 type SessionLike = {
   user: {
+    id?: string | null;
     email?: string | null;
     role?: string | null;
   };
+  session?: { activeOrganizationId?: string | null } | null;
 } & Record<string, unknown>;
 
 export type CreateMcpServerMountOptions = {
@@ -100,7 +102,8 @@ export type CreateMcpServerMountOptions = {
   serverVersion?: string;
   serverInstructions?: string;
   serverExperimental?: Record<string, object>;
-  writeSettings?: (settings: McpServerSettings) => Promise<void> | void;
+  /** Applies `change` to the settings as they are stored at that moment, and stores the result. */
+  updateSettings?: (change: (stored: Partial<McpServerSettings>) => McpServerSettings) => Promise<void> | void;
   /**
    * Returns the list of LLM provider IDs that have MCP credentials configured
    * (e.g. ["openai", "anthropic"]). Used to populate the provider selector on
@@ -915,7 +918,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
     // session has already been authenticated by the enclosing MCP route handler;
     // fetching it again here is cheap (better-auth caches the current request).
     const sessionForActor = await options.getSession().catch(() => null);
-    const sessionUser = sessionForActor?.user as { id?: string | null; activeOrganizationId?: string | null; role?: string | null } | undefined;
+    const sessionUser = sessionForActor?.user as { id?: string | null; role?: string | null } | undefined;
     // Resolve platformRole from the better-auth session role (a comma-separated
     // string per better-auth's admin plugin) so agent-side
     // registries (e.g. agents/src/mcp/registry.ts:buildActorFromMcpContext)
@@ -941,7 +944,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
         ? "platform_admin"
         : delegatedActor?.platformRole ?? sessionPlatformRole;
     let resolvedOrgId: string | null =
-      delegatedActor?.orgId ?? sessionUser?.activeOrganizationId ?? null;
+      delegatedActor ? delegatedActor.orgId : await resolveSessionOrganization({ session: sessionForActor, pool: betterAuthPool });
     // Trusted-dev-host fallback for cube identity. Runs FIRST so its
     // coherent `{adminUserId, adminOrgId}`
     // pair wins over the older A2A_DEV_BYPASS oldest-org fallback when both
@@ -1107,6 +1110,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
         authHeader,
         bearerSignatureVerified,
       }),
+      personOfCall: resolvePersonOfCall({ isDelegated: delegatedActor !== null, sessionUserId: sessionUser?.id, authHeader, bearerSignatureVerified, resolvedUserId, composedOrgId }),
       orgRole: resolvedOrgRole,
       // delegated-chat allowlist is keyed on the CHAT delegation type only.
       // agent-run delegated tokens are unrestricted at registration time
@@ -1192,18 +1196,18 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
   }
 
   async function writeMountedSettings(value: Partial<McpServerSettings>) {
-    const nextSettings = normalizeMcpServerSettings({
-      ...(await readMountedSettings()),
-      ...value,
-      updatedAt: new Date().toISOString(),
-    });
-    await options.writeSettings?.(nextSettings);
+    await options.updateSettings?.((stored) =>
+      normalizeMcpServerSettings({
+        ...normalizeMcpServerSettings(stored),
+        ...value,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
     try {
       revalidatePath(adminBasePath);
     } catch {
       // revalidatePath is a no-op outside a Next.js request context.
     }
-    return nextSettings;
   }
 
   async function deleteOAuthClientById(_request: Request, clientId: string) {
