@@ -185,7 +185,7 @@ describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC
       status: 422,
       code: "slots_invalid",
       message:
-        "parent package '@cinatra-ai/wrong-slot-agent': context slot \"ideas\": acceptedArtifactExtensions[0] must be a text that is not empty",
+        "parent package '@cinatra-ai/wrong-slot-agent': context slot \"ideas\": acceptedArtifactExtensions[0] must be a package name such as @vendor/name",
     });
   });
 
