@@ -24,8 +24,8 @@
  * `image` row must never be summed as if it were interactive completion spend.
  *
  * Its dollars come from {@link LlmUsageEvent.imageCount} instead, priced against
- * a per-image card, PLUS `inputTokens` when the provider also bills the prompt
- * (Google does). `inputTokens` on an image row is a real measurement whenever
+ * the per-image rate the provider's connector states, PLUS `inputTokens` when
+ * the provider also bills the prompt (Google does). `inputTokens` on an image row is a real measurement whenever
  * the adapter reported one — and the NOT NULL column's placeholder `0` when it
  * did not. {@link LlmUsageEvent.imagePromptTokensReported} is what tells the two
  * apart, and pricing depends on that distinction.

@@ -1,6 +1,9 @@
 import { createGunzip } from "node:zlib";
 import { Parser } from "tar";
 import { FILE_LIST_LIMITS as limits, isPlainPath, PATH_PARTS_LIMIT } from "./list-limits.mjs";
+import { TarballError } from "./tarball-error.mjs";
+
+export { TarballError };
 
 const BLOCK = 512;
 // Per entry one header and one block of padding; plus the two end blocks.
@@ -16,14 +19,10 @@ const FOLDER_TYPE = "5";
 const METADATA_TYPES = ["x", "g", "X", "L", "N", "K"];
 // A size as packers write it: ten or eleven octal digits, then spaces or NUL.
 const SIZE_FIELD = /^([0-7]{10,11})[ \0]+$/;
-
-export class TarballError extends Error {
-  constructor(code, message, path) {
-    super(path === undefined ? message : `${message} (${JSON.stringify(path)})`);
-    this.name = "TarballError";
-    this.code = code;
-  }
-}
+// What zlib says of compressed data it cannot read.
+const DATA_ERRORS = ["Z_DATA_ERROR", "Z_BUF_ERROR", "Z_NEED_DICT"];
+// The two errors that tar's header reader throws about a number in base 256.
+const HEADER_ERRORS = ["invalid base256 encoding", "parsed number outside of javascript safe integer range"];
 
 function broken(path) {
   return new TarballError("invalid-archive", "The gzip tar archive is damaged or incomplete.", path);
@@ -86,9 +85,13 @@ async function scan(input, collect) {
   let body = 0;
 
   const parser = new Parser({ strict: true, zstd: false, brotli: false });
-  const invalid = (_error, data = _error) => { throw broken(data?.header?.path ?? data?.entry?.path ?? current); };
-  parser.on("error", invalid);
-  parser.on("warn", (_code, _message, data) => invalid(data ?? {}));
+  parser.on("error", (error) => { throw error; });
+  // Judged here because tar puts its own code on any Error that it hands on: a text
+  // is its own finding about the bytes, an Error is damage only as named above.
+  parser.warn = (_code, complaint, data) => {
+    if (typeof complaint !== "string" && !HEADER_ERRORS.includes(complaint?.message)) throw complaint;
+    throw broken(data?.header?.path ?? data?.entry?.path ?? current);
+  };
   parser.on("nullBlock", () => { closing = true; });
   parser.on("eof", () => { eof = true; });
   // Every header is counted first, then judged by its type and its size.
@@ -151,6 +154,9 @@ async function scan(input, collect) {
   // With raw input and every entry drained, parser events run synchronously
   // inside write/end. Throwing stops the parser and closes the gzip iterator.
   const gzip = createGunzip();
+  // Judged at its source: a fault from anywhere else can carry the same code.
+  const unreadable = new WeakSet();
+  gzip.on("error", (error) => { if (DATA_ERRORS.includes(error.code)) unreadable.add(error); });
   gzip.end(input);
   let rest = Buffer.alloc(0);
   try {
@@ -182,8 +188,8 @@ async function scan(input, collect) {
     // Gunzip can stop at a zero byte between members.
     if (input.subarray(gzip.bytesWritten).some((byte) => byte !== 0)) throw broken();
   } catch (error) {
-    if (error instanceof TarballError) throw error;
-    throw broken(current);
+    // Only the data of the archive makes it damaged; all else is a fault of the check.
+    throw unreadable.has(error) ? broken(current) : error;
   }
   if (!fileCount) throw noFiles();
   return files;
@@ -191,7 +197,7 @@ async function scan(input, collect) {
 
 /** Validate all headers before retaining any file content. */
 export async function readPackageTarball(bytes) {
-  if (!(bytes instanceof Uint8Array)) throw broken();
+  if (!(bytes instanceof Uint8Array)) throw new TypeError("The archive must be given as bytes.");
   if (bytes.byteLength > limits.totalBytes) throw new TarballError("input-too-large", "Compressed archive exceeds the size limit.");
   // Both passes must see the same bytes even if the caller changes its buffer.
   const input = Buffer.from(bytes);

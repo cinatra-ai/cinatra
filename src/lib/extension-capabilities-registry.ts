@@ -2,10 +2,11 @@ import "server-only";
 
 import type {
   KnownCapabilityId,
+  NangoConnectionMaterializer,
   NangoSystemSurface,
   ResolvedCapabilityProvider,
 } from "@cinatra-ai/sdk-extensions";
-import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import { NANGO_CONNECTION_MATERIALIZER_CAPABILITY, NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 // cinatra#5115: the activated `cinatra.llmProvider` declaration of a package
 // lives exactly as long as the package's capability providers (cleared below).
 import { clearActivatedLlmProviderDeclarationForPackage } from "@cinatra-ai/agents/llm-provider-policy";
@@ -504,15 +505,52 @@ function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown
 }
 
 /**
+ * One save handler for each connection key (cinatra#7378). A save asks every
+ * registered handler and takes each yes, so a handler is asked only for a key
+ * that its own package alone declares. A second handler of a key takes no part
+ * in the save, and neither does one of core's own: core declares no key. The
+ * caller never gets the object itself: what it has under `materialize` is read
+ * once, after the key's owner is known. Without a function there it takes no part.
+ * The question and the call read one copy of the declared fields, taken before the
+ * first wait: a caller that changes its object meanwhile changes neither the key
+ * nor the connection.
+ */
+function saveHandlerOfOwnKeys(packageName: string | undefined, impl: unknown): NangoConnectionMaterializer {
+  return {
+    async materialize(given) {
+      // By name, so that a field which a class inherits or computes is read too, once.
+      const { connectorKey, providerConfigKey, connectionId, siteUrl, scope, userId } = given;
+      const input = Object.freeze({ connectorKey, providerConfigKey, connectionId, siteUrl, scope, userId });
+      const [owner, ...others] = await readConnectionKeyDeclarers(input.connectorKey);
+      if (owner !== undefined && owner === packageName && others.length === 0) {
+        const materialize = (impl as Partial<NangoConnectionMaterializer> | null | undefined)?.materialize;
+        return typeof materialize === "function" ? materialize.call(impl, input) : { handled: false };
+      }
+      console.info(
+        "[connection-save] the save handler of %s was not asked for the connection key %s: %s.",
+        packageName,
+        JSON.stringify(input.connectorKey),
+        owner === undefined ? "no installed connector declares it" : `it is declared by ${[owner, ...others].join(" and ")}`,
+      );
+      return { handled: false };
+    },
+  };
+}
+
+/**
  * The providers as the package that resolved them may use them: through the
- * connection gateway a connector changes only connections of a key it owns.
+ * connection gateway a connector changes only connections of a key it owns, and
+ * a save handler answers only for the keys that its own package alone declares.
  * Every other capability passes unchanged.
  */
-export function providersForCaller<P extends { impl: unknown }>(
+export function providersForCaller<P extends { packageName?: string; impl: unknown }>(
   capability: string,
   providers: readonly P[],
   callerPackage: string,
 ): P[] {
+  if (capability === NANGO_CONNECTION_MATERIALIZER_CAPABILITY) {
+    return providers.map((p) => ({ ...p, impl: saveHandlerOfOwnKeys(p.packageName, p.impl) }));
+  }
   if (capability !== NANGO_SYSTEM_CAPABILITY) return [...providers];
   return providers.map((p) => ({ ...p, impl: ownershipGuardedGateway(p.impl, callerPackage) }));
 }

@@ -8,7 +8,7 @@
  * (scripts/audit/__tests__/marketplace-service-names-gate.test.mjs) and on its
  * own: `node scripts/audit/marketplace-service-names-gate.mjs`.
  */
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,6 +25,7 @@ const CLIENT_DIR = "packages/marketplace-mcp-client/";
 const INTERFACE_REL = "packages/marketplace-mcp-client/src/client.ts";
 const CALLS_REL = "packages/marketplace-mcp-client/src/http-client.ts";
 const TYPES_REL = "packages/marketplace-mcp-client/src/types.ts";
+const MANIFEST_REL = "packages/marketplace-mcp-client/package.json";
 const INTERFACE = "MarketplaceMcpClient";
 const SENDER = "callMarketplaceTool";
 const TAG = `[${GATE}]`;
@@ -114,6 +115,79 @@ function readNames(repoRoot) {
   return { members, services, fields, refused: [...refused] };
 }
 
+/** The names that a declaration writes out for a value: more than one for a constant taken apart. An interface and a type have none. */
+const valueNames = (s) => {
+  const written = (name) => (ts.isIdentifier(name) ? [name.text] : name.elements.filter(ts.isBindingElement).flatMap((e) => written(e.name)));
+  if (ts.isVariableStatement(s)) return s.declarationList.declarations.flatMap((d) => written(d.name));
+  const isValue = ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) || ts.isEnumDeclaration(s) || ts.isModuleDeclaration(s) || (ts.isImportEqualsDeclaration(s) && !s.isTypeOnly);
+  return isValue && s.name ? [s.name.text] : [];
+};
+/** The endings of a file whose exports are written as `export`: not those of CommonJS. */
+const ES_MODULE = /\.(?:m?[jt]s|[jt]sx)$/;
+/** The names that a file declares or imports only as a type. */
+function typeNames(sf) {
+  const types = new Set();
+  const values = new Set(sf.statements.flatMap(valueNames));
+  for (const s of sf.statements) {
+    if (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || (ts.isImportEqualsDeclaration(s) && s.isTypeOnly)) types.add(s.name.text);
+    const clause = ts.isImportDeclaration(s) ? s.importClause : undefined;
+    if (!clause) continue;
+    const named = clause.namedBindings;
+    const imported = [clause.name && clause, ...(named && ts.isNamedImports(named) ? named.elements : [named])].filter(Boolean);
+    for (const n of imported) (clause.isTypeOnly || n.isTypeOnly ? types : values).add(n.name.text);
+  }
+  return new Set([...types].filter((name) => !values.has(name)));
+}
+
+/**
+ * The names that the client package gives core at run time, by `<name> of <entry>`: those written
+ * out in each file that the `exports` of its package.json name. No other file is opened, so an
+ * `export *` is refused.
+ */
+function readExports(repoRoot) {
+  const names = new Set();
+  const refused = new Set();
+  const { exports } = JSON.parse(readFileSync(join(repoRoot, MANIFEST_REL), "utf8"));
+  const entries = Object.entries(exports !== null && typeof exports === "object" ? exports : {});
+  if (!entries.length || !entries.every(([, file]) => isText(file))) return { names, refused: [`${MANIFEST_REL} needs "exports" that name one file for each entry`] };
+
+  for (const [entry, file] of entries) {
+    const rel = join(CLIENT_DIR, file).split(sep).join("/");
+    const unread = !statSync(join(repoRoot, rel), { throwIfNoEntry: false })?.isFile() ? "is no file" : !ES_MODULE.test(rel) ? "has an ending that is not read here (name an ES module in TypeScript or JavaScript)" : undefined;
+    if (unread) {
+      refused.add(`${MANIFEST_REL} names ${file} for ${entry}, which ${unread}`);
+      continue;
+    }
+    const sf = ts.createSourceFile(rel, readFileSync(join(repoRoot, rel), "utf8"), ts.ScriptTarget.Latest, true);
+    const [fault] = sf.parseDiagnostics;
+    if (fault) {
+      refused.add(`${rel}:${sf.getLineAndCharacterOfPosition(fault.start).line + 1} cannot be parsed`);
+      continue;
+    }
+    const types = typeNames(sf);
+    const give = (name) => names.add(exportLine(name, entry));
+    for (const s of sf.statements) {
+      if (ts.isExportDeclaration(s)) {
+        if (s.isTypeOnly) continue;
+        if (!s.exportClause || ts.isNamespaceExport(s.exportClause)) {
+          refused.add(`${rel}:${sf.getLineAndCharacterOfPosition(s.getStart()).line + 1} gives on all of ${s.moduleSpecifier.getText()} (name the exports one by one)`);
+          continue;
+        }
+        for (const e of s.exportClause.elements) if (!e.isTypeOnly && (s.moduleSpecifier || !types.has((e.propertyName ?? e.name).text))) give(e.name.text);
+      } else if (ts.isExportAssignment(s)) {
+        // `export default X` and `export = X`, which core imports as the default.
+        if (!ts.isIdentifier(s.expression) || !types.has(s.expression.text)) give("default");
+      } else if (s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        if (!s.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) valueNames(s).forEach(give);
+        else if (!ts.isInterfaceDeclaration(s)) give("default");
+      }
+    }
+  }
+  return { names, refused: [...refused] };
+}
+const exportLine = (name, entry) => `export ${name} of ${entry}`;
+const recordedExports = (list) => new Set(list.flatMap((e) => Object.keys(e.names).map((name) => exportLine(name, e.entry))));
+
 /** A helper of the unit tests that stands beside product files, by its name: `…-stub` or `test-…-hook`. */
 const UNIT_TEST_HELPER = /\/(?:[^/]*-stub|test-[^/]*-hook)\.[cm]?[jt]sx?$/;
 /** The product files of core by their path in the repository, without the client package: as capability-lookup-gate.mjs takes them, with the pages and routes that core serves whatever their folder is called. */
@@ -149,17 +223,28 @@ const isTypesOnly = (n) => {
   const named = ts.isImportDeclaration(n) ? !clause.name && clause.namedBindings : clause.exportClause;
   return Boolean(named && "elements" in named && named.elements.length && named.elements.every((e) => e.isTypeOnly));
 };
+/** Whether a node asks with `require`: `require("…")`, also in `import x = require("…")`. */
+const isRequire = (n) => ts.isExternalModuleReference(n) || (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require");
 /** What a node imports at run time, as it is written. */
 const importedBy = (n) => {
   if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return isTypesOnly(n) ? undefined : n.moduleSpecifier;
   if (ts.isExternalModuleReference(n)) return n.parent.isTypeOnly ? undefined : n.expression;
-  if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) return n.arguments[0];
+  if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(n))) return n.arguments[0];
   return undefined;
+};
+/** The names that such a node takes from the file: `default` for its default, `*` for all of it, none for an import only for its effect. A type among them is none. */
+const namesTaken = (n) => {
+  const named = (list) => ("elements" in list ? list.elements.filter((e) => !e.isTypeOnly).map((e) => (e.propertyName ?? e.name).text) : ["*"]);
+  if (ts.isExportDeclaration(n)) return n.exportClause ? named(n.exportClause) : ["*"];
+  if (!ts.isImportDeclaration(n)) return ["*"];
+  const { name, namedBindings } = n.importClause ?? {};
+  return [...(name ? ["default"] : []), ...(namedBindings ? named(namedBindings) : [])];
 };
 /**
  * The files that a name in an import stands for: what TypeScript answers with the options of
  * tsconfig.json, once with its `paths` and once without them. Where a package gives one file
- * for types and one for the run, the answer is the one for the run.
+ * for types and one for the run, the answer is the one for the run; where it gives one for
+ * `import` and one for `require`, the one for the word that is written.
  */
 function resolverOf(repoRoot) {
   const root = realpathSync(repoRoot);
@@ -168,22 +253,27 @@ function resolverOf(repoRoot) {
   // Only its options are asked for, not its files.
   const { options } = ts.parseJsonConfigFileContent(config, { ...ts.sys, readDirectory: () => [] }, root);
   const ways = [options, { ...options, paths: undefined }].map((o) => ({ ...o, noDtsResolution: true })).map((o) => ({ options: o, cache: ts.createModuleResolutionCache(root, (path) => path, o) }));
-  return (file, name) =>
+  return (file, name, mode) =>
     ways.flatMap(({ options: o, cache }) => {
-      const found = ts.resolveModuleName(name, join(root, file), o, ts.sys, cache).resolvedModule?.resolvedFileName;
+      const found = ts.resolveModuleName(name, join(root, file), o, ts.sys, cache, undefined, mode).resolvedModule?.resolvedFileName;
       return found ? [relative(root, found).split(sep).join("/")] : [];
     });
 }
 
-/** Which files import, at run time, from one of these files. Lines of the form `<file> imports from <file>`. */
+/** Which files import, at run time, from one of these files. By `<file> imports from <file>`, the names that are taken. */
 function readImporters(repoRoot, files, targets) {
   const resolve = resolverOf(repoRoot);
-  const found = new Set();
+  const found = new Map();
   for (const file of targets.size ? files : []) {
     const sf = ts.createSourceFile(file, readFileSync(join(repoRoot, file), "utf8"), ts.ScriptTarget.Latest, true);
     const visit = (node) => {
       const spec = importedBy(node);
-      for (const from of spec && ts.isStringLiteralLike(spec) ? resolve(file, spec.text) : []) if (from !== file && targets.has(from)) found.add(importLine(file, from));
+      const mode = isRequire(node) ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext;
+      for (const from of spec && ts.isStringLiteralLike(spec) ? resolve(file, spec.text, mode) : []) {
+        if (from === file || !targets.has(from)) continue;
+        const line = importLine(file, from);
+        found.set(line, new Set([...(found.get(line) ?? []), ...namesTaken(node)]));
+      }
       ts.forEachChild(node, visit);
     };
     visit(sf);
@@ -191,7 +281,10 @@ function readImporters(repoRoot, files, targets) {
   return found;
 }
 const importLine = (file, from) => `${file} imports from ${from}`;
-const recordedImports = (list) => new Set(list.flatMap((e) => e.imports.map((from) => importLine(e.file, from))));
+/** The recorded imports, by the same line, each with its names. A base from before the names lists only the files. */
+const recordedImports = (list) => new Map(list.flatMap((e) => (Array.isArray(e.imports) ? e.imports.map((from) => [importLine(e.file, from)]) : Object.entries(e.imports).map(([from, names]) => [importLine(e.file, from), new Set(names)]))));
+/** The names of these imports that the others do not have, as lines. An import that the others do not have at all is a finding of its own. */
+const namesOnlyIn = (imports, others) => [...imports].flatMap(([line, names]) => [...names].filter((n) => others.get(line) && !others.get(line).has(n)).map((n) => `${line}: ${JSON.stringify(n)}`)).sort();
 /** The recorded uses, by the same line, each with its number. */
 const recordedUses = (list) => new Map(list.flatMap((e) => Object.entries(e.functions).map(([name, n]) => [placeOf(name, e.file), n])));
 
@@ -232,11 +325,18 @@ function recordProblems(recorded) {
   if (!Array.isArray(recorded.importers)) return [...out, 'it needs the list "importers" (empty when no file imports from a file under "uses")'];
   for (const e of recorded.importers) {
     const { imports } = e ?? {};
-    if (!isText(e?.file) || !/^cinatra#\d+$/.test(e?.issue ?? "") || !Array.isArray(imports) || !imports.length || !imports.every(isText) || new Set(imports).size < imports.length) out.push(`importers: ${JSON.stringify(e)} needs a file, the issue that removes it (cinatra#123), and in "imports" each file it imports from, once`);
+    const taken = Array.isArray(imports) ? [] : Object.values(imports ?? {});
+    const isNames = (names) => Array.isArray(names) && names.every(isText) && new Set(names).size === names.length;
+    if (!isText(e?.file) || !/^cinatra#\d+$/.test(e?.issue ?? "") || !taken.length || !taken.every(isNames)) out.push(`importers: ${JSON.stringify(e)} needs a file, the issue that removes it (cinatra#123), and in "imports" for each file it imports from the names it takes from there, each once ("default" for its default, "*" for all of it, an empty list for none)`);
+  }
+  if (!Array.isArray(recorded.exports)) return [...out, 'it needs the list "exports"'];
+  for (const e of recorded.exports) {
+    const reasons = Object.values(e?.names ?? {});
+    if (!isText(e?.entry) || !reasons.length || !reasons.every(isPermitReason)) out.push(`exports: ${JSON.stringify(e)} needs an entry of the package, and in "names" for each export a reason that says why core needs it`);
   }
   if (out.length) return out;
-  const twice = ["uses", "importers"].flatMap((list) => {
-    const files = recorded[list].map((e) => e.file);
+  const twice = ["uses", "importers", "exports"].flatMap((list) => {
+    const files = recorded[list].map((e) => e.file ?? e.entry);
     return files.filter((f, i) => files.indexOf(f) !== i).map((f) => `${list}: ${f} is recorded twice`);
   });
   if (twice.length) return twice;
@@ -256,7 +356,8 @@ function recordedGrowth(base, head) {
   const used = usedBefore ? [...recordedUses(head.uses)].filter(([use, n]) => n > (usedBefore.get(use) ?? 0)) : [];
   // The same for the importers.
   const importedBefore = base.importers && recordedImports(base.importers);
-  const imported = importedBefore ? [...recordedImports(head.importers)].filter((line) => !importedBefore.has(line)) : [];
+  const importedNow = recordedImports(head.importers);
+  const imported = importedBefore ? [...[...importedNow.keys()].filter((line) => !importedBefore.has(line)), ...namesOnlyIn(importedNow, importedBefore)] : [];
   return [
     ...imported.map((line) => `${line} (new)`),
     ...used.map(([use, n]) => `use of ${use} (${usedBefore.get(use) ?? 0} before, ${n} now)`),
@@ -277,9 +378,11 @@ export function runCheck({ repoRoot, env }) {
   };
   let recorded;
   let found;
+  let given;
   try {
     recorded = JSON.parse(readFileSync(join(repoRoot, RECORDED_REL), "utf8"));
     found = readNames(repoRoot);
+    given = readExports(repoRoot);
   } catch (e) {
     return { ok: false, lines: [`${TAG} FAIL — a file cannot be read (never a pass): ${e?.message ?? e}`] };
   }
@@ -322,7 +425,7 @@ export function runCheck({ repoRoot, env }) {
 
   const listed = new Set(keys([...recorded.stays, ...recorded.leaving]));
   const written = new Set([...[...found.members].map((n) => `function ${n}`), ...[...found.services].map((n) => `service ${n}`), ...[...found.fields].filter(([owner]) => !leaving.has(owner)).flatMap(([owner, names]) => [...names].map((n) => fieldLine(owner, n)))]);
-  fail("a name cannot be read", found.refused);
+  fail("a name cannot be read", [...found.refused, ...given.refused]);
   // The fields are compared when every name can be read; until then the check fails by the names above.
   const isWhole = !found.refused.length;
   const isField = (k) => k.startsWith("field ");
@@ -339,6 +442,17 @@ export function runCheck({ repoRoot, env }) {
   fail(`a function that has to leave takes fewer input fields than recorded (lower "fields" in ${RECORDED_REL})`, compared.filter((e) => e.now < e.fields).map((e) => `- ${counts(e)}`));
   fail(`a recorded name is gone from the client (remove it from ${RECORDED_REL})`, missing(listed, written).map((k) => `- ${k}`));
 
+  const givenRecorded = recordedExports(recorded.exports);
+  fail(
+    `the client package gives core a name that is not recorded. Unless it sets a price, describes a product or decides an approval, record it with the reason core needs it under "exports" in ${RECORDED_REL}. ${WHAT_TO_DO}`,
+    [...given.names].filter((line) => !givenRecorded.has(line)).map((line) => `+ ${line}`).sort(),
+  );
+  // What an entry gives is compared when every name can be read.
+  fail(
+    `the client package no longer gives core a recorded name (remove it under "exports" in ${RECORDED_REL})`,
+    [...givenRecorded].filter((line) => !given.refused.length && !given.names.has(line)).map((line) => `- ${line}`).sort(),
+  );
+
   const usesRecorded = recordedUses(recorded.uses);
   fail(
     `core uses a function that has to leave at a place that is not recorded (remove the use; this list only shrinks). ${WHAT_TO_DO}`,
@@ -352,15 +466,20 @@ export function runCheck({ repoRoot, env }) {
   const importsRecorded = recordedImports(recorded.importers);
   fail(
     `a file imports from a file that uses a function that has to leave, and this is not recorded (take the import out, or move what it needs into a file without such a use; for types only write \`import type\`; this list only shrinks). ${WHAT_TO_DO}`,
-    [...importsNow].filter((line) => !importsRecorded.has(line)).map((line) => `+ ${line}`).sort(),
+    [...importsNow.keys()].filter((line) => !importsRecorded.has(line)).map((line) => `+ ${line}`).sort(),
   );
   fail(
     `a recorded import from a file that uses a function that has to leave is gone (remove it under "importers" in ${RECORDED_REL})`,
-    [...importsRecorded].filter((line) => !importsNow.has(line)).map((line) => `- ${line}`).sort(),
+    [...importsRecorded.keys()].filter((line) => !importsNow.has(line)).map((line) => `- ${line}`).sort(),
   );
+  fail(
+    `a file takes a name that is not recorded from a file that uses a function that has to leave (take it out, or move what it needs into a file without such a use; for a type write \`type\` before it; this list only shrinks). ${WHAT_TO_DO}`,
+    namesOnlyIn(importsNow, importsRecorded).map((line) => `+ ${line}`),
+  );
+  fail(`a recorded name is no longer taken from a file that uses a function that has to leave (remove it under "importers" in ${RECORDED_REL})`, namesOnlyIn(importsRecorded, importsNow).map((line) => `- ${line}`));
 
   const ok = (guard.ok || introduces) && !failed;
-  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, input fields ${[...found.fields.values()].reduce((n, names) => n + names.size, 0)}, names that have to leave ${keys(recorded.leaving).length}, uses of them in core ${[...usesNow.values()].flat().length}, imports from the files with a use ${importsNow.size}.`);
+  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, input fields ${[...found.fields.values()].reduce((n, names) => n + names.size, 0)}, exports ${given.names.size}, names that have to leave ${keys(recorded.leaving).length}, uses of them in core ${[...usesNow.values()].flat().length}, imports from the files with a use ${importsNow.size}.`);
   return { ok, lines };
 }
 

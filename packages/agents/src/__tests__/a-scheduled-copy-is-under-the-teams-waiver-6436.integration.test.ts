@@ -111,7 +111,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("cinatra#6436 scheduled reviews
     const copyId = jobs[0][1].runId;
     expect(copyId).not.toBe(runId);
     expect(await store.readAgentRunById(copyId)).toMatchObject({
-      templateId, runBy: userId, launchScopeAnchor: anchor,
+      templateId, runBy: userId, launchProducer: "recurring_trigger_tick", launchScopeAnchor: anchor,
     });
     const artifactId = randomUUID();
     await admin.query(`INSERT INTO "${schema}".objects (id, type, data, org_id)
