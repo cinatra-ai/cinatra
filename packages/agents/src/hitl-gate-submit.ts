@@ -1368,20 +1368,22 @@ function oneTextField(schema: unknown): string | null {
   return sub.type === "string" ? only : null;
 }
 
-/**
- * The values given to properties that the gate's schema declares, for a sender
- * that builds its own words (cinatra#8711). `approved` counts only as the
- * person's own value: where `values` carry the approval's stamp, it is read
- * from what the person gave before it (`own`).
- */
-function declaredAnswers(schema: unknown, values: Record<string, unknown>, own?: Record<string, unknown>): Record<string, unknown> | null {
+/** What the person gave, without the stamp of the approval. A declared `approved` is read from `own`, the values before the stamp. */
+function withoutApprovalStamp(values: Record<string, unknown>, own: Record<string, unknown>): Record<string, unknown> {
+  if (values.approvedAt === undefined) return values;
+  const { approved: _approved, approvedAt: _approvedAt, ...given } = values;
+  void _approved;
+  void _approvedAt;
+  return { ...given, approved: ownValue(own, "approved") };
+}
+
+/** The given values whose names the gate's schema declares, for a sender that builds its own words (cinatra#8711). */
+function declaredAnswers(schema: unknown, values: Record<string, unknown>, own: Record<string, unknown> = {}): Record<string, unknown> | null {
   if (readSchemaFieldGate(schema).kind === "not-object" || !isPlainSchemaObject((schema as Record<string, unknown>).properties)) return null;
   const properties = (schema as { properties: Record<string, unknown> }).properties;
   const named = Object.create(null) as Record<string, unknown>;
-  for (const name of Object.keys(properties)) {
-    const value = ownValue(name === "approved" && values.approvedAt !== undefined ? own ?? {} : values, name);
-    if (name === "approvedAt" || isBlankRendererValue(value) || isFactProperty(properties, name)) continue;
-    setOwn(named, name, value);
+  for (const [name, value] of Object.entries(withoutApprovalStamp(values, own))) {
+    if (Object.hasOwn(properties, name) && !isBlankRendererValue(value) && !isFactProperty(properties, name)) setOwn(named, name, value);
   }
   return Object.keys(named).length === 0 ? null : named;
 }
