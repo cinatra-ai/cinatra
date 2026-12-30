@@ -242,6 +242,38 @@ describe("the records of a tool's result, saved", () => {
     expect(rows()).toEqual([]);
   });
 
+  it.each([
+    ["removed during the edge-bound lookup", "edge", () => void objectTypeRegistry.removeByPackage("@example/records")],
+    ["replaced during the draft lock", "draftLock", () => objectTypeRegistry.register(definition(), "@example/records")],
+  ] as const)("refuses a direct exact save of a record with an external id whose type is %s", async (_name, step, change) => {
+    const key = Symbol.for("@cinatra-ai/host:extension-object-type-serve/v1");
+    const slot = globalThis as unknown as Record<symbol, unknown>;
+    const before = slot[key];
+    let changed = false;
+    const once = () => {
+      if (!changed) change();
+      changed = true;
+    };
+    if (step === "edge") slot[key] = { resolveObjectType: async () => (once(), { kind: "none" }) };
+    else during.draftLock = once;
+    try {
+      const save = createObjectsPrimitiveHandlers()["objects_save"]({
+        primitiveName: "objects_save",
+        input: { typeHint: TYPE, exactType: true, rawData: { external_id: "x-1" } },
+        actor: actorContextToObjectsEnvelope({
+          principalType: "HumanUser", principalId: "user-1", organizationId: "org-1", orgRole: "member",
+          authSource: "worker", policyVersion: "v1",
+        } as never),
+        mode: "agentic",
+      } as never);
+      await expect(save).rejects.toMatchObject({ code: "OBJECTS_EXACT_TYPE_NOT_HELD" });
+    } finally {
+      slot[key] = before;
+    }
+    expect(changed).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
   it("does not write a record again after its scope was widened, and says so", async () => {
     await call("user-1");
     // An administrator may update a row of the organisation; this save still may not.

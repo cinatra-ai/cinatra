@@ -2497,6 +2497,9 @@ export function createObjectsPrimitiveHandlers() {
       // of the type's owning extension package, that version's retained
       // registration governs this save. Fail-closed: a torn edge-bound retention
       // THROWS rather than persisting against the default version's type.
+      // The definition as it stands before the next await: what an exact save without a handed
+      // one is held to.
+      const standing = objectTypeRegistry.resolve(persistedType);
       const servedObjectType = await resolveEdgeBoundObjectTypeForSave(persistedType);
 
       // 4. Identity resolution — derive a stable object ID via the registry's
@@ -2506,14 +2509,14 @@ export function createObjectsPrimitiveHandlers() {
       // knowledge-graph-mcp 1.0.x rejects custom UUIDs for new episodes;
       // Graphiti assigns its own and we locate episodes by _cinatra.objectId.
       const identityHash = resolveIdentity(persistedType, persistedData);
-      // An exact save writes only with an identity, and only while the definition its caller
-      // admitted still stands: a type can be reloaded while a save is on its way. Asked here,
+      // An exact save writes only with an identity, and only while an existing definition, the
+      // one its caller admitted, still stands: a type can be reloaded while a save is on its way. Asked here,
       // with nothing awaited since the identity above, and again directly before the write.
       const handed = admittedDefinitions.getStore();
-      const admitted = handed === undefined ? objectTypeRegistry.resolve(persistedType) : handed;
+      const admitted = handed === undefined ? standing : handed;
       const assertExactTypeHeld = () => {
         if (!input.exactType) return;
-        if (identityHash && objectTypeRegistry.resolve(persistedType) === admitted) return;
+        if (identityHash && admitted && objectTypeRegistry.resolve(persistedType) === admitted) return;
         throw new PrimitiveInvocationError({
           code: OBJECTS_EXACT_TYPE_NOT_HELD,
           message: `"${persistedType}" no longer stands as it was named, or gives this record no identity`,
