@@ -31,11 +31,17 @@ import { readRunContextAnswers } from "./run-context-selections-store";
 /** Longer than any short name (`c1`, `c2`, ...). A given name is cut here, because a refusal repeats it. */
 const CONTEXT_ITEM_NAME_CHARS = 20;
 
-/** The longest title that is given, in characters. */
-const CONTEXT_ITEM_TITLE_CHARS = 200;
+/** The longest title, type or file form that is given, in characters. */
+const CONTEXT_ITEM_FACT_CHARS = 200;
 
 /** The length of one part of a text, in characters. */
 const CONTEXT_ITEM_PART_CHARS = 40_000;
+
+/**
+ * The shortest limit of an answer. Name, title, type and form take up to 3,720
+ * characters as JSON, six for each of theirs, so there is always room for a text.
+ */
+const CONTEXT_ITEM_MIN_JSON_CHARS = 5_000;
 
 /** The `audit_events.operation` of one reading. */
 const CONTEXT_ITEM_READ_OPERATION = "context_item_read";
@@ -73,6 +79,7 @@ export type ContextItemReading =
         | "deleted"
         | "version-gone"
         | "damaged"
+        | "unreadable"
         | "not-text"
         | "empty"
         | "past-end"
@@ -134,26 +141,36 @@ export function listPickedContextItems(input: {
 }
 
 /**
- * The stored file of a version, or which of the two it is: not there any more,
- * or not the file that was recorded. The bytes are held only with `keep`; a file
- * that is only checked is never in memory as a whole.
+ * The stored file of a version, or why it is not given: not there any more, not
+ * the file that was recorded, or not to be read. A file of another size is not
+ * read at all, and one that grows is left when it is longer than recorded. The
+ * bytes are held only with `keep`; a file that is only checked is never in
+ * memory as a whole.
  */
 async function readStoredFile(
   orgId: string,
   version: { storageKey: string; sizeBytes: number; sha256?: string },
   keep: boolean,
-): Promise<Buffer | "gone" | "damaged"> {
+): Promise<Buffer | "gone" | "damaged" | "unreadable"> {
   const recorded = compareWithRecorded(version);
   const kept: Uint8Array[] = [];
+  let size = 0;
   try {
-    const { stream } = await createLocalDiskBlobStore().openByStorageKey({ orgId, storageKey: version.storageKey });
+    const { sizeBytes, stream } = await createLocalDiskBlobStore().openByStorageKey({ orgId, storageKey: version.storageKey });
+    if (sizeBytes !== version.sizeBytes) {
+      await stream[Symbol.asyncIterator]().return?.(); // Closes the file.
+      return "damaged";
+    }
     for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > version.sizeBytes) return "damaged";
       recorded.add(chunk);
       if (keep) kept.push(chunk);
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "gone";
-    throw err;
+    console.error("[context-item-read] a stored file could not be read", { storageKey: version.storageKey }, err);
+    return "unreadable";
   }
   return recorded.whole() ? Buffer.concat(kept) : "damaged";
 }
@@ -167,9 +184,11 @@ function wholeCharacter(text: string, position: number): number {
   return cuts ? position - 1 : position;
 }
 
+const factOf = (value: string) => value.slice(0, wholeCharacter(value, CONTEXT_ITEM_FACT_CHARS));
+
 function titleOf(data: unknown): string | null {
   const title = (data as { title?: unknown } | null)?.title;
-  return typeof title === "string" && title.trim() !== "" ? title.slice(0, wholeCharacter(title, CONTEXT_ITEM_TITLE_CHARS)) : null;
+  return typeof title === "string" && title.trim() !== "" ? title : null;
 }
 
 /** The title inside a captured record. The row's present title was not captured. */
@@ -239,13 +258,14 @@ async function openPickedItem(
   const file = await readStoredFile(orgId, version, isText || version.contentSnapshot === true);
   if (file === "gone") return versionGone(item);
   if (file === "damaged") return damaged(item);
+  if (file === "unreadable") return unavailable(item, "unreadable", "The stored file of this item cannot be read now.");
   const text = isText ? exactUtf8Text(file) : null;
   if (isText && text === null) return damaged(item);
-  if (text?.trim() === "") return unavailable(item, "empty", "This item is empty.");
+  if (version.sizeBytes === 0 || text?.trim() === "") return unavailable(item, "empty", "This item is empty.");
   const type = artifactKindLabelFor(extension);
   // A captured record keeps the title it was captured with, inside its file.
   const title = (version.contentSnapshot ? capturedTitleOf(file) : titleOf(row.data)) ?? type;
-  return { text, facts: { item, title, type, mime } satisfies ItemFacts };
+  return { text, facts: { item, title: factOf(title), type: factOf(type), mime: factOf(mime) } satisfies ItemFacts };
 }
 
 /**
@@ -273,8 +293,9 @@ export async function describePickedContextItems(runId: string): Promise<(ItemFa
  * characters; without it the text starts at its beginning. The stored file is
  * loaded whole at each reading, because only the whole file shows that it is the
  * recorded one; a stored file has up to 100 MB. `maxJsonChars` is the longest
- * answer, as JSON, that the caller can hand on: the part is then as long as that
- * allows, and `next` says where it goes on.
+ * answer, as JSON, that the caller can hand on, from 5,000 on: no answer is
+ * longer, a refusal included. The part is as long as that allows, and `next`
+ * says where it goes on.
  */
 export async function readPickedContextItem(input: {
   runId: string;
@@ -283,6 +304,7 @@ export async function readPickedContextItem(input: {
   maxJsonChars?: number;
 }): Promise<ContextItemReading> {
   const { runId, maxJsonChars = Number.POSITIVE_INFINITY } = input;
+  if (maxJsonChars < CONTEXT_ITEM_MIN_JSON_CHARS) throw new RangeError(`maxJsonChars is at least ${CONTEXT_ITEM_MIN_JSON_CHARS}`);
   const item = input.item.slice(0, CONTEXT_ITEM_NAME_CHARS);
   const reader = await readerOfRun(runId, item);
   if ("status" in reader) return reader;
@@ -351,7 +373,7 @@ export async function readPickedContextItem(input: {
   for (let over = JSON.stringify(part).length - maxJsonChars; over > 0; over = JSON.stringify(part).length - maxJsonChars) {
     const length = part.end - start;
     // Two units always hold one whole character.
-    if (length <= 2) break;
+    if (length <= 2) throw new Error("the facts of an item leave no room for its text");
     part = partOf(Math.max(2, length - Math.ceil(over / 6)));
   }
   return given(part, { start: part.start, end: part.end, total });

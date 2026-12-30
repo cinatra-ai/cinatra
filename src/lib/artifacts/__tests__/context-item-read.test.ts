@@ -14,6 +14,11 @@ const h = vi.hoisted(() => ({
   row: vi.fn(),
   version: vi.fn(),
   bytes: vi.fn(),
+  /** Another size, or a file in another number of pieces, than `bytes` alone gives. */
+  file: vi.fn(),
+  /** How many pieces were taken out of a file, and how often a file was left open. */
+  pulled: 0,
+  open: 0,
   audit: vi.fn(),
 }));
 
@@ -30,7 +35,28 @@ vi.mock("../context-route-io", () => ({ deriveContextPersonForRun: h.person }));
 vi.mock("../run-context-selections-store", () => ({ readRunContextAnswers: h.answers }));
 vi.mock("../local-disk-blob-store", () => ({
   createLocalDiskBlobStore: () => ({
-    openByStorageKey: async () => ({ stream: [h.bytes()] }),
+    openByStorageKey: async ({ storageKey }: { storageKey: string }) => {
+      const bytes: Buffer = h.bytes(storageKey);
+      const { size = bytes.length, pieces = [bytes] } = (h.file(storageKey) ?? {}) as { size?: number; pieces?: (Buffer | Error)[] };
+      h.open += 1;
+      let at = 0;
+      return {
+        sizeBytes: size,
+        stream: new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              const piece = pieces[at++];
+              if (piece === undefined) return void ((h.open -= 1), controller.close());
+              if (piece instanceof Error) return void ((h.open -= 1), controller.error(piece));
+              h.pulled += 1;
+              controller.enqueue(piece);
+            },
+            cancel: () => void (h.open -= 1),
+          },
+          { highWaterMark: 0 },
+        ),
+      };
+    },
   }),
 }));
 
@@ -69,6 +95,8 @@ beforeEach(() => {
   h.person.mockResolvedValue({ principalId: "person" });
   h.row.mockReturnValue({ data: { title: "A note" }, deletedAt: null });
   h.audit.mockResolvedValue({ id: "record" });
+  h.pulled = 0;
+  h.open = 0;
   store("hello");
 });
 
@@ -269,16 +297,52 @@ describe("what the agent is told of its items", () => {
     expect(h.audit).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["is gone from the store", "version-gone", () => h.bytes.mockImplementation(() => { throw Object.assign(new Error("gone"), { code: "ENOENT" }); })],
-    ["is not the recorded one", "damaged", () => h.bytes.mockReturnValue(Buffer.from("another file"))],
-    ["is not valid UTF-8", "damaged", () => store(Buffer.from([0xff]))],
-    ["is empty", "empty", () => store("")],
-  ])("gives no title of an item whose file %s, as a reading refuses it", async (_name, reason, arrange) => {
+  // Every reason that lies in the stored file, for every form of a file. The first of two items has the bad file.
+  const RECORDED = Buffer.from("hello");
+  const failsWith = (code: string) => Object.assign(new Error(`${code}: /a/path/of/the/server`), { code });
+  const cannotOpen = (code: string) => () => h.bytes.mockImplementation((key: string) => { if (key === "one") throw failsWith(code); return RECORDED; });
+  const isStoredAs = (file: object) => () => h.file.mockImplementation((key: string) => (key === "one" ? file : undefined));
+  const FILE_REASONS: [string, string, () => void, { pulled: number; logged: number }][] = [
+    ["is gone from the store", "version-gone", cannotOpen("ENOENT"), { pulled: 0, logged: 0 }],
+    ["may not be opened", "unreadable", cannotOpen("EACCES"), { pulled: 0, logged: 1 }],
+    ["breaks off while it is read", "unreadable", isStoredAs({ size: 5, pieces: [Buffer.from("he"), failsWith("EIO")] }), { pulled: 1, logged: 1 }],
+    ["is a folder", "unreadable", isStoredAs({ size: 5, pieces: [failsWith("EISDIR")] }), { pulled: 0, logged: 1 }],
+    ["was replaced by a huge one", "damaged", isStoredAs({ size: 5_000_000_000, pieces: Array(50).fill(RECORDED) }), { pulled: 0, logged: 0 }],
+    ["was replaced by a shorter one", "damaged", isStoredAs({ size: 4, pieces: [Buffer.from("hell")] }), { pulled: 0, logged: 0 }],
+    ["grows while it is read", "damaged", isStoredAs({ size: 5, pieces: Array(50).fill(RECORDED) }), { pulled: 2, logged: 0 }],
+    ["was replaced by one of the same length", "damaged", isStoredAs({ size: 5, pieces: [Buffer.from("jelly")] }), { pulled: 1, logged: 0 }],
+    ["is empty, as it was recorded", "empty", () => h.version.mockImplementation(({ artifactId }) => ({ ...recorded(artifactId), ...(artifactId === "one" ? { sizeBytes: 0, sha256: undefined } : {}) })), { pulled: 0, logged: 0 }],
+  ];
+  let form = "";
+  const recorded = (artifactId: string) => ({ storageKey: artifactId, mime: form, sizeBytes: 5, sha256: createHash("sha256").update(RECORDED).digest("hex") });
+  it.each(
+    ["text/markdown", "application/pdf", "image/png"].flatMap((mime) => FILE_REASONS.map(([name, reason, arrange, seen]) => [mime, name, reason, arrange, seen] as const)),
+  )("%s: gives no title of an item whose file %s, reads no more of it than it must, and goes on with the next item", async (mime, name, reason, arrange, seen) => {
     const { describePickedContextItems, readPickedContextItem } = await load();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    form = mime;
+    h.answers.mockReturnValue([answer("a", 1, [ref("one"), ref("two")])]);
+    h.version.mockImplementation(({ artifactId }) => recorded(artifactId));
+    h.bytes.mockReturnValue(RECORDED);
     arrange();
+    if (name.startsWith("is empty")) isStoredAs({ size: 0, pieces: [] })();
+    try {
+      const alone = await readPickedContextItem({ runId: "run", item: "c1" });
+      expect(alone).toMatchObject({ status: "unavailable", item: "c1", reason, message: expect.stringMatching(/\.$/) });
+      expect(JSON.stringify(alone)).not.toMatch(/A note|server/);
+      expect({ pulled: h.pulled, open: h.open, logged: log.mock.calls.length }).toEqual({ ...seen, open: 0 });
+      expect(await describePickedContextItems("run")).toEqual([alone, { item: "c2", title: "A note", type: "Note Artifact", mime }]);
+      expect(h.audit).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("gives no title of a text that is not valid UTF-8", async () => {
+    const { describePickedContextItems, readPickedContextItem } = await load();
+    store(Buffer.from([0xff]));
     const [told] = await describePickedContextItems("run");
-    expect(told).toMatchObject({ status: "unavailable", item: "c1", reason });
+    expect(told).toMatchObject({ status: "unavailable", item: "c1", reason: "damaged" });
     expect(JSON.stringify(told)).not.toContain("A note");
     expect(await readPickedContextItem({ runId: "run", item: "c1" })).toEqual(told);
   });
@@ -362,6 +426,34 @@ describe("the tool of a model step", () => {
     const first = (await tool!.execute({ item: "c1" })) as { text: string; next: number };
     expect(JSON.stringify(first).length).toBeLessThanOrEqual(8_000);
     expect(await tool!.execute({ item: "c1", start: first.next })).toMatchObject({ status: "text", start: first.next });
+  });
+
+  // Each fact as long as it can be stored, in characters that take the most room as JSON.
+  const LONG = "\u0001".repeat(9_000);
+  it.each([
+    ["a part of a text", `text/${"x".repeat(9_000)}`, {}, { status: "text" }],
+    ["the end of a text", `text/${"x".repeat(9_000)}`, { start: 90_000 }, { reason: "past-end" }],
+    ["a file that is no text", `application/${LONG}`, {}, { reason: "not-text" }],
+  ])("gives %s inside the limit of the AI connectors, however long title, type and form are", async (_name, mime, at, expected) => {
+    h.answers.mockReturnValue([answer("a", 1, [ref("one", "rev-1", `@example/${LONG}`)])]);
+    h.row.mockReturnValue({ data: { title: LONG }, deletedAt: null });
+    store("word ".repeat(9_000), mime);
+    const given = (await step())!;
+    const answered = await given.tools[0]!.execute({ item: "c1", ...at });
+    expect(answered).toMatchObject(expected);
+    expect(JSON.stringify(answered).length).toBeLessThanOrEqual(8_000);
+    expect(given.system.length).toBeLessThanOrEqual(8_000);
+    if ("status" in expected) {
+      const { text, end } = answered as { text: string; end: number };
+      expect(text.length).toBeGreaterThan(1_000);
+      expect(h.audit).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ start: 0, end }) }));
+    }
+  });
+
+  it("refuses a limit that leaves no room for a text", async () => {
+    const { readPickedContextItem } = await load();
+    await expect(readPickedContextItem({ runId: "run", item: "c1", maxJsonChars: 4_999 })).rejects.toThrow("at least 5000");
+    expect(h.audit).not.toHaveBeenCalled();
   });
 
   it.each([
