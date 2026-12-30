@@ -1,0 +1,218 @@
+/**
+ * The place of a file added in a stored chat, through the upload route and on a
+ * real database.
+ *
+ * Runs with `pnpm test:lifecycle-moment` (vitest/integration/2928.config.ts) and
+ * creates a database of its own on the server that SUPABASE_DB_URL names.
+ */
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Client } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+let role = "user";
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: async () => null } } }));
+vi.mock("@/lib/auth-session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth-session")>()),
+  getAuthSession: async () => ({ user: { id: "ada", role }, session: { activeOrganizationId: "org" } }),
+}));
+vi.mock("@/lib/database", async () => ({
+  ...(await import("@/lib/postgres-config")),
+  ensurePostgresSchema: () => {},
+  readChatThreadForClassifier: () => null,
+  readMetadataValueFromDatabase: (_key: string, fallback: unknown) => fallback,
+  writeMetadataValueToDatabase: () => {},
+}));
+vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
+// The type of the file is not under test.
+const TYPE = "@cinatra-ai/test-fixture-artifact:doc";
+vi.mock("@/lib/artifacts/artifact-service", async () => {
+  const { createSemanticArtifact } = await import("../artifact-creation");
+  return {
+    createUploadedArtifact: (input: Omit<Parameters<typeof createSemanticArtifact>[0], "objectType">) =>
+      createSemanticArtifact({ ...input, objectType: TYPE, skipFallbackClassification: true }),
+  };
+});
+
+const base = process.env.SUPABASE_DB_URL ?? "";
+const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" && !isPlaceholderDbUrl(base);
+const lane = `chat_file_${randomUUID().replaceAll("-", "")}`;
+
+// Ada uploads; her active organization is `org`. She is in `team`, not in `other`.
+const rows = `
+  TRUNCATE public."organization", public."user", public."member", public."team", public."teamMember",
+    cinatra.projects, cinatra.project_access, cinatra.project_co_owners, cinatra.assistant_threads,
+    cinatra.objects, cinatra.resource CASCADE;
+  INSERT INTO public."organization" (id, name, slug, "createdAt")
+    SELECT id, id, id, now() FROM unnest(ARRAY['org', 'second', 'third']) AS id;
+  INSERT INTO public."user" (id, name, email, "emailVerified", role, "createdAt", "updatedAt")
+    SELECT id, id, id || '@example.test', true, 'user', now(), now() FROM unnest(ARRAY['ada', 'bob']) AS id;
+  INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt") VALUES
+    ('m-ada', 'org', 'ada', 'member', now()), ('m-bob', 'org', 'bob', 'member', now()),
+    ('m-ada2', 'second', 'ada', 'member', now());
+  INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt")
+    SELECT id, id, id, org, now()
+      FROM (VALUES ('team', 'org'), ('other', 'org'), ('in-second', 'second'), ('in-third', 'third')) AS t (id, org);
+  INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt") VALUES
+    ('tm-ada', 'team', 'ada', now()), ('tm-ada2', 'in-second', 'ada', now());
+  INSERT INTO cinatra.projects (id, name, slug, owner_level, owner_id, organization_id, archived_at)
+    SELECT id, id, id, 'user', owner, org, archived::timestamptz FROM (VALUES
+      ('own', 'ada', 'org', NULL), ('granted', 'bob', 'org', NULL), ('via-team', 'bob', 'org', NULL),
+      ('co-owned', 'bob', 'org', NULL), ('to-read', 'bob', 'org', NULL), ('closed', 'bob', 'org', NULL),
+      ('archived', 'ada', 'org', '2026-01-01'), ('elsewhere', 'ada', 'second', NULL)
+    ) AS p (id, owner, org, archived);
+  INSERT INTO cinatra.project_access (project_id, principal_level, principal_id, role, granted_by) VALUES
+    ('granted', 'user', 'ada', 'write', 'bob'), ('via-team', 'team', 'team', 'write', 'bob'),
+    ('to-read', 'user', 'ada', 'read', 'bob');
+  INSERT INTO cinatra.project_co_owners (project_id, user_id, granted_by) VALUES ('co-owned', 'ada', 'bob');
+  INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, team_id, project_id) VALUES
+    ('personal', 'ada', 'org', NULL, NULL), ('without a place', NULL, NULL, NULL, NULL),
+    ('team', NULL, NULL, 'team', NULL), ('team, moved into a project', NULL, NULL, 'team', 'via-team'),
+    ('team she is not in', NULL, NULL, 'other', NULL), ('team of her second organization', NULL, NULL, 'in-second', NULL),
+    ('team of a foreign organization', NULL, NULL, 'in-third', NULL),
+    ('foreign team, in her project', NULL, NULL, 'in-third', 'granted'),
+    ('bob', 'bob', 'org', NULL, NULL), ('bob, in her project', 'bob', 'org', NULL, 'granted'),
+    ('bob, in a closed project', 'bob', 'org', NULL, 'closed'), ('bob, second organization', 'bob', 'second', NULL, NULL);
+  INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, project_id)
+    SELECT 'project ' || id, 'ada', 'org', id FROM cinatra.projects;
+`;
+const inProject = (id: string) => ({ owner_level: "organization", owner_id: "org", visibility: "private", project_id: id });
+const inTeam = (id: string) => ({ owner_level: "team", owner_id: id, visibility: "team", project_id: null });
+const ofPerson = (id: string) => ({ owner_level: "user", owner_id: id, visibility: "private", project_id: null });
+
+describe.skipIf(!enabled)("the place of a file added in a chat, on a real database", () => {
+  let created = false;
+  let root: string;
+  let db: Client;
+
+  beforeAll(async () => {
+    const admin = new Client({ connectionString: base });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${lane}"`).finally(() => admin.end());
+    created = true;
+    const url = new URL(base);
+    url.pathname = "/" + lane;
+    root = mkdtempSync(path.join(tmpdir(), "chat-file-db-"));
+    vi.stubEnv("SUPABASE_DB_URL", url.href);
+    vi.stubEnv("SUPABASE_SCHEMA", "cinatra");
+    vi.stubEnv("CINATRA_ARTIFACT_DATA_ROOT", root);
+    for (const key of ["__cinatraBetterAuthPool", "__cinatraPooledDb"]) vi.stubGlobal(key, undefined);
+    db = new Client({ connectionString: url.href });
+    await db.connect();
+    await db.query(readFileSync("tests/e2e/rbac/fixtures/public-schema.sql", "utf8"));
+    await db.query(`SET search_path TO DEFAULT`);
+    const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+    const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+    await replayStoreSchema(db, buildCreateStoreSchemaQueries("cinatra"), { additionalHeads: ["DO $$ "] });
+    const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+    const { z } = await import("zod");
+    objectTypeRegistry.register({
+      type: TYPE,
+      category: "report",
+      schema: z.record(z.string(), z.unknown()),
+      lifecycle: { sources: ["user"], mutableBy: ["user"] },
+      renderers: { listRow: null, card: null, detail: null },
+      isArtifact: { accepts: { file: { mimeTypes: ["text/plain"] } } },
+      dispositions: { projection: "artifact-safe" },
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    if (!created) return;
+    await db?.end();
+    const { betterAuthPool } = await import("@/lib/better-auth-db");
+    const { getPostgresAsyncPool } = await import("@/lib/db/pooled");
+    const { getPostgresConnectionString } = await import("@/lib/postgres-config");
+    await Promise.all([betterAuthPool.end(), getPostgresAsyncPool(getPostgresConnectionString()).end()]);
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+    const admin = new Client({ connectionString: base });
+    await admin.connect();
+    await admin.query(`DROP DATABASE "${lane}" WITH (FORCE)`).finally(() => admin.end());
+  });
+
+  beforeEach(async () => {
+    role = "user";
+    await db.query(rows);
+  });
+
+  async function upload(threadId: string) {
+    const { POST } = await import("@/app/api/artifacts/upload/route");
+    const response = await POST(new Request("http://localhost:3000/api/artifacts/upload", {
+      method: "POST",
+      headers: { "content-type": "text/plain", "x-artifact-filename": "a.txt", "x-artifact-chat-thread-id": threadId },
+      body: randomUUID(),
+    }));
+    const files = await db.query("SELECT owner_level, owner_id, visibility, project_id FROM cinatra.objects");
+    return { status: response.status, body: await response.json(), files: files.rows };
+  }
+
+  it.each([
+    ["personal", ofPerson("ada")],
+    ["team", inTeam("team")],
+    ["team, moved into a project", inProject("via-team")],
+    ["project own", inProject("own")],
+    ["project granted", inProject("granted")],
+    ["project co-owned", inProject("co-owned")],
+    ["without a place", ofPerson("ada")],
+  ])("%s: the file belongs to the place of the chat", async (threadId, place) => {
+    expect(await upload(threadId)).toMatchObject({ status: 201, files: [place] });
+  });
+
+  it.each([
+    "not stored",
+    "bob",
+    "bob, in her project",
+    "bob, in a closed project",
+    "team of a foreign organization",
+    "foreign team, in her project",
+  ])("%s: a chat she cannot see gives her own private file, like one that is not stored", async (threadId) => {
+    expect(await upload(threadId)).toMatchObject({ status: 201, files: [ofPerson("ada")] });
+  });
+
+  async function expectRefusal(threadId: string) {
+    expect(await upload(threadId)).toEqual({ status: 403, body: { ok: false, error: "Forbidden" }, files: [] });
+    expect((await db.query("SELECT 1 FROM cinatra.resource")).rows).toEqual([]);
+  }
+
+  it.each([
+    "team she is not in",
+    "team of her second organization",
+    "project closed",
+    "project to-read",
+    "project archived",
+    "project elsewhere",
+  ])("%s: she sees the chat but may not write there, so the file is refused", async (threadId) => {
+    await expectRefusal(threadId);
+  });
+
+  describe("a platform administrator", () => {
+    beforeEach(() => {
+      role = "admin";
+    });
+
+    it.each([
+      ["bob, in a closed project", inProject("closed")],
+      ["bob, in her project", inProject("granted")],
+      ["bob", ofPerson("bob")],
+      ["project closed", inProject("closed")],
+      ["team she is not in", inTeam("other")],
+    ])("%s: the file belongs to the place of the chat, not to the administrator", async (threadId, place) => {
+      expect(await upload(threadId)).toMatchObject({ status: 201, files: [place] });
+    });
+
+    it.each([
+      "bob, second organization",
+      "team of a foreign organization",
+      "project archived",
+      "project elsewhere",
+    ])("%s: the file is refused", async (threadId) => {
+      await expectRefusal(threadId);
+    });
+  });
+});

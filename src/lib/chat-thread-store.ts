@@ -49,6 +49,9 @@ export type ChatThreadAccessInputs = {
   ownerUserId: string | null;
   teamId: string | null;
   isActorTeamMember: boolean;
+  /** Where the chat is stored. The access decision does not read these two. */
+  orgId: string | null;
+  projectId: string | null;
 };
 
 /**
@@ -85,7 +88,7 @@ export function loadChatThreadForActorAccess(input: {
     isActorTeamMember = isActorMemberOfTeamOrg(teamId, input.actorUserId);
   }
 
-  return { ownerUserId, teamId, isActorTeamMember };
+  return { ownerUserId, teamId, isActorTeamMember, orgId: thread.orgId, projectId: thread.projectId };
 }
 
 /**
