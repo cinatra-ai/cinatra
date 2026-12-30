@@ -397,10 +397,14 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     kind = savedToday[key]!.kind;
     const ids = async () => ((await readStoredConnectionRecords())?.[key] as { connectionId: string }[]).map((saved) => saved.connectionId);
     try {
-      for (const [manager, id, status, after] of [[true, "first", 200, "first"], [false, "second", 403, "first"], [true, "third", 200, "third"]] as const) {
+      // A manager saves it for the workspace, and then as a connection of their own.
+      for (const [screen, manager, id, status, after] of [
+        ["card", true, "first", 200, "first"], ["button", false, "second", 403, "first"],
+        ["button", true, "third", 200, "third"], ["button", false, "fourth", 403, "third"], ["card", false, "fourth", 403, "third"],
+      ] as const) {
         isManager = manager;
         connectionId = id;
-        expect([(await save("button", key, providerConfigKey)).status ?? 200, await ids()]).toEqual([status, [after]]);
+        expect([(await save(screen, key, providerConfigKey)).status ?? 200, await ids()]).toEqual([status, [after]]);
       }
     } finally {
       isManager = true;

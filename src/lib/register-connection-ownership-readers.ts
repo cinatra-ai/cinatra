@@ -24,6 +24,8 @@ setConnectionOwnershipReaders({
       import("@/lib/auth-session"),
       import("@/lib/connector-policy"),
     ]);
-    return enforceConnectorActionPolicy(packageName, await getActorContext(), "manage").allowed;
+    // Outside a request the session cannot be read: no person, so no manager.
+    const actor = await getActorContext().catch(() => undefined);
+    return enforceConnectorActionPolicy(packageName, actor, "manage").allowed;
   },
 });

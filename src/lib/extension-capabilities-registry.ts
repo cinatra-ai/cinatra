@@ -206,6 +206,20 @@ type GatewayReadings = {
   ): readonly { connectionId: string; scope?: "app" | "user"; userId?: string }[];
 };
 
+/** Whether the change is about the one connection that the whole installation uses. */
+function holdsOneForAll(gateway: GatewayReadings | null, key: string, change: ConnectionChange): boolean {
+  const definitions = (gateway?.connectorDefinitions ?? {}) as Record<string, { oneForInstallation?: unknown; multiple?: unknown } | undefined>;
+  const states = (definition: (typeof definitions)[string]) => definition?.oneForInstallation === true;
+  if (Object.values(definitions).some(states)) return states(definitions[key]);
+  // This gateway states it for no key, so its answers have to tell. A read that names no person gets the connection of
+  // the workspace, and a person's own only where everybody uses it.
+  const forAll = gateway?.getPrimarySavedNangoConnection?.(key);
+  if (forAll?.scope === "user") return true;
+  // With the one of the workspace alone, no answer tells whether a person's own would stand beside it or replace it.
+  return !!forAll && change.stores?.scope === "user" && definitions[key]?.multiple !== true &&
+    (gateway?.listSavedNangoConnections?.(key) ?? []).every((saved) => saved.scope !== "user");
+}
+
 /**
  * THE OWNERSHIP DECISION of every road that changes a connection (cinatra#5317).
  * The guard on the gateway's surface (`GATEWAY_MEMBER_RULES`,
@@ -253,10 +267,7 @@ export async function requireConnectionKeyOwner(
     if (callerPackage !== undefined && callerPackage !== owner) {
       throw new ConnectionKeyOwnershipError(`The connector ${callerPackage} does not own the connection key "${key}".`);
     }
-    const definition = gateway?.connectorDefinitions?.[key] as { oneForInstallation?: unknown } | undefined;
-    // The gateway states it, or shows it: a read that names no person gets a person's connection only where everybody uses it.
-    const oneForAll = definition?.oneForInstallation === true || gateway?.getPrimarySavedNangoConnection?.(key)?.scope === "user";
-    if (oneForAll && !change.fromProvider && !(await mayManageConnector?.(owner))) {
+    if (holdsOneForAll(gateway, key, change) && !change.fromProvider && !(await mayManageConnector?.(owner))) {
       throw new ConnectionManagerError(
         `The "${key}" connection serves the whole installation, so only an admin can change it.`,
       );

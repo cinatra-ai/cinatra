@@ -29,7 +29,7 @@ const world = vi.hoisted(() => ({
   gatewayCalls: [] as string[],
   softDeleted: [] as string[],
   settingsWritten: 0,
-  role: "org_admin" as "org_admin" | "org_member" | null,
+  role: "org_admin" as "org_admin" | "org_member" | "no request" | null,
 }));
 
 // Two made-up packages stand in for packages compiled into the host: they are
@@ -72,7 +72,10 @@ vi.mock("@/lib/auth-session", () => ({
   }),
   isPlatformAdmin: () => false,
   resolveOrgRoleForSession: async () => world.role,
-  getActorContext: async () => world.role ? { principalId: ME, organizationId: ORG, orgRole: world.role } : undefined,
+  getActorContext: async () => {
+    if (world.role === "no request") throw new Error("`headers` was called outside a request scope.");
+    return world.role ? { principalId: ME, organizationId: ORG, orgRole: world.role } : undefined;
+  },
 }));
 // The install row of a connector that the policy of the manage actions reads.
 vi.mock("@/lib/connector-access-resolver", () => ({ resolveConnectorCanonicalAccessSync: () => ({ status: "absent" }) }));
@@ -103,8 +106,8 @@ import { POST as webhook } from "@/app/api/nango/webhook/route";
 const PROVIDER = { chat: "made-up-chat", googleOAuth: "made-up-google" } as const;
 
 /** The OAuth provider double: answers reads, records every member that would change a connection. */
-function oauthProviderDouble({ states, shows }: { states?: true; shows?: true } = {}) {
-  const oneForInstallation = states;
+function oauthProviderDouble({ states, only, shows, multiple = false }: { states?: true; only?: string; shows?: true; multiple?: boolean } = {}) {
+  const stated = (key: string) => ({ oneForInstallation: (!only || only === key) && states });
   const records = (member: string, answer: unknown = undefined) =>
     async (..._args: unknown[]) => {
       world.gatewayCalls.push(member);
@@ -117,7 +120,7 @@ function oauthProviderDouble({ states, shows }: { states?: true; shows?: true } 
     getNangoOAuthCallbackUrl: () => "https://example.test/oauth/callback",
     providerConfigKeys: PROVIDER,
     connectionIds: {},
-    connectorDefinitions: { chat: { key: "chat", multiple: false, oneForInstallation }, googleOAuth: { key: "googleOAuth", multiple: false, oneForInstallation } },
+    connectorDefinitions: { chat: { key: "chat", multiple, ...stated("chat") }, googleOAuth: { key: "googleOAuth", multiple: false, ...stated("googleOAuth") } },
     listSavedNangoConnections: (key: string, opts?: { scope?: string; userId?: string }) =>
       (world.saved[key] ?? []).filter((c) => !opts?.scope || ((c.scope ?? "app") === opts.scope && (opts.scope !== "user" || c.userId === opts.userId))),
     // Without a scope it answers with the one for everybody; with a person's own only where that one serves everybody.
@@ -264,7 +267,7 @@ describe.each(ROADS)("$name", ({ connectors, run }) => {
 const CALLBACK = "provider callback (webhook)";
 const KINDS = [{ how: "states", gatewayThat: { states: true } }, { how: "shows", gatewayThat: { shows: true } }] as const;
 describe.each(ROADS.filter(({ name }) => name !== CALLBACK).flatMap((road) => KINDS.map((kind) => ({ ...road, ...kind }))))("$name, for the one connection of the installation, which the gateway $how", ({ connectors: [first, second], run, gatewayThat }) => {
-  it("only a manager changes it, whoever saved it and whatever scope the road names", async () => {
+  it("only a manager changes it", async () => {
     __resetCapabilityRegistry();
     registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble(gatewayThat) });
     arrange("one owner", first, second);
@@ -307,6 +310,62 @@ it("a page is answered with 403 and a sentence when a manager must change the co
       403, { error: 'The "chat" connection serves the whole installation, so only an admin can change it.' },
     ]);
   }
+});
+
+const [APP, MINE, THEIRS] = [{ scope: "app" }, { scope: "user", userId: ME }, { scope: "user", userId: "other" }] as const;
+const OTHER_KEY_STATES = { states: true, only: "googleOAuth" } as const;
+// What the gateway says about the key, what is saved under it, and whether a member can save a connection of their own.
+it.each([
+  ["states that it is one for all", { states: true }, [[APP], [MINE], [THEIRS]], false],
+  ["shows that it is one for all", { shows: true }, [[APP], [MINE], [THEIRS]], false],
+  ["states it for another key only", OTHER_KEY_STATES, [[], [APP], [MINE], [THEIRS], [APP, THEIRS]], true],
+  ["states it for no key, and has more than the one of the workspace, or nothing", {}, [[], [MINE], [THEIRS], [APP, THEIRS], [APP, MINE]], true],
+  ["states it for no key, and has the one of the workspace alone", {}, [[APP]], false],
+] as const)("each saved connection, asked for with either scope, where the gateway %s", async (_what, gatewayThat, savedOnes, memberSavesOwn) => {
+  for (const saved of savedOnes) {
+    for (const scope of ["app", "user"] as const) {
+      for (const role of ["org_admin", "org_member"] as const) {
+        __resetCapabilityRegistry();
+        registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble(gatewayThat) });
+        arrange("one owner", MADE_UP[0], MADE_UP[1]);
+        world.identities = [];
+        world.saved.chat = saved.map((owner, at) => ({ connectionId: `saved-${at}`, providerConfigKey: PROVIDER.chat, ...owner }));
+        world.role = role;
+        world.gatewayCalls = [];
+        const started = await connectSession(post({ connectorKey: "chat", scope }));
+        const savedNow = await saveConnection(post({ connectorKey: "chat", providerConfigKey: PROVIDER.chat, connectionId: "new", scope }));
+        const passes = role === "org_admin" || (scope === "user" && memberSavesOwn);
+        expect({ saved, scope, role, answers: [started.status, savedNow.status], calls: world.gatewayCalls }).toEqual({
+          saved, scope, role, answers: passes ? [200, 200] : [403, 403],
+          calls: passes ? ["handleNangoConnectSessionRequest", "handleNangoConnectionSaveRequest"] : [],
+        });
+      }
+    }
+  }
+});
+
+// red-first-pin: with the one of the workspace alone, a setup without a person renews it, and a key for several takes a person's own
+it("with the one of the workspace alone, a setup without a person renews it, and a key for several takes a person's own", async () => {
+  for (const [multiple, role, owner] of [[false, null, APP], [true, "org_member", MINE]] as const) {
+    __resetCapabilityRegistry();
+    registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble({ multiple }) });
+    arrange("one owner", MADE_UP[0], MADE_UP[1]);
+    world.saved.chat = [{ connectionId: SAVED, providerConfigKey: PROVIDER.chat, scope: "app" }];
+    world.role = role;
+    world.gatewayCalls = [];
+    await gateway.saveNangoConnectionRecord("chat", { connectionId: "new", providerConfigKey: PROVIDER.chat, ...owner });
+    expect(world.gatewayCalls).toEqual(["saveNangoConnectionRecord"]);
+  }
+});
+
+it("a change outside a request is refused as one without a manager", async () => {
+  __resetCapabilityRegistry();
+  registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble({ states: true }) });
+  arrange("one owner", MADE_UP[0], MADE_UP[1]);
+  world.role = "no request";
+  await expect(gateway.deleteNangoConnection(PROVIDER.chat, SAVED)).rejects.toThrow(
+    new ConnectionKeyOwnershipError('The "chat" connection serves the whole installation, so only an admin can change it.'));
+  expect(world.gatewayCalls).toEqual([]);
 });
 
 // red-first-pin: a person without a manager's role still changes a connection of their own
