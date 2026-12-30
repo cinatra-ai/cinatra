@@ -4,9 +4,9 @@ import "server-only";
 // lazy/guarded host-access cutover): each LLM connector registers its
 // settings/status/catalog surface (readers, writers, gated actions) from its
 // own `register(ctx)`; the host's consumers — campaign actions, the
-// setup/telemetry/logging pages, the connection-status and llm-access test
-// routes, the setup wizard, dev auto-connect — resolve them HERE at call time,
-// never by value-importing a connector package.
+// setup/telemetry/logging pages, the llm-access test route, the setup wizard,
+// dev auto-connect — resolve them HERE at call time, never by value-importing a
+// connector package.
 //
 // Degraded mode: surface absent (connector not installed/active) → null /
 // omitted from lists; each consumer degrades per feature (a 400/disabled row/

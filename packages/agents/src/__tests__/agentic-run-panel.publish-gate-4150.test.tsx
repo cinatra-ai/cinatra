@@ -135,6 +135,8 @@ afterEach(() => {
 });
 
 describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
+  const loading = (container: HTMLElement) => container.querySelectorAll('[data-conformance-id="publish-state-loading"]').length;
+
   it("draws the publish card and NOT the generic approval banner beside it", async () => {
     publishStateMock.mockImplementation(async () => PENDING);
     const mounted = await mountPanel();
@@ -143,6 +145,9 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     const plate = mounted.container.querySelector("[data-run-progress-panel]")!;
     expect(plate.contains(cards[0]!), "The open card stands in the run's box").toBe(true);
     expect(cards[0]!.getAttribute("data-lifecycle-card-host")).toBe("run_card");
+    expect(loading(mounted.container)).toBe(0);
+    expect(screen.getByRole("button", { name: "Allow" })).not.toBeNull();
+    expect(cards[0]!.textContent).toContain("Spring launch");
     expect(screen.queryByRole("link", { name: "Review approval" })).toBeNull();
     expect(mounted.container.querySelector('[data-testid="hitl-recovery-state"]')).toBeNull();
     expect(mounted.container.textContent).not.toContain("awaiting human approval");
@@ -156,12 +161,47 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     expect(mounted.container.querySelector('[data-testid="hitl-recovery-state"]')).not.toBeNull();
   });
 
+  it("a first read that has not answered draws the loading reading and NOT the general box (cinatra#7876)", async () => {
+    publishStateMock.mockImplementation(() => new Promise(() => {}));
+    const mounted = await mountPanel();
+    expect(loading(mounted.container)).toBe(1);
+    expect(screen.queryByRole("link", { name: "Review approval" })).toBeNull();
+    expect(mounted.container.querySelector('[data-testid="hitl-recovery-state"]')).toBeNull();
+    expect(mounted.container.textContent).not.toContain("awaiting human approval");
+    expect(screen.queryByRole("button", { name: "Re-check" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  });
+
+  it("a first read that answers no publish decision draws the general box and no loading reading", async () => {
+    let answer: (value: unknown) => void = () => {};
+    publishStateMock.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const mounted = await mountPanel();
+    expect(screen.queryByRole("link", { name: "Review approval" })).toBeNull();
+    answer({ state: "none" });
+    await flush();
+    expect(screen.queryByRole("link", { name: "Review approval" })).not.toBeNull();
+    expect(loading(mounted.container)).toBe(0);
+  });
+
+  it("a first read that fails draws the general box and no loading reading", async () => {
+    publishStateMock.mockImplementation(async () => {
+      throw new Error("unavailable");
+    });
+    const mounted = await mountPanel();
+    expect(screen.queryByRole("link", { name: "Review approval" })).not.toBeNull();
+    expect(mounted.container.querySelector('[data-testid="hitl-recovery-state"]')).not.toBeNull();
+    expect(loading(mounted.container)).toBe(0);
+  });
+
   // ONE READ DECIDES BOTH SURFACES. Successive reads disagree here (a transient fault reads as `none`), and every
   // later read fails, which keeps the last answer. Whatever the first answer is, exactly one surface draws.
   const surfaces = (container: HTMLElement) => ({
     card: container.querySelectorAll('[data-lifecycle-card="publish_decision"]').length,
     banner: screen.queryAllByRole("link", { name: "Review approval" }).length,
   });
+  // The loading reading is a publish card too, so a test of an OPEN decision also reads the state the card shows.
+  const cardState = (container: HTMLElement) =>
+    container.querySelector('[data-lifecycle-card="publish_decision"]')?.getAttribute("data-lifecycle-card-state");
 
   it("a publish gate reached from an ORDINARY approval gate with NO status change re-reads and draws the card", async () => {
     // The run resumes from an ordinary approval gate and parks at its publish gate before any reading sees the
@@ -265,6 +305,7 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     publishStateMock.mockImplementation(async () => PENDING);
     const mounted = await mountPanel();
     expect(held(mounted.container)).toEqual({ card: 1, banner: 0, hitl: 0 });
+    expect(cardState(mounted.container)).toBe("pending");
   });
 
   it("an hitl question with NO open publish decision keeps its hitl screen", async () => {
@@ -317,6 +358,7 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
       });
     const mounted = await mountPanel();
     expect(surfaces(mounted.container)).toEqual({ card: 1, banner: 0 });
+    expect(cardState(mounted.container)).toBe("pending");
   });
 
   it("reads none then pending: the banner draws and the card does not", async () => {
