@@ -128,6 +128,29 @@ describe("a connector that uses what a declared model provider names", () => {
     expect(beside(connector(code))).toEqual([finding]);
   });
 
+  it.each([
+    ["the name", 'export const ask = async () => new (await import("@spark/sdk")).Spark();\n'],
+    ["a subpath", "export const ask = () => import(`@spark/sdk/client`);\n"],
+    ["the name with a type", 'export const ask = () => import("@spark/sdk" as const);\n'],
+    ["the name in brackets with another type", 'export const ask = () => import(("@spark/sdk" satisfies string));\n'],
+  ])("is refused with a library that is loaded with import(), by %s", (_what, code) => {
+    expect(beside(connector(code))).toEqual([LIBRARY]);
+  });
+
+  it.each(rules.SOURCE_EXTENSIONS)("is refused with a library that a file with the ending %s loads with import()", (ending) => {
+    const file = `dist/a${ending}`;
+    const code = 'export const load = () => import("@spark/sdk");\n';
+    expect(beside(connector(NONE, { manifest: { files: ["dist"] }, more: { [file]: code } }))).toEqual([[file, "library @spark/sdk"]]);
+  });
+
+  // red-first-pin: passes with an import() of another module, or one that is only a type
+  it("passes with an import() of another module, or one that is only a type", () => {
+    const code = `export type Sdk = typeof import("@spark/sdk");
+export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib")];
+`;
+    expect(beside(connector(code))).toEqual([]);
+  });
+
   it("is refused with a host whose letters an address writes in another form", () => {
     const provider = Object.fromEntries(Object.entries(PROVIDER).map(([path, text]) => [path, text.replaceAll("api.spark.example", "api.fünke.example")]));
     expect(beside(connector('export const ask = () => fetch("https://api.fünke.example/v1/ask");\n'), provider)).toEqual([["src/index.ts", "host api.xn--fnke-0ra.example"]]);

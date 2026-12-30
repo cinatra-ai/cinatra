@@ -492,8 +492,7 @@ async function loadOnePackage(
     // realpath(extensionsRoot) (rejects symlink-escape + name↔path mismatch). A failing connector
     // is refused recognition (logged + treated as "unknown") so a
     // mis-placed / symlinked package can never be wired as a live
-    // connector. Default visibility is `admin` unless the package
-    // explicitly opts into `cinatra.visibility:"workspace"`.
+    // connector.
     const pkgName = typeof pkgJson.name === "string" ? pkgJson.name : "";
     let f1: { valid: true } | { valid: false; reason: string } = {
       valid: false,
