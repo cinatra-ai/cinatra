@@ -503,12 +503,19 @@ export async function enforceConnectionUse(input: {
   return settleConnectionUse({ ...input, decision });
 }
 
-/** Run attribution for connection records and refusal cooldowns only. */
+/**
+ * Run attribution for connection records and refusal cooldowns only. A frame that
+ * cannot be read leaves the run unnamed: the record is written all the same.
+ */
 function connectionAuditRunId(explicit?: string): string | undefined {
   if (explicit !== undefined) return explicit;
-  const frame = mcpRequestContextStorage.getStore();
-  const runId = frame?.verifiedRunScopeId ?? frame?.runId ?? frame?.runAttempt?.runId;
-  return runId ?? (frame?.delegatedActor?.delegation === "agent_run" ? frame.delegatedActor.runId : undefined);
+  try {
+    const frame = mcpRequestContextStorage.getStore();
+    const runId = frame?.verifiedRunScopeId ?? frame?.runId ?? frame?.runAttempt?.runId;
+    return runId ?? (frame?.delegatedActor?.delegation === "agent_run" ? frame.delegatedActor.runId : undefined);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Record a decision, then return it or throw the refusal. */

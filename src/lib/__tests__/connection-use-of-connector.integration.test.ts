@@ -248,6 +248,32 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     },
   );
 
+  const unreadable = (call: McpRequestContext, ...fields: Array<keyof McpRequestContext>) => {
+    for (const field of fields) {
+      Object.defineProperty(call, field, {
+        get: () => {
+          throw new Error("made-up failure");
+        },
+      });
+    }
+    return call;
+  };
+
+  it("records the refusal also where the frame cannot give its run", async () => {
+    const connection = await connect("owner");
+    expect(await ask(connection.connectionId, unreadable(frame(OWNER), "a2aActorContext", "runId"))).toEqual(REFUSED);
+    expect(await records(connection)).toMatchObject([
+      { decision: "denied", reason: "decision_failed", person: null, run: null },
+    ]);
+  });
+
+  it("does not ask the transport who calls where the actor frame of a run names the person", async () => {
+    const connection = await connect("owner");
+    const call = unreadable(frame(OWNER), "userId", "orgId");
+    expect(await withActorContext(personFrame, () => ask(connection.connectionId, call))).toEqual({ answer: undefined });
+    expect(await records(connection)).toMatchObject([{ decision: "allowed", person: OWNER }]);
+  });
+
   describe("with the owner signed in on the browser", () => {
     beforeAll(() => {
       browser.session = {

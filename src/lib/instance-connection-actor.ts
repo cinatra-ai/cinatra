@@ -390,16 +390,21 @@ async function callerOfCurrentCall(): Promise<CurrentCaller> {
     import("@cinatra-ai/llm"),
   ]);
   const transport = mcpRequestContextStorage.getStore();
+  // First what the transport forbids. Whom it names is read only where it is the source.
   if (transport?.a2aActorContext) return { userId: null, organizationId: null, refusal: "not_a_person" };
-  const named = transport && {
-    userId: transport.userId ?? null, organizationId: transport.orgId ?? null, authSource: "mcp" as const,
-  };
-  if (named && transport.userIsCaller === false) return { ...named, refusal: "person_is_not_the_caller" };
+  const userIsCaller = transport?.userIsCaller;
   const running = getActorContext() as ActorContext | undefined;
-  if (running) return callerOfActor(running);
-  if (named) {
-    const calls = transport.userIsCaller === true || !named.userId;
-    return { ...named, refusal: calls ? null : "person_is_not_the_caller" };
+  if (running) {
+    const caller = callerOfActor(running);
+    return userIsCaller === false ? { ...caller, refusal: "person_is_not_the_caller" } : caller;
+  }
+  if (transport) {
+    const userId = transport.userId ?? null;
+    const calls = userIsCaller === true || (userIsCaller === undefined && !userId);
+    return {
+      userId, organizationId: transport.orgId ?? null, authSource: "mcp",
+      refusal: calls ? null : "person_is_not_the_caller",
+    };
   }
   const { getActorContext: readBrowserSession } = await import("@/lib/auth-session");
   const session = await readBrowserSession();
