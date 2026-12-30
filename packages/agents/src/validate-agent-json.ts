@@ -677,7 +677,7 @@ export function validateOasAgentJson(
 
   // Old fields, AgentNode fields, references, double nodes, one StartNode and
   // one EndNode: read from the document alone (cinatra#7021).
-  errors.push(...flowStructureErrors(parsed));
+  for (const error of flowStructureErrors(parsed)) errors.push(error);
 
   // Wire deterministic scans so existing callers (agent_source_validate,
   // agent_source_compile) inherit the rejections.
