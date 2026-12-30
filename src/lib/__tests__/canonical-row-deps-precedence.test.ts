@@ -97,6 +97,7 @@ beforeEach(() => {
 });
 
 describe("the canonical-row writers resolve through source precedence", () => {
+  // red-first-expect: captureInstallDeclarations is not a function
   // The marketplace row is archived before the write or before the rollback: the
   // package's live row is then the built-in one, which this install never read.
   it.each(["never", "before the write", "before the rollback"])(
