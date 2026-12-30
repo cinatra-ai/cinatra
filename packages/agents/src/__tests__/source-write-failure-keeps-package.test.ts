@@ -1,6 +1,6 @@
 /**
- * A source tool that fails while it writes never removes a package that existed before.
- * The folder of a new package is removed.
+ * A source tool that fails while it writes leaves a package that existed before exactly
+ * as it was, and leaves nothing of a new package.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
@@ -9,8 +9,8 @@ import * as os from "node:os";
 
 const { mockReadInstanceIdentity, disk } = vi.hoisted(() => ({
   mockReadInstanceIdentity: vi.fn(() => null as unknown),
-  /** The text, counted from 1, that no longer fits on the disk. */
-  disk: { fullAt: 0, writes: 0 },
+  /** The texts and the renames, counted from 1, that fail. */
+  disk: { failingTexts: [] as number[], failingRenames: [] as number[], texts: 0, renames: 0 },
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -18,9 +18,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...original,
     writeFile: async (...args: Parameters<typeof original.writeFile>) => {
-      disk.writes += 1;
-      if (disk.writes === disk.fullAt) throw new Error("ENOSPC: no space left on device");
-      return original.writeFile(...args);
+      disk.texts += 1;
+      if (!disk.failingTexts.includes(disk.texts)) return original.writeFile(...args);
+      // A full disk takes the first part of the text.
+      await original.writeFile(args[0], String(args[1]).slice(0, 5));
+      throw new Error("ENOSPC: no space left on device");
+    },
+    rename: async (...args: Parameters<typeof original.rename>) => {
+      disk.renames += 1;
+      if (disk.failingRenames.includes(disk.renames)) throw new Error("EIO: i/o error");
+      return original.rename(...args);
     },
   };
 });
@@ -109,20 +116,29 @@ const VALID_ARTIFACT_MANIFEST = {
 const VALID_SKILL_MD = "---\nname: demo-skill\ndescription: A demo skill.\n---\nDo the demo thing.";
 
 const SLUG = "made-up-package";
-const OWNERS_FILES = { "README.md": "The text of the owner.", "references/terms.md": "More text of the owner." };
+const SKILL_FILE = `skills/${SLUG}/SKILL.md`;
+const OTHER_FILES = { "README.md": "The text of the owner.", "references/terms.md": "More text of the owner." };
+const EARLIER = { ...OTHER_FILES, "package.json": '{ "version": "0.1.0" }', [SKILL_FILE]: "The earlier skill." };
+
+type Failure = { texts?: number[]; renames?: number[] };
 
 let tmpRoot: string;
 let root: string;
 let originalCwd: string;
 
-/** The tool writes its `failsAt`-th text to a full disk. */
-async function callOnFullDisk(tool: string, cinatra: Record<string, unknown>, failsAt: number) {
-  Object.assign(disk, { fullAt: failsAt, writes: 0 });
+const CINATRA: Record<string, Record<string, unknown>> = {
+  skill_source_write: {},
+  artifact_source_write: { artifact: VALID_ARTIFACT_MANIFEST },
+  agent_source_write_files: { kind: "agent" },
+};
+
+async function call(tool: string, failure: Failure = {}) {
+  Object.assign(disk, { failingTexts: failure.texts ?? [], failingRenames: failure.renames ?? [], texts: 0, renames: 0 });
   return createAgentBuilderPrimitiveHandlers()[tool]({
     primitiveName: tool,
     input: {
       packageSlug: SLUG,
-      packageJson: JSON.stringify({ name: `@cinatra-ai/${SLUG}`, version: "0.2.0", license: "Apache-2.0", cinatra }),
+      packageJson: JSON.stringify({ name: `@cinatra-ai/${SLUG}`, version: "0.2.0", license: "Apache-2.0", cinatra: CINATRA[tool] }),
       ...(tool === "agent_source_write_files" ? {} : { skillMd: VALID_SKILL_MD }),
     },
     actor: { actorType: "user", source: "ui", userId: "u-admin", platformRole: "platform_admin" },
@@ -130,23 +146,25 @@ async function callOnFullDisk(tool: string, cinatra: Record<string, unknown>, fa
   } as never);
 }
 
-async function existingPackage(folder: string) {
-  await fs.mkdir(path.join(folder, "references"), { recursive: true });
-  await fs.writeFile(path.join(folder, "package.json"), "{}");
-  for (const [name, text] of Object.entries(OWNERS_FILES)) await fs.writeFile(path.join(folder, name), text);
+async function existingPackage(folder: string, files: Record<string, string> = EARLIER) {
+  for (const [name, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(folder, name)), { recursive: true });
+    await fs.writeFile(path.join(folder, name), text);
+  }
 }
 
-/** The owner's files that still have their text. */
-async function ownersFiles(folder: string) {
+/** Every entry below the folder: a file with its text, a folder with "(folder)". */
+async function everything(folder: string) {
   const found: Record<string, string> = {};
-  for (const name of Object.keys(OWNERS_FILES)) {
-    found[name] = await fs.readFile(path.join(folder, name), "utf-8").catch(() => "(no file)");
+  for (const name of await fs.readdir(folder, { recursive: true })) {
+    const at = path.join(folder, name);
+    found[name] = (await fs.stat(at)).isDirectory() ? "(folder)" : await fs.readFile(at, "utf-8");
   }
   return found;
 }
 
 beforeEach(async () => {
-  Object.assign(disk, { fullAt: 0, writes: 0 });
+  Object.assign(disk, { failingTexts: [], failingRenames: [], texts: 0, renames: 0 });
   tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "source-write-"));
   root = path.join(tmpRoot, "cinatra-ai", SLUG);
   originalCwd = process.cwd();
@@ -158,46 +176,124 @@ afterEach(async () => {
 });
 
 const FULL = { error: "Failed to write files: ENOSPC: no space left on device" };
+const BROKEN = { error: "Failed to write files: EIO: i/o error" };
 
-/** Each tool, with each of its texts as the one that fails. */
-const FAILURES: Array<[string, number, Record<string, unknown>]> = [
-  ["skill_source_write", 1, {}],
-  ["skill_source_write", 2, {}],
-  ["artifact_source_write", 1, { artifact: VALID_ARTIFACT_MANIFEST }],
-  ["artifact_source_write", 2, { artifact: VALID_ARTIFACT_MANIFEST }],
-  ["agent_source_write_files", 1, { kind: "agent" }],
+/** Each tool, with each of its files as the one that fails, while it is written and while it takes its place. */
+const FAILURES: Array<[string, string, Failure, { error: string }]> = [
+  ["skill_source_write", "text 1", { texts: [1] }, FULL],
+  ["skill_source_write", "text 2", { texts: [2] }, FULL],
+  ["skill_source_write", "rename 1", { renames: [1] }, BROKEN],
+  ["skill_source_write", "rename 2", { renames: [2] }, BROKEN],
+  ["artifact_source_write", "text 1", { texts: [1] }, FULL],
+  ["artifact_source_write", "text 2", { texts: [2] }, FULL],
+  ["artifact_source_write", "rename 1", { renames: [1] }, BROKEN],
+  ["artifact_source_write", "rename 2", { renames: [2] }, BROKEN],
+  ["agent_source_write_files", "text 1", { texts: [1] }, FULL],
+  ["agent_source_write_files", "rename 1", { renames: [1] }, BROKEN],
 ];
+const TOOLS = Object.keys(CINATRA);
+const TOOLS_WITH_A_SKILL_FILE = ["skill_source_write", "artifact_source_write"];
 
 describe("a source tool that fails while it writes", () => {
-  // Catches: a clean-up that removes the whole package.
-  it.each(FAILURES)("%s keeps a package that existed when text %i fails", async (tool, failsAt, cinatra) => {
+  // Catches: a package file or a skill file that has the new text or a part of it.
+  it.each(FAILURES)("%s leaves every file of an existing package as it was when %s fails", async (tool, _what, failure, answer) => {
     await existingPackage(root);
-    expect(await callOnFullDisk(tool, cinatra, failsAt)).toEqual(FULL);
-    expect(await ownersFiles(root)).toEqual(OWNERS_FILES);
+    const before = await everything(root);
+    expect(await call(tool, failure)).toEqual(answer);
+    expect(await everything(root)).toEqual(before);
+  });
+
+  // Catches: a folder or a file that the failed write added to an existing package.
+  it.each(FAILURES)("%s adds nothing to an existing package when %s fails", async (tool, _what, failure, answer) => {
+    await existingPackage(root, OTHER_FILES);
+    const before = await everything(root);
+    expect(await call(tool, failure)).toEqual(answer);
+    expect(await everything(root)).toEqual(before);
   });
 
   // Catches: no clean-up at all, and a clean-up that also takes the package beside it.
-  // red-first-pin: skill_source_write removes a new package when text 1 fails
-  // red-first-pin: skill_source_write removes a new package when text 2 fails
-  // red-first-pin: artifact_source_write removes a new package when text 1 fails
-  // red-first-pin: artifact_source_write removes a new package when text 2 fails
-  // red-first-pin: agent_source_write_files removes a new package when text 1 fails
-  it.each(FAILURES)("%s removes a new package when text %i fails", async (tool, failsAt, cinatra) => {
+  // red-first-pin: skill_source_write leaves no folder of a new package when text 1 fails
+  // red-first-pin: skill_source_write leaves no folder of a new package when text 2 fails
+  // red-first-pin: artifact_source_write leaves no folder of a new package when text 1 fails
+  // red-first-pin: artifact_source_write leaves no folder of a new package when text 2 fails
+  // red-first-pin: agent_source_write_files leaves no folder of a new package when text 1 fails
+  it.each(FAILURES)("%s leaves no folder of a new package when %s fails", async (tool, _what, failure, answer) => {
     const beside = path.join(tmpRoot, "cinatra-ai", "made-up-neighbour");
     await existingPackage(beside);
-    expect(await callOnFullDisk(tool, cinatra, failsAt)).toEqual(FULL);
+    const before = await everything(beside);
+    expect(await call(tool, failure)).toEqual(answer);
     expect(await fs.readdir(path.dirname(root))).toEqual(["made-up-neighbour"]);
-    expect(await ownersFiles(beside)).toEqual(OWNERS_FILES);
+    expect(await everything(beside)).toEqual(before);
   });
 
   // Catches: a new package that is not seen as new because the folder above it is new too.
-  // red-first-pin: skill_source_write removes the first package of all when text 1 fails
-  // red-first-pin: skill_source_write removes the first package of all when text 2 fails
-  // red-first-pin: artifact_source_write removes the first package of all when text 1 fails
-  // red-first-pin: artifact_source_write removes the first package of all when text 2 fails
-  // red-first-pin: agent_source_write_files removes the first package of all when text 1 fails
-  it.each(FAILURES)("%s removes the first package of all when text %i fails", async (tool, failsAt, cinatra) => {
-    expect(await callOnFullDisk(tool, cinatra, failsAt)).toEqual(FULL);
+  // red-first-pin: skill_source_write leaves no folder of the first package of all when text 1 fails
+  // red-first-pin: skill_source_write leaves no folder of the first package of all when text 2 fails
+  // red-first-pin: artifact_source_write leaves no folder of the first package of all when text 1 fails
+  // red-first-pin: artifact_source_write leaves no folder of the first package of all when text 2 fails
+  // red-first-pin: agent_source_write_files leaves no folder of the first package of all when text 1 fails
+  it.each(FAILURES)("%s leaves no folder of the first package of all when %s fails", async (tool, _what, failure, answer) => {
+    expect(await call(tool, failure)).toEqual(answer);
     expect(await fs.readdir(path.dirname(root))).toEqual([]);
+  });
+
+  // Catches: a package file that is replaced before the place of the skill file is looked at.
+  it.each(TOOLS_WITH_A_SKILL_FILE)("%s changes nothing when a folder stands where the skill file belongs", async (tool) => {
+    await existingPackage(root, { ...OTHER_FILES, "package.json": "{}", [`${SKILL_FILE}/notes.md`]: "Notes." });
+    const before = await everything(root);
+    expect(await call(tool)).toEqual({ error: expect.stringContaining("Failed to write files: ") });
+    expect(await everything(root)).toEqual(before);
+  });
+
+  // Catches: a rename that replaces a file which must not be written.
+  it.skipIf(process.getuid?.() === 0).each(TOOLS_WITH_A_SKILL_FILE)("%s changes nothing when the skill file is read-only", async (tool) => {
+    await existingPackage(root);
+    await fs.chmod(path.join(root, SKILL_FILE), 0o444);
+    const before = await everything(root);
+    expect(await call(tool)).toEqual({ error: expect.stringContaining("Failed to write files: EACCES") });
+    expect(await everything(root)).toEqual(before);
+  });
+
+  // Catches: a package that is not as it was, with an answer that does not say it.
+  it.each(TOOLS_WITH_A_SKILL_FILE)("%s says which file it could not put back and where its earlier text is", async (tool) => {
+    await existingPackage(root);
+    // Rename 2 is the skill file, rename 3 puts the package file back.
+    const { error } = (await call(tool, { renames: [2, 3] })) as { error: string };
+    expect(error).toContain("Failed to write files: EIO: i/o error. The package could not be put back completely: package.json (EIO: i/o error)");
+    const copy = /its earlier text is in (\S+)$/.exec(error)?.[1] ?? "(no copy named)";
+    const { [copy]: earlierText, "package.json": newText, ...others } = await everything(root);
+    expect(earlierText).toBe(EARLIER["package.json"]);
+    expect(newText).toContain("0.2.0");
+    expect(others).toEqual({ ...OTHER_FILES, references: "(folder)", skills: "(folder)", [`skills/${SLUG}`]: "(folder)", [SKILL_FILE]: EARLIER[SKILL_FILE] });
+  });
+});
+
+describe("a source tool that writes an existing package", () => {
+  // Catches: a copy or a half-named text that stays in the package after a write that worked.
+  // red-first-pin: skill_source_write leaves only the files of the package
+  // red-first-pin: artifact_source_write leaves only the files of the package
+  // red-first-pin: agent_source_write_files leaves only the files of the package
+  it.each(TOOLS)("%s leaves only the files of the package", async (tool) => {
+    await existingPackage(root, { ...EARLIER, "cinatra/oas.json": "{}" });
+    await fs.chmod(path.join(root, "package.json"), 0o600);
+    const before = await everything(root);
+    expect(await call(tool)).toMatchObject({ written: true });
+    const after = await everything(root);
+    expect(JSON.parse(after["package.json"]).version).toBe("0.2.0");
+    const skill = tool === "agent_source_write_files" ? {} : { [SKILL_FILE]: VALID_SKILL_MD };
+    expect(after).toEqual({ ...before, "package.json": after["package.json"], ...skill });
+    expect((await fs.stat(path.join(root, "package.json"))).mode & 0o777).toBe(0o600);
+  });
+
+  // Catches: a rename that puts a file in the place of a link.
+  // red-first-pin: skill_source_write writes through a link and keeps it
+  // red-first-pin: artifact_source_write writes through a link and keeps it
+  it.each(TOOLS_WITH_A_SKILL_FILE)("%s writes through a link and keeps it", async (tool) => {
+    await existingPackage(root);
+    await fs.rm(path.join(root, SKILL_FILE));
+    await fs.symlink("../../README.md", path.join(root, SKILL_FILE));
+    expect(await call(tool)).toMatchObject({ written: true });
+    expect(await fs.readlink(path.join(root, SKILL_FILE))).toBe("../../README.md");
+    expect(await fs.readFile(path.join(root, "README.md"), "utf-8")).toBe(VALID_SKILL_MD);
   });
 });
