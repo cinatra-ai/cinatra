@@ -1232,6 +1232,8 @@ export class CapabilityPlanRecorder {
  * against the live server without lying. Projecting the normalized name instead
  * would collapse two case-distinct registrations into one entry and report a
  * catalog name the wire does not serve.
+ *
+ * @internal The tests compare a plan with the live server through this view.
  */
 export function plannedServableNames(plan: CapabilityPlan): string[] {
   return [...plan.servable.map((entry) => entry.registeredName)].sort();
