@@ -628,6 +628,8 @@ async function settleLeaseInTx(
   );
   // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction.
   await tx.execute(sql`DELETE FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_run_waiting_conversations WHERE run_id = ${runId}`);
+  // cinatra#6469: nor do its calls that wait for a person. They have no expiry, so the run's end is what closes them.
+  await tx.execute(sql`UPDATE ${sql.identifier(orgWriteLeaseSchemaName())}.connector_instance_pending_call SET status = 'cancelled', args = NULL, updated_at = now() WHERE run_id = ${runId} AND status = 'pending'`);
 }
 
 /** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
