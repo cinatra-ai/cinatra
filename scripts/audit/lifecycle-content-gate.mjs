@@ -93,10 +93,38 @@ function isTypeOnly(node) {
   return !!named && (ts.isNamedImports(named) || ts.isNamedExports(named)) && named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly);
 }
 
+/** The names under which a file has `createElement` of React, and React itself, by its imports. */
+function reactNames(sf) {
+  const made = new Set();
+  const react = new Set();
+  for (const n of sf.statements) {
+    if (!ts.isImportDeclaration(n) || n.moduleSpecifier.text !== "react" || !n.importClause) continue;
+    const { name, namedBindings } = n.importClause;
+    if (name) react.add(name.text);
+    if (namedBindings && ts.isNamespaceImport(namedBindings)) react.add(namedBindings.name.text);
+    if (!namedBindings || !ts.isNamedImports(namedBindings)) continue;
+    for (const e of namedBindings.elements) {
+      const from = (e.propertyName ?? e.name).text;
+      if (from === "createElement") made.add(e.name.text);
+      if (from === "default") react.add(e.name.text);
+    }
+  }
+  return { made, react };
+}
+
 /** The refused places of one lifecycle file: one string per place. */
 export function placesIn(source, file) {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, /\.jsx?$/.test(file) ? ts.ScriptKind.JSX : file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out = [];
+  const { made, react } = reactNames(sf);
+  /** An element by its name: `Table`, and the member form `Ui.Table`. */
+  const drawn = (element) => {
+    const tag = ts.isPropertyAccessExpression(element) ? element.name : element;
+    if ((ts.isIdentifier(tag) || ts.isStringLiteralLike(tag)) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
+  };
+  /** Whether a call makes an element: `createElement(…)` or `React.createElement(…)`, not the one of `document`. */
+  const makesElement = ({ expression: e }) =>
+    ts.isIdentifier(e) ? made.has(e.text) : ts.isPropertyAccessExpression(e) && e.name.text === "createElement" && ts.isIdentifier(e.expression) && react.has(e.expression.text);
   const imported = (specifier) => {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
     const module = moduleOf(specifier.text, file);
@@ -105,11 +133,8 @@ export function placesIn(source, file) {
     if (RESULT_DRAWING_RE.test(module) && !file.startsWith("packages/agents/src/result-renderers/")) out.push("import of a run result drawing");
   };
   const walk = (n) => {
-    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
-      // `<Table>` and the member form `<Ui.Table>`.
-      const tag = ts.isPropertyAccessExpression(n.tagName) ? n.tagName.name : n.tagName;
-      if (ts.isIdentifier(tag) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
-    }
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) drawn(n.tagName);
+    if (ts.isCallExpression(n) && makesElement(n) && n.arguments.length > 0) drawn(ts.skipOuterExpressions(n.arguments[0]));
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && !isTypeOnly(n)) imported(n.moduleSpecifier);
     if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
       imported(n.arguments[0]);
