@@ -2515,6 +2515,9 @@ importers:
       '@cinatra-ai/sdk-extensions':
         specifier: workspace:*
         version: link:../sdk-extensions
+      '@cinatra-ai/sdk-ui':
+        specifier: workspace:*
+        version: link:../sdk-ui
       date-fns:
         specifier: ^4.4.0
         version: 4.4.0
