@@ -2497,7 +2497,8 @@ export function connectorSkillFindings(pkg, files) {
 // LIMITS: nobody writes it today, 28 connectors read: a host in JSON or another
 // field of the manifest; a host with a blank in it, put together from parts, or
 // without its scheme in other letters or with more text beside it; an alias in the
-// dependencies; `createRequire`, `import x = require()` and `import()` or
+// dependencies; a loader of `createRequire` under another name than `require`,
+// and `import()` or
 // `require()` of a name that stands in a constant or is put together from parts;
 // a service id taken from a constant of the SDK (a value import of the SDK is
 // refused on the server entry's imports).
@@ -2530,6 +2531,84 @@ function addressHostOf(text) {
   return /^(?:https?|wss?):\/\/\S+$/i.test(text) && URL.canParse(text) ? new URL(text).hostname : undefined;
 }
 
+function hasTypeScriptParser() {
+  try {
+    loadTypeScriptParser();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Says whether `name`, read at `node`, is a name the file declares itself, in a scope around the node, and so not the
+ * one the runtime gives: a parameter, a function, a class, a variable or an import. A variable that holds what
+ * `createRequire` answers is the loader still.
+ */
+function ownNameReader(ts) {
+  const known = new Map();
+  const isLoaderMade = (declaration) => {
+    const value = declaration.initializer && unwrapped(ts, declaration.initializer);
+    if (!value || !ts.isCallExpression(value)) return false;
+    const callee = value.expression;
+    return (ts.isIdentifier(callee) && callee.text === "createRequire") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "createRequire");
+  };
+  const isDeclared = (node) => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
+  const namesOf = (scope) => {
+    const names = new Set();
+    const bind = (binding) => {
+      const open = [binding];
+      while (open.length > 0) {
+        const next = open.pop();
+        if (!next) continue;
+        if (ts.isIdentifier(next)) names.add(next.text);
+        else for (const element of next.elements) if (ts.isBindingElement(element)) open.push(element.name);
+      }
+    };
+    const variables = (list) => {
+      for (const declaration of list.declarations) if (!isLoaderMade(declaration)) bind(declaration.name);
+    };
+    const statement = (node) => {
+      if (isDeclared(node)) return;
+      if (ts.isVariableStatement(node)) variables(node.declarationList);
+      else if (ts.isFunctionDeclaration(node) && node.body && node.name) bind(node.name);
+      else if (ts.isClassDeclaration(node) && node.name) bind(node.name);
+      else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && !ts.isExternalModuleReference(node.moduleReference)) bind(node.name);
+      else if (ts.isImportDeclaration(node) && node.importClause && !node.importClause.isTypeOnly) {
+        const { name, namedBindings } = node.importClause;
+        if (name) bind(name);
+        if (namedBindings && ts.isNamespaceImport(namedBindings)) bind(namedBindings.name);
+        else for (const element of namedBindings?.elements ?? []) if (!element.isTypeOnly) bind(element.name);
+      }
+    };
+    if (ts.isFunctionLike(scope)) {
+      for (const parameter of scope.parameters) bind(parameter.name);
+      if (ts.isFunctionExpression(scope) && scope.name) bind(scope.name);
+    }
+    if (ts.isCatchClause(scope)) bind(scope.variableDeclaration?.name);
+    if ((ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) && scope.initializer && ts.isVariableDeclarationList(scope.initializer)) variables(scope.initializer);
+    if (ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope)) scope.statements.forEach(statement);
+    if (ts.isCaseBlock(scope)) for (const clause of scope.clauses) clause.statements.forEach(statement);
+    // A `var` of a block belongs to the whole function, or to the file.
+    if (ts.isSourceFile(scope) || ts.isFunctionLike(scope)) {
+      const open = [scope];
+      while (open.length > 0) {
+        const node = open.pop();
+        if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped) && !isDeclared(node.parent)) variables(node);
+        ts.forEachChild(node, (child) => void (ts.isFunctionLike(child) || open.push(child)));
+      }
+    }
+    return names;
+  };
+  return (node, name) => {
+    for (let scope = node.parent; scope; scope = scope.parent) {
+      if (!known.has(scope)) known.set(scope, namesOf(scope));
+      if (known.get(scope).has(name)) return true;
+    }
+    return false;
+  };
+}
+
 /** What the code file `rel` uses, each with the line it first stands on: `modules` it imports as a value or loads with `import()` or `require()`, `hosts` of its addresses, `texts` it writes as a string of their own, `services` of the host that reach a model. */
 function modelUses(rel, text) {
   const ts = loadTypeScriptParser();
@@ -2558,6 +2637,10 @@ function modelUses(rel, text) {
     return ts.isStringLiteralLike(name);
   };
   const sf = parseCodeFile(ts, rel, text, rel);
+  const isOwnName = ownNameReader(ts);
+  const isLoader = (callee) =>
+    (ts.isIdentifier(callee) && callee.text === "require" && !isOwnName(callee, "require")) ||
+    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require" && !isOwnName(callee, "module"));
   const note = (map, key, node) => {
     const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
     if (!(map.get(key) <= line)) map.set(key, line);
@@ -2575,7 +2658,8 @@ function modelUses(rel, text) {
     if (node.parent && isEmptyFieldName(node)) continue;
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) continue;
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) note(uses.modules, node.moduleSpecifier.text, node);
-    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) note(uses.modules, node.moduleReference.expression.text, node);
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isLoader(node.expression))) {
       const name = unwrapped(ts, node.arguments[0]);
       if (name && ts.isStringLiteralLike(name)) note(uses.modules, name.text, node);
     }
@@ -2603,8 +2687,9 @@ export function modelFactsOf(pkg, files, readText) {
 /** The line of `package.json` on which `name` stands as a key of `field`. */
 function manifestKeyLine(text, field, name) {
   const lines = text.split("\n");
-  const from = Math.max(0, lines.findIndex((line) => line.includes(`${JSON.stringify(field)}:`)));
-  const at = lines.findIndex((line, i) => i >= from && line.includes(`${JSON.stringify(name)}:`));
+  const keyOf = (key) => new RegExp(`${JSON.stringify(key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:`);
+  const from = Math.max(0, lines.findIndex((line) => keyOf(field).test(line)));
+  const at = lines.findIndex((line, i) => i >= from && keyOf(name).test(line));
   return (at < 0 ? from : at) + 1;
 }
 
@@ -2623,9 +2708,14 @@ export function connectorModelFindings(pkg, files, readText, facts) {
   }
   // Beside the others every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
   const mayUse = (text) => together || MODEL_SERVICES.some((id) => text.includes(id));
+  // A run without the parser package passes only a file that writes none of the names, and no escape that could hide one.
+  const writesNone = (text) => {
+    const lower = text.toLowerCase();
+    return !text.includes("\\") && !MODEL_SERVICES.some((id) => text.includes(id)) && !libraries.some((name) => text.includes(name)) && !hosts.some((host) => lower.includes(host));
+  };
   for (const rel of modelRuleFiles(pkg, files)) {
     const text = readText(rel);
-    if (!mayUse(text)) continue;
+    if (!mayUse(text) || (writesNone(text) && !hasTypeScriptParser())) continue;
     const uses = modelUses(rel, text);
     const items = [];
     for (const name of libraries) {

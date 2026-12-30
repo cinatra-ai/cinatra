@@ -575,3 +575,39 @@ describe("the pinned extensions", () => {
     expect(judge(pinnedExtensions())).toEqual(ACCEPTED);
   });
 });
+
+describe("the name require", () => {
+  const found = (code) => refusals(rules.connectorModelFindings(JSON.parse(connector(code)["package.json"]), Object.keys(connector(code)), (rel) => connector(code)[rel], { libraries: ["@spark/sdk"], hosts: [] }));
+  const REFUSED = [["src/index.ts", "library @spark/sdk"]];
+
+  it("is read in an import equals", () => {
+    expect(found('import Spark = require("@spark/sdk");\nexport default Spark;\n')).toEqual(REFUSED);
+  });
+
+  it.each([
+    ["a function of the file", 'function require(key) { return key; }\nexport const a = require("@spark/sdk");\n'],
+    ["a constant of the file", 'const require = (key: string) => key;\nexport const a = require("@spark/sdk");\n'],
+    ["a parameter", 'export const read = (require: (key: string) => string) => require("@spark/sdk");\n'],
+    ["a name taken out of an object", 'export function read(settings) { const { require } = settings; return require("@spark/sdk"); }\n'],
+    ["an import", 'import { require } from "./settings.js";\nexport const a = require("@spark/sdk");\n'],
+    ["a var of the function, written after the call", 'export function read() { const a = require("@spark/sdk"); var require = String; return a; }\n'],
+  ])("is not the loader when it is %s", (_what, code) => {
+    expect(found(code)).toEqual([]);
+  });
+
+  it.each([
+    ["made with createRequire", 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nexport const a = require("@spark/sdk");\n'],
+    ["declared in another function only", 'export const read = (require) => require("x");\nexport const a = require("@spark/sdk");\n'],
+    ["declared for the types only", 'declare const require: (name: string) => unknown;\nexport const a = require("@spark/sdk");\n'],
+  ])("is the loader when it is %s", (_what, code) => {
+    expect(found(code)).toEqual(REFUSED);
+  });
+});
+
+describe("the line of a dependency", () => {
+  it("is found when blanks stand before the colon", () => {
+    const manifest = '{\n  "name": "@example-org/report-connector",\n  "cinatra": { "kind": "connector" },\n  "dependencies" : {\n    "zod": "1",\n    "@spark/sdk"  : "1"\n  }\n}\n';
+    const [finding] = rules.connectorModelFindings(JSON.parse(manifest), ["package.json"], () => manifest, { libraries: ["@spark/sdk"], hosts: [] });
+    expect(finding.detail).toMatch(/^line 6: /);
+  });
+});

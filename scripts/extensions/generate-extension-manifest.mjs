@@ -297,11 +297,10 @@ function packageFilesBelow(dir, rel = "") {
 // it is written only where every one of them is on disk: null otherwise, so a
 // build with fewer packages keeps the committed list.
 export function emitModelProviderFacts(records, repoRoot = REPO_ROOT) {
-  const pinned = new Set(
-    ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"].flatMap((lock) =>
-      JSON.parse(readFileSync(join(repoRoot, lock), "utf8")).packages.map((entry) => entry.packageName),
-    ),
-  );
+  const locks = ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"].map((lock) => join(repoRoot, lock));
+  // A tree without its locks names no pinned package: nothing is written.
+  if (!locks.every((lock) => existsSync(lock))) return null;
+  const pinned = new Set(locks.flatMap((lock) => JSON.parse(readFileSync(lock, "utf8")).packages.map((entry) => entry.packageName)));
   const present = new Map(records.filter((r) => pinned.has(r.packageName)).map((r) => [r.packageName, r]));
   if (present.size !== pinned.size) return null;
   const facts = [...present.values()]

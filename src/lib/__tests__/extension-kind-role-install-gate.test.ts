@@ -5,7 +5,7 @@
 // and the same extension without the fault installs. cinatra#3828 adds the agent
 // role rules, judged by the effective kind.
 
-import { afterEach, describe, it, expect, afterAll, vi } from "vitest";
+import { describe, it, expect, afterAll } from "vitest";
 
 import { PINNED_MODEL_FACTS } from "../../../packages/extensions/check/src/model-provider-facts.mjs";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
@@ -709,7 +709,9 @@ describe("install road × the connector model rule with the list of the pinned p
     expect(r.begun).toBe(0);
   });
 
-  it("an installed package that declares itself a provider and lists a common library changes nothing", async () => {
+  // Each installation stands alone here, so this says nothing about one installed package reaching another: it shows
+  // that both are judged by the list that ships, which does not hold the common library.
+  it("a provider that lists a common library installs, and so does a connector that uses it: the list that ships judges each", async () => {
     const provider = madeUpPackage({ name: "@example-org/spark-connector", version: "1.0.0", dependencies: { zod: "^4.0.0" }, cinatra: { ...base(NAME, "connector").cinatra as object, serverExternalPackages: ["zod"], llmProvider: LLM_PROVIDER } });
     expect((await install(provider, "@example-org/spark-connector")).error).toBeNull();
     const r = await install(madeUpPackage(base(NAME, "connector"), ask("zod")), NAME);

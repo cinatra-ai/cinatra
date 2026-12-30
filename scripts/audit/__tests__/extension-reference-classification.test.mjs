@@ -22,6 +22,9 @@ describe("extension-reference classification taxonomy", () => {
     // generator emits from — the exempt set and the emitted set cannot drift.
     expect([...PERMANENT_EXEMPT_FILES].sort()).toEqual([...GENERATED_MANIFEST_FILES].sort());
     expect([...PERMANENT_EXEMPT_FILES].sort()).toEqual([
+      // What the pinned model providers name (cinatra#7999): the generator
+      // writes it from their packages, into the check package, which ships it.
+      "packages/extensions/check/src/model-provider-facts.mjs",
       // The generated guarded-optional-loaders test (cinatra#7): a
       // __tests__ path was ALREADY gate-exempt by classification, so listing
       // it adds no exemption surface — it puts the file under the same

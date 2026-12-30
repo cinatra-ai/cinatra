@@ -550,7 +550,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      instead. A library is read from a static `import`,
      `import()` and `require()`. Not read, since nobody writes it today, 28
      connectors read: a model host in a JSON file, an alias in the dependencies,
-     `createRequire`, `import x = require()`, a computed `import()` or
+     a loader of `createRequire` under another name than `require`, a computed `import()` or
      `require()`, and a service id taken from a constant of the SDK. The next
      stage and the other limits stand at the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
