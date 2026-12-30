@@ -139,8 +139,9 @@ and `pyagentspec` 26.1.2). Every pinned flow uses the first one:
 
 A name is looked up in the `$referenced_components` of the component itself (a node and
 an edge can bring one, also an empty one), then in those around it, the nearest first,
-then in the whole file, when it stands there once, because the runtime keeps one list of
-names for the file.
+then in those of every component that is used, because the runtime keeps one list of names
+for the file. It adds the names of a component when it loads it, so the names of a component
+that nothing uses do not count. It refuses a name that it loads twice.
 
 In one flow, two places are one step when their components have the same `id`: so an end
 of an edge in place leads to the node with its `id`.
@@ -182,9 +183,9 @@ the `flow` or `subflow` of a tool, the `flows` of a plain `Agent` and the `conte
 of a plain `Flow` or `Agent`.
 No tool of the runtime holds a flow.
 
-A name that stands in no list around the place, and more than once in the rest of the
-file, is not read either. The runtime refuses it when it loads two of them. When it loads
-only one, because nothing uses the other, the step behind that name is not seen.
+The check does not know every key that the runtime drops, and takes a component under one
+for used. When such a component brings a name a second time, the component of each is read,
+and a step that comes back, or a pair, behind any of them is refused.
 
 A component that nothing uses is not judged.
 

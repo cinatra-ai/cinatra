@@ -715,7 +715,7 @@ describe("the forms in which a flow is written", () => {
   });
   /**
    * `doc` with a node that nothing uses and that brings another component under each name of the
-   * file. A name then stands more than once, so only the lists around a reference lead to its component.
+   * file. The runtime does not load that node, so each name still leads to its own component.
    */
   const apart = (doc) => {
     const others = {};
@@ -1121,15 +1121,92 @@ describe("the forms in which a flow is written", () => {
     expect(refusals(r)).toEqual([both("hold/look(text)", "hold/check(facts)")]);
   });
 
-  it("passes a circle of names, and a name that stands twice elsewhere in the file", () => {
+  it("passes a circle of names, and reads a name that stands twice elsewhere in the file", () => {
     const circle = two("look", "check", { look: reviews.look, check: ref("again"), again: ref("check") });
     const r = check({ doc: inPlace({ component_type: "FlowNode", subflow: circle }) });
     expect(r.ok, text(r)).toBe(true);
-    // `check` stands in the names of `look` and in those of a node that nothing uses. Both are reviews,
-    // so the first and the last of the two would each give a pair.
+    // `check` stands in the names of `look` and in those of a node that nothing uses. Both are reviews;
+    // the runtime runs the one that `look` brings.
     const names = { look: { ...reviews.look, $referenced_components: { check: reviews.check } }, unused: { ...STEP, id: "unused", $referenced_components: { check: { ...REVIEW, id: "page" } } } };
     const twice = check({ doc: inPlace({ component_type: "FlowNode", subflow: two("look", "check", names) }) });
-    expect(twice.ok, text(twice)).toBe(true);
+    refused(twice);
+    expect(refusals(twice)).toEqual([both("hold/look(text)", "hold/check(facts)")]);
+  });
+
+  it("reads the definition that a used component brings, not one of a component that nothing uses", () => {
+    // `look` brings `check` into the flow of a context provider; `unused` stands before or after it.
+    const run = (used, other) => [true, false].map((first) => {
+      const unused = { unused: { ...STEP, id: "unused", $referenced_components: { check: { ...other, id: "facts" } } } };
+      const look = { look: { ...calls.look, $referenced_components: { check: { ...used, id: "facts" } } } };
+      return refusals(check({ doc: inPlace({ component_type: "FlowNode", subflow: extended(provider(two("look", "check", first ? { ...unused, ...look } : { ...look, ...unused }))) }) }));
+    });
+    const line = returned("hold/[context_providers][0][flow]/check(facts)");
+    expect(run(PUBLISH, STEP)).toEqual([[line], [line]]);
+    expect(run(STEP, PUBLISH)).toEqual([[], []]);
+  });
+
+  const repeats = (flow) => ({ component_type: "MapNode", subflow: flow });
+  it("reads the names of a component whose own name comes later in the file than its first use", () => {
+    // `look` brings `check`, and `check` brings `last`. The edge that leads to `check` is written first.
+    const run = (last) => {
+      const names = { look: { ...calls.look, $referenced_components: { check: { ...calls.check, $referenced_components: { last: { ...last, id: "last" } } } } } };
+      const { control_flow_connections, ...flow } = two("look", "check", names);
+      const [{ from_node, to_node, ...edge }] = control_flow_connections;
+      return refusals(check({ doc: inPlace(repeats({ control_flow_connections: [{ ...edge, to_node, from_node }], ...flow, nodes: [...flow.nodes, ref("last")] })) }));
+    };
+    expect(run(REVIEW)).toEqual([returned("hold/last")]);
+    expect(run(STEP)).toEqual([]);
+  });
+
+  /** `make` brings the names `brought`; `hold` has a component that brings `dropped` under a key that the runtime drops. */
+  const twoLists = (node, brought, dropped) => {
+    const doc = inPlace({ ...node, extra: { ...STEP, id: "extra", $referenced_components: dropped } });
+    doc.$referenced_components.make = { ...STEP, id: "make", $referenced_components: brought };
+    return doc;
+  };
+  // The runtime loads only the first definition of `shared`. The check does not know every key, and reads
+  // both. For each place: the node, what `shared` is with this step, and what is refused.
+  const DEFINED_TWICE = {
+    "a flow": [repeats(ref("shared")), one, returned("hold/look(text)")],
+    "a node": [repeats({ ...two("look", "check", calls), nodes: [ref("look"), ref("shared")] }), (step) => ({ ...step, id: "facts" }), returned("hold/shared(facts)")],
+    "an agent": [runs(ref("shared")), (step) => agent("a", { flows: [one(step)] }), returned("hold[agent][flows][0]/look(text)")],
+    "a context provider": [{ component_type: "FlowNode", subflow: extended(ref("shared")) }, (step) => provider(one(step)), returned("hold/[context_providers][0][flow]/look(text)")],
+    "an edge": [
+      { component_type: "FlowNode", subflow: { ...two("look", "check", reviews), control_flow_connections: [ref("shared")] } },
+      (step) => ({ component_type: "ControlFlowEdge", from_node: ref("look"), to_node: ref(step === REVIEW ? "check" : "end") }),
+      both("hold/look(text)", "hold/check(facts)"),
+    ],
+    "an end of an edge": [
+      { component_type: "FlowNode", subflow: { ...two("look", "shared", reviews), nodes: [ref("look"), ref("check")] } },
+      (step) => (step === REVIEW ? { ...REVIEW, id: "facts" } : { ...STEP, id: "end" }),
+      both("hold/look(text)", "hold/check(facts)"),
+    ],
+  };
+  it.each(Object.entries(DEFINED_TWICE))("reads both definitions of the name of %s when each can be the one that runs", (_name, [node, define, line]) => {
+    const run = (first, second) => refusals(check({ doc: twoLists(node, { shared: define(first) }, { shared: define(second) }) }));
+    expect(run(REVIEW, STEP)).toEqual([line]);
+    expect(run(STEP, REVIEW)).toEqual([line]);
+    expect(run(STEP, STEP)).toEqual([]);
+  });
+
+  it("names no pair of two definitions of one name", () => {
+    const step = { shared: { ...REVIEW, id: "facts" } };
+    for (const [subflow, names] of [[ref("shared"), { shared: one(REVIEW) }], [{ ...two("look", "check", calls), nodes: [ref("shared")] }, step]]) {
+      const r = check({ doc: twoLists({ component_type: "FlowNode", subflow }, names, names) });
+      expect(r.ok, text(r)).toBe(true);
+    }
+    // Also not on a loop, where the step comes back.
+    const flow = two("look", "shared", calls);
+    const back = { component_type: "ControlFlowEdge", from_node: ref("shared"), to_node: ref("look") };
+    const loop = { ...flow, control_flow_connections: [...flow.control_flow_connections, back] };
+    expect(refusals(check({ doc: twoLists({ component_type: "FlowNode", subflow: loop }, step, step) }))).toEqual([returned("hold/shared(facts)")]);
+  });
+
+  it("reads only the definition in the lists around a name when there is one", () => {
+    const doc = twoLists(repeats(ref("shared")), {}, { shared: one(REVIEW) });
+    doc.$referenced_components.shared = one(STEP);
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
   });
 
   it("passes a bare id", () => {

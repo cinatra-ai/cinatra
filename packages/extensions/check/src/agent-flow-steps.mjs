@@ -96,45 +96,57 @@ export function readSteps(doc) {
   const pair = (before, after) => {
     for (const a of before) for (const b of after) if (a.kind === b.kind) pairs.set(`${a.step}, then ${b.step}`, { first: a.step, second: b.step });
   };
-  /** The components of every list of names in the file, by name. */
+  /**
+   * The components that the names of the file lead to, by name. Only the lists of the components that
+   * are used count, those that the root leads to under any key: the runtime adds a list of names when
+   * it loads the component that brings it.
+   */
   const everywhere = new Map();
+  const asked = new Set();
   const collect = (value) => {
     if (Array.isArray(value)) return value.forEach(collect);
     if (!isPlainObject(value)) return;
-    for (const names of namesFor(value, [])) for (const [id, c] of Object.entries(names)) everywhere.set(id, [...(everywhere.get(id) ?? []), c]);
-    Object.values(value).forEach(collect);
+    for (const names of namesFor(value, [])) {
+      for (const [id, c] of Object.entries(names)) {
+        everywhere.set(id, [...(everywhere.get(id) ?? []), c]);
+        if (asked.has(id)) collect(c);
+      }
+    }
+    if (isReference(value)) {
+      const id = value.$component_ref;
+      if (asked.has(id)) return;
+      asked.add(id);
+      (everywhere.get(id) ?? []).forEach(collect);
+      return;
+    }
+    for (const [key, held] of Object.entries(value)) if (key !== "$referenced_components") collect(held);
   };
   collect(doc);
   /**
-   * The component at a place: `name`, the reference there (undefined for a component in
-   * place), and `names`, the lists for its own references. A name is looked up in the lists
-   * around it, then in the whole file when it stands there once, because the runtime keeps
-   * one list. A name can lead to another reference; a circle of names leads nowhere.
+   * The components that can stand at a place, each with `name`, the reference there (undefined
+   * for a component in place), and `names`, the lists for its own references. A name is looked up
+   * in the lists around it, then in those of every used component, because the runtime keeps one
+   * list. It refuses a name that it loads twice, so more than one component is found only when it
+   * drops the key that leads to one of them; which one is not known here, and each is read. A name
+   * can lead to another reference; a circle of names leads nowhere.
    */
-  const componentAt = (value, around) => {
-    const passed = [];
-    let at = value;
-    let names = isReference(at) ? around : namesFor(at, around);
-    while (isReference(at)) {
-      const id = at.$component_ref;
-      if (passed.includes(id)) return undefined;
-      passed.push(id);
-      const list = names.find((n) => Object.hasOwn(n, id));
-      const all = everywhere.get(id) ?? [];
-      at = list ? list[id] : all.length === 1 ? all[0] : undefined;
-      names = namesFor(at, names);
-    }
-    return isPlainObject(at) ? { component: at, name: passed[0], names } : undefined;
+  const componentsAt = (value, around, passed = []) => {
+    const names = isReference(value) && passed.length === 0 ? around : namesFor(value, around);
+    if (!isReference(value)) return isPlainObject(value) ? [{ component: value, name: passed[0], names }] : [];
+    const id = value.$component_ref;
+    if (passed.includes(id)) return [];
+    const list = names.find((n) => Object.hasOwn(n, id));
+    return (list ? [list[id]] : (everywhere.get(id) ?? [])).flatMap((c) => componentsAt(c, names, [...passed, id]));
   };
   /** What makes two places of one flow one step: the `id` of the component. Without one, the component itself. */
   const stepOf = ({ component }) => (typeof component.id === "string" ? component.id : component);
   /** The flows of the context providers of an extended flow or agent, with the place of each as it is printed. */
   const flowsOfProviders = ({ component, names }, path) => {
     const held = PROVIDER_HOLDERS.has(component.component_type) && Array.isArray(component.context_providers) ? component.context_providers : [];
-    return held.flatMap((value, i) => {
-      const provider = componentAt(value, names);
-      return provider?.component.component_type === "PluginFlowContextProvider" ? [[provider.component.flow, `${path}[context_providers][${i}][flow]`, provider.names, true]] : [];
-    });
+    return held.flatMap((value, i) =>
+      componentsAt(value, names)
+        .filter((provider) => provider.component.component_type === "PluginFlowContextProvider")
+        .map((provider) => [provider.component.flow, `${path}[context_providers][${i}][flow]`, provider.names, true]));
   };
   /**
    * The flows of the agents that a component holds, those of their context providers included,
@@ -145,11 +157,12 @@ export function readSteps(doc) {
       const value = component[key];
       const held = Array.isArray(value) ? value.flat().map((v, i) => [v, `${path}[${key}][${i}]`]) : [[value, `${path}[${key}]`]];
       return held.flatMap(([v, at]) => {
-        const agent = componentAt(v, names);
-        if (!agent || seen.has(stepOf(agent))) return [];
-        seen.add(stepOf(agent));
-        const own = agent.component.component_type === "ExtendedAgent" && Array.isArray(agent.component.flows) ? agent.component.flows : [];
-        return [...own.map((flow, i) => [flow, `${at}[flows][${i}]`, agent.names, true]), ...flowsOfProviders(agent, at), ...flowsOfAgents(agent, at, seen)];
+        const agents = componentsAt(v, names).filter((agent) => !seen.has(stepOf(agent)));
+        for (const agent of agents) seen.add(stepOf(agent));
+        return agents.flatMap((agent) => {
+          const own = agent.component.component_type === "ExtendedAgent" && Array.isArray(agent.component.flows) ? agent.component.flows : [];
+          return [...own.map((flow, i) => [flow, `${at}[flows][${i}]`, agent.names, true]), ...flowsOfProviders(agent, at), ...flowsOfAgents(agent, at, seen)];
+        });
       });
     });
   /**
@@ -158,17 +171,17 @@ export function readSteps(doc) {
    */
   const visit = (flow, prefix, again, flows, names) => {
     const listOf = (value) => (Array.isArray(value) ? value : []);
-    /** The step at an end of an edge. A name that stands nowhere leads on as itself. */
-    const endAt = (value, around) => {
-      const found = componentAt(value, around);
-      return found ? stepOf(found) : value?.$component_ref;
+    /** The steps that can stand at an end of an edge. A name that stands nowhere leads on as itself. */
+    const endsAt = (value, around) => {
+      const found = componentsAt(value, around);
+      if (found.length > 0) return found.map(stepOf);
+      return value?.$component_ref === undefined ? [] : [value.$component_ref];
     };
 
     const next = new Map();
-    for (const edge of listOf(flow.control_flow_connections).map((value) => componentAt(value, names))) {
-      if (!edge) continue;
-      const [from, to] = [endAt(edge.component.from_node, edge.names), endAt(edge.component.to_node, edge.names)];
-      if (from !== undefined && to !== undefined) next.set(from, [...(next.get(from) ?? []), to]);
+    for (const edge of listOf(flow.control_flow_connections).flatMap((value) => componentsAt(value, names))) {
+      const to = endsAt(edge.component.to_node, edge.names);
+      for (const from of endsAt(edge.component.from_node, edge.names)) next.set(from, [...(next.get(from) ?? []), ...to]);
     }
     /** The nodes a run can come to after this one. */
     const after = (id) => {
@@ -185,22 +198,26 @@ export function readSteps(doc) {
     /** Reads the flows at these places and adds their steps to `steps`, which one run passes too. */
     const enter = (places, steps, repeated) => {
       for (const [place, held, around, calledAgain] of places) {
-        const inner = componentAt(place, around);
-        // A flow that holds itself ends here; the runtime refuses it.
-        if (!FLOW_KINDS.has(inner?.component.component_type) || flows.includes(inner.component)) continue;
-        const inside = visit(inner.component, `${prefix}${held}/`, repeated || calledAgain, [inner.component, ...flows], inner.names);
+        const inside = componentsAt(place, around)
+          // A flow that holds itself ends here; the runtime refuses it.
+          .filter((inner) => FLOW_KINDS.has(inner.component.component_type) && !flows.includes(inner.component))
+          .flatMap((inner) => visit(inner.component, `${prefix}${held}/`, repeated || calledAgain, [inner.component, ...flows], inner.names));
         pair(steps, inside);
         steps.push(...inside);
       }
       return steps;
     };
     const read = [];
+    /** The nodes with their place in the list. A step that the list names twice is one step. */
+    const named = new Set();
+    const nodes = listOf(flow.nodes).flatMap((value, index) => {
+      const found = componentsAt(value, names).filter((node) => !named.has(stepOf(node)));
+      for (const node of found) named.add(stepOf(node));
+      return found.map((node) => [index, node]);
+    });
 
-    for (const [index, value] of listOf(flow.nodes).entries()) {
-      const found = componentAt(value, names);
-      const id = found && stepOf(found);
-      // A step that the list names twice is one step.
-      if (!found || read.some((r) => r.id === id)) continue;
+    for (const [index, found] of nodes) {
+      const id = stepOf(found);
       const node = found.component;
       const name = printed(found.name, node, index);
       const later = after(id);
@@ -212,12 +229,14 @@ export function readSteps(doc) {
       const own = list ? listOf(node[key]).map((f, i) => [f, `${name}[${i}]`]) : key ? [[node[key], name]] : [];
       enter([...own.map((place) => [...place, found.names, runsAgain]), ...flowsOfAgents(found, name, new Set())], steps, repeated);
       for (const other of read) {
+        // Two definitions of one name: only one of them runs.
+        if (other.index === index) continue;
         const [on, back] = [other.later.has(id), later.has(other.id)];
         // Two nodes on one loop are named by their names, so the order of `nodes` does not matter.
         if (on && !(back && name < other.name)) pair(other.steps, steps);
         else if (back) pair(steps, other.steps);
       }
-      read.push({ id, name, later, steps });
+      read.push({ id, index, name, later, steps });
     }
     // Which step reads the value of a context provider is not read: its flow counts with every step.
     return enter(flowsOfProviders({ component: flow, names }, ""), read.flatMap((r) => r.steps), again);
