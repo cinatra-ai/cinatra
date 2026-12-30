@@ -230,6 +230,7 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
     owner_level: string | null;
     owner_id: string | null;
     project_id?: string | null;
+    obo_ceiling?: string | null;
   }) {
     poolQueryMock.mockImplementation((sql: string) => {
       if (sql.includes("package_name")) {
@@ -241,7 +242,7 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
         });
       }
       if (sql.includes("project_id")) {
-        return Promise.resolve({ rows: [{ project_id: anchor.project_id ?? null }] });
+        return Promise.resolve({ rows: [{ project_id: anchor.project_id ?? null, obo_ceiling: anchor.obo_ceiling ?? null }] });
       }
       return Promise.resolve({ rows: [] });
     });
@@ -249,6 +250,17 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
 
   it("team-anchored run → team-owned / team-visible row (was hard-coded organization)", async () => {
     anchorMock({ owner_level: "team", owner_id: "team-9" });
+    await materializeRunArtifacts(BASE_INPUT);
+    expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
+      ownerLevel: "team",
+      ownerId: "team-9",
+      visibility: "team",
+    });
+  });
+
+  it("an organization agent started by a run of a team → team-owned / team-visible row", async () => {
+    const place = [{ tier: "organization", id: "org-a" }, { tier: "team", id: "team-9" }];
+    anchorMock({ owner_level: "organization", owner_id: "org-a", obo_ceiling: JSON.stringify(place) });
     await materializeRunArtifacts(BASE_INPUT);
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
       ownerLevel: "team",

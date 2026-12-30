@@ -15,7 +15,11 @@ import {
   type SemanticArtifactProducesRef,
 } from "@cinatra-ai/agents/artifact-binding";
 import {
+  deriveOboCeilingChain,
   deriveScopeOwnership,
+  oboCeilingContains,
+  parseOboCeilingChain,
+  scopeOwnershipFromCeilingChain,
   type ScopeDerivedOwnership,
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveBoundArtifactTarget } from "./resolve-bound-artifact-type";
@@ -1066,20 +1070,30 @@ export async function resolveRunScopeOwnership(input: {
       [input.templateId],
     ),
     pool().query(
-      `SELECT project_id FROM "${s}"."agent_runs" WHERE id = $1 LIMIT 1`,
+      `SELECT project_id, obo_ceiling FROM "${s}"."agent_runs" WHERE id = $1 LIMIT 1`,
       [input.runId],
     ),
   ]);
   const tmpl = tmplRes.rows[0] as
     | { owner_level?: string | null; owner_id?: string | null }
     | undefined;
-  const run = runRes.rows[0] as { project_id?: string | null } | undefined;
-  const derived = deriveScopeOwnership({
+  const run = runRes.rows[0] as
+    | { project_id?: string | null; obo_ceiling?: string | null }
+    | undefined;
+  const anchor = {
     ownerLevel: tmpl?.owner_level ?? null,
     ownerId: tmpl?.owner_id ?? null,
     orgId: input.orgId,
     projectId: run?.project_id ?? null,
-  });
+  };
+  // A run that another run started stores the place of both. When that is narrower
+  // than its own anchor, the results belong to it, so the run can read them back.
+  const place = parseOboCeilingChain(run?.obo_ceiling);
+  const ownPlace = deriveOboCeilingChain(anchor);
+  if (place && ownPlace && !oboCeilingContains(ownPlace, place)) {
+    return scopeOwnershipFromCeilingChain(place, input.orgId);
+  }
+  const derived = deriveScopeOwnership(anchor);
   // A corrupt partial anchor (known non-org owner tier with a missing id) fails
   // closed at ceiling derivation and never reaches a successful terminal run,
   // so `derived` is non-null here; the org-owned fallback preserves the
