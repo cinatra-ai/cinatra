@@ -58,15 +58,9 @@ The `cost_type` column stores `"legacy"` or `"subscription"` in the database. Th
 
 ## Fixed Costs card — Provider dropdown
 
-The Provider `<select>` in `legacy-cost-list.tsx` is populated from `connectedProviders` built in `screens.tsx`. Source: `getPrimarySavedNangoConnections()` from `@cinatra-ai/connector-nango`, filtered to non-null connections, then translated via `CONNECTOR_KEY_TO_PROVIDER`:
+The Provider `<select>` in `legacy-cost-list.tsx` is populated from `connectedProviders` built in `screens.tsx`: one option for each saved connection that `getPrimarySavedNangoConnections()` returns.
 
-```ts
-const CONNECTOR_KEY_TO_PROVIDER: Record<string, string> = {
-  openai: "openai",
-  claude: "anthropic",
-  gemini: "gemini",
-  apollo: "apollo",
-};
-```
+- **Value:** the model provider that the connector of the connection declares (`readLlmProviderOfConnectionKey`: the connector names the connection key in `cinatra.connectionKeys` and its provider in `cinatra.llmProvider`). A connector without a model provider gives the connection key itself.
+- **Label:** `NANGO_CONNECTOR_DEFINITIONS[key].title`.
 
-**To add a new provider connector:** add its Nango key → provider-name mapping to `CONNECTOR_KEY_TO_PROVIDER` in `screens.tsx`. The display label comes from `NANGO_CONNECTOR_DEFINITIONS[key].title`.
+A new provider connector needs no change here.

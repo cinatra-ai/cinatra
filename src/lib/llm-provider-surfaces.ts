@@ -32,7 +32,7 @@ import {
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
   MODEL_PRICE_LIST_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
-import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { readConnectionKeyDeclarers, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   findActivatedLlmProviderDeclarationPackage,
@@ -79,6 +79,21 @@ export function getLlmProviderSurfacePackageName(providerId: string): string | n
   );
   const declaring = findActivatedLlmProviderDeclarationPackage(providerId);
   return registering.size === 1 && declaring !== undefined && registering.has(declaring) ? declaring : null;
+}
+
+/**
+ * The provider id a connection key stands for (cinatra#5066): the one that the
+ * connector declaring the key in `cinatra.connectionKeys` serves. Null when no
+ * installed connector, or more than one, declares the key, or when the one that
+ * does serves no provider.
+ */
+export async function readLlmProviderOfConnectionKey(connectorKey: string): Promise<string | null> {
+  const [owner, ...others] = await readConnectionKeyDeclarers(connectorKey);
+  if (owner === undefined || others.length > 0) return null;
+  const served = listLlmProviderSurfaces().find(
+    ({ providerId }) => getLlmProviderSurfacePackageName(providerId) === owner,
+  );
+  return served?.providerId ?? null;
 }
 
 /** Fail-loud variant for actions that cannot proceed without the provider. */
