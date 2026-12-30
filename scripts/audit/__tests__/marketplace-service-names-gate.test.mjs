@@ -191,7 +191,6 @@ describe("only calls of the sender are read, wherever else its name stands", () 
     ["a decorator", "@callMarketplaceTool class Sender {}"],
     ["a call of another member beside it", "const label = names.send(callMarketplaceTool);"],
     ["a comment and a text", 'const label = "callMarketplaceTool(name)"; // callMarketplaceTool(name)'],
-    // red-first-pin: only calls of the sender are read, wherever else its name stands
   ])("%s", async (_, line, given) => {
     expect(await run({ files: { [HTTP]: `${http()}${line}\n` }, record: withExport(given) })).toMatchObject({ ok: true, findings: [] });
   });
@@ -503,7 +502,7 @@ describe("what the client package gives core", () => {
     ["a function imported as a type and given on", inIndex('import type { setPrice } from "./price";\nexport { setPrice };')],
     ["a function imported as a type among others and given on", inIndex('import { type setPrice as set } from "./price";\nexport { set as setPrice };')],
     ["a function that stays in its file", inHttp("function setPrice() {}")],
-    ["a file that no entry gives on", { [HTTP]: http("  price: setPrice,").replace("\n", '\nimport { setPrice } from "./price";\n'), ...price }],
+    ["a file that no entry gives on", { [HTTP]: `import { setPrice } from "./price";\n${http("  price: setPrice,")}`, ...price }],
   ])("%s passes", async (_, files) => {
     expect(await run({ files })).toMatchObject({ ok: true, findings: [] });
     // So it is not: the same file with a function that is given on.

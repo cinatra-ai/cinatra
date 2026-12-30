@@ -95,8 +95,7 @@ the names.
 And it reads what the client package gives core:
 
 6. The names that core can import at run time from the package. For each entry in the
-   `exports` of `packages/marketplace-mcp-client/package.json`, TypeScript answers which names
-   its file exports, also through `export … from` and `export * from` of other files of the
+   `exports` of its `package.json`, TypeScript answers which names its file exports, also through `export … from` and `export * from` of other files of the
    package. A function, a constant, a class, an enum, a default and a namespace count. An
    interface, a type and a name imported or exported with `type`, also by `export type * from`,
    do not. A name that comes from another
