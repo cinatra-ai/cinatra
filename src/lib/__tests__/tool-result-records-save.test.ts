@@ -212,6 +212,42 @@ describe("the records of a tool's result, saved", () => {
     expect(later).not.toHaveBeenCalled();
   });
 
+  it("does not see a change of what the registered functions read, made during the lookups", async () => {
+    const keyed = {
+      type: TYPE,
+      fields: { key: "key" },
+      identityKey(data: Record<string, string>) {
+        return data[this.fields.key] ?? null;
+      },
+      schema: {
+        required: "note",
+        safeParse(data: Record<string, unknown>) {
+          return { success: typeof data[this.required] === "string", data };
+        },
+      },
+    };
+    objectTypeRegistry.register(keyed as never, "@example/records");
+    await call("user-1");
+    note = "second";
+    duringLookup = () => {
+      keyed.fields.key = "note";
+      keyed.schema.required = "absent";
+    };
+    await call("user-1");
+    expect(rows()).toEqual([["user", "user-1", "private", "second"]]);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the parent a record has, which a tool's result does not name", async () => {
+    await call("user-1");
+    const [stored] = [...store.values()];
+    Object.assign(stored!, { parentId: "parent-1", parentType: "@example/record:list" });
+    note = "second";
+    await call("user-1");
+    expect(rows()).toEqual([["user", "user-1", "private", "second"]]);
+    expect([...store.values()].map((row) => [row.parentId, row.parentType])).toEqual([["parent-1", "@example/record:list"]]);
+  });
+
   it.each([true, false])("stores no record that the type's schema does not accept (dedicated claim: %s)", async (claimed) => {
     dedicated = claimed;
     note = undefined as never;

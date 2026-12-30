@@ -2794,8 +2794,11 @@ export function createObjectsPrimitiveHandlers() {
         upsertInput: {
           id: objectId,
           type: persistedType,
-          parentId: input.parentId ?? null,
-          parentType: null,
+          // An exact save that names no parent keeps the relation the record has. The write
+          // replaces both fields, and the guard below pins the row they were read from.
+          ...(input.exactType && input.parentId === undefined
+            ? { parentId: existingRow?.parentId ?? null, parentType: existingRow?.parentType ?? null }
+            : { parentId: input.parentId ?? null, parentType: null }),
           data: dataForWrite,
           createdBy: actorExt.userId,
           orgId,

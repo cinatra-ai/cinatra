@@ -75,6 +75,26 @@ export class ObjectTypeDefinitionConflictError extends Error {
  * (process-global, replace-by-id, unscoped — what a cache may be and an
  * ownership authority must not).
  */
+/**
+ * A frozen copy of `value` with its plain objects and arrays copied all the way down.
+ * Functions and instances of classes (a schema library's schema) are taken as they are.
+ * The first object keeps its prototype, so that its own methods can be bound to the copy.
+ */
+function frozenCopy<T>(value: T, seen = new Map<object, unknown>(), top = true): T {
+  if (typeof value !== "object" || value === null) return value;
+  const proto = Object.getPrototypeOf(value) as object | null;
+  if (!top && !Array.isArray(value) && proto !== Object.prototype && proto !== null) return value;
+  const known = seen.get(value);
+  if (known) return known as T;
+  const copy = (Array.isArray(value) ? [] : Object.create(proto)) as Record<PropertyKey, unknown>;
+  seen.set(value, copy);
+  for (const key of Reflect.ownKeys(value)) {
+    if (Array.isArray(value) && key === "length") continue;
+    copy[key as string] = frozenCopy((value as Record<PropertyKey, unknown>)[key as string], seen, false);
+  }
+  return Object.freeze(copy) as T;
+}
+
 /** What a save uses of a registered type, as it stood at one moment. */
 export type HeldObjectType = Readonly<{
   definition: Readonly<Pick<ObjectTypeDefinition<unknown>, "type" | "schema" | "identityKey" | "identityKeyIsExact">>;
@@ -284,19 +304,21 @@ class ObjectTypeRegistryImpl {
 
   /**
    * A frozen copy of what a save uses of the type, or null when it is not registered.
-   * A later change of the registered object does not reach the copy.
+   * Its functions are bound to a frozen copy of the registered object, so that a later
+   * change of the object, or of what they read on it, does not reach them.
    */
   hold(typeId: string): HeldObjectType | null {
     const def = this.entries.get(typeId);
     const registration = this.registrationOf(typeId);
     if (!def || registration === null) return null;
-    const { schema } = def;
+    const copy = frozenCopy(def);
+    const { schema } = copy;
     return Object.freeze({
       definition: Object.freeze({
         type: def.type,
         schema: schema && (Object.freeze({ safeParse: schema.safeParse.bind(schema) }) as typeof schema),
-        identityKey: def.identityKey?.bind(def),
-        identityKeyIsExact: def.identityKeyIsExact,
+        identityKey: copy.identityKey?.bind(copy),
+        identityKeyIsExact: copy.identityKeyIsExact,
       }),
       definer: this.definerOf(typeId),
       registration,
