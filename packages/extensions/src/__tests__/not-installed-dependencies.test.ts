@@ -164,7 +164,7 @@ describe("the answer of extensions_install", () => {
     expect(await call()).toEqual({ success: true, packageName: ROOT, packageVersion: "1.2.0", dependenciesNotRead: expect.stringContaining(ROOT) });
   });
 
-  // red-first-pin: the answer to an install that did not happen stays as it was
+  // red-first-pin: names nothing after an install that did not happen
   it("names nothing after an install that did not happen", async () => {
     registry.install.mockRejectedValue(Object.assign(new Error("requires a host rebuild"), { code: "REQUIRES_REBUILD" }));
     const answer = await call();
