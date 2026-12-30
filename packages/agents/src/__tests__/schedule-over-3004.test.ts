@@ -324,6 +324,8 @@ describe("deleteRunTriggerForActor on a schedule that is over", () => {
     expect(await deleteRunTriggerForActor(owner, { runId: RUN_ID })).toEqual({ ok: true });
     expect(store.transitionRunStatus).toHaveBeenCalledWith(RUN_ID, "armed", "stopped", undefined, expect.anything());
     expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(RUN_ID);
+    // The run is stopped before the row goes, so that no start can slip in between.
+    expect(store.transitionRunStatus.mock.invocationCallOrder[0]).toBeLessThan(triggerStore.deleteRunTriggerByRunId.mock.invocationCallOrder[0]!);
   });
 
   it("still removes a live recurring schedule that has fired but was never cancelled", async () => {

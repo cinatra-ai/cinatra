@@ -432,6 +432,31 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     expect(await useInRun(connection.connectionId, call)).toEqual(READ);
   });
 
+  it("a run waiting for its time that its person starts now uses a connection, asked through the port", async () => {
+    const connection = await connect("owner");
+    // The agent of the run, open to the organization: a start asks for it.
+    await db.query(`UPDATE "${SCHEMA}".agent_templates SET org_id = $1, owner_level = 'organization', owner_id = $1 WHERE id = 'made-up-template'`, [OWN]);
+    const call = await runCall(OWNER, { status: "armed", trigger: "scheduled" });
+    const { setRunTriggerForActor } = await import("@cinatra-ai/agents/trigger-service");
+    expect(await setRunTriggerForActor({ userId: OWNER, source: "ui" }, { runId: call.runId!, triggerType: "immediate" })).toMatchObject({ ok: true });
+    const { rows } = await db.query(`SELECT status FROM "${SCHEMA}".agent_runs WHERE id = $1`, [call.runId]);
+    expect(rows).toEqual([{ status: "queued" }]);
+    // As the worker takes it up.
+    await db.query(`UPDATE "${SCHEMA}".agent_runs SET status = 'running' WHERE id = $1`, [call.runId]);
+
+    const { providersForCaller } = await import("@/lib/extension-capabilities-registry");
+    const [provider] = providersForCaller(
+      "@cinatra-ai/host:instance-connection-gate",
+      [{ impl: { withConnectionForCurrentCall } }],
+      PACKAGE,
+    );
+    const port = provider!.impl as { withConnectionForCurrentCall: (input: unknown, read: () => Promise<string>) => Promise<string> };
+    const got = mcpRequestContextStorage.run(call, () =>
+      port.withConnectionForCurrentCall({ connectorKey: KEY, connectionId: connection.connectionId, source: "asking-connector" }, async () => "made-up-value"),
+    );
+    await expect(got).resolves.toBe("made-up-value");
+  });
+
   it("records the refusal of each run, also for the same connection and reason", async () => {
     const connection = await connect("owner");
     const first = await runCall(OWNER, { humanPresent: null });

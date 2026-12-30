@@ -1300,8 +1300,9 @@ async function removeUnnamedJob(runId: string, job: Parameters<typeof cancelTrig
  *     has FIRED, on a run that has reached a terminal status.
  *
  * BOTH HALVES OF THE SECOND CLAUSE ARE NEEDED. The fired stamp alone would also
- * refuse the ordinary tidy-up of a run dispatched a moment ago and still going —
- * **Run right after setup** stamps `releasedAt` the instant it arms. The
+ * refuse the tidy-up of an immediate start that is still going — **Run right
+ * after setup** stamps `releasedAt` the instant it arms. (A one-off set for a
+ * time keeps its row while its run goes on: the remove function sees to that.) The
  * terminal status alone would refuse clearing a schedule that never fired at
  * all, which is not an ending, only a run that ended some other way.
  *
@@ -1352,8 +1353,8 @@ export async function deleteRunTriggerForActor(
       if (!trigger) return { deleted: null };
       // THE RUN'S STATUS IS READ AT THE SERIALIZATION POINT, not before it.
       // Half of `scheduleIsOver` is the RUN's own outcome, and the read above
-      // happened before this call queued for the claim: a released one-off that
-      // was still running then can have finished while this delete waited, and
+      // happened before this call queued for the claim: a released immediate start
+      // that was still running then can have finished while this delete waited, and
       // deciding on that stale status would remove the very ending this refusal
       // exists to keep. A run that has vanished under us keeps the status the
       // authorization was taken on.

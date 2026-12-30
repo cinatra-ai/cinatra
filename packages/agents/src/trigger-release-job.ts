@@ -798,6 +798,9 @@ async function checkPmStateBeforeFire(
   trigger: TriggerRecord,
   runId: string,
 ): Promise<"fire" | "skip"> {
+  // A one-off its time has let go is decided, and the project tool is no longer asked: its row
+  // says that nobody was there to start the run, and stays as it is while the run goes on.
+  if (trigger.triggerType !== "recurring" && trigger.releasedAt) return "fire";
   // THE REVISION THIS DECISION IS ABOUT. Captured before the remote PM read,
   // which is the asynchronous gap a concurrent save can land in: every local
   // mutation below is derived from THIS schedule, so applying one to a row that
