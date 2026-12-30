@@ -191,7 +191,7 @@ Each row is one test with the same number.
   counts and those beside it do not. When `Props` itself is not read, this holds for a member that `Props` writes
   itself as an interface or a class, not for one that comes from its base or through another type (`Partial<Props>["row"]`).
   Of a method the parameters and the result count together. An element (`Rows[number]`, `Rows[0]`) and what a
-  `Record` holds count as a whole, with all that the list or the `Record` is written with. With another key (`Props[keyof Props]`), with `infer`, and as an argument of a generic
+  `Record` holds (`Rows[string]`) count as a whole, with all that the list or the `Record` is written with. With another key (`Props[keyof Props]`), with an index signature that core writes itself, with `infer`, and as an argument of a generic
   type of core that takes members out with a key or `infer`, each member counts. What a type parameter can be
   (`X extends React.ElementType`) counts where the type is put together from `X` or hands it on to another type,
   not where a member holds one. When this was built, 487 of the 6777

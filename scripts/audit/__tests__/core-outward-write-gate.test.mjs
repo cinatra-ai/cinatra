@@ -975,6 +975,7 @@ it("36 each written form of such a type is read", () => {
     "interface Props extends React.ComponentProps<typeof dated> { row: Due & { title: string } } export type T = Props['row'];",
     "type Made = ReturnType<typeof get>; interface Props extends Made { rows: (Due & { title: string })[] } export type T = Props['rows'][number];",
     "type Props = Record<string, Due & { title: string; icon: React.ReactNode }>; export type T = Props['row'];",
+    "type Props = { rows: Record<string, Due & { title: string; icon: React.ReactNode }> }; export type T = Props['rows'][string];",
     // One that holds itself.
     "interface Notes { note: { title: string; dueDate: string; up: Notes['note'] | null } } export type T = Notes[keyof Notes];",
     // An element is taken as a whole.
@@ -1097,6 +1098,8 @@ it("38 a type that takes in a part from an outside package is not read (a stated
     "interface Props<X> { rows: X[]; more: string } export type T = Props<Dated>['rows'][number] & { title: string };",
     "interface Props { [name: string]: Dated } export type T = Props['row'] & { title: string };",
     "interface Props { [name: string]: Dated } export type T = Props[number] & { title: string };",
+    "interface Props { [name: string]: Dated } export type T = Props[string] & { title: string };",
+    "type Props = Record<string, Dated>; export type T = Props[string] & { title: string };",
     "type Props = { 0: Dated }; export type T = Props[0] & { title: string };",
     "interface Saves { save(task: Dated): void } export type T = Parameters<Saves['save']>[0] & { title: string };",
     "export type T = (Due extends object ? Dated : never) & { title: string };",

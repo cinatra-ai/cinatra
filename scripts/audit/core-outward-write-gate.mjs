@@ -498,8 +498,9 @@ export function scan(repoRoot = REPO_ROOT) {
       const keys = namesOfKey(node.indexType);
       if (keys) return keys.some((key) => memberUnread(node.objectType, key, seen, open));
       // An element of a list is taken as a whole.
-      const isElement = waysOf(checker.getTypeFromTypeNode(node.indexType)).every((t) => t.flags & ts.TypeFlags.NumberLike)
-        && givesWhole(checker.getTypeFromTypeNode(node.objectType), ts.IndexKind.Number);
+      const key = checker.getTypeFromTypeNode(node.indexType);
+      const kind = waysOf(key).every((t) => t.flags & ts.TypeFlags.NumberLike) ? ts.IndexKind.Number : ts.IndexKind.String;
+      const isElement = (kind === ts.IndexKind.Number || key.flags & ts.TypeFlags.String) && givesWhole(checker.getTypeFromTypeNode(node.objectType), kind);
       return hasUnread(node.objectType, seen, open || !isElement) || hasUnread(node.indexType, seen);
     }
     if (ts.isConditionalTypeNode(node)) {
