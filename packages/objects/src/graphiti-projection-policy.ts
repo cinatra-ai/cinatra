@@ -25,6 +25,14 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
 export const REBUILD_JOURNAL_PHASES = ["clearing", "replaying", "verifying", "done"] as const;
 export type RebuildJournalPhase = (typeof REBUILD_JOURNAL_PHASES)[number];
 
+/**
+ * What the name of every entry of a row ends with. The host writes it, also for an
+ * adapter's entry, so a removal recognises the row whatever the entry holds.
+ */
+export function entryTag(objectId: string): string {
+  return ` [oid:${objectId}]`;
+}
+
 /** Org-group derivation — the projector's group naming, shared. */
 export function deriveProjectionGroupId(orgId: string | null): string {
   return orgId ? `cinatra-org-${orgId}` : "cinatra-default";

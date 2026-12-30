@@ -14,6 +14,7 @@ import { GENERIC_ARTIFACT_OBJECT_TYPE } from "./effective-identity";
 import {
   deriveProjectionGroupId,
   deriveScopeLane,
+  entryTag,
   readProjectionEpochs,
 } from "./graphiti-projection-policy";
 // Claimed-row projection (#1427 AC-3) now resolves the disposition through the
@@ -65,7 +66,6 @@ type CanonicalRow = {
   version: number;
   run_id: string | null;
   agent_id: string | null;
-  graphiti_episode_uuid: string | null;
   // Last version already projected to Graphiti (null = never projected).
   // Feeds the equal-version dedup guard so a re-enqueued outbox item for an
   // already-projected version never appends a duplicate episode.
@@ -428,7 +428,7 @@ function readCanonicalRow(
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT id, type, data, org_id, version, run_id, agent_id, graphiti_episode_uuid, graphiti_projected_version, source, created_at, owner_level, owner_id, visibility, project_id, projected_group_id, deleted_at,
+        text: `SELECT id, type, data, org_id, version, run_id, agent_id, graphiti_projected_version, source, created_at, owner_level, owner_id, visibility, project_id, projected_group_id, deleted_at,
                     graphiti_projected_at > now() - interval '${ENTRY_WAIT}' AS recently_projected
              FROM "${schema}"."objects"
              WHERE id = $1 AND (org_id = $2 OR $2 IS NULL)${options?.deletedToo ? "" : " AND deleted_at IS NULL"}
@@ -535,6 +535,8 @@ function markProjected(input: {
   objectId: string;
   episodeUuid: string;
   projectedVersion: number;
+  /** The version of the row that was read. */
+  rowVersion: number;
   // The lane this projection landed in — persisted so a later scope change can
   // read the OLD lane and delete its episode (#1379 lane-move). Passed for
   // every path (memory rows carry the nested lane; non-memory/adapter rows
@@ -572,7 +574,7 @@ function markProjected(input: {
                  graphiti_anchor_node_uuid = ${
                    input.laneChanged ? "$5" : "COALESCE($5, graphiti_anchor_node_uuid)"
                  }
-             WHERE id = $3
+             WHERE id = $3 AND version = $7
                AND (graphiti_projected_version IS NULL OR graphiti_projected_version < $2)`,
         values: [
           input.episodeUuid,
@@ -581,17 +583,21 @@ function markProjected(input: {
           input.projectedGroupId,
           input.anchorNodeUuid,
           input.anchorError,
+          input.rowVersion,
         ],
       },
     ],
   });
-  // 0 rows affected ⇒ a newer version already won; benign.
+  // 0 rows affected ⇒ the row has changed since it was read, or its version is
+  // projected already. The newer job finds this entry through the recorded lane.
 }
 
 /**
  * Record the lane a row is about to be handed over to, before the graph is asked:
- * the graph can take an entry over and its answer can still be lost. Until
- * `markProjected` stores an episode uuid, the hand-over counts as not confirmed.
+ * the graph can take an entry over and its answer can still be lost.
+ *
+ * Answers false, and records nothing, when the row has changed since it was read or
+ * its version is projected already: another job owns the bookkeeping then.
  *
  * `null`: the row left projection, after its entries were removed from its prior
  * lane (#1379 memory, #1436 artifact). A re-enqueue then has nothing to remove.
@@ -599,9 +605,9 @@ function markProjected(input: {
  * graphiti_projected_version is left untouched: a later scope change bumps the
  * version and re-projects fresh.
  */
-function recordLane(row: CanonicalRow, lane: string | null): void {
+function recordLane(row: CanonicalRow, lane: string | null): boolean {
   const schema = postgresSchema.replaceAll('"', '""');
-  runPostgresQueriesSync({
+  const [result] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
@@ -616,14 +622,16 @@ function recordLane(row: CanonicalRow, lane: string | null): void {
                  -- it, but it now resolves to nothing here, and every candidate is
                  -- re-fetched and authz-filtered in Postgres either way.
                  graphiti_anchor_node_uuid = ${lane && lane === row.projected_group_id ? "graphiti_anchor_node_uuid" : "NULL"},
-                 projected_group_id = ${lane ? "$2" : "NULL"},
+                 projected_group_id = ${lane ? "$3" : "NULL"},
                  graphiti_projected_at = now(),
                  graphiti_projection_error = NULL
-             WHERE id = $1`,
-        values: lane ? [row.id, lane] : [row.id],
+             WHERE id = $1 AND version = $2
+               AND (graphiti_projected_version IS NULL OR graphiti_projected_version < version)`,
+        values: lane ? [row.id, row.version, lane] : [row.id, row.version],
       },
     ],
   });
+  return result?.rowCount !== 0;
 }
 
 /** The graph took an entry over and has not written it yet. The job waits and has not failed. */
@@ -632,45 +640,46 @@ class EntryNotWrittenYetError extends Error {}
 /** The largest number of entries of one lane that is asked for. */
 const LANE_ENTRY_LIMIT = 100_000;
 
-/** The row and the version that an entry was made from, as `projectObjectToGraphiti` wrote them. */
-function originOf(content: string): { objectId?: unknown; version?: unknown } {
-  try {
-    const body: unknown = JSON.parse(content);
-    return (body as { _cinatra?: { objectId?: unknown; version?: unknown } } | null)?._cinatra ?? {};
-  } catch {
-    return {}; // An entry that is not ours.
-  }
-}
-
 /**
  * Remove every entry of a row from the lane it was projected into.
  *
  * The graph gives an entry its id when it writes it. It takes no id for a new
  * entry, and `add_memory` answers before the entry is written, so no id can be
  * stored at the write. The entries of the lane are read instead, and the row is
- * recognised by the object id inside the entry's own content.
+ * recognised by the tag that the host puts at the end of each entry's name.
  *
  * Throws when an entry could not be removed, so that the job is tried again. An
  * entry that is not there needs no removal.
  */
 async function removeEntries(row: CanonicalRow, lane: string): Promise<void> {
   const { episodes } = await getEpisodes({ group_ids: [lane], max_episodes: LANE_ENTRY_LIMIT });
-  let newest = -1;
   for (const episode of episodes) {
-    const { objectId, version } = originOf(episode.content);
-    if (objectId !== row.id) continue;
-    await deleteEpisode({ uuid: episode.uuid });
-    if (typeof version === "number") newest = Math.max(newest, version);
+    if (episode.name.endsWith(entryTag(row.id))) await deleteEpisode({ uuid: episode.uuid });
   }
   if (episodes.length >= LANE_ENTRY_LIMIT) {
     throw new Error(`the lane holds ${LANE_ENTRY_LIMIT} entries or more; not all of them were read`);
   }
-  // The last entry can still be in the graph's queue. Without a working provider key
-  // the graph drops an entry and says so nowhere, so the wait has an end.
-  const confirmed = row.graphiti_episode_uuid !== null;
-  if (row.recently_projected && !(confirmed && newest >= (row.graphiti_projected_version ?? 0))) {
-    throw new EntryNotWrittenYetError("the graph may not have written the last entry of the row yet");
+  // Entries can still be in the graph's queue, also a second one of a version that was
+  // handed over again after a lost answer. The graph does not tell what its queue holds,
+  // so a removal is complete only when the wait after the last hand-over is over.
+  if (row.recently_projected) {
+    throw new EntryNotWrittenYetError("the graph may not have written every entry of the row yet");
   }
+}
+
+/** Bring a row into a lane before its hand-over. Answers false when another job owns the row by now. */
+async function enterLane(row: CanonicalRow, lane: string): Promise<boolean> {
+  const priorLane = row.projected_group_id;
+  if (priorLane && priorLane !== lane) {
+    await removeEntries(row, priorLane);
+    console.log(
+      `[graphiti-projector] lane-move for ${row.id} (${row.type}): removed from its prior lane ` +
+        `(${priorLane} -> ${lane})`,
+    );
+  }
+  if (recordLane(row, lane)) return true;
+  console.log(`[graphiti-projector] skipping ${row.id}: another job has projected or changed it since`);
+  return false;
 }
 
 /**
@@ -691,7 +700,7 @@ async function retractPriorLaneEpisode(row: CanonicalRow, reason: string): Promi
   );
 }
 
-function markDeleted(objectId: string): void {
+function markDeleted(row: CanonicalRow): void {
   const schema = postgresSchema.replaceAll('"', '""');
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
@@ -704,8 +713,8 @@ function markDeleted(objectId: string): void {
                  projected_group_id = NULL,
                  graphiti_projected_at = now(),
                  graphiti_projection_error = NULL
-             WHERE id = $1`,
-        values: [objectId],
+             WHERE id = $1 AND version = $2`,
+        values: [row.id, row.version],
       },
     ],
   });
@@ -819,6 +828,9 @@ export async function projectObjectToGraphiti(input: {
     // Adapters are configless for now (no adapter ships a config row).
     // Pass an empty config; future per-row
     // configs can plug in via `readActiveObjectSyncAdapterConfigs` here.
+    // Adapter-owned types are never memory-scoped and project to the ambient org lane.
+    const adapterLane = deriveProjectionGroupId(input.orgId ?? row.org_id);
+    if (!(await enterLane(row, adapterLane))) return { episodeUuid: null, skipped: true };
     const result = await adapter.export(storedObject, {} as never);
     if (!result.ok) {
       // Adapter export failed — let processProjectionOutbox surface this as
@@ -834,9 +846,8 @@ export async function projectObjectToGraphiti(input: {
       objectId: row.id,
       episodeUuid: adapterEpisodeUuid,
       projectedVersion: input.objectVersion,
-      // Adapter-owned types are never memory-scoped and
-      // project to the ambient org lane.
-      projectedGroupId: deriveProjectionGroupId(input.orgId ?? row.org_id),
+      rowVersion: row.version,
+      projectedGroupId: adapterLane,
       // Adapter-owned rows are projected by the adapter's own
       // episode, not by the body this file builds, so there is no anchor to seed
       // here. `laneChanged: false` keeps COALESCE, so any prior anchor stays.
@@ -918,14 +929,8 @@ export async function projectObjectToGraphiti(input: {
   // lane) — remove its entries from the prior lane before projecting into the new
   // one. Applies to BOTH branches so a lane-eligibility EXIT never strands a nested
   // episode. A first-ever projection (priorLane null) and a same-lane re-projection
-  // (priorLane === groupId) remove nothing.
-  if (priorLane && priorLane !== groupId) {
-    await removeEntries(row, priorLane);
-    console.log(
-      `[graphiti-projector] lane-move for ${row.id} (${row.type}): removed from its prior lane ` +
-        `(${priorLane} -> ${groupId})`,
-    );
-  }
+  // (priorLane === groupId) remove nothing. `enterLane` does it, right before the hand-over.
+
   // EPISODE-UUID-EMPTY: knowledge-graph-mcp 1.0.x add_memory returns only a
   // message string — no uuid in any known response path. We compute a stable
   // deterministic UUID locally for Postgres bookkeeping. The graph does not know
@@ -986,9 +991,9 @@ export async function projectObjectToGraphiti(input: {
     row.type,
   );
 
-  recordLane(row, groupId);
+  if (!(await enterLane(row, groupId))) return { episodeUuid: null, skipped: true };
   await addEpisode({
-    name: `${entityName} [oid:${row.id}]`,
+    name: `${entityName}${entryTag(row.id)}`,
     episode_body: episodeBody,
     source: "json",
     source_description: `objects projection (run ${row.run_id ?? "n/a"})`,
@@ -1007,6 +1012,7 @@ export async function projectObjectToGraphiti(input: {
     objectId: row.id,
     episodeUuid,
     projectedVersion: input.objectVersion,
+    rowVersion: row.version,
     // Persist the lane just projected into so a later scope change can locate
     // and delete THIS episode (#1379 lane-move bookkeeping).
     projectedGroupId: groupId,
@@ -1043,7 +1049,7 @@ export async function deleteCurrentEpisodeFromGraphiti(input: {
   // Purged for good, or restored since: then its newer projection owns the entries.
   if (!row || !row.deleted_at) return;
   if (row.projected_group_id) await removeEntries(row, row.projected_group_id);
-  markDeleted(row.id);
+  markDeleted(row);
 }
 
 /**
@@ -1188,8 +1194,8 @@ export async function processProjectionOutbox(options?: {
             text: `UPDATE "${schema}"."objects"
                  SET graphiti_sync_status = 'failed',
                      graphiti_projection_error = $1
-                 WHERE id = $2`,
-            values: [message.slice(0, 1000), row.object_id],
+                 WHERE id = $2 AND version = $3`,
+            values: [message.slice(0, 1000), row.object_id, row.object_version],
           },
         ],
       });

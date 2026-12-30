@@ -43,7 +43,7 @@ Graphiti assigns its own UUIDs — we cannot supply them for new episodes. Our s
 
 **`objects_update`** merges and persists to Postgres, then enqueues a Graphiti projection via the outbox. The projector **appends a new episode** rather than deleting the old one — preserving Graphiti's temporal trail. Never delete-then-recreate on update.
 
-**`objects_delete`** soft-deletes (`deleted_at`) in Postgres and enqueues a `'delete'` outbox row. The projector then removes every episode of the row (`removeEntries`): it lists the episodes of the row's lane, matches `_cinatra.objectId`, and calls `deleteEpisode` with the UUID that the graph gave. A change of scope that moves the row to another lane does the same in the old lane. A removal that fails is tried again; one that the graph has not written yet is waited for.
+**`objects_delete`** soft-deletes (`deleted_at`) in Postgres and enqueues a `'delete'` outbox row. The projector then removes every episode of the row (`removeEntries`): it lists the episodes of the row's lane, matches the tag that the host puts at the end of every entry's name (`entryTag`, for an adapter's entry too), and calls `deleteEpisode` with the UUID that the graph gave. A change of scope that moves the row to another lane does the same in the old lane. A removal that fails is tried again; it is complete only ten minutes after the last hand-over, because the graph writes an entry later than it takes it over and does not tell what its queue holds.
 
 ## Atomic outbox CTE pattern
 

@@ -35,9 +35,9 @@ vi.mock("../graphiti-client", () => ({
   getEpisodes: vi.fn(async ({ group_ids }: { group_ids: string[] }) => ({
     episodes: ["obj-mem-1"].map((objectId) => ({
       uuid: `graph-id-of-${objectId}-in-${group_ids[0]}`,
-      name: "",
+      name: `Any name [oid:${objectId}]`,
       group_id: group_ids[0],
-      content: JSON.stringify({ _cinatra: { objectId, version: 1 } }),
+      content: "{}",
     })),
   })),
   identityHashToUuid: (h: string, g: string) => `${h}@${g}`,

@@ -106,14 +106,14 @@ async function expectProjectionFailure(message: string) {
   const writes = runPg.mock.calls.slice(3).flatMap(([input]) => input.queries);
   expect(writes).toEqual([
     // The lane, recorded before the hand-over.
-    expect.objectContaining({ values: ["obj-1", "cinatra-org-org-1"] }),
+    expect.objectContaining({ values: ["obj-1", 1, "cinatra-org-org-1"] }),
     expect.objectContaining({
       text: expect.stringMatching(/UPDATE "cinatra"\."graphiti_projection_outbox"[\s\S]*last_error = \$1/),
       values: [message, "ob-1"],
     }),
     expect.objectContaining({
       text: expect.stringMatching(/UPDATE "cinatra"\."objects"[\s\S]*graphiti_projection_error = \$1/),
-      values: [message, "obj-1"],
+      values: [message, "obj-1", 1],
     }),
   ]);
   expect(inspectCalls()).not.toMatch(/unshowable/i);
@@ -183,8 +183,7 @@ it.each(
   toolFailures.flatMap((failure) => ["get_episodes", "delete_episode"].map((tool) => ({ ...failure, tool }))),
 )("keeps $kind reply text of $tool out of a failed delete", async ({ answer, expected, tool }) => {
   const listed = { episodes: [{
-    uuid: "graph-id", name: "", group_id: "lane",
-    content: JSON.stringify({ _cinatra: { objectId: "obj-1", version: 1 } }),
+    uuid: "graph-id", name: "Any name [oid:obj-1]", group_id: "lane", content: "{}",
   }] };
   const peer = await serve((id) =>
     peer.tools.at(-1) === tool
@@ -198,7 +197,7 @@ it.each(
     const writes = runPg.mock.calls.slice(3).flatMap(([input]) => input.queries);
     expect(writes.map((write) => write.values)).toEqual([
       [`Graphiti ${tool}: ${expected}`, "ob-1"],
-      [`Graphiti ${tool}: ${expected}`, "obj-1"],
+      [`Graphiti ${tool}: ${expected}`, "obj-1", 1],
     ]);
     expect(inspectCalls()).not.toMatch(/unshowable/i);
   } finally {
