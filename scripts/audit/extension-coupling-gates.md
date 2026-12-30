@@ -540,15 +540,19 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      core's chat. A package with `cinatra.llmProvider`, `cinatra.widgetStream` or an
      `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
      and `objects`, declares no `cinatra.views` and no renderer component, and
-     makes no call `x.registerProvider("chat-user-context", ...)` with the id
-     written whole. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
+     makes no call `x.registerProvider("chat-user-context", ...)`, with the id
+     written whole, as a `const` of the file whose value is the text written whole, or as
+     the SDK's constant imported by name. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
      in CI and at the installation; no pinned package breaks it.
    - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
      installation refuses in `cinatra/oas.json` of a package of kind `agent`,
      as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
      text and the parsed document; `flow.catch-node-or-reserved-name`
-     (OAS-RUNTIME-018) reads every component. The install roads call the same
-     functions (`packages/extensions/check/src/agent-flow.mjs`) and refuse.
+     (OAS-RUNTIME-018) reads every component; `flow.visible-input-not-asked`
+     (visible_input_setup_omission) reads the inputs and the start step of the
+     root flow. The install roads call the same functions
+     (`packages/extensions/check/src/agent-flow.mjs` and
+     `agent-flow-inputs.mjs`) and refuse.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1676,7 +1680,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
-| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind) | `manifest.file-name-case` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, or from `src/components/ui/` of an agent, a skill or a workflow, no file standing in the exact folder | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -1685,6 +1689,11 @@ own repository runs them on itself. What each rule reads is written beside it.
 | a HITL step a skill, a workflow or a connector declares | `roles.hitl-declaration-outside-agent` |
 | a copy of a design primitive under `src/components/ui/` in an agent, a skill or a workflow | `roles.primitive-copy-in-agent-skill-or-workflow` |
 | a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
+
+A package, or an entry of `cinatra.dependencies`, that names the retired kind
+`workflow` is a warning and refuses nothing (`manifest.kind-retired`,
+`manifest.dependency-kind-retired`, cinatra#7017); the role rules still judge
+such a package, and a row stored earlier is read as before.
 
 **What stands today** is recorded per finding, with the issue that removes it,
 in `scripts/audit/extension-conformance-known-findings.json`. A finding the list
@@ -2716,7 +2725,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 | `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
-| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, or a name moved from `leaving` to `stays` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
+| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, a name moved from `leaving` to `stays`, or a new use under `uses` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
 
 The rules the helper holds for every gate:
 

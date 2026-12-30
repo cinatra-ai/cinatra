@@ -170,6 +170,51 @@ describe("the claim of an answer", () => {
     });
   });
 
+  describe("which waits as a reader of the answer to the same message", () => {
+    /** What the database did, in its order: it counted this reader, or it forgot it. */
+    let did: string[];
+    /** The replies to a claim, one for each look. The last one is the reply to every later look. */
+    const database = (looks: Array<() => unknown>, countsAfter = 0) =>
+      runPostgresQueriesAsync.mockImplementation(async ({ queries }: { queries: Array<{ text: string; values: unknown[] }> }) => {
+        const [{ text, values }] = queries as [{ text: string; values: unknown[] }];
+        if (queries.length === 3) return (looks.length > 1 ? looks.shift()! : looks[0]!)();
+        if (text.startsWith("DELETE")) return [none];
+        await new Promise((resolve) => { setTimeout(resolve, text.includes("read_by - ") ? 0 : countsAfter); });
+        did.push(`${text.includes("read_by - ") ? "forgets" : "counts"} ${values.includes(reader()) ? "it" : "somebody else"} at ${values[0]}`);
+        return [{ rows: [{ lease: "10:00:20", alive: true }], rowCount: 1 }];
+      });
+    /** The name of the reader: the run that the claim would start. */
+    const reader = () => runPostgresQueriesAsync.mock.calls[0]![0].queries[1].values[2];
+    const same = (lease: string) => () => held("r-1", lease, { same_message: true });
+    const silent = () => new Promise(() => {});
+    beforeEach(() => { did = []; });
+
+    it.each<[string, Array<() => unknown>, { counts?: number; leaves?: number }, unknown]>([
+      ["its page goes away while it waits", [same("10:00:20")], { leaves: 1_000 }, "AbortError"],
+      ["its page goes away before the database counted it", [same("10:00:20")], { counts: 5_000, leaves: 1_000 }, "AbortError"],
+      ["the database counts it only after the claim has failed", [same("10:00:20")], { counts: 40_000 }, "Error"],
+      ["the database says nothing to its next look", [same("10:00:20"), silent], {}, "Error"],
+      ["the conversation is not the checked one any more", [same("10:00:20"), () => [none, none, none]], {}, { kind: "gone" }],
+      ["the answer was lost, and the message gets a new one", [same("10:00:20"), () => inserted], {},
+        { kind: "started", runId: expect.any(String), turnId: expect.any(String) }],
+    ])("is no reader any more when %s", async (_when, looks, { counts, leaves }, result) => {
+      database(looks, counts);
+      const page = new AbortController();
+      if (leaves) setTimeout(() => page.abort(), leaves);
+      const asked = claim(page.signal).catch((err: Error) => err.name);
+      expect(await after(31_000, asked as never)).toEqual(result);
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(did).toEqual(["counts it at r-1", "forgets it at r-1"]);
+    });
+
+    it("stays the reader of the answer that it joins", async () => {
+      database([same("10:00:20"), same("10:00:23")]);
+      expect(await after(300, claim())).toEqual({ kind: "joined", runId: "r-1", turnId: "turn-r-1", reader: reader() });
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(did).toEqual(["counts it at r-1"]);
+    });
+  });
+
   it("hands on a failure of the database", async () => {
     runPostgresQueriesAsync.mockRejectedValue(Object.assign(new Error("away"), { code: "57P01" }));
     await expect(claim()).rejects.toThrow("away");

@@ -204,7 +204,29 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
       yield { id: "10-0", event: { type: "RUN_FINISHED", threadId: "th1", runId: "r1" } };
     });
     const body = await (await GET(...req("r1", lastEventId))).text();
-    expect(body.match(/"type":"[A-Z_]+"/g)).toEqual(['"type":"TEXT_MESSAGE_CONTENT"', '"type":"RUN_ERROR"']);
+    // No frame has an id: a page that went on after it would never hear that something is missing.
+    expect(body.match(/^id: .*$|"type":"[A-Z_]+"/gm)).toEqual(['"type":"TEXT_MESSAGE_CONTENT"', '"type":"RUN_ERROR"']);
+  });
+
+  it("lets a page go on only from before a gap, also when its connection breaks behind it (cinatra#7964)", async () => {
+    // As the log does it: the entries 3 to 8 are gone, and a reader behind them sees no gap.
+    subscribeToAgUiEventsWithId.mockImplementation(async function* (_run: string, { fromId, onGap }: { fromId?: string; onGap?: () => void }) {
+      const from = Number.parseInt(fromId ?? "0", 10);
+      if (from < 1) yield { id: "1-0", event: { type: "RUN_STARTED", threadId: "th1", runId: "r1" } };
+      if (from < 2) yield { id: "2-0", event: { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "the beginning" } };
+      if (from < 9) onGap?.();
+      if (from < 9) yield { id: "9-0", event: { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "the end" } };
+      yield { id: "10-0", event: { type: "RUN_FINISHED", threadId: "th1", runId: "r1" } };
+    });
+    const read = async (lastEventId?: string) =>
+      (await (await GET(...req("r1", lastEventId))).text()).match(/^id: .*$|"type":"[A-Z_]+"/gm) ?? [];
+    const first = await read();
+    expect(first).toEqual([
+      "id: 1-0", '"type":"RUN_STARTED"', "id: 2-0", '"type":"TEXT_MESSAGE_CONTENT"', '"type":"TEXT_MESSAGE_CONTENT"', '"type":"RUN_ERROR"',
+    ]);
+    // Its connection broke before the last frame came.
+    const last = first.slice(0, -1).filter((line) => line.startsWith("id: ")).at(-1)!.slice(4);
+    expect(await read(last)).toEqual(['"type":"TEXT_MESSAGE_CONTENT"', '"type":"RUN_ERROR"']);
   });
 
   it("gives a page the rest after the last event that it has, with its good end (cinatra#7964)", async () => {
@@ -213,7 +235,7 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
       yield { id: "6-0", event: { type: "RUN_FINISHED", threadId: "th1", runId: "r1" } };
     });
     const body = await (await GET(...req("r1", "4-0"))).text();
-    expect(body.match(/"type":"[A-Z_]+"/g)).toEqual(['"type":"TEXT_MESSAGE_CONTENT"', '"type":"RUN_FINISHED"']);
+    expect(body.match(/^id: .*$|"type":"[A-Z_]+"/gm)).toEqual(["id: 5-0", '"type":"TEXT_MESSAGE_CONTENT"', "id: 6-0", '"type":"RUN_FINISHED"']);
   });
 
   it("says nothing about an end to a reader that went away (cinatra#7964)", async () => {

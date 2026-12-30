@@ -17,6 +17,10 @@ const LOG_REPLY_MS = 10_000;
  * A log keeps about its last thousand events. A page that comes late, or that reads more
  * slowly than the answer is written, can miss some. It gets what there is, and never the
  * word for a complete answer: its reading then ends without an end (`missingEnd`).
+ *
+ * An event behind such a gap has no `id`. A page goes on after the last id that it got, also
+ * when its connection breaks before it hears of the missing end. So it comes back to the
+ * place before the gap, and the gap is found again.
  */
 export async function* readAnswerLog(
   runId: string,
@@ -30,6 +34,6 @@ export async function* readAnswerLog(
     if (first && item.event.type !== "RUN_STARTED") whole = false;
     first = false;
     if (!whole && item.event.type === "RUN_FINISHED") return;
-    yield item;
+    yield whole ? item : { ...item, id: "" };
   }
 }

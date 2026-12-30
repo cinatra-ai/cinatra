@@ -217,6 +217,11 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // proof) in a shrink-only list; no import. The entry leaves with the vendored
   // package.
   "scripts/ci/required-only-packages-suite.list.json",
+  // The two records of the unused-code check (#7808) name each unused export by the
+  // path of its file, and the vendored package holds some. Paths in a data file, no
+  // import; the entries leave with the vendored package.
+  "scripts/audit/unused-code-ratchet.baseline.json",
+  "scripts/audit/unused-code-ratchet.test-only.baseline.json",
   // The check of the names this package holds, with its tests (cinatra#7998).
   "scripts/audit/marketplace-service-names-gate.mjs",
   "scripts/audit/__tests__/marketplace-service-names-gate.test.mjs",
