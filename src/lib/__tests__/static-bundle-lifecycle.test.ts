@@ -181,6 +181,34 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(result.refreshFailed).toEqual([]);
   });
 
+  it("dependencies that cannot be recorded leave the anchor on its old version", async () => {
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    recordExtensionDependencies.mockRejectedValueOnce(new Error("refused"));
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      { ...anchorRow("active"), source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.0.9") },
+    ]);
+    await runSeeder();
+    expect(sourceSwitchExtension).not.toHaveBeenCalled();
+  });
+
+  it("an adopted platform row gets the image's dependencies before it is named after the image", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("active")]);
+    await runSeeder();
+    expect(recordExtensionDependencies.mock.calls[0].slice(0, 2)).toEqual(["iext_platform", imageDependencies]);
+    expect(recordExtensionDependencies.mock.invocationCallOrder[0]).toBeLessThan(
+      sourceSwitchExtension.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("an adopted platform row whose dependencies cannot be recorded is not renamed", async () => {
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    recordExtensionDependencies.mockRejectedValueOnce(new Error("refused"));
+    readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("active")]);
+    const result = await runSeeder();
+    expect(sourceSwitchExtension).not.toHaveBeenCalled();
+    expect(result.refreshFailed).toEqual(["@cinatra-ai/bundled-connector"]);
+  });
+
   it("ARCHIVED anchor → its dependencies are never rewritten", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([anchorRow("archived")]);
     await runSeeder();

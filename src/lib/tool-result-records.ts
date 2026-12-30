@@ -2,8 +2,8 @@ import "server-only";
 
 // THE RECORDS A TOOL'S RESULT STATES. A registration may name an object type and
 // the field of its result that holds the record or records. After a call that
-// succeeded, the host stores them: under the caller's own rights, only where the
-// call has an organisation, and only for a type that an artifact package the
+// succeeded, the host stores them: under the actor the host reads for the call, only
+// where the call has an organisation, and only for a type that an artifact package the
 // registrant declares as a dependency owns. A save that fails or is refused is
 // reported and never fails the call.
 //
@@ -15,7 +15,6 @@ import {
   readInstalledExtensionsByPackageName,
 } from "@cinatra-ai/extensions/canonical-store";
 import { isStaticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import type { ExtensionToolRecordsDeclaration } from "@cinatra-ai/sdk-extensions";
 
 import {
@@ -23,7 +22,7 @@ import {
   resolveArtifactDependencyAdmission,
 } from "@/lib/artifacts/extension-artifact-admission";
 import { ensureArtifactTypesRegisteredWithStore } from "@/lib/artifacts/ensure-artifact-registry";
-import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
+import { resolveExtensionActorContext } from "@/lib/extension-host-actor";
 
 type Caller = {
   packageName: string;
@@ -34,22 +33,32 @@ type Caller = {
 
 /**
  * The install record of the code that registered the tool, and no other: the row the loader
- * named, or for code of the host image the package's image anchor. It has to be live and, where
- * the registration states a version, of that version.
+ * named, or for code of the host image the package's image anchor. It has to be live and of
+ * the version of that code: the registered one, or for image code the one the image holds.
  */
 async function registeringInstall(caller: Caller) {
-  const row = caller.installId
-    ? await readInstalledExtensionById(caller.installId)
-    : caller.imageCode
-      ? (await readInstalledExtensionsByPackageName(caller.packageName)).find(
-          (r) => r.organizationId === null && isStaticBundleAnchorSource(r.source),
-        )
+  if (caller.installId) {
+    const row = await readInstalledExtensionById(caller.installId);
+    return row?.packageName === caller.packageName && isLive(row) && row.version === caller.packageVersion
+      ? row
       : null;
-  if (!row || row.packageName !== caller.packageName) return null;
-  if (row.status !== "active" && row.status !== "locked") return null;
-  if (caller.packageVersion !== null && row.version !== caller.packageVersion) return null;
-  return row;
+  }
+  if (!caller.imageCode) return null;
+  const { STATIC_EXTENSION_RECORDS } = await import("@/lib/generated/extensions.server");
+  const version = STATIC_EXTENSION_RECORDS.find((r) => r.packageName === caller.packageName)?.version;
+  const rows = await readInstalledExtensionsByPackageName(caller.packageName);
+  return (
+    rows.find(
+      (row) =>
+        row.organizationId === null &&
+        isStaticBundleAnchorSource(row.source) &&
+        row.source.version === version &&
+        isLive(row),
+    ) ?? null
+  );
 }
+
+const isLive = (row: { status: string }) => row.status === "active" || row.status === "locked";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -62,11 +71,14 @@ export async function storeToolResultRecords(
   const report = (why: string) =>
     console.warn(`[tool-records] ${caller.packageName}: no record of "${declaration.typeId}" stored: ${why}`);
   try {
-    const frame = mcpRequestContextStorage.getStore();
-    if (!frame?.orgId || !isRecord(result)) return;
+    if (!isRecord(result)) return;
     const held = result[declaration.resultField];
     const records = (Array.isArray(held) ? held : [held]).filter(isRecord);
     if (records.length === 0) return;
+    // The actor the host reads for the call, the one the extension's own object port uses.
+    const actor = await resolveExtensionActorContext();
+    const orgId = actor?.organizationId;
+    if (!actor || !orgId) return;
 
     await ensureArtifactTypesRegisteredWithStore();
     const install = await registeringInstall(caller);
@@ -78,21 +90,12 @@ export async function storeToolResultRecords(
       packageName: caller.packageName,
       packageVersion: caller.packageVersion,
       cinatra: { dependencies: install.dependencies },
-      orgId: frame.orgId,
+      orgId,
     });
     if (!admitsArtifactType(admission, declaration.typeId)) {
       report(`${caller.packageName} declares no artifact dependency that owns this type`);
       return;
     }
-    const base = {
-      organizationId: frame.orgId,
-      orgRole: "member" as const,
-      authSource: "worker" as const,
-      policyVersion: POLICY_VERSION,
-    };
-    const actor: ActorContext = frame.userId
-      ? { principalType: "HumanUser", principalId: frame.userId, ...base }
-      : { principalType: "System", principalId: "system", ...base };
     const client = createSessionObjectsClient(actor);
     for (const record of records) {
       try {

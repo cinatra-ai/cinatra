@@ -384,6 +384,27 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     reason: "static-bundle anchor seed (bundled serverEntry or required-in-prod package)",
   };
 
+  const recordImageEdges = async (
+    rec: (typeof records)[number],
+    id: string,
+    stored: InstalledExtension["dependencies"],
+  ): Promise<boolean> => {
+    if (isDeepStrictEqual(declaredEdges(stored), declaredEdges(rec.dependencies))) return true;
+    try {
+      const { recordExtensionDependencies } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      await recordExtensionDependencies(id, rec.dependencies ?? [], actorOpts);
+      return true;
+    } catch (err) {
+      result.refreshFailed.push(rec.packageName);
+      console.error(
+        `[static-bundle-lifecycle] could not record the declared dependencies of ${rec.packageName} — ` +
+          `the install record stays as it is:`,
+        err instanceof Error ? err.message : err,
+      );
+      return false;
+    }
+  };
+
   for (const rec of records) {
     try {
       const rows = await readInstalledExtensionsByPackageName(rec.packageName);
@@ -407,20 +428,9 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // (drift-gated write — see ensureDeclarationCached).
         await ensureDeclarationCached(rec, anchored.id, anchored.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
-        // A declaration can change with the image (cinatra#4859): the anchor keeps the image's edges.
-        if (!isDeepStrictEqual(declaredEdges(anchored.dependencies), declaredEdges(rec.dependencies))) {
-          try {
-            const { recordExtensionDependencies } = await import("@cinatra-ai/extensions/lifecycle-primitive");
-            await recordExtensionDependencies(anchored.id, rec.dependencies ?? [], actorOpts);
-          } catch (err) {
-            result.refreshFailed.push(rec.packageName);
-            console.error(
-              `[static-bundle-lifecycle] could not record the declared dependencies of ${rec.packageName} — ` +
-                `the install record keeps its previous ones:`,
-              err instanceof Error ? err.message : err,
-            );
-          }
-        }
+        // A declaration can change with the image (cinatra#4859): the anchor keeps the image's
+        // edges. Where they cannot be written, it keeps its old version with its old edges.
+        if (!(await recordImageEdges(rec, anchored.id, anchored.dependencies))) continue;
         const versionDrift = src.version !== version;
         const digestDrift = digest !== undefined && src.digest !== digest;
         if (!versionDrift && !digestDrift) continue;
@@ -464,6 +474,11 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // stays archived, so adoption can never resurrect a retired package).
       const platformRow = rows.find((r) => r.ownerLevel === "platform");
       if (platformRow) {
+        // The edges first: a row is not named after the image while it holds other edges.
+        if (!(await recordImageEdges(rec, platformRow.id, platformRow.dependencies))) {
+          if (platformRow.status === "active" || platformRow.status === "locked") liveAnchored.add(rec.packageName);
+          continue;
+        }
         await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,
           reason: "static-bundle anchor adoption (existing platform row)",

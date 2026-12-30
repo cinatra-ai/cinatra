@@ -34,6 +34,11 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionById: async (id: string) => installed.find((r) => r.id === id) ?? null,
   readInstalledExtensionsByPackageName: async (name: string) => installed.filter((r) => r.packageName === name),
 }));
+vi.mock("@/lib/generated/extensions.server", () => ({
+  STATIC_EXTENSION_RECORDS: [{ packageName: "@example/connector", version: "1.0.0" }],
+  GENERATED_EXTENSION_SERVER_ENTRIES: {},
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
+}));
 vi.mock("@/lib/objects/artifact-claim-store", () => ({
   readArtifactTypeClaimsForOrg: () => [
     {
@@ -54,6 +59,7 @@ import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context
 import { staticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
 
 import { extensionMcpRegistry, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { beginVersionKeyedRegistration } from "@/lib/extension-version-keyed-serving";
 
 const RECORDS = { typeId: "@example/record:sent", resultField: "record" };
@@ -96,7 +102,7 @@ beforeEach(() => {
   refusedKey = null;
   admitted = true;
   installed = [row()];
-  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {}).mockClear();
 });
 
 describe("the records a tool's result states", () => {
@@ -106,12 +112,8 @@ describe("the records a tool's result states", () => {
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
     expect(result).toEqual({ ok: true, record: { key: "k-1", subject: "Hello" } });
     expect(saved).toEqual([{ typeHint: RECORDS.typeId, rawData: RECORD, definedBy: ["@example/records"] }]);
-    expect(actors[0]).toMatchObject({
-      principalType: "HumanUser",
-      principalId: "user-1",
-      organizationId: "org-1",
-      orgRole: "member",
-    });
+    expect(actors[0]).toMatchObject({ principalId: "user-1", organizationId: "org-1" });
+    expect((actors[0] as { orgRole?: string }).orgRole).toBeUndefined();
   });
 
   it("stores every item of a list", async () => {
@@ -128,9 +130,27 @@ describe("the records a tool's result states", () => {
     expect(saved).toEqual([]);
   });
 
-  it("stores under the organization's system principal, as a member, when the call has no user", async () => {
+  it("takes both the person and the organization from an agent-to-agent caller, never the frame's", async () => {
+    const frame = { ...FRAME, a2aActorContext: { userId: "user-2", orgId: "org-2" } };
+    await inFrame(frame, () => register(RECORDS, { record: RECORD })({}));
+    expect(actors[0]).toMatchObject({ principalId: "user-2", organizationId: "org-2" });
+  });
+
+  it("names no person when the call has none", async () => {
     await inFrame({ orgId: "org-1" }, () => register(RECORDS, { record: RECORD })({}));
-    expect(actors[0]).toMatchObject({ principalType: "System", organizationId: "org-1", orgRole: "member" });
+    expect(actors[0]).toMatchObject({ principalId: "system", organizationId: "org-1" });
+    expect(saved).toHaveLength(1);
+  });
+
+  it.each([
+    ["the loader named an install record", { installId: "iext-1", version: "1.0.0" }],
+    ["the code is the image's", { imageCode: true }],
+  ])("a tool registered through the host context stores when %s", async (_name, identity) => {
+    installed = [row(), anchor()];
+    extensionMcpRegistry._clearForTests();
+    const ctx = createExtensionHostContext("@example/connector", ["mcp"], undefined, identity);
+    ctx.mcp.registerTool({ name: "example_send", handler: async () => ({ record: RECORD }), records: RECORDS } as never);
+    await inFrame(FRAME, () => extensionMcpRegistry.listAll()[0]!.handler({}));
     expect(saved).toHaveLength(1);
   });
 
@@ -143,6 +163,7 @@ describe("the records a tool's result states", () => {
     ["neither a record is named nor is the code the image's", [anchor()], { resolvedVersion: null }],
     ["the image's code has no anchor of its own", [row()], { imageCode: true }],
     ["the image anchor is archived", [anchor({ status: "archived" })], { imageCode: true }],
+    ["the image anchor is of another version", [anchor({ source: staticBundleAnchorSource("@example/connector", "0.9.0") })], { imageCode: true }],
   ])("stores nothing when %s", async (_name, rows, options) => {
     installed = rows;
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, options)({}));
@@ -210,10 +231,11 @@ describe("the records a tool's result states", () => {
         throw new Error("not sent");
       },
       records: RECORDS,
-    } as never);
+    } as never, LOADED);
     const handler = extensionMcpRegistry.listAll()[0]!.handler;
     await expect(inFrame(FRAME, () => handler({}))).rejects.toThrow("not sent");
-    expect(saved).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(console.warn).not.toHaveBeenCalled();
   });
 
   it.each([null, "x", {}, { typeId: "", resultField: "record" }, { typeId: "@example/record:sent" }])(
