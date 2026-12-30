@@ -416,9 +416,10 @@ async function decideForCurrentCall(
     // A call between agents and every other kind of caller: none of them is a person.
     return refuse("not_a_person");
   }
-  // With a transport frame and no actor frame the person is the frame's own. The
-  // resolver goes on to the browser session when the frame cannot be read.
-  if (!actorFrame && frame && frame.userId !== userId) return refuse("person_is_not_the_caller");
+  // With a transport frame and no actor frame only the model actor comes from that
+  // frame. Anything else is the browser session, where the resolver goes on to when
+  // the frame cannot be read: the same person there does not count either.
+  if (!actorFrame && frame && actor?.principalType !== "ServiceAccount") return refuse("person_is_not_the_caller");
 
   const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
   const { betterAuthDb } = await import("@/lib/better-auth-db");

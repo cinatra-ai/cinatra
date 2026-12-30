@@ -260,9 +260,12 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
       expect(await records(connection)).toMatchObject([{ decision: "allowed", person: OWNER }]);
     });
 
-    it("does not take the person of the session where the transport frame cannot be read", async () => {
+    it.each([
+      ["another person", MEMBER, OWN],
+      ["the signed-in person in another organization", OWNER, OTHER],
+    ])("does not take the session where a transport frame that cannot be read is for %s", async (_name, person, orgId) => {
       const connection = await connect("workspace");
-      const call = Object.defineProperty(frame(MEMBER), "a2aActorContext", {
+      const call = Object.defineProperty(frame(person, { orgId }), "a2aActorContext", {
         get: () => {
           throw new Error("made-up failure");
         },
