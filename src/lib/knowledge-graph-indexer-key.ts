@@ -1,7 +1,7 @@
 import "server-only";
 
 import { buildKnownDefaultCapableProviders, buildKnownWizardEligibleProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
-import { withFreshConnectorConfig } from "@/lib/database";
+import { withFreshConnectorConfig } from "@/lib/connector-config-fresh-scope";
 import { readRawMetadataStringInternal } from "@/lib/database-metadata";
 import { getLlmProviderSurfaceOwner } from "@/lib/llm-provider-surfaces";
 

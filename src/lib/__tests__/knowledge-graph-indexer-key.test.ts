@@ -287,11 +287,12 @@ describe("connection changes in another process", () => {
     expect(await readIndexerKey()).toEqual({ state: "absent", provider: "first" });
   });
 
-  it("shares the fresh read scope across database copies", async () => {
+  it("shares the fresh read scope across module copies", async () => {
     const startup = await import("../database");
+    const opened = await import("../connector-config-fresh-scope");
     vi.resetModules();
-    const route = await import("../database");
-    expect(route.withFreshConnectorConfig).not.toBe(startup.withFreshConnectorConfig);
+    const route = await import("../connector-config-fresh-scope");
+    expect(route.withFreshConnectorConfig).not.toBe(opened.withFreshConnectorConfig);
 
     const readSettings = () => startup.readConnectorConfigFromDatabase<string | null>("example", null);
     const row = "connector_config:example";
