@@ -668,6 +668,8 @@ export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
   version?: string,
+  /** The new source's declared dependencies: they land with it or not at all. */
+  dependencies?: ExtensionDependency[],
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
@@ -677,6 +679,9 @@ export async function _internalUpdateInstalledExtensionSource(
       .where(eq(installedExtensionTable.id, id))
       .returning();
     if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
+    if (dependencies !== undefined) {
+      await replaceDependencyEdgesInTx(tx, id, dependencies, result[0].organizationId);
+    }
     return hydrateSingleRow(tx, result[0]);
   });
 }

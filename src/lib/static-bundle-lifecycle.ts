@@ -74,6 +74,7 @@ import "@/lib/register-connection-ownership-readers";
 // the loader's own fail-open path and the post-boot required-set activation
 // assertion of the registration cutover are the backstops.
 
+import { isDeepStrictEqual } from "node:util";
 import { isInstallBlockingEdge } from "@cinatra-ai/extensions/dependency-closure";
 import type { NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
@@ -183,6 +184,12 @@ export type StaticBundleLifecycleResult = {
    */
   agentTemplateFailed: string[];
 };
+
+/** What an install record keeps of an edge: a field it drops is no difference. */
+function declaredEdges(edges: InstalledExtension["dependencies"] | undefined) {
+  return (edges ?? []).map(({ packageName, kind, role, edgeType, versionConstraint, requirement }) =>
+    ({ packageName, kind: kind ?? null, role: role ?? null, edgeType, versionConstraint, requirement }));
+}
 
 /**
  * Ensure every bundled serverEntry package AND every bundled required-in-prod
@@ -402,7 +409,10 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
         const versionDrift = src.version !== version;
         const digestDrift = digest !== undefined && src.digest !== digest;
-        if (!versionDrift && !digestDrift) continue;
+        // A declaration can change with the image (cinatra#4859): the anchor keeps the image's
+        // edges, and they change in the same write as the provenance.
+        const edgeDrift = !isDeepStrictEqual(declaredEdges(anchored.dependencies), declaredEdges(rec.dependencies));
+        if (!versionDrift && !digestDrift && !edgeDrift) continue;
         // On a version bump with no (matching) recorded digest, the stale
         // digest is DROPPED — a digest describing the previous payload would
         // be a false identity claim. Same version + no recorded digest never
@@ -418,7 +428,8 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
             staticBundleAnchorSource(rec.packageName, version, nextDigest),
             {
               ...actorOpts,
-              reason: "static-bundle anchor provenance refresh (image version/digest changed)",
+              reason: "static-bundle anchor refresh (image version/digest/dependencies changed)",
+              dependencies: rec.dependencies ?? [],
             },
           );
           result.refreshed.push(rec.packageName);
@@ -443,13 +454,15 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // stays archived, so adoption can never resurrect a retired package).
       const platformRow = rows.find((r) => r.ownerLevel === "platform");
       if (platformRow) {
+        const live = platformRow.status === "active" || platformRow.status === "locked";
         await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,
           reason: "static-bundle anchor adoption (existing platform row)",
+          // A live row takes the image's edges in the same write; an archived one keeps its history.
+          ...(live ? { dependencies: rec.dependencies ?? [] } : {}),
         });
         await ensureDeclarationCached(rec, platformRow.id, platformRow.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);
-        const live = platformRow.status === "active" || platformRow.status === "locked";
         if (live) liveAnchored.add(rec.packageName);
         (live ? result.seededLive : result.seededArchived).push(rec.packageName);
         continue;

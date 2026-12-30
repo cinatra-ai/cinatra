@@ -100,6 +100,17 @@ const row = (over: Partial<InstalledExtension>): InstalledExtension => ({
   ...over,
 });
 
+/** The dependencies the image states for the bundled connector. */
+const imageDependencies: InstalledExtension["dependencies"] = [
+  {
+    packageName: "@cinatra-ai/dep-connector",
+    kind: "connector",
+    edgeType: "runtime",
+    versionConstraint: { kind: "semver-range", range: "*" },
+    requirement: "required",
+  },
+];
+
 const anchorRow = (status: InstalledExtension["status"]): InstalledExtension =>
   row({
     id: "iext_anchor",
@@ -108,6 +119,7 @@ const anchorRow = (status: InstalledExtension["status"]): InstalledExtension =>
     organizationId: null,
     status,
     source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.1.0"),
+    dependencies: imageDependencies,
   });
 
 /** A platform-scoped row that is NOT the anchor (e.g. a dispatcher install
@@ -161,8 +173,50 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
   });
 
+  const switched = () => sourceSwitchExtension.mock.calls.map((call) => [call[0], call[2].dependencies]);
+
+  it("LIVE anchor whose dependencies are behind the image → they change with the provenance", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([{ ...anchorRow("active"), dependencies: [] }]);
+    await runSeeder();
+    expect(switched()).toEqual([["iext_anchor", imageDependencies]]);
+  });
+
+  it("an image upgrade writes provenance and dependencies in one call", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      {
+        ...anchorRow("active"),
+        dependencies: [],
+        source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.0.9"),
+      },
+    ]);
+    await runSeeder();
+    expect(switched()).toEqual([["iext_anchor", imageDependencies]]);
+  });
+
+  it("an adopted live platform row takes the image dependencies with its new provenance", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("active")]);
+    await runSeeder();
+    expect(switched()).toEqual([["iext_platform", imageDependencies]]);
+  });
+
+  it("an adopted archived platform row keeps the dependencies it was retired with", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("archived")]);
+    await runSeeder();
+    expect(sourceSwitchExtension).toHaveBeenCalledTimes(1);
+    expect(sourceSwitchExtension.mock.calls[0]![2]).not.toHaveProperty("dependencies");
+  });
+
+  it("ARCHIVED anchor with other dependencies → never rewritten", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([{ ...anchorRow("archived"), dependencies: [] }]);
+    await runSeeder();
+    expect(sourceSwitchExtension).not.toHaveBeenCalled();
+  });
+
   it("anchor already exists (live) → no write", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([anchorRow("active")]);
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      // A field of the edge that the image does not declare is no difference.
+      { ...anchorRow("active"), dependencies: imageDependencies.map((d) => ({ ...d, resolvedInstallId: null })) },
+    ]);
     const result = await runSeeder();
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
@@ -364,6 +418,7 @@ describe("ensureStaticBundleLifecycleAnchors — bundled digest identity (cinatr
       organizationId: null,
       status,
       source: { type: "bundled", packageName: PKG, ...source },
+      dependencies: imageDependencies,
     });
 
   beforeEach(() => {
