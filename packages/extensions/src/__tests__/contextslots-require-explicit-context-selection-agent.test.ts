@@ -277,6 +277,28 @@ function isFlowDefinition(node: Ref): boolean {
     || Array.isArray(node.nodes)
   );
 }
+/** `_is_reference`: a name, whatever stands beside it. */
+const isReference = (v: unknown): boolean => typeof v === "string" || (isObject(v) && "$component_ref" in v);
+/** `_is_flow`. */
+const isFlow = (c: Ref): boolean =>
+  c.component_type === "Flow" || c.component_type === "ExtendedFlow" || (c.component_type === undefined && isFlowDefinition(c));
+/** `_names_of`: every table entry of the document by name. */
+function namesOf(doc: Ref): Map<string, unknown[]> {
+  const names = new Map<string, unknown[]>();
+  const pending: unknown[] = [doc];
+  while (pending.length) {
+    const value = pending.pop();
+    if (Array.isArray(value)) for (const v of value) pending.push(v);
+    if (!isObject(value)) continue;
+    const own = value["$referenced_components"];
+    for (const [name, entry] of Object.entries(isObject(own) ? (own as Ref) : {})) {
+      names.set(name, [...(names.get(name) ?? []), entry]);
+      pending.push(entry);
+    }
+    if (!isReference(value)) for (const key of HOLDING_KEYS) if (Object.hasOwn(value, key)) pending.push((value as Ref)[key]);
+  }
+  return names;
+}
 /** `_HOLDING_KEYS`: the product's nesting keys and the two plugin fields that hold agents. */
 const HOLDING_KEYS = [...NESTING_KEYS.filter((k) => k !== "$referenced_components"), "flows", "context_providers"];
 
@@ -288,48 +310,59 @@ function flowIndex(doc: Ref) {
   const components: Ref[] = [];
   const placed = new Map<Ref, Set<Ref>>();
   const unresolved: string[] = [];
-  const names = new Set<string>();
+  const referrers = new Map<Ref, Ref[]>();
+  const everywhere = namesOf(doc);
   const seenComponents = new Set<Ref>();
   const table = (c: Ref): Ref => (isObject(c["$referenced_components"]) ? (c["$referenced_components"] as Ref) : {});
   const named = (value: unknown, scope: Ref): Ref | undefined => {
     let entry = value;
     const seen = new Set<string>();
-    while (typeof entry === "string" || (isObject(entry) && !("component_type" in entry) && "$component_ref" in entry)) {
+    while (isReference(entry)) {
       const name = componentRef(entry);
       if (name === undefined || seen.has(name)) return undefined;
-      if (!Object.hasOwn(scope, name)) {
-        unresolved.push(name);
+      seen.add(name);
+      if (Object.hasOwn(scope, name)) {
+        entry = scope[name];
+        continue;
+      }
+      const kept = everywhere.get(name) ?? [];
+      if (kept.length !== 1) {
+        if (kept.length) unresolved.push(name);
         return undefined;
       }
-      seen.add(name);
-      entry = scope[name];
+      entry = kept[0];
     }
     return isObject(entry) ? entry : undefined;
   };
   const enter = (c: Ref, scope: Ref): Ref => {
     seenComponents.add(c);
     components.push(c);
-    for (const name of Object.keys(table(c))) names.add(name);
     return { ...scope, ...table(c) };
   };
-  const hold = (value: unknown, scope: Ref): void => {
+  const refer = (to: Ref, holder: Ref): void => void referrers.set(to, [...(referrers.get(to) ?? []), holder]);
+  const hold = (value: unknown, scope: Ref, holder: Ref): void => {
     if (Array.isArray(value)) {
-      for (const v of value) hold(v, scope);
+      for (const v of value) hold(v, scope, holder);
       return;
     }
     const c = named(value, scope);
-    if (!c || seenComponents.has(c)) return;
-    if (c.component_type === "Flow" || (!("component_type" in c) && isFlowDefinition(c))) {
+    if (!c) {
+      if (isReference(value) && componentRef(value) === doc.id) refer(doc, holder);
+      return;
+    }
+    if (isReference(value) && isFlow(c)) refer(c, holder);
+    if (seenComponents.has(c)) return;
+    if (isFlow(c)) {
       flow(c, scope);
       return;
     }
     const here = enter(c, scope);
-    for (const entry of Object.values(table(c))) hold(entry, here);
+    for (const entry of Object.values(table(c))) hold(entry, here, c);
     children(c, here);
   };
   const children = (c: Ref, scope: Ref): void => {
     for (const key of HOLDING_KEYS) {
-      if (Object.hasOwn(c, key)) hold(c[key], scope);
+      if (Object.hasOwn(c, key)) hold(c[key], scope, c);
     }
   };
   const flow = (f: Ref, scope: Ref): void => {
@@ -341,7 +374,7 @@ function flowIndex(doc: Ref) {
       if (c.component_type === "FlowNode" && markerOf(c) !== undefined) {
         placed.set(f, (placed.get(f) ?? new Set<Ref>()).add(c));
       }
-      hold(c, here);
+      hold(c, here, f);
     }
     children(f, here);
   };
@@ -351,7 +384,9 @@ function flowIndex(doc: Ref) {
     flows,
     placed,
     strays: components.filter((c) => markerOf(c) !== undefined && !steps.has(c)),
-    unreadable: [...new Set(unresolved.filter((name) => names.has(name)))].sort(),
+    unreadable: [...new Set(unresolved)].sort(),
+    components,
+    referrers,
   };
 }
 /** The slots of the context steps placed in this definition. The loader injects
@@ -360,31 +395,23 @@ function markerSlots(oas: Ref): Set<string> {
   return new Set([...(flowIndex(oas).placed.get(oas) ?? [])].map((c) => markerOf(c)!));
 }
 /** What the loader refuses in the reading itself: a marker on anything but a
- *  placed context step (`_refuse_stray_markers`), and a name only another flow
- *  holds (`_refuse_unresolved_names`). */
+ *  placed context step (`_refuse_stray_markers`), and a name several flows hold
+ *  and none above (`_refuse_unresolved_names`). */
 function readingProblems(oas: Ref): string[] {
   const { strays, unreadable } = flowIndex(oas);
   return [
     ...strays.map((c) => `${String(c.id)} carries the context marker of slot ${markerOf(c)} and is no context step; the loader refuses the mount`),
-    ...unreadable.map((name) => `component ${name} is named where only another flow holds it; the loader refuses the mount`),
+    ...unreadable.map((name) => `component ${name} is named where several flows hold it and none above; the loader refuses the mount`),
   ];
 }
-/** Every `id` string and every `$referenced_components` key in the document
- *  (`_collect_all_ids`, :370-391). */
+/** `_FlowIndex.ids`: every component `id` and every table name. */
 function allIds(doc: unknown): Set<string> {
   const ids = new Set<string>();
-  const walk = (x: unknown): void => {
-    if (Array.isArray(x)) {
-      for (const v of x) walk(v);
-      return;
-    }
-    if (!isObject(x)) return;
-    if (typeof x.id === "string") ids.add(x.id);
-    const own = x["$referenced_components"];
-    if (isObject(own)) for (const k of Object.keys(own)) ids.add(k);
-    for (const v of Object.values(x)) walk(v);
-  };
-  walk(doc);
+  for (const c of isObject(doc) ? flowIndex(doc as Ref).components : []) {
+    if (typeof c.id === "string") ids.add(c.id);
+    const own = c["$referenced_components"];
+    for (const name of Object.keys(isObject(own) ? (own as Ref) : {})) ids.add(name);
+  }
   return ids;
 }
 /** Every id the injection of `slotId` adds (`_injected_component_ids`, :185-201). */
@@ -415,21 +442,10 @@ function injectionProblems(oas: Ref, pending: string[]): string[] {
   const owners = new Set<string>();
   const own = metadataCinatra(oas)?.packageName;
   if (typeof own === "string" && own !== "") owners.add(own);
-  if (typeof oas.id === "string") {
-    const walk = (x: unknown): void => {
-      if (Array.isArray(x)) {
-        for (const v of x) walk(v);
-        return;
-      }
-      if (!isObject(x)) return;
-      const sub = x.subflow;
-      if (isObject(sub) && sub["$component_ref"] === oas.id) {
-        const pkg = metadataCinatra(x)?.packageName;
-        if (typeof pkg === "string" && pkg !== "") owners.add(pkg);
-      }
-      for (const v of Object.values(x)) walk(v);
-    };
-    walk(oas);
+  // `_FlowIndex.referrers`: the components that hold the definition by name.
+  for (const holder of flowIndex(oas).referrers.get(oas) ?? []) {
+    const pkg = metadataCinatra(holder)?.packageName;
+    if (typeof pkg === "string" && pkg !== "") owners.add(pkg);
   }
   if (owners.size === 0) problems.push("the loader finds no owner package for the declared slots (no metadata.cinatra.packageName)");
   if (owners.size > 1) problems.push(`the loader finds an ambiguous owner package: ${[...owners].sort().join(", ")}`);
@@ -1048,7 +1064,7 @@ describe("the gate refuses what the loader refuses (cinatra#4314)", () => {
       [(d) => { (d.control_flow_connections as Ref[]).shift(); }, "start node start has no outgoing control edge: the loader has nowhere to splice the context subflow"],
       [(d) => { components(d).context_a = { component_type: "ApiNode", id: "context_a", url: "{{CINATRA_BASE_URL}}/api/llm-bridge" }; }, "injected component id context_a collides with an existing id in the document"],
       [(d) => { components(d)["ctx-a-start"] = { component_type: "StartNode", inputs: [] }; }, "injected component id ctx-a-start collides with an existing id in the document"],
-      [(d) => { components(d).work.data = { step: { id: "context-a-subflow" } }; }, "injected component id context-a-subflow collides with an existing id in the document"],
+      [(d) => { components(d).other = { component_type: "ApiNode", id: "context-a-subflow" }; }, "injected component id context-a-subflow collides with an existing id in the document"],
     ];
     for (const [change, problem] of cases) {
       const doc = agent(["a"], {});
@@ -1056,6 +1072,13 @@ describe("the gate refuses what the loader refuses (cinatra#4314)", () => {
       expect(wiringProblems(doc, CTX_PKG)).toContain(problem);
       expect(hasContextResolution(doc, CTX_PKG)).toBe(false);
     }
+    // A step's data is not read: an id or a reference in it is no id and no owner.
+    const data = agent(["a"], {});
+    components(data).work.data = {
+      step: { id: "context-a-subflow" },
+      wrapper: { subflow: ref("synthetic-agent-flow"), metadata: { cinatra: { packageName: "@cinatra-ai/other-agent" } } },
+    };
+    expect(wiringProblems(data, CTX_PKG)).toEqual(wiringProblems(agent(["a"], {}), CTX_PKG));
     const nullEdges = agent(["a"], {});
     nullEdges.data_flow_connections = null;
     expect(wiringProblems(nullEdges, CTX_PKG)).toContain("data_flow_connections is not an array");

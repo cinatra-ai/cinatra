@@ -140,21 +140,11 @@ def _render(value: Any, slot_id: str) -> Any:
 
 
 def _assert_fully_rendered(value: Any) -> None:
-    if isinstance(value, str):
-        if _SLOT_TOKEN in value:
-            raise ContextInjectionError(
-                "context-subflow template rendering left an unsubstituted "
-                f"{_SLOT_TOKEN} placeholder"
-            )
-        return
-    if isinstance(value, list):
-        for item in value:
-            _assert_fully_rendered(item)
-        return
-    if isinstance(value, dict):
-        for k, v in value.items():
-            _assert_fully_rendered(k)
-            _assert_fully_rendered(v)
+    if _SLOT_TOKEN in json.dumps(value):
+        raise ContextInjectionError(
+            "context-subflow template rendering left an unsubstituted "
+            f"{_SLOT_TOKEN} placeholder"
+        )
 
 
 def _validate_slot_id(slot_id: Any) -> str:
@@ -389,30 +379,6 @@ def _read_parent_satisfied_lines(
 # ---------------------------------------------------------------------------
 
 
-def _collect_all_ids(doc: Any) -> set:
-    """Every ``id`` string and every $referenced_components key in the tree."""
-    ids: set = set()
-
-    def walk(node: Any) -> None:
-        if isinstance(node, list):
-            for item in node:
-                walk(item)
-            return
-        if not isinstance(node, dict):
-            return
-        node_id = node.get("id")
-        if isinstance(node_id, str):
-            ids.add(node_id)
-        refs = node.get("$referenced_components")
-        if isinstance(refs, dict):
-            ids.update(k for k in refs.keys() if isinstance(k, str))
-        for value in node.values():
-            walk(value)
-
-    walk(doc)
-    return ids
-
-
 def _purpose_slot(node: Dict[str, Any]) -> Optional[str]:
     """The slot id a node's context marker names, whatever kind of node it is."""
     cin = _metadata_cinatra(node)
@@ -439,10 +405,18 @@ def _listed(flow: Dict[str, Any]) -> List[Any]:
     return nodes if isinstance(nodes, list) else []
 
 
-def _is_alias(entry: Any) -> bool:
-    return isinstance(entry, str) or (
-        isinstance(entry, dict) and "component_type" not in entry and "$component_ref" in entry
-    )
+def _is_reference(entry: Any) -> bool:
+    """A name: a bare one, or ``{"$component_ref": name}`` whatever stands beside it."""
+    return isinstance(entry, str) or (isinstance(entry, dict) and "$component_ref" in entry)
+
+
+#: The kinds of a flow (FLOW_KINDS in agent-flow-steps.mjs).
+_FLOW_KINDS = ("Flow", "ExtendedFlow")
+
+
+def _is_flow(component: Dict[str, Any]) -> bool:
+    kind = component.get("component_type")
+    return kind in _FLOW_KINDS or (kind is None and _is_flow_definition(component))
 
 
 #: Where the format lets a component hold another one, besides its
@@ -460,12 +434,15 @@ _HOLDING_KEYS = (
 class _FlowIndex:
     """The components of one document, read only where the format puts them: the
     ``$referenced_components`` table of a component and its ``_HOLDING_KEYS``.
-    Everything else is data and is not read.
+    Everything else is data and is not read. Every search of this module goes
+    through this index.
 
-    A name is read from the table of the component that uses it or of one above
-    it, and an entry may be such a name itself. A name that only another table
-    holds is kept in ``unresolved``; a name no table holds is left to pyagentspec,
-    which refuses it.
+    References are read as packages/extensions/check/src/agent-flow-steps.mjs
+    reads them: a name is looked up in the tables around the place that uses it,
+    the nearest first, then in the whole document when it stands there once, and
+    a name may lead to another name. A name that stands several times and in no
+    table around is kept in ``unresolved``; a name no table holds is left to
+    pyagentspec, which refuses it.
 
     A placed context step, for every decision of this module, is a marked
     FlowNode that a flow holds in its table or lists in its nodes. It counts for
@@ -475,47 +452,74 @@ class _FlowIndex:
     def __init__(self, doc: Dict[str, Any]) -> None:
         self.flows: List[Dict[str, Any]] = []
         self.components: List[Dict[str, Any]] = []
-        #: name -> the Flow components some table keeps under it
-        self.kept_flows: Dict[str, List[Dict[str, Any]]] = {}
         #: id(flow) -> {id(step): slot id}
         self.placed: Dict[int, Dict[int, str]] = {}
         #: (step, slot id, id of the flow that places it first), document order
         self.steps: List[Tuple[Dict[str, Any], str, str]] = []
-        #: (id of the flow, name) for each name only another table holds
+        #: id(step) -> the component its ``subflow`` is or names
+        self.subflows: Dict[int, Optional[Dict[str, Any]]] = {}
+        #: id(flow) -> the components that hold it by name
+        self.referrers: Dict[int, List[Dict[str, Any]]] = {}
+        #: (id of the flow, name) for each name that cannot be told apart
         self.unresolved: List[Tuple[str, str]] = []
-        self._names: set = set()
+        self._everywhere = self._names_of(doc)
         self._seen: set = set()
-        self._stepped: set = set()
         self._flow(doc, {}, "<root>")
-        self.unresolved = [use for use in self.unresolved if use[1] in self._names]
+
+    @staticmethod
+    def _names_of(doc: Dict[str, Any]) -> Dict[str, List[Any]]:
+        """Every table entry of the document by name."""
+        names: Dict[str, List[Any]] = {}
+        pending: List[Any] = [doc]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, list):
+                pending.extend(value)
+            if not isinstance(value, dict):
+                continue
+            for name, entry in _table(value).items():
+                names.setdefault(name, []).append(entry)
+                pending.append(entry)
+            if not _is_reference(value):
+                pending.extend(value[key] for key in _HOLDING_KEYS if key in value)
+        return names
 
     def slots(self, flow: Dict[str, Any]) -> set:
         """Slot ids of the context steps placed in this flow."""
         return set(self.placed.get(id(flow), {}).values())
 
+    def ids(self) -> set:
+        """Every component ``id`` and every table name."""
+        ids: set = set()
+        for component in self.components:
+            if isinstance(component.get("id"), str):
+                ids.add(component["id"])
+            ids.update(_table(component))
+        return ids
+
     def _named(self, entry: Any, scope: Dict[str, Any], owner: str) -> Optional[Dict[str, Any]]:
         """The component ``entry`` is or names."""
         seen: set = set()
-        while _is_alias(entry):
+        while _is_reference(entry):
             name = _component_ref(entry)
             if name is None or name in seen:
                 return None
-            if name not in scope:
-                self.unresolved.append((owner, name))
-                return None
             seen.add(name)
-            entry = scope[name]
+            if name in scope:
+                entry = scope[name]
+                continue
+            kept = self._everywhere.get(name, [])
+            if len(kept) != 1:
+                if kept:
+                    self.unresolved.append((owner, name))
+                return None
+            entry = kept[0]
         return entry if isinstance(entry, dict) else None
 
     def _enter(self, component: Dict[str, Any], scope: Dict[str, Any]) -> Dict[str, Any]:
         self._seen.add(id(component))
         self.components.append(component)
-        table = _table(component)
-        self._names.update(table)
-        for name, kept in table.items():
-            if isinstance(kept, dict) and kept.get("component_type") == "Flow":
-                self.kept_flows.setdefault(name, []).append(kept)
-        return {**scope, **table}
+        return {**scope, **_table(component)}
 
     def _flow(self, flow: Dict[str, Any], scope: Dict[str, Any], owner: str) -> None:
         if isinstance(flow.get("id"), str):
@@ -529,40 +533,50 @@ class _FlowIndex:
             slot = _marker_slot(component)
             if slot is not None:
                 self.placed.setdefault(id(flow), {})[id(component)] = slot
-                if id(component) not in self._stepped:
-                    self._stepped.add(id(component))
+                if id(component) not in self.subflows:
+                    self.subflows[id(component)] = self._named(
+                        component.get("subflow"), {**scope, **_table(component)}, owner
+                    )
                     self.steps.append((component, slot, owner))
-            self._hold(component, scope, owner)
+            self._hold(component, scope, owner, flow)
         self._children(flow, scope, owner)
 
-    def _hold(self, value: Any, scope: Dict[str, Any], owner: str) -> None:
+    def _hold(
+        self, value: Any, scope: Dict[str, Any], owner: str, holder: Dict[str, Any]
+    ) -> None:
         if isinstance(value, list):
             for item in value:
-                self._hold(item, scope, owner)
+                self._hold(item, scope, owner, holder)
             return
         component = self._named(value, scope, owner)
-        if component is None or id(component) in self._seen:
+        if component is None:
+            # The document's own flow stands in no table; a node can name it.
+            root = self.flows[0]
+            if _is_reference(value) and _component_ref(value) == root.get("id"):
+                self.referrers.setdefault(id(root), []).append(holder)
             return
-        if component.get("component_type") == "Flow" or (
-            "component_type" not in component and _is_flow_definition(component)
-        ):
+        if _is_reference(value) and _is_flow(component):
+            self.referrers.setdefault(id(component), []).append(holder)
+        if id(component) in self._seen:
+            return
+        if _is_flow(component):
             self._flow(component, scope, owner)
             return
         scope = self._enter(component, scope)
         for entry in _table(component).values():
-            self._hold(entry, scope, owner)
+            self._hold(entry, scope, owner, component)
         self._children(component, scope, owner)
 
     def _children(self, component: Dict[str, Any], scope: Dict[str, Any], owner: str) -> None:
         for key in _HOLDING_KEYS:
             if component.get(key) is not None:
-                self._hold(component[key], scope, owner)
+                self._hold(component[key], scope, owner, component)
 
 
 def _refuse_unresolved_names(index: _FlowIndex, label: str) -> None:
     for flow_id, name in index.unresolved:
         raise ContextInjectionError(
-            f"{label}: flow {flow_id!r} names component {name!r}, which another flow holds "
+            f"{label}: flow {flow_id!r} names component {name!r}, which several flows hold "
             "and neither it nor a flow above. Keep a component in the table of the flow that names "
             "it, or of a flow above."
         )
@@ -601,13 +615,13 @@ def _find_declaration_carriers(
 
 
 def _resolve_owner_package(
-    doc: Dict[str, Any], definition: Dict[str, Any], def_label: str
+    index: _FlowIndex, definition: Dict[str, Any], def_label: str
 ) -> str:
     """The package owning ``definition``'s slots.
 
     Sources, cross-checked (Codex round-0, decision 4): the definition's own
-    metadata.cinatra.packageName, and the packageName of every FlowNode in
-    the document referencing the definition via subflow.$component_ref.
+    metadata.cinatra.packageName, and the packageName of every component that
+    holds the definition by name (``_FlowIndex.referrers``).
     Disagreement, absence, or ambiguity → mount error.
     """
     candidates: set = set()
@@ -616,29 +630,11 @@ def _resolve_owner_package(
     if isinstance(own, str) and own:
         candidates.add(own)
 
-    def_id = definition.get("id")
-    referencer_packages: set = set()
-
-    def walk(node: Any) -> None:
-        if isinstance(node, list):
-            for item in node:
-                walk(item)
-            return
-        if not isinstance(node, dict):
-            return
-        subflow = node.get("subflow")
-        ref = subflow.get("$component_ref") if isinstance(subflow, dict) else None
-        if isinstance(ref, str) and ref == def_id:
-            node_cin = _metadata_cinatra(node)
-            pkg = node_cin.get("packageName") if node_cin else None
-            if isinstance(pkg, str) and pkg:
-                referencer_packages.add(pkg)
-        for value in node.values():
-            walk(value)
-
-    if isinstance(def_id, str):
-        walk(doc)
-    candidates.update(referencer_packages)
+    for referrer in index.referrers.get(id(definition), []):
+        cin = _metadata_cinatra(referrer)
+        pkg = cin.get("packageName") if cin else None
+        if isinstance(pkg, str) and pkg:
+            candidates.add(pkg)
 
     if not candidates:
         raise ContextInjectionError(
@@ -768,7 +764,7 @@ def _consumer_edges_for_slot(
             continue
         if not isinstance(comp, dict):
             continue
-        if _is_flow_definition(comp) and comp.get("component_type") == "Flow":
+        if _is_flow_definition(comp) and comp.get("component_type") in _FLOW_KINDS:
             continue  # inert nested definition, not an executable node
         inputs = comp.get("inputs")
         if not isinstance(inputs, list):
@@ -1044,7 +1040,7 @@ def _receive_in_child(
 
 
 def _inject_into_definition(
-    doc: Dict[str, Any],
+    index: _FlowIndex,
     definition: Dict[str, Any],
     slots: List[Dict[str, Any]],
     all_ids: set,
@@ -1107,7 +1103,7 @@ def _inject_into_definition(
     if not pending:
         return [], []
 
-    owner_package = _resolve_owner_package(doc, definition, def_label)
+    owner_package = _resolve_owner_package(index, definition, def_label)
 
     refs = definition.get("$referenced_components")
     nodes = definition.get("nodes")
@@ -1357,21 +1353,15 @@ def _plan_token_fill(
     """What each marked subflow lacks: (slot, definition, subflow, gaps).
 
     A gap is (kind, node id) with kind output | input | data | edge. A subflow
-    that cannot be read without guessing (its reference names no Flow or
-    several, not exactly one resolve ApiNode, no finalize ApiNode, a
+    that cannot be read without guessing (its subflow is no flow or cannot
+    be told apart, not exactly one resolve ApiNode, no finalize ApiNode, a
     non-list/non-dict field the fill would write into) is left untouched.
     """
     plans: List[Tuple[str, str, Dict[str, Any], List[Tuple[str, str]]]] = []
     seen: set = set()
     for marker, slot, owner in index.steps:
-        subflow = marker.get("subflow")
-        ref = _component_ref(subflow)
-        if ref is not None:
-            candidates = index.kept_flows.get(ref, [])
-            if len(candidates) != 1:
-                continue
-            subflow = candidates[0]
-        if not isinstance(subflow, dict) or subflow.get("component_type") != "Flow":
+        subflow = index.subflows.get(id(marker))
+        if subflow is None or subflow.get("component_type") not in _FLOW_KINDS:
             continue
         if id(subflow) in seen:
             continue
@@ -1569,7 +1559,7 @@ def inject_context_subflows(
     # The satisfaction map is keyed by identity, so it is re-resolved on the
     # copy the surgery mutates.
     copy_satisfied = _satisfied_child_slots(composed_index, label)
-    all_ids = _collect_all_ids(composed)
+    all_ids = composed_index.ids()
     # Which definition each line's child IS, on the copy — resolved once, by the
     # same rule the map above used.
     copy_owned = []
@@ -1614,7 +1604,7 @@ def inject_context_subflows(
                     break
         satisfied = copy_satisfied.get(id(definition), set())
         entries, injected = _inject_into_definition(
-            composed, definition, slots, all_ids, satisfied, hand_down,
+            composed_index, definition, slots, all_ids, satisfied, hand_down,
             composed_index.slots(definition),
         )
         report.extend(entries)

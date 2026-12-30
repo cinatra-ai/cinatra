@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -30,6 +31,7 @@ from context_subflow_injection import (
     build_context_flow_node,
     build_context_subflow,
     inject_context_subflows,
+    _FLOW_KINDS,
     _FlowIndex,
     _HOLDING_KEYS,
     _refuse_stray_markers,
@@ -1158,11 +1160,21 @@ def test_an_embedded_agent_that_runs_a_placed_step_of_another_flow_is_refused(bo
         inject_context_subflows(doc, "t")
 
 
+def test_a_parent_step_named_by_a_reference_with_a_kind_beside_it_is_refused():
+    doc, leaf = _agent("root"), _agent("leaf", ["c"])
+    _place(doc, "b", _RESOLVE_URL)
+    leaf["nodes"].append({"component_type": "ApiNode", "$component_ref": "context_b"})
+    _embed(doc, leaf, "call-leaf")
+    with pytest.raises(ContextInjectionError, match="places a context step for slot 'b'"):
+        inject_context_subflows(doc, "t")
+
+
 def test_an_embedded_agent_that_runs_a_step_only_a_sibling_holds_is_refused():
+    """The name stands once, so it is read there, as the product reads it."""
     doc, leaf = _agent("root"), _agent("leaf", ["c"])
     leaf["nodes"].append(_kept_by_a_sibling(doc, leaf))
     _embed(doc, leaf, "call-leaf")
-    with pytest.raises(ContextInjectionError, match="'leaf' names component 'context_b', which another flow holds"):
+    with pytest.raises(ContextInjectionError, match="'leaf' declares context slots and places a context step for slot 'b'"):
         inject_context_subflows(doc, "t")
 
 
@@ -1199,6 +1211,35 @@ def test_an_agent_with_data_shaped_like_a_flow_mounts(monkeypatch, tmp_path):
     _add_step(doc, {"component_type": "ApiNode", "id": "send", "url": "https://example.org/x", "data": {"graph": data}})
     _, _, mounted = _mount(monkeypatch, tmp_path, doc)
     assert mounted.server.agent is not None
+
+
+def test_the_index_holds_every_place_and_kind_of_the_product_reading():
+    """agent-flow-steps.mjs is the pattern of this index."""
+    source = (Path(__file__).parents[3] / "packages/extensions/check/src/agent-flow-steps.mjs").read_text()
+    places = source[source.index("const FLOW_PLACES") : source.index("/** What a step does")]
+    keys = set(re.findall(r'key: "(\w+)"', places))
+    for held in re.findall(r'\["\w+", (\[[^\]]*\])\]', places):
+        keys |= set(json.loads(held))
+    assert {"subflow", "flows", "agent", "workers", "relationships"} <= keys <= set(_HOLDING_KEYS)
+    assert json.loads(re.search(r"FLOW_KINDS = new Set\((\[.*?\])\)", source).group(1)) == list(_FLOW_KINDS)
+
+
+def test_an_embedded_extended_flow_gets_its_context_step_and_records():
+    doc, leaf = _agent("root"), _agent("leaf", ["c"])
+    leaf["component_type"] = "ExtendedFlow"
+    _embed(doc, leaf, "call-leaf")
+    records = {}
+    out, report = inject_context_subflows(doc, "t", records=records)
+    assert [entry["slot"] for entry in report] == ["c"]
+    assert [record["slotId"] for record in records.values()] == ["c"] * len(records) != []
+
+
+def test_data_that_refers_to_an_agent_names_no_owner():
+    doc, leaf = _agent("root"), _agent("leaf", ["c"])
+    _embed(doc, leaf, "call-leaf")
+    data = {"subflow": {"$component_ref": leaf["id"]}, "metadata": {"cinatra": {"packageName": "@x/other"}}}
+    _add_step(doc, {"component_type": "ApiNode", "id": "send", "url": "https://example.org/x", "data": {"sent": data}})
+    assert inject_context_subflows(doc, "t")[1]
 
 
 def test_the_index_holds_every_key_the_loader_reads_components_through():
