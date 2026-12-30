@@ -192,6 +192,18 @@ describe("a record an extension writes through its objects port", () => {
     });
   });
 
+  it("takes no save of an administrator that states no ownership, of an ordinary type", async () => {
+    await inFrame({ ...transport, personOfCall }, () => write());
+    const save = createObjectsPrimitiveHandlers()["objects_save"]({
+      primitiveName: "objects_save",
+      input: { typeHint: TYPE, rawData: { key: "k-1", note: "other" } },
+      actor: actorContextToObjectsEnvelope({ ...human("user-2"), orgRole: "org_admin" } as never),
+      mode: "agentic",
+    } as never);
+    await expect(save).rejects.toThrow("another person");
+    expect([...store.values()].map((row) => [row.ownerId, (row.data as { note?: string }).note])).toEqual([["user-1", undefined]]);
+  });
+
   it("is bound to no project of the request", async () => {
     await inFrame({ ...transport, personOfCall, projectContext: { projectId: "project-1" } }, () => write());
     expect([...store.values()].map((row) => row.projectId)).toEqual([null]);
