@@ -21,6 +21,7 @@ import {
   isGroupedSetupRenderer,
   isSetupGateTaskId,
   liftRendererApprovalNote,
+  splitGateAnswer,
   withContextSelectorEnvelope,
   wrapPrimitiveSetupPayload,
   setupFieldRendererValue,
@@ -232,14 +233,12 @@ describe("withContextSelectorEnvelope (#817)", () => {
     expect(out.approved).toBe(true);
   });
 
-  it("PRESERVES a renderer-authored userResponse (real toggle)", () => {
-    const payload = { userResponse: '{"slotId":"slot-1","selectedRefs":[]}' };
-    const out = withContextSelectorEnvelope(
-      "@cinatra-ai/x:context-selector",
-      values,
-      payload,
-    );
-    expect(out).toBe(payload); // unchanged, same reference
+  it("PRESERVES a renderer-authored userResponse (real toggle), and names its fields", () => {
+    const text = '{"slotId":"slot-1","resolutionMode":"manual","selectedRefs":[]}';
+    const out = withContextSelectorEnvelope("@cinatra-ai/x:context-selector", values, { ...values, selectedRefs: [], userResponse: text });
+    expect(out.userResponse).toBe(text);
+    // What was picked, not what the question began with.
+    expect(splitGateAnswer(out).answeredFields).toEqual({ slotId: "slot-1", resolutionMode: "manual", selectedRefs: [] });
   });
 
   it("defaults selectedRefs to [] when the interrupt carried none", () => {

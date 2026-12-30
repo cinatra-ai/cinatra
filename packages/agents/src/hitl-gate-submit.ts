@@ -376,8 +376,9 @@ export function midRunBooleanFieldHidesSubmit(gate: {
  * node forwards. A real toggle already set `payload.userResponse` —
  * PRESERVE it (only fill when absent).
  *
- * Returns a NEW object when the envelope is synthesized; the input
- * payload untouched otherwise.
+ * In both cases the fields of the answer are named beside it (cinatra#8711),
+ * for a toggle from what the renderer handed over. The server records them only
+ * when the text says the same.
  */
 export function withContextSelectorEnvelope(
   xRenderer: string,
@@ -385,15 +386,16 @@ export function withContextSelectorEnvelope(
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
   if (!xRenderer.endsWith(":context-selector")) return payload;
-  if (typeof payload.userResponse === "string") return payload;
-  const vals = (interruptValues ?? {}) as Record<string, unknown>;
+  const isAnswered = typeof payload.userResponse === "string";
+  if (isAnswered && (payload as GatePayload)[ANSWERED_FIELDS] !== undefined) return payload;
+  const vals: Record<string, unknown> = { ...interruptValues, ...(isAnswered ? payload : {}) };
   const slotMeta = vals["slotMeta"] as
     | { slotId?: unknown; resolutionMode?: unknown }
     | undefined;
   const selectedRefs = Array.isArray(vals["selectedRefs"]) ? vals["selectedRefs"] : [];
   if (!slotMeta || typeof slotMeta.slotId !== "string") return payload;
   const answered = { slotId: slotMeta.slotId, resolutionMode: slotMeta.resolutionMode, selectedRefs };
-  return { ...payload, userResponse: JSON.stringify(answered), [ANSWERED_FIELDS]: answered };
+  return { ...payload, ...(isAnswered ? {} : { userResponse: JSON.stringify(answered) }), [ANSWERED_FIELDS]: answered };
 }
 
 // ---------------------------------------------------------------------------
