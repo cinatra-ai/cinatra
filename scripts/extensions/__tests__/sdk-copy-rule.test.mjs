@@ -151,3 +151,16 @@ describe("the installation", () => {
     expect(ofRule(await readKindRoleFindingsFromStore(storeDir, "connector"))).toEqual([]);
   }, TIMEOUT);
 });
+
+// The oas.json is in the tree and not published: it still makes the package one
+// that draws no screen, so the SDK's UI cannot be moved to the peers.
+describe("the repository check with a flow definition that is not published", () => {
+  it.each(["connector", "artifact"])("says to remove the UI package from a %s, and removing it is enough", (kind) => {
+    const UI = "@cinatra-ai/sdk-ui";
+    const of = (pkg) => packageOf({ files: ["src"], ...pkg }, { "cinatra/oas.json": "{}" }, kind);
+    const named = (found) => found.filter((f) => f.item === UI || f.detail.includes(UI));
+    const [copy] = named(gate(of({ dependencies: { [UI]: "^2.0.0" } }))).filter((f) => f.rule === RULE);
+    expect(copy.detail).toContain("Remove it");
+    expect(named(gate(of({})))).toEqual([]);
+  }, TIMEOUT);
+});

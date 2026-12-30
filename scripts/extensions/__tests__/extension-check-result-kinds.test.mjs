@@ -76,10 +76,13 @@ for (const kind of ["agent", "assistant", "connector", "artifact", "skill"]) {
   const stripComponent = (field, key) => ({ [field]: renderers.map(entry => without(entry, key)) });
   if (agent) {
     if (kind === "agent") repair("manifest.agent-missing-oas", { files: { [oas]: undefined } },
-      instruction(/\. For a flow agent, ship valid JSON at (cinatra\/oas\.json)\.$/, path => ({ files: { [oas]: undefined, [path]: {} } })));
-    else repair("manifest.agent-missing-oas", { files: { "agent.json": {} } },
-      instruction(/^Remove obsolete (agent\.json) files\. For a config-only assistant, declare the assistant in (cinatra\/config\.json)\./,
-        (old, path) => ({ files: { [old]: undefined, [path]: assistant } })));
+      instruction(/\. With no definition at all, ship valid JSON at (cinatra\/oas\.json) or declare an assistant in cinatra\/config\.json\.$/, path => ({ files: { [oas]: undefined, [path]: {} } })));
+    for (const old of ["agent.json", "cinatra/agent.json"]) {
+      const definition = { name: "kept" };
+      repair("manifest.agent-missing-oas", { files: { [oas]: undefined, [old]: definition } },
+        instruction(/^Move an old definition in (cinatra\/agent\.json) or (agent\.json) to (cinatra\/oas\.json); do not only delete it\./,
+          (nested, root, path) => ({ files: { [oas]: undefined, [old === root ? root : nested]: undefined, [path]: definition } })), " (" + old + ")");
+    }
     const host = "roles.host-run-code-declared-in-agent";
     repair(host, { fieldRenderers: renderers }, instruction(/\. In a reported (fieldRenderers) entry, remove only the (component) key\./, stripComponent));
     repair(host, { tools: {}, fieldRenderers: {} }, instruction(/^Remove the reported tools, serverEntry or views declaration\..*\. If fieldRenderers is not a list, remove the malformed declaration\.$/), " (non-lists)");
@@ -176,8 +179,17 @@ for (const kind of ["agent", "assistant", "connector", "artifact", "skill"]) {
   repair("manifest.first-party-dependency", { pkg: deps },
     instruction(/^Remove the package from (dependencies), (peerDependencies) and (optionalDependencies)\./, (...keys) => ({ pkg: without(deps, ...keys) })));
   const sdk = { dependencies: { "@cinatra-ai/sdk-ui": "*" } };
+  if (kind === "artifact") {
+    const item = { name: "card", entry: "./src/item.tsx", type: "registry:ui", description: "A card." };
+    const withItems = (registryItems) => ({ artifact: { ...artifact, ui: { abiVersion: 1, sdkAbiRange: "^2.26.0", registryItems } }, files: { "src/item.tsx": "export default 1" } });
+    const repaired = (name, entry, type) => withItems([{ ...item, name, entry, type }]);
+    repair("manifest.artifact-ui-registry-items-shape", withItems("none"), instruction(
+      /^List at least one item with a unique name such as (\S+) \(lowercase letters or digits, joined by single hyphens\), an entry like (\S+) for a shipped file, type (registry:ui) or registry:lib and a description\.$/, repaired));
+    repair("manifest.artifact-ui-registry-item-shape", withItems(["none"]), instruction(
+      /^Give the item a unique name such as (\S+) \(lowercase letters or digits, joined by single hyphens\), an entry like (\S+) for a shipped file, type (registry:ui) or registry:lib and a description\.$/, repaired));
+  }
   repair("manifest.sdk-copy-in-package", { pkg: sdk },
-    instruction(/^Remove the host package from (dependencies) and exclude bundled copies\. Use a peer declaration only for permitted SDK packages\. Agents and skills must omit UI dependencies even as peers\.$/,
+    instruction(/^Remove the host package from (dependencies) and exclude bundled copies\. Use a peer declaration only for permitted SDK packages\. Agents, skills, workflows and any package with a cinatra\/oas\.json must omit UI dependencies even as peers\.$/,
       key => ({ pkg: without(sdk, key) })));
   const serverEntry = "./src/index.js", empty = { "src/index.js": "" };
   const peer = { files: { "src/index.js": 'import "@cinatra-ai/sdk-extensions"' } };
@@ -342,7 +354,7 @@ it.each([
   ["skill", "manifest.sdk-abi-range-missing", "^2", "*"],
   ["assistant", "roles.setup-surface-outside-connector", "Remove", "Keep"],
   ["connector", "roles.dashboard-contribution-outside-artifact", "dashboardContribution", "views"],
-  ["agent", "manifest.agent-missing-oas", "cinatra/oas.json", "cinatra/agent.json"],
+  ["agent", "manifest.agent-missing-oas", "ship valid JSON at cinatra/oas.json", "ship valid JSON at cinatra/agent.json"],
   ["assistant", "manifest.agent-llm-requirements-malformed", "example-ai", "INVALID"],
   ["connector", "manifest.connector-access-config-format-version", "number 1", "number 9"],
   ["connector", "manifest.connector-settings-owner-advisory", "person", "nobody"],
