@@ -282,6 +282,10 @@ describe("a name whose value is built from the name itself (limit)", () => {
     "by &&=": 'path &&= "/api/flight";',
     "inside a function": 'const add = () => { path += "/flight"; }; add();',
     "in a chain": 'let at; at = path = path + "/flight";',
+    "over another name": 'const next = path + "/flight"; path = next;',
+    "over two other names": 'const next = path + "/flight"; let at; at = next; path = at;',
+    "over another name in a sum": 'const at = path; path = at + "/flight";',
+    "over names in a circle": 'let at = "/data"; at = path + "/flight"; path = at + "/v1"; path = at;',
   };
   const JOINS = ["siteUrl + path", "`${siteUrl}${path}`", "new URL(path, siteUrl)"];
   const DEFAULT = 'function red(path = "/kites/red") { return siteUrl + path; }';
@@ -297,6 +301,19 @@ describe("a name whose value is built from the name itself (limit)", () => {
   it("reads another name of the same text, and a name that takes its value from it", () => {
     refuses('function open(id) { let path = "/kites/view"; { let path = "/api"; path += "/flight"; send(path); } return siteUrl + path; }');
     refuses('function open(id) { let at = "/api", path = "/kites/view"; at = path; return siteUrl + path; }');
+  });
+
+  it.each([
+    ["a member of the same name", 'let path = "/kites/view"; if (row) path = row.path;'],
+    ["a member of what was read with it", 'let path = "/kites/view"; const page = await load(path); path = page.next;'],
+    ["an awaited value", 'let path = "/kites/view"; const next = await load(path); path = next;'],
+    ["its own text, kept under another name", 'let path = "/kites/view"; const old = path; path = "/api/flight"; path = old;'],
+  ])("still reads a name that also takes %s", (_, source) => {
+    refuses(`async function open(row) { ${source} return siteUrl + path; }`);
+  });
+
+  it("reads no text of a name that is only trimmed", () => {
+    accepts('function open(path = "/kites/view") { path = path.trim(); return siteUrl + path; }', DEFAULT);
   });
 });
 

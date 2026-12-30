@@ -481,7 +481,10 @@ The other limits:
   that is given by `?:` or put together, and one given inside the join, such as
   `siteUrl + (path = "/kites/view")`, and the variable of a loop. A name whose value is built from the
   name itself has no text at all, for none of its texts stands for it alone: one changed with `+=`,
-  `??=`, `||=` or `&&=`, or set as in `path = path + "/view"`. A start value of `null` counts as a
+  `??=`, `||=` or `&&=`, or set as in `path = path + "/view"`, also over other names of the file, as in
+  `const next = path + "/view"; path = next`. So `path = path.trim()` on a default value is not
+  reported either. A text that is only kept under another name and set again is read, and so is the
+  text of a name that also takes a member (`path = page.next`) or an awaited value. A start value of `null` counts as a
   value that is not known, so such a name has several values as soon as it gets a text. A trial that read those a call
   passes and those beside `??`, `||` and `?:`, and in a field, found no further path on main at
   22ec9d201407. The one call there that passes such a path (`probeWordPressInstanceMcpAdapter`)

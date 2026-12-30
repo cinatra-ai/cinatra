@@ -188,11 +188,28 @@ function addressReader(sf, unwrap, keeping = joined) {
     else if (ts.isSpreadElement(e)) markTaken(e.expression);
   }
 
-  /** Does the value contain the name itself, as in `path = path + "/view"`? */
-  function holds(value, name) {
+  /**
+   * Is the value built from the name itself: `path = path + "/view"`, also over other names of the file, as in
+   * `const next = path + "/view"; path = next`? What is only handed on is not built: `const old = path; path = old`.
+   * A member read (`page.next`) and an awaited value are new values, whatever was sent to get them.
+   */
+  function builtFrom(value, name, built = false, asked = new Set()) {
+    const whole = unwrap(value);
     let found = false;
-    walk(value, (n) => {
-      if (ts.isIdentifier(n) && n.text === name.text && symbolOf(n) === symbolOf(name)) found = true;
+    walk(whole, (n) => {
+      if (found || !ts.isIdentifier(n)) return;
+      const inside = built || n !== whole;
+      const symbol = symbolOf(n);
+      if (!symbol || symbol === name) return void (found = inside && symbol === name);
+      const reader = n.parent;
+      if (ts.isPropertyAccessExpression(reader) && !(ts.isCallExpression(reader.parent) && reader.parent.expression === reader)) return;
+      const decl = symbol.valueDeclaration;
+      const once = inside ? decl : symbol; // Stop circles: each name once for either answer.
+      if (!decl || asked.has(once)) return;
+      asked.add(once);
+      const values = [decl.initializer, ...(given.assigned.get(symbol) ?? [])]
+        .filter((v) => v?.kind && !ts.isAwaitExpression(unwrap(v)));
+      found = values.some((v) => builtFrom(v, name, inside, asked));
     });
     return found;
   }
@@ -209,7 +226,6 @@ function addressReader(sf, unwrap, keeping = joined) {
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) {
         const left = unwrap(n.left);
         if (idOf(left)) add(given.assigned, symbolOf(idOf(left)), n.right);
-        if (idOf(left) && holds(n.right, idOf(left))) given.changed.add(symbolOf(idOf(left)));
         if (ts.isObjectLiteralExpression(left)) for (const [symbol, value] of taken(left, n.right)) add(given.assigned, symbol, value);
         if (!idOf(left)) markTaken(left);
       } else if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstCompoundAssignment && n.operatorToken.kind <= K.LastCompoundAssignment) {
@@ -230,6 +246,10 @@ function addressReader(sf, unwrap, keeping = joined) {
         compared.push([unwrap(n.left), unwrap(n.right)]);
       }
     });
+    // Read after the walk, so that a name has every value the file gives to it.
+    for (const [symbol, values] of given.assigned) {
+      if (values.some((value) => value?.kind && builtFrom(value, symbol))) given.changed.add(symbol);
+    }
     // `if (pasted.origin !== site.origin)`: what follows reads `pasted` as of the same system.
     // Read after the walk, so that a name has every value the file gives to it. Every side is judged before the
     // first name takes anything, so that one comparison adds nothing to another: a side passes on what it is
