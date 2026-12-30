@@ -425,6 +425,7 @@ const ACTION_MODULES = [
   "src/app/configuration/network/actions.ts",
   "src/app/configuration/permissions/actions.ts",
   "src/app/configuration/skills/actions.ts",
+  "src/app/configuration/telemetry/actions.ts",
 ];
 
 /**

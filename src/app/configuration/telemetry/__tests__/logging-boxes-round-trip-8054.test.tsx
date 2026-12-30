@@ -67,7 +67,6 @@ vi.mock("@/lib/logging", () => vi.importActual("../../../../lib/logging"));
 import { requireAdminSession } from "@/lib/auth-session";
 import { invalidateProvidersForPackage, registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import SettingsTelemetryPage from "@/app/configuration/telemetry/page";
-import { saveDevelopmentLoggingAction } from "@/app/campaigns/actions";
 
 /** The boxes in the order of the page. No other connector with a log is active here. */
 const ALL = ["apollo", "gemini", "mcpServer", "mcpClient", "openai", "anthropic", "wordpress"];
@@ -109,6 +108,12 @@ function activateForeign(id: string) {
 }
 const field = (id: string) => `${id}LoggingEnabled`;
 
+/** The real save action. Loaded here, so that the tests of the drawing do not need its file. */
+const save = async (data: FormData) => {
+  const file = await vi.importActual<typeof import("@/app/configuration/telemetry/actions")>("../actions");
+  await file.saveDevelopmentLoggingAction(data);
+};
+
 /** The form of the page as it was drawn last. */
 let form: HTMLFormElement;
 
@@ -129,7 +134,7 @@ const ticked = async () => (await draw()).filter(([, on]) => on).map(([name]) =>
 async function post(ids: string[]) {
   for (const id of ids) expect(drawnBoxes().map((box) => box.name)).toContain(field(id));
   for (const box of drawnBoxes()) box.checked = ids.map(field).includes(box.name);
-  await saveDevelopmentLoggingAction(new FormData(form));
+  await save(new FormData(form));
 }
 
 /** Stores these logs on and all others off. */
@@ -285,11 +290,10 @@ describe("the logging boxes of Configuration > Telemetry (#8054)", () => {
     const made = new FormData();
     made.append("logsShownEmpty", id);
     made.append(field(id), "on");
-    await expect(saveDevelopmentLoggingAction(made)).rejects.toThrow(`No active connector saves the log "${id}".`);
+    await expect(save(made)).rejects.toThrow(`No active connector saves the log "${id}".`);
     expectOnlySaved([]);
   });
 
-  // red-first-pin: the logging boxes of Configuration > Telemetry (#8054) saves nothing for a person who is not an administrator
   it("saves nothing for a person who is not an administrator", async () => {
     await draw();
     vi.mocked(requireAdminSession).mockRejectedValueOnce(new Error("not an administrator"));

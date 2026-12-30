@@ -10,7 +10,6 @@
 // impls resolved from the openai `llm-provider-surface` capability at
 // invocation time so existing callers keep working.
 
-import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 // Every LLM-connector reader/writer/action below resolves through the
@@ -56,8 +55,6 @@ import { randomUUID } from "node:crypto";
 import { saveEmailSystemDevelopmentSettings } from "@/lib/email-system";
 import { saveDevExtensionsSettings } from "@/lib/dev-extensions";
 import { clearAllProviderLogEntries } from "@/lib/logging";
-import { loggingFieldName, shownLogsField } from "@/lib/development-logging-field";
-import { saveDevelopmentLogs } from "@/lib/development-logs";
 import { createNotification } from "@/lib/notifications";
 import {
   importNangoConnection,
@@ -631,25 +628,6 @@ export async function deleteExternalMcpServerAction(formData: FormData) {
 // ---------------------------------------------------------------------------
 // Development logging
 // ---------------------------------------------------------------------------
-
-export async function saveDevelopmentLoggingAction(formData: FormData) {
-  // Platform-admin gate (cinatra#2700, epic #2699): this action serves a
-  // `/configuration` surface, and server actions never pass through the
-  // segment layout — so the gate is stated here, before any effect.
-  await requireAdminSession();
-  // Asks for a new drawing of the page, also when the save below fails.
-  revalidatePath("/configuration/telemetry");
-  // Only the boxes that were changed. So a connector whose box the form did not show keeps its setting.
-  const changes = new Map<string, boolean>();
-  for (const drawnTicked of [true, false]) {
-    for (const logId of formData.getAll(shownLogsField(drawnTicked)).map(String)) {
-      const ticked = formData.get(loggingFieldName(logId)) === "on";
-      if (ticked !== drawnTicked) changes.set(logId, ticked);
-    }
-  }
-  await saveDevelopmentLogs(changes);
-  redirect("/configuration/development");
-}
 
 export async function clearDevelopmentLogEntriesAction() {
   // Platform-admin gate (cinatra#2700, epic #2699): this action serves a
