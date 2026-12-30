@@ -250,6 +250,19 @@ export function buildResultSummary(result: unknown): { ok: true; resultPreview: 
   return { ok: true, resultPreview: redactArgsPreview(record, RESULT_PREVIEW_MAX_BYTES) };
 }
 
+/**
+ * Whether the answer of a tool that ran says of itself that it failed (cinatra#6324): the `isError` mark, or the form
+ * this host's own tools give a refusal in, `{ error: "words" }` with or without a `code`, or `{ ok: false, error:
+ * { code, message } }`. Nothing is thrown for such an answer, and it is no success.
+ */
+function answerSaysItFailed(answer: unknown): boolean {
+  if (answer === null || typeof answer !== "object" || Array.isArray(answer)) return false;
+  const { isError, ok, error } = answer as { isError?: unknown; ok?: unknown; error?: unknown };
+  if (isError === true || ok === false) return true;
+  if (ok === true) return false;
+  return typeof error === "string" ? error !== "" : typeof error === "object" && error !== null;
+}
+
 function decidedFromRow(
   row: ConnectorInstancePendingCallRecord,
   alreadyDecided: boolean,
@@ -733,7 +746,7 @@ async function executeConfirmedToolCall(
       const interrupted = await failTerminal("execution_interrupted", false);
       void settled.then(async (outcome) => {
         try {
-          await (outcome.ok
+          await (outcome.ok && !answerSaysItFailed(outcome.result)
             ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
             : record("failed", thrown()));
         } catch (lateErr) {
@@ -742,7 +755,7 @@ async function executeConfirmedToolCall(
       });
       return interrupted;
     }
-    if (!raced.ok) return failTerminal(thrown().failureCode, thrown().toctou);
+    if (!raced.ok || answerSaysItFailed(raced.result)) return failTerminal(thrown().failureCode, thrown().toctou);
     const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
     if (recorded) return decidedFromRow(recorded, false);
     const now = await d.readRow(row.id, d.storeDeps);

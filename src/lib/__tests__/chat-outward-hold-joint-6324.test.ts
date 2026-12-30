@@ -10,7 +10,8 @@ import { z } from "zod";
 // (single-use release) → the tool runs once; a later identical call is held
 // again. Changed rights or a changed owner between park and confirm run nothing.
 //
-// Replaced here: the host's primitive map (one counting handler per tool), the
+// Replaced here: the host's primitive map (one counting handler per tool; one
+// case takes the real edit handler and its real registration), the
 // delegated-chat admission reading (a switch), the park write, the store reads
 // the executor makes (from the parked input), the audit sink and the
 // classification of the invented nesting tool. In the cases of an installed
@@ -55,6 +56,12 @@ const hoisted = vi.hoisted(() => ({
   orgRole: undefined as undefined | "org_owner" | "org_admin" | "member",
   // The request frame each run of the host's tool saw.
   frames: [] as unknown[],
+  // What the counting handler answers (undefined: a success that repeats its input), and how long it takes.
+  answer: undefined as undefined | Record<string, unknown>,
+  answerAfterMs: 0,
+  // The real edit handler with its real registration in the counting handler's place, and what it asked the store for.
+  realEdit: false,
+  requestReads: [] as unknown[],
 }));
 
 vi.mock("@/lib/mcp-server", () => {
@@ -116,9 +123,25 @@ vi.mock("@/lib/mcp-server", () => {
     );
     return handlers;
   };
+  // The edit tool as the host registers it: the real handler and the real shape of its answer.
+  const realEditTool = async () => {
+    const { registerAgentBuilderPrimitives } = await import("../../../packages/agents/src/mcp/registry");
+    let registered: ((...args: unknown[]) => unknown) | undefined;
+    await registerAgentBuilderPrimitives({
+      registerTool: (name: string, _config: unknown, callback: (...args: unknown[]) => unknown) => {
+        if (name === "agent_creation_request_edit") registered = callback;
+      },
+    } as never);
+    return new Map([
+      [
+        "agent_creation_request_edit",
+        { handler: registered!, planned: planned("agent_creation_request_edit", { subject: null }), inputSchema: {} },
+      ],
+    ]);
+  };
   return {
     buildHostSelfPrimitiveHandlers: async () =>
-      hoisted.replayed ? replayedHandlers(hoisted.replayed) : new Map<string, { handler: (...args: unknown[]) => unknown; planned: unknown; inputSchema?: unknown }>([
+      hoisted.realEdit ? realEditTool() : hoisted.replayed ? replayedHandlers(hoisted.replayed) : new Map<string, { handler: (...args: unknown[]) => unknown; planned: unknown; inputSchema?: unknown }>([
         [
           "agent_creation_request_edit",
           hoisted.kept
@@ -153,7 +176,8 @@ vi.mock("@/lib/mcp-server", () => {
                   hoisted.frames.push(mcpRequestContextStorage.getStore());
                   hoisted.runs += 1;
                   hoisted.received.push(input);
-                  return { structuredContent: { ok: true, input } };
+                  if (hoisted.answerAfterMs) await new Promise((done) => setTimeout(done, hoisted.answerAfterMs));
+                  return { structuredContent: hoisted.answer ?? { ok: true, input } };
                 },
                 planned: planned("agent_creation_request_edit", { subject: null }),
                 inputSchema: schema(),
@@ -208,6 +232,17 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => hoisted.orgRole,
+}));
+// The real registration of the edit tool, without the tools of the published agents, which need the instance's own
+// store, and with the one read the edit handler makes here: the request is gone.
+vi.mock("../../../packages/agents/src/mcp/agent-tools-registry", () => ({ registerPublishedAgentTools: async () => undefined }));
+vi.mock("../../../packages/agents/src/mcp/discovery", () => ({ registerAgentBuilderDiscovery: () => undefined }));
+vi.mock("@/lib/agent-creation-requests-store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readAgentCreationRequestById: (id: string, orgId: string) => {
+    hoisted.requestReads.push([id, orgId]);
+    return null;
+  },
 }));
 vi.mock("@/lib/connector-instance-pending-call-store", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -297,17 +332,27 @@ function rowFromLastPark(status: "pending" | "executing"): ConnectorInstancePend
   };
 }
 
-function confirm(options: { afterIdentityRead?: () => void; row?: Partial<ConnectorInstancePendingCallRecord> } = {}) {
+function confirm(options: {
+  afterIdentityRead?: () => void;
+  row?: Partial<ConnectorInstancePendingCallRecord>;
+  timeoutMs?: number;
+  // Every outcome the executor writes down, in order.
+  outcomes?: Array<{ status: string; failureCode: string | null }>;
+} = {}) {
   const pending = { ...rowFromLastPark("pending"), ...options.row };
   const executing = { ...rowFromLastPark("executing"), ...options.row };
   const deps: PendingCallExecutorDeps = {
     verifyToken: (() => ({ pendingCallId: pending.id, userId: "u1", orgId: "org1", sessionId: "s1", act: "confirm", jti: "j" })) as never,
     readPendingCall: async () => pending,
     consumePendingCall: async () => executing,
-    recordOutcome: async (_id, input) => ({
-      record: { ...executing, status: input.status, failureCode: input.failureCode ?? null, resultSummary: input.resultSummary ?? null, args: null },
-      lateUpgrade: false,
-    }),
+    recordOutcome: async (_id, input) => {
+      options.outcomes?.push({ status: input.status, failureCode: input.failureCode ?? null });
+      return {
+        record: { ...executing, status: input.status, failureCode: input.failureCode ?? null, resultSummary: input.resultSummary ?? null, args: null },
+        lateUpgrade: false,
+      };
+    },
+    ...(options.timeoutMs === undefined ? {} : { executeTimeoutMs: options.timeoutMs }),
     audit: async () => {},
     hostPrimitives: {
       callHostPrimitive,
@@ -346,6 +391,10 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.kept = null;
     hoisted.orgRole = undefined;
     hoisted.frames = [];
+    hoisted.answer = undefined;
+    hoisted.answerAfterMs = 0;
+    hoisted.realEdit = false;
+    hoisted.requestReads = [];
     extensionRegistryModule._resetExtensionMcpForTests();
     keptVersionsModule.__resetVersionKeyedServingForTests();
     __resetHostSelfPrimitiveHandlers();
@@ -410,6 +459,61 @@ describe("a held chat call, end to end in one process", () => {
     );
     expect(hoisted.runs).toBe(1);
     expect(hoisted.parks).toHaveLength(2);
+  });
+
+  // A tool that ran may answer that it failed, and throw nothing.
+  it("records a confirmed edit of a request that is gone as failed, with the real edit handler", async () => {
+    hoisted.realEdit = true;
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_gone" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    expect(hoisted.requestReads).toEqual([]);
+    const outcomes: Array<{ status: string; failureCode: string | null }> = [];
+    expect(await confirm({ outcomes })).toMatchObject({ outcome: "decided", status: "failed", failureCode: "error" });
+    expect(hoisted.requestReads).toEqual([["acr_gone", "org1"]]);
+    expect(outcomes).toEqual([{ status: "failed", failureCode: "error" }]);
+  });
+
+  it.each([
+    ["the error mark", { isError: true }],
+    ["words of an error", { error: "no such request" }],
+    ["words of an error with a code", { error: "not allowed", code: "forbidden" }],
+    ["no success and an error object", { ok: false, error: { code: "not_found", message: "no such approval" } }],
+    ["no success", { ok: false }],
+  ])("records a confirmed call that answers with %s as failed", async (_label, answer) => {
+    hoisted.answer = answer;
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_14" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "error" });
+    expect(hoisted.runs).toBe(1);
+  });
+
+  it.each([
+    ["a success", { ok: true }],
+    ["no error mark", { isError: false, items: [] }],
+    ["an empty error field", { error: null, runId: "run-1" }],
+    ["empty words of an error", { error: "", runId: "run-1" }],
+    ["a success that names an error of something else", { ok: true, error: "the last try failed" }],
+    ["a list of errors of its own", { valid: true, errors: [] }],
+  ])("records a confirmed call that answers with %s as executed", async (_label, answer) => {
+    hoisted.answer = answer;
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_15" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "executed" });
+  });
+
+  it("records the failure also when the answer comes after the time limit", async () => {
+    hoisted.answer = { error: "no such request" };
+    hoisted.answerAfterMs = 60;
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_16" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    const outcomes: Array<{ status: string; failureCode: string | null }> = [];
+    expect(await confirm({ timeoutMs: 20, outcomes })).toMatchObject({ failureCode: "execution_interrupted" });
+    await vi.waitFor(() => expect(outcomes).toHaveLength(2));
+    expect(outcomes[1]).toEqual({ status: "failed", failureCode: "error" });
   });
 
   it("holds the outward call when another tool's handler makes it inside the chat request", async () => {
