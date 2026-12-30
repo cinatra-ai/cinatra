@@ -1836,6 +1836,11 @@ const OBJECTS_MEMORY_OWNERSHIP_REFUSED = "OBJECTS_MEMORY_OWNERSHIP_REFUSED" as c
  * Returns the ownership OVERRIDE to apply, with the owning principal filled in
  * from the actor. Refusals are terminal and cause-neutral.
  */
+/** A type whose record takes its owner from the caller: a save of it that names an owner is refused. */
+export function takesOwnerFromActor(typeId: string | undefined): boolean {
+  return typeId === MEMORY_CONCEPT_TYPE_ID;
+}
+
 function enforceMemoryOwnershipRequest(
   isMemoryWrite: boolean,
   input: { ownerLevel?: string; ownerId?: string; visibility?: string },
@@ -2289,7 +2294,7 @@ export function createObjectsPrimitiveHandlers() {
         (input.rawData ?? {}) as Record<string, unknown>,
       );
       const memoryOwnershipOverride = enforceMemoryOwnershipRequest(
-        input.typeHint === MEMORY_CONCEPT_TYPE_ID,
+        takesOwnerFromActor(input.typeHint),
         {
           ...(input.ownerLevel === undefined ? {} : { ownerLevel: input.ownerLevel }),
           ...(input.ownerId === undefined ? {} : { ownerId: input.ownerId }),

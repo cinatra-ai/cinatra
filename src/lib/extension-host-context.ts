@@ -1432,15 +1432,20 @@ function makeObjects(
     write: async <T = unknown>(typeId: string, value: T) => {
       // Made for a person, the record is that person's own, and no project of the request opens it.
       const writer = await resolveOwnWriter(packageName);
-      const client = writer
-        ? (await import("@cinatra-ai/objects")).createSessionObjectsClient(writer)
-        : await requireClient();
+      const objects = writer ? await import("@cinatra-ai/objects") : null;
+      const client = writer && objects ? objects.createSessionObjectsClient(writer) : await requireClient();
       const saved = await client.save({
         rawData: value as Record<string, unknown>,
         typeHint: typeId,
         // Stated, so that a record of the same key with another scope is refused, not written onto.
-        ...(writer
-          ? { ownerLevel: "user" as const, ownerId: writer.principalId, visibility: "private" as const, projectId: null }
+        ...(writer && objects
+          ? {
+              ownerLevel: "user" as const,
+              // Some types take their owner from the caller and refuse one that is named.
+              ...(objects.takesOwnerFromActor(typeId) ? {} : { ownerId: writer.principalId }),
+              visibility: "private" as const,
+              projectId: null,
+            }
           : {}),
       });
       return { id: saved.objectId };

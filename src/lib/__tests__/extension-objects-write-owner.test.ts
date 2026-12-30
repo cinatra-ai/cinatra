@@ -136,13 +136,31 @@ describe("a record an extension writes through its objects port", () => {
 
   const sources = () => [...store.values()].map((row) => row.source);
 
-  it.each([
-    ["a signed-in person on a page", "ui"],
-    ["a background job of that person", "worker"],
-  ])("keeps where it comes from, for %s", async (_name, authSource) => {
-    host.session = { ...human("user-1"), authSource };
+  it("keeps where it comes from, for a signed-in person on a page", async () => {
+    host.session = human("user-1");
     await write();
-    expect(sources()).toEqual([authSource]);
+    expect(sources()).toEqual(["ui"]);
+  });
+
+  // As the dispatcher of package jobs runs a worker: the actor context of the person, and no session.
+  it("is the own, private record of the person of a background job, and says that a job stored it", async () => {
+    await withActorContext({ ...human("user-1"), authSource: "worker" } as never, () => write());
+    expect(rows()).toEqual([["user", "user-1", "private"]]);
+    expect(sources()).toEqual(["worker"]);
+  });
+
+  it("is stored for a type whose owner is taken from the caller, and no other person writes onto it", async () => {
+    const memory = "@cinatra-ai/memory:concept";
+    objectTypeRegistry.register(
+      { type: memory, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: (data: unknown) => ({ success: true, data }) } } as never,
+      "@example/records",
+    );
+    const concept = () => port().write(memory, { key: "c-1" });
+    await inFrame({ ...transport, personOfCall }, concept);
+    expect(rows()).toEqual([["user", "user-1", "private"]]);
+    const other = { orgId: "org-1", userId: "user-2", personOfCall: { userId: "user-2", organizationId: "org-1" } };
+    await expect(inFrame(other, concept)).rejects.toThrow();
+    expect(rows()).toEqual([["user", "user-1", "private"]]);
   });
 
   it("keeps the source of a tool call, as a tool call stored it before", async () => {
