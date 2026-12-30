@@ -116,6 +116,13 @@ export const SOURCE_RULES = Object.freeze({
   processEnv: "env-ban.direct-process-env-access",
 });
 
+/** The rules over the text of a connector's source files; their names stand here, beside their day. */
+export const CONNECTOR_SOURCE_RULES = Object.freeze({
+  createsArtifact: "border.connector-creates-artifact",
+  writesObject: "border.connector-writes-object",
+  floorStale: "border.connector-floor-stale",
+});
+
 /** The host capability that hands a connector the objects provider (cinatra#4529). */
 export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
 
