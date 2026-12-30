@@ -487,20 +487,29 @@ async function exercise(t: Trial, allow: boolean, other = false) {
   }
   expect(await status()).toBe(allow ? "running" : "stopped");
   expect(calls).toEqual([]);
-  if (t.kind === "model") {
-    const { mcpRequestContextStorage } = await import("../../../../packages/mcp-server/src/request-context");
-    const result = await mcpRequestContextStorage.run({
-      orgId, runId, userId, platformRole: "platform_admin", orgRole: "org_owner", orgWriteAuthority,
-      verifiedStepId: t.stepId, verifiedExecutedSource: proof, verifiedPublishDecisionId: decisionId,
-    }, () => tools[t.tool]!.handler(args, {}));
-    expect(result.isError === true, JSON.stringify(result.content)).toBe(!allow);
-  } else {
+  /** One call of the flow under this decision: what it answered, and whether the product refused it. */
+  const call = async () => {
+    if (t.kind === "model") {
+      const { mcpRequestContextStorage } = await import("../../../../packages/mcp-server/src/request-context");
+      const result = await mcpRequestContextStorage.run({
+        orgId, runId, userId, platformRole: "platform_admin", orgRole: "org_owner", orgWriteAuthority,
+        verifiedStepId: t.stepId, verifiedExecutedSource: proof, verifiedPublishDecisionId: decisionId,
+      }, () => tools[t.tool]!.handler(args, {}));
+      return { refused: result.isError === true, said: JSON.stringify(result.content) };
+    }
     const response = await passthrough(t, proof, runId, decisionId, values);
-    const body = await response.text();
-    expect(response.status, body).toBe(allow && !other ? 200 : 403);
-    if (other) expect(body).toContain("passthrough_step_argument_not_shown");
-  }
+    return { refused: response.status === 403, said: `${response.status} ${await response.text()}` };
+  };
+  const first = await call();
+  expect(first.refused, first.said).toBe(!allow || other);
+  if (other) expect(first.said).toContain("passthrough_step_argument_not_shown");
   expect(calls).toEqual(allow && !other ? [t.tool] : []);
+  if (allow && !other) {
+    // Once: the released decision is used up, so the same call again delivers nothing.
+    const again = await call();
+    expect(again.refused, again.said).toBe(true);
+    expect(calls).toEqual([t.tool]);
+  }
   if (!allow) expect(await status()).toBe("stopped");
 }
 
