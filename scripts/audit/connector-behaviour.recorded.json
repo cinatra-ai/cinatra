@@ -1337,7 +1337,7 @@
             "body": {
               "redirect": {
                 "to": "/connectors/cinatra-ai/google-calendar-connector/setup?notice=disconnected",
-                "history": "replace",
+                "history": "push",
                 "status": 307
               }
             }
@@ -1741,7 +1741,7 @@
             "body": {
               "redirect": {
                 "to": "/not-authorized",
-                "history": "replace",
+                "history": "push",
                 "status": 307
               }
             }
@@ -1757,7 +1757,7 @@
             "body": {
               "redirect": {
                 "to": "/sign-in",
-                "history": "replace",
+                "history": "push",
                 "status": 307
               }
             }

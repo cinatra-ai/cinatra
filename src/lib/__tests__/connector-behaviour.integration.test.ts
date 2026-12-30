@@ -420,6 +420,7 @@ it.each<[string, unknown, unknown]>([
   ["0 and -0", 0, -0],
   ["a number and its written form", NaN, { "not JSON": "number", text: "NaN" }],
   ["a large integer and a number", BigInt(1), 1],
+  ["two large integers", BigInt(1), BigInt(2)],
   ["a date and its text", new Date(0), "1970-01-01T00:00:00.000Z"],
   ["two dates", new Date(0), new Date(1)],
   ["an invalid date and null", new Date(NaN), null],
@@ -429,8 +430,11 @@ it.each<[string, unknown, unknown]>([
   ["a map with undefined and one with null", new Map([["a", undefined]]), new Map([["a", null]])],
   ["a set and an empty object", new Set([1]), {}],
   ["two sets", new Set([1]), new Set([2])],
+  ["a set with undefined and one with null", new Set([undefined]), new Set([null])],
   ["a function in a field and none", { a() {} }, {}],
   ["a function and null in a list", [() => 1], [null]],
+  ["two functions", { a: function ink() {} }, { a: function pen() {} }],
+  ["two symbols", Symbol("ink"), Symbol("pen")],
   ["a symbol in a field and none", { a: Symbol("ink") }, {}],
   ["an error and an empty object", new Error("ink"), {}],
   ["two errors", new Error("ink"), new Error("pen")],
@@ -438,7 +442,10 @@ it.each<[string, unknown, unknown]>([
   ["an error with a cause and without", cause("a"), new Error("ink")],
   ["errors with another cause", cause("a"), cause("b")],
   ["an error with a field and without", Object.assign(new Error("ink"), { code: 1 }), new Error("ink")],
+  ["two errors that hold others", new AggregateError([new Error("a")], "ink"), new AggregateError([new Error("b")], "ink")],
   ["an object without a prototype and one with it", Object.create(null), {}],
+  ["two objects without a prototype", Object.assign(Object.create(null), { a: 1 }), Object.assign(Object.create(null), { a: 2 })],
+  ["two objects that look like a written form", { "not JSON": "ink", a: 1 }, { "not JSON": "ink", a: 2 }],
   ["the number 1 and the text", 1, "1"],
 ])("keeps %s apart in what a page function returns", async (_, one, other) => {
   for (const wrap of [(value: unknown) => value, (value: unknown) => ({ list: [{ value }] })]) {
@@ -458,11 +465,22 @@ it.each<[string, unknown, string]>([
   ["a date with a field", Object.assign(new Date(0), { a: 1 }), "no written form"],
   ["a field named by a symbol", { [Symbol("ink")]: 1 }, "hidden field: Symbol(ink)"],
   ["a hidden field", Object.defineProperty({}, "ink", { value: 1 }), "hidden field: ink"],
-  ["a list with a named field", Object.assign([1], { ink: 1 }), "named field"],
+  ["an error of a class of its own", new (class InkError extends Error {})("ink"), "no written form"],
+  ["a function with a field", Object.assign(() => 1, { ink: 1 }), "function with a field"],
+  ...["ink", "-1", "0.5", "", "00", "1e0"].map((field): [string, unknown, string] => [`a list with the named field "${field}"`, Object.assign([1, 2], { [field]: 1 }), "named field"]),
   ["a value that holds itself", itself, "holds itself"],
 ])("ends the run for %s, which it cannot write", async (_, value, message) => {
   await expect(pageRun(() => value)).rejects.toThrow(message)
   await expect(pageRun(() => ({ a: [value] }))).rejects.toThrow(message)
+})
+
+it("records what a page function returns, and how it leads on in the product, from the process that runs it", async () => {
+  const names = ["an undefined field", "a move", "a move that replaces", "a lasting move"]
+  const leads = (history: string, status: number) => ({ status: 303, body: { redirect: { to: "/ink", history, status } } })
+  expect(await Promise.all(names.map(ink.samplePage))).toEqual([
+    { status: 200, body: { result: { error: { "not JSON": "undefined" } } } }, leads("push", 307), leads("replace", 307), leads("replace", 308),
+  ])
+  await expect(ink.samplePage("an object of a class")).rejects.toThrow(/^Child exit 1 without an answer\n[^]*no written form/)
 })
 
 it("writes plain values as they are, and the same value in two places twice", async () => {

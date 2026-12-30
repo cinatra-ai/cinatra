@@ -15,7 +15,10 @@ export function written(value: unknown, above: object[] = []): unknown {
   if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0) ? value : marked("number", { text: Object.is(value, -0) ? "-0" : String(value) })
   if (typeof value === "undefined") return marked("undefined")
   if (typeof value === "bigint" || typeof value === "symbol") return marked(typeof value, { text: String(value) })
-  if (typeof value === "function") return marked("function", { name: value.name })
+  if (typeof value === "function") {
+    if (Reflect.ownKeys(value).some(name => !["length", "name", "prototype", "arguments", "caller"].includes(name as string))) throw new Error("A page function returned a function with a field")
+    return marked("function", { name: value.name })
+  }
   if (above.includes(value)) throw new Error("A page function returned a value that holds itself")
   const inside = (held: unknown) => written(held, [...above, value])
   const pairs = (fields: Iterable<unknown[]>) => Array.from(fields, pair => pair.map(inside))
@@ -29,7 +32,7 @@ export function written(value: unknown, above: object[] = []): unknown {
   }
   if (Array.isArray(value) && kind === Array.prototype) {
     only("length")
-    if (names.some(name => name !== "length" && !(Number(name) < value.length))) throw new Error("A page function returned a list with a named field")
+    if (names.some(name => name !== "length" && !(/^(0|[1-9]\d*)$/.test(name as string) && Number(name) < value.length))) throw new Error("A page function returned a list with a named field")
     return Array.from(value, (held, index) => index in value ? inside(held) : marked("nothing"))
   }
   const fields: Fields = Object.entries(value)
@@ -43,7 +46,8 @@ export function written(value: unknown, above: object[] = []): unknown {
     only()
     return marked("object without a prototype", { fields: pairs(fields) })
   }
-  if (value instanceof Error) {
+  // Of the language's own classes only: another class can stand for more than its name and its fields say.
+  if (value instanceof Error && (globalThis as unknown as Record<string, { prototype?: unknown }>)[kind.constructor.name]?.prototype === kind) {
     only("stack", "message", "cause", "name", "errors")
     const held = hidden.filter(name => name !== "stack" && name !== "message").map(name => [name, (value as unknown as Record<PropertyKey, unknown>)[name]])
     return marked("error", { name: value.name, message: value.message, fields: pairs([...held, ...fields]) })

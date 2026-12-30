@@ -157,6 +157,10 @@ export function harness(service: string, list: Record<string, string>, idList: R
     return (await attempt(ink, saveInk, "administrator", seed, 0, mode)).result
   }
 
+  async function samplePage(name: string) {
+    return (await attempt(ink, { function: name })).result.answer
+  }
+
   async function sampleSaves(mode: string) {
     const [first, member] = await Promise.all(["administrator", "member"].map(person => attempt(ink, saveInk, person, seed, 0, mode)))
     const second = await attempt(ink, saveInk, "administrator", first, 1, mode)
@@ -170,7 +174,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
     }
   }
   return {
-    setup, tls, observe, sample, sampleSaves, close, ids, checkId,
+    setup, tls, observe, sample, samplePage, sampleSaves, close, ids, checkId,
     unused: () => unusedOf({ ...list, ...idList, ...answers }, used), scratch: () => pool.create(seed.db),
   }
 }

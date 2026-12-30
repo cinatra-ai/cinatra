@@ -1,6 +1,8 @@
+import "next/dist/server/node-environment-baseline"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions"
+import { actionAsyncStorage } from "next/dist/server/app-render/action-async-storage.external"
 import { credentials } from "./made-up-keys"
 import { signIn } from "./headers"
 import { connect, freshDatabase } from "./database"
@@ -105,13 +107,16 @@ async function main() {
   return { status: response.status, body: await response.text() }
 }
 
-/** Calls a function of a connector's own page with a form, as the page does. */
+/**
+ * Calls a function of a connector's own page with a form, as the page does. Such a function is a server action, in which
+ * the framework takes another kind of move for one that names none.
+ */
 async function callFunction(name: string, step: Extract<Step, { function: string }>) {
   const { functions } = await import("connector-functions")
   const form = new FormData()
   for (const [field, value] of Object.entries(step.form ?? {})) form.set(field, value)
-  const run = await functions[name]()
-  return pageAnswer(() => run(form))
+  const run = name.startsWith(ink.record.packageName + "/") ? ink.pageFunctions[step.function] : await functions[name]()
+  return actionAsyncStorage.run({ isAction: true }, () => pageAnswer(() => run(form)))
 }
 
 declare const __CONNECTOR_RUN_ID__: string

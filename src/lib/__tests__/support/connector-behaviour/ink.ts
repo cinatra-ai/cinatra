@@ -1,6 +1,7 @@
 import { once } from "node:events"
 import { Agent, get, request } from "node:http"
 import { createConnection } from "node:net"
+import { permanentRedirect, redirect, RedirectType } from "next/navigation"
 import { requireExtensionAction } from "@cinatra-ai/sdk-extensions"
 import type { ExtensionHostContext, HostConnectorConfigService, NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions"
 import { credentials as keys } from "./made-up-keys"
@@ -15,6 +16,15 @@ export const record: NormalizedExtensionRecord = {
   configSchema: null, requestedHostPorts: ["capabilities", "ui", "authSession"], providesExternalMcpToolbox: false,
   sdkAbiRange: null, dependencies: [], displayName: "Ink", logo: null,
   accessConfig: { formatVersion: 1, access: { scope: { only: "admin" } } },
+}
+
+/** What the functions of a page of its own end with. */
+export const pageFunctions: Record<string, () => Promise<unknown>> = {
+  "an undefined field": async () => ({ error: undefined }),
+  "an object of a class": async () => new (class Ink { color = "blue" })(),
+  "a move": async () => redirect("/ink"),
+  "a move that replaces": async () => redirect("/ink", RedirectType.replace),
+  "a lasting move": async () => permanentRedirect("/ink"),
 }
 
 export function register({ ui, capabilities }: ExtensionHostContext) {
