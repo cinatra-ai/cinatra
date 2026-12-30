@@ -15,6 +15,12 @@ function hasForm(/** @type {string} */ key, /** @type {unknown} */ value) {
   return key === "preferredProvider" ? new RegExp(llmProviderIdPattern).test(value) : llmCapabilities.includes(value);
 }
 
+/** Whether two lists state the same needs; the order, and an item that stands there twice, say nothing. */
+export function sameNeeds(/** @type {ReadonlyArray<Record<string, unknown>>} */ one, /** @type {ReadonlyArray<Record<string, unknown>>} */ other) {
+  const [a, b] = [one, other].map((list) => new Set(list.map((item) => JSON.stringify(KEYS.map((key) => item[key] ?? null)))));
+  return a.size === b.size && [...a].every((need) => b.has(need));
+}
+
 /** The flow states a need that cannot be read. It is never left out in silence. */
 export class UnreadableNeed extends Error {}
 
