@@ -1,7 +1,7 @@
 // A plain save of a connection, through the connection service's own save (cinatra#7378), with core and the
-// pinned extensions loaded. Two claims: a key of the connect flow can be saved by the requests that the screens
-// send, with a connection that has only the fields of one kind of credential; and a key that does not exist is
-// refused and stores nothing.
+// pinned extensions loaded. Three claims: a key of the connect flow can be saved by the requests that the screens
+// send, with a connection that has only the fields of one kind of credential; such a save leaves the saved
+// connections of the other keys as they were; and a key that does not exist is refused and stores nothing.
 // A key of the connect flow is one with `usesConnectUI` in the connection service's own definitions; the save
 // request refuses every other one, whatever a screen says. One of them that the request answers as it does a key
 // that does not exist is left out: its connector saves in a way of its own. No key of the table below
@@ -135,7 +135,8 @@ const savedToday: Record<string, { providerConfigKey: string; kind: Kind; accoun
 const account = () => Object.values(savedToday).find((saved) => saved.providerConfigKey === provider)?.account;
 
 const noKey = "no-such-key";
-const connectionId = "saved-connection";
+/** The id of the connection that the connection service has now. */
+let connectionId = "saved-connection";
 const secretKey = "probe-secret";
 const siteUrl = "https://site.example";
 type Connected = { connectorKey: string; providerConfigKey: string; connectionId: string };
@@ -286,7 +287,10 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     table.changes.length = 0;
     globalThis.__cinatraConnectorConfigCache?.clear();
   };
-  beforeEach(empty);
+  beforeEach(() => {
+    connectionId = "saved-connection";
+    empty();
+  });
 
   afterAll(() => {
     service.close();
@@ -310,6 +314,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     );
   };
 
+  const succeeded = ({ status = 200, body }: Awaited<ReturnType<typeof save>>) => status >= 200 && status < 300 && body.success === true;
+
   /** The answers to one key from one screen: one for its own kind, or for each kind until a save succeeds when the key is not in the table. */
   const attempt = async (screen: Screen, key: string, providerConfigKey: string) => {
     const answers: string[] = [];
@@ -317,9 +323,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     for (kind of savedToday[key] ? [savedToday[key].kind] : kinds) {
       empty();
       const answer = await save(screen, key, providerConfigKey);
-      const { status = 200, body } = answer;
       answers.push(JSON.stringify(answer));
-      done = status >= 200 && status < 300 && body.success === true;
+      done = succeeded(answer);
       if (done) break;
     }
     return { screen, answers, done };
@@ -352,6 +357,34 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       }
     }
     expect(judged).toEqual(expect.arrayContaining(due));
+  }, 120_000);
+
+  it.each(["card", "button"] as const)("leaves the saved connections of the other keys as they were (%s)", async (chosen) => {
+    // Which keys can be saved is settled first, each alone in an empty table. From then on each of them has to be saved.
+    const able: Array<{ screen: Screen; key: string; providerConfigKey: string; kind: Kind }> = [];
+    for (const { key, providerConfigKey } of flowKeys) {
+      const screen = screensOf(key).find((one) => one === chosen) ?? screensOf(key)[0]!;
+      if ((await attempt(screen, key, providerConfigKey)).done) able.push({ screen, key, providerConfigKey, kind });
+    }
+    expect(able.map(({ key }) => key)).toEqual(expect.arrayContaining(due));
+    empty();
+    /** The keys that have a saved connection, each with what is stored of it, but for this one. */
+    const storedBeside = async (key: string) =>
+      Object.fromEntries(Object.entries((await readStoredConnectionRecords()) ?? {}).filter(([other, saved]) => other !== key && Array.isArray(saved) && saved.length > 0));
+    // Twice, so that each key is also saved when all the others are there. Each connection has an id of its own.
+    for (const round of [1, 2]) {
+      for (const one of able) {
+        const { screen, key, providerConfigKey } = one;
+        kind = one.kind;
+        connectionId = `connection-of-${key}-${round}`;
+        const others = await storedBeside(key);
+        expect(Object.keys(others)).toHaveLength(round === 1 ? able.indexOf(one) : able.length - 1);
+        const answer = await save(screen, key, providerConfigKey);
+        expect(succeeded(answer), `${key}: ${JSON.stringify(answer)}`).toBe(true);
+        expect((await readStoredConnectionRecords())?.[key], key).toContainEqual(expect.objectContaining({ connectorKey: key, connectionId, providerConfigKey }));
+        expect(await storedBeside(key), `The other connections after the save of ${key}`).toEqual(others);
+      }
+    }
   }, 120_000);
 
   const refusals = (["card", "button"] as const).flatMap((screen) => kinds.map((given) => [screen, given] as const));
