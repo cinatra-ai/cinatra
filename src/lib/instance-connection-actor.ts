@@ -460,6 +460,7 @@ async function callerOfRun(
  * The caller of the current call. One source names it, the frame of the MCP
  * transport, and only for a call of the person:
  *  - a call whose transport carries a call between agents is refused;
+ *  - a confirmed held call, under the release that runs it, is refused;
  *  - a call inside an actor frame (of a run, a job, the agent-to-agent route or a
  *    model call of the host) is refused;
  *  - a call with the token of an agent run is the person's only as `callerOfRun`
@@ -468,13 +469,17 @@ async function callerOfRun(
  * A call in no frame at all names nobody. A frame that cannot be read throws.
  */
 async function callerOfCurrentCall(): Promise<CurrentCaller> {
-  const [{ mcpRequestContextStorage }, { getActorContext }] = await Promise.all([
+  const [{ mcpRequestContextStorage }, { getActorContext }, { isInOutwardHoldRelease }] = await Promise.all([
     import("@cinatra-ai/mcp-server/request-context"),
     import("@cinatra-ai/llm"),
+    import("@/lib/connector-instance-pending-call-store"),
   ]);
   const refused = refusedCaller;
   const transport = mcpRequestContextStorage.getStore();
   if (transport?.a2aActorContext) return refused("not_a_person");
+  // A call that waited for a confirmation gets no connection yet. The scope of its release says so,
+  // whatever its frame holds: the frame of a released call reads like the one of the call that waited.
+  if (isInOutwardHoldRelease()) return refused("call_not_answered");
   if (getActorContext()) return refused("call_not_answered");
   if (!transport) return refused(null);
   if (transport.delegatedActor?.delegation === "agent_run") return callerOfRun(transport, transport.delegatedActor);

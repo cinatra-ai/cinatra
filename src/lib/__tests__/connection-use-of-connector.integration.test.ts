@@ -15,6 +15,7 @@ import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-s
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { enforceConnectionUseForCurrentCall, isConnectionUseDeniedError, withConnectionForCurrentCall } from "@/lib/instance-connection-actor";
+import { runWithOutwardHoldRelease } from "@/lib/connector-instance-pending-call-store";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -146,8 +147,14 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
   });
 
   /** The published ask, as the host runs it for the named connector. */
-  async function use(connectionId: string, asking: string, during: () => Promise<unknown> = async () => {}) {
+  async function use(
+    connectionId: string,
+    asking: string,
+    during: () => Promise<unknown> = async () => {},
+    callFrame: McpRequestContext = frame(MEMBER),
+  ) {
     let reads = 0;
+    let message: string | undefined;
     const question = () =>
       withConnectionForCurrentCall(
         { connectorKey: KEY, connectionId, source: "asking-connector" },
@@ -158,24 +165,25 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
         },
         asking,
       );
-    const got = await mcpRequestContextStorage.run(frame(MEMBER), question).catch((error: unknown) => {
+    const got = await mcpRequestContextStorage.run(callFrame, question).catch((error: unknown) => {
       expect(isConnectionUseDeniedError(error)).toBe(true);
+      message = (error as Error).message;
       return "refused";
     });
-    return { got, reads };
+    return { got, reads, message };
   }
 
   it("hands the connector what it reads only for its own key", async () => {
     const connection = await connect("workspace");
     expect(await use(connection.connectionId, PACKAGE)).toEqual({ got: "made-up-value", reads: 1 });
-    expect(await use(connection.connectionId, "@example/other-connector")).toEqual({ got: "refused", reads: 0 });
+    expect(await use(connection.connectionId, "@example/other-connector")).toEqual({ got: "refused", reads: 0, message: REFUSED.message });
     expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "connector_does_not_own_key" });
   });
 
   it("throws away what was read when the connection ends during the read", async () => {
     const connection = await connect("workspace");
     const during = () => softDeleteNangoConnection(connection.id);
-    expect(await use(connection.connectionId, PACKAGE, during)).toEqual({ got: "refused", reads: 1 });
+    expect(await use(connection.connectionId, PACKAGE, during)).toEqual({ got: "refused", reads: 1, message: REFUSED.message });
     expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "no_recorded_owner" });
   });
 
@@ -186,7 +194,7 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
         ...defaultAccessPolicyForKind("connection"),
         runListVisibility: ["owner"], runDataVisibility: ["owner"], runExecuteVisibility: ["owner"],
       });
-    expect(await use(connection.connectionId, PACKAGE, during)).toEqual({ got: "refused", reads: 1 });
+    expect(await use(connection.connectionId, PACKAGE, during)).toEqual({ got: "refused", reads: 1, message: REFUSED.message });
     expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "not_visible" });
   });
 
@@ -289,7 +297,6 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
   });
 
   const RUN_REFUSED = {
-    refused: true,
     message:
       "This run uses no person's connection. A run uses a person's connection when that person started it in the app or in a chat, and a run on a schedule uses none.",
   };
@@ -330,15 +337,53 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     ["a token of an earlier attempt does not", "owner", OWNER, { attempt: "earlier" }, "call_not_answered"],
   ];
 
+  const READ = { got: "made-up-value", reads: 1 };
+  const NOT_READ = { got: "refused", reads: 0, message: REFUSED.message };
+  const NOT_READ_RUN = { got: "refused", reads: 0, message: RUN_REFUSED.message };
+  /** The published ask, for the call of a run. */
+  const useInRun = (connectionId: string, call: McpRequestContext, during?: () => Promise<unknown>) =>
+    use(connectionId, PACKAGE, during, call);
+
   it.each(runCases)("%s", async (_name, sharing, person, over, refused) => {
     const connection = await connect(sharing);
     const call = await runCall(person, over);
-    const got = await ask(connection.connectionId, call);
-    const [record, ...more] = await records(connection);
-    expect(more).toEqual([]);
-    expect(record).toMatchObject({ decision: refused ? "denied" : "allowed", reason: refused, run: call.runId });
-    if (!refused) expect(got).toEqual({ answer: undefined });
-    else expect(got).toEqual(refused.startsWith("run_") ? RUN_REFUSED : REFUSED);
+    const got = await useInRun(connection.connectionId, call);
+    expect(got).toEqual(refused ? (refused.startsWith("run_") ? NOT_READ_RUN : NOT_READ) : READ);
+    const written = await records(connection);
+    // One record for a refusal; an answered call is decided before the read and after it.
+    expect(written).toHaveLength(refused ? 1 : 2);
+    for (const record of written) {
+      expect(record).toMatchObject({ decision: refused ? "denied" : "allowed", reason: refused, run: call.runId });
+    }
+  });
+
+  it.each([
+    ["ends", "UPDATE %s.agent_runs SET status = 'completed' WHERE id = $1", "call_not_answered", REFUSED],
+    ["gets a schedule", "INSERT INTO %s.agent_run_triggers (run_id, trigger_type) VALUES ($1, 'scheduled')", "run_on_a_schedule", RUN_REFUSED],
+  ] as const)("throws away what a run read when the run %s during the read", async (_name, change, reason, refusal) => {
+    const connection = await connect("owner");
+    const call = await runCall(OWNER);
+    const during = () => db.query(change.replace("%s", `"${SCHEMA}"`), [call.runId]);
+    expect(await useInRun(connection.connectionId, call, during)).toEqual({ got: "refused", reads: 1, message: refusal.message });
+    expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason, run: call.runId });
+  });
+
+  /** As the executor of held calls runs a confirmed one. */
+  const released = <T>(runId: string | undefined, fn: () => Promise<T>) =>
+    runWithOutwardHoldRelease({ pendingCallId: randomUUID(), toolName: "made_up_tool", args: {}, runId }, fn);
+
+  it("refuses the confirmed held call of a run, under a frame that would be answered without the release", async () => {
+    const connection = await connect("owner");
+    const call = await runCall(OWNER);
+    expect(await released(call.runId, () => useInRun(connection.connectionId, call))).toEqual(NOT_READ);
+    expect(await records(connection)).toEqual([expect.objectContaining({ decision: "denied", reason: "call_not_answered", run: call.runId })]);
+    expect(await useInRun(connection.connectionId, call)).toEqual(READ);
+  });
+
+  it("refuses the confirmed held call of a chat", async () => {
+    const connection = await connect("owner");
+    expect(await released(undefined, () => use(connection.connectionId, PACKAGE, undefined, frame(OWNER)))).toEqual(NOT_READ);
+    expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "call_not_answered" });
   });
 
   it.each(["scheduled", "recurring"] as const)("a run whose %s schedule its person switches to immediate uses a connection", async (triggerType) => {
@@ -346,17 +391,17 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     const call = await runCall(OWNER);
     const { createOrUpdateRunTrigger } = await import("@cinatra-ai/agents/trigger-store");
     await createOrUpdateRunTrigger({ runId: call.runId!, triggerType });
-    expect(await ask(connection.connectionId, call)).toEqual(RUN_REFUSED);
+    expect(await useInRun(connection.connectionId, call)).toEqual(NOT_READ_RUN);
     await createOrUpdateRunTrigger({ runId: call.runId!, triggerType: "immediate" });
-    expect(await ask(connection.connectionId, call)).toEqual({ answer: undefined });
+    expect(await useInRun(connection.connectionId, call)).toEqual(READ);
   });
 
   it("records the refusal of each run, also for the same connection and reason", async () => {
     const connection = await connect("owner");
     const first = await runCall(OWNER, { humanPresent: null });
     const second = await runCall(OWNER, { humanPresent: null });
-    await ask(connection.connectionId, first);
-    await ask(connection.connectionId, second);
+    await useInRun(connection.connectionId, first);
+    await useInRun(connection.connectionId, second);
     expect((await records(connection)).map((r) => r.run).sort()).toEqual([first.runId, second.runId].sort());
   });
 });
