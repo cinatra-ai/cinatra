@@ -30,7 +30,7 @@ export type ConnectorDescriptor = (typeof CONNECTOR_DESCRIPTORS)[number];
 
 export type ConnectorReadiness = {
   connected: boolean;
-  /** The check failed. The badge shows disconnected, but this cannot block a start. */
+  /** The connection could not be read. The badge shows disconnected, but this cannot block a start. */
   unknown?: true;
   /**
    * Nothing that core can read says whether it is connected. The badge shows
@@ -249,7 +249,15 @@ export function registerConnectorReadinessProbe(
   packageId: string,
   probe: ConnectorReadinessProbe,
 ): void {
-  READINESS_PROBES[packageId] = probe;
+  READINESS_PROBES[packageId] = async (ctx) => {
+    const answer = await probe(ctx);
+    const connected = answer?.connected;
+    if (typeof connected !== "boolean" || answer.unknown) {
+      return { connected: false, unknown: true };
+    }
+    const { connectedLabel } = answer;
+    return typeof connectedLabel === "string" ? { connected, connectedLabel } : { connected };
+  };
 }
 
 /** For a connector without a probe: what its saved connections say. */
@@ -289,10 +297,8 @@ function describeThrown(value: unknown): string {
  * truth for the host-injected setup-page badge: the badge and the card stay in
  * lock-step because both read this probe.
  *
- * FAIL-SOFT (mirrors `resolveReadinessFailSoft` for the card grid): a connector
- * with no registered probe is read from its saved connections. A
- * probe that THROWS leaves the badge disconnected too, and the answer says that
- * the connection is unknown.
+ * A connector with no registered probe is read from its saved connections. A
+ * failed probe leaves the badge disconnected and the cause unknown.
  *
  * SECURITY: this is a READ-ONLY status read. It exposes nothing the card grid
  * does not already expose to the same actor, and it runs AFTER the dispatch

@@ -72,7 +72,7 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
   });
 });
 
-it("a check that fails is unknown and does not refuse the start -6981", async () => {
+it("only a connection known to be missing refuses the start -6981", async () => {
   registerConnectorReadinessProbe("@test/test-failing-connector", async () => {
     throw new Error("status read blew up");
   });
