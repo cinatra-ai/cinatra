@@ -606,6 +606,19 @@ function addressReader(sf, unwrap, keeping = joined) {
     return found.length > 0 ? found : [e];
   }
 
+  /** What a declaration takes for a name out of an object or a list that stands there: `{ path } = { path: VIEW }`. */
+  function takenOut(decl) {
+    if (!ts.isBindingElement(decl) || decl.dotDotDotToken) return [];
+    const { parent: pattern } = decl;
+    const key = ts.isObjectBindingPattern(pattern) ? keyText(decl.propertyName ?? decl.name) : String(pattern.elements.indexOf(decl));
+    if (key === undefined) return [];
+    return [pattern.parent.initializer, ...takenOut(pattern.parent)].flatMap((value) => {
+      const held = valueBehind(value, unwrap, constantValue);
+      if (held && ts.isObjectLiteralExpression(held)) return valuesUnder(held, [key]);
+      return held && ts.isArrayLiteralExpression(held) ? elementsAt(held, [key]) : [];
+    });
+  }
+
   /** The texts that this file gives to a name: by default, from the start or by an assignment. */
   function givenTexts(expr, names = new Set()) {
     const e = valueBehind(expr, unwrap, constantValue);
@@ -617,7 +630,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     names.add(decl);
     // What `({ path } = row)` takes out of `row` is a part of it, not its text.
     const assigned = (given.assigned.get(symbolOf(e)) ?? []).filter((value) => value?.kind && !given.taken.has(value));
-    return [decl.initializer, ...assigned].flatMap((value) => givenTexts(value, names));
+    return [decl.initializer, ...takenOut(decl), ...assigned].flatMap((value) => givenTexts(value, names));
   }
 
   return {
@@ -784,8 +797,8 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
   const { savedAddress, constantText, givenTexts, constantValue, listed, members, written, parts: partsOf } = addressReader(sf, unwrap);
   const { savedAddress: comparedAddress, isOrigin } = addressReader(sf, unwrap, compared);
   /**
-   * The paths of a join: as it stands, and with each text that the file gives to a name in it. Another call can
-   * pass another text, so what the join gives as it stands stays a finding.
+   * The paths of a join: as it stands, and with each text that the file gives to a name in it. What the join gives
+   * as it stands stays a finding: another call can pass a parameter another text.
    */
   function joinedPaths(parts, joined) {
     let reads = [[]];
@@ -801,7 +814,11 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
    * What can follow the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`.
    * Behind its first part, a name that holds a part of an address and also a text ends the address with that text.
    */
-  function afterAddress(parts) {
+  function afterAddress(operands) {
+    // A template of values only, as in `${path}`, counts as the values in it.
+    const split = (part) => (typeof part !== "string" && valuesOnly(unwrap(part))
+      ? pieces(unwrap(part), () => undefined).flatMap(split) : [part]);
+    const parts = operands.flatMap(split);
     const rests = [];
     let begun = false;
     for (const [i, part] of parts.entries()) {

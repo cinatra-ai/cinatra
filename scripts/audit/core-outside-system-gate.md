@@ -26,7 +26,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 7). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 8). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
 The recorded dependencies today: none. A new one is not recorded; it fails.
 
@@ -369,12 +369,14 @@ In A–C, a plain name also counts as each text that this file gives to it (stag
   a parameter and for a name taken out of an object or a list, in a declaration, in an
   assignment or in the head of a loop: `const { path = VIEW } = row`, `({ path = VIEW } = row)`,
   `({ shown: path = VIEW } = row)`, `[path = VIEW] = row`
+- out of an object or a list that a declaration takes apart where it stands:
+  `function open({ path } = { path: VIEW })`, `const [path] = [VIEW]`
 - as its start value, such as `let path = "/kites/view"`
 - by an assignment with `=`, also to two names at once
 
 The text is written there or stands under another name of the file that has one. The join is read
 once for each text, and with two names once for each pair. What it gives without these texts stays
-a finding, because a call can pass another text. Each value counts for itself: after
+a finding; for a parameter, a call can pass another text. Each value counts for itself: after
 `let path = url.pathname; if (id) path = "/kites/view"`, the join `url.origin + path` is refused.
 
 A and B require the added text to start with `/`. C resolves the first argument
@@ -464,7 +466,9 @@ The other limits:
   does not tell them apart.
 - In a join, these texts of a name, although an address of the same form is read: one that a call
   passes, also inside an object; one beside `??` or `||`; one in a field of a class. Also one
-  that is given by `?:` or put together, and one added with `+=`. A trial that read those a call
+  that is given by `?:` or put together, one added with `+=`, and one given inside the join, such as
+  `siteUrl + (path = "/kites/view")`. Also one in an object or a list that an assignment or a loop
+  takes apart, such as `({ path } = { path: "/kites/view" })`. A trial that read those a call
   passes and those beside `??`, `||` and `?:`, and in a field, found no further path on main at
   22ec9d201407. The one call there that passes such a path (`probeWordPressInstanceMcpAdapter`)
   passes the one that the rule finds as a default.
