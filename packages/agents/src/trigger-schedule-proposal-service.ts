@@ -176,7 +176,7 @@ export type ConfirmProposalResult =
  * The drain then runs INLINE (best effort). Inline because the reader is
  * waiting and the card should settle while they are looking at it; best effort
  * because the intent is already durable — if this process dies mid-install, the
- * next drain pass picks the intent up and finishes it. Confirm never reports
+ * next Confirm picks the intent up and finishes it. Confirm never reports
  * failure for an install that is merely still pending.
  */
 export async function confirmTriggerScheduleProposal(
@@ -937,14 +937,11 @@ export async function resolveProposalForReader(
 
   const consumed = await readProposalConsume(proposalConsumeKey(proposal.nonce));
   if (consumed) {
-    // THE RUN'S OWN ROW IS NOT READ HERE ANY MORE (cinatra#3174 fix leg 3,
-    // converge round). Fix leg 1 read it on this road for one question only —
-    // whether the one-off had actually run — and fix leg 3 settled that the
-    // schedule's firing is the trigger's own record, `releasedAt`, which is
-    // already in hand from the trigger row beside this. With the question gone
-    // the read is a round-trip and a failure mode this card no longer needs,
-    // and it was an unauthorized read of a run row: the narrowest thing to do
-    // with a read nothing consumes is not to make it.
+    // WHETHER THE SCHEDULE FIRED is the trigger's own record, `releasedAt`, and
+    // never the run's (cinatra#3174 fix leg 3). The run is read for one other
+    // question only (cinatra#6981): `missedItsStart` below asks it of a one-off
+    // whose time passed without a release, to know whether a time can still start
+    // the run. The card shows nothing of the run but that answer.
     const [trigger, intent, durationCopy] = await Promise.all([
       readRunTriggerByRunId(consumed.runId),
       readInstallIntent(consumed.runId),

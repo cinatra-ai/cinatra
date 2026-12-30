@@ -515,6 +515,23 @@ describe("the time passes while the card saves", () => {
     expect(state.starts).toEqual([FIRST]);
   });
 
+  it("right after the save has looked at it: the new time counts -6981", async () => {
+    // The first look finds the time ahead; it has passed before the save goes on.
+    const looked = vi.fn(() => queueMicrotask(() => vi.setSystemTime(Date.parse(FIRST) + 1)));
+    const first = new Date(FIRST);
+    first.getTime = () => {
+      if (!looked.mock.calls.length) looked();
+      return Date.parse(FIRST);
+    };
+    vi.setSystemTime(Date.parse(FIRST) - 1);
+    state.trigger!.scheduledAt = first;
+    expect(await save(SECOND)).toEqual({ ok: true, runId: RUN });
+    expect(looked).toHaveBeenCalledTimes(1);
+    expect(state.trigger).toMatchObject({ scheduledAt: new Date(SECOND) });
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([SECOND]);
+  });
+
   it("the release is refused for a missing connection: the new time counts -6981", async () => {
     state.missing = ["Made-up CRM"];
     state.beforeClaim = () => clockTo("2027-01-12T10:00:01.000Z");

@@ -553,8 +553,12 @@ async function refusalByRun(
  * a time can still start its run. Such a schedule takes a new time, but not while it is
  * still being installed: the installer writes the row again with the time it was given.
  */
-export async function missedItsStart(trigger: TriggerRecord | null): Promise<boolean> {
-  if (!trigger?.scheduledAt || saveScheduleGuardRefusal(trigger) !== SAVE_SCHEDULE_REFUSALS.firedOneOff) return false;
+export async function missedItsStart(
+  trigger: TriggerRecord | null,
+  /** The guard's answer, where the caller has it: the time can pass between two questions. */
+  refusal: string | null = saveScheduleGuardRefusal(trigger),
+): Promise<boolean> {
+  if (!trigger?.scheduledAt || refusal !== SAVE_SCHEDULE_REFUSALS.firedOneOff) return false;
   const install = await readInstallIntent(trigger.runId);
   if (install && install.status !== "done" && install.status !== "failed") return false;
   const run = await readAgentRunById(trigger.runId);
@@ -563,7 +567,8 @@ export async function missedItsStart(trigger: TriggerRecord | null): Promise<boo
 
 /** What **Save changes** is refused with: the guard's answer, unless the one-off missed its start. */
 async function saveScheduleRefusal(trigger: TriggerRecord | null): Promise<string | null> {
-  return (await missedItsStart(trigger)) ? null : saveScheduleGuardRefusal(trigger);
+  const refusal = saveScheduleGuardRefusal(trigger);
+  return (await missedItsStart(trigger, refusal)) ? null : refusal;
 }
 
 type AskedRun = NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
