@@ -639,6 +639,14 @@ describe("a released call that does not end well is used up", () => {
     expect(logged.mock.calls.map(([, err]) => (err as Error).message)).toEqual(logs ? [logs] : []);
   });
 
+  it("the timer fires while the clock still stands before the limit: the caller hears no answer, and waits no longer", async () => {
+    const start = performance.now();
+    vi.spyOn(performance, "now").mockReturnValue(start);
+    const call = vi.fn();
+    expect(await release({ executeTimeoutMs: 20, readPendingCall: () => new Promise<never>(() => {}), callHeldRunPrimitive: call })).toEqual({ outcome: "no_answer" });
+    expect(call).not.toHaveBeenCalled();
+  });
+
   // `stall` is where the release hangs, before or after the store or the audit log did its part. The last column: the call
   // when the step that hung went on.
   const WAITS = { status: "pending", failureCode: null };
@@ -742,6 +750,39 @@ describe("a released call that does not end well is used up", () => {
     expect(row.status).toBe("executing");
     goOn();
     await vi.waitFor(() => expect(row).toMatchObject(written));
+  });
+
+  // The same four ends, and no timer runs: the clock passes the limit inside the write of the end.
+  const pastTheLimit = () => { vi.spyOn(performance, "now").mockReturnValue(performance.now() + 2 * LIMIT_MS); };
+  it.each(([
+    ["an answer of the tool that comes too late", async () => { pastTheLimit(); return { structuredContent: { sent: true } }; }, INTERRUPTED],
+    ["the answer of the tool", async () => ({ structuredContent: { sent: true } }), { outcome: "executed", result: { sent: true } }],
+    ["a fault of the tool", async () => { throw new Error("mail server down"); }, { outcome: "failed", failureCode: "error", refused: false, error: new Error("mail server down") }],
+    ["a refusal", async () => { throw new Error("not reached"); }, { outcome: "failed", failureCode: "target_changed", refused: true }],
+  ] as Array<[string, () => Promise<unknown>, object]>).flatMap((end) => (["is stored", "fails"] as const).map((write) => [end[0], write, end[1], end[2]] as const)))(
+    "the write of the end keeps the process busy past the time limit (%s) and %s: the caller hears the end all the same", async (what, write, handler, heard) => {
+      const fails = write === "fails";
+      register(SEND, { handler, ...(what === "a refusal" ? { version: "2.0.0" } : {}) });
+      const down = new Error("database down");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      const recordOutcome = vi.fn(store.recordOutcome).mockImplementationOnce(async (...asked) => {
+        pastTheLimit();
+        if (fails) throw down;
+        return store.recordOutcome(...asked);
+      });
+      expect(await release({ recordOutcome })).toEqual(heard);
+      await new Promise((resolve) => setTimeout(resolve, 20)); // whatever the release still does, it does it now
+      expect(logged.mock.calls.map(([, err]) => err)).toEqual(fails ? [down] : []);
+      // Only an answer that comes too late is written twice: that no answer came in time, and how the call ended.
+      expect(recordOutcome).toHaveBeenCalledTimes(heard === INTERRUPTED ? 2 : 1);
+      expect(row.status).toBe(heard === INTERRUPTED ? "executed" : fails ? "executing" : (heard as { outcome: string }).outcome);
+    });
+
+  it("a refusal that keeps the process busy past the time limit is told as the refusal it is", async () => {
+    register(SEND, { handler: async () => { throw new Error("not reached"); } });
+    h.onSourceRead = () => { h.onSourceRead = () => {}; pastTheLimit(); };
+    expect(await release()).toEqual({ outcome: "failed", failureCode: "execution_not_started", refused: true });
+    expect(row).toMatchObject({ status: "failed", failureCode: "execution_not_started" });
   });
 
   it.each<[string, () => Promise<unknown>, string?]>([

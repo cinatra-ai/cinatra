@@ -825,7 +825,7 @@ export type RunToolCallRelease =
  * ends as failed. The time limit counts from the moment the release is asked for and covers everything up to the
  * answer to the caller. Past it, the release does not begin to take the call any more and the tool does not start. An
  * answer of the tool that arrives past it is late: the caller hears that no answer came in time, and the row says how it
- * ended. An end that cannot be written is thrown, except after the tool answered; when the caller was told before, it is logged.
+ * ended. An end that cannot be written is thrown, except after the tool answered; past the time limit it is logged.
  * The call stays used up.
  *
  * @internal Only tests call it until the road that decides about a held call does.
@@ -863,6 +863,14 @@ async function releaseWithin(
   const audited = (row: ConnectorInstancePendingCallRecord, operation: string, decision: "allowed" | "denied", more: Record<string, unknown>) =>
     writeAudit(d, { operation, decision, resourceId: row.instanceId, userId: input.decidedBy, orgId: input.orgId,
       metadata: { ...rowMetadata(row), runId: input.runId, ...more } });
+
+  /** The one wait of this release: for `step`, up to the time limit. The timer only wakes it, the clock decides: a step
+   * that kept the process busy past the limit is late as well, also when it failed. A late step goes on, and the caller of
+   * this function looks after its end. An error in time is thrown. */
+  const upToLimit = async <T>(step: Promise<T>): Promise<{ late: true } | { late: false; value: T }> => {
+    await Promise.race([step.catch(() => null), limit]);
+    return inTime() ? { late: false, value: await step } : { late: true };
+  };
 
   const ends = (release: RunToolCallRelease) => ({ ends: release });
   /** Everything before the tool: the call is read, checked and taken, or the release ends here. */
@@ -904,15 +912,14 @@ async function releaseWithin(
     return { taken, args, frame, buildFrame, mcpRequestContextStorage, record, failed };
   };
   const preparing = prepare();
-  await Promise.race([preparing.catch(() => null), limit]);
-  // The clock decides, not the timer: a step that kept the process busy past the limit ends before the timer can run.
-  if (!inTime()) {
+  const prepared = await upToLimit(preparing);
+  if (prepared.late) {
     // A preparation that stalled goes on. A call that it took, or takes right then, ends as not started.
     void preparing.then(async (late) => { if (!("ends" in late)) await late.failed("execution_not_started", true); })
       .catch((err) => console.error("[pending-call-executor] a release that went past its time limit did not end cleanly", err));
     return { outcome: "no_answer" };
   }
-  const ready = await preparing;
+  const ready = prepared.value;
   if ("ends" in ready) return ready.ends;
   const { taken, args, frame, buildFrame, mcpRequestContextStorage, record } = ready;
 
@@ -928,20 +935,23 @@ async function releaseWithin(
     return computeRunToolFingerprint({ name: taken.toolName, inputSchema: now.inputSchema, markings: now.markings,
       declaredOutward: now.declaredOutward }) === taken.toolFingerprint ? null : "tool_changed";
   };
-  type Ended = { late: boolean } & ({ ok: true; answer: Awaited<ReturnType<typeof call>> } | { ok: false; err: unknown });
+  type Ended = { ok: true; answer: Awaited<ReturnType<typeof call>> } | { ok: false; err: unknown };
+  let refused: Extract<Ended, { ok: true }> | undefined;
   const ended = runWithOutwardHoldRelease({ pendingCallId: taken.id, toolName: taken.toolName, args, runId: input.runId }, () =>
     mcpRequestContextStorage.run(frame, () => call(taken.toolName, args, { changedSinceHold, frameNow, inTime })),
-    // A tool that keeps the process busy past the limit ends before the timer can run. A refusal is never late: the tool
-    // was not reached.
-  ).then((answer): Ended => ({ ok: true, answer, late: answer.outcome !== "refused" && !inTime() }),
-    (err: unknown): Ended => ({ ok: false, err, late: !inTime() }));
-  const first = await Promise.race([ended, limit]);
-  /** Waits for a write of the end, up to the time limit. Past it the write goes on, and what fails then is logged. */
+  ).then((answer): Ended => {
+    const end = { ok: true as const, answer };
+    if (answer.outcome === "refused") refused = end;
+    return end;
+  }, (err: unknown): Ended => ({ ok: false, err }));
+  const came = await upToLimit(ended);
+  // A refusal that is known is told also past the limit: the tool was not reached.
+  const first = came.late ? refused : came.value;
+  /** Waits for a write of the end. Past the time limit the write goes on, and what fails in it is logged. */
   const written = async (write: Promise<unknown>): Promise<void> => {
-    if ((await Promise.race([write.then(() => true), limit])) !== null) return;
-    write.catch((err) => console.error("[pending-call-executor] the end of a released run call was not recorded", err));
+    if ((await upToLimit(write)).late) write.catch((err) => console.error("[pending-call-executor] the end of a released run call was not recorded", err));
   };
-  if (first === null || first.late) {
+  if (!first) {
     const interrupted = record("failed", { failureCode: "execution_interrupted" });
     // Also when that could not be written: the call may still end, and its row then says how.
     void interrupted.catch(() => null).then(() => ended).then((late) => !late.ok ? record("failed", { failureCode: "error" })
