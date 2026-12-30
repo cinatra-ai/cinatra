@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkExtensionFiles, fileNameCaseFindings } from "../../../packages/extensions/check/src/index.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
+import { resolvePacklist } from "../lib/conformance-rules.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const RULE = "manifest.file-name-case";
@@ -48,13 +49,15 @@ const roots = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
-function inFolder(files) {
+/** The findings on disk. `packed` says whether npm gives the list of published files: without one the check reads another list, and its own finding on that is filtered out here. */
+function inFolder(files, { packed = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), "file-name-case-"));
   roots.push(root);
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
   }
+  expect(Array.isArray(resolvePacklist(root).files), "npm gives the list of published files").toBe(packed);
   const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
   return result.blocking;
@@ -101,7 +104,10 @@ describe("a file whose path differs from an expected one only in capitals", () =
   // that is reported, so a rule that reads nothing fails here. The package has no
   // README and no configuration of its own: an exact name would hide a finding.
   it.each([
-    ["a folder in other capitals", "agent", {}, ["Skills/made-up/SKILL.md", "Src/notes.md", "Cinatra/flow.json", "src/Components/ui/button.ts"]],
+    ["a folder no rule reads by its name", "agent", {}, ["Docs/notes.md", "Assets/logo.png", "docs/Skills/made-up/SKILL.md", "Skills.md", "Src-old/notes.md"]],
+    ["the folders of an agent in another kind of package", "skill", {}, ["Skills/made-up/SKILL.md", "Src/notes.md", "Cinatra/flow.json"]],
+    ["the folders of an agent in a connector", "connector", {}, ["Src/a.ts", "src/Components/ui/button.ts"]],
+    ["a test file in the folder of primitive copies", "skill", {}, ["src/Components/ui/button.test.ts"]],
     ["an old agent definition in another kind of package", "skill", {}, ["Agent.json", "cinatra/Agent.json"]],
     ["a folder that bears the name of a file", "skill", {}, ["src/Setup-page.tsx/a.ts", "Readme.md/a.md"]],
     ["the entry of an artifact renderer", "artifact", display("./ui/detail.tsx"), ["ui/Detail.tsx"]],
@@ -109,7 +115,6 @@ describe("a file whose path differs from an expected one only in capitals", () =
     ["the entry of a chat view", "connector", view("./src/view"), ["src/View.tsx"]],
     ["the capital of a letter outside A to Z", "skill", { logo: "./assets/\u00e9t\u00e9.svg" }, ["assets/\u00c9t\u00e9.svg"]],
     ["a logo that is no svg file", "skill", { logo: "./assets/logo.png" }, ["assets/Logo.png"]],
-    ["a folder that has the node_modules of an agent", "agent", {}, ["Cinatra/node_modules/helper/index.js"]],
     ["a folder below node_modules of an agent", "agent", {}, ["node_modules/helper/Cinatra/flow.json"]],
     ["a file of another package below node_modules", "agent", {}, ["node_modules/helper/cinatra/OAS.json", "node_modules/helper/Package.json", "node_modules/helper/Readme.md"]],
     ["another name", "skill", { logo: "./assets/logo.svg" }, ["assets/Logo-dark.svg", "Logo.svg", "docs/README.MD", "License.md"]],
@@ -172,6 +177,72 @@ describe("a file whose path differs from an expected one only in capitals", () =
     for (const kind of ["agent", "connector", "artifact", "skill", "workflow"]) {
       expect(named(inList(packageOf(kind, { cinatra, files: { [spelled]: "{}" } }))), kind).toEqual([[spelled, exact]]);
     }
+  });
+});
+
+describe("a folder that differs only in capitals from one a rule reads files by", () => {
+  const bare = { "README.md": null, "cinatra/config.json": null };
+  it.each([
+    ["the skills of an agent", "agent", "Skills/made-up/SKILL.md", "Skills/", "skills/"],
+    ["the code of an agent", "agent", "Src/notes.md", "Src/", "src/"],
+    ["the flow files of an agent", "agent", "Cinatra/flow.json", "Cinatra/", "cinatra/"],
+    ["the node_modules in a folder of an agent", "agent", "SKILLS/node_modules/helper/index.js", "SKILLS/", "skills/"],
+    ["the primitive copies of an agent", "agent", "src/Components/ui/button.ts", "src/Components/ui/", "src/components/ui/"],
+    ["the primitive copies of a skill", "skill", "src/Components/ui/button.ts", "src/Components/ui/", "src/components/ui/"],
+    ["the primitive copies of a skill, every part", "skill", "Src/Components/UI/button.ts", "Src/Components/UI/", "src/components/ui/"],
+  ])("reports %s once, and none beside the exact folder", (_, kind, path, spelled, exact) => {
+    const alone = { ...bare, [path]: "{}" };
+    const files = { ...alone, [`${spelled}another.md`]: "" };
+    for (const some of [alone, files]) {
+      expect(named(inList(packageOf(kind, { files: some })))).toEqual([[spelled, exact]]);
+      expect(named(inFolder(packageOf(kind, { manifest: { files: ["docs"] }, files: some })))).toEqual([[spelled, exact]]);
+    }
+    const right = path.replace(spelled, exact);
+    expect(named(inList(packageOf(kind, { files: { ...bare, [right]: "{}" } })))).toEqual([]);
+    expect(named(inList(packageOf(kind, { files: { ...files, [right]: "{}" } })))).toEqual([]);
+  }, 60_000);
+
+  it("reports each spelling and each folder", () => {
+    const files = { ...bare, "Skills/a/SKILL.md": "", "SKILLS/b/SKILL.md": "", "Src/Components/ui/button.ts": code };
+    expect(named(inList(packageOf("agent", { files })))).toEqual([["Src/", "src/"], ["SKILLS/", "skills/"], ["Skills/", "skills/"], ["Src/Components/ui/", "src/components/ui/"]]);
+  });
+
+  it("reports a file the check looks up by its own finding, and the folder for the other files", () => {
+    const files = { ...bare, "Cinatra/oas.json": "{}" };
+    expect(named(inList(packageOf("agent", { files })))).toEqual([["Cinatra/oas.json", "cinatra/oas.json"]]);
+    expect(named(inList(packageOf("agent", { files: { ...files, "Cinatra/flow.json": "{}" } })))).toEqual([["Cinatra/oas.json", "cinatra/oas.json"], ["Cinatra/", "cinatra/"]]);
+  });
+
+  it("leaves out what an install puts beside package.json", () => {
+    // The manifest names a file in there, so a reading that walks the folder gives a finding.
+    const spelled = "node_modules/helper/Logo.svg";
+    const files = packageOf("agent", { cinatra: { logo: "./node_modules/helper/logo.svg" }, manifest: { files: ["docs"] }, files: { ...bare, [spelled]: SVG } });
+    expect(named(inList(files))).toEqual([[spelled, "node_modules/helper/logo.svg"]]);
+    expect(named(inFolder(files))).toEqual([]);
+  }, 60_000);
+
+  // Agent.json is not published, Skills/ is not published, and Cinatra/Agent.json is: each list gives a part.
+  const own = [["Cinatra/Agent.json", "cinatra/agent.json"], ["Skills/", "skills/"]];
+  it("reports a published old agent definition by its own finding only, on disk", () => {
+    const files = { ...bare, "Agent.json": "{}", "Cinatra/Agent.json": "{}", "Skills/a.md": "" };
+    expect(named(inFolder(packageOf("agent", { manifest: { files: ["Cinatra"] }, files })))).toEqual(own);
+  }, 60_000);
+
+  it("reports a published old agent definition by its own finding only, as two lists", () => {
+    const all = ["package.json", "Agent.json", "Cinatra/Agent.json", "Skills/a.md"];
+    const published = ["package.json", "Cinatra/Agent.json"];
+    expect(named(fileNameCaseFindings({ cinatra: { kind: "agent" } }, all, { published }))).toEqual(own);
+  });
+
+  it("asks a package that holds an agent definition for the folders of an agent", () => {
+    const skill = (more) => packageOf("skill", { files: { "Skills/made-up/SKILL.md": "", ...more } });
+    expect(named(inList(skill({ "cinatra/oas.json": "{}" })))).toEqual([["Skills/", "skills/"]]);
+    expect(named(inList(skill({})))).toEqual([]);
+  });
+
+  it("says which name is expected", () => {
+    const [finding] = inList(packageOf("agent", { files: { ...bare, "Skills/made-up/SKILL.md": "" } })).filter((f) => f.rule === RULE);
+    expect(String(finding?.detail)).toContain('"Skills/" differs only in capitals from "skills/"');
   });
 });
 
@@ -244,7 +315,7 @@ describe("the check of a folder", () => {
   // npm gives no list of a package that declares workspaces.
   it("counts every file as published where npm gives no list", () => {
     const files = packageOf("agent", { manifest: { files: ["cinatra"], workspaces: [] }, files: { "Agent.json": "{}" } });
-    expect(named(inFolder(files))).toEqual([["Agent.json", "agent.json"]]);
+    expect(named(inFolder(files, { packed: false }))).toEqual([["Agent.json", "agent.json"]]);
   });
 });
 

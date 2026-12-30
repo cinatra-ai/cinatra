@@ -1,4 +1,4 @@
-// The file of a declared logo: its size can refuse a package, its content gives a hint (cinatra#8023).
+// The file of a declared logo: a package whose logo the application does not show is refused (cinatra#8023).
 // Each test compares everything a road reports: the package around the logo is a conforming one.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,10 +6,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { builtInRules, checkExtensionFiles, checkManifest, packageTree } from "../../../packages/extensions/check/src/index.mjs";
-import { EXTENSION_KINDS } from "../../../packages/extensions/src/canonical-types";
 import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
 import { runConformanceGate } from "../conformance-gate.mjs";
-import { folderTree } from "../lib/conformance-rules.mjs";
+import { folderTree, KNOWN_KINDS } from "../lib/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "../lib/declared-logo.mjs";
 
 /** The files that this process opened or read, by every synchronous and asynchronous road of node:fs. */
@@ -34,7 +33,7 @@ vi.mock("node:fs/promises", async (original) => {
 });
 
 const TOO_LARGE = "manifest.logo-too-large";
-const HINT = "manifest.logo-not-shown";
+const UNSHOWN = "manifest.logo-not-shown";
 const FILE = "assets/logo.svg";
 const LIMIT = 16 * 1024;
 const TIMEOUT = 60_000;
@@ -69,7 +68,7 @@ const NOT_SHOWN = [
   ["holds a backslash", svg('<path fill="u\\72l(#g)"/>')],
 ];
 
-const VALID_NOT_SHOWN = [
+const VALID_UNSHOWN = [
   ["a name outside ASCII", svg('<g étiquette="x"/>')],
   ["an element that is not in the list", svg("<switch/>")],
 ];
@@ -99,7 +98,7 @@ This package lets a workspace store a short report and open it again later. Each
 - Save a report with a title and a summary for the team.
 - Open a saved report and review the changes since the last update.
 `;
-/** What a conforming package of each kind holds beside its README, its logo and the common fields. */
+/** What a conforming package of each kind that a package may declare holds beside its README, its logo and the common fields. */
 const OF_KIND = {
   agent: { files: { "cinatra/oas.json": '{ "component_type": "Flow" }' } },
   connector: {
@@ -107,7 +106,6 @@ const OF_KIND = {
   },
   artifact: { cinatra: { artifact: { accepts: { dashboard: true } } }, files: {} },
   skill: { files: { "skills/made-up/SKILL.md": "---\nname: made-up\ndescription: Writes a short report about the latest changes.\n---\n\n# Made up\n\nWrite a short report.\n" } },
-  workflow: { files: {} },
 };
 /** A package of `kind` in which no road finds anything, with `logo` as the file of its logo. */
 const packageOf = (logo, { kind = "connector", declared = `./${FILE}` } = {}) => ({
@@ -131,22 +129,20 @@ function onDisk(files) {
 /** Every finding, in short. Nothing is left out. */
 const brief = (findings) => findings.map((f) => [f.rule, f.file, f.severity]);
 const REFUSED = [[TOO_LARGE, FILE, undefined]];
-const HINTED = [[HINT, FILE, "advisory"]];
+const REFUSED_UNSHOWN = [[UNSHOWN, FILE, undefined]];
 
 const entry = (files) => checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings;
 const repository = (root) => runConformanceGate({ packageDir: root, sdkRoot, baseline: {} });
 const installation = (root, kind = "connector") => readKindRoleFindingsFromStore(root, kind);
 const host = (root) => resolveDeclaredLogoInPackage(root, `./${FILE}`);
 
-/** Each road reports exactly `expected` about the package: a refusal on all three, a hint on the two that give hints. */
+/** Each road refuses the package for exactly `expected`, and none gives a hint. */
 async function expectReport(files, expected, name) {
   const root = onDisk(files);
-  const refusals = expected.filter(([, , severity]) => severity !== "advisory");
-  const hints = expected.filter(([, , severity]) => severity === "advisory");
   expect(brief(entry(files)), name).toEqual(expected);
   const { blocking, advisory } = repository(root);
-  expect({ blocking: brief(blocking), advisory: brief(advisory) }, name).toEqual({ blocking: refusals, advisory: hints });
-  expect(brief(await installation(root, JSON.parse(files["package.json"]).cinatra.kind)), name).toEqual(refusals);
+  expect({ blocking: brief(blocking), advisory: brief(advisory) }, name).toEqual({ blocking: expected, advisory: [] });
+  expect(brief(await installation(root, JSON.parse(files["package.json"]).cinatra.kind)), name).toEqual(expected);
 }
 /** Whether the host gives a picture of the logo: the file itself, as an SVG data address and without an error. */
 function isShown(files) {
@@ -168,21 +164,20 @@ describe("the package of these tests", () => {
 });
 
 describe("a logo that the host does not show", () => {
-  it.each(NOT_SHOWN)("gives a hint and refuses nothing when it %s", async (_, text) => {
+  it.each(NOT_SHOWN)("is refused on every road when it %s", async (_, text) => {
     const files = packageOf(text);
     expect(host(onDisk(files))).toMatchObject({ dataUri: null, error: expect.stringContaining("REJECTED") });
-    await expectReport(files, HINTED);
+    await expectReport(files, REFUSED_UNSHOWN);
   }, TIMEOUT);
 
-  it("gives the hint, and beyond the size the refusal, as the only finding for a conforming package of every kind", async () => {
-    expect(Object.keys(OF_KIND).sort()).toEqual([...EXTENSION_KINDS].sort());
-    for (const kind of EXTENSION_KINDS) {
+  it("is the only finding for a conforming package of every kind, with how to correct it", async () => {
+    expect(Object.keys(OF_KIND).sort()).toEqual([...KNOWN_KINDS].sort());
+    for (const kind of KNOWN_KINDS) {
       await expectReport(packageOf(GOOD, { kind }), [], kind);
-      await expectReport(packageOf("PNG", { kind }), HINTED, kind);
+      await expectReport(packageOf("PNG", { kind }), REFUSED_UNSHOWN, kind);
       await expectReport(packageOf(ofSize(LIMIT + 1), { kind }), REFUSED, kind);
-      const [hint] = entry(packageOf("PNG", { kind }));
-      expect(hint.detail).toContain("This is a hint and refuses nothing");
-      expect(hint.detail).toContain("export it again as a plain SVG");
+      const [finding] = entry(packageOf("PNG", { kind }));
+      expect(finding.detail).toContain("Export the logo again as a plain SVG");
     }
   }, TIMEOUT);
 });
@@ -204,11 +199,11 @@ describe("a logo beyond the size", () => {
   }, TIMEOUT);
 });
 
-describe("no logo is refused for its content", () => {
-  it.each(VALID_NOT_SHOWN)("%s: gives a hint, although the file is valid", async (_, text) => {
+describe("the content of a logo", () => {
+  it.each(VALID_UNSHOWN)("%s: is refused, although the file is a valid SVG", async (_, text) => {
     const files = packageOf(text);
     expect(isShown(files)).toBe(false);
-    await expectReport(files, HINTED);
+    await expectReport(files, REFUSED_UNSHOWN);
   }, TIMEOUT);
 
   // red-first-pin: a file that the host shows is accepted on every road
@@ -265,7 +260,7 @@ describe("the rules over a list of files", () => {
     return { found: brief(checkManifest(packageTree(list), JSON.parse(files["package.json"]), builtInRules())), read: read.includes(FILE) };
   }
   it("read a declared logo within the size, and never one beyond it", () => {
-    expect(over(packageOf("PNG"))).toEqual({ found: HINTED, read: true });
+    expect(over(packageOf("PNG"))).toEqual({ found: REFUSED_UNSHOWN, read: true });
     expect(over(packageOf(ofSize(LIMIT + 1)))).toEqual({ found: REFUSED, read: false });
     expect(over(packageOf("PNG", { declared: null }))).toEqual({ found: [], read: false });
   });
