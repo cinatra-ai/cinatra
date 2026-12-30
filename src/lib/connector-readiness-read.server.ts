@@ -1,0 +1,83 @@
+import "server-only";
+
+// Whether a connector is ready for a person, as its card on the Connectors page
+// says it.
+//
+// A connector can answer that itself, with the SDK capability
+// `connector-readiness`. Its answer counts in ONE case: the installation this
+// person uses is not the default version of the package. What such a version
+// registered is kept under the package and the version, so it is certain that
+// the answer is its own.
+//
+// In every other case the caller's built-in answer is read, as before. That
+// includes a version that is not loaded or registered no answer, and
+// installations that cannot be read. An answer registered under the package name
+// alone is never asked here: it does not say which installation it belongs to.
+//
+// An answer that fails or is malformed reads "not connected". The log names the
+// package only: what a connector throws may carry a secret.
+
+import type { ActorContext } from "@/lib/authz/actor-context";
+import type { ConnectorReadiness } from "@/lib/connectors-registry.server";
+import { resolveActiveInstallForActor } from "@/lib/extension-install-resolution";
+import { readVersionKeyedReadiness, type VersionKeyedReadiness } from "@/lib/extension-version-keyed-serving";
+import { lookAfter, take } from "@/lib/foreign-value";
+
+/** The version this person uses, when that is not the default one and a version registered an answer. */
+async function versionThatMayAnswer(
+  packageId: string,
+  actor: ActorContext | null | undefined,
+): Promise<string | null> {
+  // Without a version that registered an answer the installations are not read.
+  if (readVersionKeyedReadiness(packageId).size === 0) return null;
+  let install: Awaited<ReturnType<typeof resolveActiveInstallForActor>>;
+  try {
+    install = await resolveActiveInstallForActor(packageId, actor);
+  } catch {
+    console.warn('[connector-readiness] "%s": its installations could not be read, so its own answer is not asked', packageId);
+    return null;
+  }
+  return install?.version && !install.isDefault ? install.version : null;
+}
+
+/** Asks what a version registered, and copies its answer. A promise in place of a value is never one. */
+async function plainAnswer(
+  { impl, read, isPromise }: VersionKeyedReadiness,
+  userId: string | null,
+): Promise<ConnectorReadiness | "malformed"> {
+  if (isPromise || typeof read !== "function") return "malformed";
+  let answer = take(() => Reflect.apply(read, impl, [{ userId }])) as {
+    connected: unknown;
+    connectedLabel: unknown;
+    then?: unknown;
+  };
+  try {
+    // Only a real promise is waited for. `await` would call the `then` of any other object, and drop what it throws.
+    if (lookAfter(answer)) answer = await answer;
+  } catch (thrown) {
+    lookAfter(thrown);
+    return "malformed";
+  }
+  // `await` leaves a promise without a usable `then` as it is.
+  if (lookAfter(answer) || take(() => answer.then) !== undefined) return "malformed";
+  const connected = take(() => answer.connected);
+  const connectedLabel = take(() => answer.connectedLabel);
+  return typeof connected === "boolean" && (connectedLabel === undefined || typeof connectedLabel === "string")
+    ? { connected, connectedLabel }
+    : "malformed";
+}
+
+export async function readConnectorReadiness(
+  packageId: string,
+  ctx: { userId: string | null; actor: ActorContext | null | undefined },
+  builtIn: () => ConnectorReadiness | Promise<ConnectorReadiness>,
+): Promise<ConnectorReadiness> {
+  const version = await versionThatMayAnswer(packageId, ctx.actor);
+  // Looked up right before the call: the version can be replaced or removed while the installations are read.
+  const own = version === null ? undefined : readVersionKeyedReadiness(packageId).get(version);
+  if (own === undefined) return builtIn();
+  const answer = await plainAnswer(own, ctx.userId);
+  if (answer !== "malformed") return answer;
+  console.warn('[connector-readiness] "%s": its own answer failed, so it reads not connected', packageId);
+  return { connected: false, unknown: true };
+}
