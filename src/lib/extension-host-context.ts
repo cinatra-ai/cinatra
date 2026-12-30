@@ -1263,7 +1263,10 @@ function makeObjects(
   // extension's dependency edges (highest-precedence identity source), never the
   // outer run's. Used by `resolveType` below.
   const ctxIdentity = { packageName, ...effectiveIdentity(identity) };
-  const requireClient = async (oboCeiling?: import("@/lib/authz/actor-context").ActorContext["oboCeiling"]) => {
+  const requireClient = async (run?: {
+    oboCeiling?: import("@/lib/authz/actor-context").ActorContext["oboCeiling"];
+    projectGrants?: import("@/lib/authz/actor-context").ActorContext["projectGrants"];
+  }) => {
     const actor = await resolveExtensionActorContext();
     if (!actor) {
       throw new Error(
@@ -1272,7 +1275,7 @@ function makeObjects(
       );
     }
     const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
-    return createSessionObjectsClient(oboCeiling ? { ...actor, oboCeiling } : actor);
+    return createSessionObjectsClient(run?.oboCeiling ? { ...actor, ...run } : actor);
   };
   return {
     registerType: (descriptor) => {
@@ -1349,12 +1352,15 @@ function makeObjects(
     },
     write: async <T = unknown>(typeId: string, value: T) => {
       // Inside an agent run the save keeps the scope of the run.
-      const { runCeiling, inProjectOfRun } = await import("@/lib/extension-objects-run-scope");
+      const { runCeiling, projectOfRun } = await import("@/lib/extension-objects-run-scope");
       const ceiling = runCeiling();
-      const client = await requireClient(ceiling);
-      const saved = await inProjectOfRun(ceiling, typeId, () =>
-        client.save({ rawData: value as Record<string, unknown>, typeHint: typeId }),
-      );
+      const project = await projectOfRun(ceiling);
+      const client = await requireClient({ oboCeiling: ceiling, ...(project ? { projectGrants: project.projectGrants } : {}) });
+      const saved = await client.save({
+        rawData: value as Record<string, unknown>,
+        typeHint: typeId,
+        ...(project ? { projectId: project.projectId } : {}),
+      });
       return { id: saved.objectId };
     },
     history: async (_typeId: string, id: string) => {

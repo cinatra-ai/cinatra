@@ -12,10 +12,10 @@ vi.mock("@/lib/objects-store", async () => {
   const { actorMaySeeRow } = await import("@/lib/derived-store-ownership");
   const { resolveProjectInheritanceForType } = await import("@/lib/project-inheritance");
   return {
-    upsertObjectAndEnqueue: ({ upsertInput }: { upsertInput: Record<string, unknown> & { id: string; type: string } }) => {
+    upsertObjectAndEnqueue: ({ upsertInput, explicitProjectBinding }: { upsertInput: Record<string, unknown> & { id: string; type: string }; explicitProjectBinding?: string | null }) => {
       const before = store.get(upsertInput.id);
-      // As the real writer does: the row takes the project of the frame.
-      const projectId = resolveProjectInheritanceForType(
+      // As the real writer does: the row takes the stated project, else the one of the frame.
+      const projectId = explicitProjectBinding !== undefined ? explicitProjectBinding : resolveProjectInheritanceForType(
         mcpRequestContextStorage.getStore()?.projectContext?.projectId,
         upsertInput.type,
       );
@@ -33,10 +33,17 @@ vi.mock("@/lib/objects-store", async () => {
   };
 });
 vi.mock("../../../packages/objects/src/classifier", () => ({
-  classifyObject: async (rawData: Record<string, unknown>) => ({
-    type: "@example/record:note", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
-    inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
-  }),
+  // As the real one: a registered name is kept; data with an address is sorted as a contact.
+  classifyObject: async (rawData: Record<string, unknown>, typeHint?: string) => {
+    const { objectTypeRegistry: registry } = await import("../../../packages/objects/src/registry");
+    const type = typeHint && registry.resolve(typeHint)
+      ? typeHint
+      : rawData.email ? "@cinatra-ai/entity-contacts:contact" : "@example/record:note";
+    return {
+      type, confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
+      inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
+    };
+  },
 }));
 vi.mock("../../../packages/objects/src/graphiti-client", () => ({
   searchNodes: async () => ({ nodes: [] }),
@@ -48,12 +55,20 @@ vi.mock("@/lib/objects/claim-activation-gate", () => ({
 }));
 vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
 const host = vi.hoisted(() => ({ orgRole: "member" as string | undefined, session: undefined as unknown, asked: [] as string[][] }));
+vi.mock("@/lib/project-writable", async (original) => {
+  const real = await original<typeof import("@/lib/project-writable")>();
+  return {
+    ...real,
+    assertProjectWritable: (actor: never, projectId: string, mode: "write") =>
+      real.assertProjectWritable(actor, projectId, mode, { readProjectRow: async (id) => ({ id, archivedAt: null }) as never }),
+  };
+});
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
   resolveActorGrantsForUserInOrg: async (userId: string, orgId: string) => {
     host.asked.push([userId, orgId]);
-    return { orgRole: host.orgRole, projectGrants: [{ projectId: "project-1", effectiveRole: "write", accessSource: "direct" }], teamIds: ["team-1"] };
+    return { orgRole: host.orgRole, projectGrants: [{ projectId: "project-1", effectiveRole: "write", accessSource: "direct" }], teamIds: ["team-1", "team-2"] };
   },
   getActorContext: async () => host.session,
 }));
@@ -83,11 +98,11 @@ const write = async (key = "k-1") =>
   createExtensionHostContext("@example/connector", ["objects"]).objects.write(TYPE, { key });
 const inFrame = <T>(frame: object, run: () => Promise<T>) => mcpRequestContextStorage.run(frame as never, run);
 const rows = () => [...store.values()].map((row) => [row.ownerLevel, row.ownerId, row.visibility]);
-const read = (userId: string, objectId: string) =>
+const read = (userId: string, objectId: string, teamIds: string[] = []) =>
   createObjectsPrimitiveHandlers()["objects_get"]({
     primitiveName: "objects_get",
     input: { objectId },
-    actor: actorContextToObjectsEnvelope(human(userId) as never),
+    actor: actorContextToObjectsEnvelope({ ...human(userId), teamIds } as never),
     mode: "agentic",
   } as never) as Promise<{ object: unknown }>;
 
@@ -149,9 +164,15 @@ describe("a record an extension writes inside an agent run", () => {
       "@example/records",
     );
     const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
-    await expect(inFrame(run("project", "project-1"), () => port().write(contact, { key: "k-1" }))).rejects.toThrow("carries no project");
+    await expect(inFrame(run("project", "project-1"), () => port().write(contact, { key: "k-1" }))).rejects.toThrow("cannot be bound to a project");
+    expect(rows()).toEqual([]);
+    // An unknown name with contact data is sorted as a contact: decided on what would be stored.
+    await expect(inFrame(run("project", "project-1"), () =>
+      port().write("@example/record:unknown", { key: "k-2", email: "someone@example.test" })))
+      .rejects.toThrow("cannot be bound to a project");
     expect(rows()).toEqual([]);
     await inFrame(run("team", "team-1"), () => port().write(contact, { key: "k-1" }));
+    expect([...store.values()].map((row) => row.type)).toEqual([contact]);
     expect(rows()).toEqual([["team", "team-1", "team"]]);
   });
 
@@ -162,6 +183,8 @@ describe("a record an extension writes inside an agent run", () => {
     const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
     const saved = await inFrame(run("team", "team-1"), () => port().write(TYPE, { key: "k-1" }));
     Object.assign(store.get(saved.id)!, scope);
+    // The person, outside a run and with both teams, does see the row.
+    expect((await read("user-1", saved.id, ["team-1", "team-2"])).object).toBeTruthy();
     expect(await inFrame(run("team", "team-1"), () => port().read(TYPE, saved.id))).toBeNull();
   });
 

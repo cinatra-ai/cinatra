@@ -8,7 +8,6 @@ import "server-only";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
-import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
 
 /** The scope ceiling of the agent run this call is made in, when it is made in one. */
 export function runCeiling(): ActorContext["oboCeiling"] {
@@ -16,23 +15,17 @@ export function runCeiling(): ActorContext["oboCeiling"] {
 }
 
 /**
- * Runs a save with the project of the run's ceiling, where the frame names none. A type
- * that carries no project would leave the run's project, so nothing is stored then.
+ * For a run of a project, the project its save names and the grants of the run's person
+ * the objects handlers ask for it; null for every other call. Naming the project makes
+ * the save refuse, on the type it would store, a type that carries no project.
  */
-export function inProjectOfRun<T>(
+export async function projectOfRun(
   ceiling: ActorContext["oboCeiling"],
-  typeId: string,
-  save: () => Promise<T>,
-): Promise<T> {
-  const frame = mcpRequestContextStorage.getStore();
+): Promise<{ projectId: string; projectGrants: ActorContext["projectGrants"] } | null> {
   const projectId = ceiling?.find((entry) => entry.tier === "project")?.id;
-  if (projectId && resolveProjectInheritanceForType(projectId, typeId) === null) {
-    throw new Error(
-      `ctx.objects.write stores nothing: a record of type ${typeId} carries no project, so it cannot stay in the project of the run.`,
-    );
-  }
-  if (!frame || !projectId || frame.projectContext?.projectId) return save();
-  return mcpRequestContextStorage.run({ ...frame, projectContext: { projectId } }, save);
+  if (!projectId) return null;
+  const person = await readerOfRun();
+  return { projectId, projectGrants: person?.projectGrants ?? [] };
 }
 
 /**
