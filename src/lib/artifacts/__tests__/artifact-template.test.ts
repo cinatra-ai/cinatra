@@ -194,7 +194,7 @@ describe("materializeArtifactFromTemplate", () => {
 
   it("rejects binary-only extensions (image/PDF) with no-text-template-mime", async () => {
     listArtifactsMock.mockReturnValue([
-      makeDef("@cinatra-ai/screenshot-artifact", [
+      makeDef("@example/picture-artifact", [
         "image/png",
         "image/jpeg",
         "image/webp",
@@ -203,7 +203,7 @@ describe("materializeArtifactFromTemplate", () => {
     const res = await materializeArtifactFromTemplate({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/screenshot-artifact",
+      extension: "@example/picture-artifact",
     });
     expect(res.ok).toBe(false);
     if (res.ok) return;
@@ -212,12 +212,12 @@ describe("materializeArtifactFromTemplate", () => {
 
   it("rejects PDF-only extensions with no-text-template-mime", async () => {
     listArtifactsMock.mockReturnValue([
-      makeDef("@cinatra-ai/slide-deck-artifact", ["application/pdf"]),
+      makeDef("@example/paged-file-artifact", ["application/pdf"]),
     ]);
     const res = await materializeArtifactFromTemplate({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/slide-deck-artifact",
+      extension: "@example/paged-file-artifact",
     });
     expect(res.ok).toBe(false);
     if (res.ok) return;
@@ -256,7 +256,7 @@ describe("materializeArtifactFromTemplate", () => {
   it("prefers text-compatible MIME even when binary forms come first in accepts", async () => {
     // Hypothetical extension that accepts PDF + markdown should pick markdown.
     listArtifactsMock.mockReturnValue([
-      makeDef("@cinatra-ai/contract-artifact", [
+      makeDef("@example/legal-artifact", [
         "application/pdf",
         "text/markdown",
       ]),
@@ -264,7 +264,7 @@ describe("materializeArtifactFromTemplate", () => {
     await materializeArtifactFromTemplate({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/contract-artifact",
+      extension: "@example/legal-artifact",
     });
     expect(createSemanticArtifactMock.mock.calls[0][0].declaredMime).toBe(
       "text/markdown",
