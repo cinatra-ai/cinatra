@@ -1311,6 +1311,8 @@ async function compensateHandlerFailureAfterFinalize(input: {
   rowId: string;
   ownsRollback: boolean;
   capturedPriorVersion: string | null;
+  /** The version field of the row, where it differed from the source's version. */
+  capturedRecordVersion?: string;
   takeBack?: () => Promise<void>;
   replaced?: InstalledExtension;
   /** Registers the replaced version with its kind again, where the kind's handler
@@ -1355,8 +1357,12 @@ async function compensateHandlerFailureAfterFinalize(input: {
     }
     try {
       const { fireExtensionActivate } = await import("./activate-hook");
+      const anchor = {
+        ...(input.ownerLevel === undefined ? {} : { ownerLevel: input.ownerLevel }),
+        ...(input.capturedRecordVersion === undefined ? {} : { recordVersion: input.capturedRecordVersion }),
+      };
       const res =
-        input.ownerLevel === undefined
+        Object.keys(anchor).length === 0
           ? await fireExtensionActivate(
               input.packageName,
               input.orgId,
@@ -1366,7 +1372,7 @@ async function compensateHandlerFailureAfterFinalize(input: {
               input.packageName,
               input.orgId,
               input.capturedPriorVersion,
-              { ownerLevel: input.ownerLevel },
+              anchor,
             );
       if (res.finalized !== true) {
         return {
@@ -1872,6 +1878,7 @@ class ExtensionRegistryImpl {
     //    BEFORE anything materializes.
     let pipelineFinalizedBeforeHandler = false;
     let capturedPriorVersion: string | null = null;
+    let capturedRecordVersion: string | undefined;
     if (ensure.needsPipeline && KINDS_WITH_STORE_PIPELINE_BEFORE_HANDLER.has(typeId)) {
       // Capture the HEALTHY prior install's version BEFORE the pipeline rewrites
       // the row's provenance — the basis of the handler-failure compensation
@@ -1884,6 +1891,7 @@ class ExtensionRegistryImpl {
           const src = prior?.source as { type?: string; version?: string } | null | undefined;
           if (src?.type === "verdaccio" && typeof src.version === "string" && src.version) {
             capturedPriorVersion = src.version;
+            if (prior?.version !== src.version) capturedRecordVersion = prior?.version;
           }
         } catch {
           /* capture is best-effort — compensation degrades to the loud manual-recovery signal */
@@ -1981,6 +1989,7 @@ class ExtensionRegistryImpl {
           rowId: ensure.rowId,
           ownsRollback: ensure.ownsRollback,
           capturedPriorVersion,
+          capturedRecordVersion,
           takeBack: ensure.takeBack,
           replaced: ensure.replaced,
           // The agent handler put its own agent back before it threw; the skill

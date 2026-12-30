@@ -44,7 +44,7 @@ function source(version = "1.0.0") {
 /** Install a canonical row AT THE ANCHOR the write path resolves — the real primitive. */
 async function installAtAnchor(
   anchor: { ownerLevel: string; ownerId: string | null; organizationId: string | null },
-  over: { packageName?: string; kind?: string; version?: string } = {},
+  over: { packageName?: string; kind?: string; version?: string; field?: string } = {},
 ): Promise<string> {
   const id = `iext_${randomUUID().slice(0, 12)}`;
   await lifecycle.installExtensionManifest(
@@ -56,6 +56,7 @@ async function installAtAnchor(
       organizationId: anchor.organizationId,
       kind: (over.kind ?? "artifact") as never,
       source: { ...source(over.version), packageName: over.packageName ?? PKG } as never,
+      ...(over.field ? { version: over.field } : {}),
       requiredInProd: false,
       dependencies: [],
       manifestHash: null,
@@ -117,15 +118,15 @@ const ACTOR = { actor: { source: "dispatcher", userId: "u-7308" }, reason: "cina
 async function rowsOf() {
   return canonicalStore.readInstalledExtensionsByPackageName(PKG);
 }
-async function installAt(version: string, kind: string): Promise<string> {
-  return installAtAnchor(anchors.actorDerivedRowAnchor(ORG), { version, kind });
+async function installAt(version: string, kind: string, field = version): Promise<string> {
+  return installAtAnchor(anchors.actorDerivedRowAnchor(ORG), { version, kind, field });
 }
 /** What the install pipeline does for a registry version: its own writer of the source. */
-async function update(version: string): Promise<void> {
+async function update(version: string, recordVersion?: string): Promise<void> {
   const { makeCanonicalRowInstallDeps } = await import("@/lib/extension-install-canonical-row-deps");
   await makeCanonicalRowInstallDeps({ provenanceRegistryUrl: (url) => url, mirrorCurrentDigest: false }).recordProvenance({
     packageName: PKG, orgId: ORG, version, registryUrl: "http://localhost:4873",
-    integrity: `sha512-${version}`, contentHash: "", digest: `digest-${version}`,
+    integrity: `sha512-${version}`, contentHash: "", digest: `digest-${version}`, recordVersion,
   });
 }
 async function versionsOf(id: string) {
@@ -192,9 +193,9 @@ async function wireDispatcher(kind: string, stored: string[], onUpdate: () => Pr
     archive: async () => {},
     restore: async () => {},
   } as never);
-  setExtensionActivateHook((async (_name: string, _orgId: string | null, version: string) => {
+  setExtensionActivateHook((async (_name: string, _orgId: string | null, version: string, anchor?: { recordVersion?: string }) => {
     try {
-      await update(version);
+      await update(version, anchor?.recordVersion);
     } catch (err) {
       return { finalized: false, activated: false, reason: (err as Error).message };
     }
@@ -263,6 +264,29 @@ describe.skipIf(!HAS_DB)("the source and the version field of a record name the 
     );
     expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "1.0.0" });
     expect(await versionsOf(beside)).toEqual({ field: "3.0.0", source: "3.0.0" });
+  });
+
+  // A record of before this change: an update left its field at the old version.
+  it.each(["agent", "skill"])("a failed update puts a field back that differed from the source before (%s)", async (kind) => {
+    const beside = await installBeside("2.0.0", kind);
+    const id = await installAt("2.0.0", kind, "1.0.0");
+    expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "2.0.0" });
+    const { extensionRegistry } = await wireDispatcher(kind, [], async () => { throw new Error("the handler fails"); });
+    const outcome = await extensionRegistry.update(kind, refTo("3.0.0"), ORG_ADMIN).then(() => "updated", (err: Error) => err.message);
+    expect(outcome).toBe("the handler fails");
+    expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "2.0.0" });
+    expect(await versionsOf(beside)).toEqual({ field: "2.0.0", source: "2.0.0" });
+  });
+
+  it("the install pipeline reads the version field and puts it back with the source", async () => {
+    await installBeside("2.0.0", "connector");
+    const id = await installAt("2.0.0", "connector", "1.0.0");
+    const { makeCanonicalRowInstallDeps } = await import("@/lib/extension-install-canonical-row-deps");
+    const deps = makeCanonicalRowInstallDeps({ provenanceRegistryUrl: (url) => url, mirrorCurrentDigest: false });
+    const prior = (await deps.readCurrentSource(PKG, ORG))!;
+    await update("3.0.0");
+    await deps.recordProvenance({ ...prior, contentHash: "", packageName: PKG, orgId: ORG } as never);
+    expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "2.0.0" });
   });
 
   it("a failed update goes back to the version of the default one, not to one beside it", async () => {

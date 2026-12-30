@@ -440,3 +440,14 @@ describe("a finalized SUPPLIED artifact install is projected like a store one", 
     expect(rescan).not.toHaveBeenCalled();
   });
 });
+
+describe("a registry row that an undo installs again (cinatra#7308)", () => {
+  it("hands the version field the undo names to the pipeline, and names none otherwise", async () => {
+    rows.mockResolvedValue([row({ type: "verdaccio", version: "3.0.0" }, "agent")]);
+    await runHostExtensionInstallAndActivate(PKG, null, "2.0.0", { recordVersion: "1.0.0" });
+    await runHostExtensionInstallAndActivate(PKG, null, "2.0.0");
+    const [undo, update] = installFromRegistry.mock.calls.map(([input]) => input);
+    expect(undo).toMatchObject({ version: "2.0.0", recordVersion: "1.0.0" });
+    expect(update).not.toHaveProperty("recordVersion");
+  });
+});

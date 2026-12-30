@@ -372,6 +372,10 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
   // not prove live is left alone.
   const liveAnchored = new Set<string>();
 
+  // A version installed beside the default one is no anchor, also when an earlier start
+  // gave it the bundled source: its version is its own (cinatra#7308).
+  const isAnchor = (r: { source?: unknown; isDefault?: boolean }) =>
+    r.isDefault !== false && isStaticBundleAnchorSource(r.source as never);
   const actorOpts = {
     actor: { source: "static-bundle-lifecycle" },
     reason: "static-bundle anchor seed (bundled serverEntry or required-in-prod package)",
@@ -390,7 +394,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // verifier reads the anchored version. Refresh live rows on real drift
       // only (once per image change, no per-boot write churn); archived
       // TOMBSTONES are historical retirement records — never rewritten.
-      const anchored = rows.find((r) => isStaticBundleAnchorSource(r.source));
+      const anchored = rows.find(isAnchor);
       if (anchored) {
         if (anchored.status !== "active" && anchored.status !== "locked") continue;
         liveAnchored.add(rec.packageName);
@@ -503,7 +507,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // write — re-read before treating this as a failure.
       try {
         const rows = await readInstalledExtensionsByPackageName(rec.packageName);
-        const recovered = rows.find((r) => isStaticBundleAnchorSource(r.source));
+        const recovered = rows.find(isAnchor);
         if (recovered) {
           // A concurrent boot won the insert. Establish liveness from the row
           // it actually wrote, by the SAME predicate the main loop uses, so a

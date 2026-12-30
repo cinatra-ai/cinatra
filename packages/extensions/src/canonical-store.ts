@@ -669,10 +669,11 @@ export async function _internalUpdateInstalledExtensionSource(
   source: ExtensionSource,
   version?: string,
 ): Promise<InstalledExtension> {
-  // The version field names the version the source names (cinatra#7308). A source that
-  // names none (a checkout, an upload) takes the caller's.
+  // The version field names the version the source names (cinatra#7308). The caller's
+  // comes first: a source can name none (a checkout, an upload), and an undo puts the
+  // field back as it stood, also where it differed from the source.
   const named = (source as { version?: unknown }).version;
-  if (typeof named === "string" && named !== "") version = named;
+  version ||= typeof named === "string" ? named : undefined;
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx

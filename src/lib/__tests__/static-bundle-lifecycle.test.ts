@@ -216,6 +216,22 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(installExtensionManifest).toHaveBeenCalledTimes(1);
   });
 
+  it("a version beside the default one keeps its version, also when an earlier start gave it the bundled source", async () => {
+    const beside = { ...anchorRow("active"), id: "iext_beside", version: "9.9.9", isDefault: false };
+    beside.source = { ...beside.source, version: "0.0.1" } as never;
+    const standard = { ...anchorRow("active"), id: "iext_default", isDefault: true };
+    standard.source = { ...standard.source, version: "0.0.1" } as never;
+    readInstalledExtensionsByPackageName.mockResolvedValue([beside, standard]);
+    await runSeeder();
+    expect(sourceSwitchExtension.mock.calls.map(([id]) => id)).toEqual(["iext_default"]);
+
+    // It is no anchor either when writing the anchor fails.
+    installExtensionManifest.mockRejectedValue(new Error("not written"));
+    readInstalledExtensionsByPackageName.mockResolvedValue([beside]);
+    const result = await runSeeder();
+    expect(result.failed).toHaveLength(1);
+  });
+
   it("LEGACY stringly `static-bundle:` platform anchor row → idempotently REWRITTEN to the typed source (cinatra#792 cutover)", async () => {
     // Clean cutover, no legacy-row reader shims: the retired encoding no longer
     // matches isStaticBundleAnchorSource, so the platform-row ADOPTION branch

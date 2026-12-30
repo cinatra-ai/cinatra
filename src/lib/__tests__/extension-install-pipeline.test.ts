@@ -849,6 +849,7 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
         integrity: "sha512-old",
         contentHash: "ch-old",
         signature: "old-sig",
+        recordVersion: "0.9.0",
       }),
       // CAPTURE: the OLD approved grant.
       readGrantForScope: async () => ({
@@ -879,6 +880,7 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
       integrity: "sha512-old",
       contentHash: "ch-old",
       signature: "old-sig",
+      recordVersion: "0.9.0",
     });
     // cinatra#158: the OLD journal op was NEVER re-begun (append-only never destroyed
     // it). The rollback TERMINALIZES the NEW op (failed → rolled_back) and re-promotes
@@ -1040,6 +1042,28 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
     expect(freshCalled).toBe(true);
     expect(r.activated).toBe(true);
     expect(r.rolledBack).toBeUndefined();
+  });
+
+  it("puts the record's version field back as it stood when the update stops before it is final (cinatra#7308)", async () => {
+    const written: unknown[] = [];
+    const deps = updateBaseDeps({
+      readCurrentSource: async () => ({ registryUrl: REGISTRY, version: "1.0.0", recordVersion: "0.9.0", integrity: "sha512-old", contentHash: "ch-old" }),
+      recordProvenance: async ({ version, recordVersion }) => { written.push([version, recordVersion]); },
+      readActiveDigest: async () => "another digest",
+    });
+    await expect(
+      installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "2.0.0", orgId: null }, deps),
+    ).rejects.toThrow(/refusing to finalize/);
+    expect(written).toEqual([["2.0.0", undefined], ["1.0.0", "0.9.0"]]);
+  });
+
+  it("writes the version field an undo names with the version it installs again (cinatra#7308)", async () => {
+    const written: unknown[] = [];
+    const deps = updateBaseDeps({
+      recordProvenance: async ({ version, recordVersion }) => { written.push([version, recordVersion]); },
+    });
+    await installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "1.0.0", recordVersion: "0.9.0", orgId: null }, deps);
+    expect(written[0]).toEqual(["1.0.0", "0.9.0"]);
   });
 
   it("if activateUpdateWithRollback itself THROWS, the pipeline still reports rolledBack:true/activated:false (never update success) + runs the durable restore", async () => {

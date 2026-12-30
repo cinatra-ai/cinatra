@@ -153,7 +153,11 @@ export function makeCanonicalRowInstallDeps(opts: {
           // time selection then falls back to the journal digest.
           ...(p.digest ? { activeDigest: p.digest } : {}),
         },
-        { actor: { source: "runtime-installer" }, reason: `runtime install provenance @ ${p.version}` },
+        {
+          actor: { source: "runtime-installer" },
+          reason: `runtime install provenance @ ${p.version}`,
+          version: p.recordVersion,
+        },
       );
       // Mirror the digest into the plain-text `current` store file (cinatra#792)
       // on EVERY activeDigest write — best-effort, never a selector/trust input.
@@ -198,6 +202,7 @@ export function makeCanonicalRowInstallDeps(opts: {
       return {
         registryUrl: v.registryUrl,
         version: v.version,
+        recordVersion: target?.version,
         integrity: v.integrity,
         ...(v.contentHash ? { contentHash: v.contentHash } : {}),
         ...(v.attestedSha256 ? { attestedSha256: v.attestedSha256 } : {}),

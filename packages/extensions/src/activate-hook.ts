@@ -101,6 +101,9 @@ export type ExtensionActivateAnchor = {
    * new one, so an upgrade that stops on the way leaves the old version in force.
    */
   suppliedSource?: InstalledExtension["source"];
+  /** The undo of an update: the version field of the row as it stood, where it differed
+   *  from the source's version (cinatra#7308). */
+  recordVersion?: string;
 };
 
 const ACTIVATE_HOOK_SLOT = Symbol.for("cinatra.extensions.activateHook.v1");

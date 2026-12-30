@@ -277,7 +277,7 @@ export async function installExtensionFromRegistry(
     closureHash,
     signatureVerified,
     mat,
-    writeProvenance: (provenance) => deps.recordProvenance(provenance),
+    writeProvenance: (p) => deps.recordProvenance(input.recordVersion ? { ...p, recordVersion: input.recordVersion } : p),
     // The registry road's behaviour is unchanged: an untrusted registry install
     // is refused exactly as it always was.
     untrustedInstallPolicy: "refuse",
@@ -1264,6 +1264,7 @@ async function runInstallPipelineCore(
             packageName: input.packageName,
             orgId: input.orgId,
             version: priorSource.version,
+            ...(priorSource.recordVersion ? { recordVersion: priorSource.recordVersion } : {}),
             registryUrl: priorSource.registryUrl,
             integrity: priorSource.integrity,
             contentHash: priorSource.contentHash ?? "",
@@ -1385,6 +1386,7 @@ async function runInstallPipelineCore(
             packageName: input.packageName,
             orgId: input.orgId,
             version: priorSource.version,
+            ...(priorSource.recordVersion ? { recordVersion: priorSource.recordVersion } : {}),
             registryUrl: priorSource.registryUrl,
             integrity: priorSource.integrity,
             contentHash: priorSource.contentHash ?? "",

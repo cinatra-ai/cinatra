@@ -37,6 +37,8 @@ export type InstallPipelineInput = {
   installOpId?: string;
   /** Caller-known kind (cinatra#791): authoritative for the kind-segregated store placement; the manifest must match fail-closed. */
   expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind;
+  /** The undo of an update: the version field of the record as it stood (cinatra#7308). */
+  recordVersion?: string;
 };
 
 export type InstallPipelineDeps = {
@@ -83,6 +85,8 @@ export type InstallPipelineDeps = {
     packageName: string;
     orgId: string | null;
     version: string;
+    /** An undo: the version field of the record as it stood. Omitted: the source's version. */
+    recordVersion?: string;
     registryUrl: string;
     integrity: string;
     contentHash: string;
@@ -218,6 +222,8 @@ export type InstallPipelineDeps = {
   ) => Promise<{
     registryUrl: string;
     version: string;
+    /** The version field of the record. */
+    recordVersion?: string;
     integrity: string;
     contentHash?: string;
     attestedSha256?: string;

@@ -1481,6 +1481,7 @@ export async function runHostExtensionInstallAndActivate(
         version,
         orgId,
         ...(isExtensionStoreKind(row.kind) ? { expectedKind: row.kind } : {}),
+        ...(anchor?.recordVersion ? { recordVersion: anchor.recordVersion } : {}),
       },
       deps,
     );
