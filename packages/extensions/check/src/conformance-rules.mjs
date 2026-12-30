@@ -3791,6 +3791,19 @@ export function validateConfigSchema(raw) {
   if (raw.tabs !== undefined) {
     validateConfigSchemaTabs(raw.tabs, errors, seenKeys);
   }
+  // A status check runs by itself when the setup page loads, so an action that
+  // changes something cannot share its id. Mirrors parseSchemaConfig.
+  const all = [raw.fields, ...(Array.isArray(raw.tabs) ? raw.tabs.map((tab) => tab?.fields) : [])]
+    .filter(Array.isArray)
+    .flat()
+    .filter(isPlainObject);
+  const checkIds = new Set(all.filter((f) => f.kind === "status-probe").map((f) => f.actionId));
+  for (const f of all) {
+    const id = f.kind === "named-action" ? f.actionId : f.kind === "record-list" ? f.deleteActionId : undefined;
+    if (id !== undefined && checkIds.has(id)) {
+      errors.push(`configSchema: the status-probe and the ${f.kind} ${JSON.stringify(f.label)} share the action id ${JSON.stringify(id)} — a status check runs by itself, so it needs an action of its own`);
+    }
+  }
   return errors;
 }
 

@@ -66,6 +66,26 @@ const CORPUS: Array<{ label: string; raw: unknown }> = [
   },
   { label: "nango missing providerConfigKey", raw: { fields: [{ kind: "nango-connect", label: "C" }] } },
   { label: "status-probe missing actionId", raw: { fields: [{ kind: "status-probe", label: "S" }] } },
+  {
+    label: "status-probe shares its action with a named-action",
+    raw: { fields: [{ kind: "status-probe", label: "S", actionId: "a" }, { kind: "named-action", label: "N", actionId: "a" }] },
+  },
+  {
+    label: "status-probe in a tab shares its action with the delete of a record-list",
+    raw: {
+      fields: [{ kind: "record-list", label: "L", listActionId: "list", deleteActionId: "a", emptyState: "e", itemTitleKey: "t", itemBadges: [] }],
+      tabs: [{ id: "t", label: "T", fields: [{ kind: "status-probe", label: "S", actionId: "a" }] }],
+    },
+  },
+  {
+    label: "status-probe shares its action with an advisory (valid: both only read)",
+    raw: {
+      fields: [
+        { kind: "status-probe", label: "S", actionId: "a" },
+        { kind: "advisory", label: "A", tone: "info", probeActionId: "a", whenReady: "Yes", whenNotReady: "No" },
+      ],
+    },
+  },
   { label: "named-action invalid actionId", raw: { fields: [{ kind: "named-action", label: "N", actionId: "1x" }] } },
   {
     label: "repeatable-list empty itemFields",

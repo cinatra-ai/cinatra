@@ -604,6 +604,19 @@ export function parseSchemaConfig(raw: unknown): ParseResult {
     errors.push(`configSchema: connection-action roles are split across multiple tabs/groups — the connect/disconnect pair must live in the same group`);
   }
 
+  // The setup page runs a status check by itself when it loads. An action that
+  // changes something must never run that way, so it cannot share the check's id.
+  // The actions that only read (advisory, list, options, hydration) may: they run
+  // on load as well.
+  const all = groups.flat();
+  const checkIds = new Set(all.flatMap((f) => (f.kind === "status-probe" ? [f.actionId] : [])));
+  for (const f of all) {
+    const id = f.kind === "named-action" ? f.actionId : f.kind === "record-list" ? f.deleteActionId : undefined;
+    if (id !== undefined && checkIds.has(id)) {
+      errors.push(`configSchema: the status-probe and the ${f.kind} ${JSON.stringify(f.label)} share the action id ${JSON.stringify(id)} — a status check runs by itself, so it needs an action of its own`);
+    }
+  }
+
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,

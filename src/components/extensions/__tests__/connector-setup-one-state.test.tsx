@@ -67,22 +67,24 @@ afterEach(() => {
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
 /** Draws the page. A second call is what a refresh does: the same page with what the server reads now. */
-async function draw(props: Partial<SetupProps>, surface: object = OWN_CHECK) {
+async function draw(props: Partial<SetupProps>, surface: object = OWN_CHECK, Mode: React.ElementType = React.Fragment) {
   const parsed = parseSchemaConfig(surface);
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   await act(async () => {
     root.render(
-      <SchemaConfigConnectorSetup
-        displayName="Fixture"
-        installId="i1"
-        packageName="@x/y"
-        surface={parsed.surface}
-        isAdmin
-        initialValues={{}}
-        crumbTrail={null}
-        {...(surface === OWN_CHECK ? { statusProbeActionId: "check" } : {})}
-        {...props}
-      />,
+      <Mode>
+        <SchemaConfigConnectorSetup
+          displayName="Fixture"
+          installId="i1"
+          packageName="@x/y"
+          surface={parsed.surface}
+          isAdmin
+          initialValues={{}}
+          crumbTrail={null}
+          {...(surface === OWN_CHECK ? { statusProbeActionId: "check" } : {})}
+          {...props}
+        />
+      </Mode>,
     );
   });
   await settle();
@@ -234,8 +236,19 @@ describe("a page that is loaded without a reading of the host", () => {
     expect(calls).toEqual(["check"]);
   });
 
-  it("asks nothing when the host has a reading, or the connector no check", async () => {
+  it("asks once under Strict Mode, which runs every effect twice", async () => {
+    await draw({}, OWN_CHECK, React.StrictMode);
+    expect(page()).toEqual(CONNECTED);
+    expect(calls).toEqual(["check"]);
+  });
+
+  it("asks nothing when the host has a reading", async () => {
     await draw({ reading: { connected: false } });
+    expect(page()).toEqual(NOT_CONNECTED);
+    expect(calls).toEqual([]);
+  });
+
+  it("asks nothing when the connector has no check", async () => {
     await draw({}, NO_CHECK);
     expect(page()).toEqual(NOT_CONNECTED);
     expect(calls).toEqual([]);

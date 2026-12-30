@@ -44,6 +44,27 @@ describe("parseSchemaConfig (the schema-config vocabulary)", () => {
     expect(parseSchemaConfig({ fields: [{ kind: "named-action", label: "A", actionId: "bad id!" }] }).ok).toBe(false);
   });
 
+  const CHECK = { kind: "status-probe", label: "Connection", actionId: "check" };
+  const list = (ids: object) => ({ kind: "record-list", label: "Rows", listActionId: "list", emptyState: "None yet.", itemTitleKey: "t", itemBadges: [], ...ids });
+
+  it.each([
+    ["a button", "Disconnect", { fields: [CHECK, { kind: "named-action", label: "Disconnect", actionId: "check", role: "disconnect" }] }],
+    ["a button in a tab", "Clear", { fields: [CHECK], tabs: [{ id: "t", label: "T", fields: [{ kind: "named-action", label: "Clear", actionId: "check" }] }] }],
+    ["the delete of a list", "Rows", { fields: [CHECK, list({ deleteActionId: "check" })] }],
+  ])("refuses a status check that shares its action with %s", (_what, label, raw) => {
+    const r = parseSchemaConfig(raw);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.errors).toHaveLength(1);
+      expect(r.errors[0]).toContain(`${JSON.stringify(label)} share the action id "check"`);
+    }
+  });
+
+  it("accepts a status check that shares its action with one that only reads", () => {
+    const advisory = { kind: "advisory", label: "Ready", tone: "info", probeActionId: "check", whenReady: "Yes", whenNotReady: "No" };
+    expect(parseSchemaConfig({ fields: [CHECK, advisory, list({ listActionId: "check" })] }).ok).toBe(true);
+  });
+
   it("accepts an optional connection-action role on a named-action", () => {
     const r = parseSchemaConfig({
       fields: [

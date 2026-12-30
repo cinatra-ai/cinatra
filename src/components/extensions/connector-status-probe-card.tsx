@@ -36,7 +36,7 @@
 // actions; this right-column card owns the connected/disconnected badge + Check
 // only.
 
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import { RefreshCwIcon } from "lucide-react";
 import { ConnectionStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card";
 import { Button } from "@/components/ui/button";
@@ -85,9 +85,13 @@ export function ConnectorStatusProbeCard({
     });
 
   // The host has no reading for this connector, so after a load only the
-  // connector's own check can say whether it is connected.
+  // connector's own check can say whether it is connected. The ref keeps it at one
+  // request when React runs the effect twice (Strict Mode).
+  const asked = useRef(false);
   const askOnLoad = useEffectEvent(() => {
-    if (!hasReading && actionId) void check();
+    if (asked.current || hasReading || !actionId) return;
+    asked.current = true;
+    void check();
   });
   useEffect(() => askOnLoad(), []);
 
