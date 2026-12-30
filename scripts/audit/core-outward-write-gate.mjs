@@ -358,7 +358,10 @@ function readCore(repoRoot) {
   if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, " "));
   const aliases = config.config.compilerOptions?.paths ?? {};
   const paths = Object.fromEntries(Object.entries(aliases).map(([k, to]) => [k, to.map((f) => join(repoRoot, f))]));
-  const options = { noEmit: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.esnext.d.ts"], jsx: ts.JsxEmit.Preserve, types: [], paths };
+  // What a type is depends on these options (`strict` above all), so they are the product's own.
+  const { options: product, errors } = ts.convertCompilerOptionsFromJson(config.config.compilerOptions, repoRoot);
+  if (errors.length) throw new Error(ts.flattenDiagnosticMessageText(errors[0].messageText, " "));
+  const options = { ...product, noEmit: true, incremental: false, allowJs: false, types: [], paths };
   const host = ts.createCompilerHost(options, true);
   const root = realpathSync(repoRoot);
   const cache = ts.createModuleResolutionCache(repoRoot, (f) => f, options);
@@ -435,11 +438,30 @@ export function scan(repoRoot = REPO_ROOT) {
   const EMPTY = ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
   /** False for a member that is only ever a function, or never there. */
   const holdsValue = (member) => partsOf(checker.getTypeOfSymbol(member)).some((t) => !(t.flags & EMPTY) && !t.getCallSignatures().length);
+  const fieldsOf = (type) => checker.getPropertiesOfType(type).filter((m) => TASK_WORDS.has(plain(m.name)) && holdsValue(m)).map((m) => m.name);
+  const isUnknown = (type) => Boolean(type.flags & ts.TypeFlags.Any);
+  /** Each part's fields put together, for every way the parts can be. */
+  const together = (parts) => parts.reduce((all, part) => all.flatMap((a) => part.map((b) => [...a, ...b])), [[]]);
+  /**
+   * The fields of a written type, once for each way it can be. An outside package is not read, and a part from one
+   * makes the whole type unknown to TypeScript: then the parts are read one by one, also behind the name of a type.
+   */
+  const waysOf = (node, seen = new Set()) => {
+    const type = checker.getTypeFromTypeNode(node);
+    if (!isUnknown(type)) return partsOf(type).map(fieldsOf);
+    if (ts.isParenthesizedTypeNode(node)) return waysOf(node.type, seen);
+    if (ts.isUnionTypeNode(node)) return node.types.flatMap((t) => waysOf(t, seen));
+    if (ts.isIntersectionTypeNode(node)) return together(node.types.map((t) => waysOf(t, seen)));
+    const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : undefined;
+    const alias = name && declared(checker.getSymbolAtLocation(name))?.declarations?.find(ts.isTypeAliasDeclaration);
+    return alias && !seen.has(alias) ? waysOf(alias.type, new Set([...seen, alias])) : [[]];
+  };
   /** The name of a type for tasks that is declared here: an interface, a type or a class, with the members it takes from other types. */
   const taskTypeAt = (n) => {
     if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassDeclaration(n)) || !n.name) return undefined;
-    const fieldsOf = (type) => checker.getPropertiesOfType(type).filter((m) => TASK_WORDS.has(plain(m.name)) && holdsValue(m)).map((m) => m.name);
-    return partsOf(checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(n.name))).some((t) => forTasks(fieldsOf(t))) ? n.name.text : undefined;
+    const unknown = ts.isInterfaceDeclaration(n) ? (n.heritageClauses ?? []).flatMap((h) => h.types).filter((t) => isUnknown(checker.getTypeFromTypeNode(t))) : [];
+    const ways = ts.isTypeAliasDeclaration(n) ? waysOf(n.type) : together([[fieldsOf(checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(n.name)))], ...unknown.map((t) => waysOf(t))]);
+    return ways.some(forTasks) ? n.name.text : undefined;
   };
 
   const imports = [];

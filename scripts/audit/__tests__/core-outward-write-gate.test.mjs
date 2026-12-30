@@ -5,10 +5,11 @@
 // red-first-expect: [core-outward-write]
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import ts from "typescript";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
@@ -89,6 +90,8 @@ const PATHS = {
   "@cinatra-ai/sdk-extensions/project-template-contract": ["./packages/sdk-extensions/src/project-template-contract.ts"],
   "@cinatra-ai/sdk-extensions/email-contract": ["./packages/sdk-extensions/src/email-connector-contract.ts"],
 };
+/** The options TypeScript reads core with: the product's own, which the check takes from the tree it reads. */
+const OPTIONS = ts.parseConfigFileTextToJson("tsconfig.json", readFileSync(new URL("../../../tsconfig.json", import.meta.url), "utf8")).config.compilerOptions;
 const PROJECT_TYPES = { "pm-work-store-contract.ts": ["PmWorkItem", "PmWorkStore"], "project-template-contract.ts": ["ApprovalGate", "ProjectTemplate"] };
 const PASSES_ON = [
   { file: "packages/webhooks/src/index.ts", imports: ["deliverOutbound"], kind: "agent call", reason: "The package passes its own function on." },
@@ -97,7 +100,7 @@ const PASSES_ON = [
 
 function coreFiles(extra = {}, list = {}) {
   const files = {
-    "tsconfig.json": JSON.stringify({ compilerOptions: { paths: PATHS } }),
+    "tsconfig.json": JSON.stringify({ compilerOptions: { ...OPTIONS, paths: PATHS } }),
     "packages/webhooks/src/index.ts": `export { deliverOutbound } from "./outbound";\nexport const verifyInbound = 1;\n`,
     // A harmless function beside the writer; the writer itself is added below.
     "packages/webhooks/src/outbound.ts": `export const describe = 1;\n`,
@@ -921,13 +924,29 @@ it("36 each written form of such a type is read", () => {
     "import type { Due } from './parts'; export type T = Due & { title: string };",
     "import type { Both } from '@/lib/parts'; export type T = Pick<Both, 'title' | 'dueDate'>;",
     "import type { Due } from './parts'; export type T = { kind: 'note'; text: string } | (Due & { kind: 'task'; title: string });",
+    // A part from an outside package, which the check does not read, hides nothing that core writes itself.
+    ...[
+      "React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }",
+      "{ title: string } & (React.HTMLAttributes<HTMLElement> & Due)",
+      "React.HTMLAttributes<HTMLElement> & ({ kind: 'note' } | (Due & { title: string }))",
+      "React.HTMLAttributes<HTMLElement> & Omit<Both, 'id'>",
+      "React.HTMLAttributes<HTMLElement> & Pick<Both, 'title' | 'dueDate'>",
+      "React.HTMLAttributes<HTMLElement> & Partial<Both>",
+      "React.HTMLAttributes<HTMLElement> & ReturnType<typeof makeTask>",
+      "DueProps & { title: string }",
+      "{ kind: 'note' } | (React.HTMLAttributes<HTMLElement> & Both)",
+    ].map((type) => `import * as React from 'react'; import type { Both, Due, DueProps } from './parts'; import { makeTask } from './parts'; export type T = ${type};`),
+    "import * as React from 'react'; export interface T extends React.HTMLAttributes<HTMLElement> { title: string; dueDate: string }",
+    "import * as React from 'react'; import type { Both } from './parts'; export interface T extends React.HTMLAttributes<HTMLElement>, Omit<Both, 'id'> { id: string }",
+    "import type { DueProps } from './parts'; export interface T extends DueProps { title: string }",
+    "import { makeTask } from './parts'; export type T = ReturnType<typeof makeTask>;",
     // A text or a function: the member can hold a value.
     "export type T = { title: string | (() => string); dueDate: string };",
     ...["dueDate", "dueAt", "dueOn", "deadline", "startDate", "assignee", "assignees", "assigneeId", "assigneeIds", "dependsOn"].map((f) => `export interface T { title: string; ${f}: string }`),
   ];
   const files = Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, `${source}\nexport {};\n`]));
   // One type with the date alone, and one that is for tasks itself.
-  files["src/lib/parts.ts"] = "export type Due = { dueDate: string };\nexport type Both = { id: string; title: string; dueDate: string };\n";
+  files["src/lib/parts.ts"] = "import * as React from 'react';\nexport type DueProps = React.HTMLAttributes<HTMLElement> & Due;\nexport const makeTask = () => ({ title: '', dueDate: '' });\nexport type Due = { dueDate: string };\nexport type Both = { id: string; title: string; dueDate: string };\n";
   const wanted = forms.map((_, i) => `src/lib/form-${i}.ts type T`);
   expect(typesIn(files)).toEqual([...wanted, "src/lib/parts.ts type Both"].sort());
 }, 120_000);
@@ -935,6 +954,7 @@ it("36 each written form of such a type is read", () => {
 it("37 other types pass, and so does one whose field is never there or only a function", () => {
   const right = `import type { Change, Never } from "./parts";
 import type { Task } from "./wrong";
+import * as React from "react";
 export type Team = { id: string; name: string; title: string; status: string };
 export interface Window { startDate: string; dueDate: string }
 export type Label = { nameOfTask: string; dueDates: string[]; assigneeName: string };
@@ -945,6 +965,11 @@ export type Neither = { title: string; dueDate?: never; dueAt?: undefined; deadl
 export class Clock { static deadline = 1; name = "clock"; startDate() { return 1; } }
 export type Either = { title: string } | { dueDate: string };
 export type Names = "title" | "dueDate";
+const make = () => ({ title: "", dueDate: undefined });
+export type Made = ReturnType<typeof make>;
+export type Props = React.HTMLAttributes<HTMLElement> & { title: string; dueDate?: Change };
+export interface Row extends React.HTMLAttributes<HTMLElement> { title: string }
+export type Circle = Circle & { title: string };
 export type List = Task[];
 export const value = { title: "Review", dueDate: "2027-01-01" };
 `;
@@ -955,4 +980,19 @@ export const value = { title: "Review", dueDate: "2027-01-01" };
     "src/lib/__tests__/example.test.ts": TASK_TYPE,
     "packages/sdk-extensions/src/task.ts": TASK_TYPE,
   })).toEqual(["src/lib/wrong.ts type Task"]);
+  // The options are those of the tree. Without `strict` TypeScript does not say that this date is never there.
+  const made = "const make = () => ({ title: '', dueDate: undefined });\nexport type Made = ReturnType<typeof make>;\n";
+  const loose = JSON.stringify({ compilerOptions: { ...OPTIONS, strict: false, paths: PATHS } });
+  expect([typesIn({ [FILE]: made }), typesIn({ [FILE]: made, "tsconfig.json": loose })]).toEqual([[], [`${FILE} type Made`]]);
+}, 120_000);
+
+it("38 a type that is made from an unknown one is not read (a stated limit)", () => {
+  const forms = {
+    [`import * as React from "react";\ntype Mixed = React.HTMLAttributes<HTMLElement> & { id: string; title: string; dueDate: string };`]: ["Mixed"],
+    "export type A = Omit<Mixed, 'id'>;": [],
+    "export type B = Partial<Mixed>;": [],
+    "const mix = (): Mixed => ({} as Mixed);\nexport type C = ReturnType<typeof mix>;": [],
+    "export type D = Pick<Mixed, 'title' | 'dueDate'>;": ["D"],
+  };
+  expect(typesIn({ [FILE]: Object.keys(forms).join("\n") })).toEqual(Object.values(forms).flat().map((name) => `${FILE} type ${name}`).sort());
 }, 120_000);

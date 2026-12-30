@@ -73,7 +73,9 @@ Both stand only under `recorded`, and a further place of the same name in a file
 - **A type for tasks**: an `interface`, a `type` or a `class` with a name of its own, at any place in a
   `.ts`, `.tsx` or `.d.ts` file, that has one of `TASK_NAMES` together with one of `TASK_FIELDS`, spelled
   as for a table. TypeScript says which members it has, those it takes from another type or from another file of
-  core among them. Of a type that is one of several (`A | B`), each is read by itself. A member counts when it
+  core among them, with the options of the product's `tsconfig.json`. Of a type that is one of several (`A | B`), each
+  is read by itself. A part from an outside package is not read. In `A & B` and `extends A, B` the other parts still
+  are, also behind the name of a type; the forms where they are not stand under "Next stage". A member counts when it
   can hold a value: a method, a member that is only ever a function, a `static` member and one that is never
   there (`dueDate?: never`) do not. The failure names it as `type <name>`. It cannot be put on the list, so
   nothing is compared with the base branch.
@@ -162,6 +164,7 @@ Each row is one test with the same number.
 | 35 | core declares a type for the tasks of a project tool, also when a list names it | fails |
 | 36 | each written form of such a type | fails |
 | 37 | other types; a type whose title, name or planning field is only a method, a function, `static` or never there; a test, the SDK | passes |
+| 38 | a type made from one with a part from an outside package; that one itself | passes; fails |
 
 ## Next stage
 
@@ -179,6 +182,11 @@ Each row is one test with the same number.
   member (`tasks: { title: string; dueDate: string }[]`), and a class expression. Neither is one that an
   outside package makes from a value, such as a schema of `zod` or a table of `drizzle`, nor the members a type
   takes from an outside package. A member whose own type comes from an outside package counts as one that holds a value.
+- A type that is made from one with a part from an outside package is not read as one for tasks: `Omit<P, "id">`,
+  `Partial<P>`, `ReturnType<typeof f>`, a branch of a conditional type and `import("./parts").P & { ... }`, where `P`, or
+  what `f` returns, is `React.HTMLAttributes<HTMLElement> & { ... }`. `P` itself is read. Neither are the fields given to a
+  generic type that has such a part or comes from an outside package (`React.PropsWithChildren<{ ... }>`). Beside such a part, a field that
+  another part takes away again (`& { dueDate?: never }`) still counts.
 - A table for tasks with none of the planning fields, for example only an id, a title and a status, is not
   seen. Neither is a function for tasks under a name of its own, such as `createProjectTask`, when it uses
   no contract of the SDK.
