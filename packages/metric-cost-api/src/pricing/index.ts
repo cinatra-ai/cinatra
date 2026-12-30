@@ -24,7 +24,7 @@ const isRate = (value: unknown): boolean =>
 
 /** True for a day that exists, written as `2026-12-23`. `Date` alone reads `2026-02-30` as a day in March. */
 function isDay(value: unknown): boolean {
-  if (typeof value !== "string") return false;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const day = new Date(value);
   return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === value;
 }

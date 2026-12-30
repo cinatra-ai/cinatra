@@ -86,7 +86,7 @@ beforeEach(() => {
   state.rows = [];
   state.dbFails = false;
   insertUsageEvent.mockReset().mockResolvedValue(undefined);
-  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockReset().mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -201,14 +201,20 @@ describe("a model that two providers price differently, with no connector statem
 });
 
 describe("a statement that is absent or malformed leaves the next source in charge", () => {
-  const good = { model: MODEL, inputPerMillion: 3, outputPerMillion: 5, asOf: "2026-12-23" };
+  const good = { model: MODEL, inputPerMillion: 3, outputPerMillion: 5, perImageUsd: 0.5, asOf: "2026-12-23" };
+  const image = () => computeImageCostUsd({ provider: PROVIDER, model: MODEL, images: 2, inputTokens: 1_000_000 });
   const next = async () => {
     expect(await computeLlmCostUsd(CALL)).toBeNull(); // unknown cost, never 0
     state.rows = [stored("litellm", "9")];
     expect(await computeLlmCostUsd(CALL)).toBe(9);
     expect(await computeLlmCostUsd({ ...CALL, batch: true })).toBe(9);
-    expect(computeImageCostUsd({ provider: PROVIDER, model: MODEL, images: 1, inputTokens: 1 })).toBeNull();
   };
+
+  it("prices text and images from the statement that the rows below break", async () => {
+    states(() => [good]);
+    expect(await computeLlmCostUsd(CALL)).toBe(8);
+    expect(image()).toBe(4);
+  });
 
   it.each<[string, () => unknown]>([
     ["no entry for the model", () => [{ ...good, model: "another-model" }]],
@@ -217,32 +223,52 @@ describe("a statement that is absent or malformed leaves the next source in char
   ])("%s", async (_name, readPricing) => {
     states(readPricing);
     await next();
+    expect(image()).toBeNull();
     // Nothing is said about this model: a price entered under another provider's name still counts.
     state.rows = [stored("manual", "8", "a-provider")];
     expect(await computeLlmCostUsd(CALL)).toBe(8);
+    expect(console.warn).not.toHaveBeenCalled();
   });
 
-  it.each<[string, () => unknown]>([
-    ["not an array", () => ({ [MODEL]: good })],
-    ["a price that is text", () => [{ ...good, inputPerMillion: "3" }]],
-    ["a negative price", () => [{ ...good, outputPerMillion: -1 }]],
-    ["a price that is not finite", () => [{ ...good, outputPerMillion: Infinity }]],
-    ["no date", () => [{ ...good, asOf: undefined }]],
-    ["a date that is no date", () => [{ ...good, asOf: "soon" }]],
-    ["a day that does not exist", () => [{ ...good, asOf: "2026-02-30" }]],
-    ["a date with a time", () => [{ ...good, asOf: "2026-12-23T00:00:00.000Z" }]],
-    ["a batch rate of zero", () => [{ ...good, batchMultiplier: 0 }]],
-    ["only one of the two text rates", () => [{ ...good, outputPerMillion: undefined }]],
-    ["two entries for the model", () => [good, { ...good, inputPerMillion: 4 }]],
-    ["a reader that throws", () => { throw new Error("not connected"); }],
-  ])("%s, and no price entered for another provider either", async (_name, readPricing) => {
+  it("only one of the two text rates, which still prices images", async () => {
+    states(() => [{ ...good, outputPerMillion: undefined }]);
+    await next();
+    expect(image()).toBe(4);
+    state.rows = [stored("manual", "8", "a-provider")];
+    expect(await computeLlmCostUsd(CALL)).toBeNull();
+  });
+
+  const shape = "in a wrong shape";
+  const entry = "no single valid price";
+  it.each<[string, () => unknown, string]>([
+    ["not an array", () => ({ [MODEL]: good }), shape],
+    ["a price that is text", () => [{ ...good, inputPerMillion: "3" }], entry],
+    ["a negative price", () => [{ ...good, outputPerMillion: -1 }], entry],
+    ["a price that is not finite", () => [{ ...good, outputPerMillion: Infinity }], entry],
+    ["a negative price of cached input", () => [{ ...good, cachedInputPerMillion: -1 }], entry],
+    ["a negative price of an image", () => [{ ...good, perImageUsd: -1 }], entry],
+    ["no date", () => [{ ...good, asOf: undefined }], entry],
+    ["a date that is a number", () => [{ ...good, asOf: 20261223 }], entry],
+    ["a day that does not exist", () => [{ ...good, asOf: "2026-02-30" }], entry],
+    ["a month that does not exist", () => [{ ...good, asOf: "2026-13-01" }], entry],
+    ["a date with a time", () => [{ ...good, asOf: "2026-12-23T00:00:00.000Z" }], entry],
+    ["a date in the form for far years", () => [{ ...good, asOf: "+010000-01" }], entry],
+    ["a batch rate of zero", () => [{ ...good, batchMultiplier: 0 }], entry],
+    ["a negative batch rate", () => [{ ...good, batchMultiplier: -1 }], entry],
+    ["two entries for the model", () => [good, { ...good, inputPerMillion: 4 }], entry],
+    ["a reader that throws", () => { throw new Error("not connected"); }, "failed"],
+  ])("%s, and no price entered for another provider either", async (_name, readPricing, reason) => {
     states(readPricing);
     await next();
+    expect(image()).toBeNull();
     state.rows = [stored("manual", "8", "a-provider")];
     expect(await computeLlmCostUsd(CALL)).toBeNull();
     state.rows.push(stored("litellm", "6", "a-spelling"));
     expect(await computeLlmCostUsd(CALL)).toBe(6);
     state.rows.push(stored("manual", "2"));
     expect(await computeLlmCostUsd(CALL)).toBe(2);
+    // The check that is meant refused it, and no other.
+    for (const [text] of vi.mocked(console.warn).mock.calls) expect(text).toContain(reason);
+    expect(console.warn).toHaveBeenCalled();
   });
 });
