@@ -73,6 +73,14 @@ describe("buildAgentPackageFiles - cinatra.kind + apiVersion injection", () => {
     expect(result.manifest.cinatra.kind).toBe("agent");
   });
 
+  // red-first-pin: states no cinatra.llmRequirements when the built flow states no need
+  it("states no cinatra.llmRequirements when the built flow states no need", () => {
+    const result = buildAgentPackageFiles(baseInput, baseConfig as never);
+    expect(result.files["cinatra/oas.json"]).not.toContain("cinatra_llm");
+    expect(JSON.parse(result.files["cinatra/oas.json"]).metadata.cinatra).not.toHaveProperty("llm");
+    expect(JSON.parse(result.files["package.json"]).cinatra).not.toHaveProperty("llmRequirements");
+  });
+
   it("manifest.cinatra.apiVersion === 'cinatra.ai/v1' on every output", () => {
     const result = buildAgentPackageFiles(baseInput, baseConfig as never);
     expect(result.manifest.cinatra.apiVersion).toBe("cinatra.ai/v1");

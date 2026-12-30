@@ -55,6 +55,7 @@ import {
 // actions use. Nothing about the addressing rule is re-derived here or shipped
 // to the client.
 import { buildLifecycleActorFromSession } from "../lifecycle-actor";
+import { canSubmitInstalledContents } from "../marketplace-submit";
 import { submitExtensionForReviewAction } from "../marketplace-submit-action";
 import {
   describeLifecycleCapabilities,
@@ -365,7 +366,8 @@ export async function ExtensionSettingsScreen({
     isRegisteredVendor,
     kind: extKind,
     versionKnown,
-  });
+    packageVersion,
+  }) && (extKind === "agent" || await canSubmitInstalledContents({ packageName, packageVersion }));
 
   // Permissions control (connector / artifact / workflow — the canonical-row
   // access identity). Agent / skill manage access on their own surfaces.

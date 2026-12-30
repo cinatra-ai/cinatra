@@ -60,6 +60,24 @@ describe("readBodyWithinLimit", () => {
     const bytes = await readBodyWithinLimit(request, 100);
     expect(new TextDecoder().decode(bytes!)).toBe("{\"a\":1}");
   });
+
+  // red-first-pin: returns a streamed body of exactly the limit
+  it("returns a streamed body of exactly the limit, complete and byte for byte", async () => {
+    const { request } = chunkedRequest([
+      new Uint8Array([0, 1, 2, 3]),
+      new Uint8Array([4, 5, 6, 7]),
+      new Uint8Array([254, 255]),
+    ]);
+    expect(request.headers.get("content-length")).toBeNull();
+    expect(await readBodyWithinLimit(request, 10)).toEqual(new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 254, 255]));
+  });
+
+  // red-first-pin: refuses a streamed body one byte over the limit
+  it("refuses a streamed body one byte over the limit", async () => {
+    const { request } = chunkedRequest([new Uint8Array(4), new Uint8Array(4), new Uint8Array(3)]);
+    expect(request.headers.get("content-length")).toBeNull();
+    expect(await readBodyWithinLimit(request, 10)).toBeNull();
+  });
 });
 
 describe("projectSubmitResult", () => {

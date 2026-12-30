@@ -39,7 +39,7 @@ import { Client } from "pg";
 
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { findChatConversationPathForAgentRun } from "@/lib/agent-run-conversation-path";
-import { reconstructThreadPayload } from "@/lib/assistant-thread-store";
+import { IMPLICIT_DEFAULT_ASSISTANT_PACKAGE, reconstructThreadPayload } from "@/lib/assistant-thread-store";
 import { readUserIsPlatformAdminStrict } from "@/lib/better-auth-db";
 import {
   DEFAULT_CHAT_ROUTE_RESOLVER_DEPS,
@@ -399,7 +399,7 @@ describeDb("a run a person started from a conversation reaches its schedule mome
 describeDb("a run confirmed on a schedule card returns to the chat that shows the card", () => {
   const userId = "reader-x7650";
   const RUN = "run-x7650";
-  const DEFAULT_PACKAGE = "@cinatra-ai/cinatra-assistant";
+  const DEFAULT_PACKAGE = IMPLICIT_DEFAULT_ASSISTANT_PACKAGE;
   const SITE_PACKAGE = "@sample/site-assistant";
 
   /** The id of a named chat: a real one, as the route takes no other. */
@@ -592,7 +592,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await confirm(card);
     expect(cardsOf(id("chat-place"))).toEqual([view(card.token)]);
     expect(await openedChat()).toBe(opens ? id("chat-place") : null);
-    if (opens) expect(await findChatConversationPathForAgentRun(RUN)).toBe(`/chat/cinatra-ai/cinatra-assistant/${"slug" in place ? place.slug : id("chat-place")}`);
+    if (opens) expect(await findChatConversationPathForAgentRun(RUN)).toBe(`/chat/${DEFAULT_PACKAGE.slice(1)}/${"slug" in place ? place.slug : id("chat-place")}`);
   });
 
   it("keeps the run page for a chat at a website, also where the right to the website is all that is missing", async () => {

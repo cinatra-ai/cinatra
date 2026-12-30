@@ -41,7 +41,7 @@ vi.mock("@/lib/better-auth-db", () => ({
 // real production code under test.
 const REGISTRY = [
   {
-    packageName: "@cinatra-ai/cinatra-assistant",
+    packageName: "@example/helper-assistant",
     templateId: "t-builtin",
     assistantUserId: "au-builtin",
     handle: "cinatra",

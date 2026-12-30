@@ -27,6 +27,7 @@ import {
   BUILT_IN_WORDPRESS_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_WORDPRESS_ASSISTANT_PACKAGE_NAME,
 } from "../store";
+import { BUILTIN_ASSISTANT_ALIAS } from "../../../../src/lib/assistant-registry-schema";
 
 const dialect = new PgDialect();
 
@@ -56,7 +57,7 @@ describe("upsertBuiltInAssistantAgentTemplate", () => {
     // with a PRIVATE origin + 'draft' status so it never surfaces as a marketplace
     // or published extension (kept out of the origin grandfather backfill too).
     expect(sql).toContain("package_name");
-    expect(params).toContain("@cinatra-ai/cinatra-assistant");
+    expect(params).toContain(BUILTIN_ASSISTANT_ALIAS.packageName);
     expect(sql).toContain("'draft'");
     expect(params.some((p) => typeof p === "string" && p.includes('"visibility":"private"'))).toBe(true);
     // idempotent on the fixed id; re-links principal + config on conflict.
@@ -86,7 +87,7 @@ describe("upsertBuiltInAssistantAgentTemplate", () => {
     // identity is NOT written for this row.
     expect(params).toContain(BUILT_IN_WORDPRESS_ASSISTANT_TEMPLATE_ID);
     expect(params).toContain(BUILT_IN_WORDPRESS_ASSISTANT_PACKAGE_NAME);
-    expect(params).not.toContain("@cinatra-ai/cinatra-assistant");
+    expect(params).not.toContain(BUILTIN_ASSISTANT_ALIAS.packageName);
     expect(params).toContain("wp-principal");
     // Still a PRIVATE-origin assistant row (never a marketplace/published extension).
     expect(params.some((p) => typeof p === "string" && p.includes('"visibility":"private"'))).toBe(true);

@@ -19,7 +19,7 @@ const subjectModule = vi.hoisted(() => ({
 }));
 // The subject module by its relative source path (the package export resolves to this same file), so this file
 // loads before the fix, when the package does not export it yet.
-vi.mock("../../../../packages/agents/src/publish-decision-island-subject", () => subjectModule);
+vi.mock("../../../../packages/agents/src/publish-decision-island-subject", async (original) => ({ ...(await original<object>()), ...subjectModule }));
 
 const verifyRunAccess = vi.fn();
 const gatePorts = vi.hoisted(() => ({

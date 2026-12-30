@@ -26,6 +26,8 @@ import {
   appendAssistantTurn,
   updateAssistantTurn,
   listPausedParticipants,
+  renameAssistantThread,
+  setAssistantThreadPauseParticipant,
   listAssistantThreadIdsWithDurableContent,
   assembleThreadPayloadFromParts,
   reconstructThreadPayload,
@@ -1564,10 +1566,10 @@ describe("thread binding (AC#4)", () => {
     });
     // A package with no instance scope: instanceId null.
     const pkgOnly = mapAssistantThreadRow(
-      threadRow({ assistant_package: "@cinatra-ai/cinatra-assistant", instance_id: null }),
+      threadRow({ assistant_package: "@example/helper-assistant", instance_id: null }),
     );
     expect(threadBindingOf(pkgOnly)).toEqual({
-      assistantPackage: "@cinatra-ai/cinatra-assistant",
+      assistantPackage: "@example/helper-assistant",
       instanceId: null,
     });
     // Unbound thread → null (implicit-@cinatra default).
@@ -1591,9 +1593,9 @@ describe("thread binding (AC#4)", () => {
 
   it("bindAssistantThread clears the instance scope to null when instanceId omitted", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [] }]);
-    bindAssistantThread("th1", { assistantPackage: "@cinatra-ai/cinatra-assistant" });
+    bindAssistantThread("th1", { assistantPackage: "@example/helper-assistant" });
     const q = runPostgresQueriesSync.mock.calls[0][0].queries[0];
-    expect(q.values).toEqual(["@cinatra-ai/cinatra-assistant", null, "th1"]);
+    expect(q.values).toEqual(["@example/helper-assistant", null, "th1"]);
   });
 
   it("bind → read round-trips the binding (write then read the persisted row)", () => {
@@ -1683,7 +1685,7 @@ describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
     org_id: "org1",
     title: "Weekly sync",
     context_id: null,
-    assistant_package: "@cinatra-ai/cinatra-assistant",
+    assistant_package: "@example/helper-assistant",
     instance_id: null,
     title_slug: null,
     created_at: "2026-07-10T10:00:00.000Z",
@@ -1692,14 +1694,14 @@ describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
   });
 
   it("returns null for a non-UUID-shaped value WITHOUT hitting the DB", () => {
-    const t = getAssistantThreadByIdInContainer("@cinatra-ai/cinatra-assistant", null, "not-a-uuid");
+    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, "not-a-uuid");
     expect(t).toBeNull();
     expect(runPostgresQueriesSync).not.toHaveBeenCalled();
   });
 
   it("returns the thread when the id resolves inside the EXACT container", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [row()] }]);
-    const t = getAssistantThreadByIdInContainer("@cinatra-ai/cinatra-assistant", null, UUID);
+    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, UUID);
     expect(t?.id).toBe(UUID);
   });
 
@@ -1707,7 +1709,7 @@ describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
     runPostgresQueriesSync.mockReturnValue([
       { rows: [row({ assistant_package: "@cinatra-ai/wordpress-assistant" })] },
     ]);
-    const t = getAssistantThreadByIdInContainer("@cinatra-ai/cinatra-assistant", null, UUID);
+    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, UUID);
     expect(t).toBeNull();
   });
 
@@ -1721,7 +1723,7 @@ describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
 
   it("returns null when no thread carries the id", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [] }]);
-    const t = getAssistantThreadByIdInContainer("@cinatra-ai/cinatra-assistant", null, UUID);
+    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, UUID);
     expect(t).toBeNull();
   });
 
@@ -1920,5 +1922,32 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
     expect(call.queries[0].text).toContain("LIMIT 1");
     // A read-only predicate: it must never appear in a write path.
     expect(call.queries[0].text).not.toMatch(/\b(UPDATE|DELETE|INSERT)\b/);
+  });
+});
+
+// cinatra#7807; the statements run against a real database in
+// chat-thread-container-binding.integration.test.ts.
+describe("a write on a chat holds only while it is still whose it was when it was checked", () => {
+  const checked = { ownerUserId: "user-1", teamId: null };
+  it.each([
+    ["a rename", () => renameAssistantThread("t1", "after", checked), "after", /^UPDATE "[^"]+"\."assistant_threads" SET title = \$4 WHERE CHECKED$/],
+    ["a pause", () => setAssistantThreadPauseParticipant("t1", "cinatra", true, checked), "cinatra",
+      /^WITH thread AS \(SELECT id FROM "[^"]+"\."assistant_threads" WHERE CHECKED FOR UPDATE\) INSERT INTO "[^"]+"\."assistant_thread_pause_state" \(thread_id, participant_id\) SELECT thread\.id, \$4::text FROM thread ON CONFLICT [^;]*DO NOTHING$/],
+    ["a resume", () => setAssistantThreadPauseParticipant("t1", "cinatra", false, checked), "cinatra",
+      /^WITH thread AS \(SELECT id FROM "[^"]+"\."assistant_threads" WHERE CHECKED FOR UPDATE\) DELETE FROM "[^"]+"\."assistant_thread_pause_state" AS ps USING thread WHERE ps\.thread_id = thread\.id AND ps\.participant_id = \$4$/],
+  ])("%s asks for the owner and the team in its own statement", (_what, write, value, statement) => {
+    // red-first-expect: is not a function
+    renameAssistantThread("t0", "x", checked);
+    runPostgresQueriesSync.mockClear();
+    write();
+    expect(runPostgresQueriesSync).toHaveBeenCalledOnce();
+    const { queries } = runPostgresQueriesSync.mock.calls[0][0] as { queries: { text: string; values: unknown[] }[] };
+    expect(queries).toHaveLength(1);
+    // The whole statement: a condition that is missing, or one more, would reach other chats.
+    expect(queries[0].text.replace(/\s+/g, " ").trim().replace(
+      "id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text",
+      "CHECKED",
+    )).toMatch(statement);
+    expect(queries[0].values).toEqual(["t1", "user-1", null, value]);
   });
 });

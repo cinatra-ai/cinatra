@@ -13,6 +13,7 @@
 // lookups are purely additive — its `deps()` factory supplies NEITHER of them
 // and every one of its cases still passes (an omitted dep fails MORE closed).
 import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_ASSISTANT_PACKAGE, packageNameToVendorSlug } from "@cinatra-ai/chat/chat-path-codec";
 import {
   DEFAULT_CHAT_ROUTE_RESOLVER_DEPS,
   resolveChatRoute,
@@ -37,7 +38,8 @@ function entry(
   };
 }
 
-const CINATRA = entry({ packageName: "@cinatra-ai/cinatra-assistant", isBuiltin: true });
+const { vendor, slug } = packageNameToVendorSlug(DEFAULT_ASSISTANT_PACKAGE)!;
+const CINATRA = entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true });
 const ACME = entry({ packageName: "@acme/helper-assistant" });
 const WORDPRESS = entry({
   packageName: "@cinatra-ai/wordpress-assistant",
@@ -63,7 +65,7 @@ function deps(over: Partial<ChatRouteResolverDeps> = {}): ChatRouteResolverDeps 
 describe("unbound-thread resolution (cinatra#2642)", () => {
   it("an unbound thread the actor owns resolves by ID on the default route", async () => {
     const r = await resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", THREAD_UUID],
+      [vendor, slug, THREAD_UUID],
       deps({ resolveUnboundThreadIdById: async () => THREAD_UUID }),
     );
     expect(r.kind).toBe("resolved");
@@ -72,7 +74,7 @@ describe("unbound-thread resolution (cinatra#2642)", () => {
 
   it("an unbound thread the actor owns resolves by SLUG on the default route", async () => {
     const r = await resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", "what-connectors-do-you-have"],
+      [vendor, slug, "what-connectors-do-you-have"],
       deps({ resolveUnboundThreadIdBySlug: async () => THREAD_UUID }),
     );
     expect(r.kind).toBe("resolved");
@@ -80,7 +82,7 @@ describe("unbound-thread resolution (cinatra#2642)", () => {
   });
 
   it("a thread NO lookup owns is still 404-hidden", async () => {
-    const r = await resolveChatRoute(["cinatra-ai", "cinatra-assistant", THREAD_UUID], deps());
+    const r = await resolveChatRoute([vendor, slug, THREAD_UUID], deps());
     expect(r.kind).toBe("not-found");
   });
 
@@ -88,7 +90,7 @@ describe("unbound-thread resolution (cinatra#2642)", () => {
     const unboundById = vi.fn(async () => THREAD_UUID);
     const unboundBySlug = vi.fn(async () => THREAD_UUID);
     const r = await resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", THREAD_UUID],
+      [vendor, slug, THREAD_UUID],
       deps({
         resolveThreadIdById: async () => "bound-thread",
         resolveUnboundThreadIdById: unboundById,
@@ -109,7 +111,7 @@ describe("ordering (cinatra#2642 preserves #2589's id-precedence)", () => {
     // unbound row that #2589's container-scoped id lookup cannot see.
     const order: string[] = [];
     const r = await resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", THREAD_UUID],
+      [vendor, slug, THREAD_UUID],
       deps({
         resolveThreadIdBySlug: async () => {
           order.push("container-slug");
@@ -129,7 +131,7 @@ describe("ordering (cinatra#2642 preserves #2589's id-precedence)", () => {
   it("an EXPLICITLY bound thread beats the unbound slug alias (unbound slug is LAST)", async () => {
     const unboundBySlug = vi.fn(async () => "unbound-thread");
     const r = await resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", "shared-slug"],
+      [vendor, slug, "shared-slug"],
       deps({
         resolveThreadIdBySlug: async () => "bound-thread",
         resolveUnboundThreadIdBySlug: unboundBySlug,
@@ -173,7 +175,7 @@ describe("the implicit-default gate (container security)", () => {
 
   it("the gate is CASE-INSENSITIVE on the package, like the audience match", async () => {
     const r = await resolveChatRoute(
-      ["Cinatra-AI", "Cinatra-Assistant", THREAD_UUID],
+      [vendor.toUpperCase(), slug.toUpperCase(), THREAD_UUID],
       deps({ resolveUnboundThreadIdById: async () => THREAD_UUID }),
     );
     expect(r.kind).toBe("resolved");
@@ -183,7 +185,7 @@ describe("the implicit-default gate (container security)", () => {
   it("an out-of-audience assistant is still 404 BEFORE any thread lookup runs", async () => {
     const unboundById = vi.fn(async () => THREAD_UUID);
     const r = await resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", THREAD_UUID],
+      [vendor, slug, THREAD_UUID],
       deps({ readVisibleRegistry: async () => [], resolveUnboundThreadIdById: unboundById }),
     );
     expect(r.kind).toBe("not-found");
@@ -209,7 +211,7 @@ describe("additive-by-omission + production wiring", () => {
       resolveThreadIdBySlug: async () => null,
       resolveThreadIdById: async () => null,
     };
-    const r = await resolveChatRoute(["cinatra-ai", "cinatra-assistant", THREAD_UUID], bare);
+    const r = await resolveChatRoute([vendor, slug, THREAD_UUID], bare);
     expect(r.kind).toBe("not-found");
   });
 

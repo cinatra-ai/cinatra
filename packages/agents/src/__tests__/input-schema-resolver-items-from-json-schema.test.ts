@@ -230,12 +230,12 @@ describe("cinatra#3759 — existing predispatch API checks visible missing input
   });
   const args = {
     properties: { postId: { type: "string" } }, alreadySupplied: {},
-    packageName: "@cinatra-ai/wordpress-agent", packageVersion: "0.1.0",
+    packageName: "@example/site-notes-agent", packageVersion: "0.1.0",
     readOas: async () => mounted(),
   };
   it("refuses a visible missing input through the unchanged caller API, without using the install floor", async () => {
     const { assertUnsatisfiableHiddenInputs } = await import("../input-schema-resolver");
-    await expect(assertUnsatisfiableHiddenInputs(args)).rejects.toThrow(/wordpress-agent@0.1.0[\s\S]*postId/);
+    await expect(assertUnsatisfiableHiddenInputs(args)).rejects.toThrow(/site-notes-agent@0.1.0[\s\S]*postId/);
   });
   it.each(["", null, false, 0, [], "123"])("permits the supplied own key %j", async value => {
     const { assertUnsatisfiableHiddenInputs } = await import("../input-schema-resolver");

@@ -1,6 +1,7 @@
 "use client";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -143,10 +144,10 @@ export function ComplexPrimitives() {
       </PrimitiveRow>
 
       <PrimitiveRow name="Alert" spec="@/components/ui/alert" conformance="Tinted bg + border at status colour; 12–14px text; 4 variants (default/info/success/warning/destructive).">
-        <Alert className="w-full max-w-2xl">
+        <StatusAlert className="w-full max-w-2xl">
           <AlertTitle>Approval expired</AlertTitle>
           <AlertDescription>The hold window closed at 15:30.</AlertDescription>
-        </Alert>
+        </StatusAlert>
       </PrimitiveRow>
 
       <PrimitiveRow name="Checkbox / Radio / Switch" spec="@/components/ui" conformance="Control 16–18px; indigo when on; surface-muted when off.">

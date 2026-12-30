@@ -98,7 +98,7 @@ describe("isUnboundAssistantThread", () => {
   });
   it("a bound thread is not unbound (package OR instance is enough)", () => {
     expect(
-      isUnboundAssistantThread(unboundThread({ assistantPackage: "@cinatra-ai/cinatra-assistant" })),
+      isUnboundAssistantThread(unboundThread({ assistantPackage: "@example/helper-assistant" })),
     ).toBe(false);
     expect(isUnboundAssistantThread(unboundThread({ instanceId: "inst-1" }))).toBe(false);
   });
@@ -110,7 +110,7 @@ describe("isImplicitDefaultThreadEligible — the decision table", () => {
   });
 
   it("a BOUND thread is never eligible (the exact-container rule keeps it)", () => {
-    const bound = unboundThread({ assistantPackage: "@cinatra-ai/cinatra-assistant" });
+    const bound = unboundThread({ assistantPackage: "@example/helper-assistant" });
     expect(isImplicitDefaultThreadEligible(bound, ACTOR)).toBe(false);
   });
 
@@ -224,8 +224,8 @@ describe("repairImplicitDefaultThreadBinding", () => {
       queries: Array<{ text: string; values: unknown[] }>;
     };
     const { text, values } = call.queries[0];
-    expect(values[0]).toBe("@cinatra-ai/cinatra-assistant");
-    expect(values).toEqual(["@cinatra-ai/cinatra-assistant", THREAD_ID, "user-1", "org-1"]);
+    expect(values[0]).toBe(IMPLICIT_DEFAULT_ASSISTANT_PACKAGE);
+    expect(values).toEqual([IMPLICIT_DEFAULT_ASSISTANT_PACKAGE, THREAD_ID, "user-1", "org-1"]);
     expect(text).toContain("COALESCE(assistant_package, '') = ''");
     expect(text).toContain("COALESCE(instance_id, '') = ''");
     expect(text).toContain("COALESCE(team_id, '') = ''");

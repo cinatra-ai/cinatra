@@ -98,7 +98,6 @@
     "./artifact-review-gate-seam": "./src/artifact-review-gate-seam.ts",
     "./artifact-review-resume-delivery": "./src/artifact-review-resume-delivery.ts",
     "./suggestion-decision-store": "./src/suggestion-decision-store.ts",
-    "./suggestion-application-delivery": "./src/suggestion-application-delivery.ts",
     "./lifecycle-review-orchestration": "./src/lifecycle-review-orchestration-store.ts",
     "./lifecycle-effect-hold": "./src/lifecycle-effect-hold-store.ts",
     "./lifecycle-continuation-park-store": "./src/lifecycle-continuation-park-store.ts",
@@ -164,6 +163,7 @@
     "pacote": "^22.0.0",
     "semver": "7.8.0",
     "tar": "^7.5.16",
+    "typescript": "^6.0.3",
     "undici": "^8.5.0"
   },
   "devDependencies": {

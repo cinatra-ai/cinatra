@@ -31,6 +31,9 @@
 //                                       Use person, organization or installation,
 //                                       or a list of at least two distinct owners
 //                                       when each stored row states its owner.
+//   cinatra.signInMethods               a non-empty list of unique sign-in method ids
+//                                       for which this connector supplies the OAuth
+//                                       client under the sign-in-client capability.
 //
 // Read by the manifest generator (a source checkout and the packages built into
 // the image), by the install road (src/lib/extension-kind-role-install-gate.ts)

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, it, expect } from "vitest";
-import { resolveExtensionRole, requireExtensionRole } from "@/lib/extension-roles";
+import { resolveExtensionRole } from "@/lib/extension-roles";
 import { GENERATED_AGENT_ROLE_BINDINGS } from "@/lib/generated/agent-bindings";
 import { stringMembers } from "../../../scripts/ci/lib/role-names.mjs";
 
@@ -50,12 +50,7 @@ describe("extension-roles — optional-surface role resolution", () => {
     ).toBeUndefined();
   });
 
-  it("requireExtensionRole fails LOUD and descriptive on absence", () => {
-    expect(() =>
-      requireExtensionRole("artifact-fixture-unclaimed" as Parameters<typeof requireExtensionRole>[0]),
-    ).toThrowError(/no present extension claims the role "artifact-fixture-unclaimed"/);
-    expect(() =>
-      requireExtensionRole("artifact-fixture-unclaimed" as Parameters<typeof requireExtensionRole>[0]),
-    ).toThrowError(/generate-extension-manifest\.mjs/);
+  it("offers no call that requires a role", async () => {
+    expect(await import("@/lib/extension-roles")).not.toHaveProperty("requireExtensionRole");
   });
 });

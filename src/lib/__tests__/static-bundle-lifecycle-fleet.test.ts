@@ -76,17 +76,17 @@ vi.mock("@/lib/required-extension-materialize", () => ({
 // required dependency (today's closure), and four fleet packages of four kinds
 // that today's seed set does NOT reach — including the agent the chat could not
 // dispatch.
-const SERVER_ENTRY_CONNECTOR = "@cinatra-ai/bundled-connector";
-const REQUIRED_DEP = "@cinatra-ai/dep-connector";
-const FLEET_CONNECTOR = "@cinatra-ai/ui-only-connector";
-const FLEET_ARTIFACT = "@cinatra-ai/blog-idea-artifact";
-const FLEET_SKILL = "@cinatra-ai/context-selection-skill";
-const FLEET_AGENT = "@cinatra-ai/blog-idea-generator-agent";
+const SERVER_ENTRY_CONNECTOR = "@example/bundled-connector";
+const REQUIRED_DEP = "@example/dep-connector";
+const FLEET_CONNECTOR = "@example/ui-only-connector";
+const FLEET_ARTIFACT = "@example/topic-idea-artifact";
+const FLEET_SKILL = "@example/context-selection-skill";
+const FLEET_AGENT = "@example/topic-finder-agent";
 
 vi.mock("@/lib/generated/extensions.server", () => ({
   STATIC_EXTENSION_RECORDS: [
     {
-      packageName: "@cinatra-ai/bundled-connector",
+      packageName: "@example/bundled-connector",
       kind: "connector",
       version: "0.1.0",
       serverEntry: "./register",
@@ -95,7 +95,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       accessConfig: { formatVersion: 1, access: { scope: { default: "workspace" } } },
       dependencies: [
         {
-          packageName: "@cinatra-ai/dep-connector",
+          packageName: "@example/dep-connector",
           kind: "connector",
           edgeType: "runtime",
           versionConstraint: { kind: "semver-range", range: "*" },
@@ -104,7 +104,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       ],
     },
     {
-      packageName: "@cinatra-ai/dep-connector",
+      packageName: "@example/dep-connector",
       kind: "connector",
       version: "0.1.0",
       serverEntry: null,
@@ -114,7 +114,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       dependencies: [],
     },
     {
-      packageName: "@cinatra-ai/ui-only-connector",
+      packageName: "@example/ui-only-connector",
       kind: "connector",
       version: "0.1.0",
       serverEntry: null,
@@ -124,7 +124,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       dependencies: [],
     },
     {
-      packageName: "@cinatra-ai/blog-idea-artifact",
+      packageName: "@example/topic-idea-artifact",
       kind: "artifact",
       version: "0.2.0",
       serverEntry: null,
@@ -133,7 +133,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       dependencies: [],
     },
     {
-      packageName: "@cinatra-ai/context-selection-skill",
+      packageName: "@example/context-selection-skill",
       kind: "skill",
       version: "0.3.0",
       serverEntry: null,
@@ -142,7 +142,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       dependencies: [],
     },
     {
-      packageName: "@cinatra-ai/blog-idea-generator-agent",
+      packageName: "@example/topic-finder-agent",
       kind: "agent",
       version: "0.4.0",
       serverEntry: null,
