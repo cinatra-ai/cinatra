@@ -1332,19 +1332,29 @@ function makeObjects(
       // unwrap it (returning the envelope would be wrong) and REFUSE a type
       // mismatch so a caller can't request one typeId and receive a different
       // object by id (no type confusion across the shared id space).
-      const raw = (await client.get(id)) as { object?: { type?: string } | null } | null;
-      const obj = raw?.object ?? null;
+      type Read = { object?: { type?: string } | null } | null;
+      let obj = ((await client.get(id)) as Read)?.object ?? null;
+      if (!obj) {
+        // A record of the run's own scope: read as the run's person, inside its ceiling.
+        const { readerOfRun } = await import("@/lib/extension-objects-run-scope");
+        const reader = await readerOfRun();
+        if (reader) {
+          const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
+          obj = ((await createSessionObjectsClient(reader).get(id)) as Read)?.object ?? null;
+        }
+      }
       if (!obj) return null;
       if (typeId && obj.type != null && obj.type !== typeId) return null;
       return obj as T;
     },
     write: async <T = unknown>(typeId: string, value: T) => {
-      // Inside an agent run the save carries the run's scope ceiling, which the
-      // actor built from the request frame does not.
-      const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
-      const ceiling = mcpRequestContextStorage.getStore()?.oboCeiling;
+      // Inside an agent run the save keeps the scope of the run.
+      const { runCeiling, inProjectOfRun } = await import("@/lib/extension-objects-run-scope");
+      const ceiling = runCeiling();
       const client = await requireClient(ceiling);
-      const saved = await client.save({ rawData: value as Record<string, unknown>, typeHint: typeId });
+      const saved = await inProjectOfRun(ceiling, () =>
+        client.save({ rawData: value as Record<string, unknown>, typeHint: typeId }),
+      );
       return { id: saved.objectId };
     },
     history: async (_typeId: string, id: string) => {

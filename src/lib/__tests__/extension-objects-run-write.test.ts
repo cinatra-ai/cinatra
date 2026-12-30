@@ -13,7 +13,9 @@ vi.mock("@/lib/objects-store", async () => {
   return {
     upsertObjectAndEnqueue: ({ upsertInput }: { upsertInput: Record<string, unknown> & { id: string } }) => {
       const before = store.get(upsertInput.id);
-      const row = { ...upsertInput, version: (before?.version ?? 0) + 1, deletedAt: null } as Row;
+      // As the real writer does: the row takes the project of the frame.
+      const projectId = mcpRequestContextStorage.getStore()?.projectContext?.projectId ?? null;
+      const row = { ...upsertInput, projectId, version: (before?.version ?? 0) + 1, deletedAt: null } as Row;
       store.set(upsertInput.id, row);
       return { ...row, changeSetId: "cs-1" };
     },
@@ -47,7 +49,7 @@ vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
   resolveActorGrantsForUserInOrg: async (userId: string, orgId: string) => {
     host.asked.push([userId, orgId]);
-    return { orgRole: host.orgRole, projectGrants: [], teamIds: [] };
+    return { orgRole: host.orgRole, projectGrants: [{ projectId: "project-1", effectiveRole: "write", accessSource: "direct" }], teamIds: ["team-1"] };
   },
   getActorContext: async () => host.session,
 }));
@@ -116,5 +118,23 @@ describe("a record an extension writes inside an agent run", () => {
   ])("of a %s scope stays in that scope", async (tier, id, stored) => {
     await inFrame(run(tier, id), () => write());
     expect(rows()).toEqual([stored]);
+  });
+
+  it("of a project run is bound to that project", async () => {
+    await inFrame(run("project", "project-1"), () => write());
+    expect([...store.values()].map((row) => row.projectId)).toEqual(["project-1"]);
+  });
+
+  it.each([
+    ["team", "team-1"],
+    ["user", "user-1"],
+    ["project", "project-1"],
+  ])("of a %s run is read back through the port", async (tier, id) => {
+    const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
+    const found = await inFrame(run(tier, id), async () => {
+      const saved = await port().write(TYPE, { key: "k-1" });
+      return port().read(TYPE, saved.id);
+    });
+    expect(found).toBeTruthy();
   });
 });
