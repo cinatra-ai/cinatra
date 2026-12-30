@@ -1,0 +1,29 @@
+{
+  "note": "Writing agents that do not pass the database test src/lib/__tests__/integration/pinned-writing-agents-card-7511.integration.test.ts yet (cinatra#7511), which reads this list. Each entry: the pinned pack, the one failure it takes (a part of the test's failure line), the reason in one sentence, the open issue. The list only shrinks: an entry whose agent passes or is no longer pinned fails, and against the base branch a new entry fails.",
+  "gaps": [
+    {
+      "pack": "@cinatra-ai/wordpress-agent",
+      "fails": "needs a publishing step",
+      "reason": "Its write is not preceded by a release that names the post change; core's own confirmation replaces the declared publishing steps.",
+      "issue": "cinatra#6472"
+    },
+    {
+      "pack": "@cinatra-ai/drupal-agent",
+      "fails": "load_node names no outward tool",
+      "reason": "Neither write of its publishing step states that it acts outward, so no delivery is tried.",
+      "issue": "cinatra#6435"
+    },
+    {
+      "pack": "@cinatra-ai/drupal-agent",
+      "fails": "lists drupal_node_update, which states nothing",
+      "reason": "The connector states nothing about this write.",
+      "issue": "cinatra#6435"
+    },
+    {
+      "pack": "@cinatra-ai/drupal-agent",
+      "fails": "lists drupal_node_create_draft_revision, which states nothing",
+      "reason": "The connector states nothing about this write.",
+      "issue": "cinatra#6435"
+    }
+  ]
+}
