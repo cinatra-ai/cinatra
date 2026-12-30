@@ -825,14 +825,14 @@ describe("carriesMaterializedKey (pure)", () => {
 
 describe("what compose makes of the files", () => {
   /** The names the generator writes, and the names compose reads them from. */
-  const NAMES = GRAPHITI_GENERATED_NAMES.flatMap((name) => [name, composeVariableName(name)]);
+  const names = () => GRAPHITI_GENERATED_NAMES.flatMap((name) => [name, composeVariableName(name)]);
 
   /** A foreign value under each of those names in ONE place: this process's
    *  environment (`shell`) or the env file (`env file`). Compose prefers the first, so
    *  a value in both would say nothing about the file. The database password
    *  comes from the same place and shows that compose read it. */
   const strayIn = (place) => {
-    const foreign = { ...Object.fromEntries(NAMES.map((name) => [name, "stray"])), NEO4J_PASSWORD: `read-from-the-${place}` };
+    const foreign = { ...Object.fromEntries(names().map((name) => [name, "stray"])), NEO4J_PASSWORD: `read-from-the-${place}` };
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !(name in foreign)));
     writeFileSync(path.join(dir, "stray.env"), place === "env file" ? serializeDotenv(foreign) : "");
     return place === "shell" ? { ...env, ...foreign } : env;
