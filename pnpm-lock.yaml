@@ -2537,11 +2537,7 @@ importers:
         specifier: ^7.5.16
         version: 7.5.16
 
-  packages/google-oauth-connection:
-    dependencies:
-      '@cinatra-ai/extensions':
-        specifier: workspace:*
-        version: link:../extensions
+  packages/google-oauth-connection: {}
 
   packages/llm:
     dependencies:
