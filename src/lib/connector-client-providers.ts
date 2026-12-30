@@ -10,7 +10,7 @@ import "server-only";
 // connector now OWNS its client and REGISTERS it from its `register(ctx)`
 // under the SAME host capability id core published since cinatra#172 H2–H4:
 //
-//   - `@cinatra-ai/host:wordpress-mcp`      + `@cinatra-ai/host:wordpress-content`
+//   - `@cinatra-ai/host:wordpress-mcp`
 //   - `@cinatra-ai/host:drupal-mcp`
 //   - `@cinatra-ai/host:linkedin-connection`
 //   - `@cinatra-ai/host:github-connection`
@@ -59,7 +59,6 @@ import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registr
 // `HOST_CONNECTOR_SERVICE_CAPABILITIES` holds) — literals, never import
 // specifiers, so they carry no vendor-import coupling (the Wave-2 precedent).
 const WORDPRESS_MCP_CAPABILITY = "@cinatra-ai/host:wordpress-mcp";
-const WORDPRESS_CONTENT_CAPABILITY = "@cinatra-ai/host:wordpress-content";
 const DRUPAL_MCP_CAPABILITY = "@cinatra-ai/host:drupal-mcp";
 const LINKEDIN_CONNECTION_CAPABILITY = "@cinatra-ai/host:linkedin-connection";
 const GITHUB_CONNECTION_CAPABILITY = "@cinatra-ai/host:github-connection";
@@ -368,17 +367,6 @@ function isWordPressInstanceAdminClient(impl: unknown): impl is WordPressInstanc
   return hasFunctionMembers(subs, ["list", "register", "remove"]);
 }
 
-const isWordPressContentClient = structuralGuard<HostWordPressContentService>(
-  "createDraft",
-  "readPost",
-  "readPostStatus",
-  "listPublishedPosts",
-  "deletePost",
-  "uploadMedia",
-  "updateDraftMeta",
-  "updatePost",
-);
-
 const isDrupalInstanceAdminClient = structuralGuard<DrupalInstanceAdminClient>(
   "listInstances",
   "getAPIStatus",
@@ -469,24 +457,12 @@ export function listManagedExternalMcpEndpointUrls(): string[] {
 }
 
 /** Fail-loud resolution for the surfaces that cannot proceed without the
- * WordPress client (the admin save action, the blog
- * publish/status/delete flows, the host wordpress-mcp delegation). */
+ * WordPress client (the host wordpress-mcp delegation). */
 export function requireWordPressInstanceAdmin(): WordPressInstanceAdminClient {
   return requireOwnedClient(
     WORDPRESS_MCP_CAPABILITY,
     WORDPRESS_CONNECTOR_SLUG,
     isWordPressInstanceAdminClient,
-  );
-}
-
-/** Fail-loud resolution of the connector-owned WordPress post/media content
- * client (the blog draft/publish/status/delete content flows — none of them
- * can proceed without the client, so there is no null-returning twin). */
-export function requireWordPressContentClient(): HostWordPressContentService {
-  return requireOwnedClient(
-    WORDPRESS_CONTENT_CAPABILITY,
-    WORDPRESS_CONNECTOR_SLUG,
-    isWordPressContentClient,
   );
 }
 

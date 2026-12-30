@@ -45,6 +45,7 @@ import {
   enforceConnectionUse,
   resolveConnectionAccessDeclaration,
   rowsNoOtherConnectorClaims,
+  rowsNotLeftBehind,
 } from "@/lib/connection-use-gate";
 import {
   listSavedNangoConnections,
@@ -126,9 +127,12 @@ export async function resolveConnectionForUse(input: {
   const subjectUserId = connectionSubjectUserId(actor);
   // A row another installed connector's declaration of the key takes out of use
   // is no candidate, so it cannot stand in front of a usable one (cinatra#5317).
-  const rows = await rowsNoOtherConnectorClaims(
-    connectorKey,
-    await listNangoConnectionsByConnector(actor.organizationId ?? null, connectorKey),
+  // Neither is a row whose saved record is gone.
+  const rows = await rowsNotLeftBehind(
+    await rowsNoOtherConnectorClaims(
+      connectorKey,
+      await listNangoConnectionsByConnector(actor.organizationId ?? null, connectorKey),
+    ),
   );
 
   // 1. OWN connections first (existing per-user primary semantics: first

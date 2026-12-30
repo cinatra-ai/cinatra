@@ -1482,6 +1482,22 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
   {
+    // cinatra#7807: the rename. Title only, and only while the thread is whose it was
+    // when the caller checked it. Same family, axis and exemption as its siblings.
+    module: "src/lib/assistant-thread-store.ts",
+    exportName: "renameAssistantThread",
+    capability: "content.write",
+    orgIdExtractor: "thread row's org_id (title-only UPDATE keyed by thread id)",
+    storageReferences: ["assistant_threads"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
     module: "src/lib/assistant-thread-store.ts",
     exportName: "setAssistantThreadPauseParticipant",
     capability: "content.write",

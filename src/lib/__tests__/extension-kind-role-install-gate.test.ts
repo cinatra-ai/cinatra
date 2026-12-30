@@ -356,6 +356,8 @@ const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 const flowWithRequest = (url: string, data: unknown) => JSON.stringify({ component_type: "Flow", nodes: [{ component_type: "ApiNode", id: "run", url, data }] });
 const STEP_CALLS_A_MODULE = flowWithRequest(PASSTHROUGH, { tool: "extension_tool", input: { name: "made_up" } });
 
+const ASKS_A_MODEL = 'export const ask = (ctx) => ctx.capabilities.resolveProviders("llm-provider-adapter")[0];\n';
+
 // cinatra#5421: the sharing panels rule and the other role rules at install, one made-up package per kind.
 const REST_CASES: { kind: string; what: string; rule: string; file: string; faulty: () => string; clean: () => string }[] = [
   {
@@ -408,6 +410,15 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
     file: "skills/writer/SKILL.md",
     faulty: () => madeUpPackage(base(NAME, "connector"), { "skills/writer/SKILL.md": "# Writer\n" }),
     clean: () => madeUpPackage(base(NAME, "connector", { capabilities: { "widget-chat.writer": "writer" } }), { "skills/writer/SKILL.md": "# Writer\n" }),
+  },
+  {
+    kind: "connector",
+    what: "asks a model through the host",
+    rule: MORE_ROLE_RULES.connectorModel,
+    file: "src/ask.mjs",
+    faulty: () => madeUpPackage(base(NAME, "connector"), { "src/ask.mjs": ASKS_A_MODEL }),
+    // The same code in a test is not read.
+    clean: () => madeUpPackage(base(NAME, "connector"), { "src/ask.test.mjs": ASKS_A_MODEL }),
   },
 ];
 

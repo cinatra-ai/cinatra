@@ -40,6 +40,8 @@ afterAll(() => {
 });
 
 const AGENT = "@example-org/sample-agent";
+/** The fields that each agent has in its manifest. */
+const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 const HOST_RUN_KEY = "roles.host-run-code-declared-in-agent::package.json";
 const MIGRATIONS_DIR_KEY = "roles.migrations-dir-declared-in-agent::package.json";
 // cinatra#5424: each crossing of the agent rule has a key of its own, `rule::file::item`.
@@ -53,7 +55,7 @@ const LOOKUP_KEY = toolKey("lookup");
 function agentPackage({ tool, migrationsDir }) {
   const root = mkdtempSync(join(tmpdir(), "conformance-baseline-"));
   temps.push(root);
-  const cinatra = { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] };
+  const cinatra = { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] };
   if (tool) cinatra.tools = [{ name: "lookup", module: "./cinatra/tools/lookup.json" }];
   if (migrationsDir !== undefined) cinatra.migrationsDir = migrationsDir;
   const files = {
@@ -72,7 +74,7 @@ function agentPackage({ tool, migrationsDir }) {
 function agentWith(extra, shipped = {}) {
   const root = mkdtempSync(join(tmpdir(), "conformance-baseline-"));
   temps.push(root);
-  const cinatra = { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], ...extra };
+  const cinatra = { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], ...extra };
   const files = {
     "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra", "src"], cinatra }),
     "README.md": FIXTURE_README,
