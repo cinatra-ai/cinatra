@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { scanOasForLiteralSecrets } from "../validate-agent-json";
+import { detectCredentialPattern, scanOasForLiteralSecrets } from "../validate-agent-json";
 
 // ---------------------------------------------------------------------------
 // Minimal OAS Flow 26.1.0 fixture builders. Each helper hosts a single
@@ -310,5 +310,116 @@ describe("scanOasForLiteralSecrets — negative fixtures yield zero findings", (
   it.each(NEGATIVE_FIXTURES)("$name", ({ oas }) => {
     const findings = scanOasForLiteralSecrets(oas);
     expect(findings).toEqual([]);
+  });
+});
+
+// cinatra#8339: references are cut out of a value first, then each piece that is
+// left is judged by itself. Every key here is made up and put together at run time.
+describe("a value with a reference in it (cinatra#8339)", () => {
+  const tail = "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+  const keys: Array<[string, string]> = [
+    ["openai-sk", ["s", "k-"].join("") + tail],
+    ["github-pat", ["gh", "p_"].join("") + tail],
+    ["google-oauth", ["ya", "29."].join("") + tail],
+    ["slack-token", ["xo", "xb-"].join("") + tail],
+    ["aws-access-key", ["AK", "IA"].join("") + "QZ7LANTERN2COURI"],
+    ["jwt", ["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiJsYW50ZXJuIn0", "bGFudGVybi1zaWduZWQ"].join(".")],
+    ["high-entropy-token", tail],
+  ];
+  const references = ["${HOST}", "<API_URL>", "$HOST"];
+
+  it.each<[string, (text: string, ref: string) => string]>([
+    ["behind it", (text, ref) => `${ref} ${text}`],
+    ["before it", (text, ref) => `${text} ${ref}`],
+    ["between two", (text, ref) => `${ref} ${text} ${ref}`],
+    ["behind three", (text, ref) => `${ref} ${ref} ${ref} ${text}`],
+    ["in a JSON file of one line", (text, ref) => `{"url":"${ref}","auth":{"token":"${text}"}}`],
+    ["in a header", (text, ref) => `curl -H "Authorization: Bearer ${text}" ${ref}/v1`],
+    ["behind Bearer", (text, ref) => `Bearer ${text} ${ref}`],
+  ])("finds a key %s, and nothing where a word stands instead", (_where, write) => {
+    for (const ref of references) {
+      for (const [pattern, key] of keys) expect([ref, pattern, detectCredentialPattern(write(key, ref))]).toEqual([ref, pattern, pattern]);
+      for (const word of ["lantern", "sk-EXAMPLE"]) expect([ref, word, detectCredentialPattern(write(word, ref))]).toEqual([ref, word, null]);
+    }
+  });
+
+  it("finds a key that is written together with a reference", () => {
+    for (const ref of ["${HOST}", "<API_URL>"]) {
+      for (const [pattern, key] of keys) {
+        for (const text of [ref + key, key + ref, ref + key + ref]) expect([text, detectCredentialPattern(text)]).toEqual([text, pattern]);
+      }
+    }
+  });
+
+  // The name is random enough for a key, so a score that includes it is too high.
+  const randomName = tail.toUpperCase();
+  // The name repeats one letter, so a score that includes it is too low.
+  const evenName = "A".repeat(200);
+  const forms = [(name: string) => `$${name}`, (name: string) => `\${${name}}`, (name: string) => `<${name}>`];
+
+  it("leaves the reference out of the score of the text beside it", () => {
+    expect(detectCredentialPattern(randomName)).toBe("high-entropy-token");
+    for (const form of forms) {
+      for (const text of [`${form(randomName)}/reports/daily/summary`, `reports/daily/${form(randomName)}`, `reports/${form(randomName)}/daily`]) {
+        expect([text, detectCredentialPattern(text)]).toEqual([text, null]);
+      }
+      for (const text of [`${form(randomName)}/${tail}`, `${form(evenName)}/${tail}`, `${tail}/${form(evenName)}`, `reports/${form(evenName)}/${tail}`]) {
+        expect([text, detectCredentialPattern(text)]).toEqual([text, "high-entropy-token"]);
+      }
+    }
+    // The whole word is below the limit here: only its last part is a key.
+    expect(detectCredentialPattern(`${evenName}/${tail}`)).toBeNull();
+  });
+
+  it("does not read the pieces on both sides of a reference as one", () => {
+    expect(detectCredentialPattern(tail)).toBe("high-entropy-token");
+    for (const form of forms.slice(1)) expect(detectCredentialPattern(tail.slice(0, 16) + form("HOST") + tail.slice(16))).toBeNull();
+  });
+
+  it("takes a dollar sign for a reference only where a whole name in capital letters follows", () => {
+    // Without its first letter the key in the first text is too short to be found.
+    expect(detectCredentialPattern(tail.slice(1, 24))).toBeNull();
+    for (const text of [`$${tail.slice(0, 24)}`, `$A${tail}`, `$$${randomName}`, `x$${randomName}`, `$HOST_${tail}`]) {
+      expect([text, detectCredentialPattern(text)]).toEqual([text, "high-entropy-token"]);
+    }
+  });
+
+  it("takes braces for a placeholder only when they are the whole value", () => {
+    for (const [pattern, key] of keys) {
+      for (const text of [`{{first}} ${key} {{last}}`, `{{first}}\n${key}\n{{last}}\n`, `{{first}}${key}{{last}}`]) expect([text, detectCredentialPattern(text)]).toEqual([text, pattern]);
+    }
+    expect(detectCredentialPattern("{{first}} lantern {{last}}")).toBeNull();
+  });
+
+  // Each name looks like a key, so the placeholder itself has to be excused.
+  const name = ["AS", "IA"].join("") + "PACIFICREGIONKEY";
+  it.each([
+    `{{${name}}}`,
+    `  {{ ${name} }}\n`,
+    `{{\n  ${name} | upper\n}}`,
+    `{{{${name}}}}`,
+    `{{ ${randomName} | default("<API_KEY>") }}`,
+    `{{ ${randomName} | default("\${API_KEY}") }}`,
+    `\${${name}}`,
+    `<${name}>`,
+    `$${name}`,
+    `Bearer {{${name}}}`,
+    `Bearer \${${name}}`,
+    `Bearer <${name}>`,
+    `Bearer $${name}`,
+    `Set \${${name}} and <${name}>, then $${name} and \${${name}} again.`,
+    "***",
+    " REDACTED ",
+    "Bearer sk-EXAMPLE",
+  ])("accepts the placeholder %j", (text) => {
+    expect(detectCredentialPattern(text)).toBeNull();
+  });
+
+  it("reads a long text in a short time", () => {
+    const started = performance.now();
+    for (const sign of ["$", "$A", "${", "${A", "<", "<A", "{{", "$A/", "${A}", "A"]) {
+      for (const text of [sign.repeat(100_000), `\${HOST}${sign.repeat(100_000)} ${keys[4]![1]}`]) detectCredentialPattern(text);
+    }
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });

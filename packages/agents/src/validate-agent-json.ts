@@ -192,12 +192,16 @@ function matchJwtShape(value: string): [string] | null {
   return null;
 }
 
-// Placeholder patterns that short-circuit a scanned value to "no finding".
+// References to a value that is kept elsewhere: ${TOKEN}, <API_KEY>, $TOKEN. A
+// reference excuses only itself (cinatra#8339): it is cut out of the value, and
+// each piece that is left is judged by itself, as if it were the whole value.
+// `$TOKEN` ends where the name ends: `$TOKENabc` is no reference.
+const REFERENCE_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|(?<![A-Za-z0-9_$])\$[A-Z0-9_]+(?![A-Za-z0-9_])/;
+
+// Placeholder patterns that describe a whole value and short-circuit it to "no
+// finding".
 const PLACEHOLDER_PATTERNS: RegExp[] = [
-  /^\s*\{\{[\s\S]*\}\}\s*$/, // {{var}}
-  /\$\{[A-Z0-9_]+\}/, // ${TOKEN}
-  /^\$[A-Z0-9_]+$/, // $TOKEN
-  /<[A-Z0-9_]+>/, // <API_KEY>
+  /^\s*\{\{(?:[^{}]|\{[^{}]*\})*\}\}\s*$/, // {{var}}, {{{var}}}: one placeholder, nothing beside it
   /^\s*\*+\s*$/, // ***
   /^\s*REDACTED\s*$/i,
 ];
@@ -261,10 +265,17 @@ function isPlaceholderToken(token: string): boolean {
  * ("openai-sk", "github-pat", "jwt", "high-entropy-token", etc.) or null.
  */
 export function detectCredentialPattern(value: string): string | null {
-  if (typeof value !== "string" || value.length === 0) return null;
-  if (isPlaceholderValue(value)) return null;
+  if (typeof value !== "string" || isPlaceholderValue(value)) return null;
+  for (const piece of value.split(REFERENCE_RE)) {
+    const pattern = detectInPiece(piece);
+    if (pattern !== null) return pattern;
+  }
+  return null;
+}
 
-  // JWT scan operates on the whole value (its body fragments are not always
+/** The search in one piece of a value. It holds no reference. */
+function detectInPiece(value: string): string | null {
+  // JWT scan operates on the whole piece (its body fragments are not always
   // word-split friendly).
   const jwtMatch = matchJwtShape(value);
   if (jwtMatch && !isPlaceholderToken(jwtMatch[0])) {
@@ -277,7 +288,7 @@ export function detectCredentialPattern(value: string): string | null {
   if (bearerMatch) {
     const inner = bearerMatch[1];
     if (isPlaceholderToken(inner)) return null;
-    return detectCredentialPattern(inner);
+    return detectInPiece(inner);
   }
 
   // Tokenize, then score each candidate token independently.
