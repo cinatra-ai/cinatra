@@ -1220,6 +1220,13 @@ it("40 a type with type parameters, and one that takes in such a type of core, i
     "interface Props<X> { row: Both; more: X } export type T<X> = Props<X>['row'];",
     "interface Props<X> extends React.HTMLAttributes<HTMLElement> { row: { title: string; dueDate: string; extra: X } } export type T = Props<string>['row'];",
     "interface Props<X> { row: Both; more: X } type Held = { props: Props<string> }; export type T = Held['props']['row'];",
+    // The part beside it does not hold the key that is taken out.
+    "type Box<X> = Record<'meta', X> & { row: Both }; export type T = Box<string>['row'];",
+    "type Box<X> = { row: Both } & Partial<Record<'meta' | 0, X[]>>; export type T = Box<string>['row'];",
+    "type Box<X> = { [K in 'meta']: X } & { row: Both }; export type T = Box<string>['row'];",
+    "type Box<X> = Record<keyof Due, X> & { row: Both }; type Held = { box: Box<string> }; export type T = Held['box']['row'];",
+    "type Box = Record<'meta', React.ReactNode> & { row: Both }; export type T = Box['row'];",
+    "type Box<X> = Record<'meta', X> & Record<'row', Both>; export type T = Box<string>['row'];",
     "export function f<X>() { type T = Both & { more: X }; return {} as T; }",
     "export function f<X>() { type T = { row: Both; more: X }['row']; return {} as T; }",
     // A type parameter that the field declares itself is no open one.
@@ -1280,6 +1287,12 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     ["interface Box<X> { data: X } export type T = Box<Both>['data'];", "interface Box<X> { data: Both; more: X } export type T = Box<Both>['data'];"],
     ["type Rec<X> = Record<'row', X>; export type T = Rec<Both>['row'];", "type Rec<X> = Record<'row', Both> & { more: X }; export type T = Rec<Both>['row'];"],
     ["type Result<X> = X extends true ? { title: string; dueDate: string } : { error: string }; export type T = Result<true>;", "type Result<X> = true extends true ? { title: string; dueDate: string } : { error: string }; export type T = Result<true>;"],
+    // The part beside it holds the key too, or its keys are not known.
+    ["type Box<X> = Record<'row' | 'meta', X> & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = Record<'more' | 'meta', X> & { row: Both }; export type T = Box<{ of: string }>['row'];"],
+    ["type Box<X> = Record<string, X> & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = Record<'more', X> & { row: Both }; export type T = Box<{ of: string }>['row'];"],
+    ["type Box<X> = { [K in 'row']: X } & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = { [K in 'more']: X } & { row: Both }; export type T = Box<{ of: string }>['row'];"],
+    ["type Box<X> = { [K in 'more' as `${K}s`]: X } & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = { [K in 'more']: X } & { row: Both }; export type T = Box<{ of: string }>['row'];"],
+    ["type Box<X, S extends string> = Record<S, X> & { row: Both }; export type T = Box<string, 'more'>['row'];", "type Box<X, S extends string> = Record<'more', X | S> & { row: Both }; export type T = Box<string, 'more'>['row'];"],
     ["export type T<X> = X extends true ? Both : never;", "export type T<X> = true extends true ? Both : never;"],
     ["type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Both }>;", "type Of<X> = { of: Both } extends { of: object } ? Both : never; export type T = Of<{ of: Both }>;"],
     ["type Held = { of: Both }; export type T = Held extends { of: infer X } ? X : never;", "type Held = { of: Both }; export type T = Held extends { of: object } ? Held['of'] : never;"],

@@ -202,7 +202,9 @@ Each row is one test with the same number.
   whatever is given (`assignees: X[]`). The type parameters of a function around the type count the same way; inside the parts of the field
   (`dueDate: Due[]`) a name that such a function declares is taken as it stands.
 - TypeScript's own types (`Partial`, `Pick`, `Promise`, a list) are read with what they are given. Of a `Record` only the
-  keys count; what it holds stands in its members.
+  keys count; what it holds stands in its members. When a member is taken out by its written name, a `Record` or a mapped
+  type that has known keys and not this one says nothing about it (`(Record<"meta", X> & { row: Task })["row"]` is read). One
+  that holds the key, has any text as key, or renames its keys counts with all it is written with.
 - Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
   clear, the type is not read. What a member holds (`{ icon: React.ReactNode; page: Page<string> }`) is no such part.
   When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member counts and

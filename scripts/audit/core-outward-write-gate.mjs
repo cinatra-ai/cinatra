@@ -475,6 +475,8 @@ export function scan(repoRoot = REPO_ROOT) {
     const at = checker.getIndexInfoOfType(way, ts.IndexKind.Number)?.declaration;
     return at !== undefined && isTypeScripts(at);
   });
+  /** True for a `Record` or a mapped type whose keys are known and that does not hold the key taken out: it says nothing about that member. */
+  const lacksKey = (keys, [key]) => waysOf(checker.getTypeFromTypeNode(keys)).every((t) => (t.isStringLiteral() || t.isNumberLiteral()) && String(t.value) !== key);
   /** `hasUnread` for the member that a written key takes out of a type. */
   const memberUnread = (object, key, seen, open) => {
     const from = checker.getTypeFromTypeNode(object);
@@ -517,7 +519,7 @@ export function scan(repoRoot = REPO_ROOT) {
     }
     if (ts.isMappedTypeNode(node) && !open) {
       if (hasUnread(node.typeParameter, { ...seen, keys: [] })) return true;
-      if (!seen.keys.length) return false; // what its members hold
+      if (!seen.keys.length || (!node.nameType && lacksKey(node.typeParameter.constraint, seen.keys))) return false; // what its members hold
       const [taken, ...keys] = seen.keys;
       const names = new Map(seen.names);
       if (!node.nameType) names.set(checker.getSymbolAtLocation(node.typeParameter.name), taken);
@@ -528,7 +530,7 @@ export function scan(repoRoot = REPO_ROOT) {
     if (symbol && takesUnread(symbol, seen, open)) return true;
     // Below a member only the member itself counts: also one of a mapped type or of a `Record`.
     const isRecord = symbol?.name === "Record" && symbol.declarations.every(isTypeScripts);
-    if (isRecord && !open && !seen.keys.length) return hasUnread(node.typeArguments[0], seen); // the rest is what its members hold
+    if (isRecord && !open && (!seen.keys.length || lacksKey(node.typeArguments[0], seen.keys))) return hasUnread(node.typeArguments[0], { ...seen, keys: [] }); // the rest is what its members hold
     // What is given to a type of core stands only in its members: one that is itself made of its type parameter is not read.
     if (symbol?.declarations?.some((d) => d.typeParameters && !isTypeScripts(d))) return false;
     const holdsMembers = ts.isTypeElement(node) || ts.isMappedTypeNode(node) || isRecord;
