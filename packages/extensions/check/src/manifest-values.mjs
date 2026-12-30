@@ -2,13 +2,19 @@
 // refuses (cinatra#7704). The installation judges the same with functions of its
 // own, named at each rule; its kind rules do not call these.
 //
-// Read: `name`, `version`, `cinatra.agentDependencies`, `cinatra.dependencies` and
-// `cinatra.migrations` of `package.json`, and of a connector the members of
-// `cinatra/config.json`. `agentDependencies` and `migrations` of an artifact are not
-// judged here: it may have no such key at all (manifest.artifact-extraneous-keys).
+// Read: `name`, `version`, `cinatra.agentDependencies`, `cinatra.dependencies`,
+// `cinatra.migrations` and `cinatra.migrationsDir` of `package.json`, of a connector also
+// `cinatra.serverEntry`, `cinatra.uiSurface`, `cinatra.visibility` and the
+// members of `cinatra/config.json`, and the paths of the shipped files. `agentDependencies`,
+// `migrations` and `migrationsDir` of an artifact are not judged here: it may have no such key
+// at all (manifest.artifact-extraneous-keys). `migrationsDir` of an agent is refused with any
+// value (roles.migrations-dir-declared-in-agent).
 
+import { agentManifestFindings } from "./agent-manifest.mjs";
 import { MANIFEST_VALUE_RULES as RULES, dependenciesFindings } from "./conformance-rules.mjs";
 import { SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
+import { extensionMigrationNamespace, migrationFilesOf, migrationsFolderOf } from "./migration-files.mjs";
+import { plainPath } from "./package-files.mjs";
 
 const CONFIG = "cinatra/config.json";
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -62,16 +68,21 @@ function gitReferenceFindings(pkg) {
   );
 }
 
+/** `cinatra/config.json` of a connector as an object; null for another kind and for a file that holds none. */
+function accessConfigOf(pkg, readText) {
+  if (pkg.cinatra.kind !== "connector") return null;
+  try {
+    const config = JSON.parse(readText(CONFIG));
+    return isObject(config) ? config : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The members of a connector's access declaration (`parseConnectorAccessConfig`, packages/sdk-extensions/src/access-config.ts). Its presence, its format version and that it has one of `default` and `only` have rules of their own. */
 function accessConfigFindings(pkg, readText, scopes) {
-  if (pkg.cinatra.kind !== "connector") return [];
-  let config;
-  try {
-    config = JSON.parse(readText(CONFIG));
-  } catch {
-    return [];
-  }
-  if (!isObject(config)) return [];
+  const config = accessConfigOf(pkg, readText);
+  if (config === null) return [];
   const problems = [];
   const members = (value, at, known) => {
     if (!isObject(value)) return {};
@@ -87,22 +98,82 @@ function accessConfigFindings(pkg, readText, scopes) {
   return problems.map((problem) => found(RULES.accessConfig, `${problem}.`, CONFIG));
 }
 
+/** The name of a connector without its scope and its ending, as `connectorAccessSlugFromPackageName` (the SDK's access-config.ts) reads it. */
+const slugOf = (name) => (name.startsWith("@") ? (name.split("/")[1] ?? name) : name).replace(/-connector$/, "");
+
+/** The SDK fixes the scope of some connectors (`assertProtectedSlugRule`, packages/sdk-extensions/src/access-config.ts). A declaration without exactly one known scope has a finding of its own already. */
+function fixedScopeFindings(pkg, readText, scopes, fixed) {
+  const scope = accessConfigOf(pkg, readText)?.access?.scope;
+  const slug = typeof pkg.name === "string" ? slugOf(pkg.name) : "";
+  if (!isObject(scope) || !Object.hasOwn(fixed, slug)) return [];
+  const [mode, ...more] = ["default", "only"].filter((key) => scope[key] !== undefined);
+  if (mode === undefined || more.length > 0 || !scopes.includes(scope[mode])) return [];
+  const must = fixed[slug];
+  return mode === must.mode && scope[mode] === must.scope
+    ? []
+    : [found(RULES.fixedScope, `the scope of a connector named ${JSON.stringify(slug)} is fixed: access.scope must be ${JSON.stringify({ [must.mode]: must.scope })}, and it is ${JSON.stringify({ [mode]: scope[mode] })}.`, CONFIG)];
+}
+
+/**
+ * A connector names its start file. One without it runs only from the image of the application, and
+ * says so with the setup surface "bundled-react" (`resolveSuppliedPackageTree`,
+ * packages/extension-types/src/index.ts; "no-server-entry", packages/sdk-extensions/src/activate.ts).
+ * Whether a named file is there has a rule of its own (manifest.server-entry-unresolved).
+ */
+const startFileFindings = ({ cinatra: { kind, serverEntry, uiSurface } }) =>
+  kind !== "connector" || (serverEntry !== undefined && serverEntry !== null) || uiSurface === "bundled-react"
+    ? []
+    : [found(RULES.startFile, 'the connector names no start file, so an installation has nothing to run. Name it in cinatra.serverEntry. Only a connector that comes with the image of the application goes without one; it declares cinatra.uiSurface "bundled-react".')];
+
+/** The scope of a connector stands in `cinatra/config.json` alone (`validate`, packages/extensions/src/connector-handler.ts). */
+const visibilityFindings = ({ cinatra }) =>
+  cinatra.kind === "connector" && Object.hasOwn(cinatra, "visibility")
+    ? [found(RULES.visibility, `cinatra.visibility is ${JSON.stringify(cinatra.visibility)}, and nothing reads it. The scope of a connector stands in ${CONFIG} alone. Take the field out.`)]
+    : [];
+
 /** The retired field for migrations (`src/lib/extension-migration-host.ts`). */
 const retiredFindings = ({ cinatra: { kind, migrations } }) =>
   migrations === undefined || kind === "artifact" ? [] : [found(RULES.migrationsRetired, "cinatra.migrations is a retired field, and an installation refuses it with any value. Take it out.")];
 
+/** The folder for migrations, by the paths of the shipped files: the reading of the installation (`preflightExtensionMigrationsFromStore`, src/lib/extension-migration-host.ts) and of the runner, which are in migration-files.mjs. */
+function migrationsFolderFindings({ name, cinatra: { kind, migrationsDir } }, shipped) {
+  // Without a name the names of the files have no prefix, and `manifest.package-identity` stands.
+  if (migrationsDir === undefined || ["agent", "artifact"].includes(kind) || !isFilledText(name)) return [];
+  const refuse = (problem) => [found(RULES.migrationsFolder, `${problem}. An installation refuses this. Name a folder of the package that holds migrations only, or leave cinatra.migrationsDir out.`)];
+  const { folder, problem } = migrationsFolderOf(migrationsDir);
+  if (folder === undefined) return refuse(problem);
+  const at = plainPath(folder);
+  if (shipped.includes(at)) return refuse(`cinatra.migrationsDir ${JSON.stringify(migrationsDir)} is not a directory`);
+  const below = at === "" ? shipped : shipped.filter((path) => path.startsWith(`${at}/`)).map((path) => path.slice(at.length + 1));
+  if (!below.length) return refuse(`no file of the package lies in cinatra.migrationsDir ${JSON.stringify(migrationsDir)}`);
+  const entries = new Map(below.map((path) => [path.split("/")[0], !path.includes("/")]));
+  try {
+    migrationFilesOf([...entries].map(([entry, isFile]) => ({ name: entry, isFile, isLink: false })), { namespace: extensionMigrationNamespace(name) });
+  } catch (err) {
+    return refuse(err.message.replace(/^\[[^\]]*\] /, ""));
+  }
+  return [];
+}
+
 /**
- * The findings of these rules for one package. `readText` reads a file of it,
- * `connectorAccessScopes` are the scopes of the SDK. Without a `cinatra` block
+ * The findings of these rules for one package. `readText` reads a file of it, `shipped` are
+ * the paths of the files it ships, `connectorAccessScopes` are the scopes of the SDK and
+ * `protectedConnectorSlugs` the connectors whose scope it fixes. This package names none of them:
+ * the caller hands the list over, and without it that rule does not run. Without a `cinatra` block
  * `manifest.missing` stands alone.
  */
-export function manifestValueFindings(pkg, readText, { connectorAccessScopes }) {
+export function manifestValueFindings(pkg, readText, { connectorAccessScopes, protectedConnectorSlugs = {} }, shipped) {
   if (!isObject(pkg?.cinatra)) return [];
   return [
     ...identityFindings(pkg),
+    ...agentManifestFindings(pkg),
     ...agentDependenciesFindings(pkg),
     ...gitReferenceFindings(pkg),
     ...accessConfigFindings(pkg, readText, connectorAccessScopes),
+    ...fixedScopeFindings(pkg, readText, connectorAccessScopes, protectedConnectorSlugs),
+    ...startFileFindings(pkg),
+    ...visibilityFindings(pkg),
     ...retiredFindings(pkg),
+    ...migrationsFolderFindings(pkg, shipped),
   ];
 }

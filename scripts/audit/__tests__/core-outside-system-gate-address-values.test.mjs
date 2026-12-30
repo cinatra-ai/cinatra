@@ -64,7 +64,7 @@ describe("connected address values", () => {
   });
 
   it.each(cases)("%s with %s", (_, join, initializer, isAddress, path) => {
-    const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 7, 7, []);
+    const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 8, 8, []);
     const served = ["/agents", "/agents/executions"].includes(path);
     const expected = isAddress && !served;
     if (expected) expect(r.lines.join("\n").split("\n").map((line) => line.trim())).toContain(`+ src/read.ts:2 open ${path}`);
@@ -129,7 +129,7 @@ describe("connected address values", () => {
     ["string conversion", 'String(siteUrl) + "/kites/view"',
       'StringKey(siteUrl) + "/other"'],
   ])("checks %s", (_, source, accepted, expected = "open /kites/view") => {
-    const r = check(`function open() { ${source}; ${accepted} }`, 7, 7, []);
+    const r = check(`function open() { ${source}; ${accepted} }`, 8, 8, []);
     if (expected) expect(r.lines.join("\n").split("\n").map((line) => line.trim())).toContain(`+ src/read.ts:1 ${expected}`);
     expect(r.counts.pathFindings).toBe(expected ? 1 : 0);
     expect(r.ok).toBe(!expected);
@@ -139,25 +139,25 @@ describe("connected address values", () => {
 describe("connected address stage", () => {
   const source = 'function open() { return resolveRoot(siteUrl) + "/kites/view" }';
 
-  it.each([undefined, 6])("allows new paths once at base stage %s", (version) => {
-    const r = check(source, version, 7, [entry]);
+  it.each([undefined, 7])("allows new paths once at base stage %s", (version) => {
+    const r = check(source, version, 8, [entry]);
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(r.counts.pathRecorded).toBe(1);
     expect(r.lines.filter((line) => line.includes(rule) && line.includes("not compared"))).toHaveLength(1);
   });
 
-  it.each([7, 8])("rejects new paths at base stage %i", async (version) => {
+  it.each([8, 9])("rejects new paths at base stage %i", async (version) => {
     const gate = await import("../core-outside-system-gate.mjs");
-    const r = check(source, version, 7, [entry]);
+    const r = check(source, version, 8, [entry]);
     expect(r.ok).toBe(false);
     expect(r.lines.join("\n")).toContain("open @ src/read.ts /kites/view (new)");
     expect(r.counts.pathRecorded).toBe(1);
-    expect(gate.PATH_RULE_STAGE).toBe(7);
+    expect(gate.PATH_RULE_STAGE).toBe(8);
   });
 
-  it.each([undefined, 1, 6, 8])("rejects head stage %s", (version) => {
-    const r = check(source, 7, version, [entry]);
-    expect(r.lines.join("\n")).toContain(`"${stage}" must be 7`);
+  it.each([undefined, 1, 7, 9])("rejects head stage %s", (version) => {
+    const r = check(source, 8, version, [entry]);
+    expect(r.lines.join("\n")).toContain(`"${stage}" must be 8`);
     expect(r.ok).toBe(false);
   });
 });

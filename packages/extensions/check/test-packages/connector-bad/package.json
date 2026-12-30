@@ -5,6 +5,8 @@
   "cinatra": {
     "apiVersion": "cinatra.ai/v1",
     "kind": "connector",
-    "sdkAbiRange": "^2"
+    "sdkAbiRange": "^2",
+    "uiSurface": "bundled-react",
+    "settingsOwner": "installation"
   }
 }

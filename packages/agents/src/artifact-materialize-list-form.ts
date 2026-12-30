@@ -54,6 +54,7 @@ export type ArtifactMaterializeForm =
       form: "list";
       memberContentField: string;
       memberTitleField: string;
+      memberKeyField?: string;
       /** The member fields echoed into each `artifacts` entry, in order. */
       memberEchoFields: string[];
       /** Empty when the list-form call is well formed. */
@@ -69,8 +70,8 @@ function isPlainFieldName(value: unknown): value is string {
   );
 }
 
-/** An echoed field name: a plain field name that names one own field. */
-function isEchoFieldName(value: unknown): value is string {
+/** A literal name of one own field. */
+function isOwnFieldName(value: unknown): value is string {
   return isPlainFieldName(value) && !value.includes(".") && !PROTOTYPE_KEYS.has(value);
 }
 
@@ -91,7 +92,7 @@ function readEchoFields(
   }
   const seen = new Set<string>();
   for (const name of raw) {
-    if (!isEchoFieldName(name)) {
+    if (!isOwnFieldName(name)) {
       return refuse(
         "names literal own field names only: no placeholder, no dot, no surrounding " +
           `whitespace, not __proto__, constructor or prototype (got ${JSON.stringify(name)})`,
@@ -108,27 +109,28 @@ function readEchoFields(
 
 /**
  * Decide the form of an `artifact_materialize` call input and, for the list
- * form, check its own fields. The single form is reported with no errors: its
- * fields are checked by the existing single-form code, unchanged.
+ * form, check its own fields. Single calls reject list-only declarations.
  */
 export function readArtifactMaterializeForm(
   input: Record<string, unknown>,
 ): ArtifactMaterializeForm {
-  if (input.memberContentField === undefined && input.memberTitleField === undefined) {
-    return {
-      form: "single",
-      errors:
-        input.memberEchoFields === undefined
-          ? []
-          : [
-              {
-                field: "memberEchoFields",
-                message: "is part of the list form only: a single-form call files one artifact and echoes no member",
-              },
-            ],
-    };
-  }
   const errors: Array<{ field: string; message: string }> = [];
+  if (input.memberContentField === undefined && input.memberTitleField === undefined) {
+    if (input.memberEchoFields !== undefined) {
+      errors.push({
+        field: "memberEchoFields",
+        message: "is part of the list form only: a single-form call files one artifact and echoes no member",
+      });
+    }
+    if (input.memberKeyField !== undefined) {
+      errors.push({ field: "memberKeyField", message: "is part of the list form only" });
+    }
+    return { form: "single", errors };
+  }
+  const keyField = input.memberKeyField;
+  if (keyField !== undefined && !isOwnFieldName(keyField)) {
+    errors.push({ field: "memberKeyField", message: "must be a literal field name" });
+  }
   for (const field of ["memberContentField", "memberTitleField"] as const) {
     if (!isPlainFieldName(input[field])) {
       errors.push({
@@ -153,6 +155,7 @@ export function readArtifactMaterializeForm(
     form: "list",
     memberContentField: typeof input.memberContentField === "string" ? input.memberContentField : "",
     memberTitleField: typeof input.memberTitleField === "string" ? input.memberTitleField : "",
+    ...(typeof keyField === "string" ? { memberKeyField: keyField } : {}),
     memberEchoFields: readEchoFields(input.memberEchoFields, errors),
     errors,
   };

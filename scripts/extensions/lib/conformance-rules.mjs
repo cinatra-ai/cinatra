@@ -189,6 +189,20 @@ export function extractStringConst(sourceText, constName) {
   return m ? m[2] : null;
 }
 
+/**
+ * Extract a `export const NAME: Type = Object.freeze({ ... });` literal of names,
+ * strings and objects of the same. Null when it is absent or holds anything else.
+ */
+export function extractFrozenObjectConst(sourceText, constName) {
+  const m = sourceText.match(new RegExp(`export const ${constName}\\b[^=]*=\\s*Object\\.freeze\\((\\{[\\s\\S]*?\\})\\);`, "m"));
+  if (!m) return null;
+  try {
+    return JSON.parse(m[1].replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/g, '$1"$2":').replace(/,(\s*\})/g, "$1"));
+  } catch {
+    return null;
+  }
+}
+
 /** Extract a bare numeric `export const NAME = <int>;` literal. */
 export function extractNumberConst(sourceText, constName) {
   const re = new RegExp(`export const ${constName}\\s*=\\s*(\\d+)`, "m");
@@ -255,6 +269,7 @@ export function loadLiveRules(sdkRepoRoot) {
     "CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION",
   );
   const connectorAccessScopes = extractStringArrayConst(accessConfigSrc, "CONNECTOR_ACCESS_SCOPES");
+  const protectedConnectorSlugs = extractFrozenObjectConst(accessConfigSrc, "PROTECTED_CONNECTOR_SLUGS");
   // artifact-ui (cinatra#1621): DERIVED from live source — the slot enum + the
   // `ui` ABI version from the leaf's artifact-contract.ts, and the canonical SDK
   // ABI from `packages/sdk-extensions/package.json`'s `cinatra.sdkAbiVersion`.
@@ -352,6 +367,9 @@ export function loadLiveRules(sdkRepoRoot) {
   if (!connectorAccessScopes || connectorAccessScopes.length === 0) {
     return { ok: false, missing: [], derivationFailed: "CONNECTOR_ACCESS_SCOPES" };
   }
+  if (!protectedConnectorSlugs) {
+    return { ok: false, missing: [], derivationFailed: "PROTECTED_CONNECTOR_SLUGS" };
+  }
   if (!artifactUiSlots || artifactUiSlots.length === 0) {
     return { ok: false, missing: [], derivationFailed: "ARTIFACT_UI_SLOTS" };
   }
@@ -418,6 +436,7 @@ export function loadLiveRules(sdkRepoRoot) {
     artifactAllowedCinatraKeys,
     connectorAccessConfigFormatVersion,
     connectorAccessScopes,
+    protectedConnectorSlugs,
     artifactUiSlots: new Set(artifactUiSlots),
     artifactUiReservedSlots: new Set(artifactUiReservedSlots),
     artifactUiAbiVersion,
