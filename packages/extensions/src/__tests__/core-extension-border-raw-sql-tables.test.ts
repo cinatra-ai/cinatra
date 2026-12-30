@@ -138,6 +138,11 @@ describe("tables that raw SQL in core declares", () => {
       null,
     ],
     "A sentence about a table": [["Create table quill first", "Create table quill as needed", "ALTER TABLE quill later"], null],
+    "A sentence with the form of a statement": [["Create table quill (first)"], "table quill"],
+    "`CREATE FOREIGN TABLE`, `SELECT INTO`, or a substitution between `TABLE` and the name": [
+      ["CREATE FOREIGN TABLE quill_notes (id int)", "SELECT id INTO quill_notes FROM notes", "CREATE TABLE ${ifNew} quill_notes (id int)"],
+      null,
+    ],
     "A definition behind a comment, or `OF`, `USING` or `WITH` behind the name": [
       ["CREATE TABLE quill_notes USING heap AS SELECT 1", "CREATE TABLE quill_notes OF note", "CREATE TABLE quill_notes WITH (fillfactor = 70) AS SELECT 1", "CREATE TABLE quill_notes /* notes */ (id int)"],
       null,
@@ -161,8 +166,9 @@ describe("tables that raw SQL in core declares", () => {
 
   // Which text a name stands for. The module's constant always carries the vendor, so a reading that
   // skips the name's own declaration shows.
-  const OWN: Record<string, [code: (query: string) => string, known: boolean]> = {
+  const OWN: Record<string, [code: (query: string) => string, known: boolean, modifier?: string]> = {
     "a constant of the module": [(query) => `run(\`${query}\`);`, true],
+    "an exported constant": [(query) => `run(\`${query}\`);`, true, "export "],
     "a constant that shares its name with a type": [(query) => `type TABLE = typeof TABLE; run(\`${query}\`);`, true],
     "a parameter": [(query) => `function make(TABLE: string) { run(\`${query}\`); }`, false],
     "a destructured parameter": [(query) => `const make = ({ TABLE }: Names) => run(\`${query}\`);`, false],
@@ -179,17 +185,26 @@ describe("tables that raw SQL in core declares", () => {
     ["around an unknown part", "${TABLE}_${kind}_${TABLE}", "quill_notes_${…}_quill_notes"],
     ["before an unknown part", "${TABLE}_${kind}", "quill_notes_${…}"],
   ];
-  const GRID = Object.entries(OWN).flatMap(([own, [code, known]]) =>
+  const GRID = Object.entries(OWN).flatMap(([own, [code, known, modifier = ""]]) =>
     PLACES.flatMap(([place, written, name]) =>
-      ["", "app.", "${schema}.", "quill."].map((schema) => ({ own, place, schema, code, written, expected: known ? [`table ${name}`] : [] }))));
+      ["", "app.", "${schema}.", "quill."].map((schema) => ({ own, place, schema, code, modifier, written, expected: known ? [`table ${name}`] : [] }))));
 
-  it.each(GRID)("reads $own $place behind the schema '$schema'", ({ code, schema, written, expected }) => {
-    expect(details(`const TABLE = "quill_notes"; ${code(`CREATE TABLE ${schema}${written} (id int)`)}`)).toEqual(expected);
+  it.each(GRID)("reads $own $place behind the schema '$schema'", ({ code, modifier, schema, written, expected }) => {
+    expect(details(`${modifier}const TABLE = "quill_notes"; ${code(`CREATE TABLE ${schema}${written} (id int)`)}`)).toEqual(expected);
   });
 
   it("reads an inner constant that carries the vendor, and not the constant of another function", () => {
     expect(details('const TABLE = "notes"; function other() { const TABLE = "quill_notes"; } run(`CREATE TABLE ${TABLE} (id int)`);')).toEqual([]);
     expect(details('const TABLE = "notes"; function make() { const TABLE = "quill_notes"; run(`CREATE TABLE ${TABLE} (id int)`); }')).toEqual([TABLE]);
+  });
+
+  it("reads the exported constant of a migration file", () => {
+    const text = 'export const NOTES_TABLE = "quill_notes"; export function up(pgm) { pgm.sql(`CREATE TABLE IF NOT EXISTS ${t(NOTES_TABLE)} (id int)`); }';
+    expect(scan(text, { file: "migrations/core/core__0001_notes.mjs" }).findings.map((f) => f.detail)).toEqual([TABLE]);
+  });
+
+  it("does not take the constant of another function for an imported name", () => {
+    expect(details('import { TABLE } from "./names"; function other() { const TABLE = "quill_notes"; } run(`CREATE TABLE ${TABLE} (id int)`);')).toEqual([]);
   });
 
   it.each([

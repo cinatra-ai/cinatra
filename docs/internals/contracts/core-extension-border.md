@@ -2477,6 +2477,8 @@ change nothing. `${…}` stands for a substitution.
 | The vendor's name in the schema, a column or a constraint only | `CREATE TABLE quill.notes (quill_id int)` | none |
 | A statement that only uses, changes or drops a table | `ALTER TABLE quill_notes ADD id int` | none |
 | A sentence about a table | `Create table quill first` | none |
+| A sentence with the form of a statement | `Create table quill (first)` | finding |
+| `CREATE FOREIGN TABLE`, `SELECT INTO`, or a substitution between `TABLE` and the name | `CREATE FOREIGN TABLE quill_notes (id int)` | not read |
 | A definition behind a comment, or `OF`, `USING` or `WITH` behind the name | `CREATE TABLE quill_notes USING heap AS SELECT 1` | not read |
 | A statement put together from separate texts | `"CREATE TABLE " + "quill_notes (id int)"` | not read |
 | Spaces around the dot behind a schema | `CREATE TABLE app . quill_notes (id int)` | not read |
@@ -2488,7 +2490,8 @@ Two known parts with an unknown one between them are compared apart from each ot
 that touches an unknown part does not count.
 
 A place is `<file>::table <name>`, with the complete table name. A name counts once for each file, also
-when it carries several vendors; the message names them all.
+when it carries several vendors; the message names them all, but an outside system only when no other
+vendor stands in the name.
 
 The next stage covers the rows that are not read, column, index, constraint, trigger, function, type,
 view and sequence names in raw SQL, and `.sql` files.
