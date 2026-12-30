@@ -440,25 +440,49 @@ export function scan(repoRoot = REPO_ROOT) {
   /** False for a member that is only ever a function, never there or not known, and for one of TypeScript's own types (`name` of an `Error`). */
   const isField = (member) => TASK_WORDS.has(plain(member.name)) && !(member.declarations?.length && member.declarations.every(isTypeScripts))
     && waysOf(checker.getTypeOfSymbol(member)).some((t) => !(t.flags & NO_VALUE) && !t.getCallSignatures().length);
-  /** TypeScript's own types that take or change members as a whole. Any other generic type can take a member out of its argument. */
-  const WHOLE = new Set(["Pick", "Omit", "Partial", "Required", "Readonly", "Record", "Exclude", "Extract", "NonNullable"]);
+  /** The names a key is written with: `"a"` or `"a" | "b"`. Undefined for a computed key. */
+  const namesOfKey = (key) => {
+    if (ts.isLiteralTypeNode(key) && ts.isStringLiteralLike(key.literal)) return [key.literal.text];
+    const each = ts.isUnionTypeNode(key) ? key.types.map(namesOfKey) : [undefined];
+    return each.includes(undefined) ? undefined : each.flat();
+  };
+  const isSignature = (n) => ts.isCallSignatureDeclaration(n) || ts.isConstructSignatureDeclaration(n);
+  const holdsInfer = (node) => ts.isInferTypeNode(node) || Boolean(ts.forEachChild(node, holdsInfer));
+  /** True for a generic type of core that can take a member out of its argument. TypeScript's own ones give it back as a whole. */
+  const takesApart = (symbol, seen = new Set()) => {
+    if (!symbol || seen.has(symbol)) return false;
+    seen.add(symbol);
+    const apart = (n) => ts.isIndexedAccessTypeNode(n) || ts.isInferTypeNode(n) || (ts.isTypeReferenceNode(n) && takesApart(declared(checker.getSymbolAtLocation(n.typeName)), seen)) || Boolean(ts.forEachChild(n, apart));
+    return (symbol.declarations ?? []).filter((d) => !isTypeScripts(d)).some((d) => (ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d)) && apart(d));
+  };
   /**
    * True when a written type takes in a part that this check does not read, or when that is not clear: a part from
    * outside the repository, or the type of a value (`typeof`), through as many names, bases and arguments as there are.
-   * What a member holds is a part only where a member can be taken out (`open`): in `A["b"]`, in a choice (`infer`) and as an argument of a generic type.
+   * What a member holds is a part only when the member is taken out: the one that a written key names (`A["b"]`), and any
+   * (`open`) with a computed key, with `infer` and as an argument of a generic type of core that takes members out.
    */
   const hasUnread = (node, seen, open = false) => {
     if (ts.isTypeQueryNode(node) || (ts.isImportTypeNode(node) && node.isTypeOf)) return true;
-    if (ts.isTypeElement(node) && !open) return false;
+    if (ts.isTypeElement(node) && !open && !isSignature(node)) return false;
     // An `any` that is written out is known. A piece of a template (`-${string}`) is no type by itself.
     if (ts.isTypeNode(node) && !ts.isTemplateLiteralTypeSpan(node)) {
       const type = checker.getTypeFromTypeNode(node);
       if (type.flags & ts.TypeFlags.Any && type !== checker.getAnyType()) return true;
     }
+    const keys = ts.isIndexedAccessTypeNode(node) ? namesOfKey(node.indexType) : undefined;
+    if (keys) {
+      const from = checker.getTypeFromTypeNode(node.objectType);
+      const taken = keys.flatMap((key) => checker.getPropertyOfType(from, key)?.declarations ?? [undefined]);
+      return hasUnread(node.objectType, seen) || taken.some((member) => !member?.type || hasUnread(member.type, seen, open));
+    }
+    if (ts.isConditionalTypeNode(node)) {
+      const opens = open || holdsInfer(node.extendsType);
+      return hasUnread(node.checkType, seen, opens) || hasUnread(node.extendsType, seen, opens) || hasUnread(node.trueType, seen, open) || hasUnread(node.falseType, seen, open);
+    }
     const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : ts.isImportTypeNode(node) ? node.qualifier : undefined;
     const symbol = name && declared(checker.getSymbolAtLocation(name));
     if (symbol && takesUnread(symbol, seen, open)) return true;
-    const opens = open || ts.isIndexedAccessTypeNode(node) || ts.isConditionalTypeNode(node) || (node.typeArguments?.length > 0 && !(WHOLE.has(symbol?.name) && symbol.declarations.every(isTypeScripts)));
+    const opens = open || ts.isIndexedAccessTypeNode(node) || (node.typeArguments?.length > 0 && takesApart(symbol));
     return Boolean(ts.forEachChild(node, (child) => hasUnread(child, seen, opens)));
   };
   const takesUnread = (symbol, seen = { true: new Set(), false: new Set() }, open = false) => {
@@ -468,7 +492,7 @@ export function scan(repoRoot = REPO_ROOT) {
       if (!(ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d))) return false;
       if (open && ts.isClassDeclaration(d)) return true; // its members can be values
       const bases = (d.heritageClauses ?? []).filter((h) => h.token === ts.SyntaxKind.ExtendsKeyword).flatMap((h) => h.types);
-      const members = open && ts.isInterfaceDeclaration(d) ? d.members : [];
+      const members = ts.isInterfaceDeclaration(d) ? d.members.filter((m) => open || isSignature(m)) : [];
       return [...(d.typeParameters ?? []), ...(ts.isTypeAliasDeclaration(d) ? [d.type] : bases), ...members].some((part) => hasUnread(part, seen, open));
     });
   };

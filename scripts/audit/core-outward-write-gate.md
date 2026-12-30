@@ -164,7 +164,8 @@ Each row is one test with the same number.
 | 35 | core declares a type for the tasks of a project tool, also when a list names it | fails |
 | 36 | each written form of such a type | fails |
 | 37 | other types; a type whose title, name or planning field is only a method, a function, `static`, never there or not known; a test, the SDK | passes |
-| 38 | a type that takes in a part from an outside package or the type of a value | passes |
+| 38 | a type that takes in a part from an outside package / the same one with a part of core in its place | passes / fails |
+| 39 | a type that takes in the type of a value / the same one written down as a type | passes / fails |
 
 ## Next stage
 
@@ -185,12 +186,13 @@ Each row is one test with the same number.
   `ReturnType<typeof makeTask>`, `Awaited<ReturnType<typeof loadTask>>`, `(typeof TASKS)[number]`,
   a class whose base is made by a call.
 - Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
-  clear, it counts as not read. What a member holds (`{ icon: React.ReactNode; kind: (typeof KINDS)[number] }`) is
-  no such part, unless the type takes a member out of another one (`A["b"]`, `infer`, an argument of a generic type that is
-  not one of TypeScript's own for whole members, such as `Pick` or `Omit`). When this was built, 499 of the 6775 declarations in core
-  were not read for one of these reasons.
-- A generic type that is itself a choice (`type T<X> = X extends string ? A : B`) is not read; one that is made with
-  it is.
+  clear, the type is not read. What a member holds (`{ icon: React.ReactNode; kind: (typeof KINDS)[number] }`) is no
+  such part. When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member
+  counts and those beside it do not. With a computed key (`Props[keyof Props]`), with `infer`, and as an argument of a
+  generic type of core that does one of these, each member counts. When this was built, 490 of the 6775
+  declarations in core were not read for one of these reasons.
+- A generic type that is itself a choice (`type T<X> = X extends string ? A : B`) is read by the members that both
+  answers have; one that is made with it is read by its own.
 - A type without a name of its own is not read as one for tasks: one written at a parameter, a variable or a
   member (`tasks: { title: string; dueDate: string }[]`), and a class expression. Neither is a member with a `#`
   before its name.

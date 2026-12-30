@@ -955,6 +955,20 @@ it("36 each written form of such a type is read", () => {
     "export type T = Both & { icon: React.ReactNode; more: Record<string, any>; from: Dated; made: typeof dated };",
     "export type T = Record<string, any> & Both;",
     "export type T = Partial<Both & { icon: React.ReactNode }>;",
+    // Of a member that is taken out by its written name, only that one counts, not those beside it.
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = Props['row'];",
+    "interface Props { row: Due & { title: string }; icon: React.ReactNode; made: typeof dated } export type T = Partial<Props>['row'];",
+    "class Props { row!: Due & { title: string }; icon: React.ReactNode; } export type T = Props['row'];",
+    "type Props = { row: Due & { title: string }; note: Due; icon: React.ReactNode }; export type T = Props['row' | 'note'];",
+    "type Props = { list: { row: Due & { title: string }; icon: React.ReactNode }; icon: React.ReactNode }; export type T = Props['list']['row'];",
+    "type Props = { row: Due & { icon: React.ReactNode } }; export type T = Props['row'] & { title: string };",
+    // The same holds for a type that is handed on as a whole.
+    "type With<X> = X & { title: string }; export type T = With<Due & { icon: React.ReactNode }>;",
+    "export type T = Awaited<Promise<Due & { title: string; icon: React.ReactNode }>>;",
+    "export type T = ReturnType<() => Due & { title: string; icon: React.ReactNode }>;",
+    "export type T = Due extends object ? Due & { title: string; icon: React.ReactNode } : never;",
+    "type Part = Due & { icon: React.ReactNode }; export type T = Part extends object ? Part & { title: string } : never;",
+    "type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Due & { title: string } }>;",
     // TypeScript's own types are known: those of the browser too, by the product's options.
     "export type T = HTMLElement & Both;",
     // A text or a function: the member can hold a value.
@@ -1000,7 +1014,17 @@ export const value = { title: "Review", dueDate: "2027-01-01" };
   })).toEqual(["src/lib/wrong.ts type Task"]);
 }, 120_000);
 
-it("38 a type that takes in a part from an outside package or the type of a value is not read (a stated limit)", () => {
+/** What the forms take from the package, as a file of core: `React` is then core's own. */
+const UI = `export interface AriaAttributes { label?: string }
+export interface HTMLAttributes<X> extends AriaAttributes { title?: string; onPick?: (from: X) => void }
+export type ReactNode = string | null;
+export type Key = string;
+export type PropsWithChildren<X> = X & { children?: ReactNode };
+export class Component { state = ""; }
+`;
+const withUi = (files) => ({ ...Object.fromEntries(Object.entries(files).map(([file, source]) => [file, source.replace(/(["'])react\1/g, '"./ui"')])), "src/lib/ui.ts": UI });
+
+it("38 a type that takes in a part from an outside package is not read (a stated limit), and the same one with a part of core fails", () => {
   const forms = [
     "export type T = React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string };",
     "export interface T extends React.HTMLAttributes<HTMLElement> { title: string; dueDate: string }",
@@ -1026,32 +1050,54 @@ it("38 a type that takes in a part from an outside package or the type of a valu
     "export type T = Choice<string>;",
     "export interface T extends Choice<string> { id: string }",
     "export type T = import('./parts').Choice<string>;",
-    "const Base = React.Component; export class T extends Base { title = ''; dueDate = ''; }",
-    "const mixed = (base: typeof React.Component) => class extends base {}; export class T extends mixed(React.Component) { title = ''; dueDate = ''; }",
     "export type T = Both & Record<`x-${React.Key}`, string>;",
     // Taken out of a member of another type.
     "interface Held { of: Dated } export type T = Held['of'] & { title: string };",
-    "class Held { of = dated; } export type T = Held['of'] & { title: string };",
+    "type Props = { row: Due & { title: string }; more: Dated }; export type T = Props[keyof Props];",
+    "type Props = { row: Dated; icon: string }; export type T = Props['row'] & { title: string };",
+    "interface Get { (): Dated } export type T = ReturnType<Get> & { title: string };",
     "type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Dated }> & { title: string };",
+    "type Of<X> = X extends { of: infer Y } ? Y : never; type Via<X> = Of<X>; export type T = Via<{ of: Dated }> & { title: string };",
+    "type Row<X extends { row: unknown }> = X['row']; export type T = Row<{ row: Dated }> & { title: string };",
+    "type Page<X> = { body: X }; export type T = Page<Dated>['body'] & { title: string };",
+    "export type T = (Due extends object ? Dated : never) & { title: string };",
     "type With<X = Dated> = X & { title: string }; export type T = With;",
-    // The type of a value, whatever the value is made of.
-    "const make = () => class { dueDate = ''; }; export class T extends make() { title = ''; }",
-    "class Part { dueDate = ''; } const Base = Part; export class T extends Base { title = ''; }",
-    "const own = { title: '', dueDate: '' }; export type T = typeof own;",
-    "export type T = typeof dated & { title: string };",
-    "const { ...rest } = dated; export type T = typeof rest & { title: string; deadline: number };",
-    "const more = { ...dated, title: '' }; export type T = typeof more;",
-    "const LIST = [{ title: '', dueDate: '' }]; export type T = (typeof LIST)[number];",
-    "export type T = ReturnType<typeof makeTask>;",
-    "export type T = Omit<ReturnType<typeof get>, 'id'> & { title: string };",
-    "const load = async () => makeTask(); export type T = Awaited<ReturnType<typeof load>>;",
-    "declare function save(task: Both): void; export type T = Parameters<typeof save>[0];",
-    "class Made { dueDate = ''; } export type T = InstanceType<typeof Made> & { title: string };",
-    "export type T = (typeof import('./parts'))['dated'] & { title: string };",
-    "type Own = ReturnType<typeof makeTask>; export interface T extends Own { id: string }",
-    // Read in part, these two would be reported wrongly.
-    "export type T = React.AriaAttributes & Kinds & { kind: 'b'; dueDate: string };",
+    // What core writes here is one for tasks only together with the outside part.
+    "export type T = React.AriaAttributes & Kinds & { kind: 'a'; dueDate: string };",
     "export type T = Pick<React.HTMLAttributes<HTMLElement>, 'title'> & { dueDate: string };",
   ];
-  expect(typesIn(inFiles([...forms, "export type T = Both;"]))).toEqual([`src/lib/form-${forms.length}.ts type T`, "src/lib/parts.ts type Both"]);
+  const files = inFiles([...forms, "export type T = Both;"]);
+  expect(typesIn(files)).toEqual([`src/lib/form-${forms.length}.ts type T`, "src/lib/parts.ts type Both"]);
+  // `DueProps` and `Choice` are types for tasks themselves then.
+  expect(typesIn(withUi(files))).toEqual([...[...forms, ""].map((_, i) => `src/lib/form-${i}.ts type T`), ...["Both", "Choice", "DueProps"].map((name) => `src/lib/parts.ts type ${name}`)].sort());
+}, 120_000);
+
+it("39 a type that takes in the type of a value is not read (a stated limit), and the same one written down as a type fails", () => {
+  // The value, the type that is made of it, and what stands for the type of the value when it is written down.
+  const forms = [
+    ["const own = { title: '', dueDate: '' };", "typeof own", "Both"],
+    ["", "typeof dated & { title: string }", "Due & { title: string }"],
+    ["const { ...rest } = dated;", "typeof rest & { title: string; deadline: number }", "Due & { title: string; deadline: number }"],
+    ["const more = { ...dated, title: '' };", "typeof more", "Due & { title: string }"],
+    ["const LIST = [{ title: '', dueDate: '' }];", "(typeof LIST)[number]", "Both[][number]"],
+    ["", "ReturnType<typeof makeTask>", "ReturnType<() => Both>"],
+    ["", "Omit<ReturnType<typeof get>, 'id'> & { title: string }", "Omit<ReturnType<() => Due>, 'id'> & { title: string }"],
+    ["const load = async () => makeTask();", "Awaited<ReturnType<typeof load>>", "Awaited<ReturnType<() => Promise<Both>>>"],
+    ["declare function save(task: Both): void;", "Parameters<typeof save>[0]", "Parameters<(task: Both) => void>[0]"],
+    ["class Made { dueDate = ''; }", "InstanceType<typeof Made> & { title: string }", "Made & { title: string }"],
+    ["", "(typeof import('./parts'))['dated'] & { title: string }", "import('./parts').Due & { title: string }"],
+    ["class Held { of = dated; }", "Held['of'] & { title: string }", "{ of: Due }['of'] & { title: string }"],
+    ["class Held { of = dated; }", "Held[keyof Held] & { title: string }", "{ of: Due }[keyof { of: Due }] & { title: string }"],
+  ].map(([value, made, written]) => [`${value} export type T = ${made};`, `${value} export type T = ${written};`]);
+  forms.push(
+    ["type Own = ReturnType<typeof makeTask>; export interface T extends Own { id: string }", "type Own = Pick<Both, 'title'>; export interface T extends Own, Due { id: string }"],
+    // The base of a class.
+    ["const Base = React.Component; export class T extends Base { title = ''; dueDate = ''; }", "class Base {} export class T extends Base { title = ''; dueDate = ''; }"],
+    ["const mixed = (base: typeof React.Component) => class extends base {}; export class T extends mixed(React.Component) { title = ''; dueDate = ''; }", "class Mixed {} export class T extends Mixed { title = ''; dueDate = ''; }"],
+    ["const make = () => class { dueDate = ''; }; export class T extends make() { title = ''; }", "class Made { dueDate = ''; } export class T extends Made { title = ''; }"],
+    ["class Part { dueDate = ''; } const Base = Part; export class T extends Base { title = ''; }", "class Part { dueDate = ''; } export class T extends Part { title = ''; }"],
+  );
+  const both = "src/lib/parts.ts type Both";
+  expect(typesIn(inFiles(forms.map(([made]) => made)))).toEqual([both]);
+  expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
 }, 120_000);
