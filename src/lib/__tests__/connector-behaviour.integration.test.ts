@@ -538,15 +538,15 @@ const letThrough = {
 }
 
 it("refuses a member's save with no request and no row where the connector asks who saves, and lets it through where it does not", () => {
-  const refused = { answer: { status: 500, body: { error: "NEXT_REDIRECT" } }, requests: [], database: [] }
+  const refused = { answer: { status: 403, body: { error: "You do not have permission to change this connector." } }, requests: [], database: [] }
   expect(kept.map(result => value(result).member["first save"])).toStrictEqual([refused, refused, refused, letThrough])
 })
 
 it("reports a member's save that is no longer refused: the answer, each request and each row, and nothing of the administrator", () => {
   const line = (at: string, before: unknown, after: unknown) => ({ connector: name, line: "member: first save: " + at, before, after })
   expect(compare({ [name]: value(kept[0]) }, { [name]: value(kept[3]) })).toStrictEqual([
-    line("answer: status", 500, 200),
-    line("answer: body: error", "NEXT_REDIRECT", absent),
+    line("answer: status", 403, 200),
+    line("answer: body: error", "You do not have permission to change this connector.", absent),
     line("answer: body: result", absent, { flag: false }),
     ...letThrough.requests.map((request, i) => line("requests: " + (i + 1), absent, request)),
     ...letThrough.database.map((change, i) => line("database: " + (i + 1), absent, change)),
