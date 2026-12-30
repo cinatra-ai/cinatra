@@ -60,7 +60,6 @@ import {
   assertNoKeyShapedValue,
   assertNoMaterializedKey,
   assertWritablePath,
-  indexerStartCommand,
   buildGraphitiEnv,
   declaredModelOf,
   carriesMaterializedKey,
@@ -813,42 +812,46 @@ describe("what compose makes of the files", () => {
       ]),
     );
 
-  /** The graphiti service as `docker compose config` prints it, for the files of a
-   *  start. No container is started. Without `handed`, the generator's file and its
-   *  settings are left out, as in a start that does not go through the generator. */
-  const composed = (start, handed) => {
+  const strayShell = () => ({ ...process.env, ...stray("stray-from-the-shell") });
+
+  /** The graphiti service as `docker compose config` prints it for a compose
+   *  command, its environment and its standard input. The words of the start are
+   *  replaced by `config`, so no container is started. */
+  const composed = ({ command, args, env, input }) => {
     const envFile = path.join(dir, "stray.env");
     writeFileSync(envFile, serializeDotenv(stray("stray-from-the-file")));
-    const words = indexerStartCommand(start);
-    const files = words.flatMap((word, i) => (words[i - 1] === "-f" && (handed || word !== "-") ? ["-f", word] : []));
-    const shell = { ...process.env, ...stray("stray-from-the-shell") };
-    const result = spawnSync("docker", ["compose", "--env-file", envFile, ...files, "config", "--format", "json"], {
-      cwd: CHECKOUT_ROOT,
-      env: handed ? composeChildEnv(handed, shell) : shell,
-      input: composeOverrideText(),
-      encoding: "utf8",
-    });
+    expect([command, args[0], ...args.slice(-3)]).toEqual(["docker", "compose", "up", "-d", "graphiti"]);
+    const words = ["compose", "--env-file", envFile, ...args.slice(1, -3), "config", "--format", "json"];
+    const result = spawnSync(command, words, { cwd: CHECKOUT_ROOT, env, input, encoding: "utf8" });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     return JSON.parse(result.stdout).services.graphiti;
   };
 
-  it.each(["development", "production"])("is keyless without the generator, whatever a shell or an env file holds under the names the generator writes (%s)", (start) => {
-    const service = composed(start);
+  it.each([
+    ["development", ["-f", "docker-compose.yml", "-f", "docker-compose.dev.yml"]],
+    ["production", ["-f", "docker-compose.yml"]],
+  ])("is keyless without the generator, whatever a shell or an env file holds under the names the generator writes (%s)", (_, files) => {
+    const service = composed({ command: "docker", args: ["compose", ...files, "up", "-d", "graphiti"], env: strayShell() });
     expect(service.environment).toMatchObject(KEYLESS);
     expect(JSON.stringify(service)).not.toContain("stray-from");
   });
 
+  // The recorded command, environment and standard input go to compose as they are.
   it.each(
     ["development", "production"].flatMap((start) => [
-      [start, "no key", null, "openai"],
-      [start, "an OpenAI key", FAKE_KEY, "openai"],
-      [start, "an Anthropic key", FAKE_ANTHROPIC_KEY, "anthropic"],
+      [start, "no key", null, "openai", KEYLESS],
+      [start, "an OpenAI key", FAKE_KEY, "openai", { LLM__PROVIDER: "openai", LLM__PROVIDERS__OPENAI__API_KEY: FAKE_KEY }],
+      [start, "an Anthropic key", FAKE_ANTHROPIC_KEY, "anthropic", { LLM__PROVIDER: "anthropic", [GRAPHITI_ANTHROPIC_KEY_NAME]: FAKE_ANTHROPIC_KEY }],
     ]),
-  )("carries what the generator hands over (%s, %s)", async (start, _, key, provider) => {
-    await generate({ start, resolveKey: async () => ({ key, provider, reason: "stored config" }) });
-    const { environment } = composed(start, received());
-    expect(environment).toMatchObject(received());
+  )("gives the container what the generator hands over (%s, %s)", async (start, _, key, provider, expected) => {
+    await generate({ start, baseEnv: strayShell(), resolveKey: async () => ({ key, provider, reason: "stored config" }) });
+    expect(runs).toHaveLength(1);
+    const service = composed(runs[0]);
+    expect(Object.keys(received()).sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
+    expect(service.environment).toMatchObject(received());
+    expect(service.environment).toMatchObject(expected);
+    expect(JSON.stringify(service)).not.toContain("stray-from");
   });
 });
 
@@ -861,7 +864,7 @@ describe("the start of the indexer", () => {
     expect(runs.map((run) => [run.command, run.args])).toEqual([["docker", args]]);
   });
 
-  it("writes its compose file to the standard input of the command, without the key", async () => {
+  it("really passes its compose file to the standard input of the process it starts, without the key", async () => {
     // A stand-in `docker` that keeps what it reads.
     const docker = path.join(sweepDir, "docker");
     const seen = path.join(sweepDir, "stdin.txt");
