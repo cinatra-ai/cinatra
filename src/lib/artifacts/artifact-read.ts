@@ -544,8 +544,10 @@ LIMIT 1`,
   };
 }
 
-// The host SAFE-TRANSPORT FORMAT SET — the concrete MIMEs the four build-bundled
-// SYSTEM `-artifact` bases (image/pdf/audio/video) are permitted to inline-serve.
+// The host SAFE-TRANSPORT FORMAT SET — the text forms a build-bundled SYSTEM base
+// may inline-serve WITHOUT naming them itself. It only shrinks (cinatra#4847): a
+// system base that names a form exactly on its own `preview` renderer is bound to
+// it from that declaration, so such a form needs no line here.
 //
 // ROLE (cinatra#1630 AC-2, the preview-serving decoupling): this set is NO LONGER
 // the preview route's eligibility gate. Preview eligibility now resolves through
@@ -553,13 +555,13 @@ LIMIT 1`,
 // `src/app/artifacts/[id]/renderer-resolution.ts`) — so an admitted marketplace
 // preview provider can add a previewable type WITHOUT a host edit, and an
 // archived/retired provider fails closed. What this set still does is BOUND the
-// system bases' WILDCARD providers: the boot registrar
-// (`system-artifact-renderer-registrar.ts`) expands each base's declared
-// `image/*`/`audio/*`/`video/*` to exactly these concrete MIMEs, so a raw wildcard
-// can never claim a row the byte transport cannot safely render (e.g. `image/bmp`,
-// `audio/midi`, `video/quicktime`). Concrete provider declarations (the pdf base's
-// exact `application/pdf`, or a moderated marketplace provider) are trusted as
-// declared + admitted; the wildcard bound applies only to the system bases.
+// system bases together with their own declarations: the boot registrar
+// (`system-artifact-renderer-registrar.ts`) binds a base only to a form that stands
+// here or that the base names exactly on its `preview` renderer, and never to one
+// that can run script or whose transport class the preview route does not serve. So
+// a raw wildcard can never claim a row the byte transport cannot safely render
+// (e.g. `image/bmp`, `audio/midi`, `video/quicktime`). A moderated marketplace
+// provider's exact forms are trusted as declared + admitted.
 //
 // The download route NEVER consults this set — it always serves
 // `Content-Disposition: attachment`. `downloadDispositionFor` + `previewDispositionFor`
@@ -567,10 +569,8 @@ LIMIT 1`,
 // they are unit-paired in `__tests__/dispositions.test.ts`.
 //
 // HTML is absent because it would execute scripts even under the preview sandbox
-// (metadata-card fallback, not an inline render). Video/audio entries are passive
-// media (no script surface under the sandbox CSP), range-served by the preview
-// route. The set stays exact-string (NO wildcard matching); `video/quicktime` /
-// `video/x-msvideo` stay out (codec support too inconsistent for an inline player).
+// (metadata-card fallback, not an inline render). The set stays exact-string (NO
+// wildcard matching).
 const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
   "text/markdown",
   "text/x-markdown",
@@ -580,33 +580,15 @@ const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
   // (no script surface). This is what bounds text-artifact's `text/csv` and
   // json-artifact's `application/json` to inline byte-serving; their system-base
   // detail renderers (a sandboxed text frame / the collapsible JSON tree) fetch
-  // `urls.preview`, which 415s any type absent from this set.
+  // `urls.preview`, which 415s a form that neither this set nor a package names.
   "text/csv",
   "application/json",
-  "application/pdf",
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/svg+xml",
-  "video/mp4",
-  "video/webm",
-  "video/ogg",
-  "audio/mpeg",
-  "audio/mp4",
-  "audio/x-m4a",
-  "audio/ogg",
-  "audio/wav",
-  "audio/x-wav",
-  "audio/webm",
-  "audio/flac",
-  "audio/aac",
 ]);
 
 /** Test-only export so unit tests + the boot registrar can reason about the
  * host safe-transport format set without importing the production constant
- * directly (keeps the production set private-by-convention). This is the
- * system-base wildcard bound (see the constant's doc) — NOT the preview route's
+ * directly (keeps the production set private-by-convention). These are the forms
+ * a system base need not name itself (see the constant's doc) — NOT the preview route's
  * eligibility gate, which resolves through the representation-provider capability. */
 export const PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS = PREVIEW_INLINE_MIME_ALLOWLIST;
 

@@ -16,6 +16,7 @@ import {
   readDashboardMime,
   readGeneratedRendererEntries,
   readMimeAllowlist,
+  readTransportClasses,
 } from "../artifact-review-floor-gate.mjs";
 import {
   FLOOR_BASE_VAR,
@@ -174,6 +175,7 @@ function classifyFixture(root) {
       readFileSync(join(root, ALLOWLIST_FILE), "utf8"),
       readFileSync(join(root, CAPS_FILE), "utf8"),
     ),
+    transportClasses: readTransportClasses(readFileSync(join(root, CAPS_FILE), "utf8")),
     dashboardMime: readDashboardMime(readFileSync(join(root, DASHBOARD_FILE), "utf8")),
   });
 }
@@ -617,6 +619,22 @@ describe("extension-rendering-gate — a form drawn by a required content-type d
     const map = (form) => [...PROVIDERS, mapLine(TEXT, "detail", "required", [form])];
     expectDeficit(classifyEta({ file: { mimeTypes: ["font/x-listed"] } }, map("font/x-listed")));
     expect(drawnPackages(classifyEta({ file: { mimeTypes: ["application/x-example"] } }, map("application/x-example")))).toEqual([ETA]);
+  });
+
+  it("(i3) a form outside the allowlist that one required package names on preview and draws on detail: drawn", () => {
+    const form = "application/x-declared";
+    const map = [mapLine(PREVIEW, "detail", "required", [form]), mapLine(PREVIEW, "preview", "required", [form])];
+    expect(classifyEta({ file: { mimeTypes: [form] } }, map).drawnByContentType).toEqual([
+      { package: ETA, forms: [{ form, by: PREVIEW }] },
+    ]);
+    expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, map.slice(0, 1)));
+    // The declaration counts for its own package only.
+    expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, [mapLine(TEXT, "detail", "required", [form]), map[1]]));
+    // Neither a class the preview route does not serve nor a form that can run script.
+    for (const other of ["font/x-declared", "text/html"]) {
+      const otherMap = [mapLine(PREVIEW, "detail", "required", [other]), mapLine(PREVIEW, "preview", "required", [other])];
+      expectDeficit(classifyEta({ file: { mimeTypes: [other] } }, otherMap));
+    }
   });
 
   it("(j) the gate prints the drawn line and fails on the floor entry the rule resolves", () => {

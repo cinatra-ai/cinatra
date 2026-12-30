@@ -10,6 +10,15 @@ import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS } from "@/lib/artifacts/artifac
 // by TRANSPORT CLASS with a 413, capability EXPANSION (a newly-admitted type
 // serves with no host edit), and Range -> 206 for media streaming/scrubbing.
 
+/** The media forms that the packages name; the host list names none of them (cinatra#4847). */
+const MEDIA_FORMS = [
+  "application/pdf",
+  "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml",
+  "video/mp4", "video/webm", "video/ogg",
+  "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/ogg", "audio/wav", "audio/x-wav", "audio/webm", "audio/flac", "audio/aac",
+];
+const SERVED_FORMS = new Set([...PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS, ...MEDIA_FORMS]);
+
 const getAuthSession = vi.fn();
 const requireActorContext = vi.fn();
 const resolveArtifactVersionForServe = vi.fn();
@@ -41,8 +50,8 @@ vi.mock("@/lib/artifacts/artifact-read", async () => {
 });
 vi.mock("@/app/artifacts/[id]/renderer-resolution", () => ({
   // Byte-route eligibility resolves through the representation-provider capability
-  // (cinatra#1630 AC-2). The default (set in beforeEach) mirrors the host safe-
-  // transport set so the existing 415/200 contract holds; individual tests override
+  // (cinatra#1630 AC-2). The default (set in beforeEach) mirrors the forms served
+  // today so the existing 415/200 contract holds; individual tests override
   // it to prove fail-closed and capability-expansion.
   isInlineTransportEligible: (orgId: string, mime: string) =>
     isInlineTransportEligible(orgId, mime),
@@ -97,13 +106,13 @@ describe("GET artifact preview", () => {
     isRepresentationPinned.mockReset();
     openByStorageKey.mockReset();
     openRangeByStorageKey.mockReset();
-    // Default eligibility mirrors the host safe-transport set (so the pre-existing
+    // Default eligibility mirrors the forms served today (so the pre-existing
     // 415/200 contract holds); individual tests override to prove fail-closed +
     // capability-expansion.
     isInlineTransportEligible
       .mockReset()
       .mockImplementation((_orgId: string, mime: string) =>
-        PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS.has(mime),
+        SERVED_FORMS.has(mime),
       );
     requireActorContext.mockResolvedValue({
       principalType: "User",
@@ -216,8 +225,13 @@ describe("GET artifact preview", () => {
     expect((await GET()).status).toBe(413);
   });
 
-  it("parity: EVERY host safe-transport MIME serves 200 inline at a small size (every class has a cap)", async () => {
-    for (const mime of PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS) {
+  it("serves every form of today inline at a small size, the media forms without a line on the host list", async () => {
+    // red-first-expect: to deeply equal
+    expect(MEDIA_FORMS.filter((mime) => PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS.has(mime))).toEqual([]);
+    // Asked through the real bindings of the packages, not through the default above.
+    const real = await vi.importActual<typeof import("@/app/artifacts/[id]/renderer-resolution")>("@/app/artifacts/[id]/renderer-resolution");
+    isInlineTransportEligible.mockImplementation((orgId: string, mime: string) => real.isInlineTransportEligible(orgId, mime));
+    for (const mime of SERVED_FORMS) {
       resolveAs(mime, 5);
       openByStorageKey.mockResolvedValue({ stream: streamOf("bytes"), sizeBytes: 5 });
       const res = await GET();

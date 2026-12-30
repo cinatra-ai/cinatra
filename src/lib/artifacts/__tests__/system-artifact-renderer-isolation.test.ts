@@ -29,12 +29,63 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       propsApiVersion: 1,
       load: async () => ({}),
     },
-    // A base for the served-class rule (cinatra#4847).
+    "@example/picture-artifact::preview": {
+      resolution: "required",
+      packageName: "@example/picture-artifact",
+      slot: "preview",
+      representations: ["image/png"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    // Bases for the inline-form rule (cinatra#4847): a new form that the base names on
+    // its preview, a download view of two forms of which it names none there (one is the
+    // new form of the other base), and a form named on a preview that is no system one.
+    "@example/report-artifact::preview": {
+      resolution: "required",
+      packageName: "@example/report-artifact",
+      slot: "preview",
+      representations: ["application/x-example-report"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/report-artifact::detail": {
+      resolution: "required",
+      packageName: "@example/report-artifact",
+      slot: "detail",
+      representations: ["application/*"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/archive-artifact::detail": {
+      resolution: "required",
+      packageName: "@example/archive-artifact",
+      slot: "detail",
+      representations: ["application/x-example-archive", "application/x-example-report"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/mixed-artifact::detail": {
+      resolution: "required",
+      packageName: "@example/mixed-artifact",
+      slot: "detail",
+      representations: ["application/x-example-mixed"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/mixed-artifact::preview": {
+      resolution: "guardedOptional",
+      packageName: "@example/mixed-artifact",
+      slot: "preview",
+      representations: ["application/x-example-mixed"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    // A base for the served-class rule.
     "@example/listed-artifact::preview": {
       resolution: "required",
       packageName: "@example/listed-artifact",
       slot: "preview",
-      representations: ["application/pdf", "font/woff2", "text/html"],
+      representations: ["application/pdf", "font/woff2", "text/html", "application/xhtml+xml"],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -42,7 +93,7 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       resolution: "required",
       packageName: "@example/listed-artifact",
       slot: "detail",
-      representations: ["application/pdf", "font/woff2", "text/html"],
+      representations: ["application/pdf", "font/woff2", "text/html", "application/xhtml+xml"],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -112,15 +163,16 @@ describe("registrar projects ONLY resolution:required entries as system bases", 
 
   it("the provider-spec projection binds the required base but NEVER the guardedOptional one", () => {
     const specs = systemRepresentationProviderSpecs();
-    // The required base projects at least one allowlisted-MIME spec.
-    expect(specs.some((s) => s.packageName === SYSTEM)).toBe(true);
+    // The required base is bound to the one form it names on its preview, on both
+    // slots: `image/*` on its detail view adds no other form.
+    expect(specs.filter((s) => s.packageName === SYSTEM).map((s) => `${s.pattern} ${s.slot}`).sort()).toEqual(["image/png detail", "image/png preview"]);
     // The guardedOptional artifact — same `image/*` representation — is never
     // auto-bound as a system provider (would be activate-without-install).
     expect(specs.some((s) => s.packageName === NON_SYSTEM)).toBe(false);
   });
 });
 
-describe("a listed form binds only when the preview route serves it (cinatra#4847)", () => {
+describe("a form binds only when its base names it on the preview or the host lists it, and the preview route serves it (cinatra#4847)", () => {
   async function answer(mime: string) {
     stored.mime = mime;
     blob.open.mockReset().mockImplementation(async () => ({ stream: new Response("bytes").body, sizeBytes: 5 }));
@@ -131,7 +183,7 @@ describe("a listed form binds only when the preview route serves it (cinatra#484
     return `${res.status} ${res.headers.get("Content-Disposition")?.split(";")[0] ?? "none"}`;
   }
 
-  it("binds the listed form with a cap, and neither the one without a cap nor the script-capable one", () => {
+  it("binds the named form with a cap, and neither the one without a cap nor the script-capable one", () => {
     const listed = systemRepresentationProviderSpecs().filter((s) => s.packageName === "@example/listed-artifact");
     expect(listed.map((s) => `${s.pattern} ${s.slot}`).sort()).toEqual(["application/pdf detail", "application/pdf preview"]);
   });
@@ -146,4 +198,25 @@ describe("a listed form binds only when the preview route serves it (cinatra#484
     expect(blob.open).not.toHaveBeenCalled();
     expect(blob.openRange).not.toHaveBeenCalled();
   });
+
+  it("binds a form that a base names on its preview with no line in core, for that base only", () => {
+    // red-first-expect: to deeply equal
+    const example = systemRepresentationProviderSpecs().filter((s) => s.pattern.startsWith("application/x-example"));
+    expect(example.map((s) => `${s.packageName} ${s.pattern} ${s.slot}`).sort()).toEqual([
+      "@example/report-artifact application/x-example-report detail",
+      "@example/report-artifact application/x-example-report preview",
+    ]);
+  });
+
+  it("the real preview route serves that form inline", async () => {
+    expect(await answer("application/x-example-report")).toBe("200 inline");
+  });
+
+  it.each(["image/bmp", "application/x-example-archive", "application/x-example-mixed", "application/xhtml+xml"])(
+    "the real preview route answers 415 for %s and opens no bytes", async (mime) => {
+      expect(await answer(mime)).toBe("415 none");
+      expect(blob.open).not.toHaveBeenCalled();
+      expect(blob.openRange).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -70,7 +70,7 @@
 // SYSTEM PROVIDERS ONLY. A representation provider counts only when the host
 // binds it for EVERY org: `systemRepresentationProviderSpecs` projects the
 // generated build map filtered to `resolution: "required"`, and expands each
-// declared pattern to the EXACT safe-transport MIMEs it matches — never the raw
+// declared pattern to the EXACT inline forms it matches — never the raw
 // wildcard, because a system base renders by pointing at the preview route, which
 // 415s everything outside that set. A bundled `guardedOptional` provider is bound
 // per ORG from its install rows, so it is not assumed here.
@@ -272,22 +272,49 @@ export function representationMatchSpecificity(pattern, mime) {
   return -1;
 }
 
+/** True iff `pattern` is an exact MIME (`type/subtype`), never a wildcard. */
+function isExactMimePattern(pattern) {
+  if (pattern.includes("*")) return false;
+  const slash = pattern.indexOf("/");
+  return slash > 0 && slash < pattern.length - 1;
+}
+
+/**
+ * The forms the system base `packageName` may be bound to: the host-listed forms
+ * plus the exact forms its own `preview` renderer declares, in a transport class
+ * the preview route serves and never one that can run script (cinatra#4847). The
+ * mirror of `inlineFormsOf` in the registrar.
+ */
+export function inlineFormsOf(entries, mimeAllowlist, transportClasses, packageName) {
+  if (!(transportClasses instanceof Set)) throw new InfraError("the served transport classes are required");
+  const declared = entries
+    .filter((e) => e.resolution === "required" && e.slot === "preview" && e.packageName === packageName)
+    .flatMap((e) => e.representations)
+    .filter(isExactMimePattern);
+  return new Set(
+    [...mimeAllowlist, ...declared].filter(
+      (form) => transportClasses.has(form.slice(0, form.indexOf("/"))) && !isScriptCapableForm(form),
+    ),
+  );
+}
+
 /**
  * The representation providers bound for EVERY org at the review path's slot —
  * the mirror of `systemRepresentationProviderSpecs()` in
  * src/lib/artifacts/system-artifact-renderer-registrar.ts: the generated map
  * filtered to `resolution: "required"`, each declared pattern expanded to the
- * EXACT safe-transport MIMEs it matches, never the raw wildcard. A bundled
+ * EXACT inline forms it matches (`inlineFormsOf`), never the raw wildcard. A bundled
  * `guardedOptional` provider binds per ORG from its install rows and is not
  * assumed here.
  */
-export function boundRepresentationProviders(entries, mimeAllowlist, slot = "detail") {
+export function boundRepresentationProviders(entries, mimeAllowlist, transportClasses, slot = "detail") {
   const byMime = new Map();
   for (const entry of entries) {
     if (entry.resolution !== "required") continue;
     if (entry.slot !== slot) continue;
+    const inlineForms = inlineFormsOf(entries, mimeAllowlist, transportClasses, entry.packageName);
     for (const pattern of entry.representations) {
-      for (const mime of mimeAllowlist) {
+      for (const mime of inlineForms) {
         if (representationMatchSpecificity(pattern, mime) < 0) continue;
         if (!byMime.has(mime)) byMime.set(mime, entry.packageName);
       }
@@ -444,11 +471,11 @@ export function reachableWinners(type, packs) {
 }
 
 export function classifyDeclaredTypes(input) {
-  const { packs, mimeAllowlist, generatedEntries, dashboardMime } = input;
+  const { packs, mimeAllowlist, transportClasses, generatedEntries, dashboardMime } = input;
 
   const packsByName = new Map(packs.map((p) => [p.packageName, p]));
   const loadable = new Set(generatedEntries.map((e) => e.key));
-  const providers = boundRepresentationProviders(generatedEntries, mimeAllowlist, "detail");
+  const providers = boundRepresentationProviders(generatedEntries, mimeAllowlist, transportClasses, "detail");
 
   /** The semantic rung for ONE (type, winner): the registry is keyed
    * (objectTypeId, packageName, slot), so the winner must CLAIM this exact type
@@ -681,6 +708,7 @@ export function main(argv = process.argv.slice(2)) {
       readSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist),
       readSource(repoRoot, CANONICAL_SOURCES.previewCaps),
     );
+    const transportClasses = readTransportClasses(readSource(repoRoot, CANONICAL_SOURCES.previewCaps));
     const dashboardMime = readDashboardMime(readSource(repoRoot, CANONICAL_SOURCES.dashboardMime));
     const generatedEntries = readGeneratedRendererEntries(
       readSource(repoRoot, CANONICAL_SOURCES.generatedRenderers),
@@ -709,6 +737,7 @@ export function main(argv = process.argv.slice(2)) {
     result = classifyDeclaredTypes({
       packs,
       mimeAllowlist,
+      transportClasses,
       generatedEntries,
       dashboardMime,
     });

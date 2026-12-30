@@ -34,6 +34,8 @@ import {
 import * as floorGate from "../artifact-review-floor-gate.mjs";
 
 const GATE = fileURLToPath(new URL("../artifact-review-floor-gate.mjs", import.meta.url));
+/** The transport classes the preview route serves, for the made-up trees below. */
+const CLASSES = new Set(["text", "image", "application", "audio", "video"]);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CAPS_FILE = "src/lib/artifacts/preview-transport-class-caps-mb.json";
 const BASELINE_REL = "scripts/audit/artifact-review-floor.baseline.json";
@@ -70,8 +72,9 @@ function fixtureTree(packs) {
 test("the MIME allowlist is read from the host's live safe-transport set", () => {
   const allow = readMimeAllowlist(src(CANONICAL_SOURCES.mimeAllowlist), src(CAPS_FILE));
   assert.ok(allow.has("text/markdown"));
-  assert.ok(allow.has("application/pdf"));
-  assert.ok(allow.has("image/png"));
+  // Named by their own packages, so no longer on the host list (cinatra#4847).
+  assert.ok(!allow.has("application/pdf"));
+  assert.ok(!allow.has("image/png"));
   // The two forms the floor gate's own baseline turns on, and the wildcard
   // over-reach a raw pattern would allow: neither is a safe-transport form.
   assert.ok(!allow.has("text/html"));
@@ -85,15 +88,9 @@ test("the allowlist reader REFUSES a set literal it cannot fully account for", (
   assert.throws(() => readMimeAllowlist(doctored, src(CAPS_FILE)), InfraError);
 });
 
-const LIVE_LIST = [
-  "application/json", "application/pdf",
-  "audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-m4a", "audio/x-wav",
-  "image/gif", "image/jpeg", "image/png", "image/svg+xml", "image/webp",
-  "text/csv", "text/markdown", "text/plain", "text/x-markdown",
-  "video/mp4", "video/ogg", "video/webm",
-];
+const LIVE_LIST = ["application/json", "text/csv", "text/markdown", "text/plain", "text/x-markdown"];
 
-test("the live host list names these 23 forms, and the filter drops none of them", () => {
+test("the live host list names these 5 forms, and the filter drops none of them", () => {
   const live = src(CANONICAL_SOURCES.mimeAllowlist);
   // The list as written first: a listed form that is not served must show here.
   assert.deepEqual([...floorGate.readListedForms(live)].sort(), LIVE_LIST);
@@ -105,11 +102,11 @@ test("a listed form without a byte cap, or able to run script, is not counted as
   const doctored = live.replace('  "text/plain",\n', '  "text/plain",\n  "font/woff2",\n  "text/html",\n');
   assert.equal(floorGate.readListedForms(doctored).length, LIVE_LIST.length + 2);
   assert.deepEqual([...readMimeAllowlist(doctored, src(CAPS_FILE))].sort(), LIVE_LIST);
-  // Without the image cap no image form is served any more.
-  const { image, ...noImage } = JSON.parse(src(CAPS_FILE));
-  assert.equal(image, 25);
-  const served = readMimeAllowlist(live, JSON.stringify(noImage));
-  assert.deepEqual([...served].sort(), LIVE_LIST.filter((form) => !form.startsWith("image/")));
+  // Without the text cap no text form is served any more.
+  const { text, ...noText } = JSON.parse(src(CAPS_FILE));
+  assert.equal(text, 10);
+  const served = readMimeAllowlist(live, JSON.stringify(noText));
+  assert.deepEqual([...served].sort(), LIVE_LIST.filter((form) => !form.startsWith("text/")));
 });
 
 test("the audits load the byte caps the app loads: any spelling of a positive number, else FAIL CLOSED", () => {
@@ -177,9 +174,9 @@ test("the generated-map reader PARSES a declared list-row entry (the slot is cam
 
 test("a declared list-row entry binds NO representation provider (it is not a display)", () => {
   const entries = readGeneratedRendererEntries(LIST_ROW_MAP);
-  const atListRow = boundRepresentationProviders(entries, ["text/markdown"], "listRow");
+  const atListRow = boundRepresentationProviders(entries, ["text/markdown"], CLASSES, "listRow");
   assert.equal(atListRow.size, 0, "the gate resolves at `detail`; a list-row entry binds nothing");
-  const atDetail = boundRepresentationProviders(entries, ["text/markdown"], "detail");
+  const atDetail = boundRepresentationProviders(entries, ["text/markdown"], CLASSES, "detail");
   assert.deepEqual([...atDetail.keys()], ["text/markdown"]);
 });
 
@@ -222,7 +219,7 @@ const ENTRIES = [
 const ALLOW = new Set(["text/markdown", "text/x-markdown", "text/plain", "image/png", "image/webp", "application/pdf"]);
 
 test("a wildcard binds ONLY the safe-transport MIMEs it matches, never the raw pattern", () => {
-  const bound = boundRepresentationProviders(ENTRIES, ALLOW, "detail");
+  const bound = boundRepresentationProviders(ENTRIES, ALLOW, CLASSES, "detail");
   assert.deepEqual([...bound.keys()].sort(), ["image/png", "image/webp"]);
   // A raw pattern would over-reach: a system base points at the preview route,
   // which 415s an unallowlisted MIME, so `image/*` must NOT claim image/bmp.
@@ -230,12 +227,37 @@ test("a wildcard binds ONLY the safe-transport MIMEs it matches, never the raw p
 });
 
 test("a guardedOptional provider is NOT assumed bound (it binds per org, from install rows)", () => {
-  const bound = boundRepresentationProviders(ENTRIES, new Set([...ALLOW, "application/x-snap"]), "detail");
+  const bound = boundRepresentationProviders(ENTRIES, new Set([...ALLOW, "application/x-snap"]), CLASSES, "detail");
   assert.equal(bound.get("application/x-snap"), undefined);
 });
 
+test("a form a base names exactly on its own preview is bound without the allowlist (cinatra#4847)", () => {
+  const base = { resolution: "required", packageName: "@acme/report-artifact" };
+  const other = { resolution: "required", packageName: "@acme/other-artifact" };
+  const entries = [
+    { ...base, slot: "detail", representations: ["application/*", "font/*", "text/*"] },
+    { ...base, slot: "preview", representations: ["application/x-report", "application/*", "font/woff2", "text/html"] },
+    { ...base, resolution: "guardedOptional", slot: "preview", representations: ["application/x-optional"] },
+    { ...other, slot: "detail", representations: ["application/x-shell"] },
+  ];
+  // Neither the wildcard, the unserved class, the script-capable form, the optional
+  // preview nor the form of a detail view alone binds anything.
+  assert.deepEqual([...boundRepresentationProviders(entries, new Set(), CLASSES, "detail")], [["application/x-report", base.packageName]]);
+  assert.deepEqual([...floorGate.inlineFormsOf(entries, new Set(), CLASSES, other.packageName)], []);
+  assert.throws(() => boundRepresentationProviders(entries, new Set(), undefined, "detail"), InfraError);
+});
+
+test("a type whose form is bound only by its base's own declaration is no floor type", () => {
+  const form = "application/x-report";
+  const base = { packageName: "@acme/report-artifact", resolution: "required", representations: [form] };
+  const entries = ["preview", "detail"].map((slot) => ({ ...base, slot, key: `${base.packageName}::${slot}` }));
+  const packs = [{ packageName: "@acme/thing-artifact", types: ["@acme/thing-artifact:thing"], accepts: { file: { mimeTypes: [form] } } }];
+  assert.equal(classify(packs, entries.slice(1)).floorTypes.length, 1);
+  assert.equal(classify(packs, entries).floorTypes.length, 0);
+});
+
 test("only the slot the review path resolves at is projected", () => {
-  const bound = boundRepresentationProviders(ENTRIES, ALLOW, "detail");
+  const bound = boundRepresentationProviders(ENTRIES, ALLOW, CLASSES, "detail");
   for (const pkg of bound.values()) assert.equal(pkg, "@acme/image-artifact");
 });
 
@@ -273,6 +295,7 @@ test("a cross-namespace claim is still a live type; a malformed id is skipped as
 
 const RULES = {
   mimeAllowlist: ALLOW,
+  transportClasses: CLASSES,
   dashboardMime: "application/vnd.cinatra.dashboard+json",
 };
 const classify = (packs, generatedEntries = []) => classifyDeclaredTypes({ ...RULES, packs, generatedEntries });
