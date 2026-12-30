@@ -166,6 +166,13 @@ vi.mock("@/lib/artifacts/artifact-service", () => ({
     return artifact ? { kind: "ok", artifact } : { kind: "not-found" };
   },
 }));
+// A revision belongs to one file: `file-1-r1` is a revision of `file-1`.
+vi.mock("@/lib/artifacts/artifact-read", () => ({
+  resolveArtifactVersionForServe: (input: { orgId: string; artifactId: string; representationRevisionId: string; liveOnly?: boolean }) =>
+    input.orgId === "org-1" && input.liveOnly === true && input.representationRevisionId === `${input.artifactId}-r1`
+      ? { storageKey: "k", mime: "application/pdf", sizeBytes: 1, originKind: "upload" }
+      : null,
+}));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   actorFromSession: (s: { user: { id: string } }) => ({ actorType: "human", source: "ui", userId: s.user.id, organizationId: "org-1", roles: [] }),
   // The kernel actor the frame reads a reviewed target as — the same
@@ -925,6 +932,13 @@ describe("the files travel with the message, and the screen learns what the turn
       role: "user",
       content: `my private notes\n\n${mod.RUN_WINDOW_FILE_NOT_OPEN_NOTE}`,
     });
+  });
+
+  it("holds back a revision that is not one of the named file", async () => {
+    await ask("read this", [{ ...file("file-1"), representationRevisionId: "file-other-r1", digest: "sha-file-other" }]);
+    expect(messagesSent()).toEqual([
+      { role: "user", content: `read this\n\n${mod.RUN_WINDOW_FILE_NOT_OPEN_NOTE}` },
+    ]);
   });
 
   it("answers without a file that cannot be checked or is no file reference", async () => {

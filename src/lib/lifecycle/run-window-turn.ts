@@ -119,17 +119,20 @@ function fileReference(value: Record<string, unknown>): AssistantTurnFile | null
  *
  * A run's window is shared by everyone who may answer the run, and the
  * reference of a file comes from the browser. So each file is checked at each
- * turn for the person who asks now. A file this person may not see, or that is
- * gone, is not handed over; the assistant is told that there is one, without
- * its name.
+ * turn for the person who asks now, and its revision has to be one of that file.
+ * A file this person may not see, or that is gone, is not handed over; the
+ * assistant is told that there is one, without its name.
  */
 async function messageForAssistant(
   message: { role: "user" | "assistant"; text: string; attachments?: readonly Record<string, unknown>[] | null },
-  viewer: { orgId: string | null; actor: () => ReturnType<typeof buildActorContextFromPrimitive> },
+  { orgId, actor }: { orgId: string | null; actor: () => ReturnType<typeof buildActorContextFromPrimitive> },
 ): Promise<AssistantTurnMessage> {
   const given = message.role === "user" ? (message.attachments ?? []) : [];
   if (given.length === 0) return { role: message.role, content: message.text };
-  const { readArtifactForDetail } = await import("@/lib/artifacts/artifact-service");
+  const [{ readArtifactForDetail }, { resolveArtifactVersionForServe }] = await Promise.all([
+    import("@/lib/artifacts/artifact-service"),
+    import("@/lib/artifacts/artifact-read"),
+  ]);
   const attachments: AssistantTurnFile[] = [];
   for (const value of given.slice(0, FILES_PER_MESSAGE_MAX)) {
     const file = fileReference(value);
@@ -137,10 +140,20 @@ async function messageForAssistant(
     try {
       const read = readArtifactForDetail({
         artifactId: file.artifactId,
-        orgId: viewer.orgId,
-        actor: viewer.actor(),
+        orgId,
+        actor: actor(),
       });
-      if (read.kind === "ok") attachments.push(file);
+      // The right is the file's, so the revision has to be one of this file.
+      const version =
+        read.kind === "ok" && orgId
+          ? resolveArtifactVersionForServe({
+              orgId,
+              artifactId: file.artifactId,
+              representationRevisionId: file.representationRevisionId,
+              liveOnly: true,
+            })
+          : null;
+      if (version) attachments.push(file);
     } catch (err) {
       console.error("[run-window] a file of the window could not be checked", err);
     }
