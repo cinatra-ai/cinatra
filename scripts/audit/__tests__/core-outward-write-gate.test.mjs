@@ -1204,6 +1204,10 @@ it("40 a type with type parameters, and one that takes in such a type of core, i
     "export type T<X> = Record<'body', X> & { title: string; dueDate: string };",
     "export type T<X> = Record<'title' | 'dueDate', string> & Record<'body' | 'more', X[]>;",
     "export type T = Both & Record<'icon', React.ReactNode>;",
+    "export type T = Record<string, React.ReactNode> & Both;",
+    "export type T<X> = Record<string, X | string> & Both;",
+    "export type T = { [K in string]: React.ReactNode } & Both;",
+    "export type T<X> = { [K in 'a' as `x${K}`]: X } & Both;",
     // Through a name, a base, an argument, a key. What is given can be a type parameter again, or an outside part.
     "export type T = Page<string> & Due;",
     "export type T = Page<Both> & Due;",
@@ -1256,9 +1260,11 @@ it("42 a title or a planning field whose own type depends on a type parameter do
     "X", "X | null", "NonNullable<X>", "Id<X>", "X[]", "readonly [X, string]", "{ of: X }", "Page<X>",
     "keyof X", "X[keyof X]", "X['id']", "X extends true ? string : number", "X extends { id: infer Y } ? Y : never",
     "{ [K in keyof X]: string }", "Partial<X>", "Record<S, string>", "Pick<X, 'id'>", "Awaited<X>", "Extract<S, string>",
-    "S", "`due-${S}`", "Uppercase<S>", "S extends string ? S : never",
+    // The parameter in the part of a long type that is left out when it is shortened, and one beside another of the same name that the type declares itself.
+    `{ ${Array.from({ length: 60 }, (_, i) => `member${i}: "a text of some length ${i}"`).join("; ")}; of: X; next: string; last: string }`, "{ at<X>(row: X): X; of: X }",
+    "Ref<X>[]", "S", "`due-${S}`", "Uppercase<S>", "S extends string ? S : never",
   ];
-  const parts = "type Id<A> = A | string; ";
+  const parts = "type Id<A> = A | string; interface Ref<A> { id: string } ";
   const made = (field) => inFiles(forms.flatMap((form) => ["title", "dueDate"].map((name) => {
     const other = name === "title" ? "dueDate" : "title";
     return `${parts}export interface T<X extends { id: string }, S extends string> { ${name}: ${field(form)}; ${other}: string; more: [X, S] }`;
@@ -1293,6 +1299,8 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     ["type Box<X> = { [K in 'row']: X } & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = { [K in 'more']: X } & { row: Both }; export type T = Box<{ of: string }>['row'];"],
     ["type Box<X> = { [K in 'more' as `${K}s`]: X } & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = { [K in 'more']: X } & { row: Both }; export type T = Box<{ of: string }>['row'];"],
     ["type Box<X, S extends string> = Record<S, X> & { row: Both }; export type T = Box<string, 'more'>['row'];", "type Box<X, S extends string> = Record<'more', X | S> & { row: Both }; export type T = Box<string, 'more'>['row'];"],
+    ["type Fn<X> = (row: X) => Both; export type T = ReturnType<Fn<string>>;", "type Fn<X> = (row: string) => Both & { more: X }; export type T = ReturnType<Fn<string>>;"],
+    ["type Fn<X> = () => X; export type T = ReturnType<Fn<Both>>;", "type Fn<X> = () => Both & { more: X }; export type T = ReturnType<Fn<Both>>;"],
     ["export type T<X> = X extends true ? Both : never;", "export type T<X> = true extends true ? Both : never;"],
     ["type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Both }>;", "type Of<X> = { of: Both } extends { of: object } ? Both : never; export type T = Of<{ of: Both }>;"],
     ["type Held = { of: Both }; export type T = Held extends { of: infer X } ? X : never;", "type Held = { of: Both }; export type T = Held extends { of: object } ? Held['of'] : never;"],

@@ -196,15 +196,18 @@ Each row is one test with the same number.
 - A type that is itself made of a type parameter is not read, also when another type gives it later: `X & { ... }`,
   `type Id<X> = X`, a mapped type over it (`{ [K in X]: ... }`, `Readonly<X>`), a member that is given by it
   (`Box<Task>["data"]`) or taken out of it (`X["row"]`), `infer`, a call signature with it
-  (`{ title: string; dueDate: string; (x: X): void }`), and a condition that names it
+  (`{ title: string; dueDate: string; (x: X): void }`), the result of a function type that takes it or gives back just it
+  (`type Fn<X> = (row: X) => Task`, `ReturnType<Fn<string>>`), and a condition that names it
   (`X extends true ? { title: string; dueDate: string } : { error: string }`).
 - A title or a planning field whose own type depends on a type parameter does not count, also when it holds a value
-  whatever is given (`assignees: X[]`). The type parameters of a function around the type count the same way; inside the parts of the field
+  whatever is given (`assignees: X[]`), or when the parameter is only given to a type that makes nothing of it
+  (`assignees: Ref<X>[]`). The type parameters of a function around the type count the same way; inside the parts of the field
   (`dueDate: Due[]`) a name that such a function declares is taken as it stands.
 - TypeScript's own types (`Partial`, `Pick`, `Promise`, a list) are read with what they are given. Of a `Record` only the
   keys count; what it holds stands in its members. When a member is taken out by its written name, a `Record` or a mapped
   type that has known keys and not this one says nothing about it (`(Record<"meta", X> & { row: Task })["row"]` is read). One
-  that holds the key, has any text as key, or renames its keys counts with all it is written with.
+  that holds the key, has any text or number as key, or renames its keys counts with all it is written with. A key that is a
+  number without quotes or a member of an enum (`Box[2]`, `Box[Kind.Row]`) is taken as a computed one.
 - Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
   clear, the type is not read. What a member holds (`{ icon: React.ReactNode; page: Page<string> }`) is no such part.
   When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member counts and
