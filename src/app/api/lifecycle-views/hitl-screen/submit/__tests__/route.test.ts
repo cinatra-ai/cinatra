@@ -152,6 +152,12 @@ describe("the hand-off, and the binding it carries", () => {
     expect(submitAgentHitlScreenForActor.mock.calls[0]![0].answeredFields).toBeUndefined();
   });
 
+  it("hands on the fields that were named beside the values", async () => {
+    const named = { values: { userResponse: "42" }, answeredFields: { address: "42" } };
+    await POST(request({ runId: RUN_ID, reviewTaskId: "task-2930", ...named }));
+    expect(submitAgentHitlScreenForActor).toHaveBeenCalledWith(expect.objectContaining(named));
+  });
+
   it("hands the run, the gate and the RESOLVED ACTOR to the shared submit core", async () => {
     const res = await POST(
       request({

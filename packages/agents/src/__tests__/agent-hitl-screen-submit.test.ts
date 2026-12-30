@@ -82,6 +82,11 @@ describe("the answer reaches the shipped core, as this actor", () => {
     expect(args[7]).toEqual({ readListAgain: true });
   });
 
+  it("hands on the fields that were named beside the values", async () => {
+    await call({ values: { userResponse: "42" }, answeredFields: { address: "42" } });
+    expect(approveReviewTaskInternal.mock.calls[0][7]).toEqual({ answeredFields: { address: "42" } });
+  });
+
   it("hands the gate, the values and the VERIFIED ACTOR to approveReviewTaskInternal", async () => {
     const outcome = await call({ values: { approved: true }, fieldName: undefined });
     expect(outcome).toEqual({ ok: true });
