@@ -12,6 +12,7 @@ import { eq, and, inArray, asc, or } from "drizzle-orm";
 import { pgSchema } from "drizzle-orm/pg-core";
 import { text, timestamp, jsonb, boolean, integer } from "drizzle-orm/pg-core";
 
+import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type {
   DependencyEdgeType,
   DependencyRequirement,
@@ -69,6 +70,9 @@ export const installedExtensionTable = canonicalSchema.table("installed_extensio
   // declares none and for rows written before the column. Schema DDL lives in
   // src/lib/extension-grant-schema.ts + migrations/core/core__0145.
   connectorConnectionDeclaration: jsonb("connector_connection_declaration"),
+  // What an agent package declares about the assistant it is (cinatra#1927);
+  // written only by `_internalUpdateAssistantDeclaration` below.
+  assistantDeclaration: jsonb("assistant_declaration"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -679,6 +683,33 @@ export async function _internalUpdateInstalledExtensionSource(
     if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
     return hydrateSingleRow(tx, result[0]);
   });
+}
+
+/**
+ * Write what an agent package declares about its assistant, as the last step of its
+ * install. The row must be live and hold the files with `activeDigest` in the statement
+ * that writes it; otherwise nothing is written and the write is refused.
+ */
+export async function _internalUpdateAssistantDeclaration(
+  id: string,
+  activeDigest: string,
+  assistantDeclaration: ResolvedAssistantDeclaration | null,
+): Promise<void> {
+  const db = await getDb();
+  const written = await db
+    .update(installedExtensionTable)
+    .set({ assistantDeclaration, updatedAt: new Date() })
+    .where(
+      and(
+        eq(installedExtensionTable.id, id),
+        inArray(installedExtensionTable.status, ["active", "locked"]),
+        sql`${installedExtensionTable.source}->>'activeDigest' = ${activeDigest}`,
+      ),
+    )
+    .returning({ id: installedExtensionTable.id });
+  if (written.length === 0) {
+    throw new Error(`installed_extension ${id} is not live with the files just installed`);
+  }
 }
 
 export async function _internalUpdateInstalledExtensionMetadata(
