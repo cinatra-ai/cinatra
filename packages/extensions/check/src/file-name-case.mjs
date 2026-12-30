@@ -23,7 +23,9 @@
 //     from code file to code file, a file with a finding included (what it imports is
 //     looked up from the name it should have): `import` and re-export that are not type-only, and
 //     `import()` with a plain string, by a relative path, read as an address; where the
-//     caller hands over `readText` and no file has a name that is tried for it.
+//     caller hands over `readText` and no file has a name that is tried for it. An
+//     import that names the built file of a source in other capitals (`./x.JS` for
+//     x.ts, built as x.js) is reported at the file that imports it.
 //
 // The folders, each from the package root, reported once for each spelling:
 //   - cinatra/, src/ and skills/ (an agent, or a package that holds
@@ -127,20 +129,28 @@ function misnamedEntries(pkg, present, sameFold) {
   });
 }
 
-/** The paths that the imports below the server entry name in a package with the files `present` only when capitals are ignored. */
+/**
+ * What the imports below the server entry name in a package with the files `present` only when capitals are ignored:
+ * the `paths`, and the `endings` of built files that no source is built into.
+ */
 function misnamedImports(pkg, present, sameFold, readText) {
   const entry = pkg?.cinatra ? declaredServerEntry(pkg)?.rel : null;
-  if (!entry) return [];
+  const found = { paths: [], endings: [] };
+  if (!entry) return found;
   const anyCapitals = { has: (rel) => sameFold.has(lower(rel)) };
   // The name that a path leads to: the exact one, or the one that is there in other capitals.
   const nameAt = (path) => importedFile(present, path) ?? importedFile(anyCapitals, path, { anyCapitals: true });
   const filesUnder = (as) => (present.has(as) ? [as] : (sameFold.get(lower(as)) ?? [])).map((rel) => ({ rel, as }));
   const filesAt = (path) => [nameAt(path)].filter((name) => name !== null).flatMap(filesUnder);
   // The entry is a name already, so no ending is tried for it. An import that leads to the same path is looked up as every other.
-  return [...serverEntryImports(filesUnder(entry), filesAt, readText)].flatMap(({ rel, spec, path }) => {
+  for (const { rel, spec, path } of serverEntryImports(filesUnder(entry), filesAt, readText)) {
     const expected = nameAt(path);
-    return expected === null || present.has(expected) ? [] : [[expected, `the module ${JSON.stringify(spec)} that ${rel} imports`]];
-  });
+    if (expected === null || importedFile(present, path) !== null) continue;
+    if (!present.has(expected)) found.paths.push([expected, `the module ${JSON.stringify(spec)} that ${rel} imports`]);
+    // The file was found by the ending in small letters: its built name is not the imported one either.
+    if (importedFile(anyCapitals, path) !== expected) found.endings.push({ rel, spec, expected, path });
+  }
+  return found;
 }
 
 /** The folders a rule reads files by in a package with the files `present`: name, what it is, and which files count. */
@@ -189,7 +199,17 @@ export function fileNameCaseFindings(pkg, files, { published = files, readme = f
   // The files of both lists come first: a file with a finding of its own counts for its folder in neither.
   const judged = new Set();
   for (const { present, sameFold, longest, isPublished } of lists) {
-    const expectedPaths = [...expectedFiles(pkg, present, { isPublished, readme, license }), ...misnamedEntries(pkg, present, sameFold), ...(readText ? misnamedImports(pkg, present, sameFold, readText) : [])];
+    const imports = readText ? misnamedImports(pkg, present, sameFold, readText) : { paths: [], endings: [] };
+    for (const { rel, spec, expected, path } of imports.endings) {
+      const item = path.replace(/[^.]+$/, lower);
+      found.set(JSON.stringify([rel, item]), {
+        rule: FILE_NAME_RULES.fileNameCase,
+        file: rel,
+        detail: `the module ${JSON.stringify(spec)} that "${rel}" imports leads to "${expected}" only where capitals are ignored. Write its ending in small letters ("${item}"); another system does not find the built file.`,
+        item,
+      });
+    }
+    const expectedPaths = [...expectedFiles(pkg, present, { isPublished, readme, license }), ...misnamedEntries(pkg, present, sameFold), ...imports.paths];
     for (const [expected, what] of expectedPaths) {
       if (present.has(expected) || expected.length > longest) continue;
       for (const spelled of [...(sameFold.get(lower(expected)) ?? [])].sort()) {

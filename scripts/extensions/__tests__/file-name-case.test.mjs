@@ -258,7 +258,7 @@ describe("the file that an import below the server entry names", () => {
 
   const without = (files, name) => Object.fromEntries(Object.entries(files).filter(([one]) => one !== name));
 
-  // [form, text of the server entry, the name as spelled, the exact name]
+  // [form, text of the server entry, the name as spelled, the exact name, the name the import should have where its ending is wrong too]
   it.each([
     ["an import without an ending", 'import "./lib/helper";', "src/lib/Helper.ts", "src/lib/helper.ts"],
     ["an import, the folder in other capitals", 'import { a } from "./lib/helper";', "src/Lib/helper.ts", "src/lib/helper.ts"],
@@ -274,23 +274,39 @@ describe("the file that an import below the server entry names", () => {
     ["an import() call, the name with a type", 'export const a = () => import("./helper" as const);', "src/Helper.ts", "src/helper.ts"],
     ["an import() call, the name with another type", 'export const a = () => import(("./helper" satisfies string));', "src/Helper.ts", "src/helper.ts"],
     ["an import() call, the name with a mark", 'export const a = () => import("./helper"!);', "src/Helper.ts", "src/helper.ts"],
-    ["an import of the built name, its ending in capitals", 'import "./helper.JS";', "src/Helper.ts", "src/helper.ts"],
-    ["an import of the built name of a view, its ending in capitals", 'import "./helper.JS";', "src/Helper.tsx", "src/helper.tsx"],
-    ["an import of the built name with .Mjs", 'import "./helper.Mjs";', "src/Helper.mts", "src/helper.mts"],
-    ["an import of the built name with .CJS", 'import "./helper.CJS";', "src/Helper.cts", "src/helper.cts"],
-    ["an import of the built name with .JSX", 'import "./helper.JSX";', "src/Helper.tsx", "src/helper.tsx"],
+    ["an import of the built name, its ending in capitals", 'import "./helper.JS";', "src/Helper.ts", "src/helper.ts", "src/helper.js"],
+    ["an import of the built name of a view, its ending in capitals", 'import "./helper.JS";', "src/Helper.tsx", "src/helper.tsx", "src/helper.js"],
+    ["an import of the built name with .Mjs", 'import "./helper.Mjs";', "src/Helper.mts", "src/helper.mts", "src/helper.mjs"],
+    ["an import of the built name with .CJS", 'import "./helper.CJS";', "src/Helper.cts", "src/helper.cts", "src/helper.cjs"],
+    ["an import of the built name with .JSX", 'import "./helper.JSX";', "src/Helper.tsx", "src/helper.tsx", "src/helper.jsx"],
     ["an import of a file whose own ending is in capitals", 'import "./helper.JS";', "src/helper.js", "src/helper.JS"],
     ["an import of the built name of a source with an ending in capitals", 'import "./helper.js";', "src/helper.TS", "src/helper.ts"],
     ["an import without an ending of a file with one in capitals", 'import "./helper";', "src/helper.MJS", "src/helper.mjs"],
     ["an import of a folder whose index file has an ending in capitals", 'import "./lib";', "src/lib/index.TSX", "src/lib/index.tsx"],
     ["an import of a folder with an index file in JSX", 'import "./lib";', "src/lib/Index.tsx", "src/lib/index.tsx"],
-  ])("is reported for %s", (_, entry, spelled, exact) => {
+  ])("is reported for %s", (_, entry, spelled, exact, built) => {
+    const ending = built ? [["src/register.ts", built]] : [];
     // The file that is found imports another one, whose name is wrong too: it is read, with a finding of its own or without.
     const files = (...names) => loading(entry, Object.fromEntries(names.flatMap((name) => [[name, 'export const child = () => import("./child");\n'], [join(dirname(name), "Child.ts"), code]])));
     const child = (name) => [join(dirname(name), "Child.ts"), join(dirname(exact), "child.ts")];
-    expect(named(inList(files(spelled)))).toEqual([[spelled, exact], child(spelled)]);
-    expect(named(inList(files(exact)))).toEqual([child(exact)]);
-    expect(named(inList(files(exact, spelled)))).toEqual([...new Set([exact, spelled].map(dirname))].map((folder) => child(join(folder, "x"))).sort());
+    expect(named(inList(files(spelled)))).toEqual([...ending, [spelled, exact], child(spelled)]);
+    expect(named(inList(files(exact)))).toEqual([...ending, child(exact)]);
+    expect(named(inList(files(exact, spelled)))).toEqual([...ending, ...[...new Set([exact, spelled].map(dirname))].map((folder) => child(join(folder, "x"))).sort()]);
+  });
+
+  it("an ending in capitals is reported at each file that imports so, and only where a source is built into the name", () => {
+    const findings = (files) => inList(files).filter((f) => f.rule === "manifest.file-name-case");
+    const two = loading('import "./helper.JS?v=1";\nimport "./other";', { "src/helper.ts": code, "src/other.ts": 'export const a = () => import("./helper.Js");\n' });
+    const finding = (file, spec) => ({
+      rule: "manifest.file-name-case", file, item: "src/helper.js",
+      detail: `the module "${spec}" that "${file}" imports leads to "src/helper.ts" only where capitals are ignored. Write its ending in small letters ("src/helper.js"); another system does not find the built file.`,
+    });
+    expect(findings(two)).toMatchObject([finding("src/register.ts", "./helper.JS?v=1"), finding("src/other.ts", "./helper.Js")]);
+    for (const file of ["src/helper.JS", "src/helper.JS.ts", "src/helper.JS/index.ts"]) {
+      expect(findings(loading('import "./helper.JS";', { [file]: code })), file).toEqual([]);
+      expect(findings(loading('import "./helper.JS";', { [file]: code, "src/helper.ts": code })), file).toEqual([]);
+    }
+    expect(findings(loading('import "./helper.js";', { "src/helper.ts": code }))).toEqual([]);
   });
 
   const FORMS = { import: (spec) => `import "${spec}";`, "import()": (spec) => `export const a = () => import("${spec}");` };
