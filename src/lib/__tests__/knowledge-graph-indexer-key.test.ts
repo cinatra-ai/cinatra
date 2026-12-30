@@ -6,6 +6,7 @@ import {
   clearActivatedLlmProviderDeclarationForPackage,
   recordActivatedLlmProviderDeclaration,
 } from "@cinatra-ai/agents/llm-provider-policy";
+import { listNangoConnectionsByConnector, type NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
 import { LLM_PROVIDER_SURFACE_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +15,7 @@ import { getLlmProviderSurfacePackageName } from "@/lib/llm-provider-surfaces";
 
 const state = vi.hoisted(() => ({
   metadata: new Map<string, string>(),
+  registrations: [] as NangoConnectionIdentity[],
   /** The stored list of saved connections, by connection key. */
   stored: undefined as unknown,
   install: (() => [["first"]]) as () => unknown,
@@ -28,6 +30,12 @@ vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", async (importOrigina
   ...(await importOriginal<object>()),
   buildKnownDefaultCapableProviders: () => state.capable,
   buildKnownWizardEligibleProviders: () => state.eligible,
+}));
+vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
+  listNangoConnectionsByConnector: async (_organizationId: string | null, connectorKey: string) =>
+    state.registrations.filter((row) => row.connectorKey === connectorKey && row.deletedAt === null),
+  readNangoConnectionByNaturalKey: async (connectorKey: string, connectionId: string) =>
+    state.registrations.find((row) => row.connectorKey === connectorKey && row.connectionId === connectionId && row.deletedAt === null) ?? null,
 }));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({
   readInstalledConnector: async () => state.install(),
@@ -112,6 +120,7 @@ afterEach(() => {
   for (const name of declaring) clearActivatedLlmProviderDeclarationForPackage(name);
   declaring.clear();
   state.metadata.clear();
+  state.registrations.length = 0;
   Object.assign(state, { stored: undefined, install: () => [["first"]], declared: (keys: unknown) => keys, readMetadata: undefined, readRecords: undefined, capable: ["first", "second"], eligible: ["first", "second"] });
   vi.restoreAllMocks();
   expect(written).toEqual([]);
@@ -231,10 +240,35 @@ describe("a connector without a key", () => {
   });
   const absent = { state: "absent", provider: "first" };
 
-  it("is absent without a saved record, a left registration included", async () => {
+  it("is absent without a saved record or registration", async () => {
     expect(await readIndexerKey()).toEqual(absent);
     state.stored = { first: [] };
     expect(await readIndexerKey()).toEqual(absent);
+  });
+
+  describe("with a live registration", () => {
+    beforeEach(async () => {
+      state.registrations.push({
+        id: "registration", organizationId: null, connectorPackageId: "first package",
+        connectorKey: "first", connectionId: "one", ownerUserId: "owner",
+        createdAt: new Date(), deletedAt: null,
+      });
+      expect(await listNangoConnectionsByConnector(null, "first")).toMatchObject([{ connectionId: "one" }]);
+    });
+
+    it("is absent when saved records are missing", async () => {
+      expect(await readIndexerKey()).toEqual(absent);
+    });
+
+    it("is absent when the saved list is empty", async () => {
+      state.stored = { first: [] };
+      expect(await readIndexerKey()).toEqual(absent);
+    });
+
+    it("fails with a matching saved record", async () => {
+      state.stored = { first: [{ connectionId: "one" }] };
+      await fails();
+    });
   });
 
   it("fails with a saved record, under every declared key", async () => {
