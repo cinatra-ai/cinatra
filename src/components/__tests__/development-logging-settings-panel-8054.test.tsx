@@ -17,14 +17,14 @@ const ticked = () => screen.getAllByRole("checkbox").map((box) => box.getAttribu
 afterEach(cleanup);
 
 describe("the logging panel (#8054)", () => {
-  it("shows the settings it is given after a reset of the form, also in boxes that were changed before", () => {
-    const { container, rerender } = render(panel([row("first", false), row("second", false)]));
+  it("shows the settings it is given after a reset of the form, in boxes that were changed before", () => {
+    const { container, rerender } = render(panel([row("a", false), row("b", false), row("c", true), row("d", true)]));
     for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
-    expect(ticked()).toEqual([true, true]);
+    expect(ticked()).toEqual([true, true, false, false]);
 
     container.querySelector("form")!.reset();
-    rerender(panel([row("first", true), row("second", false)]));
+    rerender(panel([row("a", true), row("b", false), row("c", true), row("d", false)]));
 
-    expect(ticked()).toEqual([true, false]);
+    expect(ticked()).toEqual([true, false, true, false]);
   });
 });
