@@ -746,7 +746,7 @@ describe("the forms in which a flow is written", () => {
   const swarm = (first_agent, ...relationships) => ({ component_type: "Swarm", id: "group", first_agent, relationships });
   const FURTHER = {
     "a parallel node with a list flows": [(held) => ({ component_type: "ExtendedParallelFlowNode", flows: [two("look", "check", calls), held] }), "hold[flows][1]", false],
-    "a node that holds an extended flow": [(held) => ({ component_type: "FlowNode", subflow: { ...held, component_type: "ExtendedFlow" } }), "hold", false],
+    "a node that holds an extended flow": [(held) => ({ component_type: "FlowNode", subflow: held }), "hold", false, "ExtendedFlow"],
     "an extended map node": [(held) => ({ component_type: "ExtendedMapNode", flow: held }), "hold", true],
     "an extended parallel map node": [(held) => ({ component_type: "ExtendedParallelMapNode", flow: held }), "hold", true],
     "a retry node": [(held) => ({ component_type: "PluginRetryNode", flow: held }), "hold", true],
@@ -767,8 +767,9 @@ describe("the forms in which a flow is written", () => {
     "the last agent of a swarm": [(held) => runs(swarm(agent("a"), [agent("a"), agent("b")], [agent("b"), agent("c", { flows: [held] })])), "hold[agent][relationships][3][flows][0]", true],
   };
 
-  it.each(Object.entries(FURTHER))("reads the flow of %s", (_name, [holder, at, again]) => {
-    for (const [held, more] of [[two("look", "check", reviews), {}], [ref("shared"), { shared: two("look", "check", reviews) }]]) {
+  it.each(Object.entries(FURTHER))("reads the flow of %s", (_name, [holder, at, again, component_type = "Flow"]) => {
+    const flow = { ...two("look", "check", reviews), component_type };
+    for (const [held, more] of [[flow, {}], [ref("shared"), { shared: flow }]]) {
       const r = check({ doc: inPlace(holder(held), more) });
       refused(r);
       const [first, second] = [`${at}/look(text)`, `${at}/check(facts)`];
@@ -778,8 +779,8 @@ describe("the forms in which a flow is written", () => {
     expect(fine.ok, text(fine)).toBe(true);
   });
 
-  it.each(Object.entries(FURTHER))("one review in the flow of %s is refused when the flow can run again", (_name, [holder, at, again]) => {
-    const r = check({ doc: inPlace(holder(two("look", "check", { ...calls, check: reviews.check }))) });
+  it.each(Object.entries(FURTHER))("one review in the flow of %s is refused when the flow can run again", (_name, [holder, at, again, component_type = "Flow"]) => {
+    const r = check({ doc: inPlace(holder({ ...two("look", "check", { ...calls, check: reviews.check }), component_type })) });
     expect(refusals(r)).toEqual(again ? [returned(`${at}/check(facts)`)] : []);
     expect(r.ok, text(r)).toBe(!again);
   });
@@ -797,6 +798,7 @@ describe("the forms in which a flow is written", () => {
     "under a tool of a node": { component_type: "ToolNode", tool: { ...tool, flow: held, subflow: held } },
     "under a tool of an agent": runs(agent("a", { tools: [{ ...tool, flow: held }] })),
     "in the list flows of a plain agent": runs({ component_type: "Agent", id: "a", flows: [held] }),
+    "in other places of an extended parallel node": { component_type: "ExtendedParallelFlowNode", subflow: held, flow: held, subflows: [held], flows: [two("look", "check", calls)] },
     "in the list flows of a plain parallel node": { component_type: "ParallelFlowNode", subflows: [two("look", "check", calls)], flows: [held] },
   }))("passes a flow that no run reaches: %s", (_name, node) => {
     const r = check({ doc: inPlace(node) });

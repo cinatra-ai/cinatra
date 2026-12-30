@@ -306,13 +306,15 @@ export function readSteps(doc) {
       const repeated = again || later.has(id);
       const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${name}` }));
       if (repeated && steps.length) returns.add(steps[0].step);
-      const places = [
-        [node.subflow, name],
-        [node.flow, node.subflow === undefined ? name : `${name}[flow]`],
-        ...listOf(node.subflows).map((f, i) => [f, `${name}[${i}]`]),
-        ...(node.component_type === "ExtendedParallelFlowNode" ? listOf(node.flows).map((f, i) => [f, `${name}[flows][${i}]`]) : []),
-        ...flowsOfAgents(found, name, new Set()),
-      ];
+      // An extended parallel node runs its `flows` and nothing else; the runtime drops its other keys.
+      const places = node.component_type === "ExtendedParallelFlowNode"
+        ? listOf(node.flows).map((f, i) => [f, `${name}[flows][${i}]`])
+        : [
+            [node.subflow, name],
+            [node.flow, node.subflow === undefined ? name : `${name}[flow]`],
+            ...listOf(node.subflows).map((f, i) => [f, `${name}[${i}]`]),
+            ...flowsOfAgents(found, name, new Set()),
+          ];
       for (const [place, held, around = found.names, calledAgain = REPEATING_KINDS.has(node.component_type)] of places) {
         const inner = componentAt(place, around);
         // A flow that holds itself ends here; the runtime refuses it.

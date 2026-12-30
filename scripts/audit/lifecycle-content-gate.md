@@ -82,8 +82,8 @@ as one that deletes a page, is recorded with that reason.
 ### Forms of a flow
 
 Read are these places: the entries of the list `nodes`; the flow that a node holds as its
-`subflow`, its `flow` or an entry of its list `subflows`, and an entry of the list `flows`
-of an `ExtendedParallelFlowNode`, when it is of the type `Flow` or `ExtendedFlow`;
+`subflow`, its `flow` or an entry of its list `subflows`, when it is of the type `Flow` or
+`ExtendedFlow`; of an `ExtendedParallelFlowNode` the entries of its list `flows` instead;
 the entries of the list `control_flow_connections`, and both ends of each.
 
 Read too are the flows of an agent that a node runs: the entries of the list `flows` of an
@@ -144,7 +144,8 @@ Not read, because the runtime refuses the file:
 
 Not read, because the runtime drops it and no run reaches it: a flow under a key that its
 holder does not have, such as the `flow` or `subflow` of a tool, the `flows` of a plain
-`Agent` or of a `ParallelFlowNode`. No tool of the runtime holds a flow.
+`Agent` or of a `ParallelFlowNode`, and the `subflows` of an `ExtendedParallelFlowNode`.
+No tool of the runtime holds a flow.
 
 A name that stands in no list around the place, and more than once in the rest of the
 file, is not read either. The runtime refuses it when it loads two of them. When it loads
