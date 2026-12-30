@@ -56,8 +56,24 @@ describe("marketplace-detail-modal source contract (cinatra#948)", () => {
     expect(hero).toContain("items-center");
     expect(SOURCE).not.toMatch(/marketplace-modal-hero" className="flex items-start/);
     // …while the price stays pinned to the TOP of the centred header (self-start).
-    const price = SOURCE.match(/\{detail\.cost && \([\s\S]{0,200}?\)\}/)?.[0];
+    const price = SOURCE.match(/\{detail\.cost && \([\s\S]{0,300}?\)\}/)?.[0];
     expect(price).toContain("self-start");
+  });
+
+  it("draws the price line at 16px and weight 500, and the retro pack keeps 14px bold", () => {
+    const price = SOURCE.match(/\{detail\.cost && \([\s\S]{0,300}?\)\}/)?.[0];
+    expect(price).toContain('data-slot="marketplace-modal-price"');
+    expect(price).toMatch(/className="shrink-0 self-start pt-1 text-base font-medium text-foreground"/);
+    const retro = readFileSync(
+      path.resolve(__dirname, "../../../../design/src/retro.css"),
+      "utf8",
+    );
+    const rule = retro.match(
+      /\[data-theme="retro"\] \[data-slot="marketplace-modal-price"\] \{([^}]*)\}/,
+    )?.[1];
+    expect(rule).toContain("font-size: var(--text-sm);");
+    expect(rule).toContain("line-height: var(--text-sm--line-height);");
+    expect(rule).toContain("font-weight: var(--font-weight-bold);");
   });
 });
 
