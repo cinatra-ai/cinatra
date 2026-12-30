@@ -1307,7 +1307,7 @@ function scriptKindOf(ts, rel) {
 }
 
 /** `text` parsed as the code file `rel`; a file that does not parse is a ScannerError naming `label`. */
-function parseCodeFile(ts, rel, text, label) {
+export function parseCodeFile(ts, rel, text, label) {
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
   const diag = sf.parseDiagnostics ?? [];
   if (diag.length) {

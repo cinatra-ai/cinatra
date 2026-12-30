@@ -85,12 +85,66 @@ it.each([
   ["a path beside exports of another name", at({ ".": "./src/a.ts" }, "src/register"), "src/register.ts"],
   ["the index file of a folder", at(undefined, "./src/start"), "src/start/index.mjs"],
   ["a file that is not there", at({ "./register": "./src/none.ts" }), null],
+  ["import before default, whatever stands first", at({ "./register": { default: "./src/a.ts", import: "./src/register.ts" } }), "src/register.ts"],
+  ["default before require", at({ "./register": { require: "./src/a.ts", default: "./src/register.ts" } }), "src/register.ts"],
+  ["no code file", at({ "./register": "./src/register.md" }), null],
   ["no start file", { ...pkg, cinatra: {} }, null],
   ["a package without a block", { name: "@cinatra-ai/plum" }, null],
 ])("the start file is found: %s", async (_, manifest, file) => {
   const { contextPortFindings } = await moved();
-  const files = { "src/register.ts": "ctx.seed;", "src/start/index.mjs": "ctx.seed;", "src/a.ts": "ctx.other;", "src/a.d.ts": "ctx.other;" };
+  const files = { "src/register.ts": "ctx.seed;", "src/start/index.mjs": "ctx.seed;", "src/a.ts": "ctx.other;", "src/a.d.ts": "ctx.other;", "src/register.md": "# ctx.other" };
   expect(contextPortFindings(tree(files), manifest, reader(files), RULES)).toEqual(file ? [portFinding(file, "seed")] : []);
+});
+
+it.each([
+  "ctx?.seed;", "ctx!.seed;", "(ctx as Host).seed;", "(ctx satisfies Host)?.seed();", "this.ctx.seed;", "this.ctx?.seed;", "type Seed = typeof ctx.seed;", "const a = `${ctx.seed}`;",
+])("a port is read in each way to write a member: %s", async (code) => {
+  const { contextPortFindings } = await moved();
+  const files = { "src/register.ts": code };
+  expect(contextPortFindings(tree(files), pkg, reader(files), RULES)).toEqual([portFinding("src/register.ts", "seed")]);
+});
+
+it.each([
+  "import '@/a';", "import type { A } from '@/a';", "import a, { b as $c } from '@/a';", "import a from '@/a' with { type: 'json' };", "export * as a from '@/a';", "import a = require('@/a');",
+  "module.require('@/a');", "await import(`@/a`);", "type A = import('@/a').A;",
+])("an import is read in each way to write it: %s", async (code) => {
+  const { importFindings } = await moved();
+  expect(importFindings(pkg, ["src/a.ts"], reader({ "src/a.ts": code }), RULES).map((f) => f.rule)).toEqual(["imports.core-internal"]);
+});
+
+it.each([
+  "import 'node:fs';", "import 'fs/promises';", "import type { Stats } from 'fs';", "import fs = require('fs');", "export { readFile } from 'node:fs/promises';", "_require('fs');", "await import(`node:fs`);",
+])("the file system is read in each way to import it: %s", async (code) => {
+  const { fsAndEnvFindings } = await moved();
+  const found = fsAndEnvFindings(pkg, ["src/a.ts"], reader({ "src/a.ts": code }), { fs: new Set(), env: new Set() });
+  expect(found.map((f) => f.rule)).toEqual(["fs-ban.direct-filesystem-access"]);
+});
+
+it.each([
+  "process?.env.A;", "process!.env.A;", "globalThis.process.env.A;", "globalThis.process?.env;", "const a = `${process.env.A}`;", "type Env = typeof process.env;", "const { A } = process.env;",
+  "var process = require('node:process'); process.env.A;",
+])("process.env is read in each way to write it: %s", async (code) => {
+  const { fsAndEnvFindings } = await moved();
+  const found = fsAndEnvFindings(pkg, ["src/a.ts"], reader({ "src/a.ts": code }), { fs: new Set(), env: new Set() });
+  expect(found.map((f) => f.rule)).toEqual(["env-ban.direct-process-env-access"]);
+});
+
+it.each([
+  ["a text in quotes", (code) => `export const a = ${JSON.stringify(code)};`],
+  ["a template", (code) => `export const a = \`${code}\`;`],
+  ["a comment", (code) => `/* ${code} */ export const a = 1; // ${code}`],
+  ["a text between tags", (code) => `export const A = () => <p>${code.replace(/[{}]/g, "")}</p>;`],
+])("code that is only shown is no finding of any rule: %s", async (_, shown) => {
+  const { contextPortFindings, fsAndEnvFindings, importFindings } = await moved();
+  const file = "src/register.tsx";
+  for (const code of ["ctx.seed", "import '@/a';", "import a from '@cinatra-ai/pear';", "import a from 'react/dist/a';", "import 'node:fs';", "process.env.A", "export { a } from './boot';"]) {
+    const files = { [file]: shown(code), "src/boot.ts": "ctx.seed;" };
+    const read = reader(files);
+    expect([
+      ...importFindings(pkg, [file], read, RULES), ...fsAndEnvFindings(pkg, [file], read, { fs: new Set(), env: new Set() }),
+      ...contextPortFindings(tree(files), at({ "./register": `./${file}` }), read, RULES),
+    ], code).toEqual([]);
+  }
 });
 
 it("the file system and process.env are a finding each, but for the files the caller names", async () => {
@@ -108,7 +162,7 @@ it("the file system and process.env are a finding each, but for the files the ca
   ]);
 });
 
-it("the gate hands its two lists of files on, each for its own rule, and takes comments out first", () => {
+it("the gate hands its two lists of files on, each for its own rule; a file that does not parse is an error of the check", () => {
   const dir = mkdtempSync(join(tmpdir(), "moved-source-rules-"));
   const run = (name, files) => {
     const manifest = { name, version: "0.0.1", files: ["src"], exports: { "./register": "./src/register.ts" }, cinatra: { kind: "connector", serverEntry: "./register" } };
@@ -116,7 +170,8 @@ it("the gate hands its two lists of files on, each for its own rule, and takes c
       mkdirSync(dirname(join(dir, rel)), { recursive: true });
       writeFileSync(join(dir, rel), text);
     }
-    const { blocking } = runConformanceGate({ packageDir: dir, sdkRoot: repoRoot, baseline: {} });
+    const { blocking, message } = runConformanceGate({ packageDir: dir, sdkRoot: repoRoot, baseline: {} });
+    if (message) return message;
     return blocking.filter((f) => /^(?:imports\.(?!host)|ctx-ports|fs-ban|env-ban)/.test(f.rule)).map((f) => `${f.rule} ${f.file}`).sort();
   };
   const both = 'import { readFileSync } from "node:fs";\nexport const a = process.env.A;\n';
@@ -127,6 +182,10 @@ it("the gate hands its two lists of files on, each for its own rule, and takes c
     expect(run("@cinatra-ai/nango-connector", { "src/nango.ts": both, "src/register.ts": 'import "@/a";\nexport const register = (ctx) => ctx.seed;\n' })).toEqual([
       "ctx-ports.undocumented-access src/register.ts", "fs-ban.direct-filesystem-access src/nango.ts", "imports.core-internal src/register.ts",
     ]);
+    // Each rule reads the broken file for itself: an import, a port, the environment.
+    for (const [rel, code] of [["src/nango.ts", 'import "@/a"; ('], ["src/register.ts", "ctx.seed; ("], ["src/nango.ts", "process.env.A; ("]]) {
+      expect(run("@cinatra-ai/plum", { "src/nango.ts": "", "src/register.ts": "", [rel]: code })).toContain(`${rel} does not parse`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
