@@ -242,13 +242,14 @@ const around = (step, edges = [...WAY, BACK]) => graph({ make: STEP, step, more:
 const FLOW_ITEM = "@example-org/plain-agent :: cinatra/oas.json";
 const returned = (step) => `+ ${FLOW_ITEM} :: ${step} (comes back to one review or publish step)`;
 const both = (first, second) => `+ ${FLOW_ITEM} :: ${first}, then ${second} (one run can pass both)`;
+const definedTwice = (name) => `+ ${FLOW_ITEM} :: ${name} (is defined twice; give each its own name)`;
 /** The lines of a run that name something refused. */
 const refusals = (r) => r.lines.filter((l) => l.startsWith("  ")).map((l) => l.trim());
 
 describe("a flow that comes back to a review or publish step", () => {
   const inner = graph({ review: REVIEW }, []);
   const plain = graph({ make: STEP }, []);
-  const holds = (component_type, key, held) => graph({ child: { component_type, [key]: held } }, []);
+  const holds = (component_type, key, held, name = "child") => graph({ [name]: { component_type, [key]: held } }, []);
   // The refused flow; the same flow without its way back, which is fine; the step.
   const REFUSED = {
     "a review step on a loop": [around(REVIEW), around(REVIEW, WAY), "step"],
@@ -262,9 +263,9 @@ describe("a flow that comes back to a review or publish step", () => {
       "step/review",
     ],
     "a review step two flows down from a MapNode": [
-      holds("MapNode", "subflow", holds("FlowNode", "subflow", inner)),
-      holds("FlowNode", "subflow", holds("FlowNode", "subflow", inner)),
-      "child/child/review",
+      holds("MapNode", "subflow", holds("FlowNode", "subflow", inner), "outer"),
+      holds("FlowNode", "subflow", holds("FlowNode", "subflow", inner), "outer"),
+      "outer/child/review",
     ],
     "a loop inside an embedded flow": [holds("FlowNode", "subflow", around(REVIEW)), holds("FlowNode", "subflow", around(REVIEW, WAY)), "child/step"],
     "a loop inside the flow of a catch node": [
@@ -302,17 +303,16 @@ describe("a flow that comes back to a review or publish step", () => {
     }
   });
 
-  it("reads a name in the flow that uses it, not in the flow around", () => {
+  it("refuses a name in the flow and in the flow around", () => {
+    // The runtime refuses the file, also when the two have equal contents; the check takes those for one.
     const nested = (near, far) => {
-      const doc = graph({ child: { component_type: "FlowNode", subflow: holds("FlowNode", "subflow", near) } }, []);
+      const doc = holds("FlowNode", "subflow", holds("FlowNode", "subflow", near), "outer");
       doc.$referenced_components.step = far.$referenced_components.step;
-      return doc;
+      return refusals(check({ doc }));
     };
-    const loop = check({ doc: nested(around(REVIEW), around(STEP)) });
-    refused(loop);
-    expect(refusals(loop)).toEqual([returned("child/child/step")]);
-    const r = check({ doc: nested(around(STEP), around(REVIEW)) });
-    expect(r.ok, text(r)).toBe(true);
+    expect(nested(around(REVIEW), around(STEP))).toEqual([definedTwice("step")]);
+    expect(nested(around(STEP), around(REVIEW))).toEqual([definedTwice("step")]);
+    expect(nested(around(REVIEW), around(REVIEW))).toEqual([returned("outer/child/step")]);
   });
 
   const ACCEPTED = {
@@ -411,7 +411,7 @@ describe("two review steps, or two publish steps, in one run", () => {
     "the second listed before the first": [graph({ b: REVIEW, a: REVIEW }, [["a", "b"]]), graph({ b: REVIEW, a: REVIEW }, []), [["a", "b"]]],
     "a review on the second way out of a node that holds one": [caught(REVIEW), caught(STEP), [["a/step", "b"]]],
     "two flows down on one side": [row({ a: child(row({ c: child(one) })), b: REVIEW }), row({ a: child(row({ c: child(one) })), b: PUBLISH }), [["a/c/step", "b"]]],
-    "both inside one held flow": [row({ a: child(row({ c: REVIEW, d: REVIEW })) }), row({ a: child(split(REVIEW, REVIEW)) }), [["a/c", "a/d"]]],
+    "both inside one held flow": [row({ a: child(row({ c: REVIEW, d: REVIEW })) }), row({ hold: child(split(REVIEW, REVIEW)) }), [["a/c", "a/d"]]],
     "one flow held by two nodes in a row": [oneFlowTwoNodes([{ component_type: "ControlFlowEdge", from_node: ref("a"), to_node: ref("b") }]), oneFlowTwoNodes([]), [["a/step", "b/step"]]],
     "one flow held two times by one node": [oneFlowOneNode([ref("held"), ref("held")]), oneFlowOneNode([ref("held")]), [["a[0]/step", "a[1]/step"]]],
     "a publish step that holds a flow with another one": [row({ a: { ...publishes, metadata: PUBLISH.metadata } }), row({ a: publishes }), [["a", "a/step"]]],
@@ -600,7 +600,8 @@ describe("a publish step shows the item it releases", () => {
   it("reads the root flow only: a mark inside a nested flow, which core's compile refuses, is not judged", () => {
     const doc = sends({ publishes: false });
     doc.nodes.push({ $component_ref: "inner" });
-    doc.$referenced_components.inner = { component_type: "FlowNode", id: "inner", subflow: sends({ publishes: true, publishRows: [TEXT] }) };
+    const held = JSON.parse(JSON.stringify(sends({ publishes: true, publishRows: [TEXT] })).replaceAll('"send"', '"held_send"'));
+    doc.$referenced_components.inner = { component_type: "FlowNode", id: "inner", subflow: held };
     const r = check({ doc });
     expect(r.ok, text(r)).toBe(true);
   });
@@ -1133,7 +1134,7 @@ describe("the forms in which a flow is written", () => {
     expect(refusals(twice)).toEqual([both("hold/look(text)", "hold/check(facts)")]);
   });
 
-  it("reads the definition that a used component brings, not one of a component that nothing uses", () => {
+  it("reads the component that a used one brings, not one that a component brings that nothing uses", () => {
     // `look` brings `check` into the flow of a context provider; `unused` stands before or after it.
     const run = (used, other) => [true, false].map((first) => {
       const unused = { unused: { ...STEP, id: "unused", $referenced_components: { check: { ...other, id: "facts" } } } };
@@ -1158,55 +1159,41 @@ describe("the forms in which a flow is written", () => {
     expect(run(STEP)).toEqual([]);
   });
 
-  /** `make` brings the names `brought`; `hold` has a component that brings `dropped` under a key that the runtime drops. */
-  const twoLists = (node, brought, dropped) => {
-    const doc = inPlace({ ...node, extra: { ...STEP, id: "extra", $referenced_components: dropped } });
-    doc.$referenced_components.make = { ...STEP, id: "make", $referenced_components: brought };
-    return doc;
-  };
-  // The runtime loads only the first definition of `shared`. The check does not know every key, and reads
-  // both. For each place: the node, what `shared` is with this step, and what is refused.
-  const DEFINED_TWICE = {
-    "a flow": [repeats(ref("shared")), one, returned("hold/look(text)")],
-    "a node": [repeats({ ...two("look", "check", calls), nodes: [ref("look"), ref("shared")] }), (step) => ({ ...step, id: "facts" }), returned("hold/shared(facts)")],
-    "an agent": [runs(ref("shared")), (step) => agent("a", { flows: [one(step)] }), returned("hold[agent][flows][0]/look(text)")],
-    "a context provider": [{ component_type: "FlowNode", subflow: extended(ref("shared")) }, (step) => provider(one(step)), returned("hold/[context_providers][0][flow]/look(text)")],
-    "an edge": [
-      { component_type: "FlowNode", subflow: { ...two("look", "check", reviews), control_flow_connections: [ref("shared")] } },
-      (step) => ({ component_type: "ControlFlowEdge", from_node: ref("look"), to_node: ref(step === REVIEW ? "check" : "end") }),
-      both("hold/look(text)", "hold/check(facts)"),
-    ],
-    "an end of an edge": [
-      { component_type: "FlowNode", subflow: { ...two("look", "shared", reviews), nodes: [ref("look"), ref("check")] } },
-      (step) => (step === REVIEW ? { ...REVIEW, id: "facts" } : { ...STEP, id: "end" }),
-      both("hold/look(text)", "hold/check(facts)"),
+  /** The refusals of a flow in which `make` brings the names `one` and a component under a field that the runtime drops brings `other`, then with the two changed round. */
+  const inTwoLists = (node, one, other) => [[one, other], [other, one]].map(([made, dropped]) => {
+    const plain = { ...two("first", "last"), id: "plain", context_providers: [{ ...STEP, id: "dropped", $referenced_components: dropped }] };
+    const doc = inPlace(node, { plain, first: { ...STEP, id: "first" }, last: { ...STEP, id: "last" } });
+    doc.$referenced_components.make = { component_type: "FlowNode", id: "make", subflow: ref("plain"), $referenced_components: made };
+    return refusals(check({ doc }));
+  });
+  const marked = (id, more = {}) => ({ ...one(PUBLISH), id, ...more });
+  // For each place: the node, two definitions of `shared`, and what is refused. A name that the two
+  // definitions bring with different contents is named too.
+  const TWICE = {
+    "a flow, of which the harmless one is used": [repeats(ref("shared")), one(STEP), one(PUBLISH), [definedTwice("look"), definedTwice("shared")]],
+    "a context provider with one marked step in both": [{ component_type: "FlowNode", subflow: extended(ref("shared")) }, provider(marked("a")), provider(marked("b")), [definedTwice("shared")]],
+    "an agent with one marked step in both": [runs(ref("shared")), agent("a", { flows: [marked("a")] }), agent("a", { flows: [marked("b")] }), [definedTwice("shared")]],
+    "a node, of which one has the id of a publish step": [
+      { component_type: "FlowNode", subflow: extended(provider({ ...two("look", "check", calls), nodes: [ref("shared"), { ...PUBLISH, id: "b" }] })) },
+      { ...STEP, id: "a" },
+      { ...STEP, id: "b" },
+      [definedTwice("shared"), returned("hold/[context_providers][0][flow]/b")],
     ],
   };
-  it.each(Object.entries(DEFINED_TWICE))("reads both definitions of the name of %s when each can be the one that runs", (_name, [node, define, line]) => {
-    const run = (first, second) => refusals(check({ doc: twoLists(node, { shared: define(first) }, { shared: define(second) }) }));
-    expect(run(REVIEW, STEP)).toEqual([line]);
-    expect(run(STEP, REVIEW)).toEqual([line]);
-    expect(run(STEP, STEP)).toEqual([]);
+  it.each(Object.entries(TWICE))("refuses a used name with two definitions, in each order: %s", (_name, [node, first, second, found]) => {
+    for (const lines of inTwoLists(node, { shared: first }, { shared: second })) expect(lines).toEqual(found);
   });
 
-  it("names no pair of two definitions of one name", () => {
-    const step = { shared: { ...REVIEW, id: "facts" } };
-    for (const [subflow, names] of [[ref("shared"), { shared: one(REVIEW) }], [{ ...two("look", "check", calls), nodes: [ref("shared")] }, step]]) {
-      const r = check({ doc: twoLists({ component_type: "FlowNode", subflow }, names, names) });
-      expect(r.ok, text(r)).toBe(true);
-    }
-    // Also not on a loop, where the step comes back.
-    const flow = two("look", "shared", calls);
-    const back = { component_type: "ControlFlowEdge", from_node: ref("shared"), to_node: ref("look") };
-    const loop = { ...flow, control_flow_connections: [...flow.control_flow_connections, back] };
-    expect(refusals(check({ doc: twoLists({ component_type: "FlowNode", subflow: loop }, step, step) }))).toEqual([returned("hold/shared(facts)")]);
+  it("takes two definitions with equal content for one, and passes two that nothing asks for", () => {
+    const { component_type, ...rest } = one(PUBLISH);
+    expect(inTwoLists(repeats(ref("shared")), { shared: one(PUBLISH) }, { shared: { ...rest, component_type } })).toEqual(Array(2).fill([returned("hold/look(text)")]));
+    expect(inTwoLists(repeats(one(STEP)), { shared: one(STEP) }, { shared: one(PUBLISH) })).toEqual([[], []]);
   });
 
-  it("reads only the definition in the lists around a name when there is one", () => {
-    const doc = twoLists(repeats(ref("shared")), {}, { shared: one(REVIEW) });
-    doc.$referenced_components.shared = one(STEP);
-    const r = check({ doc });
-    expect(r.ok, text(r)).toBe(true);
+  it("follows a chain of names to the one with two definitions", () => {
+    const chain = (end) => ({ shared: ref("next"), next: ref("end"), end });
+    expect(inTwoLists(repeats(ref("shared")), chain(marked("a")), chain(marked("b")))).toEqual(Array(2).fill([definedTwice("end")]));
+    expect(inTwoLists(repeats(ref("shared")), chain(one(PUBLISH)), chain(one(PUBLISH)))).toEqual(Array(2).fill([returned("hold/look(text)")]));
   });
 
   it("passes a bare id", () => {

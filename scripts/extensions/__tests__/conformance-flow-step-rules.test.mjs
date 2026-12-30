@@ -123,6 +123,16 @@ describe("the check in an agent's own repository", () => {
     expect(found(asking({ component_type: "ApiNode" }))).toEqual([]);
   }, TIMEOUT);
 
+  it("refuses a name with two definitions, also where the recorded file is missing, because it cannot be recorded", () => {
+    const brings = (shared) => ({ component_type: "OutputMessageNode", $referenced_components: { shared } });
+    const doc = (other) => flow({ one: brings(flow({ review })), two: brings(other), hold: { component_type: "FlowNode", subflow: { $component_ref: "shared" } } });
+    for (const ask of [(run) => run(), (run) => withRecorded(failure("ENOENT"), run)]) {
+      const named = (other) => ask(() => checked({ [FILE]: doc(other) })).blocking.filter((f) => f.rule === "flow.name-defined-twice").map((f) => [f.file, f.item, f.detail]);
+      expect(named({ ...flow({ review }), id: "other" })).toEqual([[FILE, "name[shared]", expect.stringContaining("shared is defined twice; give each its own name")]]);
+      expect(named(flow({ review }))).toEqual([]);
+    }
+  }, TIMEOUT);
+
   // red-first-pin: accepts one review, then one publish step that shows the item
   it("accepts one review, then one publish step that shows the item", () => {
     expect(found({ [FILE]: SOUND })).toEqual([]);

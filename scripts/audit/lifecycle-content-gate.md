@@ -48,6 +48,7 @@ that is not checked out fails the check.
 | a review or publish step that one run can reach more than once | flow files |
 | two review steps, or two publish steps, that one run can pass both | flow files |
 | a publish step with no `publishRows` row of kind `artifacts` | flow files, the root flow's own `$referenced_components` |
+| a used name with two different definitions; it cannot be recorded | flow files |
 
 A review step is a node with a text in
 `metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
@@ -137,11 +138,16 @@ and `pyagentspec` 26.1.2). Every pinned flow uses the first one:
 - a component in place of its reference;
 - a name for another reference, through any number of names.
 
-A name is looked up in the `$referenced_components` of the component itself (a node and
-an edge can bring one, also an empty one), then in those around it, the nearest first,
-then in those of every component that is used, because the runtime keeps one list of names
-for the file. It adds the names of a component when it loads it, so the names of a component
-that nothing uses do not count. It refuses a name that it loads twice.
+A name is looked up in one list for the file, as in the runtime: the `$referenced_components`
+of every component that is used (a node and an edge can bring one, also an empty one). Used is
+the root flow, and each component that a used one leads to, in place or by a reference, under
+any key. The names that an unused component brings do not count.
+
+A used name with two different definitions is refused: "is defined twice; give each its own
+name". The component behind it is not read. The runtime refuses a name that it loads twice,
+also a name in a flow and in the flow around it. It loads the file when one of the two stands
+under a key that it drops; the check refuses that file too. Two definitions with equal content
+are one for the check; the runtime refuses them as well.
 
 In one flow, two places are one step when their components have the same `id`: so an end
 of an edge in place leads to the node with its `id`.
@@ -183,10 +189,6 @@ the `flow` or `subflow` of a tool, the `flows` of a plain `Agent` and the `conte
 of a plain `Flow` or `Agent`.
 No tool of the runtime holds a flow.
 
-The check does not know every key that the runtime drops, and takes a component under one
-for used. When such a component brings a name a second time, the component of each is read,
-and a step that comes back, or a pair, behind any of them is refused.
-
 A component that nothing uses is not judged.
 
 Which module an import means is found first: a relative path from the file that
@@ -204,7 +206,7 @@ name is taken or what the element shows.
 ## In an agent's own repository
 
 The shared conformance check (`scripts/extensions/conformance-gate.mjs`, called by the
-workflow of the agent's repository) finds the same four things in a flow file, with
+workflow of the agent's repository) finds the same five things in a flow file, with
 `flowStepFindings` of `packages/extensions/check/src/conformance-rules.mjs`:
 
 | Rule | Finds |
@@ -213,11 +215,12 @@ workflow of the agent's repository) finds the same four things in a flow file, w
 | `flow.step-reached-again` | a review or publish step that one run can reach more than once |
 | `flow.two-steps-of-one-kind` | two review steps, or two publish steps, that one run can pass both |
 | `flow.publish-step-without-item` | a publish step with no row of kind `artifacts` |
+| `flow.name-defined-twice` | a used name with two different definitions |
 
 It reads every `cinatra/*.json` whose root is a Flow, in a package of any kind. Where the
 recorded list below stands beside the check, a finding is refused, less what is recorded for
 the package. Where the list is missing, the same findings are warnings, which say that core
-refuses them at the pin. Both checks read the list with one function, `readRecorded` of
+refuses them at the pin; only a name with two definitions is refused there too. Both checks read the list with one function, `readRecorded` of
 `packages/extensions/check/src/agent-flow-recorded.mjs`, so a list that is there and is not
 well formed is an error of both. Today the workflow of an agent's repository does not take
 the list along, so the author gets warnings there; next stage: one line in the file list of
@@ -226,7 +229,7 @@ that needs it, so that stage also has to say how such a commit gets to its pin.
 
 A recorded entry whose step is gone is no finding there, so an agent can be cured before
 core pins the cure. A flow file that is no JSON, or is a link, gives nothing there, while core's
-check fails on it. The import of a package in the product does not run these four rules.
+check fails on it. The import of a package in the product does not run these five rules.
 
 ## The recorded list
 
