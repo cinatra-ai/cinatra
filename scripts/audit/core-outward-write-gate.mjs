@@ -267,9 +267,14 @@ function columnNames(columns) {
   });
 }
 const DECLARES = [ts.isFunctionDeclaration, ts.isFunctionExpression, ts.isMethodDeclaration, ts.isMethodSignature, ts.isPropertyDeclaration, ts.isPropertySignature, ts.isPropertyAssignment, ts.isShorthandPropertyAssignment, ts.isGetAccessorDeclaration, ts.isSetAccessorDeclaration, ts.isPropertyAccessExpression];
-/** The operation a node declares or takes out of an object. A variable is not read, whatever it holds. */
+/** Whether a variable is declared with a function as its value. */
+const holdsFunction = (n) => {
+  const value = ts.isVariableDeclaration(n) && n.initializer && ts.skipOuterExpressions(n.initializer);
+  return Boolean(value) && (ts.isArrowFunction(value) || ts.isFunctionExpression(value));
+};
+/** The operation a node declares or takes out of an object. Of the variables only one that is declared with a function is read. */
 function operationAt(n) {
-  const name = DECLARES.some((is) => is(n)) || ts.isParameterPropertyDeclaration(n, n.parent) ? nameText(n.name)
+  const name = DECLARES.some((is) => is(n)) || ts.isParameterPropertyDeclaration(n, n.parent) || holdsFunction(n) ? nameText(n.name)
     : ts.isElementAccessExpression(n) ? stringText(n.argumentExpression)
     : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && !n.dotDotDotToken && !inSignatureOnly(n) ? nameInPattern(n) : undefined;
   return TASK_OPERATIONS.includes(name) ? name : undefined;
