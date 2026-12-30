@@ -65,6 +65,19 @@ export function isStaticBundleAnchorSource(
 }
 
 /**
+ * Is this the BUILT-IN RECORD of its package: the default record, with the bundled
+ * source? A version installed beside the default one is not, also when an earlier start
+ * of the application gave it the bundled source: its version is its own (cinatra#7308).
+ * Every question about a record goes through here; {@link isStaticBundleAnchorSource}
+ * answers only where a content comes from.
+ */
+export function isBuiltInRecord<T extends { source?: unknown; isDefault?: boolean }>(
+  row: T,
+): row is T & { source: ExtensionSourceBundled } {
+  return row.isDefault !== false && isStaticBundleAnchorSource(row.source as ExtensionSource | null | undefined);
+}
+
+/**
  * The bundled version recorded on an anchor row, or null when the source is
  * not an anchor (or carries no version — fail closed: the required-in-prod
  * verifier then treats it as a mismatch, never a silent pass).
@@ -117,11 +130,6 @@ function isMarketplaceOverrideRow(row: InstallRowForPrecedence): boolean {
   return row.isDefault !== false && row.source?.type === "verdaccio";
 }
 
-/** A live BUNDLED anchor row: the fallback the image always provides. */
-function isBundledFallbackRow(row: InstallRowForPrecedence): boolean {
-  return isStaticBundleAnchorSource(row.source as ExtensionSource | null | undefined);
-}
-
 /**
  * Winnow a set of LIVE candidate rows for ONE package by source precedence.
  *
@@ -148,9 +156,11 @@ export function applyInstallRowPrecedence<T extends InstallRowForPrecedence>(
   if (liveRows.length < 2) return liveRows;
   // Conservative: the policy speaks only about the bundled-versus-marketplace
   // pair. A candidate of any other provenance means we do not know the ranking,
-  // so nothing is reordered or dropped.
+  // so nothing is reordered or dropped. This asks for the provenance, not for the built-in
+  // record: a copy beside the default one stays out of a single-row selection, whichever
+  // of the two sources it carries.
   const classified = liveRows.every(
-    (row) => isBundledFallbackRow(row) || row.source?.type === "verdaccio",
+    (row) => row.source?.type === "bundled" || row.source?.type === "verdaccio",
   );
   if (!classified) return liveRows;
 

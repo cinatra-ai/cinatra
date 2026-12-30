@@ -1408,7 +1408,8 @@ export async function runHostExtensionInstallAndActivate(
   // A restored built-in connector has no pipeline to stamp what it declares, so
   // it is stamped here (cinatra#5317). A failure never undoes the restore: the
   // record keeps its previous value until the next boot stamps it.
-  if (rows.some((r) => r.kind === "connector" && r.source?.type === "bundled")) {
+  const { isBuiltInRecord } = await import("@cinatra-ai/extensions/static-bundle-anchor");
+  if (rows.some((r) => r.kind === "connector" && isBuiltInRecord(r))) {
     try {
       const { stampRestoredBuiltInConnector } = await import("@/lib/static-bundle-lifecycle");
       await stampRestoredBuiltInConnector(rows);

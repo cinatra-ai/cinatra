@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import type { SuppliedPackageProvenance } from "@cinatra-ai/extension-types";
 import type { InstalledExtension, InstallRowOwnership, ExtensionDependency } from "@cinatra-ai/extensions/canonical-types";
+import { isBuiltInRecord } from "@cinatra-ai/extensions/static-bundle-anchor";
 import {
   cleanupExtractedAgentPackage,
   ensureConfig,
@@ -952,7 +953,7 @@ async function enforceTypedProducesContractForInstall(input: {
 /** Is the row of a shipped kind (bundled, or a development checkout's own
  *  `local` row with none of the keys a supplied store install records)? */
 export function isShippedRowSource(row: InstalledExtension): boolean {
-  if (row.source.type === "bundled") return true;
+  if (isBuiltInRecord(row)) return true;
   return (
     process.env.CINATRA_RUNTIME_MODE === "development" &&
     row.source.type === "local" &&

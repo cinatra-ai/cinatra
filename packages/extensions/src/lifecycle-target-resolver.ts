@@ -68,7 +68,7 @@ import type {
 } from "./canonical-types";
 import {
   applyInstallRowPrecedence,
-  isStaticBundleAnchorSource,
+  isBuiltInRecord,
 } from "./static-bundle-anchor";
 
 
@@ -843,7 +843,7 @@ function narrowByArchivedInstallPrecedence(
   const rest = candidates.filter((r) => r !== target);
   if (rest.length === 0) return candidates;
   const everyOtherIsLiveBundled = rest.every(
-    (r) => isLiveRow(r) && isStaticBundleAnchorSource(r.source),
+    (r) => isLiveRow(r) && isBuiltInRecord(r),
   );
   return everyOtherIsLiveBundled ? archivedInstalls : candidates;
 }

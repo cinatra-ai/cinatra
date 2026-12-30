@@ -239,7 +239,7 @@ async function readBundledIdentityFields(
     const { readInstalledExtensionsByPackageName } = await import(
       "@cinatra-ai/extensions/canonical-store"
     );
-    const { isStaticBundleAnchorSource } = await import(
+    const { isBuiltInRecord } = await import(
       "@cinatra-ai/extensions/static-bundle-anchor"
     );
     for (const { packageName, serverEntry } of records) {
@@ -252,7 +252,7 @@ async function readBundledIdentityFields(
         const rows = await readInstalledExtensionsByPackageName(packageName);
         const live = rows.filter((row) => row.status !== "archived");
         const [own] = live;
-        if (!own || live.length !== 1 || !isStaticBundleAnchorSource(own.source)) continue;
+        if (!own || live.length !== 1 || !isBuiltInRecord(own)) continue;
         if (own.status !== "active" && own.status !== "locked") continue;
         out.set(packageName, { version: build.version, installId: own.id, digest: build.digest });
       } catch (err) {

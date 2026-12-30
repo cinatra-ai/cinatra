@@ -673,6 +673,10 @@ export async function _internalUpdateInstalledExtensionSource(
   source: ExtensionSource,
   version?: string,
 ): Promise<InstalledExtension> {
+  // The version field names the version the source names (cinatra#7308). A source that
+  // names none (a checkout, an upload) takes the caller's.
+  const named = (source as { version?: unknown }).version;
+  if (typeof named === "string" && named !== "") version = named;
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
@@ -682,6 +686,11 @@ export async function _internalUpdateInstalledExtensionSource(
       .returning();
     if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
     return hydrateSingleRow(tx, result[0]);
+  }).catch((err: unknown) => {
+    // A version is part of the identity of a record: one owner has each version once.
+    if (((err as { cause?: unknown }).cause as { code?: unknown } | undefined)?.code !== "23505") throw err;
+    const { packageName } = source as { packageName?: string };
+    throw new Error(`version ${version} of ${packageName ?? id} is already installed beside this one`, { cause: err });
   });
 }
 

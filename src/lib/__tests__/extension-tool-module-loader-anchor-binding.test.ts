@@ -924,6 +924,13 @@ describe("the declared-module load road reads the image's seed copy where the st
     await refuses(NOT_MATERIALIZED);
   });
 
+  it("a copy beside the default one is not a candidate, also with the bundled source (cinatra#7308)", async () => {
+    storeRecords.length = 0;
+    await seedCopy();
+    installRows.push({ ...bundledRow(), isDefault: false } as InstallRow);
+    await refuses(NOT_MATERIALIZED);
+  });
+
   it("two live candidates (the bundled row and the own organisation's row) are refused", async () => {
     storeRecords.length = 0;
     await seedCopy();

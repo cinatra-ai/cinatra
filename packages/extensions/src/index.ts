@@ -1082,7 +1082,9 @@ async function syncCanonicalManifestInstall(
       // superseded digest). ownsRollback:false — a failed update must NEVER delete
       // the previously-working install; the hot-update path leaves the old digest
       // intact on a non-finalizing new digest.
-      const live = existing.find((r) => r.status === "active" || r.status === "locked");
+      // The default version, where others stand beside it: the pipeline writes that one.
+      const lives = existing.filter((r) => r.status === "active" || r.status === "locked");
+      const live = lives.find((r) => r.isDefault !== false) ?? lives[0];
       if (op === "update" && live) {
         return { needsPipeline: true, rowId: live.id, ownsRollback: false };
       }

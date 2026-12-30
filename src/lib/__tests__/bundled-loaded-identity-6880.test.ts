@@ -308,6 +308,7 @@ describe("an outward tool of a connector that is part of the image", () => {
     ["the recorded kind is not the loaded one", () => imageRecords({ kind: "agent" })],
     ["its bundled install row is archived", () => { imageRecords(); h.rows = [bundledRow({ status: "archived" })]; }],
     ["its bundled install row is in an unknown status", () => { imageRecords(); h.rows = [bundledRow({ status: "updating" })]; }],
+    ["only a copy beside the default one carries the bundled source", () => { imageRecords(); h.rows = [bundledRow({ isDefault: false })]; }],
     ["only a marketplace row exists", () => { imageRecords(); h.rows = [bundledRow({ source: { type: "verdaccio" } })]; }],
     ["the install rows cannot be read", () => { imageRecords(); h.rowsFail = true; }],
   ])("stays refused, with the tool loaded, when %s", async (_label, arrange) => {

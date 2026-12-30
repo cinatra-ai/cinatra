@@ -267,10 +267,11 @@ const seedCopyPackageRoot = async (
   if (!match) return null;
   const [, scope, name] = match;
   const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+  const { isBuiltInRecord } = await import("@cinatra-ai/extensions/static-bundle-anchor");
   const candidates = (await readInstalledExtensionsByPackageName(packageName)).filter(
     (row) =>
       (row.status === "active" || row.status === "locked") &&
-      ((row.organizationId == null && row.ownerLevel === "platform" && row.source?.type === "bundled") ||
+      ((row.organizationId == null && row.ownerLevel === "platform" && isBuiltInRecord(row)) ||
         (orgId != null && row.organizationId === orgId)),
   );
   if (candidates.length !== 1 || candidates[0].version !== packageVersion) return null;

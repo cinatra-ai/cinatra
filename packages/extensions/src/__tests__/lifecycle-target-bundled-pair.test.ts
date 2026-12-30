@@ -331,6 +331,11 @@ describe("the archived arm refuses to widen anything else", () => {
     expect(!res.ok && res.code).toBe("ambiguous_target");
   });
 
+  it("a live copy beside the default one is not the bundle, also with the bundled source (cinatra#7308)", () => {
+    const res = resolveLifecycleScope([bundled({ isDefault: false }), marketplace({ status: "archived" })], platformAdmin);
+    expect(res.ok).toBe(false);
+  });
+
   it("a NON-DEFAULT archived install is not the target", () => {
     const rows = [bundled(), marketplace({ status: "archived", isDefault: false })];
     const res = resolveLifecycleScope(rows, platformAdmin);

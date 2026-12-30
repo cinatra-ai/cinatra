@@ -216,7 +216,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
   const { parseConnectorAccessConfig, resolveAbsentConnectorAccessConfig } = await import(
     "@cinatra-ai/sdk-extensions/access-config"
   );
-  const { isStaticBundleAnchorSource, staticBundleAnchorSource } = await import(
+  const { isBuiltInRecord, staticBundleAnchorSource } = await import(
     "@cinatra-ai/extensions/static-bundle-anchor"
   );
   const { isPackageRequiredInProd } = await import("@cinatra-ai/extensions/required-in-prod");
@@ -390,12 +390,11 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // verifier reads the anchored version. Refresh live rows on real drift
       // only (once per image change, no per-boot write churn); archived
       // TOMBSTONES are historical retirement records — never rewritten.
-      const anchored = rows.find((r) => isStaticBundleAnchorSource(r.source));
+      const anchored = rows.find(isBuiltInRecord);
       if (anchored) {
         if (anchored.status !== "active" && anchored.status !== "locked") continue;
         liveAnchored.add(rec.packageName);
         const src = anchored.source;
-        if (!isStaticBundleAnchorSource(src)) continue; // unreachable; narrows the type
         // Keep the cached access declaration current on every live anchor
         // (drift-gated write — see ensureDeclarationCached).
         await ensureDeclarationCached(rec, anchored.id, anchored.accessDeclaration);
@@ -441,7 +440,9 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // row IS the package's platform lifecycle state. Adopt it as the anchor
       // (provenance switch only; STATUS PRESERVED — an archived platform row
       // stays archived, so adoption can never resurrect a retired package).
-      const platformRow = rows.find((r) => r.ownerLevel === "platform");
+      // A version installed beside the default one keeps its version, so it is
+      // never adopted (cinatra#7308).
+      const platformRow = rows.find((r) => r.ownerLevel === "platform" && r.isDefault !== false);
       if (platformRow) {
         await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,
@@ -501,7 +502,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // write — re-read before treating this as a failure.
       try {
         const rows = await readInstalledExtensionsByPackageName(rec.packageName);
-        const recovered = rows.find((r) => isStaticBundleAnchorSource(r.source));
+        const recovered = rows.find(isBuiltInRecord);
         if (recovered) {
           // A concurrent boot won the insert. Establish liveness from the row
           // it actually wrote, by the SAME predicate the main loop uses, so a
@@ -693,12 +694,12 @@ async function stampBuiltInConnectionDeclaration(
  * upload is stamped by the install pipeline, which its restore runs again).
  */
 export async function stampRestoredBuiltInConnector(rows: readonly InstalledExtension[]): Promise<void> {
-  const { isStaticBundleAnchorSource } = await import("@cinatra-ai/extensions/static-bundle-anchor");
+  const { isBuiltInRecord } = await import("@cinatra-ai/extensions/static-bundle-anchor");
   const anchor = rows.find(
     (r) =>
       r.kind === "connector" &&
       (r.status === "active" || r.status === "locked") &&
-      isStaticBundleAnchorSource(r.source),
+      isBuiltInRecord(r),
   );
   // A connector this image does not ship has nothing to read a declaration from.
   if (!anchor || !STATIC_EXTENSION_RECORDS.some((r) => r.packageName === anchor.packageName)) return;

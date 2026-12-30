@@ -85,6 +85,10 @@ describe("shippedRowImage for an agent (cinatra#6407)", () => {
     expect(await shippedRowImage(bundledRow(), "artifact")).toBeNull();
   });
 
+  it("a version beside the default one is not a shipped row, also with the bundled source (cinatra#7308)", () => {
+    expect(isShippedRowSource({ ...(bundledRow() as object), isDefault: false } as never)).toBe(false);
+  });
+
   it("a registry install row is not a shipped row", async () => {
     const row = {
       ...(bundledRow() as object),

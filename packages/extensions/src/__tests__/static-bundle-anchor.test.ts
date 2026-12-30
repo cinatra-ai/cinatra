@@ -37,7 +37,7 @@ vi.mock("../permissions-store", () => ({
 import * as store from "../canonical-store";
 import { aggregateEffectiveStatusByPackageName } from "../canonical-store";
 import { deleteExtensionPermissions } from "../permissions-store";
-import { installExtensionManifest, transitionExtensionLifecycle } from "../lifecycle-primitive";
+import { installExtensionManifest, sourceSwitchExtension, transitionExtensionLifecycle } from "../lifecycle-primitive";
 import {
   isStaticBundleAnchorSource,
   staticBundleAnchorSource,
@@ -235,6 +235,20 @@ describe("uninstall TOMBSTONE for static-bundle anchor rows (lifecycle primitive
     const out = await transitionExtensionLifecycle("iext_org", "uninstall", OPTS);
     expect(out).toBeNull();
     expect(store._internalDeleteInstalledExtension).toHaveBeenCalledWith("iext_org");
+  });
+
+  it("uninstall of a version beside the default one deletes it, also when it carries the bundled source (cinatra#7308)", async () => {
+    vi.mocked(store.readInstalledExtensionById).mockResolvedValue({ ...anchorRow("active"), isDefault: false });
+    expect(await transitionExtensionLifecycle("iext_anchor", "uninstall", OPTS)).toBeNull();
+    expect(store._internalDeleteInstalledExtension).toHaveBeenCalledWith("iext_anchor");
+  });
+
+  it("a connector version beside the default one cannot take the bundled source (cinatra#7308)", async () => {
+    const { source } = orgRow();
+    vi.mocked(store.readInstalledExtensionById).mockResolvedValue({ ...anchorRow(), source, isDefault: false });
+    await expect(sourceSwitchExtension("iext_anchor", staticBundleAnchorSource(PKG, "0.2.0"), OPTS)).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+    });
   });
 
   it("force_delete of an anchor row hard-deletes (admin factory reset: next boot re-seeds live)", async () => {

@@ -47,6 +47,11 @@ describe("applyInstallRowPrecedence", () => {
     expect(picked.map((r) => r.id)).toEqual(["org"]);
   });
 
+  it("a copy beside the default one gives way to it, also when it carries the bundled source (cinatra#7308)", () => {
+    const picked = applyInstallRowPrecedence([bundled("copy", { isDefault: false }), marketplace("org")]);
+    expect(picked.map((r) => r.id)).toEqual(["org"]);
+  });
+
   it("TWO marketplace defaults drop every candidate, so the caller fails closed", () => {
     const picked = applyInstallRowPrecedence([
       bundled("plat"),

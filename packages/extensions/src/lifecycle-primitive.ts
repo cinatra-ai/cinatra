@@ -26,7 +26,7 @@ import {
 } from "./canonical-store";
 import { deleteExtensionPermissions } from "./permissions-store";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
-import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
+import { isBuiltInRecord } from "./static-bundle-anchor";
 import {
   isWorkspaceAnchoredRow,
   isWorkspaceRowAnchor,
@@ -243,7 +243,7 @@ export async function installExtensionManifest(
   // resurrect the retired state. Every other source keeps the strict
   // active|locked start contract.
   const archivedAnchorStart =
-    initialStatus === "archived" && isStaticBundleAnchorSource(row.source as ExtensionSource);
+    initialStatus === "archived" && isBuiltInRecord(row);
   if (initialStatus !== "active" && initialStatus !== "locked" && !archivedAnchorStart) {
     throw new LifecycleTransitionError(
       "ILLEGAL_TRANSITION",
@@ -305,8 +305,7 @@ export async function installExtensionManifest(
   // contract, and neither is a shape the resolvers' fallback arm keys on).
   if (row.kind === "connector") {
     const isBundleAnchor =
-      (row.ownerLevel === "platform" || row.ownerLevel === "workspace") &&
-      isStaticBundleAnchorSource(row.source as ExtensionSource);
+      (row.ownerLevel === "platform" || row.ownerLevel === "workspace") && isBuiltInRecord(row);
     const isOrgAnchor =
       row.ownerLevel === "organization" &&
       row.organizationId != null &&
@@ -389,7 +388,7 @@ export async function transitionExtensionLifecycle(
     // hard-delete semantics as the admin-grade factory reset: removing the
     // anchor row erases the lifecycle memory, so the next boot re-seeds the
     // package as live.
-    if (op === "uninstall" && isStaticBundleAnchorSource(ext.source)) {
+    if (op === "uninstall" && isBuiltInRecord(ext)) {
       if (ext.status === "archived") return ext; // idempotent re-uninstall
       return _internalUpdateInstalledExtensionStatus(id, "archived");
     }
@@ -947,13 +946,13 @@ export async function sourceSwitchExtension(
   if (ext.kind === "connector") {
     const isBundleAnchor =
       (ext.ownerLevel === "platform" || ext.ownerLevel === "workspace") &&
-      isStaticBundleAnchorSource(newSource);
+      isBuiltInRecord({ isDefault: ext.isDefault, source: newSource });
     const isOrgAnchor =
       ext.ownerLevel === "organization" &&
       ext.organizationId != null &&
       ext.ownerId === ext.organizationId;
     const isWorkspaceProductAnchor =
-      isWorkspaceAnchoredRow(ext) && !isStaticBundleAnchorSource(ext.source);
+      isWorkspaceAnchoredRow(ext) && !isBuiltInRecord(ext);
     if (!isBundleAnchor && !isOrgAnchor && !isWorkspaceProductAnchor) {
       throw new LifecycleTransitionError(
         "INVALID_INPUT",
