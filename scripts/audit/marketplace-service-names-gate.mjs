@@ -127,7 +127,7 @@ function readExports(repoRoot) {
   const entries = Object.entries(exports !== null && typeof exports === "object" ? exports : {});
   if (!entries.length || !entries.every(([, file]) => isText(file))) return { names, refused: [`${MANIFEST_REL} needs "exports" that name one file for each entry`] };
 
-  const options = { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.Latest, allowJs: true, noLib: true, types: [] };
+  const options = { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.Latest, jsx: ts.JsxEmit.ReactJSX, allowJs: true, noLib: true, types: [] };
   const host = ts.createCompilerHost(options);
   host.resolveModuleNameLiterals = (specs, from) => specs.map(({ text }) => (text.startsWith(".") ? ts.resolveModuleName(text, from, options, ts.sys) : { resolvedModule: undefined }));
   const pathOf = (file) => join(repoRoot, CLIENT_DIR, file);
