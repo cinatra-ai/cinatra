@@ -148,7 +148,10 @@ describe("a record an extension writes through its objects port", () => {
   // As the dispatcher of package jobs runs a worker: the actor context of the person, and no session.
   it("is the own, private record of the person of a background job, and says that a job stored it", async () => {
     await withActorContext({ ...human("user-1"), authSource: "worker" } as never, () => write());
+    // A later run of the job saves onto the same record.
+    await withActorContext({ ...human("user-1"), authSource: "worker" } as never, () => write());
     expect(rows()).toEqual([["user", "user-1", "private"]]);
+    expect([...store.values()].map((row) => row.version)).toEqual([2]);
     expect(sources()).toEqual(["worker"]);
   });
 
@@ -218,7 +221,10 @@ describe("a record an extension writes through its objects port", () => {
   it.each([
     ["the person's own session or token", { ...transport, personOfCall }],
     ["the person's chat turn", chatFrame("user-1")],
-    ["a run of the person", { ...transport, runId: "run-1" }],
+    ["a run of the person, marked by its id", { ...transport, runId: "run-1" }],
+    ["a run of the person, marked by its attempt", { ...transport, runAttempt: "attempt-1" }],
+    ["a run of the person, marked by its ceiling", { ...transport, oboCeiling: [{ tier: "organization", id: "org-1" }] }],
+    ["a run of the person, marked by its token", { ...transport, delegatedActor: { delegation: "agent_run", userId: "user-1", orgId: "org-1", runId: "run-1" } }],
   ])("takes a later save of %s", async (_name, frame) => {
     await inFrame({ ...transport, personOfCall }, () => write());
     await inFrame(frame, () => saveAs("user-1"));
@@ -282,7 +288,7 @@ describe("a record an extension writes through its objects port", () => {
   it("does not reach another person's record of the same key", async () => {
     await inFrame({ ...transport, personOfCall }, () => write());
     const other = { userId: "user-2", organizationId: "org-1" };
-    await expect(inFrame({ orgId: "org-1", userId: "user-2", personOfCall: other }, () => write())).rejects.toThrow();
+    await expect(inFrame({ orgId: "org-1", userId: "user-2", personOfCall: other }, () => write())).rejects.toThrow("Access denied.");
     expect(rows()).toEqual([["user", "user-1", "private"]]);
     expect([...store.values()].map((row) => row.version)).toEqual([1]);
   });
