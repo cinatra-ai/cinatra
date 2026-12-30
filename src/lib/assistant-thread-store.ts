@@ -1804,8 +1804,8 @@ export type AssistantThreadSummary = {
  *  anchors (chat_threads carries neither): only rows the caller OWNS AND anchored
  *  to the acting org. A person's own thread that names a team is listed with
  *  `forOwner` only (cinatra#7807): where its org anchor is the acting org, or,
- *  without an anchor, where the team's organization is. Only the owner's own list
- *  asks for that. Excludes
+ *  without an anchor, where the team's organization is. The person's chat
+ *  lists ask for that; the profile box does not. Excludes
  *  PRE-CUTOVER threads — a thread is listable iff it
  *  has >=1 legacy-mirror content turn (the SAME durable-content predicate as
  *  listAssistantThreadIdsWithDurableContent, applied as a correlated EXISTS so the

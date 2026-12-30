@@ -124,9 +124,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   const isAdmin = isPlatformAdmin(session);
   const orgId = session.session?.activeOrganizationId ?? null;
 
-  // Authorization derives from the existing row, never the body — same order
-  // the read path (evaluateChatThreadAccess) uses, so a caller can never write
-  // a thread they could not read.
+  // Authorization derives from the existing row, never the body.
   const existing = readChatThreadOwnershipById(body.id);
 
   let ownerUserId: string | null;

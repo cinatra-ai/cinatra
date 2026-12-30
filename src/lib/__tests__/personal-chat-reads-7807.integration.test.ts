@@ -92,7 +92,7 @@ for (const way of ways) {
   for (const person of Object.keys(people) as Person[]) {
     cases.push({ way, chat: "personal", person, allowed: person === "owner" });
     // A chat that names a team carries no organization of its own. A widget reads only a chat
-    // with one, and the profile shows only those, as before.
+    // with one, and the profile leaves out a chat that names a team.
     cases.push({
       way, chat: "personal, with a team", person,
       allowed: person === "owner" && way !== "widget" && way !== "profile",
