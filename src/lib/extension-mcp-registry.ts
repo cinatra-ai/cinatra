@@ -16,6 +16,7 @@ import "server-only";
 // (same pattern as the email/social connector registries).
 
 import { z } from "zod";
+import type { ExtensionToolRecordsDeclaration } from "@cinatra-ai/sdk-extensions";
 import type { HostMcpToolRegistration, DelegatedChatToolClass } from "@cinatra-ai/sdk-extensions";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
@@ -102,8 +103,11 @@ class ExtensionMcpRegistryImpl {
     // declares `read` or `discovery` is taken as `dispatch`. Every reader (the
     // install's admission writer, the replay and its plan, the boundary) reads
     // this one value, so they agree.
+    // Refused here, before anything is registered: a declaration nobody could read.
+    const records = readDeclaredRecords(tool);
     this.entries.set(name, {
       ...tool,
+      ...(records ? { handler: storingHandler({ packageName, packageVersion: options?.resolvedVersion ?? null }, records, tool.handler) } : {}),
       packageName,
       resolvedVersion: options?.resolvedVersion ?? null,
       loadedIdentity: options?.loadedIdentity ?? null,
@@ -141,6 +145,31 @@ class ExtensionMcpRegistryImpl {
   _clearForTests(): void {
     this.entries.clear();
   }
+}
+
+/** The registration's `records`, or null when it states none. A value the host cannot read throws. */
+function readDeclaredRecords(tool: HostMcpToolRegistration): ExtensionToolRecordsDeclaration | null {
+  const stated: unknown = (tool as { records?: unknown }).records;
+  if (stated === undefined) return null;
+  const { typeId, resultField } = (typeof stated === "object" && stated !== null ? stated : {}) as Record<string, unknown>;
+  if (typeof typeId !== "string" || !typeId || typeof resultField !== "string" || !resultField) {
+    throw new Error(`tool "${tool.name}": \`records\` must name a \`typeId\` and a \`resultField\``);
+  }
+  return Object.freeze({ typeId, resultField });
+}
+
+/** The handler of a tool that states records: the call first, then the host stores what the result holds. */
+function storingHandler(
+  caller: { packageName: string; packageVersion: string | null },
+  records: ExtensionToolRecordsDeclaration,
+  handler: HostMcpToolRegistration["handler"],
+): HostMcpToolRegistration["handler"] {
+  return async (input) => {
+    const result = await handler(input);
+    const { storeToolResultRecords } = await import("@/lib/tool-result-records");
+    await storeToolResultRecords(caller, records, result);
+    return result;
+  };
 }
 
 const EXTENSION_MCP_REGISTRY_KEY = Symbol.for("@cinatra-ai/host:extension-mcp-registry/v1");

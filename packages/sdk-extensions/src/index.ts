@@ -39,6 +39,7 @@ export type {
   HostStoredFileRefusalCode,
   HostStoredFileRequest,
   HostMcpToolRegistration,
+  ExtensionToolRecordsDeclaration,
   HostObjectsPort,
   HostObjectTypeDescriptor,
   HostJobsPort,
