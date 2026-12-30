@@ -2592,16 +2592,6 @@
     ],
     [
       "exports",
-      "src/lib/email-system.ts",
-      "findReplyInEmailThread"
-    ],
-    [
-      "exports",
-      "src/lib/email-system.ts",
-      "sendEmailThroughSystem"
-    ],
-    [
-      "exports",
       "src/lib/embed/bridge-protocol.ts",
       "RETIRED_BOOTSTRAP_MESSAGE_TYPE"
     ],

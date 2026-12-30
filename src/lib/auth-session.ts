@@ -115,8 +115,8 @@ export async function getAuthSession() {
   // The awaited headers object is the per-request memo key. This also preserves
   // getAuthSession()'s inherent request dependency: OUTSIDE a request scope
   // (background jobs / workers) `headers()` throws — the pre-existing failure
-  // mode that non-request callers already tolerate (`email-system.ts` via
-  // `.catch(() => null)`, `notifications.ts:resolveSessionUserId` via try/catch).
+  // mode that non-request callers already tolerate
+  // (`notifications.ts:resolveSessionUserId` via try/catch).
   // No new failure mode is introduced. The genuinely session-free path
   // (`resolveUserContextForUserId`, MCP-OAuth / background) never calls
   // getAuthSession() at all; it builds a synthetic session directly.

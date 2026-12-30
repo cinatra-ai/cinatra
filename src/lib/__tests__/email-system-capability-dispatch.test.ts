@@ -1,19 +1,13 @@
 // Transport-registration cutover: email-system dispatches over the `email-send` capability registry —
 // no provider package import, no hardcoded connector-id branch. These tests
 // drive the REAL capability registry with fake providers and verify:
-//   - the per-user surfaces only consider `connectionScope: "user"` providers
-//     (an instance transport is never auto-picked as a personal mailbox);
-//   - send/findReply route through the resolved provider impl;
+//   - the provider hub lists every registered provider;
 //   - platform mail dispatches on the purpose-routed provider directly and
 //     applies the shared host routing override when present.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/auth-session", () => ({
-  getAuthSession: vi.fn(async () => ({ user: { id: "user-1" } })),
-}));
-
 const configStore = new Map<string, unknown>();
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: vi.fn(<T,>(key: string, fallback: T): T => {
@@ -29,10 +23,6 @@ import {
   __resetCapabilityRegistry,
 } from "@/lib/extension-capabilities-registry";
 import {
-  listInstalledEmailConnectorStatuses,
-  getActiveEmailConnectorStatus,
-  sendEmailThroughSystem,
-  findReplyInEmailThread,
   listEmailProvidersWithStatus,
   sendPlatformEmail,
 } from "@/lib/email-system";
@@ -73,51 +63,6 @@ function fakeProvider(id: string, opts: FakeOpts = {}) {
 beforeEach(() => {
   __resetCapabilityRegistry();
   configStore.clear();
-});
-
-describe("per-user surfaces (connectionScope dispatch)", () => {
-  it("lists ONLY connectionScope:'user' providers", async () => {
-    fakeProvider("gmailish", { connectionScope: "user" });
-    fakeProvider("resendish", { connectionScope: "instance", supportsSystemEmail: true });
-    const statuses = await listInstalledEmailConnectorStatuses({ userId: "user-1" });
-    expect(statuses.map((s) => s.connectorId)).toEqual(["gmailish"]);
-  });
-
-  it("an instance transport is never auto-picked as the active per-user connector", async () => {
-    fakeProvider("resendish", { connectionScope: "instance", status: "connected" });
-    expect(await getActiveEmailConnectorStatus({ userId: "user-1" })).toBeNull();
-  });
-
-  it("sendEmailThroughSystem routes through the active per-user provider impl", async () => {
-    const gmailish = fakeProvider("gmailish", { connectionScope: "user" });
-    const receipt = await sendEmailThroughSystem(
-      { to: ["a@b.c"], subject: "s", textBody: "t" },
-      { userId: "user-1" },
-    );
-    expect(receipt.providerId).toBe("gmailish");
-    expect(gmailish.send).toHaveBeenCalledWith(
-      expect.objectContaining({ to: ["a@b.c"] }),
-      { userId: "user-1" },
-    );
-  });
-
-  it("findReplyInEmailThread routes through the active per-user provider impl", async () => {
-    const gmailish = fakeProvider("gmailish", { connectionScope: "user" });
-    await findReplyInEmailThread({
-      providerThreadId: "t-1",
-      recipientEmail: "a@b.c",
-      userId: "user-1",
-    });
-    expect(gmailish.findReply).toHaveBeenCalledWith(
-      expect.objectContaining({ providerThreadId: "t-1", recipientEmail: "a@b.c" }),
-    );
-  });
-
-  it("throws the unchanged no-connector error when nothing per-user is connected", async () => {
-    await expect(
-      sendEmailThroughSystem({ to: ["a@b.c"], subject: "s", textBody: "t" }, { userId: "user-1" }),
-    ).rejects.toThrow("No connected email connector is available.");
-  });
 });
 
 describe("instance-level provider hub + platform mail", () => {

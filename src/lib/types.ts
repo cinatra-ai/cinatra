@@ -149,8 +149,7 @@ export type AnthropicConnection = {
 // without churn — and so HOST code carries no type edge on the connector
 // package (type imports count toward the required-extensions cover gate).
 // `EmailConnectorId` is provider-neutral (`string`) in the contract.
-// `EmailConnectorStatus` stays here (host-side enum used by
-// `InstalledEmailConnectorStatus` UI).
+// `EmailConnectorStatus` stays here (host-side enum).
 export type {
   EmailConnectorId,
   EmailSystemMessage,

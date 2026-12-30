@@ -54,7 +54,6 @@ export const WRITERS = Object.freeze({
   invokeConnectorInstanceTool: "src/lib/connector-instance-invoker.ts",
   callConnectorInstanceMcpTool: "src/lib/connector-instance-mcp-transport.ts",
   sendPlatformEmail: "src/lib/email-system.ts",
-  sendEmailThroughSystem: "src/lib/email-system.ts",
   syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",

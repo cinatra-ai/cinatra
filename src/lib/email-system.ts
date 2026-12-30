@@ -5,26 +5,17 @@ import "server-only";
 // Transport-registration cutover: this module imports NO email provider package. Every concrete
 // provider registers an `EmailConnector` impl behind the `email-send`
 // capability from its own `serverEntry`; this module resolves the live set via
-// `@/lib/email-send-providers` and dispatches on:
-//   - `definition.connectionScope === "user"` for the per-user mailbox surfaces
-//     (the old hardcoded per-provider dispatch — now any per-user provider), and
-//   - `definition.supportsSystemEmail` for the platform/purpose routing below.
+// `@/lib/email-send-providers` and dispatches on
+// `definition.supportsSystemEmail` for the platform/purpose routing below. A
+// person's own mail is sent by the email connector, not here.
 
-import type { EmailConnectorDefinition } from "@cinatra-ai/sdk-extensions";
 import {
   resolveEmailSendProviders,
   findEmailSendProvider,
   resolveHostEmailRouting,
 } from "@/lib/email-send-providers";
-import { getAuthSession } from "@/lib/auth-session";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
-import type { EmailReplyMatch, EmailSendReceipt, EmailSystemMessage } from "@/lib/types";
-
-export type InstalledEmailConnectorStatus = EmailConnectorDefinition & {
-  status: "connected" | "incomplete" | "not_connected";
-  accountEmail?: string;
-  detail?: string;
-};
+import type { EmailSendReceipt, EmailSystemMessage } from "@/lib/types";
 
 export type EmailSystemDevelopmentSettings = {
   developmentModeEnabled: boolean;
@@ -49,15 +40,6 @@ export async function saveEmailSystemDevelopmentSettings(input: Partial<EmailSys
   });
 }
 
-async function resolveEmailSystemUserId(explicitUserId?: string) {
-  if (explicitUserId) {
-    return explicitUserId;
-  }
-
-  const session = await getAuthSession().catch(() => null);
-  return typeof session?.user?.id === "string" ? session.user.id : undefined;
-}
-
 function applyDevelopmentRecipientOverride(message: EmailSystemMessage): EmailSystemMessage {
   const settings = getEmailSystemDevelopmentSettings();
   if (!settings.developmentModeEnabled) {
@@ -75,120 +57,12 @@ function applyDevelopmentRecipientOverride(message: EmailSystemMessage): EmailSy
   };
 }
 
-// Per-user mailbox surfaces. Eligibility is an EXPLICIT definition bit
-// (`connectionScope: "user"`), never inferred from getStatus(): an
-// instance-level transport (e.g. resend) must not be auto-picked as a user's
-// personal mailbox even when its instance credentials report "connected".
-function perUserEmailSendProviders() {
-  return resolveEmailSendProviders().filter(
-    (p) => p.definition.connectorId && p.definition.connectionScope === "user",
-  );
-}
-
-export async function listInstalledEmailConnectorStatuses(options?: { userId?: string }): Promise<InstalledEmailConnectorStatus[]> {
-  const userId = await resolveEmailSystemUserId(options?.userId);
-  const out: InstalledEmailConnectorStatus[] = [];
-  for (const provider of perUserEmailSendProviders()) {
-    try {
-      const status = await provider.getStatus({ userId });
-      out.push({
-        ...provider.definition,
-        status: status.status,
-        accountEmail: status.accountEmail,
-        detail: status.detail,
-      });
-    } catch (err) {
-      out.push({
-        ...provider.definition,
-        status: "not_connected",
-        detail: err instanceof Error ? err.message : "Status check failed.",
-      });
-    }
-  }
-  return out;
-}
-
-export async function getActiveEmailConnectorStatus(options?: { userId?: string }): Promise<InstalledEmailConnectorStatus | null> {
-  const connectors = await listInstalledEmailConnectorStatuses(options);
-  return connectors.find((connector) => connector.status === "connected") ?? null;
-}
-
-export async function sendEmailThroughSystem(message: EmailSystemMessage, options?: { userId?: string }): Promise<EmailSendReceipt> {
-  const effectiveMessage = applyDevelopmentRecipientOverride(message);
-  const userId = await resolveEmailSystemUserId(options?.userId);
-  const activeConnector = await getActiveEmailConnectorStatus({ userId });
-  if (!activeConnector) {
-    throw new Error("No connected email connector is available.");
-  }
-
-  if (effectiveMessage.fromEmail && activeConnector.supportsCustomFrom === false) {
-    throw new Error(`${activeConnector.name} does not support sending from a campaign-defined sender email.`);
-  }
-
-  const provider = findEmailSendProvider(activeConnector.connectorId);
-  if (!provider) {
-    throw new Error(`Unsupported email connector: ${activeConnector.connectorId}`);
-  }
-  return provider.send(effectiveMessage, { userId });
-}
-
-export async function findReplyInEmailThread(input: {
-  providerThreadId?: string;
-  recipientEmail: string;
-  sentAfter?: string;
-  userId?: string;
-  // cinatra#1456: relate-back correlation the caller already knows from the
-  // sent thread it is polling. Forwarded onto the persisted received-reply
-  // record so a reply resolves to its campaign / contact without a scan.
-  correlation?: { campaignId?: string; contactId?: string };
-}): Promise<EmailReplyMatch | null> {
-  const userId = await resolveEmailSystemUserId(input.userId);
-  const activeConnector = await getActiveEmailConnectorStatus({ userId });
-  if (!activeConnector || !input.providerThreadId) {
-    return null;
-  }
-
-  const provider = findEmailSendProvider(activeConnector.connectorId);
-  if (!provider) {
-    return null;
-  }
-  const match = await provider.findReply({
-    providerThreadId: input.providerThreadId,
-    recipientEmail: input.recipientEmail,
-    sentAfter: input.sentAfter,
-    userId,
-  });
-
-  // cinatra#1456: best-effort persist a `@cinatra-ai/email:received-reply`
-  // object on a match. The writer derives the (connectorId, providerThreadId)
-  // thread correlation key and swallows failures, so this NEVER changes the
-  // reply-lookup result the caller receives.
-  if (match) {
-    const routing = resolveHostEmailRouting();
-    if (routing?.saveReceivedReplyObject) {
-      void routing
-        .saveReceivedReplyObject({
-          match,
-          routing: { connectorId: activeConnector.connectorId, userId },
-          correlation: input.correlation,
-        })
-        .catch(() => {
-          /* best-effort — the reply was already observed */
-        });
-    }
-  }
-
-  return match;
-}
-
 // ---------------------------------------------------------------------------
 // Email purpose routing (instance-level provider assignment)
 //
-// Distinct from the per-user business-email path above. Some emails are sent
-// by Cinatra ITSELF (password reset, email verification, change-email
+// Some emails are sent by Cinatra ITSELF (password reset, email verification, change-email
 // confirmation) — pre-auth, no user session, no org actor. Those go through
-// the resolved provider with an EXPLICIT connectorId chosen here, NOT
-// through getActiveEmailConnectorStatus (which resolves a per-user connection).
+// the resolved provider with an EXPLICIT connectorId chosen here.
 //
 // The operator assigns a provider to each purpose at /connectors/email; a
 // provider is only eligible if its instance-level getStatus() === "connected"
