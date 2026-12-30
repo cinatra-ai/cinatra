@@ -311,7 +311,7 @@ describe("deleteRunTriggerForActor on a schedule that is over", () => {
 
       const result = await deleteRunTriggerForActor(owner, { runId: RUN_ID });
 
-      expect(result.ok === false && result.error).toMatch(/has started the run/);
+      expect(result).toEqual({ ok: false, error: expect.stringMatching(/has started the run/) });
       expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
       expect(schedule.cancelTriggerSchedule).not.toHaveBeenCalled();
     },
