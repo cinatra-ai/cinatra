@@ -152,10 +152,14 @@ describe("campaign-action degraded modes (R6)", () => {
     await expect(actions.saveOpenAIConnectionAction(new FormData())).rejects.toBe(redirectErr);
   });
 
-  it("exports no OpenAI clear or Anthropic connection wrappers", async () => {
-    const actions = (await import("@/app/campaigns/actions")) as Record<string, unknown>;
-    expect(actions.clearOpenAIConnectionAction).toBeUndefined();
-    expect(actions.clearAnthropicConnectionAction).toBeUndefined();
-    expect(actions.saveAnthropicConnectionAction).toBeUndefined();
+  it("exports one connection wrapper for the model providers: the OpenAI save", async () => {
+    const actions = await import("@/app/campaigns/actions");
+    const wrappers = Object.keys(actions).filter((name) => name.endsWith("ConnectionAction"));
+    expect(wrappers.sort()).toEqual([
+      "disconnectTwentyConnectionAction",
+      "saveNangoConnectionAction",
+      "saveOpenAIConnectionAction",
+      "saveTwentyConnectionAction",
+    ]);
   });
 });

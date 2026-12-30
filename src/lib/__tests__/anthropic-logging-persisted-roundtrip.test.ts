@@ -1,4 +1,4 @@
-// The host saves the Anthropic logging flag in connector config.
+// The host saves the connector's logging flag in connector config.
 // The connector reads it.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -30,9 +30,10 @@ beforeEach(() => {
   h.store.clear();
 });
 
-describe("Anthropic logging settings", () => {
+describe("the logging setting of a connector", () => {
   it("offers no host reader for the connector's logging setting", () => {
-    expect(logging).not.toHaveProperty("getAnthropicLoggingSettings");
+    const readers = Object.keys(logging).filter((name) => /^(get|read)/.test(name));
+    expect(readers).toEqual([]);
   });
 
   it("persists a disable", async () => {
