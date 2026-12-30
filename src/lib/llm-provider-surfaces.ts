@@ -61,6 +61,28 @@ export function getLlmProviderSurface(providerId: string): LlmProviderSurface | 
 }
 
 /**
+ * The one owner of a provider with the surface it registered, from ONE look at
+ * the registry that reads each provider name once. A caller that goes on to use
+ * the surface takes it from here: asked again, the answer can be another one.
+ * Null on the terms of {@link getLlmProviderSurfacePackageName}.
+ */
+export function getLlmProviderSurfaceOwner(
+  providerId: string,
+): { packageName: string; surface: LlmProviderSurface } | null {
+  const claiming = resolveCapabilityProviders(LLM_PROVIDER_SURFACE_CAPABILITY).filter(
+    (p) =>
+      providerId !== "" &&
+      typeof p.impl === "object" &&
+      p.impl !== null &&
+      (p.impl as { providerId?: unknown }).providerId === providerId,
+  );
+  const registering = new Set(claiming.map((p) => p.packageName));
+  const declaring = findActivatedLlmProviderDeclarationPackage(providerId);
+  if (registering.size !== 1 || declaring === undefined || !registering.has(declaring)) return null;
+  return { packageName: declaring, surface: claiming[0].impl as LlmProviderSurface };
+}
+
+/**
  * The EXTENSION PACKAGE that owns one provider (S5, cinatra#2390): the only one
  * that registers its surface, and the only active one that declares it. Null when
  * it is absent or when the two do not name one same package (cinatra#5115). A
@@ -72,13 +94,7 @@ export function getLlmProviderSurface(providerId: string): LlmProviderSurface | 
  * renames and third-party providers for free.
  */
 export function getLlmProviderSurfacePackageName(providerId: string): string | null {
-  const registering = new Set(
-    resolveCapabilityProviders(LLM_PROVIDER_SURFACE_CAPABILITY)
-      .filter((p) => isLlmProviderSurface(p.impl) && p.impl.providerId === providerId)
-      .map((p) => p.packageName),
-  );
-  const declaring = findActivatedLlmProviderDeclarationPackage(providerId);
-  return registering.size === 1 && declaring !== undefined && registering.has(declaring) ? declaring : null;
+  return getLlmProviderSurfaceOwner(providerId)?.packageName ?? null;
 }
 
 /** Fail-loud variant for actions that cannot proceed without the provider. */
