@@ -403,7 +403,8 @@ export async function updateAgentRunStatusConditional(
  * covered; see the column comment in ./schema.ts). ONE caller only: the
  * leg handler in execution.ts, for the worker's first dispatch and the three resume
  * roads on which one handler runs per leg (see the column comment in ./schema.ts). Written only while `execution_leg` is still `leg`, so
- * it never marks a later leg, and cleared again by the next edge into `running`.
+ * it never marks a later leg, and cleared again by the next edge into `running`. A retry sets the run back without a
+ * new leg, so the run must also still be at `attemptGeneration`, the reset generation the leg belongs to.
  * The time is the database clock when this UPDATE runs (`clock_timestamp()`),
  * not the start of the guarded transaction. Best-effort: a failure is logged and
  * leaves the record empty, which reads as "not verifiably ended"; it never fails
@@ -411,10 +412,10 @@ export async function updateAgentRunStatusConditional(
  * ./run-status.ts).
  */
 export async function recordExecutionLegEnded(
-  input: { runId: string; orgId: string; leg: number },
+  input: { runId: string; orgId: string; leg: number; attemptGeneration: number },
   authority: OrgWriteAuthority | undefined,
 ): Promise<boolean> {
-  const { runId, orgId, leg } = input;
+  const { runId, orgId, leg, attemptGeneration } = input;
   try {
     let written = false;
     await guardedRunWrite(authority, { orgId, runId, capability: "run.execute" }, async (guardedTx) => {
@@ -422,7 +423,8 @@ export async function recordExecutionLegEnded(
       const rows = await dtx
         .update(agentRuns)
         .set({ executionLegEndedAt: sql`clock_timestamp()` })
-        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.executionLeg, leg)))
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.executionLeg, leg),
+          eq(agentRuns.resetGeneration, attemptGeneration)))
         .returning({ id: agentRuns.id });
       written = rows.length === 1;
     });
@@ -628,6 +630,8 @@ async function settleLeaseInTx(
   );
   // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction.
   await tx.execute(sql`DELETE FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_run_waiting_conversations WHERE run_id = ${runId}`);
+  // cinatra#6469: nor do its calls that wait for a person. They have no expiry, so the run's end is what closes them.
+  await tx.execute(sql`UPDATE ${sql.identifier(orgWriteLeaseSchemaName())}.connector_instance_pending_call SET status = 'cancelled', args = NULL, updated_at = now() WHERE run_id = ${runId} AND status = 'pending'`);
 }
 
 /** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.

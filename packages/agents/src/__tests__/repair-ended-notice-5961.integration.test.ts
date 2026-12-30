@@ -394,7 +394,7 @@ describe.skipIf(!HAS_DB)("cinatra#6074 — a repair run that was resumed once an
     );
     await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET a2a_context_id = 'ctx-repair' WHERE id = $1`, [repairRunId]);
     await transitionRunStatus(repairRunId, "running", "pending_approval", { pauseTaskId: `task-${randomUUID()}` }, authority);
-    if (firstLegEnded) expect(await recordExecutionLegEnded({ runId: repairRunId, orgId: ORG, leg }, authority)).toBe(true);
+    if (firstLegEnded) expect(await recordExecutionLegEnded({ runId: repairRunId, orgId: ORG, leg, attemptGeneration: 0 }, authority)).toBe(true);
     const run = (await readAgentRunById(repairRunId))!;
     const answer = await resumeWayflowUnderPauseClaim({
       run: run as never,
@@ -459,7 +459,7 @@ describe.skipIf(!HAS_DB)("cinatra#6074 — a repair run answered by the publish 
     await transitionRunStatus(repairRunId, "queued", "running", { dispatch: { attemptId }, onLegStarted: (n) => { leg = n; } }, authority);
     await pool(`UPDATE ${T("agent_runs")} SET a2a_context_id = 'ctx-repair' WHERE id = $1`, [repairRunId]);
     await transitionRunStatus(repairRunId, "running", "pending_approval", { pauseTaskId: taskId }, authority);
-    expect(await recordExecutionLegEnded({ runId: repairRunId, orgId: ORG, leg }, authority)).toBe(true);
+    expect(await recordExecutionLegEnded({ runId: repairRunId, orgId: ORG, leg, attemptGeneration: 0 }, authority)).toBe(true);
     const source = JSON.stringify({ component_type: "Flow", id: "seed", name: "seed", nodes: [], $referenced_components: {} });
     await pool(
       `INSERT INTO ${T("agent_run_outward_action_policies")} (run_id, org_id, execution_attempt_id, policy) VALUES ($1,$2,$3,$4::jsonb)`,

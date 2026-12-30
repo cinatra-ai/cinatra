@@ -172,6 +172,152 @@ describe("the capability ids in the code", () => {
     expect(judge(MODEL, { "src/a.ts": text })).toEqual([]);
   });
 
+  // A const of another file of the package, as packages here share a text: `export const` there, imported by name.
+  const SHARED = 'export const ID = "chat-user-context";\n';
+  const FROM = 'import { ID } from "./ids";\n';
+  it.each([
+    ["imported by its name", `${FROM}${CALL}`, { "src/ids.ts": SHARED }],
+    ["imported under another name", `import { CHAT_TEXT as ID } from "./ids";\n${CALL}`, { "src/ids.ts": 'export const CHAT_TEXT = "chat-user-context";\n' }],
+    ["imported beside a default and other names", `import ids, { OTHER, ID } from "./ids";\n${CALL}`, { "src/ids.ts": `export const OTHER = "email-send";\n${SHARED}export default OTHER;\n` }],
+    ["of a folder above", 'import { ID } from "../shared/ids";\n' + CALL, { "shared/ids.ts": SHARED }],
+    ["of a folder's index file", `${FROM}${CALL}`, { "src/ids/index.ts": SHARED }],
+    ["named with the file's ending", `import { ID } from "./ids.mjs";\n${CALL}`, { "src/ids.mjs": SHARED }],
+    ["named with the ending of the built file", `import { ID } from "./ids.js";\n${CALL}`, { "src/ids.ts": SHARED }],
+    ["with a type beside it", `${FROM}${CALL}`, { "src/ids.ts": 'export const ID: string = ("chat-user-context" as const);\n' }],
+    ["as a second one of one declaration, in a tsx file", `${FROM}${CALL}`, { "src/ids.tsx": 'export const OTHER = "email-send", ID = "chat-user-context";\n' }],
+    ["of a file that is left out as a test itself", 'import { ID } from "./tests/ids";\n' + CALL, { "src/tests/ids.ts": SHARED }],
+    ["beside a type of the same name", `${FROM}${CALL}`, { "src/ids.ts": `export type ID = "email-send";\n${SHARED}` }],
+  ])("reads a const of another file, %s", (_, text, files) => {
+    expect(judge(MODEL, { "src/register.ts": text, ...files })).toEqual([[PROVIDER, "src/register.ts"]]);
+  });
+
+  it.each([
+    ["a test, a declaration file and a text of the same stem", "./ids", "src/ids.ts", ["src/ids.test.ts", "src/ids.d.ts", "src/ids.md"]],
+    ["a file of the same name elsewhere", "./ids", "src/ids.ts", ["ids.ts", "lib/ids.tsx", "src/ids/other.ts"]],
+    ["a source of another ending", "./ids.mjs", "src/ids.mts", ["src/ids.ts", "src/ids.cts"]],
+    ["the source it was built from", "./ids.mjs", "src/ids.mjs", ["src/ids.mts"]],
+    ["two sources of the name", "./ids.js", "src/ids.js", ["src/ids.ts", "src/ids.tsx"]],
+    ["the source it was built from, with a query", "./ids.mjs?v=2", "src/ids.mjs", ["src/ids.mts"]],
+  ])("reads the one file an import names, beside %s", (_, spec, file, others) => {
+    const beside = Object.fromEntries(others.map((name) => [name, 'export const ID = "email-send";\n']));
+    expect(judge(MODEL, { "src/register.ts": `import { ID } from "${spec}";\n${CALL}`, [file]: SHARED, ...beside })).toEqual([[PROVIDER, "src/register.ts"]]);
+  });
+
+  // The path of an import is an address: a query or a fragment is no part of the file's name.
+  it.each([
+    ["a query", "./ids.mjs?v=2", "src/ids.mjs"],
+    ["a query that holds the path of another file", "./ids.mjs?from=../../register.mjs", "src/ids.mjs"],
+    ["a query that holds the path of a file above", "./ids.mjs?from=../../../lib/other.mjs", "src/ids.mjs"],
+    ["a fragment", "./ids.mjs#ids", "src/ids.mjs"],
+    ["a query and no ending", "./ids?v=2", "src/ids.ts"],
+    ["a way through another folder", "./sub/../ids.mjs", "src/ids.mjs"],
+    ["a way over the folder above", "../src/ids.mjs", "src/ids.mjs"],
+  ])("reads the file an import names with %s", (_, spec, file) => {
+    const files = { "src/register.mjs": `import { ID } from "${spec}";\n${CALL}`, "lib/other.mjs": "export const other = 1;\n" };
+    expect(judge(MODEL, { ...files, [file]: SHARED })).toEqual([[PROVIDER, "src/register.mjs"]]);
+    expect(judge(MODEL, { ...files, [file]: 'export const ID = "email-send";\n' })).toEqual([]);
+  });
+
+  // The folders of the importing file are names on a disk, not an address: any character can stand in them.
+  it.each(["café", "C#", "what?", "100%", "a%20b", "chat ids", "[id]", "(chat)", "a+b", "a&b", "日本"])("reads an import of a file in the folder %s", (folder) => {
+    const FINE_ID = 'export const ID = "email-send";\n';
+    for (const [spec, file, other] of [["./ids.mjs", `src/${folder}/ids.mjs`, "src/ids.mjs"], ["./ids", `src/${folder}/ids.ts`, "src/ids.ts"], ["../ids.mjs", "src/ids.mjs", `src/${folder}/ids.mjs`], ["./sub/ids.mjs?v=2", `src/${folder}/sub/ids.mjs`, "src/sub/ids.mjs"]]) {
+      const register = `src/${folder}/register.mjs`;
+      const text = `import { ID } from "${spec}";\n${CALL}`;
+      expect(judge(MODEL, { [register]: text, [file]: SHARED, [other]: FINE_ID }), spec).toEqual([[PROVIDER, register]]);
+      expect(judge(MODEL, { [register]: text, [file]: FINE_ID, [other]: SHARED }), spec).toEqual([]);
+    }
+  });
+
+  // A path out of the package, and the spellings that are not read. The refused id stands in the file such a path could mean.
+  it.each([
+    ["a way out of the package", "../../ids.mjs", "ids.mjs"],
+    ["encoded dots out of the package", "../%2e%2e/ids.mjs", "ids.mjs"],
+    ["a file of a neighbour", "../../package/src/ids.mjs", "src/ids.mjs"],
+    ["a way far out of the package", "../../../../../package/src/ids.mjs", "src/ids.mjs"],
+    ["an encoded letter", "./%69ds.mjs", "src/ids.mjs"],
+    ["an encoded slash", "./sub%2Fids.mjs", "src/sub/ids.mjs"],
+    ["a broken code", "./%zzids.mjs", "src/ids.mjs"],
+    ["a space", "./chat ids.mjs", "src/chat ids.mjs"],
+    ["a letter outside ASCII", "./café.mjs", "src/café.mjs"],
+    ["encoded dots", "./sub/%2e%2e/ids.mjs", "src/ids.mjs"],
+    ["a name that looks like a code", "./chat%20ids.mjs", "src/chat%20ids.mjs"],
+    ["two slashes", "./sub//ids.mjs", "src/sub/ids.mjs"],
+    ["a slash at the end", "./ids/", "src/ids/index.ts"],
+    ["the folder itself", "./", "src/index.ts"],
+  ])("does not read %s", (_, spec, file) => {
+    const files = { "src/a.mjs": `import { ID } from "${spec}";\n${CALL}`, [file]: SHARED };
+    expect(judge(MODEL, files)).toEqual([]);
+    expect(judge(MODEL, { ...files, "src/b.ts": `import { ID } from "./refused";\n${CALL}`, "src/refused.ts": SHARED })).toEqual([[PROVIDER, "src/b.ts"]]);
+  });
+
+  // Limits: which file such an import loads is not worked out, so neither id counts as read and correct code never fails.
+  const FINE = 'export const ID = "email-send";\n';
+  const CONTROL = { "src/b.ts": `import { ID } from "./refused";\n${CALL}`, "src/refused.ts": SHARED };
+  it.each([
+    ["./ids", "src/ids.ts", "src/ids.tsx"],
+    ["./ids", "src/ids.ts", "src/ids/index.ts"],
+    ["./ids", "src/ids/index.ts", "src/ids/index.tsx"],
+    ["./ids", "src/ids.mjs", "src/ids.json"],
+    ["./ids", "src/ids.mjs", "src/ids.css"],
+    ["./ids", "src/ids/index.ts", "src/ids/package.json"],
+    ["./ids.js", "src/ids.ts", "src/ids.tsx"],
+    ["./ids.jsx", "src/ids.ts", "src/ids.tsx"],
+  ])("does not read %s where it can name %s and %s", (spec, one, other) => {
+    for (const [first, second] of [[SHARED, FINE], [FINE, SHARED]]) {
+      const files = { "src/a.ts": `import { ID } from "${spec}";\n${CALL}`, [one]: first, [other]: second };
+      expect(judge(MODEL, files)).toEqual([]);
+      expect(judge(MODEL, { ...files, ...CONTROL })).toEqual([[PROVIDER, "src/b.ts"]]);
+    }
+  });
+
+  it.each([
+    ["exports as a text", "", "./src/ids.ts"],
+    ["exports as one condition", "", { import: "./src/ids.ts" }],
+    ["exports of the root", "", { ".": "./src/ids.ts" }],
+    ["exports of a subpath", "/ids", { "./ids": "./src/ids.ts" }],
+    ["a node condition beside the default", "/ids", { "./ids": { node: "./src/other.ts", default: "./src/ids.ts" } }],
+  ])("does not read an import by the package's own name, %s", (_, subpath, exported) => {
+    const judged = (files) => findings(MODEL, files, ACCESS, { exports: exported }).map((f) => [f.rule, f.file]);
+    for (const [first, second] of [[SHARED, FINE], [FINE, SHARED]]) {
+      const files = { "src/a.ts": `import { ID } from "@example-org/helper-connector${subpath}";\n${CALL}`, "src/ids.ts": first, "src/other.ts": second };
+      expect(judged(files)).toEqual([]);
+      expect(judged({ ...files, ...CONTROL })).toEqual([[PROVIDER, "src/b.ts"]]);
+    }
+  });
+
+  // Correct code, and the forms that are not read yet; each stands beside the read form too.
+  it.each([
+    ["another id", `${FROM}${CALL}`, { "src/ids.ts": 'export const ID = "email-send";\nexport const OTHER = "chat-user-context";\n' }],
+    ["the id used for something else", `${FROM}log(ID);\nctx.capabilities.registerProvider("email-send", { note: ID });`, { "src/ids.ts": SHARED }],
+    ["a parameter of the same spelling", `${FROM}function add(ctx, ID) { ${CALL} }`, { "src/ids.ts": SHARED }],
+    ["a file of the same name in another folder", `${FROM}${CALL}`, { "ids.ts": SHARED, "lib/ids.ts": SHARED }],
+    ["a const the file does not export", `${FROM}${CALL}`, { "src/ids.ts": 'const ID = "chat-user-context";\n' }],
+    ["a const of a function there", `${FROM}${CALL}`, { "src/ids.ts": `export function ids() { ${DECL} return ID; }\n` }],
+    ["a file outside the package", 'import { ID } from "../../ids";\n' + CALL, { "ids.ts": SHARED }],
+    // Not read yet.
+    ["a name that can change", `${FROM}${CALL}`, { "src/ids.ts": 'export let ID = "chat-user-context";\n' }],
+    ["a const exported apart from its declaration", `${FROM}${CALL}`, { "src/ids.ts": `${DECL}export { ID };\n` }],
+    ["a name the other file passes on", `${FROM}${CALL}`, { "src/ids.ts": 'export { ID } from "./all";\n', "src/all.ts": SHARED }],
+    ["a const of another name", `${FROM}${CALL}`, { "src/ids.ts": `${DECL.replace("ID", "OWN")}export const ID = OWN;\n` }],
+    ["the other file as a whole", `import * as ids from "./ids";\nctx.capabilities.registerProvider(ids.ID, {});`, { "src/ids.ts": SHARED }],
+    ["the default of the other file", `import ID from "./ids";\n${CALL}`, { "src/ids.ts": `${SHARED}export default ID;\n` }],
+  ])("passes %s from another file", (_, text, files) => {
+    expect(judge(MODEL, { "src/a.ts": text, ...files })).toEqual([]);
+    expect(judge(MODEL, { "src/a.ts": text, ...files, "src/b.ts": `import { ID } from "./refused";\n${CALL}`, "src/refused.ts": SHARED })).toEqual([[PROVIDER, "src/b.ts"]]);
+  });
+
+  it("another file that does not parse is an error, never a pass", () => {
+    expect(() => judge(MODEL, { "src/a.ts": `import { ID } from "./tests/ids";\n${CALL}`, "src/tests/ids.ts": "export const ID = ;" })).toThrow("src/tests/ids.ts");
+  });
+
+  it("names the file and the line of the registration, not of the const", () => {
+    const [found, ...more] = findings(MODEL, { "src/a.ts": `${FROM}\n${CALL}`, "src/ids.ts": `\n\n\n\n${SHARED}` });
+    expect(more).toEqual([]);
+    expect([found?.file, found?.item]).toEqual(["src/a.ts", "chat-user-context"]);
+    expect(String(found?.detail)).toContain("registers the capability chat-user-context (line 3)");
+  });
+
   it.each(["src/a.mjs", "src/a.cjs", "src/a.js", "src/a.tsx", "src/a.mts", "src/A.TS", "src/a.MJS"])("reads a const in %s", (file) => {
     expect(judge(MODEL, { [file]: `${DECL}${CALL}` })).toEqual([[PROVIDER, file]]);
   });
@@ -266,6 +412,9 @@ describe("the callers", () => {
     const names = (files) => run[name](files).map((f) => f.rule);
     expect(names(wholePackage(OWN_QUEUE, ["capabilities", "ui", "jobs"]))).toEqual([PORT]);
     expect(names(wholePackage(OWN_TEXT, ["capabilities"]))).toEqual([PROVIDER]);
+    const shared = 'import { CHAT_TEXT } from "./ids";\nexport function register(ctx) { ctx.capabilities.registerProvider(CHAT_TEXT, { impl: {} }); }';
+    expect(names({ ...wholePackage(shared, ["capabilities"]), "src/ids.ts": 'export const CHAT_TEXT = "chat-user-context";\n' })).toEqual([PROVIDER]);
+    expect(names({ ...wholePackage(shared, ["capabilities"]), "src/ids.ts": 'export const CHAT_TEXT = "email-send";\n' })).toEqual([]);
     expect(names(wholePackage(fine, ["capabilities", "secrets", "telemetry"]))).toEqual([]);
     // A program below node_modules is not the package's own.
     expect(names({ ...wholePackage(OWN_TEXT, ["capabilities"]), "node_modules/helper/index.js": OWN_TEXT })).toEqual([PROVIDER]);

@@ -25,6 +25,7 @@
  * into one ordered log. No live DB.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const shared = vi.hoisted(() => ({
   kernelAnswers: {
@@ -34,6 +35,8 @@ const shared = vi.hoisted(() => ({
     leaseHeld: true,
   },
   log: [] as string[],
+  /** For each closing of the waiting calls: what its OWN transaction had written before it, "won:" for a status change that succeeded (cinatra#6469). */
+  closedCalls: [] as Array<{ after: string[]; sql: string; params: unknown[] }>,
   runRow: { status: "running" } as { status: string } | null,
   updateCalls: 0,
   failOnUpdateCall: null as number | null,
@@ -58,12 +61,17 @@ vi.mock("../db", async () => {
   const { wrapTxWithOrgWriteKernel } = await import(
     "@cinatra-ai/org-write-kernel/testing"
   );
-  const update = () => {
+  // Every transaction is an object of its own and keeps what was written on it.
+  const note = (written: string[], op: string) => {
+    shared.log.push(op);
+    written.push(op);
+  };
+  const updateOn = (written: string[]) => () => {
     shared.updateCalls += 1;
     const thisCall = shared.updateCalls;
     return {
       set: (payload: unknown) => {
-        shared.log.push(`set:${(payload as { status?: string })?.status ?? "?"}`);
+        note(written, `set:${(payload as { status?: string })?.status ?? "?"}`);
         return {
           where: () => {
             if (shared.failOnUpdateCall === thisCall) {
@@ -79,7 +87,11 @@ vi.mock("../db", async () => {
                 ? shared.returningRows.shift()!
                 : [{ id: "run-1" }];
             return Object.assign(Promise.resolve(undefined), {
-              returning: async () => rows,
+              // Only the status change asks for the row it won; the record update does not.
+              returning: async () => {
+                if (rows.length > 0) written.push(`won:${(payload as { status?: string })?.status ?? "?"}`);
+                return rows;
+              },
             });
           },
         };
@@ -91,26 +103,34 @@ vi.mock("../db", async () => {
       where: async () => (shared.runRow ? [{ status: shared.runRow.status }] : []),
     }),
   });
-  const inner = wrapTxWithOrgWriteKernel(
-    { update, select, execute: async () => ({ rows: [] }) },
-    shared.kernelAnswers,
-  );
-  // OUTER recording layer: capture the settle DELETE (a non-kernel writer
-  // statement, matched the same way the P1 precedent does) BEFORE the kernel
-  // wrap answers its own `org_archive_lease` needle.
-  const tx = Object.create(inner) as typeof inner;
-  Object.defineProperty(tx, "execute", {
-    enumerable: true,
-    value: async (q: unknown) => {
-      const text = sqlText(q);
-      if (/delete/i.test(text) && text.includes("org_archive_lease")) {
-        shared.log.push("settle");
-      }
-      return inner.execute(q);
-    },
-  });
+  const begin = () => {
+    const written: string[] = [];
+    const inner = wrapTxWithOrgWriteKernel(
+      { update: updateOn(written), select, execute: async () => ({ rows: [] }) },
+      shared.kernelAnswers,
+    );
+    // OUTER recording layer: capture the settle DELETE (a non-kernel writer
+    // statement, matched the same way the P1 precedent does) BEFORE the kernel
+    // wrap answers its own `org_archive_lease` needle.
+    const tx = Object.create(inner) as typeof inner;
+    Object.defineProperty(tx, "execute", {
+      enumerable: true,
+      value: async (q: unknown) => {
+        const text = sqlText(q);
+        if (/delete/i.test(text) && text.includes("org_archive_lease")) {
+          note(written, "settle");
+        }
+        if (/update/i.test(text) && text.includes("connector_instance_pending_call")) {
+          const { sql, params } = new PgDialect().sqlToQuery(q as Parameters<PgDialect["sqlToQuery"]>[0]);
+          shared.closedCalls.push({ after: [...written], sql, params });
+        }
+        return inner.execute(q);
+      },
+    });
+    return tx;
+  };
   return {
-    db: { transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx) },
+    db: { transaction: async (fn: (t: ReturnType<typeof begin>) => Promise<unknown>) => fn(begin()) },
     agentBuilderPool: { end: vi.fn() },
   };
 });
@@ -150,6 +170,7 @@ const RUN = "run-1";
 beforeEach(() => {
   vi.clearAllMocks();
   shared.log.length = 0;
+  shared.closedCalls.length = 0;
   shared.auditEvents.length = 0;
   shared.updateCalls = 0;
   shared.failOnUpdateCall = null;
@@ -189,6 +210,8 @@ describe("finalizeExpiredLeaseRun — settle-orphan (already terminal)", () => {
     const outcome = await finalizeExpiredLeaseRun(ORG, RUN);
     expect(outcome).toEqual({ outcome: "settled", mode: "lease-only" });
     expect(shared.log).toEqual(["settle"]);
+    // A call that still waits for the run is closed here too (cinatra#6469).
+    expect(shared.closedCalls).toEqual([{ after: ["settle"], sql: expect.stringContaining("SET status = 'cancelled'"), params: [RUN] }]);
     expect(shared.expireRunStream).not.toHaveBeenCalled();
     expect(shared.dispatchRunWaitTransition).not.toHaveBeenCalled();
     expect(shared.auditEvents).toHaveLength(1);
@@ -213,6 +236,15 @@ describe("finalizeExpiredLeaseRun — the real settle (non-terminal run)", () =>
     const outcome = await finalizeExpiredLeaseRun(ORG, RUN);
     expect(outcome).toEqual({ outcome: "settled", mode: "run-and-lease", from: "running", won: true });
     expect(shared.log).toEqual(["set:failed", "set:failed", "settle"]);
+  });
+
+  it("closes the calls of the run that wait for a person once, in the transaction that won the change to failed (cinatra#6469)", async () => {
+    await finalizeExpiredLeaseRun(ORG, RUN);
+    expect(shared.closedCalls).toEqual([{
+      after: expect.arrayContaining(["won:failed"]),
+      sql: expect.stringMatching(/SET status = 'cancelled', args = NULL, updated_at = now\(\) WHERE run_id = \$1 AND status = 'pending'$/),
+      params: [RUN],
+    }]);
   });
 
   it("never settles to `stopped` — always `failed` (an expired window is a failure, not user intent)", async () => {

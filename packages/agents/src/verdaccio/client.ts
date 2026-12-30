@@ -26,6 +26,7 @@ import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
@@ -787,6 +788,15 @@ export async function publishAgentPackageFromGitDir(
   const vendor = carryManifestVendor(gitPkgJson);
   const changelog = input.changelog?.trim() || undefined;
 
+  // Read from the flow that ships, never from the source manifest (cinatra#7022).
+  let llmRequirements: ReturnType<typeof llmRequirementsFromFlow>;
+  try {
+    llmRequirements = llmRequirementsFromFlow(gitAgentJson);
+  } catch (err) {
+    if (!(err instanceof UnreadableNeed)) throw err;
+    throw new Error(`publishAgentPackageFromGitDir: a need in the flow of ${packageName}@${packageVersion} cannot be read: ${err.message}`, { cause: err });
+  }
+
   // Build distribution-format package.json (satisfies AgentPackageManifest schema)
   const distManifest: Record<string, unknown> = {
     name: packageName,
@@ -824,6 +834,7 @@ export async function publishAgentPackageFromGitDir(
       // survive the rebuild — same class of fix, same rebuild site as logo.
       ...(displayName !== undefined ? { displayName } : {}),
       ...(vendor !== undefined ? { vendor } : {}),
+      ...(llmRequirements.length > 0 ? { llmRequirements } : {}),
       sdkAbiRange: publishedSdkAbiRange((gitPkgJson.cinatra as Record<string, unknown> | undefined)?.sdkAbiRange),
       // The release note the publisher supplied. It no longer lives in a root
       // agent.json; the registry read (`toSummary`) takes it from this block.
