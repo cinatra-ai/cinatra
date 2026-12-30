@@ -13,10 +13,13 @@
 // reaches it; a change that no handler call made, or that is made after the answer
 // or by a statement of its own; a connector's row that is not named by its key; what
 // a failed save leaves; what a row holds.
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type ClientRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { NangoConnectionMaterializer } from "@cinatra-ai/sdk-extensions";
 import { HOST_CONNECTOR_SERVICE_CAPABILITIES, NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
@@ -30,14 +33,30 @@ import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.m
 type Call = { packageName: string; scope: unknown; handled?: boolean };
 /** One write or delete of a row, or of every row that begins with `key`, by the handler call that made it. */
 type Change = { key: string; prefix?: boolean; by?: Call };
+/** The credentials of a saved connection, as the connection service answers them: each kind with its own fields only. */
+const credentials = {
+  BASIC: { type: "BASIC", username: "probe", password: "probe" },
+  OAUTH2: { type: "OAUTH2", access_token: "probe" },
+  API_KEY: { type: "API_KEY", apiKey: "probe" },
+};
+type Kind = keyof typeof credentials;
 /** What one request does: its rows, each as the text that is stored, its handler calls and every change of a row. */
-type Work = { rows: Map<string, string>; calls: Call[]; changes: Change[] };
+type Work = {
+  /** The kind of credential that the connection service has for it. */
+  kind?: Kind;
+  rows: Map<string, string>;
+  calls: Call[];
+  changes: Change[];
+  /** How often it asked the connection service, counted when it sends, and what of that is not answered yet. */
+  asked: number;
+  open: Set<Promise<unknown>>;
+};
 
 // The request, and in it the handler call, on whose behalf the code runs. What belongs to none goes to `outside`, which nothing judges.
 const current = await vi.hoisted(async () => {
   const { AsyncLocalStorage } = await import("node:async_hooks");
   const running = new AsyncLocalStorage<{ work: Work; call?: Call }>();
-  const outside: Work = { rows: new Map(), calls: [], changes: [] };
+  const outside: Work = { rows: new Map(), calls: [], changes: [], asked: 0, open: new Set() };
   const work = () => running.getStore()?.work ?? outside;
   const changed = (key: string, prefix = false) => {
     work().changes.push({ key, prefix, by: running.getStore()?.call });
@@ -142,7 +161,7 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
 type Attempt = {
   status: number;
   body: { success?: unknown };
-  /** How often the connection service was asked. */
+  /** How often the connection service was asked, also by what goes on after the answer. */
   asked: number;
   calls: Call[];
   changes: Change[];
@@ -208,15 +227,26 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   const saves: Save[] = [];
   /** The owners of every connection key that a connector lists, whether its connection is made in the connect flow or not. */
   const ownersOf = new Map<string, string[]>();
-  let kind = "";
-  let asked = 0;
-  // Stands in for the connection service: a real client asks it over HTTP.
-  const service = createServer((_request, response) => {
-    asked += 1;
-    const credentials = { type: kind, access_token: "probe", username: "probe", password: "probe", apiKey: "probe" };
+  // Stands in for the connection service: a real client asks it over HTTP. Each question brings the kind of its sender.
+  const kindHeader = "x-probe-kind";
+  const service = createServer((request, response) => {
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({ credentials, email: "probe@example.org" }));
+    response.end(JSON.stringify({ credentials: credentials[request.headers[kindHeader] as Kind], email: "probe@example.org" }));
   });
+  /** Books a question to the connection service on the request that sends it; answers the kind to send with it. */
+  const ask = (answered: Promise<unknown>) => {
+    const work = current.work();
+    work.asked += 1;
+    const settled = answered.catch(() => undefined).then(() => work.open.delete(settled));
+    work.open.add(settled);
+    return work.kind ?? "";
+  };
+  /** Runs while the client makes its request, so in the sender's own context, before anything is sent. */
+  const onClientRequest = (message: unknown) => {
+    const { request } = message as { request: ClientRequest };
+    if (request.getHeader("host") !== `localhost:${(service.address() as AddressInfo).port}`) return;
+    request.setHeader(kindHeader, ask(once(request, "close")));
+  };
 
   beforeAll(async () => {
     if (!requiredOnly) expect(missing, "Missing pinned extensions").toEqual([]);
@@ -225,12 +255,20 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       { principalType: "HumanUser", principalId: "probe", organizationId: "probe-organization", authSource: "ui", policyVersion: POLICY_VERSION });
     await new Promise<void>((done) => service.listen(0, "localhost", done));
     const serverUrl = `http://localhost:${(service.address() as AddressInfo).port}`;
-    // Every other address gets a made-up answer. What asks the connection service reaches it, and is counted there.
+    subscribe("http.client.request.created", onClientRequest);
+    // Every other address gets a made-up answer. What asks the connection service reaches it, and is counted as it is sent.
     const send = globalThis.fetch;
-    vi.stubGlobal("fetch", async (...asks: Parameters<typeof fetch>) =>
-      new Request(...asks).url.startsWith(`${serverUrl}/`)
-        ? send(...asks)
-        : Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }));
+    vi.stubGlobal("fetch", (...asks: Parameters<typeof fetch>) => {
+      const request = new Request(...asks);
+      if (!request.url.startsWith(`${serverUrl}/`)) {
+        return Promise.resolve(Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }));
+      }
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      request.headers.set(kindHeader, ask(promise));
+      const answer = send(request);
+      resolve(answer);
+      return answer;
+    });
     const manifests = packs.map((pack) => ({ name: pack.name, cinatra: manifestOf(pack) }));
     await register(manifests);
     const { readConnectionKeyDeclarers, resolveCapabilityProviders, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
@@ -261,35 +299,38 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       // The product's own reading: a declaration counts only in a connector.
       ownersOf.set(key, await readConnectionKeyDeclarers(key));
     }
-    const save = async (key: string, providerConfigKey: string, scope: Save["scope"]): Promise<Attempt> => {
-      const work: Work = { rows: new Map(), calls: [], changes: [] };
+    const save = async (key: string, providerConfigKey: string, scope: Save["scope"], kind: Kind): Promise<Attempt> => {
+      const work: Work = { kind, rows: new Map(), calls: [], changes: [], asked: 0, open: new Set() };
       const request = new Request("https://app.example/api/nango/connections/save", {
         method: "POST",
         body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl }),
       });
-      const before = asked;
-      return current.running.run({ work }, async () => {
+      const attempt = await current.running.run({ work }, async () => {
         const result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
         return {
           // The route answers with this status, and with 200 where there is none.
           status: result.status ?? 200,
           body: result.body as Attempt["body"],
-          asked: asked - before,
           // A copy: what is written from here on is not seen, and is not booked on another request.
           ...structuredClone({ calls: work.calls, changes: work.changes }),
           records: system.listSavedNangoConnections(key as Parameters<typeof system.listSavedNangoConnections>[0]),
         };
       });
+      // What goes on after the answer may still ask, and may ask again once it is answered.
+      do {
+        await Promise.all(work.open);
+        await nextTurn();
+      } while (work.open.size > 0);
+      return { ...attempt, asked: work.asked };
     };
-    const unknown = answerOf(await save(noKey, noKey, "app"));
+    const unknown = answerOf(await save(noKey, noKey, "app", "BASIC"));
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
       for (const scope of ["app", "user"] as const) {
         const attempts: Attempt[] = [];
         // A key's handler reads one kind of credential; which one is not this test's to know.
-        for (const offered of ["BASIC", "OAUTH2", "API_KEY"]) {
-          kind = offered;
-          attempts.push(await save(key, providerConfigKey, scope));
+        for (const kind of Object.keys(credentials) as Kind[]) {
+          attempts.push(await save(key, providerConfigKey, scope, kind));
           if (succeeded(attempts.at(-1)!)) break;
         }
         // The refusal of the key that does not exist, as it would read for this one.
@@ -301,6 +342,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   }, 300_000);
 
   afterAll(() => {
+    unsubscribe("http.client.request.created", onClientRequest);
     service.close();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
