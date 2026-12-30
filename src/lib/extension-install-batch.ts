@@ -536,8 +536,17 @@ export type InstallBatchSagaDeps = {
     rootPackage: string;
     warnings: readonly string[];
   }) => Promise<void>;
-  /** Pre-state reads (canonical row + install-op journal). */
-  readLiveRowVersion: (packageName: string, orgId: string | null) => Promise<{ present: boolean; version?: string }>;
+  /** Pre-state reads (canonical row + install-op journal). `place` is given for a
+   *  member that is installed fresh: only the default row at that place and an entry
+   *  of the default's namespace count (cinatra#8353). Without it every row counts,
+   *  and the platform's stands in for a missing one of the organization.
+   *  `archived`: no default row is live at that place, but an archived one stands
+   *  there, which a fresh install brings back. */
+  readLiveRowVersion: (
+    packageName: string,
+    orgId: string | null,
+    place?: InstallPlace,
+  ) => Promise<{ present: boolean; version?: string; archived?: true }>;
   /**
    * cinatra#4920: does `extensionRegistry.update` find an existing row for this
    * actor? It asks the same question the dispatcher asks
@@ -546,7 +555,7 @@ export type InstallBatchSagaDeps = {
    * absent, every update counts as a fresh install.
    */
   updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
-  readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
+  readInstallOp: (packageName: string, orgId: string | null, place?: InstallPlace) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
   ledger: {
     begin: (input: { batchId: string; rootPackage: string; orgId: string | null; members: InstallBatchMember[] }) => Promise<InstallBatch>;
@@ -757,6 +766,13 @@ export type RowScopedCompensationMember = {
   createdRowIds?: string[] | null;
 };
 
+/** Where an install writes its row. */
+type InstallPlace = Pick<RowOwnership, "organizationId" | "ownerLevel">;
+
+/** The journal namespace of the default row's installs. A copy beside it writes its
+ *  entries under its own version (cinatra#8353). */
+const DEFAULT_JOURNAL_NAMESPACE = "0.0.0";
+
 /**
  * THE compensation inverse (cinatra#2415) — shared by the live saga's abort path
  * and by boot recovery so both enforce the SAME invariant with the SAME code.
@@ -836,12 +852,12 @@ async function defaultUninstallMemberRowScoped(
     }
     if (deleted === 0) return;
     // Best-effort terminalize the member's install-op journal so it can never be
-    // mistaken for a live anchor.
+    // mistaken for a live anchor. Never the op of a copy beside it (cinatra#8353).
     try {
-      const { readInstallOp, advanceInstallOpPhase } = await import(
+      const { readInstallOpForVersion, advanceInstallOpPhase } = await import(
         "@/lib/extension-install-ops"
       );
-      const op = await readInstallOp(member.packageName, scope);
+      const op = await readInstallOpForVersion(member.packageName, scope, DEFAULT_JOURNAL_NAMESPACE);
       if (op && op.phase !== "rolled_back") {
         await advanceInstallOpPhase({ installOpId: op.installOpId, phase: "rolled_back" });
       }
@@ -941,7 +957,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
   const { planDependencyInstall, defaultOrgPlatformChain } = await import(
     "@/lib/extension-dependency-plan"
   );
-  const { readInstallOp } = await import("@/lib/extension-install-ops");
+  const { readInstallOp, readInstallOpForVersion } = await import("@/lib/extension-install-ops");
   const batchOps = await import("@/lib/extension-install-batch-ops");
   const { parseManifestDependencyEdges } = await import(
     "@cinatra-ai/extensions/manifest-dependencies"
@@ -1150,21 +1166,26 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
         return false;
       }
     },
-    readLiveRowVersion: async (packageName, orgId) => {
+    readLiveRowVersion: async (packageName, orgId, place) => {
       const { readInstalledExtensionsByPackageName } = await import(
         "@cinatra-ai/extensions/canonical-store"
       );
+      const { defaultInstallRows, rowsAtInstallPlace } = await import(
+        "@cinatra-ai/extensions/static-bundle-anchor"
+      );
       const rows = await readInstalledExtensionsByPackageName(packageName);
       const live = rows.filter((r) => r.status === "active" || r.status === "locked");
-      const row =
-        live.find((r) => (r.organizationId ?? null) === (orgId ?? null)) ??
-        live.find((r) => (r.organizationId ?? null) === null) ??
-        null;
-      if (!row) return { present: false };
+      const defaults = place ? rowsAtInstallPlace(defaultInstallRows(rows), place) : [];
+      const row = place
+        ? defaults.find((r) => live.includes(r))
+        : (live.find((r) => (r.organizationId ?? null) === (orgId ?? null)) ??
+          live.find((r) => (r.organizationId ?? null) === null));
+      if (!row) return { present: false, ...(defaults.some((r) => r.status === "archived") ? { archived: true } : {}) };
       const v = (row.source as { version?: string } | null)?.version;
       return { present: true, ...(v ? { version: v } : {}) };
     },
-    readInstallOp: (pkg, orgId) => readInstallOp(pkg, orgId),
+    readInstallOp: (pkg, orgId, place) =>
+      place ? readInstallOpForVersion(pkg, orgId, DEFAULT_JOURNAL_NAMESPACE) : readInstallOp(pkg, orgId),
     ledger: {
       begin: (i) => batchOps.beginInstallBatch(i),
       setPhase: (id, phase) => batchOps.setInstallBatchPhase(id, phase),
@@ -1392,6 +1413,11 @@ export async function installExtensionWithDependencies(
         : m.rowOwnership
           ? (m.rowOwnership.organizationId ?? null)
           : orgId;
+    /** The place a fresh install writes its row to; undefined for any other action. */
+    const freshPlaceOf = (m: Parameters<typeof memberScopeOf>[0]): InstallPlace | undefined =>
+      m.action !== "install"
+        ? undefined
+        : (m.rowOwnership ?? { organizationId: orgId, ownerLevel: orgId ? "organization" : "platform" });
 
     // 2. PLAN (+ pre-state capture + overlap guard + ledger begin) under the
     //    GLOBAL lifecycle lock — then release it before installing members
@@ -1490,8 +1516,15 @@ export async function installExtensionWithDependencies(
         // write (an org-NULL workspace row is invisible to an org-scoped read).
         // Identical to the batch org for every org-anchored install.
         const memberScope = memberScopeOf(m);
-        const row = await deps.readLiveRowVersion(m.packageName, memberScope);
-        const op = await deps.readInstallOp(m.packageName, memberScope);
+        const place = m.alreadyInstalled ? undefined : freshPlaceOf(m);
+        const row = await deps.readLiveRowVersion(m.packageName, memberScope, place);
+        // Without an organization the workspace's and the platform's row share one
+        // journal key. The entry is this member's only when its row is there, also
+        // an archived one: the install brings that very row back.
+        const op =
+          place && memberScope === null && !row.present && !row.archived
+            ? null
+            : await deps.readInstallOp(m.packageName, memberScope, place);
         members.push({
           packageName: m.packageName,
           version: m.version,
@@ -1828,7 +1861,7 @@ export async function installExtensionWithDependencies(
                   .catch(() => null)
               : // cinatra#2696: the journal anchor of the row this member wrote
                 // — its OWN scope, not the actor's.
-                await deps.readInstallOp(member.packageName, memberScope).catch(() => null);
+                await deps.readInstallOp(member.packageName, memberScope, freshPlaceOf(member)).catch(() => null);
           await deps.ledger.updateMember(batch.batchId, member.packageName, {
             status: "installed",
             ...(op ? { installOpId: op.installOpId } : {}),
