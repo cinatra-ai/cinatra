@@ -463,6 +463,12 @@ export type ExtensionRecordIdentityInput = {
    */
   llmProviderDeclaration?: unknown;
   /**
+   * cinatra#4859: the RAW `cinatra.dependencies` of the manifest of the code that
+   * gets this context, handed over by a loader that read it (the runtime package
+   * store). A tool's records are stored only where it names the type's package.
+   */
+  declaredDependencies?: unknown;
+  /**
    * cinatra#6790: `true` = the code that gets this context is compiled into the
    * host image. Only the caller that runs that code states it, and it is what
    * makes an extension first-party. Omitted = not first-party.
@@ -986,6 +992,10 @@ function makeMcp(
     registerTool: (tool) =>
       registerExtensionMcpTool(packageName, tool, {
         resolvedVersion: identity?.version ?? null,
+        // cinatra#4859: what the right to store records is bound to: the record that registered.
+        installId: identity?.installId ?? null,
+        imageCode: identity?.imageCode === true,
+        declaredDependencies: identity?.declaredDependencies,
         // cinatra#3745: the loaded identity of this load attempt, beside the handler.
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),

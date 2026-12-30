@@ -220,6 +220,14 @@ export function beginVersionKeyedRegistration(
           `[extension-version-keyed-serving] ${packageName}@${version} MCP tool "${name}" has no handler`,
         );
       }
+      // cinatra#4859: only the default version's records are kept. Refused here, so
+      // that no side-by-side call succeeds with its records silently left out.
+      if (tool.records !== undefined) {
+        throw new Error(
+          `[extension-version-keyed-serving] ${packageName}@${version} MCP tool "${name}" states records, ` +
+            `which only the default version of a package may do`,
+        );
+      }
       // Same structural validation the default registry applies
       // (cinatra#2771) — a RETAINED non-default version's declaration is read
       // by the same edge-bound serve paths, so it must be normalized on the
