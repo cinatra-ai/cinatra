@@ -150,6 +150,11 @@ describe.skipIf(!HAS_REAL_DB)(
         createSessionObjectsClient: typeof createSessionObjectsClient;
       };
       objects.registerAllObjectTypes();
+      // The sent-mail type comes from the artifact pack's claim.
+      const { registerAllObjectTypes: registerPackTypes } = await import(
+        "@/lib/register-all-object-types"
+      );
+      registerPackTypes();
       createSessionObjectsClient = objects.createSessionObjectsClient;
 
       // Import the module under test — it auto-registers the host email-routing

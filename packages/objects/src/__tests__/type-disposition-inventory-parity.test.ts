@@ -48,13 +48,6 @@ const INVENTORY: Record<string, Record<string, TypeDispositions>> = {
       sensitivity: "normal",
       mutability: "draftable",
     },
-    "@cinatra-ai/email:sent-email": {
-      projection: "artifact-safe",
-      pinnable: false,
-      snapshotPolicy: "metadata",
-      sensitivity: "normal",
-      mutability: "record",
-    },
     "@cinatra-ai/email:received-reply": {
       projection: "artifact-safe",
       pinnable: false,
@@ -127,6 +120,43 @@ describe("type-driven disposition inventory parity (epic #1785 merge gate)", () 
       expect(def!.identityKey?.({ runId: "run-1", contactKey: "contact:c1" })).toBe(
         JSON.stringify(["run-1", "contact:c1"]),
       );
+    } finally {
+      objectTypeRegistry.removeByPackage(pkg.name);
+      semanticRendererRegistry.removeByPackage(pkg.name);
+      matcherManifestRegistry.removeByPackage(pkg.name);
+    }
+  });
+
+  it("the email pack's claim registers the sent-mail type, with the host's former definition", () => {
+    // The host no longer registers the sent-mail type. An absent pack fails
+    // this case, never skips it.
+    const root = fileURLToPath(new URL("../../../../", import.meta.url));
+    const manifestPath = `${root}extensions/cinatra-ai/email-artifacts/package.json`;
+    expect(existsSync(manifestPath), `the materialized email pack must be present at ${manifestPath}`).toBe(true);
+    const pkg = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      name: string;
+      cinatra?: { artifact?: unknown };
+    };
+    const parsed = parseSemanticArtifactManifest(pkg.cinatra?.artifact);
+    expect(parsed.ok, "the email pack's artifact manifest must parse").toBe(true);
+    if (!parsed.ok) return;
+    const TYPE = "@cinatra-ai/email:sent-email";
+    try {
+      registerParsedArtifactManifest(parsed.manifest, pkg.name);
+      const def = objectTypeRegistry.resolve(TYPE);
+      expect(def).not.toBeNull();
+      expect(objectTypeRegistry.definerOf(TYPE)).toBe(pkg.name);
+      expect(def!.category).toBe("report");
+      expect(def!.lifecycle).toEqual({ sources: ["agent", "import"], mutableBy: ["agent"] });
+      expect(def!.isArtifact).toBeUndefined();
+      expect(def!.dispositions).toEqual({
+        projection: "artifact-safe",
+        pinnable: false,
+        snapshotPolicy: "metadata",
+        sensitivity: "normal",
+        mutability: "record",
+      });
+      expect(def!.identityKey?.({ idempotencyKey: "email-send:p:m" })).toBe("email-send:p:m");
     } finally {
       objectTypeRegistry.removeByPackage(pkg.name);
       semanticRendererRegistry.removeByPackage(pkg.name);

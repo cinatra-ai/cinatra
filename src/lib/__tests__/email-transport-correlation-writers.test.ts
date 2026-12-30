@@ -53,6 +53,13 @@ vi.mock("@cinatra-ai/objects", () => ({
   },
 }));
 
+const warmCalls: number[] = [];
+vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
+  ensureArtifactTypesRegisteredWithStore: async () => {
+    warmCalls.push(saveCalls.length);
+  },
+}));
+
 // The dev-override reader; the writers never touch it, but the module imports it.
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: vi.fn(<T,>(_key: string, fallback: T): T => fallback),
@@ -241,6 +248,18 @@ describe("saveSentEmailObject — correlation population", () => {
   // standing), NOT the roleless, org-less singleton. An org-stamped-but-roleless
   // actor is explicitly NOT sufficient — the `member` org-role floor is what
   // confers `object.create`.
+  it("reads the artifact packs before it saves the sent-mail record", async () => {
+    warmCalls.length = 0;
+    const before = saveCalls.length;
+    await routing().saveSentEmailObject!({
+      msg: MSG,
+      receipt: RECEIPT,
+      routing: { connectorId: "gmailish", orgId: ORG, userId: OWNER },
+    });
+    expect(warmCalls).toEqual([before]);
+    expect(saveCalls).toHaveLength(before + 1);
+  });
+
   it("AC1: writes via an org-scoped, create-capable actor (member floor), not the roleless singleton", async () => {
     await routing().saveSentEmailObject!({
       msg: MSG,

@@ -454,6 +454,12 @@ async function saveSentEmailObject(input: {
     // id. Omitted when the provider surfaced no thread id. Uses the SHARED
     // derivation (email-thread-key.ts) so writer + query seam never drift.
     const sentThreadId = deriveThreadId(input.routing.connectorId, receipt.providerThreadId);
+    // The type of this record comes from the artifact pack that brings it, so a
+    // process that has not read the packs yet reads them before the save.
+    const { ensureArtifactTypesRegisteredWithStore } = await import(
+      "@/lib/artifacts/ensure-artifact-registry"
+    );
+    await ensureArtifactTypesRegisteredWithStore();
     await client.save({
       typeHint: "@cinatra-ai/email:sent-email",
       rawData: {

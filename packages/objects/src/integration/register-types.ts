@@ -217,11 +217,10 @@ function registerCampaignBundleTypes(): void {
 // cinatra#1454). The transport records are platform-write (`sources: ["agent",
 // "import"]`); the draftable `body` additionally admits `user` edits. Generic
 // renderers are sufficient — the data is read by orchestration code and the
-// notifications/inbox/library surfaces, not edited inline. The TYPE registrar
-// for every `@cinatra-ai/email:*` type stays host-side HERE; the pack's manifest
-// claims (packages/objects reads them via the artifact bridge) add only the
-// per-type disposition / mutability class / arbitration — never a second
-// registrar (epic #1448: exactly one runtime registrar per type).
+// notifications/inbox/library surfaces, not edited inline. A type registered
+// HERE has the host as its registrar, and the pack's claim adds only the
+// disposition. `sent-email` and `recipient` are registered from the pack's claim
+// (epic #1448: exactly one runtime registrar per type).
 // ---------------------------------------------------------------------------
 
 function registerEmailObjectTypes(): void {
@@ -260,60 +259,9 @@ function registerEmailObjectTypes(): void {
     },
   });
 
-  // 2. sent-email — written after a successful send. Its identity is
-  // the `idempotencyKey`.
-  objectTypeRegistry.register({
-    type: "@cinatra-ai/email:sent-email",
-    // Type-driven disposition (epic #1785): relocated from the
-    // @cinatra-ai/email-artifacts pack claim so the registry is the single
-    // disposition authority. Parity is pinned by the inventory-parity test.
-    dispositions: {
-      projection: "artifact-safe",
-      pinnable: false,
-      snapshotPolicy: "metadata",
-      sensitivity: "normal",
-      mutability: "record",
-    },
-    category: "report",
-    schema: z.object({
-      auditId: z.string().min(1),
-      idempotencyKey: z.string().min(1),
-      connectorId: z.string().min(1),
-      // The package the provider that sent registered under (cinatra#5121): a
-      // neutral reference, never interpreted here. It tells two providers that
-      // share a connector id apart. Absent on a record written without it.
-      providerPackageName: z.string().optional(),
-      fromEmail: z.string().optional(),
-      toEmail: z.string().min(1),
-      subject: z.string().min(1),
-      providerMessageId: z.string().min(1),
-      providerThreadId: z.string().optional(),
-      internetMessageId: z.string().optional(),
-      sentAt: z.string().min(1),
-      // Standardized thread correlation key "<connectorId>:<providerThreadId>"
-      // (cinatra#1456) — a DERIVED key, never an artifact id. Written on BOTH
-      // sent-email and received-reply so the thread query seam resolves a whole
-      // thread with one indexed `data->>'threadId'` lookup.
-      threadId: z.string().optional(),
-      campaignId: z.string().optional(),
-      contactId: z.string().optional(),
-      runId: z.string().optional(),
-    }),
-    lifecycle: {
-      sources: ["agent", "import"],
-      mutableBy: ["agent"],
-    },
-    renderers: {
-      listRow: GenericObjectListRow,
-      card: GenericObjectCard,
-      detail: GenericObjectDetail,
-    },
-    identityKey: (data) => {
-      const d = data as Record<string, unknown>;
-      const k = typeof d.idempotencyKey === "string" ? d.idempotencyKey : null;
-      return k && k.length > 0 ? k : null;
-    },
-  });
+  // 2. sent-email: not registered here. The claim of the
+  // @cinatra-ai/email-artifacts pack declares its record identity, and the
+  // artifact bridge registers the type from that claim.
 
   // 3. received-reply — inbound observation. Written by reply-watcher code
   // when EmailConnector.findReply surfaces a new match. Identity =
