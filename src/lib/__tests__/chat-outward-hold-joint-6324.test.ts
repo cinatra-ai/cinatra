@@ -61,6 +61,8 @@ const hoisted = vi.hoisted(() => ({
   answerAfterMs: 0,
   // The whole envelope the counting handler answers, when a case names one.
   envelope: undefined as undefined | Record<string, unknown>,
+  // What the counting handler throws (undefined: it answers).
+  throws: undefined as undefined | string,
   // What the edit handler answers when a case takes its real registration (null: the counting handler serves).
   editAnswer: null as null | Record<string, unknown>,
   // What the installed extension's handler answers (undefined: a success that repeats its input).
@@ -180,6 +182,7 @@ vi.mock("@/lib/mcp-server", () => {
                   hoisted.runs += 1;
                   hoisted.received.push(input);
                   if (hoisted.answerAfterMs) await new Promise((done) => setTimeout(done, hoisted.answerAfterMs));
+                  if (hoisted.throws) throw new Error(hoisted.throws);
                   return hoisted.envelope ?? { structuredContent: hoisted.answer ?? { ok: true, input } };
                 },
                 planned: planned("agent_creation_request_edit", { subject: null }),
@@ -394,6 +397,7 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.answer = undefined;
     hoisted.answerAfterMs = 0;
     hoisted.envelope = undefined;
+    hoisted.throws = undefined;
     hoisted.editAnswer = null;
     hoisted.extensionAnswer = undefined;
     extensionRegistryModule._resetExtensionMcpForTests();
@@ -475,7 +479,7 @@ describe("a held chat call, end to end in one process", () => {
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_17" }))).rejects.toThrow(
       /^pending_confirmation: /,
     );
-    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "error" });
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_reported_failure" });
     expect(hoisted.runs).toBe(1);
     // A call that no confirmation runs still gets the data.
     const own = { userId: SESSION.userId, orgId: SESSION.orgId, platformRole: "member" as const };
@@ -493,7 +497,7 @@ describe("a held chat call, end to end in one process", () => {
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_19" }))).rejects.toThrow(
       /^pending_confirmation: /,
     );
-    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "error" });
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_reported_failure" });
   });
 
   it("records a confirmed call of an extension's tool as failed when its mark comes without words", async () => {
@@ -502,7 +506,7 @@ describe("a held chat call, end to end in one process", () => {
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_20" }))).rejects.toThrow(
       /^pending_confirmation: /,
     );
-    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "error" });
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_reported_failure" });
     expect(hoisted.runs).toBe(1);
   });
 
@@ -527,7 +531,16 @@ describe("a held chat call, end to end in one process", () => {
     const outcomes: Array<{ status: string; failureCode: string | null }> = [];
     expect(await confirm({ timeoutMs: 20, outcomes })).toMatchObject({ failureCode: "execution_interrupted" });
     await vi.waitFor(() => expect(outcomes).toHaveLength(2));
-    expect(outcomes[1]).toEqual({ status: "failed", failureCode: "error" });
+    expect(outcomes[1]).toEqual({ status: "failed", failureCode: "tool_reported_failure" });
+  });
+
+  it("records a confirmed call whose tool throws as a failure the tool reported", async () => {
+    hoisted.throws = "the site is down";
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_21" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_reported_failure" });
+    expect(hoisted.runs).toBe(1);
   });
 
   it("holds the outward call when another tool's handler makes it inside the chat request", async () => {

@@ -145,6 +145,20 @@ describe("PendingToolConfirmationCards", () => {
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
   });
 
+  it("renders a call that ran and reported a failure as outcome-unknown, and one that did not start as not executed (cinatra#6324)", async () => {
+    const over = { status: "failed", confirmToken: null, rejectToken: null };
+    listPendingToolConfirmations.mockResolvedValue({
+      rows: [
+        pendingRow({ ...over, id: "cipc_2", failureCode: "tool_reported_failure" }),
+        pendingRow({ ...over, id: "cipc_3", failureCode: "target_changed" }),
+      ],
+    });
+    render(<PendingToolConfirmationCards />);
+    await screen.findByText("Outcome unknown — the action ran and reported a failure. Verify the result before retrying.");
+    expect(screen.getByText("Not executed — target_changed.")).toBeDefined();
+    expect(screen.queryByText(/Not executed — tool_reported_failure/)).toBeNull();
+  });
+
   it("disables every row's buttons while ANY row's decision is in flight (no silent no-op)", async () => {
     let releaseDecide: (value: unknown) => void = () => {};
     decidePendingToolCall.mockImplementation(

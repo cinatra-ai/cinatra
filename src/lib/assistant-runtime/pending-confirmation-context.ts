@@ -33,6 +33,9 @@ function lineFor(record: ConnectorInstancePendingCallRecord): string {
     case "executed":
       return `[user confirmed] ${target} → executed`;
     case "failed":
+      if (record.failureCode === "tool_reported_failure") {
+        return `[confirmed, outcome unknown] ${target} → ran and reported a failure; verify the result before retrying`;
+      }
       return record.failureCode === "execution_interrupted"
         ? `[confirmed, outcome unknown] ${target} → interrupted; verify on the site before retrying`
         : `[confirmed but not executed] ${target} → failed (${record.failureCode ?? "error"})`;

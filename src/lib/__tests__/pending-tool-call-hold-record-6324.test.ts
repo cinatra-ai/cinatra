@@ -30,6 +30,7 @@ import {
   ARGS_MAX_BYTES,
   computeArgsDigest,
   computeOutwardTargetFingerprint,
+  markOutwardHoldReleaseStarted,
   computeOutwardToolFingerprint,
   parkPendingToolCall,
   parkRunToolCall,
@@ -635,6 +636,26 @@ describe("decidePendingCall on a parked tool call", () => {
   it("records a failure when the tool throws", async () => {
     const { deps } = makeDeps({ invokeTool: vi.fn(async () => { throw new Error("smtp down"); }) });
     expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "error" });
+  });
+
+  const startedThen = (end: () => unknown) =>
+    vi.fn(async () => {
+      markOutwardHoldReleaseStarted();
+      return end();
+    });
+
+  it("records a failure the tool reported when it throws after it started", async () => {
+    const { deps } = makeDeps({ invokeTool: startedThen(() => { throw new Error("smtp down"); }) });
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "tool_reported_failure" });
+  });
+
+  it("does not call a started call failed when its end cannot be written", async () => {
+    const recordOutcome = vi.fn(async () => { throw new Error("db down"); });
+    const { deps } = makeDeps({ invokeTool: startedThen(() => ({ sent: true })), recordOutcome });
+    const result = await decide("confirm", deps);
+    expect(result).toMatchObject({ outcome: "decided" });
+    expect(result).not.toMatchObject({ status: "failed" });
+    expect(recordOutcome).toHaveBeenCalledTimes(1);
   });
 
   it("never runs a denied or cancelled call", async () => {

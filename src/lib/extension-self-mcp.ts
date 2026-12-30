@@ -286,6 +286,8 @@ export async function callHostPrimitive(
     // cinatra#6324: set for a confirmed call once the boundary released it; it
     // throws `overtaken` when what was confirmed is no longer what would run.
     let atInvocation: ((stillRegistered: boolean) => void) | undefined;
+    // Says that the handler of a confirmed call starts now, so that its end is never told as "not executed".
+    let handlerStarts: (() => void) | undefined;
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.
@@ -355,7 +357,10 @@ export async function callHostPrimitive(
           "@/lib/extension-authorized-dispatch"
         );
         handler = (pinnedInput: unknown) =>
-          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, atInvocation);
+          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, atInvocation && ((stillRegistered) => {
+            atInvocation?.(stillRegistered);
+            handlerStarts?.();
+          }));
       }
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
@@ -464,6 +469,7 @@ export async function callHostPrimitive(
     const overtaken = new Error("not executed");
     const releasedId = decision.releasedPendingCallId;
     if (releasedId !== undefined) {
+      handlerStarts = (await import("@/lib/connector-instance-pending-call-store")).markOutwardHoldReleaseStarted;
       atInvocation = (stillRegistered) => {
         if (!stillRegistered || getActivationGeneration() !== registrationGeneration) throw overtaken;
       };
@@ -471,6 +477,8 @@ export async function callHostPrimitive(
     let answered: unknown;
     try {
       atInvocation?.(true);
+      // A handler called directly starts here; the pinned dispatch says when its own starts.
+      if (handler === captured.handler) handlerStarts?.();
       answered = await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler());
     } catch (err) {
       if (err !== overtaken || releasedId === undefined) throw err;

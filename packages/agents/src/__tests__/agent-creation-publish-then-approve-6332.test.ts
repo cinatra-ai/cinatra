@@ -198,7 +198,13 @@ const sourceTools = vi.hoisted(() => ({
   agent_source_write: vi.fn(async () => ({ written: true })),
   agent_source_write_files: vi.fn(async () => ({ written: true })),
 }));
-vi.mock("../mcp/handlers", () => ({ createAgentBuilderPrimitiveHandlers: () => sourceTools }));
+vi.mock("../mcp/handlers", () => ({
+  createAgentBuilderPrimitiveHandlers: () => sourceTools,
+  createAgentsPrimitiveHandlers: () => ({}),
+}));
+// For the one case that takes the real registration: without the tools of the published agents and the resources.
+vi.mock("../mcp/agent-tools-registry", () => ({ registerPublishedAgentTools: async () => undefined }));
+vi.mock("../mcp/discovery", () => ({ registerAgentBuilderDiscovery: () => undefined }));
 
 import {
   handleAgentCreationRequestPropose,
@@ -718,6 +724,70 @@ describe("agent creation: built in a private folder, published under `proposed`,
 
     expect(resultPreview).toContain('"apiKey": "[redacted]"');
     expect(resultPreview).not.toContain("made-up-key-value");
+  });
+
+  // The road of a confirmed chat call, with the real registration, handler, primitive call and executor. Stood in: the
+  // boundary (it releases the confirmed call), the person's role and the pending row.
+  it("a confirmed proposal that could not be published is saved and recorded as a failure the tool reported (cinatra#6324)", async () => {
+    registry.failPublishOf.add("@fixture-ns/lantern-notes-agent");
+    let propose: ((...args: unknown[]) => unknown) | undefined;
+    const owner = { kind: "host" as const, packageName: "@cinatra-ai/host", version: "1.0.0", name: "agent_creation_request_propose" };
+    const planned = {
+      name: owner.name, registeredName: owner.name, order: 0, declaredClass: undefined, declarationMalformed: false,
+      declaredOutward: { subject: null }, outwardStatement: "acts-outward", ownerPackage: owner.packageName,
+      resolvedVersion: owner.version, capabilityKey: null, dispatchTarget: owner, identityFailure: null, reserved: false,
+    };
+    Object.assign(sourceTools, { agent_creation_request_propose: handleAgentCreationRequestPropose });
+    vi.doMock("@/lib/mcp-server", () => ({
+      buildHostSelfPrimitiveHandlers: async () => new Map([[owner.name, { handler: propose, planned, inputSchema: {} }]]),
+    }));
+    vi.doMock("@/lib/authz/mcp-boundary", () => ({
+      enforceMcpBoundary: async () => ({ allowed: true, releasedPendingCallId: "cipc_lantern" }),
+      refuseOvertakenRelease: async () => ({ allowed: false, reason: "tool_changed" }),
+    }));
+    vi.doMock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: async () => "member" }));
+    const { registerAgentBuilderPrimitives } = await import("../mcp/registry");
+    await registerAgentBuilderPrimitives({
+      registerTool: (name: string, _config: unknown, callback: (...args: unknown[]) => unknown) => {
+        if (name === owner.name) propose = callback;
+      },
+    } as never);
+    const { callHostPrimitive, readCallerBoundToolPlan } = await import("@/lib/extension-self-mcp");
+    const { computeOutwardTargetFingerprint, computeOutwardToolFingerprint, registrationMarkOf } =
+      await import("@/lib/connector-instance-pending-call-store");
+    const { decidePendingCall } = await import("@/lib/connector-instance-pending-call-executor");
+    const pending = {
+      id: "cipc_lantern", callKind: "tool", connectorKey: owner.packageName, instanceId: `tool:${owner.version}`,
+      serverId: "tool:host", toolName: owner.name, args: proposal("lantern-notes-agent", "0.1.0"), argsPreview: "{…}",
+      toolFingerprint: computeOutwardToolFingerprint({ name: owner.name, declaredOutward: planned.declaredOutward }),
+      targetFingerprint: computeOutwardTargetFingerprint(owner), registrationMark: registrationMarkOf(owner),
+      surface: "session", userId: "user-quill", orgId: "org-lantern", context: null, status: "pending",
+    } as never;
+    const outcomes: unknown[] = [];
+
+    const decided = await decidePendingCall(
+      {
+        pendingCallId: "cipc_lantern", action: "confirm", token: "t",
+        session: { userId: "user-quill", orgId: "org-lantern", sessionId: "s1" },
+        actor: { principalType: "HumanUser", principalId: "user-quill", platformRole: "member" } as never,
+      },
+      {
+        verifyToken: (() => ({ pendingCallId: "cipc_lantern", userId: "user-quill", orgId: "org-lantern",
+          sessionId: "s1", act: "confirm", jti: "j" })) as never,
+        readPendingCall: async () => pending,
+        consumePendingCall: async () => pending,
+        recordOutcome: async (_id, end) => {
+          outcomes.push(end);
+          return { record: { ...(pending as object), ...end } as never, lateUpgrade: false };
+        },
+        audit: async () => {},
+        hostPrimitives: { callHostPrimitive, readCallerBoundToolPlan },
+      },
+    );
+
+    expect([...state.rows.values()].map((row) => row.status)).toEqual(["proposed"]);
+    expect(decided).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_reported_failure" });
+    expect(outcomes).toEqual([{ status: "failed", failureCode: "tool_reported_failure" }]);
   });
 
   it("a member's build refusal names no operator setting", async () => {

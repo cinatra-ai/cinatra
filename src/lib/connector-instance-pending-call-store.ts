@@ -1601,6 +1601,20 @@ export function markOutwardHoldReleaseRefused(): void {
   if (state) refusedReleases.add(state.source);
 }
 
+const startedReleases = new WeakSet<object>();
+
+/** True once the handler of the released call was started (cinatra#6324): from then on nothing may say that the
+ * call was not executed. */
+export function wasOutwardHoldReleaseStarted(release: object): boolean {
+  return startedReleases.has(release);
+}
+
+/** Mark the release in scope as started: the handler of its call runs now. */
+export function markOutwardHoldReleaseStarted(): void {
+  const state = releaseStorage.getStore();
+  if (state) startedReleases.add(state.source);
+}
+
 /** Run `fn` with the release of one confirmed pending call in scope. */
 export function runWithOutwardHoldRelease<T>(
   release: {

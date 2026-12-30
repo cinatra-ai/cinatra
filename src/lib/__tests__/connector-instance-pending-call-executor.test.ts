@@ -456,7 +456,7 @@ describe("decidePendingCall — TOCTOU spine at invoke + execution failures", ()
       }),
     });
     const result = await DECIDE(h.deps);
-    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_error" });
+    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_reported_failure" });
     expect(auditOps(h.audit)).toEqual(["pending_call_confirmed", "pending_call_execution_failed"]);
   });
 
