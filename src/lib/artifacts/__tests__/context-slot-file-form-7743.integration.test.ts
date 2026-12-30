@@ -376,20 +376,29 @@ describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
     expect(await offers({ artifact: late, ...asCsv })).toEqual(["with a meaning of the late package"]);
 
     // Who has the late package installed. The packages this process has registered are those of every organization.
-    const install = (organization: string | null, name = late) => sql(
-      `INSERT INTO "${SCHEMA}"."installed_extension" (id, package_name, owner_level, owner_id, organization_id, kind, source, version)
-        VALUES ($1, $2, 'organization', 'made-up', $3, 'artifact', '{}', '1.0.0')`, [`${name}-${organization}`, name, organization]);
-    install("org-other");
-    install(ORG, holder);
+    const { installExtensionManifest: installRow, transitionExtensionLifecycle } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+    const installed: string[] = [];
+    const install = async (organization: string | null, name = late) => {
+      const row = await installRow({
+        id: `${name}-${organization}`, packageName: name, kind: "artifact", dependencies: [], requiredInProd: false, manifestHash: null,
+        // null: installed for the whole workspace.
+        ownerLevel: organization === null ? "workspace" : "organization", ownerId: organization, organizationId: organization,
+        source: { type: "local", path: "/made-up", resolvedCommitOrTreeHash: "0".repeat(40) },
+      }, { actor: { source: "test" }, reason: "test" });
+      installed.push(row.id);
+    };
+    const remove = async (id: string) => expect(await transitionExtensionLifecycle(id, "force_delete", { actor: { source: "test" }, reason: "test" })).toBeNull();
+    await install("org-other");
+    await install(ORG, holder);
     expect(await offers(asCsv)).toContain("of the type both name");
     expect(await offers(asCsv)).not.toContain("with a meaning of the late package");
     for (const organization of [ORG, null]) {
-      install(organization);
+      await install(organization);
       expect(await offers(asCsv)).not.toContain("of the type both name");
-      sql(`DELETE FROM "${SCHEMA}"."installed_extension" WHERE id = $1`, [`${late}-${organization}`]);
+      await remove(installed.pop()!);
       expect(await offers(asCsv)).toContain("of the type both name");
     }
-    sql(`DELETE FROM "${SCHEMA}"."installed_extension"`);
+    for (const id of installed) await remove(id);
   });
 
   it("an item of a type this process has not registered fits no file form, and the log says so once -7743", async () => {
