@@ -16,7 +16,8 @@
  * answers plain sample words, and a read's `error` is empty. A read whose answer a check program takes apart answers a
  * sample of that tool's form (`SAMPLE_READS`). The same rule holds for every agent. An item that records another change is refused.
  *
- * An agent that does not pass yet stands in `KNOWN_GAPS` with the failure it is known for and the open issue.
+ * An agent that does not pass yet stands in `scripts/audit/pinned-writing-agents-card.known-gaps.json` with the
+ * failure it is known for and the open issue. That list only shrinks, also against the base branch.
  *
  * A publishing step is left out only when every write it lists stands on the recorded list of the tools that state
  * nothing about acting outward (`scripts/audit/tools-state-outward-gate.recorded.json`, read through its own reader).
@@ -33,7 +34,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, posix } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -560,13 +561,35 @@ it("leaves a step out only while every write it lists is on the recorded list", 
 
 type KnownGap = { pack: string; fails: string; reason: string; issue: string };
 
-/** Writing agents that do not pass yet. The list only shrinks: an entry fails once its agent passes or is not pinned. */
-const KNOWN_GAPS: KnownGap[] = [{
-  pack: "@cinatra-ai/wordpress-agent",
-  fails: "needs a publishing step",
-  reason: "its write is not preceded by a release that names the post change; cinatra#6472 replaces the declared publishing steps by core's own confirmation",
-  issue: "cinatra#6472",
-}];
+const REPO = resolve(__dirname, "../../../..");
+const THIS_REL = "src/lib/__tests__/integration/pinned-writing-agents-card-7511.integration.test.ts";
+const GAPS_REL = "scripts/audit/pinned-writing-agents-card.known-gaps.json";
+
+/** The recorded list of the writing agents that do not pass yet; throws when the text is not one. */
+function readGaps(text: string): KnownGap[] {
+  const { gaps } = JSON.parse(text) as { gaps?: KnownGap[] };
+  if (!Array.isArray(gaps) || !gaps.every(gap => gap && [gap.pack, gap.fails, gap.reason, gap.issue].every(
+    value => typeof value === "string" && value.length > 0))) {
+    throw new Error("the list has no array \"gaps\" of entries with pack, fails, reason and issue");
+  }
+  return gaps;
+}
+
+const KNOWN_GAPS = readGaps(readFileSync(join(REPO, GAPS_REL), "utf8"));
+const gapKey = (gap: KnownGap) => `${gap.pack} :: ${gap.fails}`;
+
+it("keeps the recorded known gaps from growing against the base branch", async () => {
+  const { compareFloorWithBase, introducesList, newKeys } = await import("../../../../scripts/audit/lib/floor-base-guard.mjs");
+  const grown = (base: KnownGap[], head: KnownGap[]) => newKeys(base.map(gapKey), head.map(gapKey));
+  const entry = { pack: "@made-up/note-agent", fails: "needs a publishing step", reason: "made up", issue: "cinatra#1" };
+  expect(grown([], [entry])).toEqual(["@made-up/note-agent :: needs a publishing step"]);
+  expect(grown([entry], [])).toEqual([]);
+  const guard = compareFloorWithBase({ gate: "pinned-writing-agents-card", envVar: "PINNED_WRITING_AGENTS_CARD_BASE",
+    floorPath: GAPS_REL, headFloor: KNOWN_GAPS, parse: readGaps, grown, repoRoot: REPO });
+  // The change that introduces the test and its list has neither on its base.
+  if (!guard.ok && guard.ref && introducesList(REPO, guard.ref, { list: GAPS_REL, script: THIS_REL })) return;
+  expect(guard.ok, guard.lines.join("\n")).toBe(true);
+}, 120_000);
 
 /** The failures that count, over the known gaps. Each failure starts with its pack's name. A gap takes only the failure
  * it names, so another failure of the same agent counts. A pack that is not checked out here is not judged. */
