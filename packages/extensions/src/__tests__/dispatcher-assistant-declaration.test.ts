@@ -22,6 +22,7 @@ const store = vi.hoisted(() => ({ rows: [] as unknown[], steps: [] as string[] }
 const rows = () => store.rows as Row[];
 const change = (id: string, over: Partial<Row>) => {
   store.rows = rows().map((r) => (r.id === id ? { ...r, ...over } : r));
+  return rows().find((r) => r.id === id);
 };
 
 vi.mock("@cinatra-ai/agents", () => ({
@@ -46,6 +47,9 @@ vi.mock("../lifecycle-primitive", () => ({
   sourceSwitchExtension: async (id: string, source: Row["source"], opts: { version?: string }) =>
     change(id, { source, ...(opts.version ? { version: opts.version } : {}) }),
   recordExtensionDependencies: async (id: string, dependencies: unknown[]) => change(id, { dependencies }),
+  // The undo of a take-over in one write (#8816). It does not know the declaration.
+  putArchivedExtensionBack: async ({ id, source, version, dependencies }: Row) =>
+    change(id, { ["status"]: "archived", source, version, dependencies }) !== undefined,
   deleteNonFinalizedCanonicalRow: async (id: string) => {
     store.rows = rows().filter((r) => r.id !== id);
   },
@@ -195,7 +199,7 @@ it.each([
   ["removed", () => void (store.rows = [])],
 ])("does not say what is left when the record was %s before the last step", async (_how, meanwhile) => {
   store.rows = [registryRow()];
-  vi.mocked(handler.update).mockImplementation(async () => meanwhile());
+  vi.mocked(handler.update).mockImplementation(async () => void meanwhile());
   const failure = String(await run("update", registry, {}).catch((err: Error) => err));
   expect(failure).toContain("could not be recorded on install record 'iext_row' (not live with these files)");
   expect(failure).toContain("If the package is still installed");

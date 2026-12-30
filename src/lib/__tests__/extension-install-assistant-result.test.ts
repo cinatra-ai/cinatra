@@ -1,9 +1,10 @@
 // The host's install function says what the installed files declare about their assistant, and
 // the dispatcher records it later (cinatra#1927). The pipeline itself writes no declaration.
 //
-// Real host function, real pipeline, real record steps, from the registry and for an upload;
-// the store of the records, the package bytes and the journal are stand-ins.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// Real host function, real pipeline, real reader of the package's files, real record steps,
+// from the registry and for an upload; the store of the records, the download of the package
+// and the journal are stand-ins.
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +12,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sampleConfig, sampleDeclaration, samplePackage } from "./sample-assistant-fixture";
 
 type Row = Record<string, unknown> & { id: string };
-const state = vi.hoisted(() => ({ rows: [] as Row[], declaration: null as unknown }));
+const state = vi.hoisted(() => ({ rows: [] as Row[], journal: [] as string[], unreadableForTheReader: "" }));
 
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: async () => state.rows,
@@ -36,18 +37,44 @@ vi.mock("@/lib/extension-package-store", async (importOriginal) => ({
 
 const DIGEST = "a".repeat(64);
 const storeDir = mkdtempSync(join(tmpdir(), "assistant-result-"));
-mkdirSync(join(storeDir, "cinatra"));
-writeFileSync(join(storeDir, "package.json"), JSON.stringify({ name: samplePackage, cinatra: { kind: "agent" } }));
-writeFileSync(join(storeDir, "cinatra", "config.json"), JSON.stringify(sampleConfig));
+/** Writes the installed files anew. `null` in place of a file's text: a directory, so that reading it fails. */
+const installedFiles = (files: Record<string, string | null>) => {
+  rmSync(storeDir, { recursive: true, force: true });
+  mkdirSync(join(storeDir, "cinatra"), { recursive: true });
+  for (const [name, text] of Object.entries(files)) {
+    if (text === null) mkdirSync(join(storeDir, name));
+    else writeFileSync(join(storeDir, name), text);
+  }
+};
+const manifest = JSON.stringify({ name: samplePackage, cinatra: { kind: "agent" } });
+const assistantFiles = { "package.json": manifest, "cinatra/config.json": JSON.stringify(sampleConfig) };
+const plainAgentFiles = { "package.json": manifest, "cinatra/oas.json": "{}" };
 afterAll(() => rmSync(storeDir, { recursive: true, force: true }));
 const materialized = { storeDir, digest: "new-files", integrity: "sha512-new", contentHash: "new-tree" };
 
 vi.mock("@/lib/extension-install-pipeline-deps", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/extension-install-pipeline-deps")>();
   const { makeCanonicalRowInstallDeps } = await import("@/lib/extension-install-canonical-row-deps");
+  const { readAssistantInstallSignalsFromStore } = await import("@/lib/assistant-declaration-host");
   const bytes = {
     readDependencyEdges: async () => [],
-    readAssistantInstallSignals: async () => ({ declaration: state.declaration, hasConnectorExecutor: false }),
+    // The real reader. A test can make one file unreadable for as long as it reads, not longer.
+    readAssistantInstallSignals: async (dir: string) => {
+      const file = state.unreadableForTheReader && join(dir, state.unreadableForTheReader);
+      if (!file) return readAssistantInstallSignalsFromStore(dir);
+      renameSync(file, `${file}.aside`);
+      mkdirSync(file);
+      try {
+        return await readAssistantInstallSignalsFromStore(dir);
+      } finally {
+        rmSync(file, { recursive: true });
+        renameSync(`${file}.aside`, file);
+      }
+    },
+    beginInstallOp: async (...args: Parameters<ReturnType<typeof actual.makeTestInstallPipelineDeps>["beginInstallOp"]>) => {
+      state.journal.push("begun");
+      return actual.makeTestInstallPipelineDeps().beginInstallOp(...args);
+    },
   };
   return {
     ...actual,
@@ -89,20 +116,60 @@ const install = () => runHostExtensionInstallAndActivate(samplePackage, null, "0
 describe.each(["registry", "upload"] as const)("%s", (road) => {
   beforeEach(() => {
     state.rows = [structuredClone(row(road))];
-    state.declaration = sampleDeclaration;
+    state.journal = [];
+    state.unreadableForTheReader = "";
+    installedFiles(assistantFiles);
   });
 
-  it.each([["an assistant", sampleDeclaration], ["a plain agent", null]])(
-    "%s: answers with the declaration and the installed files, and records neither", async (_name, declaration) => {
-      state.declaration = declaration;
+  it.each([
+    ["an assistant", sampleDeclaration, assistantFiles],
+    ["an assistant whose manifest names no kind", sampleDeclaration,
+      { ...assistantFiles, "package.json": JSON.stringify({ name: samplePackage, cinatra: {} }) }],
+    ["a plain agent", null, { ...plainAgentFiles, "cinatra/config.json": JSON.stringify({ formatVersion: 1 }) }],
+    ["an agent without a configuration file", null, plainAgentFiles],
+  ])(
+    "%s: answers with the declaration and the digest of the installed files, and leaves the declaration on the record as it was",
+    async (_name, declaration, files) => {
+      installedFiles(files);
       const result = await install();
       expect(result).toMatchObject({ finalized: true, assistant: { activeDigest: "new-files", declaration } });
-      // The dispatcher's write asks for these files on the record.
+      expect(state.journal).toEqual(["begun"]);
+      // The digest is on the record: the dispatcher's write of the declaration asks for it.
       expect(state.rows).toEqual([
         expect.objectContaining({
           assistantDeclaration: "as it was", source: expect.objectContaining({ activeDigest: "new-files" }),
         }),
       ]);
+    },
+  );
+
+  // A file that was not read says nothing about what the package declares.
+  it.each([
+    ["the package's manifest cannot be read", { ...assistantFiles, "package.json": null }, "package.json"],
+    ["the package's manifest is missing", { "cinatra/config.json": assistantFiles["cinatra/config.json"] }, "package.json"],
+    ["the package's manifest is not valid JSON", { ...assistantFiles, "package.json": "{" }, "package.json"],
+    ["the configuration file cannot be read", { ...assistantFiles, "cinatra/config.json": null }, "cinatra/config.json"],
+    ["the configuration file is not valid JSON", { ...assistantFiles, "cinatra/config.json": "{" }, "cinatra/config.json"],
+  ])("refuses the package before anything is written when %s", async (_name, files, named) => {
+    installedFiles(files);
+    const before = structuredClone(state.rows);
+    const result = await install();
+    expect(result).toMatchObject({ finalized: false, reason: expect.stringContaining(named) });
+    expect(result).not.toHaveProperty("assistant");
+    expect(state.journal).toEqual([]);
+    expect(state.rows).toEqual(before);
+  });
+
+  it.each(["package.json", "cinatra/config.json"])(
+    "refuses the package before anything is written when only the reader of the declaration could not read %s",
+    async (file) => {
+      state.unreadableForTheReader = file;
+      const before = structuredClone(state.rows);
+      const result = await install();
+      expect(result).toMatchObject({ finalized: false, reason: expect.stringContaining(file) });
+      expect(result).not.toHaveProperty("assistant");
+      expect(state.journal).toEqual([]);
+      expect(state.rows).toEqual(before);
     },
   );
 

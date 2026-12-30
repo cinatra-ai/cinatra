@@ -43,8 +43,8 @@ export type { ResolvedAssistantDeclaration };
  * materialized package's shared config.json:
  *   - `declaration`: the resolved assistant declaration, or `null` when the
  *     package is not an assistant (non-agent kind, no config, or no `assistant`
- *     block). A present-but-MALFORMED block is a throw at read time (fail-closed
- *     — never a silent null).
+ *     block). A present-but-MALFORMED block, or a file that cannot be read, is a
+ *     throw at read time (fail-closed — never a silent null).
  *   - `hasConnectorExecutor`: whether the SAME config.json ALSO carries
  *     connector-executor content (an `access` block / compilable OAS) — the XOR
  *     signal. Meaningful only when `declaration !== null`.
@@ -211,7 +211,7 @@ export async function enforceAssistantInstallGateInertly(
  * host reader wired into `makeDefaultInstallPipelineDeps`). Returns the neutral
  * (no-assistant) signal for a non-agent kind, an absent config, or an
  * agent package with no `assistant` block; THROWS on a malformed block or an
- * unreadable/corrupt config (the caller aborts the install fully inert).
+ * unreadable/corrupt manifest or config (the caller aborts the install fully inert).
  */
 export async function readAssistantInstallSignalsFromStore(
   storeDir: string,
@@ -223,19 +223,25 @@ export async function readAssistantInstallSignalsFromStore(
   let manifestRaw: string;
   try {
     manifestRaw = await readFile(path.join(storeDir, "package.json"), "utf8");
-  } catch {
-    // No manifest → not a readable package; the materializer/loader owns that
-    // failure. The assistant reader has nothing to declare on.
-    return NONE;
+  } catch (err) {
+    // A manifest that was not read says nothing about the package. "No assistant" would
+    // clear a declaration that the install record holds.
+    throw new AssistantDeclarationError(
+      `package.json in ${storeDir} could not be read: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
   let manifest: { name?: unknown; cinatra?: { kind?: unknown } };
   try {
     manifest = JSON.parse(manifestRaw) as typeof manifest;
-  } catch {
-    return NONE; // Malformed package.json is the materializer's fail domain.
+  } catch (err) {
+    throw new AssistantDeclarationError(
+      `package.json in ${storeDir} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
-  // Only an agent-kind package can be an assistant.
-  if (manifest.cinatra?.kind !== "agent") return NONE;
+  // Only an agent can be an assistant. A package that names no kind can be installed as an
+  // agent, so what it declares counts; the caller asks for it on an agent's record only.
+  const kind = manifest.cinatra?.kind;
+  if (typeof kind === "string" && kind !== "agent") return NONE;
   const packageName = typeof manifest.name === "string" ? manifest.name : "";
 
   const configPath = path.join(storeDir, "cinatra", "config.json");
