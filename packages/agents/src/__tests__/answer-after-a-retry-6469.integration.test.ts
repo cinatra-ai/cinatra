@@ -188,13 +188,19 @@ describe.skipIf(!HAS_DB)("the answer to a first dispatch (cinatra#6469)", () => 
     });
   });
 
-  it.each(["input-required", "completed", "failed"])("does not move a run that a retry set back while it was being handled: %s", async (state) => {
-    const job = await startedRun();
-    h.meanwhile = () => RETRIED[0]![1](job);
-    await answer(job, taskOf(state));
-    expect(h.meanwhile).toBeNull();
-    expect((await stateOf(job.run.id)).row).toMatchObject({ status: "running", reset_generation: 1, execution_leg_ended_at: null });
-    expect(h.toldFailed).not.toContain(job.run.id);
+  describe.each(RETRIED)("when the run %s while the answer was being handled", (_what, retry) => {
+    it.each(["input-required", "completed", "failed"])("neither moves the run nor records the end of a leg: %s", async (state) => {
+      const job = await startedRun();
+      let status = "";
+      h.meanwhile = async () => {
+        await retry(job);
+        status = (await stateOf(job.run.id)).row.status;
+      };
+      await answer(job, taskOf(state));
+      expect(h.meanwhile).toBeNull();
+      expect((await stateOf(job.run.id)).row).toMatchObject({ status, reset_generation: 1, execution_leg_ended_at: null });
+      expect(h.toldFailed).not.toContain(job.run.id);
+    });
   });
 
   describe("when no retry has set the run back", () => {

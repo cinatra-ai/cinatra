@@ -109,7 +109,7 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
       ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
       ...checkMoreRoleRules(pkg, regular, readText),
       ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
-      ...agentFlowFindings(pkg, regular, readText),
+      ...agentFlowFindings(pkg, regular, readText, rules),
     ],
   };
 }

@@ -839,7 +839,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
-    findings.push(...sdkCopyFindings(pkg, published));
+    // The third list is the one of the UI dependency rule, so both say the same of a package.
+    findings.push(...sdkCopyFindings(pkg, published, regularFiles));
     // cinatra#7704: what package.json and cinatra/config.json say alone.
     findings.push(...manifestValueFindings(pkg, readText, rules));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
@@ -849,7 +850,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
     // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
-    findings.push(...agentFlowFindings(pkg, regularFiles, readText));
+    findings.push(...agentFlowFindings(pkg, regularFiles, readText, rules));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
