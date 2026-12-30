@@ -123,8 +123,9 @@ same_services() {
 }
 
 ledger_field() {
-  # ledger_field <file> <node-expression over `l`>
-  node -e 'const l=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=eval(process.argv[2]);process.stdout.write(v===null||v===undefined?"null":String(v));' "$1" "$2"
+  # ledger_field <file> <node-expression over `l`> — a text, or "null" for null. Any
+  # other value is an error: nothing is printed, so no comparison with it holds.
+  node -e 'const l=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=eval(process.argv[2]);if(v!==null&&(typeof v!=="string"||v==="null"))throw new Error(`${process.argv[2]} is ${JSON.stringify(v)}`);process.stdout.write(v??"null");' "$1" "$2"
 }
 
 seed_fixture() {
@@ -200,7 +201,7 @@ rc=0; node "$RESOLVE" platform-redis 8 99 >"${WORK}/unlisted.out" || rc=$?
 [ "$rc" -eq 3 ] || { cat "${WORK}/unlisted.out" >&2; fail "platform-redis 8 -> 99 (unlisted) resolved rc=${rc}, expected fail-closed 3."; }
 expect_verdict "${WORK}/unlisted.out" stdout platform-redis 8 99 refused "the unlisted hop"
 node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >"${WORK}/supported.out" \
-  || fail "platform-redis ${FROM_MAJOR} -> ${TO_MAJOR} should be a supported matrix transition."
+  || { cat "${WORK}/supported.out" >&2; fail "platform-redis ${FROM_MAJOR} -> ${TO_MAJOR} should be a supported matrix transition (output above)."; }
 expect_verdict "${WORK}/supported.out" stdout platform-redis "$FROM_MAJOR" "$TO_MAJOR" supported "the hop of this run"
 
 # The path itself refuses an unlisted hop, before any mutation. The volume does
@@ -229,6 +230,9 @@ cp "$LEDGER1" "${WORK}/pending.json"
 node "$LEDGER_MJS" begin --file "${WORK}/pending.json" --service "$SERVICE" \
   --image "redis:${REDIS_TO_TAG}" --volume-name "$VOL1" \
   --volume-created-at "$(docker volume inspect -f '{{.CreatedAt}}' "$VOL1")" >/dev/null
+[ "$(ledger_field "${WORK}/pending.json" 'l.pending.service')" = "$SERVICE" ] \
+  && [ "$(ledger_field "${WORK}/pending.json" 'l.pending.target.image')" = "redis:${REDIS_TO_TAG}" ] \
+  || fail "the fixture's journal does not record the pending migration it was opened for."
 cp "${WORK}/pending.json" "${WORK}/pending.before.json"
 PRE_DIGEST="$(wa_volume_digest "$VOL1")"
 rc=0; run_path "$VOL1" "${WORK}/pending.json" 2>"${WORK}/begin.err" || rc=$?

@@ -63,10 +63,12 @@ function assertPathRefused(r, [service, from, to]) {
   checkVerdict(r.stderr, [service, from, to], "refused", { mixed: true });
 }
 
-// A copy of the matrix with a row of the test's own, for a case that needs an
-// entry in a certain state: the real entry stays free to change.
+// A copy of the matrix with a row of the test's own and without case exceptions,
+// for a case that needs an entry in a certain state: the real entry stays free to
+// change.
 function matrixWith(serviceId, fields) {
   const matrix = JSON.parse(readFileSync(resolve(REPO_ROOT, "config/upgrade/upgrade-matrix.json"), "utf8"));
+  matrix.caseExceptions = [];
   Object.assign(matrix.services.find((s) => s.id === serviceId), fields);
   const p = join(mkdtempSync(join(tmpdir(), "uf-matrix-")), "upgrade-matrix.json");
   writeFileSync(p, JSON.stringify(matrix));
@@ -358,10 +360,10 @@ test("postgres: supported transitions resolve (platform 17→18 baseline, nango 
   }
 });
 
-test("postgres: a downgrade, an unvalidated hop and an unlisted hop fail closed (exit 3)", () => {
+test("postgres: a downgrade and a version that no release has fail closed (exit 3)", () => {
   for (const [svc, from, to, why] of [
     ["platform-postgres", "18", "17", "downgrade"],
-    ["nango-postgres", "17", "18", "unvalidated upstream"],
+    ["nango-postgres", "17", "99", "a version that no release has"],
     ["platform-postgres", "18", "99", "a version that no release has"],
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
@@ -589,16 +591,16 @@ test("no works-after arm hardcodes a matrix pin digest — the third-carrier cla
 // pin the container-free invariants.
 const NEO4J_PATH = resolve(REPO_ROOT, "scripts/upgrade/neo4j-upgrade-major.sh");
 
-test("neo4j: the supported store-format hop resolves; a downgrade and unlisted hops fail closed", () => {
+test("neo4j: the supported store-format hop resolves; every other hop fails closed", () => {
   const ok = runNode([RESOLVE, "neo4j", "5.26", "2026.05"]);
   assert.equal(ok.status, 0, `neo4j 5.26->2026.05 should be supported: ${ok.stderr}`);
   const v = checkVerdict(ok.stdout, ["neo4j", "5.26", "2026.05"], "supported");
   assert.equal(v.service.family, "neo4j");
   assert.equal(v.mechanism, "in-place-store-format");
   for (const [from, to, why] of [
-    ["2026.05", "5.26", "unlisted downgrade"],
-    ["5.26", "5.26", "unlisted no-op"],
-    ["4.4", "2026.05", "unlisted source"],
+    ["2026.05", "5.26", "downgrade"],
+    ["5.26", "5.26", "no hop at all"],
+    ["4.4", "2026.05", "another source"],
   ]) {
     const r = runNode([RESOLVE, "neo4j", from, to]);
     assert.equal(r.status, 3, `neo4j ${from}->${to} (${why}) must fail closed`);
