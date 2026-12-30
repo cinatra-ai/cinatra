@@ -14,7 +14,7 @@
 // red-first-pin: installs a package of another kind, whose fields are not read
 // red-first-pin: a store record carries no field for a connector that declares none
 
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { socialProviders } from "better-auth/social-providers";
@@ -535,10 +535,22 @@ describe("cinatra.secretSettingsFields", () => {
 
   // red-first-expect: the generated map
   it("the generated map holds what the packages on disk declare", async () => {
-    inventory.extensions = [];
-    const { secretSettings } = (await generator.buildManifest()) as { secretSettings?: Record<string, string[]> };
+    // Read here from each package.json, without the generator. Core's own row comes first.
+    const expected: Record<string, string[]> = { google_oauth: ["clientSecret"] };
+    const root = path.join(REPO_ROOT, "extensions");
+    for (const dir of readdirSync(root).flatMap((scope) => readdirSync(path.join(root, scope)).map((name) => path.join(root, scope, name)))) {
+      const file = path.join(dir, "package.json");
+      if (!existsSync(file)) continue;
+      const declared: Record<string, string[]> = JSON.parse(readFileSync(file, "utf8")).cinatra?.secretSettingsFields ?? {};
+      for (const [id, paths] of Object.entries(declared)) {
+        const fields = paths.filter((field) => !field.includes("[]"));
+        if (fields.length > 0) expected[id] = [...new Set([...(expected[id] ?? []), ...fields])].sort();
+      }
+    }
     const { GENERATED_SECRET_SETTINGS: map } = await import("@/lib/generated/agent-bindings");
     expect(map, "the generated map").toMatchObject({ nango: ["secretKey"], google_oauth: ["clientSecret"] });
-    expect(map).toEqual({ ...secretSettings });
+    expect(map).toEqual(expected);
+    inventory.extensions = [];
+    expect({ ...(Reflect.get(await generator.buildManifest(), "secretSettings") as object) }).toEqual(expected);
   });
 });
