@@ -298,6 +298,11 @@ async function revealAndEnd(drive: ParkedDrive, runId: string, content: string) 
   });
 }
 
+// The page and its message list, a lazy part, are loaded here: the first load is inside no wait and in no test's time
+// limit (cinatra#8802).
+await import("../chat-page");
+await import("../chat-messages-view");
+
 beforeEach(() => {
   drives.length = 0;
 });
