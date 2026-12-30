@@ -33,7 +33,9 @@ const ACCESS = "manifest.connector-access-config-invalid";
 const RETIRED = "manifest.migrations-retired";
 const FOLDER = "manifest.migrations-folder-invalid";
 const FIXED = "manifest.connector-fixed-scope";
-const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED, FOLDER, FIXED];
+const START = "manifest.connector-start-file-missing";
+const VISIBILITY = "manifest.connector-visibility";
+const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED, FOLDER, FIXED, START, VISIBILITY];
 const [FIXED_SLUG] = Object.keys(PROTECTED_CONNECTOR_SLUGS);
 const TIMEOUT = 60_000;
 const sdkRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -46,7 +48,7 @@ afterAll(() => {
 });
 
 const packageOf = ({ pkg = {}, cinatra = {}, kind = "connector", config = CONFIG, files = {} } = {}) => ({
-  "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", files: ["src", "cinatra"], cinatra: { kind, apiVersion: "cinatra.ai/v1", ...cinatra }, ...pkg }),
+  "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", files: ["src", "cinatra"], cinatra: { kind, apiVersion: "cinatra.ai/v1", ...(kind === "connector" ? { serverEntry: "./src/index.ts" } : {}), ...cinatra }, ...pkg }),
   "src/index.ts": "export const made = 1;\n",
   ...(config === null ? {} : { "cinatra/config.json": typeof config === "string" ? config : JSON.stringify(config) }),
   ...files,
@@ -85,6 +87,8 @@ describe.each([["file list", listed], ["repository check", gate]])("%s: each rul
     ["the retired field for migrations", { cinatra: { migrations: [] } }, one(RETIRED), "Take it out"],
     ["a folder for migrations that is not there", { cinatra: { migrationsDir: "cinatra/migrations" } }, one(FOLDER), "no file of the package lies in"],
     ["another scope than the fixed one", { pkg: { name: `@example-org/${FIXED_SLUG}-connector` } }, one(FIXED, "cinatra/config.json"), 'must be {"only":"admin"}, and it is {"default":"user"}'],
+    ["a connector without a start file", { cinatra: { serverEntry: undefined } }, one(START), "the connector names no start file"],
+    ["a connector with a scope in package.json", { cinatra: { visibility: "admin" } }, one(VISIBILITY), 'cinatra.visibility is "admin"'],
     ["nothing wrong", {}, []],
   ])("%s", (_name, parts, expected, says = "") => {
     const found = check(packageOf(parts));
@@ -194,9 +198,9 @@ describe("which package is asked for a name", () => {
     expect(ofNew(listed(packageOf({ pkg: { name: "sample" }, kind })))).toEqual([]);
   });
 
-  it("asks for the scope by the kind the caller accepted the package as", () => {
+  it("asks for the scope and the start file by the kind the caller accepted the package as", () => {
     const files = packageOf({ pkg: { name: "sample" }, kind: "skill" });
-    expect(ofNew(listed(files, { expectedKind: "connector" }))).toEqual(one(IDENTITY));
+    expect(ofNew(listed(files, { expectedKind: "connector" }))).toEqual([...one(IDENTITY), ...one(START)]);
   });
 });
 
@@ -315,7 +319,7 @@ describe("the access declaration of a connector", () => {
 
 describe("the fixed scope of a connector", () => {
   const withScope = (name, scope, kind = "connector") => packageOf({ kind, pkg: { name }, config: { formatVersion: 1, access: { scope } } });
-  const installs = (name, scope) => {
+  const sdkAccepts = (name, scope) => {
     try {
       parseConnectorAccessConfig({ formatVersion: 1, access: { scope } }, { packageName: name });
       return true;
@@ -338,7 +342,7 @@ describe("the fixed scope of a connector", () => {
   it.each(slugs)("of %s: each declaration passes or fails as the SDK decides, and exactly one passes", (slug) => {
     const name = `@example-org/${slug}-connector`;
     const passing = SCOPES.filter((scope) => ofNew(listed(withScope(name, scope))).length === 0);
-    expect(passing).toEqual(SCOPES.filter((scope) => installs(name, scope)));
+    expect(passing).toEqual(SCOPES.filter((scope) => sdkAccepts(name, scope)));
     const { mode, scope } = PROTECTED_CONNECTOR_SLUGS[slug];
     expect(passing).toEqual([{ [mode]: scope }]);
   });
@@ -352,7 +356,7 @@ describe("the fixed scope of a connector", () => {
   ])("is asked by the name as the SDK reads it: %s", (_, of, asked) => {
     const name = of(FIXED_SLUG);
     expect(Object.hasOwn(PROTECTED_CONNECTOR_SLUGS, connectorAccessSlugFromPackageName(name))).toBe(asked);
-    expect(installs(name, { default: "user" })).toBe(!asked);
+    expect(sdkAccepts(name, { default: "user" })).toBe(!asked);
     expect(ofNew(listed(withScope(name, { default: "user" })))).toEqual(asked ? one(FIXED, "cinatra/config.json") : []);
   });
 
@@ -500,11 +504,70 @@ describe("the folder for migrations", () => {
   });
 });
 
+describe("the start file of a connector", () => {
+  // What reads an uploaded archive before an installation starts. It asks that the field names a
+  // file of the archive; whether that file can run is a later question of the installation.
+  const supplied = (files) => resolveSuppliedPackageTree(new Map(bytesOf(files).map(({ path, bytes }) => [path, bytes])));
+  const NO_FIELD = 'a package.json "cinatra.serverEntry"';
+  const UNRESOLVED = "manifest.server-entry-unresolved";
+
+  it.each([["absent", undefined], ["null", null]])("is missing when the field is %s; an uploaded archive is refused, too", async (_, serverEntry) => {
+    const files = packageOf({ cinatra: { serverEntry } });
+    expect(ofNew(listed(files))).toEqual(one(START));
+    await expect(supplied(files)).rejects.toThrow(NO_FIELD);
+  });
+
+  it("is not missing in a connector that names one; an uploaded archive with it is taken in", async () => {
+    const files = packageOf();
+    expect(ofNew(listed(files))).toEqual([]);
+    await expect(supplied(files)).resolves.toBeDefined();
+  });
+
+  it.each([["an empty name", ""], ["a file that is not there", "./src/other.ts"]])("%s has the rule about a named file, and only that one", (_, serverEntry) => {
+    const found = listed(packageOf({ cinatra: { serverEntry } }));
+    expect(ofNew(found)).toEqual([]);
+    expect(countOf(found, UNRESOLVED)).toBe(1);
+  });
+
+  it.each([
+    ["bundled-react", []],
+    ["schema-config", one(START)],
+    ["Bundled-React", one(START)],
+    [true, one(START)],
+  ])("without one, a connector with the setup surface %s", (uiSurface, expected) => {
+    expect(ofNew(listed(packageOf({ cinatra: { serverEntry: undefined, uiSurface } })))).toEqual(expected);
+  });
+
+  it.each(["agent", "artifact", "skill"])("is not asked of kind %s", (kind) => {
+    expect(ofNew(listed(packageOf({ kind })))).toEqual([]);
+  });
+});
+
+describe("cinatra.visibility", () => {
+  const says = async (cinatra) => (await createConnectorExtensionHandler().validate({ name: NAME, cinatra: { kind: "connector", ...cinatra } })).errors?.join() ?? "";
+
+  it.each(["admin", "workspace", "", false, null].map((value) => [JSON.stringify(value), value]))("is refused with the value %s, as the handler of the kind refuses it", async (shown, visibility) => {
+    const found = listed(packageOf({ cinatra: { visibility } }));
+    expect(ofNew(found)).toEqual(one(VISIBILITY));
+    expect(found.find((f) => f.rule === VISIBILITY).detail).toContain(`cinatra.visibility is ${shown},`);
+    expect(await says({ visibility })).toContain("`cinatra.visibility` is not accepted");
+  });
+
+  it("a connector without the field passes both", async () => {
+    expect(ofNew(listed(packageOf()))).toEqual([]);
+    expect(await says({})).toBe("");
+  });
+
+  it.each(["agent", "artifact", "skill"])("is not judged by this rule for kind %s", (kind) => {
+    expect(ofNew(listed(packageOf({ kind, cinatra: { visibility: "admin" } })))).toEqual([]);
+  });
+});
+
 it("the kind rules of the installation do not call these rules", async () => {
   const { manifestValueFindings } = await import("../../../packages/extensions/check/src/manifest-values.mjs");
-  const wrong = packageOf({ pkg: { version: undefined }, cinatra: { migrations: [], agentDependencies: null }, config: { formatVersion: 1, access: { scope: { only: "planet" } } } });
+  const wrong = packageOf({ pkg: { version: undefined }, cinatra: { migrations: [], agentDependencies: null, serverEntry: undefined, visibility: "admin" }, config: { formatVersion: 1, access: { scope: { only: "planet" } } } });
   manifestValueFindings.mockClear();
-  expect(ofNew(listed(wrong))).toHaveLength(4);
+  expect(ofNew(listed(wrong))).toHaveLength(6);
   expect(manifestValueFindings).toHaveBeenCalledTimes(1);
   manifestValueFindings.mockClear();
   expect(ofNew(await readKindRoleFindingsFromStore(onDisk(wrong), "connector"))).toEqual([]);
