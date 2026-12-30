@@ -18,7 +18,7 @@ import { getTableConfig } from "drizzle-orm/pg-core";
 
 import { db } from "./db";
 import { holdsMembershipRoleSql } from "./membership-role-sql";
-import { agentRuns, runCoOwners } from "./schema";
+import { agentRuns, agentTemplates, runCoOwners } from "./schema";
 
 export type RunCoOwnerRecord = {
   runId: string;
@@ -95,7 +95,10 @@ export async function clearRunRunBy(runId: string): Promise<void> {
  * Carry grants held in both lists by current members of the run's organization. Each list
  * keeps its own grantor.
  *
- * ONE STATEMENT reads the lists as they stood when it began and writes both copies. It holds
+ * Nobody is carried when the new run's agent lists its runs for their owner only, has no stored
+ * policy or is gone. This is the rule of permissions-actions.ts for a co-owner of a run.
+ *
+ * ONE STATEMENT reads the rule and the lists as they stood when it began and writes both copies. It holds
  * the membership rows until it commits and passes over one whose removal is under way, as the
  * notice does (./run-wait-notifier). No lock outlives it. It locks no row of the schedule's
  * lists: a removal there never waits.
@@ -122,6 +125,18 @@ export async function carryCoOwnersToScheduledRun({
           ON org_member."organizationId" = ${orgId} AND org_member."userId" = own.user_id
           AND ${sql.raw(holdsMembershipRoleSql("org_member.role"))}
         WHERE own.run_id = ${scheduleRunId}
+          AND EXISTS (
+            -- OFFSET 0 keeps the cast on the policy of this one agent.
+            SELECT 1 FROM (
+              SELECT template.agent_auth_policy::jsonb -> 'runListVisibility' AS list
+              FROM ${agentRuns} new_run
+              JOIN ${agentTemplates} template ON template.id = new_run.template_id
+              WHERE new_run.id = ${runId}
+              OFFSET 0
+            ) rule
+            WHERE jsonb_typeof(rule.list) IN ('string', 'array')
+              AND rule.list NOT IN ('"owner"'::jsonb, '["owner"]'::jsonb, '[]'::jsonb)
+          )
         FOR KEY SHARE OF org_member SKIP LOCKED
       ), own_copy AS (
         INSERT INTO ${runCoOwners} (run_id, user_id, granted_by)

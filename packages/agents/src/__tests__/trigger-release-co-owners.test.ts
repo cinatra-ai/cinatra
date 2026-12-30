@@ -1,5 +1,6 @@
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, expect, it, vi } from "vitest";
-import { DEFAULT_AGENT_AUTH_POLICY, type AgentAuthPolicy } from "../auth-policy-types";
 
 const copy = vi.hoisted(() => ({
   id: "copy", orgId: "org", templateId: "copy-template",
@@ -7,7 +8,7 @@ const copy = vi.hoisted(() => ({
 const tick = vi.hoisted(() => ({
   trigger: { triggerType: "recurring", enabled: true, timezone: "UTC", stoppedAt: null },
   launch: vi.fn(async () => ({ carrier: { kind: "run", run: copy } })),
-  template: vi.fn<() => Promise<{ agentAuthPolicy: AgentAuthPolicy | null } | null>>(),
+  template: vi.fn<() => Promise<null>>(),
   carry: vi.fn<() => Promise<void>>(),
   openGate: vi.fn<() => Promise<void>>(),
   advance: vi.fn<() => Promise<void>>(),
@@ -48,11 +49,8 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-it.each([["workspace"], ["org:org-1"]])("carries co-owners when runListVisibility is ['%s'] and allowRunSharing is false", async (audience) => {
+it("carries the co-owners before the gate of the new run opens and before it starts", async () => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
-  tick.template.mockResolvedValue({
-    agentAuthPolicy: { ...DEFAULT_AGENT_AUTH_POLICY, runListVisibility: [audience] as AgentAuthPolicy["runListVisibility"], allowRunSharing: false },
-  });
   let carried = false;
   tick.carry.mockImplementationOnce(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -70,55 +68,10 @@ it.each([["workspace"], ["org:org-1"]])("carries co-owners when runListVisibilit
   expect(tick.carry).toHaveBeenCalledExactlyOnceWith({
     scheduleRunId: "schedule", runId: "copy", orgId: "org",
   });
-  expect(tick.template).toHaveBeenCalledOnce();
+  // The rule is asked in the statement that copies, not here.
+  expect(tick.template).not.toHaveBeenCalled();
   expect(tick.launch).toHaveBeenCalledBefore(tick.carry);
   expect(carriedAt).toEqual({ gateOpens: true, runStarts: true });
-});
-
-// red-first-pin: does not carry co-owners when runListVisibility is exactly ['owner']
-it("does not carry co-owners when runListVisibility is exactly ['owner']", async () => {
-  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
-  tick.template.mockResolvedValue({
-    agentAuthPolicy: { ...DEFAULT_AGENT_AUTH_POLICY, runListVisibility: ["owner"] },
-  });
-  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
-  expect(tick.carry).not.toHaveBeenCalled();
-  expect(tick.advance).toHaveBeenCalledOnce();
-});
-
-// red-first-pin: does not carry co-owners when the template has no policy and the default applies
-it("does not carry co-owners when the template has no policy and the default applies", async () => {
-  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
-  tick.template.mockResolvedValue({ agentAuthPolicy: null });
-  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
-  expect(tick.carry).not.toHaveBeenCalled();
-  expect(tick.advance).toHaveBeenCalledOnce();
-});
-
-// red-first-pin: does not carry co-owners when the template is missing
-it("does not carry co-owners when the template is missing", async () => {
-  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
-  tick.template.mockResolvedValue(null);
-  await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
-  expect(tick.carry).not.toHaveBeenCalled();
-  expect(tick.advance).toHaveBeenCalledOnce();
-});
-
-// red-first-pin: warns with only the run ids and continues the release when the template read fails
-it("warns with only the run ids and continues the release when the template read fails", async () => {
-  const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
-  tick.template.mockRejectedValueOnce(new Error("private details"));
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
-    expect(tick.carry).not.toHaveBeenCalled();
-    expect(tick.advance).toHaveBeenCalledOnce();
-    expect(warn.mock.calls).toEqual([
-      ["[trigger-release] Could not carry co-owners from run schedule to run copy"],
-    ]);
-  } finally {
-    warn.mockRestore();
-  }
 });
 
 const read = vi.hoisted(() => vi.fn());
@@ -143,4 +96,14 @@ it("returns after a failed read and warns once with only the run ids", async () 
   } finally {
     warn.mockRestore();
   }
+});
+
+it("asks the rule and writes both lists in one statement", async () => {
+  const { carryCoOwnersToScheduledRun } =
+    await vi.importActual<typeof import("../run-co-owners-store")>("../run-co-owners-store");
+  await carryCoOwnersToScheduledRun({ scheduleRunId: "source", runId: "copy", orgId: "org" });
+  expect(read).toHaveBeenCalledOnce();
+  const { sql } = new PgDialect().sqlToQuery(read.mock.calls[0]![0] as SQL);
+  expect(sql).toContain("runListVisibility");
+  expect(sql.match(/INSERT INTO/g)).toHaveLength(2);
 });
