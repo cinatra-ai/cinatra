@@ -1327,7 +1327,7 @@ export function buildSchemaFieldGatePayload(args: {
     const value = ownValue(answered, only);
     if (declared?.type === "string" && typeof value === "string") {
       payload.userResponse = value;
-      payload.userResponseFieldName = only;
+      if (only !== "userResponseFieldName") payload.userResponseFieldName = only;
       return payload;
     }
   }
@@ -1651,7 +1651,11 @@ export function carryGateAnswer(args: {
  */
 export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?: unknown): unknown {
   const given = isPlainSchemaObject(values) ? values : {};
-  const envelope = typeof given.userResponse === "string" ? tryParseWrappedUserResponse(given.userResponse) : null;
+  const properties = isPlainSchemaObject(schema) ? schema.properties : undefined;
+  const responseField = isPlainSchemaObject(properties) && Object.hasOwn(properties, "userResponse");
+  const envelope = !responseField && typeof given.userResponse === "string"
+    ? tryParseWrappedUserResponse(given.userResponse)
+    : null;
   const words = envelope === null ? given.userResponse : envelope.text;
   if (isAnswerText(words)) return values;
   if (!isText(words) && isAnswerText(given.approvalNote)) return values;
@@ -1687,6 +1691,9 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
  * answer (cinatra#4244). The resume text itself (`userResponse`) goes to the
  * flow verbatim; this reading only decides what is recorded beside it.
  *
+ * Declared response fields belong to the form, even when their text is JSON.
+ * For other forms:
+ *
  *  1. A NAMED SINGLE TEXT ANSWER. A schema-drawn gate that asks for one text
  *     field sends that text verbatim as `userResponse` and names its field in
  *     `userResponseFieldName`. When the values carry that field as an own key
@@ -1704,7 +1711,7 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
  * every locked route of the route-graph ratchet. The server imports it from
  * this pure module.
  */
-export function readWayflowSubmittedValues(values: unknown): Record<string, unknown> | null {
+export function readWayflowSubmittedValues(values: unknown, schema?: unknown): Record<string, unknown> | null {
   const valuesObj =
     values !== null && typeof values === "object" && !Array.isArray(values)
       ? (values as Record<string, unknown>)
@@ -1713,6 +1720,28 @@ export function readWayflowSubmittedValues(values: unknown): Record<string, unkn
   const own = (key: string): unknown =>
     Object.prototype.hasOwnProperty.call(valuesObj, key) ? valuesObj[key] : undefined;
   const userResponseRaw = own("userResponse");
+  const properties = isPlainSchemaObject(schema) ? schema.properties : undefined;
+  if (isPlainSchemaObject(properties) && ["userResponse", "userResponseFieldName"].some(
+    (name) => Object.hasOwn(properties, name) && Object.hasOwn(valuesObj, name),
+  )) {
+    const fields = Object.fromEntries(Object.entries(valuesObj).filter(([name]) => Object.hasOwn(properties, name)));
+    // A form submit can serialize the entire answer over its response field.
+    if (typeof userResponseRaw === "string" && Object.hasOwn(fields, "userResponse")) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(userResponseRaw);
+      } catch {
+        return fields;
+      }
+      if (isPlainSchemaObject(parsed) && Object.keys(parsed).length > 0) {
+        const matches = Object.keys(fields).every((key) =>
+          key === "userResponse" || JSON.stringify(ownValue(parsed, key)) === JSON.stringify(fields[key]),
+        );
+        if (matches && Object.keys(parsed).every((key) => Object.hasOwn(properties, key))) return parsed;
+      }
+    }
+    return fields;
+  }
   if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
     const fieldName = own("userResponseFieldName");
     if (

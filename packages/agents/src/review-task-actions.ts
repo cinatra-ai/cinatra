@@ -145,6 +145,10 @@ export function assertSetupValuesMatchDeclaredObjectTypes(
  * neither of them holds cannot be read as a question and keeps its values.
  */
 export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
+  return (await checkedGateAnswer(runId, reviewTaskId, values)).values;
+}
+
+async function checkedGateAnswer<T>(runId: string, reviewTaskId: string, values: T) {
   let gate: { schema: unknown; xRenderer: string } | null = null;
   try {
     const stored = await readDurableHitlGateForContinue(runId, reviewTaskId);
@@ -161,7 +165,9 @@ export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: 
       // Neither can be read: the gate cannot be read as a question.
     }
   }
-  return gate ? (requireGivenAnswer(gate.schema, values, gate.xRenderer) as T) : values;
+  const checked = gate ? requireGivenAnswer(gate.schema, values, gate.xRenderer) : values;
+  // A generated empty answer has no submitted response field.
+  return { values: checked as T, fieldSchema: checked === values ? gate?.schema : undefined };
 }
 
 /**
@@ -1010,7 +1016,8 @@ export async function approveReviewTaskInternal(
     // A question that has fields is never resumed as an approval without its
     // answer (cinatra#5649): refused here, before the gate is claimed, nothing
     // is recorded or sent and the question stays open.
-    values = await requireAnswerToPausedGate(run.id, reviewTaskId, values);
+    const answer = await checkedGateAnswer(run.id, reviewTaskId, values);
+    values = answer.values;
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
@@ -1071,6 +1078,7 @@ export async function approveReviewTaskInternal(
       throw new Error(decisionRefusalMessage(decisionRefused));
     }
     const wire = wrapUserResponseWithAttachments(resumeText, attachments);
+    const submittedValues = readWayflowSubmittedValues(values, answer.fieldSchema) ?? (wire.wrapped ? wire.envelope : null);
     const claim = await claimPause(
       { runId: run.id, orgId: run.orgId, generation: run.pauseGeneration as number },
       resumeAuthority,
@@ -1082,9 +1090,6 @@ export async function approveReviewTaskInternal(
       throw refuse(claim.status, `was already decided (status: ${claim.status})`);
     }
     const claimRef = { runId: run.id, orgId: run.orgId, token: claim.token };
-
-    // Keep the wire envelope only when the answer has no fields to record.
-    const submittedValues = readWayflowSubmittedValues(values) ?? (wire.wrapped ? wire.envelope : null);
 
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
@@ -1181,10 +1186,9 @@ export async function approveReviewTaskInternal(
       // pending past that TTL would leave the steps after this answer with no gate
       // identity (the passthrough's `verifiedSubmissionId`). It is IDEMPOTENT: a
       // WayFlow run is suspended at exactly ONE gate at a time and `taskId` IS that
-      // gate, and the next gate's interrupt advances the key afterwards. Only the
-      // STRUCTURED userResponse path writes it. AWAITED and fail-closed: a Redis
-      // failure THROWS and the resume is NOT dispatched.
-      if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
+      // gate, and the next gate's interrupt advances the key afterwards.
+      // Refresh before sending a response or files, even on a bare approval.
+      if (wire.wrapped || (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0)) {
         try {
           const { rememberLatestWayflowGateTask } = await import("@cinatra-ai/a2a");
           await rememberLatestWayflowGateTask(run.id, taskId);

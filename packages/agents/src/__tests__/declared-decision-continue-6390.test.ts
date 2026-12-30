@@ -63,9 +63,13 @@ vi.mock("../wayflow-url", () => ({
   WAYFLOW_A2A_TIMEOUT_MS: 60_000,
   createWayflowFetch: () => globalThis.fetch,
 }));
+const readInterrupt = vi.hoisted(() => vi.fn());
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ readLatestAgUiInterrupt: readInterrupt }));
+const refreshGate = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@cinatra-ai/a2a", () => ({
+  resolveLatestWayflowGateTaskId: async () => null,
   createExternalA2AClient: vi.fn(async () => ({ sendTask: sendTaskMock })),
-  rememberLatestWayflowGateTask: vi.fn(async () => {}),
+  rememberLatestWayflowGateTask: refreshGate,
   rememberAnsweredGateSubmission: vi.fn(async () => {}),
 }));
 vi.mock("../execution", () => ({
@@ -78,6 +82,7 @@ vi.mock("@/lib/auth-session", async (orig) => ({
 }));
 
 import { approveReviewTaskInternal } from "../review-task-actions";
+import { buildChatGateSubmitPayload, buildSchemaFieldGatePayload } from "../hitl-gate-submit";
 import { claimPause } from "../run-pause-claim";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 
@@ -119,6 +124,7 @@ function sentText(): string | undefined {
 describe("a declared decision at the continue road (cinatra#6390)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    refreshGate.mockReset();
     storeMock.readAgentRunByTaskId.mockResolvedValue({ id: "run-6390", templateId: "tpl-6390", status: "pending_approval", a2aContextId: "ctx-6390" });
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tpl-6390",
@@ -158,7 +164,7 @@ describe("a declared decision at the continue road (cinatra#6390)", () => {
     expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: answer }));
   });
 
-  it.each([false, true])("records userResponseFiles as a form field with files %s", async (attached) => {
+  it.each([false, true])("records both declared response fields with files %s", async (attached) => {
     gateMock.readDurableHitlGateForContinue.mockResolvedValue({
       reviewTaskId: TASK, inputSchema: { type: "object", properties: { userResponse: { type: "string" }, userResponseFiles: { type: "string" } } },
       xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, values: {},
@@ -166,7 +172,81 @@ describe("a declared decision at the continue road (cinatra#6390)", () => {
     await approveReviewTaskInternal(TASK, "actor-1", { userResponse: "yes", userResponseFiles: "report" },
       undefined, undefined, undefined, undefined, attached ? [file] : []);
     expect(sentText()).toBe(attached ? JSON.stringify({ text: "yes", attachments: [file] }) : "yes");
-    expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: { userResponseFiles: "report" } }));
+    expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: { userResponse: "yes", userResponseFiles: "report" } }));
+  });
+
+  it.each(["42", '{"text":"answer"}', '{"text":""}', "null"])("records literal response text %s", async (userResponse) => {
+    const properties = { userResponse: { type: "string" }, userResponseFiles: { type: "string" } };
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue({
+      reviewTaskId: TASK, inputSchema: { type: "object", properties }, values: {},
+    });
+    const answer = { userResponse, userResponseFiles: "report" };
+    await approveReviewTaskInternal(TASK, "actor-1", { ...answer, approved: true },
+      undefined, undefined, undefined, undefined, [file]);
+    expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: answer }));
+  });
+
+  it.each([{ userResponse: "yes", userResponseFiles: "report" }, { userResponseFiles: "report" }])(
+    "records the serialized form fields for %j", async (answer) => {
+      const properties = { userResponse: { type: "string" }, userResponseFiles: { type: "string" } };
+      gateMock.readDurableHitlGateForContinue.mockResolvedValue({
+        reviewTaskId: TASK, inputSchema: { type: "object", properties }, values: {},
+      });
+      const { payload, attachments } = buildChatGateSubmitPayload({
+        reviewTaskId: TASK, value: answer, buffered: {}, pendingAttachments: [file],
+      });
+      await approveReviewTaskInternal(TASK, "actor-1", payload, undefined, undefined, undefined, undefined, attachments);
+      expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: answer }));
+    },
+  );
+
+  it("records an empty optional response form", async () => {
+    const inputSchema = { type: "object", properties: { userResponse: { type: "string" } } };
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue({ reviewTaskId: TASK, inputSchema, values: {} });
+    await approveReviewTaskInternal(TASK, "actor-1", { approved: true },
+      undefined, undefined, undefined, undefined, [file]);
+    expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: {} }));
+  });
+
+  it("uses the matching interrupt when the gate row is absent", async () => {
+    storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/made-up-agent", sourceType: "internal" });
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue(null);
+    const properties = { userResponse: { type: "string" }, userResponseFiles: { type: "string" } };
+    readInterrupt.mockResolvedValueOnce({ reviewTaskId: TASK, schema: { type: "object", properties } });
+    const answer = { userResponse: "yes", userResponseFiles: "report" };
+    await approveReviewTaskInternal(TASK, "actor-1", answer, undefined, {}, undefined, undefined, [file]);
+    expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: answer }));
+  });
+
+  it("keeps a declared field name as literal text", async () => {
+    const inputSchema = { type: "object", properties: { userResponseFieldName: { type: "string" } } };
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue({ reviewTaskId: TASK, inputSchema, values: {} });
+    const answer = { userResponseFieldName: "42" };
+    const values = buildSchemaFieldGatePayload({ schema: inputSchema, next: answer });
+    await approveReviewTaskInternal(TASK, "actor-1", values, undefined, undefined, undefined, undefined, [file]);
+    expect(values.userResponseFieldName).toBe("42");
+    expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: answer }));
+  });
+
+  it.each([null, { approved: true }, { approvalNote: "note" }, { userResponse: " " }])(
+    "refreshes an expired gate before sending files with %j", async (values) => {
+      gateMock.readDurableHitlGateForContinue.mockResolvedValue({ reviewTaskId: TASK, inputSchema: {}, values: {} });
+      await approveReviewTaskInternal(TASK, "actor-1", values, undefined, undefined, undefined, undefined, [file]);
+      expect(refreshGate).toHaveBeenCalledWith("run-6390", "task-6390");
+      expect(refreshGate).toHaveBeenCalledBefore(sendTaskMock);
+    },
+  );
+
+  it("returns the gate to pending when the attached approval cannot refresh it", async () => {
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue({ reviewTaskId: TASK, inputSchema: {}, values: {} });
+    refreshGate.mockRejectedValueOnce(new Error("refresh failed"));
+    await expect(approveReviewTaskInternal(TASK, "actor-1", null,
+      undefined, undefined, undefined, undefined, [file])).rejects.toThrow("refresh failed");
+    expect(storeMock.transitionRunStatus).toHaveBeenLastCalledWith(
+      "run-6390", "running", "pending_approval", { pauseTaskId: "task-6390" }, expect.anything(),
+    );
+    expect(storeMock.writeHitlPrompt).not.toHaveBeenCalled();
+    expect(sendTaskMock).not.toHaveBeenCalled();
   });
 
   it("records the text and files when there are no form fields", async () => {

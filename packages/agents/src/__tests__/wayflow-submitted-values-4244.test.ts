@@ -19,7 +19,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-type Reader = (values: unknown) => Record<string, unknown> | null;
+type Reader = (values: unknown, schema?: unknown) => Record<string, unknown> | null;
 
 async function reader(): Promise<Reader> {
   const mod = (await import("../hitl-gate-submit").catch(() => ({}))) as {
@@ -53,6 +53,14 @@ describe("readWayflowSubmittedValues (cinatra#4244)", () => {
     expect(Object.getOwnPropertyDescriptor(out, "__proto__")?.value).toBe("warm");
   });
 
+  it("keeps literal JSON and the other declared fields", async () => {
+    const read = await reader();
+    const schema = { type: "object", properties: { userResponse: { type: "string" }, note: { type: "string" } } };
+    expect(read({ userResponse: "{}" }, schema)).toEqual({ userResponse: "{}" });
+    const answer = { userResponse: '{"note":"inside"}', note: "outside" };
+    expect(read({ ...STAMP, ...answer }, schema)).toEqual(answer);
+  });
+
   it("keeps the earlier readings for every other road", async () => {
     const read = await reader();
     // Structured round-trip: the JSON object in userResponse.
@@ -72,7 +80,7 @@ describe("readWayflowSubmittedValues (cinatra#4244)", () => {
 describe("approveReviewTaskInternal uses the reader (cinatra#4244)", () => {
   it("reads the submitted values through readWayflowSubmittedValues", () => {
     const src = readFileSync(join(__dirname, "..", "review-task-actions.ts"), "utf8");
-    expect(src).toMatch(/submittedValues\s*=\s*readWayflowSubmittedValues\(\s*values\s*\)/);
+    expect(src).toMatch(/submittedValues\s*=\s*readWayflowSubmittedValues\(\s*values,\s*answer\.fieldSchema\s*\)/);
     expect(src).toMatch(/import \{ readWayflowSubmittedValues, requireGivenAnswer \} from "\.\/hitl-gate-submit";/);
   });
 
