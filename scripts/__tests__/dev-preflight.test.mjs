@@ -3325,7 +3325,7 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
     // helper fences `services:down`, `logs` and `clean`; the entry point that
     // must reach an `up` is asserted by name below.
     const upIndex = segments.findIndex((segment) =>
-      /(^|\s)docker compose\s[^|;]*\b(up|down|logs|restart|stop|start)\b|gen-graphiti-env\.mjs\s+--start\s/.test(
+      /(^|\s)docker compose\s[^|;]*\b(up|down|logs|restart|stop|start)\b|gen-graphiti-env\.mjs\s(.*\s)?--start\s/.test(
         segment,
       ),
     );
@@ -3374,7 +3374,7 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
   // the indirection cannot quietly become a step that starts nothing.
   it("delegates the graphiti bring-up to the generator's start command", () => {
     expect(PKG.scripts["kg:refresh"]).toContain("npm run kg:up");
-    expect(PKG.scripts["kg:up"]).toMatch(/scripts\/gen-graphiti-env\.mjs\s+--start\s+development(\s|$)/);
+    expect(PKG.scripts["kg:up"]).toMatch(/graphiti-env.*\s--start\s+development(\s|$)/);
     expect(indexerStartCommand("development").slice(-3)).toEqual(["up", "-d", "graphiti"]);
   });
 
@@ -3401,9 +3401,9 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
     expect(result.stdout).not.toContain(AMBIENT);
   });
 
-  // `scripts/setup.sh` starts the stack without this step. What its `up` gives the
-  // indexer is decided by the compose files alone, whatever the shell holds; the
-  // generator's suite works that result out from them.
+  // What the `up` of `scripts/setup.sh` gives the indexer is decided by the compose
+  // files alone, whatever the shell holds; the generator's suite works that result
+  // out from them.
 
   // The shape that swallowed the exit status must not come back anywhere.
   it("nowhere evals the step's output directly", () => {

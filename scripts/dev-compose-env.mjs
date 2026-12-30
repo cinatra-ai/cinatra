@@ -133,7 +133,7 @@ if (process.argv.includes("--json")) {
   // STRIP THE PROVIDER VARIABLES FIRST (cinatra#2582). `npm run kg:up` has a
   // documented `OPENAI_API_KEY` fallback, which it reads from this checkout's
   // `.env.local` through node. Where it runs in the shell that evals this step
-  // (`npm run services`, `npm run kg:refresh`), a value the shell held before is
+  // (`npm run services`, `npm run kg:refresh`, `scripts/setup.sh`), a value the shell held before is
   // not it. `make dev` runs it in a shell of its own, which this does not reach.
   process.stdout.write(`unset ${GRAPHITI_GENERATED_NAMES.join(" ")}\n`);
 

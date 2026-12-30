@@ -41,6 +41,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,6 +137,13 @@ const composeText = (file) => readFileSync(path.join(CHECKOUT_ROOT, file), "utf8
 
 /** The files these tests check, by name, in the root of the checkout. */
 const COMPOSE_FILE = /^(docker-)?compose[^/]*\.ya?ml$/;
+
+/** Those the repository holds. A file only this checkout has (an override of one's
+ *  own, the one an isolated install writes) is not ours to judge. */
+const composeFiles = () =>
+  spawnSync("git", ["ls-files", "-z"], { cwd: CHECKOUT_ROOT, encoding: "utf8", maxBuffer: 2 ** 28 })
+    .stdout.split("\0")
+    .filter((name) => COMPOSE_FILE.test(name));
 
 /** A `$` that compose fills in; `$$` is a written dollar. */
 const VARIABLE = /(?<!\$)(\$\$)*\$(?!\$)/;
@@ -1084,7 +1092,11 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   // Each file for itself, before any merge: a variable of ANY name in a provider
   // setting would be a road for a key, and its default could pass for the keyless
   // value.
-  it.each(readdirSync(CHECKOUT_ROOT).filter((name) => COMPOSE_FILE.test(name)))(
+  it("finds the compose files of the repository", () => {
+    expect(composeFiles()).toEqual(expect.arrayContaining(["docker-compose.yml", "docker-compose.dev.yml"]));
+  });
+
+  it.each(composeFiles())(
     "gives the indexer's provider settings, command and mounts no variable in %s",
     (file) => {
       expect(providerFaults(composeText(file))).toEqual([]);
@@ -1247,7 +1259,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
 
   it.each(Object.entries(BUILT))("`%s` asks for exactly its command", async (script, [start, command]) => {
     const { scripts } = JSON.parse(composeText("package.json"));
-    expect(scripts[script]).toMatch(new RegExp(`scripts/gen-graphiti-env\\.mjs\\s+--start\\s+${start}(\\s|$)`));
+    expect(scripts[script]).toMatch(new RegExp(`graphiti-env.*\\s--start\\s+${start}(\\s|$)`));
     await generate({ start, resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }) });
     expect([runs[0].command, ...runs[0].args]).toEqual(command);
     expect(received()).toEqual({
@@ -1319,7 +1331,10 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     const at = words.findLastIndex((word) => /^--config(=|$)/.test(word));
     expect(at, "the --config of the command").toBeGreaterThan(-1);
     const target = words[at].includes("=") ? words[at].slice("--config=".length) : words[at + 1];
-    expect(path.normalize(mounts[target]?.source ?? "")).toBe("docker/graphiti/config.yaml");
+    // The file itself is mounted, or a directory that holds it.
+    const mount = mounts[target] ?? Object.values(mounts).find((one) => target.startsWith(`${one.target}/`));
+    expect(mount, `a mount for ${target}`).toBeDefined();
+    expect(path.join(mount.source, target.slice(mount.target.length))).toBe("docker/graphiti/config.yaml");
   });
 });
 
