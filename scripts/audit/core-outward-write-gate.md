@@ -167,7 +167,7 @@ Each row is one test with the same number.
 | 38 | a type that takes in a part from an outside package / the same one with a part of core in its place | passes / fails |
 | 39 | a type that takes in the type of a value / the same one written down as a type | passes / fails |
 | 40 | a type with type parameters, or that takes in such a type of core / the same one without them | passes / fails |
-| 41 | a member taken out with one computed key after another / with a computed and a written key | passes / fails |
+| 41 | a member taken out with one computed key after another, or out of a `Record` with a written and then a computed one / with a computed and then a written key | passes / fails |
 
 ## Next stage
 
@@ -200,7 +200,8 @@ Each row is one test with the same number.
   `Rows[0]`) and what a `Record` holds (`Rows[string]`) count as a whole, with all that the list or the `Record` is
   written with. With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
   counts, not what it holds; a class with such a key, and one such key after another,
-  are not read.
+  are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a written key and
+  then a computed one (`Rows["row"][keyof Row]`).
 - When this was built, 579 of the 6777 declarations in core were not read for one of these reasons, 94 of them only
   because of type parameters.
 - A type without a name of its own is not read as one for tasks: one written at a parameter, a variable or a

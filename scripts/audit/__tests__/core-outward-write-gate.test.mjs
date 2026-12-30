@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -899,11 +900,12 @@ it("34 a table made by SQL text can only be recorded, and against the base branc
 const TASK_TYPE = `export interface ProjectTask { id: string; title: string; dueDate: string | null }\n`;
 /**
  * What TypeScript reports in these files: a form with a name that nothing declares would not be read for a reason that is not meant.
- * Two things are meant: the package `react` is not there, and one type refers to itself.
+ * The check itself does not find the package `react`; here it is there, with its real types. One error is meant: a type that refers to itself.
  */
+const REACT = fileURLToPath(new URL("../../../node_modules/@types/react/index.d.ts", import.meta.url));
 const errorsIn = (files) => {
   const root = "/made-up/";
-  const options = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, types: [] };
+  const options = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.Preserve, skipLibCheck: true, types: [], paths: { react: [REACT] } };
   const host = ts.createCompilerHost(options);
   const { getSourceFile, fileExists, readFile } = host;
   const own = (file) => (file.startsWith(root) ? files[file.slice(root.length)] : undefined);
@@ -914,7 +916,7 @@ const errorsIn = (files) => {
   const program = ts.createProgram(Object.keys(files).map((file) => root + file), options, host);
   return Object.keys(files).flatMap((file) => [...program.getSyntacticDiagnostics(program.getSourceFile(root + file)), ...program.getSemanticDiagnostics(program.getSourceFile(root + file))])
     .map((d) => `${d.file.fileName.slice(root.length)}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`)
-    .filter((error) => !/Cannot find module 'react'|'Circle' circularly references itself/.test(error));
+    .filter((error) => !/'Circle' circularly references itself/.test(error));
 };
 /** The types for tasks the check finds in these files. */
 const typesIn = (files) => {
@@ -958,7 +960,7 @@ it("36 each written form of such a type is read", () => {
     "export class T { constructor(readonly title: string, private dueDate: Date) {} }",
     "export class T { get title() { return ''; } dueDate = 1; }",
     "export class T extends Error { name = 'late'; constructor(readonly deadline: Date) { super('late'); } }",
-    "export class T implements React.AriaAttributes { title = ''; dueDate = ''; }",
+    "export class T implements React.AriaAttributes { title = ''; dueDate = ''; 'aria-label' = ''; }",
     "export function f() { interface T { title: string; dueDate: string } return {} as T; }",
     // The members can come from another type of core, also from one of another file.
     "export interface T extends Due { title: string }",
@@ -1188,7 +1190,7 @@ it("40 a type with type parameters, and one that takes in such a type of core, i
   expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
 }, 120_000);
 
-it("41 a member taken out with one computed key after another is not read (a stated limit)", () => {
+it("41 a member taken out with one computed key after another, or out of a `Record` with a written and then a computed one, is not read (a stated limit)", () => {
   const form = (part, last) => `type Props = { row: { of: ${part} } }; export type T = Props[keyof Props]${last} & { title: string };`;
-  expect(typesIn(inFiles([form("Dated", "[keyof Props['row']]"), form("Due", "[keyof Props['row']]"), "type Props = Record<'row', { of: Dated }>; export type T = Props['row'][keyof Props['row']] & { title: string };", form("Due", "['of']")]))).toEqual(["src/lib/form-3.ts type T", "src/lib/parts.ts type Both"]);
+  expect(typesIn(inFiles([form("Dated", "[keyof Props['row']]"), form("Due", "[keyof Props['row']]"), "type Props = Record<'row', { of: Dated }>; export type T = Props['row'][keyof Props['row']] & { title: string };", "type Props = Record<'row', { of: Due }>; export type T = Props['row'][keyof Props['row']] & { title: string };", form("Due", "['of']")]))).toEqual(["src/lib/form-4.ts type T", "src/lib/parts.ts type Both"]);
 }, 120_000);
