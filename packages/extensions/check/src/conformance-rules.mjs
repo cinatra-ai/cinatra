@@ -151,17 +151,18 @@ export const PRIVATE_ORG_REPO_SLUGS = [
   "cinatra-ai/ops",
 ];
 
-/** Internal-infra hostname fragments that must never leak into a public repo. */
+/** Internal-infra hostname fragments that must never leak into a public repo. No letter and no digit stands beside a
+ *  name or an address; an underscore may (`_..._` is emphasis in Markdown), so this is not `\b`. */
 export const INTERNAL_HOSTNAME_PATTERNS = [
-  /\.internal\.cinatra\.ai\b/,
+  /\.internal\.cinatra\.ai(?![0-9A-Za-z])/,
   /konsoleh/i,
   /coolify/i,
-  /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/,
+  /(?<![0-9A-Za-z])10\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![0-9A-Za-z])/,
   // The private range 172.16/12
-  /\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b/,
-  /\b192\.168\.\d{1,3}\.\d{1,3}\b/,
+  /(?<![0-9A-Za-z])172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}(?![0-9A-Za-z])/,
+  /(?<![0-9A-Za-z])192\.168\.\d{1,3}\.\d{1,3}(?![0-9A-Za-z])/,
   // The shared range of network providers, 100.64/10
-  /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/,
+  /(?<![0-9A-Za-z])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![0-9A-Za-z])/,
 ];
 
 // ---------------------------------------------------------------------------

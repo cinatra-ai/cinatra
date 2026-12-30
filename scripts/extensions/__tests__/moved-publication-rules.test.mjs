@@ -78,6 +78,19 @@ it("reports an address of each private range, and none right outside it (cinatra
   expect([...range(1172), ...range(1100)]).toEqual([]);
 });
 
+it("reads an address and the internal host name between the signs of a text, and not as a part of a word or a number (cinatra#8725)", async () => {
+  const { checkHygiene } = await rules();
+  const refused = (text) => checkHygiene(() => text, ["README.md"]).map((f) => f.rule);
+  const names = [[10, 0, 0, 1], [172, 16, 0, 1], [192, 168, 0, 1], [100, 64, 0, 1]].map((parts) => parts.join("."));
+  for (const name of [...names, "made-up.internal.cinatra.ai"]) {
+    for (const text of [name, `_${name}_`, `__${name}__`, `*${name}*`, `(${name})`, `It is ${name}.`]) {
+      expect(refused(text), text).toEqual(["hygiene.internal-hostname-reference"]);
+    }
+    expect(refused(`${name}x`), name).toEqual([]);
+  }
+  for (const name of names) for (const text of [`v${name}`, `5${name}`, `${name}234`]) expect(refused(text), text).toEqual([]);
+});
+
 it("holds only the recorded connector finding and marks an unused entry stale", async () => {
   const { applyConnectorKnownFindingsFloor, staleKnownFinding } = await rules();
   const pkg = { name: "plum", cinatra: { kind: "connector" } };
