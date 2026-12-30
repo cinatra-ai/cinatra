@@ -637,6 +637,35 @@ describe("a publish step shows the item it releases", () => {
   });
 });
 
+// An entry with "ahead": true is recorded before the pin that brings its step.
+describe("an entry recorded ahead of the pin", () => {
+  const at = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", issue: "cinatra#1", reason: "A made-up reason." };
+  const BARE = { component_type: "ApiNode", metadata: { cinatra: { publishes: true, publishRows: [TEXT_ROW] } } };
+  // For each part: the entry, the flow that has its step, and the same flow before it.
+  const PARTS = {
+    returns: [{ ...at, step: "step" }, around(REVIEW), around(REVIEW, WAY), `${FLOW_ITEM} :: step`],
+    pairs: [{ ...at, first: "a", second: "b" }, graph({ a: REVIEW, b: REVIEW }, [["a", "b"]]), graph({ a: REVIEW, b: STEP }, [["a", "b"]]), `${FLOW_ITEM} :: a, then b`],
+    withoutItem: [{ ...at, step: "send" }, graph({ send: BARE }, []), graph({ send: STEP }, []), `${FLOW_ITEM} :: send`],
+  };
+
+  it.each(Object.entries(PARTS))("under %s passes before the pin, fails with the pin until the mark is removed, and then passes", (part, [entry, after, before, key]) => {
+    const run = (doc, more = {}) => check({ doc, recorded: { ...EMPTY, [part]: [{ ...entry, ...more }] } });
+    const ahead = run(before, { ahead: true });
+    expect(refusals(ahead)).toEqual([]);
+    expect(text(ahead)).toContain(`recorded ahead, not at the pin yet: ${key}.`);
+    expect(refusals(run(after, { ahead: true }))).toEqual([`! ${key}`]);
+    const done = run(after);
+    expect(refusals(done)).toEqual([]);
+    expect(text(done)).not.toContain("recorded ahead");
+    expect(refusals(run(before))).toEqual([`- ${key} (0 found, 1 listed)`]);
+  });
+
+  it("covers no other step", () => {
+    const [entry, after] = PARTS.returns;
+    expect(refusals(check({ doc: after, recorded: { ...EMPTY, returns: [{ ...entry, step: "other", ahead: true }] } }))).toEqual([returned("step")]);
+  });
+});
+
 // The forms that the runtime loads are read, each with one refused and one accepted flow. The
 // "passes" flows hold a form that the runtime refuses: each has two reviews in one run behind
 // it, or a way back to one, and the check leaves such a file to the runtime.
