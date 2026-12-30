@@ -2679,15 +2679,17 @@ only shrink. It was empty when the check landed.
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
   another base).
 
-## An agent's confirmation rows do not repeat the approved item (cinatra#7511, first stage)
+## An agent's confirmation rows do not repeat the approved item (cinatra#7511)
 
 Core puts the approved item on the confirmation card. An agent whose run has a
 review does not show the text of that item a second time in a row of its own.
 The check `scripts/audit/card-content-row-gate.mjs` reads every pinned agent on
 every change. Findings at the pins are recorded in
 `scripts/audit/card-content-row-gate.recorded.json` (`findings`, each
-`{ item, issue }`, item `<package>: cinatra/oas.json <step> <input>`); the list
-may only shrink.
+`{ item, issue }`, item `<package>: cinatra/oas.json <step> <input>`). The ones
+that came when the check began to read two ways through steps (see below) are in
+`scripts/audit/card-content-row-gate.recorded-through-steps.json`, in the same
+form. Both lists may only shrink.
 
 - **What it reads.** The `cinatra/oas.json` of each pinned agent at its pinned
   commit, when the agent has a review (an InputMessageNode with a readable
@@ -2707,11 +2709,24 @@ may only shrink.
     and no template is parsed. An agent that changes one of them is named (see
     below); its new step is added to that file when it gives the address of the
     approved item.
-- **What is a finding.** Such a row. The agent removes it. Only an edge from the
-  read to the row proves it.
+- **Two ways through steps.** The row may also take the output of one of these
+  steps, with no other step between. Both are named in the same file and read in
+  this one form:
+  - the title (`titles`): an extract step with the listed query. Its one data edge
+    comes from a template step with the listed template, both character for
+    character. That template step has two data edges: the text of the read, and the
+    title of the item's record, by the listed query, from the step that gives the
+    address of this read;
+  - the HTML (`html`): a model step with the listed `system` and `user` texts,
+    character for character, and an empty list `toolbox_ids` in its `data`. Its one
+    data edge is the text of the read into the listed input, and the row takes the
+    listed output. A publishing step is none.
+- **What is a finding.** Such a row. The agent removes it. Only the edges from the
+  read to the row prove it.
 - **Named and not judged.** Two kinds of a text or list row are listed on the run as
   "not read in this stage" and do not fail. First, a row that `text` or `contents`
-  of any content read can reach through steps in between, one or more, of any kind:
+  of any content read can reach through steps in between, one or more, of any kind,
+  but for a text row that takes one of the two ways above:
   a template, an extract step, a model, a tool, a sub-flow, also one that takes
   something else beside the text. What such a step makes of the text is not read. A
   publishing step, a question to a person and another content read end the way: they
@@ -2741,7 +2756,7 @@ may only shrink.
   that is missing is a scanner error.
 - **Where it runs.** In the root vitest suite (`pnpm test:root`) through its test
   of record `scripts/audit/__tests__/card-content-row-gate.test.mjs`. On a pull
-  request's run the list is compared with the base through the floor base guard
+  request's run each list is compared with the base through the floor base guard
   (`GITHUB_BASE_REF`; `CARD_CONTENT_ROW_BASE` names another base).
 
 ## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
