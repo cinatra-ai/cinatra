@@ -298,6 +298,13 @@ export function detectCredentialPattern(value: string): string | null {
   return null;
 }
 
+/** A property or file name as the place of a finding shows it (cinatra#8339): one
+ *  that itself looks like a credential is masked, also when a sign such as "." or "="
+ *  joins it to another word. */
+export function shownPlacePart(name: string): string {
+  return [name, name.replace(/[^\w-]+/g, " ")].some((text) => detectCredentialPattern(text) !== null) ? "[masked]" : name;
+}
+
 // Walk the OAS tree, invoking `visit` for every (key, string-value, path)
 // pair where the parent key is in SCANNABLE_KEYS. Recurses into objects and
 // arrays. Strings encountered outside a scannable key are skipped — but
@@ -324,7 +331,7 @@ function walkOasForScannableStrings(
   if (typeof node !== "object") return;
 
   for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-    const childPath = path ? `${path}.${k}` : k;
+    const childPath = path ? `${path}.${shownPlacePart(k)}` : shownPlacePart(k);
     const childScanThisLevel = scanThisLevel || SCANNABLE_KEYS.has(k);
     if (typeof v === "string") {
       // For a string child, scan iff the immediate key is scannable OR

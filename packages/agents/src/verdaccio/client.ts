@@ -446,14 +446,14 @@ class PackageKeyRefusal extends Error {
   override name = "PackageKeyRefusal";
 }
 
-/** Searches every file of a packed agent folder for literal keys and throws the refusal when one is found. */
+/** Searches every file of a packed agent folder for literal keys and throws the refusal when one is found or a file is too large to be searched. */
 async function refuseKeysInAgentPackage(packageDir: string): Promise<void> {
   const { scanOasForLiteralSecrets } = await import("../validate-agent-json");
   const { scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
   const oas = JSON.parse(await readFile(path.join(packageDir, "cinatra", "oas.json"), "utf8")) as Record<string, unknown>;
   const places = [
     ...scanOasForLiteralSecrets(oas).map((f) => `cinatra/oas.json at ${f.location}`),
-    ...(await scanPackageSiblingFilesForLiteralSecrets(packageDir)).filter((f) => f.severity === "blocker").map((f) => f.location ?? f.code),
+    ...(await scanPackageSiblingFilesForLiteralSecrets(packageDir)).map((f) => (f.severity === "blocker" ? `${f.location}` : `${f.location} is too large to be searched`)),
   ];
   if (places.length === 0) return;
   throw new PackageKeyRefusal(
@@ -461,7 +461,7 @@ async function refuseKeysInAgentPackage(packageDir: string): Promise<void> {
   );
 }
 
-/** Throws a `PackageKeyRefusal`, before the registry is asked or written, when a file of the package holds a literal key. */
+/** Throws a `PackageKeyRefusal`, before the registry is asked or written, when a file of the package holds a literal key or is too large to be searched. */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,

@@ -416,6 +416,13 @@ describe("cinatra#8339: the source tools publish no package with a key in one of
     expect(state.metadata.size).toBe(0);
   });
 
+  it.each(["artifact", "skill"] as const)("%s_source_publish does not repeat a key that is also the name of a file", async (kind) => {
+    const { out } = await publishWith(kind, `docs/${KEY}.md`, KEY);
+
+    expect(JSON.stringify(out)).not.toContain(KEY);
+    expect(out.error).toContain("1 credential/forbidden-file blocker (docs/[masked]:2)");
+  });
+
   it.each(["artifact", "skill"] as const)("%s: a package with placeholders alone is published", async (kind) => {
     const { out, asked, sent } = await publishWith(kind, "docs/notes.md", "Send ${TOKEN} or <TOKEN>");
 
@@ -570,15 +577,15 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
 
   const TEXT = `Send \${TOKEN} ${KEY}`;
   it.each([
-    ["the instructions", { taskSpec: TEXT }, {}, "1 credential/forbidden-file blocker (cinatra/oas.json at $referenced_components.agentImpl.system_prompt)"],
-    ["the description", { description: TEXT }, {}, "2 credential/forbidden-file blockers (package.json:4, README.md:3)"],
-    ["the release note", {}, { changelog: TEXT }, "2 credential/forbidden-file blockers (package.json:"],
-    ["the instructions, the description and the release note", { taskSpec: TEXT, description: TEXT }, { changelog: TEXT }, "5 credential/forbidden-file blockers (cinatra/oas.json at $referenced_components.agentImpl.system_prompt, "],
+    ["the instructions", { taskSpec: TEXT }, {}, "1 credential/forbidden-file blocker (cinatra/oas.json at $referenced_components.agentImpl.system_prompt)."],
+    ["the description", { description: TEXT }, {}, "2 credential/forbidden-file blockers (package.json:4, README.md:3)."],
+    ["the release note", {}, { changelog: TEXT }, "2 credential/forbidden-file blockers (package.json:27, README.md:17)."],
+    ["the instructions, the description and the release note", { taskSpec: TEXT, description: TEXT }, { changelog: TEXT }, "5 credential/forbidden-file blockers (cinatra/oas.json at $referenced_components.agentImpl.system_prompt, package.json:4, package.json:27, …)."],
   ])("agent_registry_publish refuses a key in %s and names only its places", async (_where, fields, input, places) => {
     const answer = await publishReal(fields, input);
 
     expect(answer.out.published).toBeUndefined();
-    expect(answer.out.error).toContain(`Publish failed: publishAgentPackage refusing to publish package with ${places}`);
+    expect(answer.out.error).toBe(`Publish failed: publishAgentPackage refusing to publish package with ${places}`);
     expect(JSON.stringify(answer.out)).not.toContain(KEY);
     expectNothingPublished(answer);
   });
@@ -592,6 +599,25 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
     expect(answer.out.published).toBeUndefined();
     expect(answer.out.error).toContain("1 credential/forbidden-file blocker (cinatra/oas.json at $referenced_components.post.body.Authorization)");
     expect(JSON.stringify(answer.out)).not.toContain(key);
+    expectNothingPublished(answer);
+  });
+
+  it("agent_registry_publish: a key that is also the name of a property is not repeated in the place", async () => {
+    state.packedFlow = courierFlow({ [KEY]: KEY, inner: { [`auth=${KEY}`]: [KEY] } });
+
+    const answer = await publishReal({});
+
+    expect(JSON.stringify(answer.out)).not.toContain(KEY);
+    expect(answer.out.error).toContain(
+      "2 credential/forbidden-file blockers (cinatra/oas.json at $referenced_components.post.body.[masked], cinatra/oas.json at $referenced_components.post.body.inner.[masked][0]).",
+    );
+    expectNothingPublished(answer);
+  });
+
+  it("agent_registry_publish: a package with a file that is too large to be searched is not published", async () => {
+    const answer = await publishReal({ description: "lantern ".repeat(140_000) });
+
+    expect(answer.out.error).toContain("2 credential/forbidden-file blockers (package.json is too large to be searched, README.md is too large to be searched).");
     expectNothingPublished(answer);
   });
 

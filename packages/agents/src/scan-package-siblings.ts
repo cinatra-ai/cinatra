@@ -33,7 +33,7 @@
  */
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import { detectCredentialPattern, type ReviewFinding } from "./validate-agent-json";
+import { detectCredentialPattern, shownPlacePart, type ReviewFinding } from "./validate-agent-json";
 
 // ---------------------------------------------------------------------------
 // Policy constants
@@ -266,12 +266,13 @@ export async function scanPackageSiblingFilesForLiteralSecrets(
   const files = await walkPackageFiles(packageRootAbs);
 
   for (const file of files) {
+    const place = file.relPath.split("/").map(shownPlacePart).join("/");
     if (file.isEnvBlocked) {
       findings.push({
         code: "package_env_file_forbidden",
         severity: "blocker",
-        message: `Non-example .env file is forbidden in published packages: ${file.relPath}. Move credentials to /settings/connections (Nango).`,
-        location: file.relPath,
+        message: `Non-example .env file is forbidden in published packages: ${place}. Move credentials to /settings/connections (Nango).`,
+        location: place,
         source: "deterministic",
       });
       continue;
@@ -282,8 +283,8 @@ export async function scanPackageSiblingFilesForLiteralSecrets(
       findings.push({
         code: "package_file_too_large_to_scan",
         severity: "warning",
-        message: `File ${file.relPath} is ${file.size} bytes — larger than the ${MAX_SCAN_BYTES}-byte scan cap. Manual review recommended.`,
-        location: file.relPath,
+        message: `File ${place} is ${file.size} bytes — larger than the ${MAX_SCAN_BYTES}-byte scan cap. Manual review recommended.`,
+        location: place,
         source: "deterministic",
       });
       continue;
@@ -318,8 +319,8 @@ export async function scanPackageSiblingFilesForLiteralSecrets(
         findings.push({
           code: "literal_credential_in_sibling_file",
           severity: "blocker",
-          message: `literal credential detected in ${file.relPath}:${i + 1}: pattern=${pattern}`,
-          location: `${file.relPath}:${i + 1}`,
+          message: `literal credential detected in ${place}:${i + 1}: pattern=${pattern}`,
+          location: `${place}:${i + 1}`,
           source: "deterministic",
         });
       }

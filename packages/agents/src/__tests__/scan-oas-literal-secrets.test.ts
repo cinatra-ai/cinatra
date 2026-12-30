@@ -346,6 +346,20 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     }
   });
 
+  it("the place of a finding masks a name that is a key or has one joined to a word, and shows every other name", () => {
+    const low = ["s", "k-"].join("") + "1234567890abcdef".repeat(2);
+    for (const key of [low, ...keys.map(([, text]) => text)]) {
+      for (const name of [key, `auth=${key}`, `auth.${key}`, `${key}.md`, `example/${key}`]) {
+        const findings = scanOasForLiteralSecrets({ body: { [name]: { inner: key } } });
+        expect(findings.map((f: { location?: string }) => f.location)).toEqual(["body.[masked].inner"]);
+        expect(JSON.stringify(findings)).not.toContain(key);
+      }
+    }
+    for (const name of ["Authorization", "$referenced_components", "contentMarketingStrategyDocumentId", "sk-EXAMPLE", "notes.md", "über uns"]) {
+      expect(scanOasForLiteralSecrets({ body: { [name]: low } }).map((f: { location?: string }) => f.location)).toEqual([`body.${name}`]);
+    }
+  });
+
   it("finds a key joined to a reference by a sign that separates words, also behind Bearer", () => {
     for (const ref of ["${HOST}", "<API_URL>", "${EXAMPLE}", "<PLACEHOLDER>"]) {
       for (const [pattern, key] of keys) {

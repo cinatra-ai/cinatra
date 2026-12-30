@@ -456,6 +456,18 @@ describe("agent_source_compile / agent_source_publish — review_blocked gate", 
     expect(mockPublishAgentPackageFromGitDir).not.toHaveBeenCalled();
   });
 
+  it.each(["agent_source_compile", "agent_source_publish"])("%s does not repeat a key that is also the name of a property", async (primitiveName) => {
+    const oas = buildCleanOas();
+    (oas.$referenced_components as { api_step: { body: unknown } }).api_step.body = { [besideKey]: besideKey };
+    await writeOasFixture(TEST_SLUG, oas);
+    const result = (await createAgentBuilderPrimitiveHandlers()[primitiveName]!(buildRequest(primitiveName) as never)) as {
+      code?: string;
+      blockers?: Array<{ location?: string }>;
+    };
+    expect(JSON.stringify(result)).not.toContain(besideKey);
+    expect([result.code, result.blockers!.map((b) => b.location)]).toEqual(["review_blocked", ["$referenced_components.api_step.body.[masked]"]]);
+  });
+
   it.each(["agent_source_compile", "agent_source_publish", "artifact_source_compile", "skill_source_compile"])(
     "%s refuses a key beside a placeholder in a file of the package",
     async (primitiveName) => {
