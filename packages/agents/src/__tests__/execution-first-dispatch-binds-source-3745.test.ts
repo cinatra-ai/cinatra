@@ -174,13 +174,27 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
 // one).
 const recordLegEnded = vi.hoisted(() => vi.fn(async () => true));
 const bindResumeLeg = vi.hoisted(() => vi.fn(async () => true));
+// cinatra#6469: the one write that binds the first dispatch's answer to its generation; the answer is applied unless a test says otherwise.
+const bindDispatchAnswer = vi.hoisted(() => vi.fn(async (answer: unknown) => { void answer; return true; }));
 vi.mock("../run-transition", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
   recordExecutionLegEnded: recordLegEnded,
   bindResumeLegToTask: bindResumeLeg,
+  bindDispatchAnswer,
 }));
 
-import { handleFirstDispatchTaskState, handleResumedLegTaskState, handleWayflowTaskState, runAgentBuilderExecutionJob } from "../execution";
+// The publish hold that a waived review reads before it sends: no decision is open.
+vi.mock("../publish-decision-store", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  readLatestDecisionForRun: async () => null,
+}));
+// Its resume gets the client double of this suite; the send is the real one.
+vi.mock("../review-task-actions", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  prepareWayflowResume: async () => ({ client: { sendTask }, metadata: {}, messageId: "message-1" }),
+}));
+
+import { failRunOnWayflowDispatchError, handleFirstDispatchTaskState, handleResumedLegTaskState, handleWayflowTaskState, runAgentBuilderExecutionJob } from "../execution";
 
 const RUN_ID = "run-3745";
 
@@ -413,6 +427,20 @@ describe("cinatra#4762 - the attempt the job dispatches is the one its frame nam
     // The entry read generation 0; a retry's reset raised it to 1 before the job read the run it dispatches.
     storeMock.readAgentRunById.mockResolvedValueOnce(makeRun({ resetGeneration: 0 })).mockResolvedValue(makeRun({ resetGeneration: 1 }));
     expect(await dispatchesOf()).toEqual([{ frame: 1, cas: 1 }]);
+  });
+
+  it("a run whose job starts in the request of a person is no call of that person", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration: 0 }));
+    const persons: unknown[] = [];
+    storeMock.transitionRunStatus.mockImplementation((async () => {
+      const frame = mcpRequestContextStorage.getStore();
+      persons.push({ userId: frame?.userId, personOfCall: frame?.personOfCall });
+    }) as never);
+    await mcpRequestContextStorage.run({ userId: "person-1", personOfCall: { userId: "person-1", organizationId: "org-1" } }, run);
+    // The rest of the request goes on into the run, as before.
+    // red-first-expect: to deeply equal
+    expect(persons[0]).toEqual({ userId: "person-1", personOfCall: null });
   });
 
   it("with no reset in between, the frame and the dispatch name the same generation", async () => {
@@ -656,7 +684,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     sendTask.mockImplementationOnce(async () => failedAnswer());
     await run();
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
   });
 
   it("a final answer whose valid segment receipt could not be written records no end: its work cannot be claimed yet", async () => {
@@ -682,7 +710,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     await run();
     const answers = vi.mocked(persistSegmentReceipt).mock.results.map((r) => r.value);
     expect(await Promise.all(answers)).toEqual(["dropped"]);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
   });
 
   // red-first-pin: a send that times out records nothing: the runtime may still be executing
@@ -785,7 +813,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     await handleCompleted();
     expect(runSkillAutosaveOnRunCompletion).toHaveBeenCalledTimes(1);
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
     expect(autosaveSettled).toBe(false);
   });
 
@@ -838,33 +866,28 @@ describe("cinatra#6074 - a resume records that its leg ended only when every con
     vi.mocked(storeMock.updateAgentRunA2ATaskId).mockResolvedValue(undefined as never);
   });
 
-  // red-first-expect: is not a function
   it("a final answer that was applied records the end of the resumed leg", async () => {
-    await resume();
+    await resume({ run: makeRun({ status: "running", resetGeneration: 2 }) });
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 8 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 8, attemptGeneration: 2 }, expect.anything());
   });
 
-  // red-first-expect: is not a function
   it("the leg before it recorded no end: nothing is recorded", async () => {
     await resume({ resumed: { leg: 8, previousLegEnded: false } });
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("an answer that is not final: nothing is recorded", async () => {
     await resume({ task: answer("working") });
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("a handler that throws: the error passes and nothing is recorded", async () => {
     vi.mocked(storeMock.updateAgentRunA2ATaskId).mockRejectedValue(new Error("the write failed") as never);
     await expect(resume()).rejects.toThrow("the write failed");
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("a valid segment receipt that could not be written: nothing is recorded", async () => {
     const { persistSegmentReceipt } = await import("../regenerate-segment");
     vi.mocked(persistSegmentReceipt).mockResolvedValueOnce("not-stored");
@@ -872,18 +895,164 @@ describe("cinatra#6074 - a resume records that its leg ended only when every con
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("the claim's token no longer holds the run, so the answer was not applied: nothing is recorded", async () => {
     vi.mocked(storeMock.updateAgentRunA2ATaskId).mockResolvedValue({ written: false } as never);
     await resume();
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("the run left the claimed gate, so the answer was not applied: nothing is recorded", async () => {
     bindResumeLeg.mockResolvedValueOnce(false);
     await resume({ claimedGate: { a2aTaskId: "task-gate", executionAttemptId: "att-1" } });
     expect(bindResumeLeg).toHaveBeenCalledTimes(1);
     expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#6469: the answer to the first dispatch belongs to the generation of the run that sent it. The real writes over a
+// real database are in answer-after-a-retry-6469.integration.test.ts.
+describe("cinatra#6469 - an answer from before a retry", () => {
+  type Moves = { mock: { calls: Array<[string, string, string, Record<string, unknown> | undefined]> } };
+  const moves = () => (storeMock.transitionRunStatus as unknown as Moves).mock.calls;
+  const answered = (state: string) => ({ id: "task-late", contextId: "ctx-late", kind: "task", status: { state } }) as never;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    bindTemplate(makeTemplate());
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration: 2 }));
+    storeMock.selectWayflowRunStepToolPolicy.mockImplementation(async (input: { contextId: string }) => ({
+      version: 1, contextId: input.contextId, source: "{}",
+      sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64),
+    }));
+    storeMock.bindRunStepToolPolicy.mockResolvedValue(undefined);
+  });
+
+  it.each([
+    ["is told while the run is at its generation", 2, 1],
+    ["is not told when a retry has set the run back", 3, 0],
+    ["is not told when the run cannot be read", null, 0],
+  ])(
+    "a failed answer at the gate that a waived review has claimed %s", async (_what, resetGeneration, times) => {
+      const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+      if (resetGeneration === null) storeMock.readAgentRunById.mockRejectedValue(new Error("no database"));
+      else storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration }));
+      await handleFirstDispatchTaskState({
+        runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answered("failed"),
+        authority: { orgId: "org-1" } as never, attemptGeneration: 2, claimedGate: { a2aTaskId: "task-gate", executionAttemptId: "att-1" } });
+      expect(vi.mocked(publishAgUiEvent).mock.calls.map(([, event]) => (event as { type: string }).type)).toEqual(Array(times).fill("RUN_ERROR"));
+    });
+
+  it.each(["input-required", "completed", "failed"])("writes nothing: %s", async (state) => {
+    const { persistStepSnapshots } = await import("../step-snapshots");
+    const { rememberLatestWayflowGateTask } = await import("@cinatra-ai/a2a");
+    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+    bindDispatchAnswer.mockResolvedValueOnce(false);
+    await handleFirstDispatchTaskState({
+      runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answered(state),
+      authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 0,
+    });
+    for (const write of [moves, () => storeMock.updateAgentRunA2ATaskId.mock.calls, () => storeMock.updateAgentRunA2AContextId.mock.calls,
+      () => vi.mocked(persistStepSnapshots).mock.calls, () => vi.mocked(rememberLatestWayflowGateTask).mock.calls,
+      () => vi.mocked(publishAgUiEvent).mock.calls, () => recordLegEnded.mock.calls]) expect(write()).toEqual([]);
+  });
+
+  it("the job binds its answer to the generation it dispatched, and the run's move carries that generation", async () => {
+    sendTask.mockResolvedValueOnce(answered("failed") as never);
+    await run();
+    expect(bindDispatchAnswer).toHaveBeenCalledWith({
+      runId: RUN_ID, orgId: "org-1", attemptGeneration: 2, taskId: "task-late", contextId: "ctx-late" });
+    expect(moves().find(([, from, to]) => from === "running" && to === "failed")![3]).toMatchObject({ attemptGeneration: 2 });
+  });
+
+  it("a send that is refused fails the run only at the generation the job dispatched", async () => {
+    sendTask.mockRejectedValueOnce(new Error("made-up refusal"));
+    await run();
+    expect(moves().find(([, from, to]) => from === "running" && to === "failed")![3]).toMatchObject({ attemptGeneration: 2 });
+  });
+
+  /** What the log is told when the run reads as `now` once the failure was `written`, or lost to another writer. */
+  const failedSend = async (now: { status: string; resetGeneration: number } | "unreadable", written: boolean) => {
+    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+    vi.mocked(publishAgUiEvent).mockClear();
+    if (now === "unreadable") storeMock.readAgentRunById.mockRejectedValue(new Error("no database"));
+    else storeMock.readAgentRunById.mockResolvedValue(makeRun(now));
+    if (!written) storeMock.transitionRunStatus.mockRejectedValueOnce(new storeMock.RunTransitionError({ code: "stale_from_status" }));
+    await failRunOnWayflowDispatchError({
+      runId: RUN_ID, orgId: "org-1", runError: "The send timed out.", authority: { orgId: "org-1" } as never, attemptGeneration: 2 });
+    expect(moves()).toEqual([[RUN_ID, "running", "failed", { error: "The send timed out.", attemptGeneration: 2 }, { orgId: "org-1" }]]);
+    return vi.mocked(publishAgUiEvent).mock.calls.map(([, event]) => (event as { type: string }).type);
+  };
+
+  it.each([
+    ["it failed", { status: "failed", resetGeneration: 2 }, true, ["RUN_ERROR"]],
+    ["it was stopped", { status: "stopped", resetGeneration: 2 }, false, ["RUN_ERROR"]],
+    ["a retry set it back before the failure was written", { status: "running", resetGeneration: 3 }, false, []],
+    ["a retry set it back right after the failure was written", { status: "running", resetGeneration: 3 }, true, []],
+    ["it cannot be read, and the failure was written", "unreadable", true, []],
+    ["it cannot be read, and the failure was not written", "unreadable", false, []],
+  ] as const)("the end of a failed send, when %s", async (_what, now, written, told) => {
+    expect(await failedSend(now, written)).toEqual(told);
+  });
+
+  // A review that the policy of the organization waives goes on in the same handler, at the gate it has claimed.
+  const waived = { claimedGate: { a2aTaskId: "task-gate", executionAttemptId: "att-1" } };
+  it.each([
+    ["when no retry set the run back", 2, 1, {}],
+    ["when no retry set the run back, at the gate that a waived review has claimed", 2, 1, waived],
+    ["not when a retry set the run back right after it", 3, 0, {}],
+    ["not when a retry set the run back right after it, at the gate that a waived review has claimed", 3, 0, waived],
+    ["not when the run cannot be read right after it", null, 0, {}],
+    ["not when the run cannot be read right after it, at the gate that a waived review has claimed", null, 0, waived],
+  ])(
+    "a result that cannot be filed fails the run, and its log is told: %s", async (_what, resetGeneration, times, gate) => {
+      const { materializeRunArtifacts } = await import("@/lib/artifacts/run-artifact-materializer");
+      const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+      vi.mocked(materializeRunArtifacts).mockResolvedValueOnce([
+        { ok: false, outputId: "report", nodeId: null, extension: null, error: "made-up failure" }] as never);
+      storeMock.transitionRunStatus.mockImplementationOnce(async () => {
+        if (resetGeneration === null) storeMock.readAgentRunById.mockRejectedValue(new Error("no database"));
+        else storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration }));
+      });
+      await handleFirstDispatchTaskState({
+        runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answered("completed"),
+        authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 2, ...gate });
+      expect(moves().map(([, from, to]) => [from, to])).toEqual([["running", "failed"]]);
+      expect(vi.mocked(publishAgUiEvent).mock.calls.filter(([, event]) => (event as { type: string }).type === "RUN_ERROR")).toHaveLength(times);
+    });
+
+  // cinatra#5961: the repair of a stopped run reads this end; no later answer of the leg records it.
+  describe("a run that was stopped at a review that the policy waives", () => {
+    const atTheStep = (status: string) =>
+      makeRun({ status, a2aTaskId: "task-late", a2aContextId: "ctx-late", inputParams: { notes: [{ artifactId: "note-1", representationRevisionId: "note-1-rev-1" }] } });
+    const seam = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+    beforeEach(() => {
+      bindTemplate({ ...makeTemplate(), approvalPolicy: { steps: [{ stepNumber: 1, nodeType: "input_message", requiresApproval: true,
+        hitlOwnedBy: "self", xRenderer: "@example-org/notes-agent:review", artifactReviewTargetsInput: "notes" }] } });
+      seam.__cinatraArtifactReviewGateSeam = {
+        decideDeclaredReview: async () => ({ review: false, waived: true, reason: "waived" }),
+        emit: async () => ({ ok: true }), emitFamily: async () => ({ ok: true }), readGate: async () => null, listGates: async () => [] };
+    });
+    afterEach(() => { delete seam.__cinatraArtifactReviewGateSeam; });
+
+    it.each([
+      ["before the resume", () => storeMock.readAgentRunById.mockResolvedValue(atTheStep("stopped")), 0],
+      ["after the credential", () => storeMock.readAgentRunById
+        .mockResolvedValueOnce(atTheStep("running")).mockResolvedValue(atTheStep("stopped")), 0],
+      ["while the flow worked on the resume", () => {
+        storeMock.readAgentRunById.mockResolvedValue(atTheStep("running"));
+        bindResumeLeg.mockResolvedValueOnce(false);
+      }, 1],
+    ])("%s: the end of the leg this dispatch started is recorded", async (_when, stop, sent) => {
+      stop();
+      sendTask.mockResolvedValueOnce({ ...(answered("completed") as object), id: "task-next" } as never);
+      await handleFirstDispatchTaskState({
+        runId: RUN_ID, run: atTheStep("running") as never, fromStatus: "running", task: answered("input-required"),
+        authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 0, reviewWaiver: { executionAttemptId: "attempt-1" } });
+
+      expect(sendTask).toHaveBeenCalledTimes(sent);
+      expect(moves().filter(([, , to]) => to === "completed")).toEqual([]);
+      expect(recordLegEnded.mock.calls).toEqual([[{ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, { orgId: "org-1" }]]);
+      sendTask.mockReset().mockImplementation(async () => { throw new Error("sent (test stop)"); });
+    });
   });
 });

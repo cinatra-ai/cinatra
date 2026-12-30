@@ -220,7 +220,8 @@ describe("newly registered stores — writer-set lockstep", () => {
       // set-once UPDATE that records a thread's container at its first persist.
       // Deliberately re-pinned.
       // cinatra#2815 S3: the set-once assignment-scope freeze adds the eleventh.
-      "src/lib/assistant-thread-store.ts": 11,
+      // 11 -> 12 (cinatra#7807): renameAssistantThread's one title-only UPDATE.
+      "src/lib/assistant-thread-store.ts": 12,
       "src/lib/assistant-thread-dormant-content-purge.ts": 1,
       // cinatra#2823 S9j: the truncation tombstone's ONE statement — the whole
       // reason this module exists. A second org-axis statement here is a
@@ -324,6 +325,7 @@ describe("newly registered stores — writer-set lockstep", () => {
       "ensureThreadSlug",
       // cinatra#2815 S3: the set-once assignment-scope freeze (registered).
       "freezeAssistantThreadAssignmentScopeIfAbsent",
+      "renameAssistantThread",
       "repairImplicitDefaultThreadBinding",
       "setAssistantThreadPauseParticipant",
       "touchAssistantThread",

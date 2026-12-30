@@ -43,6 +43,42 @@ field says in a few words what it carries. Under `leaving` it is the number of t
 fields, 0 when there are none, and it can only go down. Functions that share an
 input type each record its fields.
 
+It also reads where core uses a function in `leaving`:
+
+4. Every `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` and `.jsx` file under
+   `src/` and `packages/` that the core border check takes as product code: no tests,
+   fixtures, stories, declarations or generated files. The folders `test`, `testing`,
+   `test-support`, `fixtures`, `mocks` and `e2e` are left out as
+   `capability-lookup-gate.mjs` leaves them out, and so are the files `fixtures`,
+   `conformance-fixtures`, `testing` and `test-host-context`, and each helper of the unit
+   tests with a name of the form `…-stub` or `test-…-hook`. A page or route that core
+   serves is read in every folder of `src/app` that is not for test doubles (`__tests__`,
+   `__mocks__`, `__fixtures__`, `__stubs__`). The pages under `src/app/design-fixtures`
+   are left out: they only show the design. A test helper with any other name is read as
+   product code. The client package itself is left out. A use is the name of
+   the function anywhere in the code, as a name or as a whole text in quotes:
+   `client.x(…)`, `client["x"](…)`, `const { x } = client`, `Pick<Client, "x">`, a
+   declaration of that name. A comment, a longer name and a longer text are none.
+
+`uses` lists them: each file, the issue that removes it, and how often it uses each
+function. A use that is not recorded fails, also one more in a recorded file, and so
+does a recorded use that is gone. Against the base branch the list can only shrink.
+
+And it reads which files import from a file with such a use:
+
+5. Among the files of point 4, each one that imports at run time from another file with a
+   use: `import … from "…"`, `import "…"`, `export … from "…"`, `import("…")`,
+   `require("…")` and `import x = require("…")`, with the name written as a plain text. A
+   name counts for the file that TypeScript answers with the options of `tsconfig.json`,
+   once with its `paths` and once without them; when the two answers differ, it counts for
+   both. Where a package gives one file for types and one for the run, the answer is the one
+   for the run. An import of types only (`import type`, or each name with `type`) is none.
+
+`importers` lists them: each file, the issue that removes it, and the files it imports from.
+Only the fact of the import counts, not which name is imported or what is done with it. An
+import that is not recorded fails, and so does a recorded one that is gone, also when only the
+use in the other file is gone. Against the base branch the list can only shrink.
+
 ## What it refuses
 
 - **Every other call with the name `callMarketplaceTool` in what it calls**, also
@@ -86,6 +122,14 @@ for themselves.
   says under `fields` of its function in `stays`; a note to the reviewer is such a
   field. A function in `leaving` gets no new field.
 - **A recorded name is gone.** Remove its entry.
+- **A new use of a function in `leaving`.** Take it out: the page or the call belongs on
+  the marketplace. It is never recorded, also when it only moves to another file.
+- **A recorded use is gone.** Lower its number under `uses`, or remove its entry.
+- **A new import from a file with a use.** Take it out when it is for the function that has
+  to leave. When the file needs something else from there, move that into a file without such
+  a use, and import it from there. For types write `import type`. It is never recorded,
+  also when the importing file only gets another name.
+- **A recorded import is gone.** Remove it under `importers`.
 - **A name cannot be read.** Write it out as the message says.
 
 ## What it does not read
@@ -102,7 +146,16 @@ for themselves.
 - A field that is added in `src/http-client.ts` where the request is sent.
 - Whether what the record says of a field is true: a person reads it in the review.
 - The answers of the marketplace.
-- Which files and pages of core use a function.
+- Which files and pages of core use a function in `stays`.
+- What a file does with an import from a file with a use, and which name it takes: a recorded
+  file can use more of the same file.
+- A page that reaches a use over more than one file: one that draws a recorded button, or
+  imports from a file that gives the function on, such as the index file of a package.
+- Whether an import is written with `import` or with `require`: a package that gives a
+  different file for each counts for the one of `import`.
+- An import whose path is put together, or that goes through another function than
+  `import` and `require`.
+- A function in `leaving` whose name is put together at run time.
 - A place where the name `callMarketplaceTool` stands and is not called: a
   declaration, an import, an export, a type, or the function as a value. It is
   not refused either. A value is also the function handed to another function
