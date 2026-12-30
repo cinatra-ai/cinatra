@@ -328,7 +328,8 @@ const recorded = (text: unknown): string =>
  * NO seeding: a connection without a recorded owner is used by nobody here. A
  * service account is not a person, and a caller that only carries the id of a
  * person is not that person. The model call of the MCP transport counts for the
- * person only where the transport says that this person is calling.
+ * person only where the transport says that this person is calling. A transport
+ * frame that names nobody is refused, also where a browser session is at hand.
  *
  * A question that cannot be answered is a refusal too, with a record of its own.
  * No connector can ask yet: the host does not publish this to them.
@@ -379,15 +380,21 @@ async function decideForCurrentCall(
     import("@/lib/extension-host-actor"),
     import("@cinatra-ai/mcp-server/request-context"),
   ]);
-  const [summary, actor] = await Promise.all([resolveExtensionActorSummary(), resolveExtensionActorContext()]);
   const frame = mcpRequestContextStorage.getStore();
-  const userId = summary?.userId ?? null;
-  const organizationId = summary?.organizationId ?? null;
-  Object.assign(call, { userId, organizationId, authSource: actor?.authSource });
+  const { getActorContext } = await import("@cinatra-ai/llm");
+  const actorFrame = getActorContext();
   const refuse = (reason: string) =>
     gate.refuseConnectionForCall({
       connectorKey, registrationId: null, connectionId, reason, call, source, message: CONNECTION_NOT_OPEN,
     });
+  // Asked before anybody is resolved: past a transport frame that names nobody, the
+  // resolver goes on to the session of the browser, whose person this call does not name.
+  if (!actorFrame && frame && !frame.userId && !frame.a2aActorContext) return refuse("no_person_or_organization");
+
+  const [summary, actor] = await Promise.all([resolveExtensionActorSummary(), resolveExtensionActorContext()]);
+  const userId = summary?.userId ?? null;
+  const organizationId = summary?.organizationId ?? null;
+  Object.assign(call, { userId, organizationId, authSource: actor?.authSource });
 
   if (!valid) return refuse("invalid_input");
   if (!userId || !organizationId) return refuse("no_person_or_organization");
@@ -396,9 +403,8 @@ async function decideForCurrentCall(
   // the MCP transport has the same type: it counts only when no actor frame
   // stands before the transport frame and the transport says this person calls.
   if (actor?.principalType === "ServiceAccount") {
-    const { getActorContext } = await import("@cinatra-ai/llm");
     const personCalls =
-      !getActorContext() && actor.authSource === "mcp" && frame?.userIsCaller === true && frame.userId === userId;
+      !actorFrame && actor.authSource === "mcp" && frame?.userIsCaller === true && frame.userId === userId;
     if (!personCalls) return refuse("service_account");
   }
 

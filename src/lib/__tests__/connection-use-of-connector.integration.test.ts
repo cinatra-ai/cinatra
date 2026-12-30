@@ -5,7 +5,7 @@
 // (7169.global-setup.ts). The call comes from the frames the host keeps.
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withActorContext } from "@cinatra-ai/llm";
 import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 import { insertNangoConnection, softDeleteNangoConnection } from "@cinatra-ai/extensions/connection-identity-store";
@@ -17,6 +17,13 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { enforceConnectionUseForCurrentCall, isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
+
+/** The session of the browser, which only a test sets: there is no request here. */
+const browser = vi.hoisted(() => ({ session: undefined as unknown }));
+vi.mock("@/lib/auth-session", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getActorContext: async () => browser.session,
+}));
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 if (!DB_URL && process.env.CINATRA_CONNECTION_USE_FOR_CALL_REALDB === "1") {
@@ -239,12 +246,43 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
   it.each([["a NUL character", "a\u0000b"], ["a lone surrogate", "a\ud800b"]])(
     "records an id with %s by its length only",
     async (_name, connectionId) => {
-      expect(await ask(connectionId, frame(OWNER))).toEqual(REFUSED);
-      expect(await records({ id: "", connectionId: "invalid (length 3)" })).toContainEqual(
-        expect.objectContaining({ decision: "denied", reason: "invalid_input", person: OWNER }),
-      );
+      const run = randomUUID();
+      expect(await ask(connectionId, frame(OWNER, { runId: run }))).toEqual(REFUSED);
+      const made = await records({ id: "", connectionId: "invalid (length 3)" });
+      expect(made.filter((record) => record.run === run)).toMatchObject([
+        { decision: "denied", reason: "invalid_input", person: OWNER },
+      ]);
     },
   );
+
+  describe("with the owner signed in on the browser", () => {
+    beforeAll(() => {
+      browser.session = {
+        principalType: "HumanUser", principalId: OWNER, organizationId: OWN, authSource: "ui", policyVersion: "test",
+      } satisfies ActorContext;
+    });
+    afterAll(() => {
+      browser.session = undefined;
+    });
+
+    it("takes the person of the session where the call stands in no frame", async () => {
+      const connection = await connect("owner");
+      expect(await ask(connection.connectionId, null)).toEqual({ answer: undefined });
+      expect(await records(connection)).toMatchObject([{ decision: "allowed", person: OWNER }]);
+    });
+
+    it.each([
+      ["is empty", {}],
+      ["carries a run only", { runId: "made-up-run" }],
+      ["names an organization only", { orgId: OWN }],
+    ])("does not take the person of the session past a transport frame that %s", async (_name, call) => {
+      const connection = await connect("owner");
+      expect(await ask(connection.connectionId, call as McpRequestContext)).toEqual(REFUSED);
+      expect(await records(connection)).toMatchObject([
+        { decision: "denied", reason: "no_person_or_organization", person: null },
+      ]);
+    });
+  });
 
   it("records a refusal of its own when the question to the store fails", async () => {
     const connection = await connect("owner");
