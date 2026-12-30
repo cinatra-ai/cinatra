@@ -43,8 +43,11 @@ vi.mock("@/lib/objects/claim-activation-gate", () => ({
   typeHasActiveDedicatedClaim: async () => true,
 }));
 vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
+let orgRole = "member";
+vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
+  resolveActorGrantsForUserInOrg: async () => ({ orgRole, projectGrants: [], teamIds: [] }),
   getActorContext: async () => undefined,
 }));
 
@@ -116,6 +119,7 @@ const read = (userId: string, objectId: string) =>
 beforeEach(() => {
   store.clear();
   note = "first";
+  orgRole = "member";
   installed = [{
     id: "iext-1", packageName: "@example/connector", organizationId: null, version: "1.0.0", status: "active",
     dependencies: [{ packageName: "@example/records", kind: "artifact" }], source: { type: "verdaccio" },
@@ -150,5 +154,17 @@ describe("the records of a tool's result, saved", () => {
     await call("user-1");
     expect(console.warn).not.toHaveBeenCalled();
     expect(rows()).toEqual([["user", "user-1", "private", "first again"], ["user", "user-2", "private", "second"]]);
+  });
+
+  it("does not write a record again after its scope was widened, and says so", async () => {
+    await call("user-1");
+    // An administrator may update a row of the organisation; this save still may not.
+    orgRole = "org_admin";
+    const [stored] = [...store.values()];
+    Object.assign(stored!, { ownerLevel: "organization", ownerId: "org-1", visibility: "organization" });
+    note = "second";
+    await call("user-1");
+    expect(rows()).toEqual([["organization", "org-1", "organization", "first"]]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("never changes an existing row's ownership or visibility"));
   });
 });

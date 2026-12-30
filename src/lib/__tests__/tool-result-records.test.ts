@@ -10,6 +10,8 @@ const asked: unknown[] = [];
 const actors: Array<Record<string, unknown>> = [];
 /** The install records the host reads. */
 let installed: Array<Record<string, unknown>> = [];
+/** Runs once, after the next record is stored. */
+let afterSave: (() => void) | null = null;
 /** The store refuses a record with this key. */
 let refusedKey: string | null = null;
 vi.mock("@cinatra-ai/objects", () => ({
@@ -20,6 +22,8 @@ vi.mock("@cinatra-ai/objects", () => ({
         asked.push(input.rawData);
         if ((input.rawData as { key?: string }).key === refusedKey) throw new Error("save failed");
         saved.push(input);
+        afterSave?.();
+        afterSave = null;
         return { objectId: "o-1" };
       },
     };
@@ -35,8 +39,9 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 }));
 /** The membership roles the host reads where the call carries none. */
 let membership: string | undefined = "member";
+vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
 vi.mock("@/lib/auth-session", () => ({
-  resolveOrgRoleForUser: async () => membership,
+  resolveActorGrantsForUserInOrg: async () => ({ orgRole: membership, projectGrants: [], teamIds: [] }),
   getActorContext: async () => undefined,
 }));
 /** What the image declares the connector depends on. */
@@ -119,6 +124,7 @@ const CHAT = { orgId: "org-1", userId: "user-1", delegatedActor: { delegation: "
 
 beforeEach(() => {
   image.dependencies = DEPENDENCIES;
+  afterSave = null;
   saved.length = 0;
   actors.length = 0;
   asked.length = 0;
@@ -135,7 +141,7 @@ describe("the records a tool's result states", () => {
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
     expect(result).toEqual({ ok: true, record: { key: "k-1", subject: "Hello" } });
-    expect(saved).toEqual([{ typeHint: RECORDS.typeId, rawData: RECORD, definedBy: ["@example/records"], projectId: null }]);
+    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, rawData: RECORD, definedBy: ["@example/records"], projectId: null }]);
     // What the objects store is told: the person, so the record is theirs and private.
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1", roles: ["member"] });
   });
@@ -267,6 +273,18 @@ describe("the records a tool's result states", () => {
     installed = [row({ dependencies: [] }), anchor({ status: "locked" })];
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, { imageCode: true })({}));
     expect(saved).toHaveLength(1);
+  });
+
+  it.each([
+    ["the membership is withdrawn", () => { membership = undefined; }, "no member"],
+    ["the installation is archived", () => { installed = [row({ status: "archived" })]; }, "no live install record"],
+  ])("stores nothing more when %s between two records", async (_name, change, said) => {
+    afterSave = change;
+    const answer = await inFrame(FRAME, () => register(RECORDS, { record: [RECORD, { key: "k-2" }] })({}));
+    expect(saved.map((s) => s.rawData)).toEqual([RECORD]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(said));
+    // The call itself stays a success.
+    expect(answer).toEqual({ record: [RECORD, { key: "k-2" }] });
   });
 
   it("a refused record does not drop the ones after it", async () => {

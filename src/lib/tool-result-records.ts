@@ -109,43 +109,49 @@ export async function storeToolResultRecords(
     const { userId, orgId } = person;
 
     await ensureArtifactTypesRegisteredWithStore();
-    const install = await registeringInstall(caller);
-    if (!install) {
-      report("the registration has no live install record of its version");
-      return;
-    }
-    const admission = resolveArtifactDependencyAdmission({
-      packageName: caller.packageName,
-      packageVersion: caller.packageVersion,
-      cinatra: { dependencies: install.dependencies },
-      orgId,
-    });
-    if (!admitsArtifactType(admission, declaration.typeId)) {
-      report(`${caller.packageName} declares no artifact dependency that owns this type`);
-      return;
-    }
-    // Membership as it is now, not as it was when the call began.
-    const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
-    const orgRole = await resolveOrgRoleForUser(orgId, userId);
-    if (!orgRole) {
-      report("the caller is no member of the organisation");
-      return;
-    }
-    const client = createSessionObjectsClient({
-      principalType: "HumanUser",
-      principalId: userId,
-      organizationId: orgId,
-      orgRole,
-      authSource: "worker",
-      policyVersion: POLICY_VERSION,
-    });
+    const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+    const { betterAuthDb } = await import("@/lib/better-auth-db");
     for (const record of records) {
+      // Installation and membership as they are now, asked again for every record.
+      const install = await registeringInstall(caller);
+      if (!install) {
+        report("the registration has no live install record of its version");
+        return;
+      }
+      const admission = resolveArtifactDependencyAdmission({
+        packageName: caller.packageName,
+        packageVersion: caller.packageVersion,
+        cinatra: { dependencies: install.dependencies },
+        orgId,
+      });
+      if (!admitsArtifactType(admission, declaration.typeId)) {
+        report(`${caller.packageName} declares no artifact dependency that owns this type`);
+        return;
+      }
+      // Read on the database itself, so that nothing comes from the cache of the request.
+      const { orgRole } = await resolveActorGrantsForUserInOrg(userId, orgId, betterAuthDb);
+      if (!orgRole) {
+        report("the caller is no member of the organisation");
+        return;
+      }
+      const client = createSessionObjectsClient({
+        principalType: "HumanUser",
+        principalId: userId,
+        organizationId: orgId,
+        orgRole,
+        authSource: "worker",
+        policyVersion: POLICY_VERSION,
+      });
       try {
         await client.save({
           // The claim says who owns the type, the registry who defines it here: both.
           typeHint: declaration.typeId,
           rawData: record,
           definedBy: admission.admittedPackages,
+          // Stated on every save: a record that now has a wider scope is not written again.
+          ownerLevel: "user",
+          ownerId: userId,
+          visibility: "private",
           // No project of the request may open the record to that project's members.
           projectId: null,
         });

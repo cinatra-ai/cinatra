@@ -49,6 +49,7 @@ vi.mock("@/lib/objects/claim-activation-gate", () => ({
 vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
+  resolveActorGrantsForUserInOrg: async () => ({ orgRole: "member", projectGrants: [], teamIds: [] }),
   getActorContext: async () => undefined,
 }));
 
