@@ -14,21 +14,25 @@
 //     published files hold no cinatra/oas.json: beside it the check ignores them);
 //   - the three setup page files (any kind but connector);
 //   - README.md and the license file `license` names, where the caller judges them;
-//   - the files `cinatra.logo` and `cinatra.serverEntry` (through `exports`) name.
+//   - the files `cinatra.logo` and `cinatra.serverEntry` (through `exports`) name;
+//   - SKILL.md in a folder skills/<name>/ of any package, <name> as it is spelled.
 //
 // The folders, each from the package root, reported once for each spelling:
 //   - cinatra/, src/ and skills/ (an agent, or a package that holds
 //     cinatra/oas.json);
 //   - src/components/ui/ (an agent, a skill or a workflow, or a package that
-//     holds cinatra/oas.json), where a file other than a test file stands in it.
+//     holds cinatra/oas.json), where a file other than a test file stands in it;
+//   - skills/ of any other package, where a skill (<name>/SKILL.md) stands in it;
+//   - a setup page path that is a folder (not a connector), where no file has the
+//     exact path either.
 // A file that has a finding of its own does not count for its folder.
 //
 // LIMITS: Capitals are the letters A to Z: a name that differs in the capital of
-// another letter is not reported. Not read: a setup page path that is a folder;
-// the entries for which the check tries endings (an artifact renderer, a registry
-// item, a chat view), which it refuses as unresolved in other capitals; the names
-// an import statement spells and the targets of an exports key; the folder src/ of
-// a package that is no agent; a folder within a package below node_modules.
+// another letter is not reported. Not read: the entries for which the check tries
+// endings (an artifact renderer, a registry item, a chat view), which it refuses
+// as unresolved in other capitals; the names an import statement spells and the
+// targets of an exports key; the folder src/ of a package that is no agent; a
+// folder within a package below node_modules.
 
 import {
   AGENT_DEFINITION_PATHS,
@@ -45,6 +49,8 @@ import {
 } from "./conformance-rules.mjs";
 import { namedLicenseFile } from "./license-declaration.mjs";
 
+/** The file of a skill as core looks it up, in any capitals. */
+const SKILL_FILE_RE = /^skills\/[^/]+\/skill\.md$/i;
 const lower = (name) => name.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
 
 /** The paths the check looks up in a package with the files `present`, each with what it is. */
@@ -77,7 +83,9 @@ function expectedFolders(pkg, present) {
   const entries = [...present].map((rel) => ({ rel }));
   const folders = [];
   if (isAgentPack(kind, entries)) for (const dir of AGENT_HOST_READ_DIRS) folders.push([`${dir}/`, "a folder of an agent", () => true]);
+  else folders.push(["skills/", "the folder of the skills", (rel) => SKILL_FILE_RE.test(rel)]);
   if (isRolePack(kind, entries)) folders.push([PRIMITIVE_COPY_DIR, "the folder of design primitive copies", (rel) => !isTestFile(rel)]);
+  if (kind !== "connector") for (const page of SETUP_PAGE_FILES) if (!present.has(page)) folders.push([`${page}/`, "a setup page", () => true]);
   return folders;
 }
 
@@ -119,6 +127,14 @@ export function fileNameCaseFindings(pkg, files, { published = files, readme = f
         judged.add(spelled);
         report(spelled, expected, what);
       }
+    }
+    // Not by the folded names: two skills whose names differ in capitals are two.
+    for (const name of present) {
+      if (!name.startsWith("skills/") || !SKILL_FILE_RE.test(name)) continue;
+      const expected = name.replace(/[^/]+$/, "SKILL.md");
+      if (present.has(expected)) continue;
+      judged.add(name);
+      report(name, expected, "the file of a skill");
     }
   }
   for (const { present, sameFold } of lists) {
