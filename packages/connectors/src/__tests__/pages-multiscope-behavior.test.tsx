@@ -47,7 +47,10 @@ vi.mock("@/lib/better-auth-db", () => ({
   readProjectsForUser: vi.fn(async () => [{ id: "p1", name: "Project One" }]),
 }));
 vi.mock("@/lib/generated/extensions.server", () => ({
-  STATIC_EXTENSION_MANIFEST: {},
+  // The one connector of this suite that is in the image.
+  get STATIC_EXTENSION_MANIFEST() {
+    return { [TEAM_PKG]: { displayName: TEAM_PKG, logo: null } };
+  },
   get GENERATED_CONNECTOR_PAIRED_BRANDS() {
     return { [TEAM_PKG]: "In The Image" };
   },
@@ -128,6 +131,7 @@ vi.mock("../readiness-fail-soft", () => ({
 
 import { ConnectorsPage } from "../pages";
 import { ConnectorsClient } from "../connectors-client";
+import { readRuntimeInstalledCatalogBrand } from "@/lib/installed-connectors.server";
 
 /** Walk the (un-rendered) element tree for the stubbed <ConnectorsClient>. */
 function findClientElement(node: ReactNode): ReactElement | null {
@@ -228,5 +232,9 @@ describe("the paired brand of a card (cinatra#4517)", () => {
       "bare-connector": "Installed Later",
       "rt-team": "Runtime Only",
     });
+    // A connector in the image is never read from an installed package.
+    const readAtRunTime = vi.mocked(readRuntimeInstalledCatalogBrand).mock.calls.map(([packageId]) => packageId);
+    expect(readAtRunTime).toContain(BARE_PKG);
+    expect(readAtRunTime).not.toContain(TEAM_PKG);
   });
 });
