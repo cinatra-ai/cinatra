@@ -47,7 +47,7 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
     }
     if (kept) {
       const scope = mode === "kept personal" ? "user" as const : "app" as const
-      await service.saveNangoConnectionRecord("ink" as never, { providerConfigKey, connectionId }, { scope, userId: "administrator" })
+      await service.saveNangoConnectionRecord("ink" as never, { providerConfigKey, connectionId }, { scope, userId: "administrator", multiple: mode === "kept anew" })
     }
     const at = new Date().toISOString()
     config.write("ink", {

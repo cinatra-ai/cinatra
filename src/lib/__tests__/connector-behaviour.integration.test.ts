@@ -450,31 +450,47 @@ const changedLines = (mode: typeof saves[number]) => compare({ [name]: savesOf("
 
 // The rows of saved connections that one attempt changed.
 const connectionRows = ({ database }: Sample) => database.filter(({ table }) => table === "nango_connection")
-  .map(({ change, row }) => [change, row?.connection_id, row?.owner_user_id, row?.deleted_at])
+  .map(({ change, row }) => [change, row?.connection_id, row?.owner_user_id, row?.organization_id, row?.deleted_at])
+// The saved connections of the made-up connector that the product lists after one attempt, with the scope of each.
+const listed = ({ database }: Sample) => {
+  const list = database.find(({ row }) => row?.key === "connector_config:nango_connections")
+  return JSON.parse(String(list?.row?.value)).connections.ink
+    .map(({ connectionId, scope }: Record<string, string>) => [connectionId, scope])
+}
 
 it("reports a connection that is saved in another scope", () => {
   // Both save the same one connection of the same person.
-  for (const mode of ["kept", "kept personal"] as const) {
+  for (const [mode, scope] of [["kept", "app"], ["kept personal", "user"]] as const) {
     const { "first save": first, "second save": second } = savesOf(mode).administrator
-    expect(connectionRows(first)).toEqual([["inserted", "ink-main", "administrator", null]])
+    expect(connectionRows(first)).toEqual([["inserted", "ink-main", "administrator", "sample", null]])
     expect(connectionRows(second)).toEqual([])
+    for (const save of [first, second]) expect(listed(save)).toEqual([["ink-main", scope]])
   }
   const differences = changedLines("kept personal")
   expect(differences).toContainEqual({
     connector: name, line: "administrator: first save: database: 1: row: value",
     before: expect.stringMatching(/"ink":\[\{[^}]*"scope":"app"/), after: expect.stringMatching(/"ink":\[\{[^}]*"scope":"user"/),
   })
-  expect(differences).toContainEqual({
-    connector: name, line: "administrator: first save: database: 3: row: policy: runExecuteVisibility: 1", before: "workspace", after: "owner",
-  })
+  for (const right of ["runListVisibility", "runDataVisibility", "runExecuteVisibility"]) {
+    expect(differences).toContainEqual({
+      connector: name, line: "administrator: first save: database: 3: row: policy: " + right + ": 1", before: "workspace", after: "owner",
+    })
+  }
   expect(differences.filter(({ line }) => !line.startsWith("administrator: "))).toEqual([])
 })
 
 it("reports a second save under a new connection id as a second connection beside the first, and nothing of the first save", () => {
   const { "first save": first, "second save": second } = savesOf("kept anew").administrator
-  expect(connectionRows(first)).toEqual([["inserted", "ink-main", "administrator", null]])
-  // The row of the first connection is neither changed nor deleted, and the connection service keeps it.
-  expect(connectionRows(second)).toEqual([["inserted", "ink-again", "administrator", null]])
+  expect(connectionRows(first)).toEqual([["inserted", "ink-main", "administrator", "sample", null]])
+  expect(listed(first)).toEqual([["ink-main", "app"]])
+  // The first connection stays: in its row, in the list and in the connection service.
+  expect(connectionRows(second)).toEqual([["inserted", "ink-again", "administrator", "sample", null]])
+  expect(listed(second)).toEqual([["ink-main", "app"], ["ink-again", "app"]])
+  // Each step of the save, with the rule of the new connection about who may use it.
+  expect(second.database.map(({ table, change }) => [table, change])).toEqual([
+    ["metadata", "updated"], ["nango_connection", "inserted"], ["extension_access_policy", "inserted"],
+    ["metadata", "updated"], ["notifications", "inserted"],
+  ])
   expect(second.requests.filter(({ method }) => method === "DELETE")).toEqual([])
   expect(connectionRows(savesOf("kept").administrator["second save"])).toEqual([])
   const differences = changedLines("kept anew")
@@ -490,10 +506,11 @@ it("reports a second save under a new connection id as a second connection besid
 
 it("reports a member who may suddenly save, and nothing of the administrator", () => {
   expect(savesOf("kept").member["first save"]).toMatchObject({ answer: { status: 500 }, requests: [], database: [] })
-  const { "first save": open } = savesOf("kept for all").member
+  const { administrator, member: { "first save": open } } = savesOf("kept for all")
   expect(open.answer).toEqual({ status: 200, body: { result: { flag: false } } })
   expect(open.database.at(-1)).toMatchObject({ table: "notifications", change: "inserted" })
-  expect(connectionRows(open)).toEqual([["inserted", "ink-main", "member", null]])
+  expect(connectionRows(open)).toEqual([["inserted", "ink-main", "member", "sample", null]])
+  expect(open.requests).toEqual(administrator["first save"].requests)
   const differences = changedLines("kept for all")
   expect(differences).toContainEqual({ connector: name, line: "member: first save: answer: status", before: 500, after: 200 })
   expect(differences).toContainEqual({
