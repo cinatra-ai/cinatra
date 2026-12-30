@@ -68,6 +68,30 @@ function fileChecker(sf) {
   return ts.createProgram([sf.fileName], options, host).getTypeChecker();
 }
 
+/** The name that a value stands under: itself, or `base` in `this.base`. */
+function idOf(e) {
+  if (ts.isIdentifier(e)) return e;
+  if (ts.isPropertyAccessExpression(e) && e.expression.kind === K.ThisKeyword) return e.name;
+}
+
+/** The text of a name that is written: `base`, `"base"` or `#base`. */
+const keyText = (name) => name && (ts.isMemberName(name) || ts.isStringLiteralLike(name)) ? name.text : undefined;
+
+/** What an object literal holds under a name. */
+function propertyOf(object, key) {
+  for (const p of object.properties) {
+    if (key === undefined || keyText(p.name) !== key) continue;
+    if (ts.isPropertyAssignment(p)) return p.initializer;
+    if (ts.isShorthandPropertyAssignment(p)) return p.name;
+  }
+}
+
+/** The parameter that `function open({ siteUrl: base })` takes a name out of. */
+function takenFrom(decl) {
+  const pattern = ts.isBindingElement(decl) && !decl.dotDotDotToken ? decl.parent : undefined;
+  return pattern && ts.isObjectBindingPattern(pattern) && ts.isParameter(pattern.parent) ? pattern.parent : undefined;
+}
+
 const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.PlusToken;
 // A template that holds values only, no text.
 const valuesOnly = (e) => ts.isTemplateExpression(e) && !e.head.text && e.templateSpans.every((s) => !s.literal.text);
@@ -141,7 +165,8 @@ function addressReader(sf, unwrap, keeping = joined) {
   let seen = new Set();
   // Set while the sides of the origin comparisons are judged: no parameter takes the arguments of its calls then.
   let inPlace = false;
-  const symbolOf = (id) => checker.getSymbolAtLocation(id);
+  const symbolOf = (id) => ts.isShorthandPropertyAssignment(id.parent)
+    ? checker.getShorthandAssignmentValueSymbol(id.parent) : checker.getSymbolAtLocation(id);
   /** The values a template of values only, or a `+` chain, holds. An empty text adds nothing. */
   const summed = (e) => (addition(e) ? [e.left, e.right] : e.templateSpans.map((s) => s.expression))
     .filter((value) => writtenText(value, unwrap, constantValue) !== "");
@@ -165,7 +190,7 @@ function addressReader(sf, unwrap, keeping = joined) {
   /** For each name of the file: the values assigned to it, and the calls of it. */
   function collect() {
     checker = fileChecker(sf);
-    given = { assigned: new Map(), calls: new Map(), sameOrigin: new Map() };
+    given = { assigned: new Map(), calls: new Map(), methodCalls: new Map(), sameOrigin: new Map() };
     const add = (map, symbol, value) => {
       if (symbol) map.set(symbol, [...(map.get(symbol) ?? []), value]);
     };
@@ -173,10 +198,15 @@ function addressReader(sf, unwrap, keeping = joined) {
     walk(sf, (n) => {
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) {
         const left = unwrap(n.left);
-        if (ts.isIdentifier(left)) add(given.assigned, symbolOf(left), n.right);
+        if (idOf(left)) add(given.assigned, symbolOf(idOf(left)), n.right);
         if (ts.isObjectLiteralExpression(left)) for (const [symbol, value] of taken(left, n.right)) add(given.assigned, symbol, value);
       } else if (ts.isCallExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
         add(given.calls, symbolOf(unwrap(n.expression)), n);
+      } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
+        add(given.calls, symbolOf(unwrap(n.expression)), n);
+      } else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(unwrap(n.expression))) {
+        // Kept by name: what a method belongs to is looked up only when one of its parameters is followed.
+        add(given.methodCalls, unwrap(n.expression).name.text, n);
       } else if (equality(n)) {
         compared.push([unwrap(n.left), unwrap(n.right)]);
       }
@@ -209,7 +239,12 @@ function addressReader(sf, unwrap, keeping = joined) {
 
   // A comparison of origins counts for what is written in place. A parameter is followed neither to the arguments
   // of its calls nor to its default: one call's comparison says nothing about what another call passes.
-  const writtenHere = (symbol, decl) => ts.isParameter(decl) ? given.assigned.get(symbol) ?? [] : valuesOf(symbol, decl, []);
+  const ofParameter = (decl) => ts.isParameter(decl) || takenFrom(decl) !== undefined;
+  const writtenHere = (symbol, decl) => {
+    if (!ofParameter(decl)) return valuesOf(symbol, decl, []);
+    const named = ts.isBindingElement(decl) && fields.has(keyText(decl.propertyName ?? decl.name)) ? [ADDRESS] : [];
+    return [...named, ...(given.assigned.get(symbol) ?? [])];
+  };
   /** The one value a name holds, `null` and an empty text aside. A name with several holds none of them for sure. */
   const onlyValue = (symbol, decl) => {
     const values = writtenHere(symbol, decl).map(unwrap).filter((value) => value && value.kind !== K.NullKeyword &&
@@ -269,20 +304,36 @@ function addressReader(sf, unwrap, keeping = joined) {
 
   /** The arguments that calls in this file pass to a parameter. */
   function passed(param) {
+    if (param.dotDotDotToken) return [];
     const fn = param.parent;
     const calls = [];
-    const names = [fn.name];
-    if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
-      let outer = fn.parent;
-      while (unwrap(outer) === fn) outer = outer.parent;
+    // `new Kite(address)` reaches the constructor under the name of the class.
+    const callee = ts.isConstructorDeclaration(fn) ? fn.parent : fn;
+    const names = ts.isMethodDeclaration(fn) ? [] : [callee.name];
+    let method = ts.isMethodDeclaration(fn) ? fn : undefined;
+    if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee) || ts.isClassExpression(callee)) {
+      let outer = callee.parent;
+      while (unwrap(outer) === callee) outer = outer.parent;
       if (ts.isVariableDeclaration(outer)) names.push(outer.name);
+      if (ts.isPropertyAssignment(outer) || ts.isPropertyDeclaration(outer)) method = outer;
       // (function open(base) { ... })(address)
-      if (ts.isCallExpression(outer) && unwrap(outer.expression) === fn) calls.push(outer);
-    } else if (!ts.isFunctionDeclaration(fn)) return [];
-    if (param.dotDotDotToken) return [];
+      if (ts.isCallExpression(outer) && unwrap(outer.expression) === callee) calls.push(outer);
+    }
     for (const name of names) if (name && ts.isIdentifier(name)) calls.push(...(given.calls.get(symbolOf(name)) ?? []));
+    for (const call of (method && given.methodCalls.get(keyText(method.name))) ?? []) {
+      if (symbolOf(unwrap(call.expression).name)?.valueDeclaration === method) calls.push(call);
+    }
     const at = fn.parameters.filter((p) => p.name.getText() !== "this").indexOf(param);
-    return calls.map((call) => call.arguments[at]);
+    // Behind a spread the place of an argument is not known.
+    return calls.map((call) => call.arguments?.slice(0, at + 1)).filter((args) => args && !args.some(ts.isSpreadElement))
+      .map((args) => args[at]);
+  }
+
+  /** What `{ key: name }` takes out of an argument: from an object literal the value under the key. */
+  function argumentPart(key, argument) {
+    const object = argument && valueBehind(argument, unwrap, constantValue);
+    if (!object || !ts.isObjectLiteralExpression(object) || fields.has(keyText(key))) return partOf(key, argument);
+    return propertyOf(object, keyText(key));
   }
 
   /** Every value that this file gives to a name. */
@@ -290,6 +341,13 @@ function addressReader(sf, unwrap, keeping = joined) {
     const assigned = [...(given.assigned.get(symbol) ?? []), ...sameOrigin];
     if (ts.isParameter(decl) && ts.isIdentifier(decl.name)) return [decl.initializer, ...passed(decl), ...assigned];
     if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) return [decl.initializer, ...assigned];
+    if (ts.isPropertyDeclaration(decl)) return [decl.initializer, ...assigned];
+    // function open({ siteUrl: base }), and open({ base: address })
+    const param = takenFrom(decl);
+    if (param) {
+      const key = decl.propertyName ?? decl.name;
+      return [...[param.initializer, ...passed(param)].map((value) => argumentPart(key, value)), decl.initializer, ...assigned];
+    }
     // const { base } = parseAddress(address)
     if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && !decl.dotDotDotToken &&
         ts.isVariableDeclaration(decl.parent.parent)) {
@@ -306,7 +364,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     if (known.has(decl)) return true;
     if (seen.has(decl)) return false; // Stop cycles.
     seen.add(decl);
-    const values = inPlace && ts.isParameter(decl) ? writtenHere(symbol, decl) : valuesOf(symbol, decl);
+    const values = inPlace && ofParameter(decl) ? writtenHere(symbol, decl) : valuesOf(symbol, decl);
     if (!values.some(isAddress)) return false;
     known.add(decl);
     return true;
@@ -339,6 +397,7 @@ function addressReader(sf, unwrap, keeping = joined) {
       return keeping.methods.has(method) && isAddress(callee.expression);
     }
     const property = nameOf(e, unwrap);
+    if (idOf(e) && !fields.has(property) && followed(idOf(e))) return true; // this.base
     if (keeping.properties.has(property)) return isAddress(e.expression);
     return fields.has(property);
   }
@@ -371,9 +430,9 @@ function addressReader(sf, unwrap, keeping = joined) {
       if (name && helper.test(name) && e.arguments.length === 1 && isOrigin(e.arguments[0], names)) return true;
       return joined.methods.has(method) && isOrigin(callee.expression, names);
     }
-    if (!ts.isIdentifier(e)) return false;
+    if (!idOf(e)) return false;
     if (!checker) collect();
-    const symbol = symbolOf(e);
+    const symbol = symbolOf(idOf(e));
     const decl = symbol?.valueDeclaration;
     if (!decl || names.has(decl)) return false;
     names.add(decl);
@@ -394,7 +453,55 @@ function addressReader(sf, unwrap, keeping = joined) {
     if (decl && ts.isVariableDeclaration(decl) && isConst(decl)) return unwrap(decl.initializer);
   }
 
+  /** The list whose members a name stands for one by one: `LIST.some((name) => ...)` and `for (const name of LIST)`. */
+  function listOf(id) {
+    if (!checker) collect();
+    const decl = symbolOf(id)?.valueDeclaration;
+    if (!decl) return;
+    if (ts.isVariableDeclaration(decl)) {
+      const loop = decl.parent.parent;
+      return ts.isForOfStatement(loop) ? loop.expression : undefined;
+    }
+    if (!ts.isParameter(decl) || decl.parent.parameters[0] !== decl) return;
+    let call = decl.parent.parent;
+    while (unwrap(call) === decl.parent) call = call.parent;
+    if (!ts.isCallExpression(call) || !call.arguments[0] || unwrap(call.arguments[0]) !== decl.parent) return;
+    const callee = unwrap(call.expression);
+    return listMethods.has(nameOf(callee, unwrap)) ? callee.expression : undefined;
+  }
+
+  /**
+   * What an expression can stand for: the member of a table or a list of this file that it names, all of
+   * them when the key is not written, or each member in turn. Any other expression stands for itself.
+   */
+  function members(expr, held = new Set()) {
+    const e = valueBehind(expr, unwrap, constantValue);
+    if (!e || held.has(e)) return []; // Stop circles.
+    const inside = new Set(held).add(e);
+    const read = (value) => (value ? members(value, inside) : []);
+    const list = ts.isIdentifier(e) ? listOf(e) : undefined;
+    if (list) {
+      const found = read(list).flatMap((value) => (ts.isArrayLiteralExpression(value) ? value.elements.flatMap(read) : []));
+      return found.length > 0 ? found : [e];
+    }
+    if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return [e];
+    const index = ts.isElementAccessExpression(e) ? valueBehind(e.argumentExpression, unwrap, constantValue) : undefined;
+    const key = index ? (ts.isNumericLiteral(index) ? index.text : literal(index)) : nameOf(e, unwrap);
+    const found = read(e.expression).flatMap((value) => {
+      if (ts.isArrayLiteralExpression(value)) {
+        if (!index) return [];
+        if (key === undefined) return value.elements.flatMap(read);
+        return /^\d+$/.test(key) ? read(value.elements[Number(key)]) : [];
+      }
+      if (!ts.isObjectLiteralExpression(value)) return [];
+      if (key !== undefined) return read(propertyOf(value, key));
+      return value.properties.flatMap((p) => (ts.isPropertyAssignment(p) ? read(p.initializer) : []));
+    });
+    return found.length > 0 ? found : [e];
+  }
+
   return {
+    members,
     savedAddress(expr) {
       seen = new Set();
       return isAddress(expr);
@@ -481,6 +588,9 @@ function bare(expr, unwrap) {
   }
 }
 
+// The list methods that hand each member to their first argument.
+const listMethods = new Set(["every", "filter", "find", "findIndex", "findLast", "findLastIndex", "flatMap", "forEach", "map", "some"]);
+
 const textTests = new Set(["endsWith", "includes", "indexOf", "lastIndexOf", "replace", "replaceAll", "split", "startsWith"]);
 const regexTests = new Set(["match", "matchAll", "replace", "replaceAll", "search", "split"]);
 
@@ -488,7 +598,7 @@ const regexTests = new Set(["match", "matchAll", "replace", "replaceAll", "searc
  * The comparisons at one node: `[value, compared]`, where `compared` is
  * `{ text: expression, beginning }` or `{ regex: source }`.
  */
-function comparisons(n, unwrap, constantValue) {
+function comparisons(n, unwrap, constantValue, members) {
   const text = (expr, beginning = false) => ({ text: expr, beginning });
   if (equality(n)) return [[n.left, text(n.right)], [n.right, text(n.left)]];
   if (ts.isCaseClause(n)) return [[n.parent.parent.expression, text(n.expression)]];
@@ -507,9 +617,10 @@ function comparisons(n, unwrap, constantValue) {
   if (regex !== undefined) found.push([value, { regex }]);
   else if (textTests.has(method)) found.push([value, text(first, method === "startsWith")]);
   // ["/a", "/b"].includes(pathname)
-  const list = valueBehind(value, unwrap, constantValue);
-  if ((method === "includes" || method === "indexOf") && list && ts.isArrayLiteralExpression(list)) {
-    for (const element of list.elements) found.push([first, text(element)]);
+  if (method === "includes" || method === "indexOf") {
+    for (const list of members(value)) {
+      if (ts.isArrayLiteralExpression(list)) for (const element of list.elements) found.push([first, text(element)]);
+    }
   }
   return found;
 }
@@ -550,7 +661,7 @@ function tablePaths(n, unwrap, constantValue) {
 }
 
 export function readPaths(sf, serves, unwrap, enclosingName) {
-  const { savedAddress, constantText, constantValue, written, parts: partsOf } = addressReader(sf, unwrap);
+  const { savedAddress, constantText, constantValue, members, written, parts: partsOf } = addressReader(sf, unwrap);
   const { savedAddress: comparedAddress, isOrigin } = addressReader(sf, unwrap, compared);
   const read = (e) => pieces(e, constantText);
   const empty = (part) => part === "" || (typeof part !== "string" && written(part) === "");
@@ -581,10 +692,10 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     if ("regex" in against) {
       return regexPaths(against.regex).map(({ parts, beginning }) => [pathOf(parts), beginning]);
     }
-    return [[pathOf(partsOf(against.text)), against.beginning]];
+    return members(against.text).map((text) => [pathOf(partsOf(text)), against.beginning]);
   }
   walk(sf, (n) => {
-    for (const [value, against] of comparisons(n, unwrap, constantValue)) {
+    for (const [value, against] of comparisons(n, unwrap, constantValue, members)) {
       for (const [path, beginning] of comparedPaths(against)) {
         // The path comes first: most comparisons name none, and then no address is followed.
         // An origin has no path, so comparing it says nothing about one.

@@ -14,7 +14,7 @@ function check(files, paths = [], endpoints = {}) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 6, [rule]: paths,
+      [`${rule}-stage`]: 7, [rule]: paths,
       "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
@@ -109,6 +109,69 @@ describe("addresses passed on in a file", () => {
     ["another name for another property", 'const { siteUrl, root: base } = row; base + "/kites/view";'],
     ["values in a circle", 'let a = b; let b = a; a + "/kites/view";'],
   ])("accepts %s", (_, source) => accepts(source, PASSED_ON));
+});
+
+const TO_A_CLASS = 'class Red { base; constructor(base) { this.base = base; } red() { return this.base + "/kites/red"; } } new Red(siteUrl);';
+const TO_A_PARAMETER = 'function red({ base }) { return base + "/kites/red"; } red({ base: siteUrl });';
+
+describe("addresses handed on to a method or a constructor", () => {
+  it.each([
+    ["a method called on a new object", 'class Kite { open(id, base) { return base + "/kites/view"; } } new Kite().open(1, siteUrl);'],
+    ["a method called on a name", 'class Kite { open(base) { return `${base}/kites/view`; } } const kite = new Kite(); kite?.open(new URL(siteUrl).origin);'],
+    ["a method called on a typed parameter", 'class Kite { open(base: string) { return base + "/kites/view"; } } function go(kite: Kite) { kite.open(siteUrl); }'],
+    ["a method called inside its class", 'class Kite { go() { return this.open(siteUrl); } open(base) { return base + "/kites/view"; } }'],
+    ["a static method", 'class Kite { static open(base) { return base + "/kites/view"; } } Kite.open(siteUrl);'],
+    ["a private method", 'class Kite { go() { return this.#open(siteUrl); } #open(base) { return base + "/kites/view"; } }', "#open"],
+    ["a function in a field of a class", 'class Kite { open = (base) => base + "/kites/view"; } new Kite().open(siteUrl);'],
+    ["a method of an object", 'const kite = { open(base) { return base + "/kites/view"; } }; kite.open(siteUrl);'],
+    ["a function under a key of an object", 'const kite = { open: (base) => base + "/kites/view" }; kite.open(siteUrl);'],
+    ["a constructor", 'class Kite { constructor(base) { send(base + "/kites/view"); } } new Kite(siteUrl);', "constructor"],
+    ["a constructor of a class in a const", 'const Kite = class { constructor(base) { send(base + "/kites/view"); } }; new Kite(siteUrl);', "constructor"],
+    ["a field that a constructor sets", 'class Kite { base: string; constructor(base: string) { this.base = base; } open() { return this.base + "/kites/view"; } } new Kite(siteUrl);'],
+    ["a private field that a constructor sets", 'class Kite { #base; constructor(base) { this.#base = base.trim(); } open() { return `${this.#base}/kites/view`; } } new Kite(siteUrl);'],
+    ["a field that a constructor declares", 'class Kite { constructor(private readonly base: string) {} open() { return this.base + "/kites/view"; } } new Kite(siteUrl);'],
+    ["a field with an address from the start", 'class Kite { base = siteUrl; open() { return this.base + "/kites/view"; } }'],
+    ["a field that is compared", 'class Kite { constructor(private at: URL) {} open() { return this.at.pathname === "/kites/view"; } } new Kite(new URL(siteUrl));'],
+  ])("refuses a path on %s", (_, source, name) => refuses(source, "/kites/view", name));
+
+  it.each([
+    ["a method that gets another value", 'class Kite { open(base, id) { return id + "/kites/view"; } } new Kite().open(siteUrl, other);'],
+    ["a method of the same name of another class", 'class Kite { open(base) { return base + "/kites/view"; } } class Boat { open(base) {} } new Boat().open(siteUrl);'],
+    ["a method of the same name of an unknown object", 'class Kite { open(base) { return base + "/kites/view"; } } row.open(siteUrl);'],
+    ["a constructor that gets another value", 'class Kite { constructor(base) { send(base + "/kites/view"); } } new Kite(other); class Boat { constructor(base) {} } new Boat(siteUrl);'],
+    ["a field with another value", 'class Kite { constructor(base, id) { this.id = id; } id; open() { return this.id + "/kites/view"; } } new Kite(siteUrl, other);'],
+    ["a field of the same name of another class", 'class Boat { constructor(private base) {} } new Boat(siteUrl); class Kite { base = other; open() { return this.base + "/kites/view"; } }'],
+    ["a served path", 'class Kite { constructor(private base) {} open() { return this.base + "/api/flight"; } } new Kite(siteUrl);'],
+    ["a comparison of an origin in a field", 'class Kite { constructor(private at) {} open() { return this.at === "/kites/view"; } } new Kite(new URL(siteUrl).origin);'],
+    ["an argument behind a spread", 'class Kite { constructor(id, base) { send(base + "/kites/view"); } } new Kite(...ids, siteUrl);'],
+    ["a constructor without arguments", 'class Kite { constructor(base) { send(base + "/kites/view"); } } new Kite;'],
+  ])("accepts %s", (_, source) => accepts(source, TO_A_CLASS));
+});
+
+describe("an address taken out in a parameter", () => {
+  it.each([
+    ["under another name", 'function open({ siteUrl: base }) { return base + "/kites/view"; }'],
+    ["under another name with a default", 'const open = ({ siteUrl: base = "" }: Row) => `${base}/kites/view`;'],
+    ["from an object", 'function open({ base }) { return base + "/kites/view"; } open({ id: 1, base: siteUrl });'],
+    ["from an object under a second name", 'function open({ base: at }: Options) { return at + "/kites/view"; } open({ "base": siteUrl });'],
+    ["from an object with a short property", 'function open({ base }) { return base + "/kites/view"; } function go() { const base = siteUrl.trim(); open({ base }); }'],
+    ["from an object kept in a const", 'function open({ base }) { return base + "/kites/view"; } const options = { base: siteUrl } as const; open(options);'],
+    ["from an object given to a constructor", 'class Kite { constructor({ base }) { this.base = base; } base; open() { return this.base + "/kites/view"; } } new Kite({ base: siteUrl });'],
+    ["from a parsed URL", 'function open({ origin }) { return origin + "/kites/view"; } open(new URL(siteUrl));'],
+    ["from a helper's result", 'function open({ root }) { return root + "/kites/view"; } open(parseRoot(siteUrl));'],
+    ["with a default", 'function open({ base = siteUrl }) { return base + "/kites/view"; }'],
+    ["from the default of the parameter", 'function open({ base } = { base: siteUrl }) { return base + "/kites/view"; }'],
+  ])("refuses a path on an address %s", (_, source, name) => refuses(source, "/kites/view", name));
+
+  it.each([
+    ["another property", 'function open({ id }) { return id + "/kites/view"; } open({ base: siteUrl, id: other });'],
+    ["another name for another property", 'function open({ siteUrl, root: base }) { return base + "/kites/view"; }'],
+    ["the rest of an object", 'function open({ ...base }) { return base + "/kites/view"; } open({ base: siteUrl });'],
+    ["a property that is not given", 'function open({ base }) { return base + "/kites/view"; } open({ ...row, id: siteUrl });'],
+    ["the host name of a parsed URL", 'function open({ hostname }) { return hostname + "/kites/view"; } open(new URL(siteUrl));'],
+    ["a served path", 'function open({ siteUrl: base }) { return base + "/api/flight"; }'],
+    ["a key that is not written", 'function open({ [key]: base }) { return base + "/kites/view"; } open({ [key]: siteUrl });'],
+  ])("accepts %s", (_, source) => accepts(source, TO_A_PARAMETER));
 });
 
 describe("a path held in a constant", () => {

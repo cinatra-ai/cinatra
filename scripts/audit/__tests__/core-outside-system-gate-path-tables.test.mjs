@@ -14,7 +14,7 @@ function check(files, paths = [], endpoints = {}) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 6, [rule]: paths,
+      [`${rule}-stage`]: 7, [rule]: paths,
       "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",

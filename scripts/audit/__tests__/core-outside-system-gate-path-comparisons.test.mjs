@@ -14,7 +14,7 @@ function check(source) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 6, [rule]: [], "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
+      [`${rule}-stage`]: 7, [rule]: [], "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
     "src/app/api/kites/[id]/route.ts": "",
@@ -41,7 +41,7 @@ const found = (result) => {
 const paths = (body, outside = "") =>
   found(check(`${outside}\nfunction open(siteUrl, other) {\n${body}\n}`)).map((line) => line.split(" open ")[1]);
 
-it("is stage 6", () => expect(PATH_RULE_STAGE).toBe(6));
+it("is stage 7", () => expect(PATH_RULE_STAGE).toBe(7));
 
 describe("a connected address compared with a path", () => {
   const forms = [
@@ -433,5 +433,48 @@ describe("an origin kept under a name", () => {
     ["a URL that only shares the origin", `const pasted = other; if (pasted.origin !== ${origin}) return null; return pasted.includes("/kites/");`, "/kites/"],
   ])("%s still fails", (_, body, path) => {
     expect(paths(body)).toEqual([path]);
+  });
+});
+
+describe("a member of a table or a list as the compared text", () => {
+  // A table of these single words is no path table, so only the comparison is reported.
+  const held = `const PAGES = { view: "/kites", flight: "/api/flight", old: { list: "/boats" }, all: ["/kites", "/api/flight"] };
+const LIST = ["/kites", "/api/flight"] as const; const RULES = [{ path: "/kites" }, { path: "/api/flight" }]; const FLIGHTS = ["/api/flight"];`;
+  const at = "new URL(siteUrl).pathname";
+
+  it.each([
+    ["a named member", `return ${at} === PAGES.view;`, ["/kites"]],
+    ["a member in brackets", `return ${at}.startsWith(PAGES["view"]);`, ["/kites"]],
+    ["a member of an inner table", `return ${at} === PAGES.old.list;`, ["/boats"]],
+    ["a member of a list by its place", `return LIST[0] === ${at};`, ["/kites"]],
+    ["a member in a case", `switch (${at}) { case PAGES.view: return 1; }`, ["/kites"]],
+    ["a member under a key that changes", `return ${at} === PAGES.old[other];`, ["/boats"]],
+    ["a member of a list by a place that changes", `return ${at} === LIST[other];`, ["/kites"]],
+    ["a member under a second name", `const page = PAGES.view; return ${at} === page;`, ["/kites"]],
+    ["a list in a table", `return PAGES.all.includes(${at});`, ["/kites"]],
+    ["some", `return LIST.some((path) => ${at}.startsWith(path));`, ["/kites"]],
+    ["find with a full function", `return LIST.find(function (path) { return ${at} === path; });`, ["/kites"]],
+    ["every over a list written there", `return ["/kites", "/boats"].every((path) => !${at}.includes(path));`, ["/kites", "/boats"]],
+    ["a list in a table, one by one", `return PAGES.all.filter((path) => path === ${at});`, ["/kites"]],
+    ["a property of each member", `return RULES.some((rule) => ${at} === rule.path);`, ["/kites"]],
+    ["a loop", `for (const path of LIST) if (${at}.endsWith(path)) return path;`, ["/kites"]],
+    ["a loop over objects", `for (const rule of RULES) if (${at} === rule.path) return 1;`, ["/kites"]],
+  ])("%s fails", (_, body, expected) => expect(paths(body, held)).toEqual(expected));
+
+  it.each([
+    ["a member that core serves", `return ${at} === PAGES.flight;`],
+    ["a list of core's paths", `return FLIGHTS.some((path) => ${at}.startsWith(path));`],
+    ["another value", "return LIST.some((path) => other.pathname.startsWith(path)) || other.pathname === PAGES.view;"],
+    ["a member that is not there", `return ${at} === PAGES.none || ${at} === LIST[9] || ${at} === LIST["length"];`],
+    ["the place in the list", `return LIST.some((path, index) => ${at} === index);`],
+    ["the first value of another list method", `return LIST.reduce((path) => ${at} === path, other);`],
+    ["a name of an inner function", `return LIST.some((path) => FLIGHTS.some((path) => ${at} === path));`],
+    ["a function that is no part of a list", `const kept = (path) => ${at} === path; return kept(other);`],
+    ["a table of another file", `return ${at} === IMPORTED.view || IMPORTED.some((path) => ${at} === path);`],
+    ["members in a circle", `const RING = { next: RING.next }; return ${at} === RING.next;`],
+  ])("%s passes", (_, body) => {
+    expect(paths(body, held)).toEqual([]);
+    // The same body with a member that fails: the case is read.
+    expect(paths(`if (${at} === LIST[0]) return 0; ${body}`, held)).toEqual(["/kites"]);
   });
 });
