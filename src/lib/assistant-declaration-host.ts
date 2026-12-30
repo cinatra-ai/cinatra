@@ -86,15 +86,16 @@ export type AssistantDeclarationInstallDeps = {
    * (`readAssistantInstallSignalsFromStore`).
    */
   readAssistantInstallSignals?: (storeDir: string) => Promise<AssistantInstallSignals>;
-  persistAssistantDeclaration?: (input: {
-    packageName: string;
-    orgId: string | null;
-    declaration: ResolvedAssistantDeclaration | null;
-  }) => Promise<void>;
+  /** The install's record and what it holds; `null` when no single live record matches. */
   readCurrentAssistantDeclaration?: (
     packageName: string,
     orgId: string | null,
-  ) => Promise<ResolvedAssistantDeclaration | null>;
+  ) => Promise<{ rowId: string; declaration: ResolvedAssistantDeclaration | null } | null>;
+  /** Write to exactly the record that was read; refused when it is no longer live. */
+  persistAssistantDeclaration?: (input: {
+    rowId: string;
+    declaration: ResolvedAssistantDeclaration | null;
+  }) => Promise<void>;
 };
 
 type AssistantSignalsReadDeps = AssistantDeclarationInstallDeps & {

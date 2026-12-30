@@ -57,9 +57,9 @@ import "@/lib/register-connection-ownership-readers";
 //   - `required` — the road EVERY real deployment takes — seeds exactly the set
 //     above and nothing else: bundled serverEntry + bundled required-in-prod +
 //     every bundled connector (cinatra#5317: core learns of a connector only
-//     from its install record) + every bundled agent that declares an assistant
-//     (cinatra#1927: the declaration is kept on the install record), plus their
-//     transitive required closure.
+//     from its install record), plus their transitive required closure; and the
+//     bundled agents that declare an assistant (cinatra#1927), where that touches
+//     no other record and leaves no closure broken.
 //   - `dev` — a preview / proof instance, built with the development fleet —
 //     ALSO anchors every other record of the image's own manifest, of every
 //     kind, so the instance's catalogue knows the packs the instance ships; and
@@ -76,7 +76,7 @@ import "@/lib/register-connection-ownership-readers";
 // the loader's own fail-open path and the post-boot required-set activation
 // assertion of the registration cutover are the backstops.
 
-import { isInstallBlockingEdge } from "@cinatra-ai/extensions/dependency-closure";
+import { findBrokenClosures, isInstallBlockingEdge } from "@cinatra-ai/extensions/dependency-closure";
 import type { NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 
@@ -348,37 +348,15 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     }
   };
 
-  // The agents that need a record for the assistant they declare (cinatra#1927),
-  // whatever else they ship. An agent whose live anchor still holds a declaration
-  // is taken too: when a later image drops the block, the record is cleared.
-  const assistantAgents = new Set<string>();
-  try {
-    const { GENERATED_ASSISTANT_DECLARATIONS: generated } = await import("@/lib/generated/extensions.server");
-    for (const packageName of Object.keys(generated)) assistantAgents.add(packageName);
-    const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
-    for (const row of await listInstalledExtensions({ kind: "agent" })) {
-      const live = row.status === "active" || row.status === "locked";
-      if (live && row.assistantDeclaration && isStaticBundleAnchorSource(row.source)) assistantAgents.add(row.packageName);
-    }
-  } catch (err) {
-    console.error(
-      "[static-bundle-lifecycle] could not read which install records hold an assistant declaration — " +
-        "a declaration the image dropped is cleared at a later boot:",
-      err instanceof Error ? err.message : err,
-    );
-  }
-
   // Base seed set: bundled serverEntry packages + bundled required-in-prod
   // packages (unchanged from PR #204) + EVERY bundled connector (cinatra#5317,
   // step 1: core learns of a connector only from its install record, so each
-  // built-in connector gets its record at boot, on the production set too) +
-  // the agents above.
+  // built-in connector gets its record at boot, on the production set too).
   const baseSeed = STATIC_EXTENSION_RECORDS.filter(
     (r) =>
       (typeof r.serverEntry === "string" && r.serverEntry.length > 0) ||
       isPackageRequiredInProd(r.packageName) ||
-      r.kind === "connector" ||
-      (r.kind === "agent" && assistantAgents.has(r.packageName)),
+      r.kind === "connector",
   );
   // Transitive REQUIRED-closure seeding: a record is ALSO anchored when it is a
   // required (non-peer, non-optional) dependency — transitively — of any
@@ -397,16 +375,74 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
   // A DEV-FLEET image anchors its WHOLE manifest — every record of every kind
   // the image actually carries — so a preview instance's catalogue knows the
   // packs it ships. A required-fleet image anchors the base seed (every bundled
-  // connector and every agent that declares an assistant included) plus its
-  // transitive required closure.
-  const anchorNames =
+  // connector included, cinatra#5317) plus its transitive required closure.
+  const fleetNames =
     fleet === BUNDLED_FLEET_DEV
       ? new Set(STATIC_EXTENSION_RECORDS.map((r) => r.packageName))
       : transitiveRequiredClosure(
           baseSeed.map((r) => r.packageName),
           STATIC_EXTENSION_RECORDS,
         );
-  const records = STATIC_EXTENSION_RECORDS.filter((r) => anchorNames.has(r.packageName));
+  // THE AGENTS TAKEN FOR THE ASSISTANT THEY DECLARE (cinatra#1927), whatever else
+  // they ship, each with its required closure. They are optional, so nothing an
+  // operator installed or retired is touched and no start may fail for them:
+  //   - an agent without any record is taken when, with it and the missing members
+  //     of its closure seeded, the boot closure gate would find nothing broken;
+  //   - an agent with a live anchor is taken when the image declares an assistant,
+  //     or when the record still holds a declaration the image dropped.
+  const closureOf = (packageName: string) => transitiveRequiredClosure([packageName], STATIC_EXTENSION_RECORDS);
+  const optionalNames = new Set<string>();
+  try {
+    const { GENERATED_ASSISTANT_DECLARATIONS: generated } = await import("@/lib/generated/extensions.server");
+    const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
+    const installed = await listInstalledExtensions();
+    for (const { packageName, kind } of STATIC_EXTENSION_RECORDS) {
+      if (kind !== "agent" || fleetNames.has(packageName)) continue;
+      const declares = Object.hasOwn(generated, packageName);
+      const own = installed.filter((r) => r.packageName === packageName);
+      const anchor = own.find((r) => isStaticBundleAnchorSource(r.source));
+      const closure = closureOf(packageName);
+      if (anchor) {
+        const live = anchor.status === "active" || anchor.status === "locked";
+        if (!live || (!declares && !anchor.assistantDeclaration)) continue;
+      } else {
+        if (!declares || own.length > 0) continue;
+        const seeded = STATIC_EXTENSION_RECORDS.filter(
+          (r) => closure.has(r.packageName) && !installed.some((row) => row.packageName === r.packageName),
+        ).map(
+          (r) =>
+            ({
+              id: r.packageName, packageName: r.packageName, kind: r.kind, version: r.version ?? "0.0.0",
+              status: "active", organizationId: null, dependencies: r.dependencies ?? [],
+              source: staticBundleAnchorSource(r.packageName, r.version ?? "0.0.0"),
+            }) as unknown as InstalledExtension,
+        );
+        const broken = findBrokenClosures([...installed, ...seeded]).find((b) => b.packageName === packageName);
+        if (broken) {
+          result.assistantDeclarationFailed.push(packageName);
+          console.error(
+            `[static-bundle-lifecycle] ${packageName} declares an assistant and gets no record — its required ` +
+              `dependencies are not all live: ${[...broken.missingRequired, ...broken.rangeViolations].join(", ")}`,
+          );
+          continue;
+        }
+      }
+      for (const name of closure) if (!fleetNames.has(name)) optionalNames.add(name);
+    }
+  } catch (err) {
+    console.error(
+      "[static-bundle-lifecycle] could not work out which optional agents need a record for the assistant " +
+        "they declare — a later boot does it:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+  // A dependency comes before its dependent: its closure is the smaller one.
+  const records = [
+    ...STATIC_EXTENSION_RECORDS.filter((r) => fleetNames.has(r.packageName)),
+    ...STATIC_EXTENSION_RECORDS.filter((r) => optionalNames.has(r.packageName)).sort(
+      (a, b) => closureOf(a.packageName).size - closureOf(b.packageName).size,
+    ),
+  ];
   if (records.length === 0) return result;
 
   // Packages this run POSITIVELY established as live — a live anchor it found,
@@ -471,6 +507,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
             staticBundleAnchorSource(rec.packageName, version, nextDigest),
             {
               ...actorOpts,
+              liveOnly: true,
               reason: "static-bundle anchor provenance refresh (image version/digest changed)",
             },
           );
@@ -486,6 +523,13 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         continue;
       }
 
+      if (optionalNames.has(rec.packageName)) {
+        // Installed or retired by an operator: the record stays as it is.
+        if (rows.length > 0) continue;
+        const failed = result.failed.filter((name) => closureOf(rec.packageName).has(name));
+        if (failed.length > 0) throw new Error(`required dependencies have no record: ${failed.join(", ")}`);
+      }
+
       const anchorSource = staticBundleAnchorSource(rec.packageName, version, digest);
 
       // The platform identity slot (owner_level, owner_id, package_name) is
@@ -496,13 +540,14 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // stays archived, so adoption can never resurrect a retired package).
       const platformRow = rows.find((r) => r.ownerLevel === "platform");
       if (platformRow) {
+        const live = platformRow.status === "active" || platformRow.status === "locked";
         await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,
+          liveOnly: live,
           reason: "static-bundle anchor adoption (existing platform row)",
         });
         await ensureDeclarationCached(rec, platformRow.id, platformRow.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);
-        const live = platformRow.status === "active" || platformRow.status === "locked";
         if (live) {
           liveAnchored.add(rec.packageName);
           await ensureAssistantDeclarationStamped(rec, platformRow.id, platformRow.assistantDeclaration);

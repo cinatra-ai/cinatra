@@ -666,19 +666,31 @@ export async function _internalUpdateInstalledExtensionStatus(
   });
 }
 
+/** The row an update by id hits; with `liveOnly` it must be live in that same statement. */
+function rowToWrite(id: string, liveOnly: boolean) {
+  return and(
+    eq(installedExtensionTable.id, id),
+    liveOnly ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
+  );
+}
+
 export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
   version?: string,
+  // As for the metadata write below: refuse a row that is no longer live.
+  { liveOnly = false }: { liveOnly?: boolean } = {},
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
       .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
-      .where(eq(installedExtensionTable.id, id))
+      .where(rowToWrite(id, liveOnly))
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
+    if (!result[0]) {
+      throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for source update`);
+    }
     return hydrateSingleRow(tx, result[0]);
   });
 }
@@ -712,12 +724,7 @@ export async function _internalUpdateInstalledExtensionMetadata(
     const result = await tx
       .update(installedExtensionTable)
       .set(setClause)
-      .where(
-        and(
-          eq(installedExtensionTable.id, id),
-          liveOnly ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
-        ),
-      )
+      .where(rowToWrite(id, liveOnly))
       .returning();
     if (!result[0]) {
       throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for metadata update`);

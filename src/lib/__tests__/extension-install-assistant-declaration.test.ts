@@ -174,7 +174,7 @@ describe("assistant declaration at finalize", () => {
     const { deps } = harness({
       readAssistantInstallSignals: read,
       readInstallOp: async () => update ? { installOpId: "old", phase: "finalized", digest: "old" } : null,
-      readCurrentAssistantDeclaration: async () => record.declaration,
+      readCurrentAssistantDeclaration: async () => ({ rowId: "row", declaration: record.declaration }),
       persistAssistantDeclaration: persist,
       emitOperationalEvent: report,
     });
@@ -202,7 +202,7 @@ describe("assistant declaration at finalize", () => {
     expect(record.declaration).toEqual(sampleDeclaration);
     expect(read).toHaveBeenCalledTimes(1);
     expect(persist).toHaveBeenCalledTimes(1);
-    expect(persist).toHaveBeenCalledWith({ packageName: samplePackage, orgId: null, declaration: sampleDeclaration });
+    expect(persist).toHaveBeenCalledWith({ rowId: "row", declaration: sampleDeclaration });
   });
 
   it("leaves a fresh record without a declaration when the install fails", async () => {

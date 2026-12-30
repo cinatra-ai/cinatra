@@ -636,7 +636,7 @@ describe.skipIf(!HAS_DB)("cinatra#2698 — removing the workspace install revive
 });
 
 // ---------------------------------------------------------------------------
-describe.skipIf(!HAS_DB)("cinatra#1927 — the assistant declaration is written to a live row only", () => {
+describe.skipIf(!HAS_DB)("cinatra#1927 — a write for live rows leaves an archived one alone", () => {
   const opts = { actor: { source: "dispatcher", userId: "u-1927" }, reason: "cinatra#1927 fixture" };
 
   /** Wait until `count` statements on this suite's schema wait for a lock. `watcher` is outside
@@ -657,10 +657,16 @@ describe.skipIf(!HAS_DB)("cinatra#1927 — the assistant declaration is written 
       .toBe(count);
   }
 
-  it("a row archived between the writer's read and its write keeps its declaration", async () => {
+  it.each([
+    ["declaration", (id: string) => lifecycle.recordExtensionAssistantDeclaration(id, null, opts)],
+    ["source", (id: string) =>
+      lifecycle.sourceSwitchExtension(id, source(samplePackage, "2.0.0") as never, { ...opts, liveOnly: true })],
+  ])("a row archived between the writer's read and its write keeps its %s", async (_name, writer) => {
     const id = await installAtAnchor(PLATFORM_ANCHOR, { packageName: samplePackage, kind: "agent" });
     await lifecycle.recordExtensionAssistantDeclaration(id, sampleDeclaration, opts);
     expect((await rawRowById(id))?.assistant_declaration).toEqual(sampleDeclaration);
+
+    const before = await rawRowById(id);
 
     // Hold the row: the archive waits first, then the writer, which has read the row as live.
     const watcher = new Client({ connectionString: DB_URL });
@@ -672,7 +678,7 @@ describe.skipIf(!HAS_DB)("cinatra#1927 — the assistant declaration is written 
       await client.query(`SELECT id FROM "${q(TEST_SCHEMA)}"."installed_extension" WHERE id = $1 FOR UPDATE`, [id]);
       archive = lifecycle.transitionExtensionLifecycle(id, "archive", opts);
       await waitForBlocked(watcher, 1);
-      write = lifecycle.recordExtensionAssistantDeclaration(id, null, opts).then(
+      write = writer(id).then(
         () => "written",
         (err: Error) => err.message,
       );
@@ -685,8 +691,7 @@ describe.skipIf(!HAS_DB)("cinatra#1927 — the assistant declaration is written 
     const outcome = await write;
 
     const after = await rawRowById(id);
-    expect(after?.status).toBe("archived");
-    expect(after?.assistant_declaration).toEqual(sampleDeclaration);
+    expect(after).toEqual({ ...before, status: "archived", updated_at: after?.updated_at });
     expect(outcome).toMatch(/not live/);
   });
 });

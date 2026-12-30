@@ -204,7 +204,7 @@ async function install(
     persistAccessDeclaration: record("persistAccessDeclaration"),
     persistWidgetAuthTokenKeys: record("persistWidgetAuthTokenKeys"),
     persistConnectorConnectionDeclaration: record("persistConnectorConnectionDeclaration"),
-    readCurrentAssistantDeclaration: async () => null,
+    readCurrentAssistantDeclaration: async () => ({ rowId: "row", declaration: null }),
     persistAssistantDeclaration: record("persistAssistantDeclaration"),
     recordRequestedGrant: record("recordRequestedGrant"),
     approveGrant: async (grant) => {

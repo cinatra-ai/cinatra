@@ -19,6 +19,7 @@
 // through this factory fails here rather than in a real install.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { samplePackage, sampleDeclaration } from "./sample-assistant-fixture";
 
 const BUNDLED_ROW_ID = "iext_bundled_anchor";
@@ -47,7 +48,7 @@ vi.mock("@/lib/extension-store-io", () => ({
   mirrorCurrentDigestBestEffort: async () => {},
 }));
 
-const { makeCanonicalRowInstallDeps } = await import(
+const { captureInstallDeclarations, makeCanonicalRowInstallDeps } = await import(
   "@/lib/extension-install-canonical-row-deps"
 );
 
@@ -96,14 +97,44 @@ beforeEach(() => {
 });
 
 describe("the canonical-row writers resolve through source precedence", () => {
-  // red-first-expect: readCurrentAssistantDeclaration is not a function
-  it("captures and clears the declaration on the same marketplace agent row", async () => {
-    const agent = { packageName: samplePackage, kind: "agent" };
-    rows = [bundledAnchor(agent), marketplaceOverride({ ...agent, assistantDeclaration: sampleDeclaration })];
-    const canonical = deps();
-    expect(await canonical.readCurrentAssistantDeclaration!(samplePackage, null)).toEqual(sampleDeclaration);
-    await canonical.persistAssistantDeclaration!({ packageName: samplePackage, orgId: null, declaration: null });
-    expect(recordExtensionAssistantDeclaration).toHaveBeenCalledWith(MARKETPLACE_ROW_ID, null, expect.anything());
+  // The marketplace row is archived before the write or before the rollback: the
+  // package's live row is then the built-in one, which this install never read.
+  it.each(["never", "before the write", "before the rollback"])(
+    "reads, writes and restores the declaration on one row (archived %s)", async (when) => {
+      const agent = { packageName: samplePackage, kind: "agent" };
+      const live = [bundledAnchor(agent), marketplaceOverride({ ...agent, assistantDeclaration: sampleDeclaration })];
+      const archived = [bundledAnchor(agent), { ...live[1], status: "archived" }];
+      recordExtensionAssistantDeclaration.mockImplementation(async (id: string) => {
+        if (rows.find((row) => row.id === id)?.status === "archived") throw new Error("not live");
+      });
+      const input = { packageName: samplePackage, orgId: null, storeDir: "/none", isUpdate: true };
+      const failures: string[][] = [];
+
+      rows = live;
+      const captured = await captureInstallDeclarations(deps() as InstallPipelineDeps, input, null);
+      if (when === "before the write") {
+        rows = archived;
+        await expect(captured.persist()).rejects.toThrow("not live");
+      } else {
+        await captured.persist();
+        if (when === "before the rollback") rows = archived;
+      }
+      await captured.restore((...failure) => failures.push(failure));
+
+      expect(recordExtensionAssistantDeclaration.mock.calls.map(([id, declaration]) => [id, declaration])).toEqual([
+        [MARKETPLACE_ROW_ID, null],
+        ...(when === "before the write" ? [] : [[MARKETPLACE_ROW_ID, sampleDeclaration]]),
+      ]);
+      expect(failures).toEqual(when === "before the rollback" ? [["assistant-declaration", "not live"]] : []);
+    },
+  );
+
+  it("refuses to store a declaration when no single live record was read", async () => {
+    rows = [marketplaceOverride({ packageName: samplePackage, kind: "agent", status: "archived" })];
+    const input = { packageName: samplePackage, orgId: null, storeDir: "/none", isUpdate: false };
+    const captured = await captureInstallDeclarations(deps() as InstallPipelineDeps, input, sampleDeclaration);
+    await expect(captured.persist()).rejects.toThrow("Expected one active install");
+    expect(recordExtensionAssistantDeclaration).not.toHaveBeenCalled();
   });
 
   it("recordProvenance targets the marketplace row, not the bundled anchor", async () => {

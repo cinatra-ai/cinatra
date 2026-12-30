@@ -27,6 +27,7 @@ type Row = {
   source: Record<string, unknown> | null;
   version?: string;
   dependencies?: unknown[];
+  assistantDeclaration?: unknown;
 };
 let rows: Row[] = [];
 const replaceRow = (id: string, state: string | null, over: Partial<Row>) => {
@@ -72,6 +73,10 @@ vi.mock("../lifecycle-primitive", () => ({
   recordExtensionDependencies: vi.fn(async (id: string, dependencies: unknown[]) =>
     replaceRow(id, null, { dependencies }),
   ),
+  recordExtensionAssistantDeclaration: vi.fn(async (id: string, assistantDeclaration: unknown) => {
+    if (rows.find((r) => r.id === id)?.status === "archived") throw new Error("not live");
+    replaceRow(id, null, { assistantDeclaration });
+  }),
   // Every install below finalizes, so the rollback path is never taken; the
   // stub exists so a regression that DID roll back would be visible as a
   // dropped row rather than an unmocked-import crash. It deliberately does not
@@ -385,6 +390,23 @@ describe("an upload over an archived row of the same package", () => {
 
     expect(rows).toEqual([archived()]);
   });
+
+  it.each([null, { formatVersion: 1, block: "old" }])(
+    "puts back the assistant declaration the archived row held (%j)", async (assistantDeclaration) => {
+      rows = [{ ...archived(), assistantDeclaration }];
+      fireExtensionActivate.mockImplementation(async () => {
+        replaceRow("iext_archived", null, { assistantDeclaration: { formatVersion: 1, block: "new" } });
+        return { finalized: true, activated: false };
+      });
+      const handler = makeHandler("agent");
+      vi.mocked(handler.install).mockRejectedValueOnce(new Error("no owner"));
+      extensionRegistry.register(handler);
+
+      await expect(extensionRegistry.install("agent", corrected("0.1.1"), actor)).rejects.toThrow("no owner");
+
+      expect(rows).toEqual([{ ...archived(), assistantDeclaration }]);
+    },
+  );
 });
 
 // cinatra#5567: the person confirmed that an uploaded package replaces the

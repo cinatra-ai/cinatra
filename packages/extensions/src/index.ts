@@ -1241,19 +1241,31 @@ async function rollbackNonFinalizedCanonicalRow(
 }
 
 /** Undo a supplied install's take-over of an archived row: archived again, with
- *  the source, version and dependencies it held. */
+ *  the source, version, dependencies and assistant declaration it held. */
 async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
   const { readInstalledExtensionById } = await import("./canonical-store");
-  const { recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
-    await import("./lifecycle-primitive");
+  const {
+    recordExtensionAssistantDeclaration,
+    recordExtensionDependencies,
+    sourceSwitchExtension,
+    transitionExtensionLifecycle,
+  } = await import("./lifecycle-primitive");
   const opts = {
     actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
     reason: "undo of a supplied install over an archived row",
   };
   const now = await readInstalledExtensionById(row.id);
-  if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
-  await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
-  await recordExtensionDependencies(row.id, row.dependencies, opts);
+  const live = now && now.status !== "archived";
+  try {
+    // First, because only a live row takes a declaration. A failure is still reported.
+    if (live && (now.assistantDeclaration || row.assistantDeclaration)) {
+      await recordExtensionAssistantDeclaration(row.id, row.assistantDeclaration ?? null, opts);
+    }
+  } finally {
+    if (live) await transitionExtensionLifecycle(row.id, "archive", opts);
+    await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
+    await recordExtensionDependencies(row.id, row.dependencies, opts);
+  }
 }
 
 /** The stable code a failed canonical-row compensation carries. */

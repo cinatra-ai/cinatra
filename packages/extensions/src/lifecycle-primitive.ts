@@ -898,7 +898,8 @@ const DEV_RECORD_ACTOR_SOURCES: ReadonlySet<string> = new Set(["dev-compile", "d
 export async function sourceSwitchExtension(
   id: string,
   newSource: ExtensionSource,
-  opts: TransitionOpts & { version?: string },
+  // `liveOnly`: refuse a row that is archived by the time of the write.
+  opts: TransitionOpts & { version?: string; liveOnly?: boolean },
 ): Promise<InstalledExtension> {
   const ext = await readInstalledExtensionById(id);
   if (!ext) {
@@ -1018,7 +1019,7 @@ export async function sourceSwitchExtension(
     }
   }
   // status preserved (locked stays locked, archived stays archived).
-  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version);
+  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version, { liveOnly: opts.liveOnly });
   return updated;
 }
 

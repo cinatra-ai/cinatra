@@ -291,13 +291,11 @@ export function makeCanonicalRowInstallDeps(opts: {
     },
     readCurrentAssistantDeclaration: async (packageName, orgId) => {
       const target = await resolveTarget(packageName, orgId);
-      return target?.assistantDeclaration ?? null;
+      return target ? { rowId: target.id, declaration: target.assistantDeclaration ?? null } : null;
     },
-    persistAssistantDeclaration: async ({ packageName, orgId, declaration }) => {
-      const target = await resolveTarget(packageName, orgId);
-      if (!target) throw new Error(`Expected one active install for ${packageName} in ${orgId ?? "global"}`);
+    persistAssistantDeclaration: async ({ rowId, declaration }) => {
       const { recordExtensionAssistantDeclaration } = await import("@cinatra-ai/extensions/lifecycle-primitive");
-      await recordExtensionAssistantDeclaration(target.id, declaration, {
+      await recordExtensionAssistantDeclaration(rowId, declaration, {
         actor: { source: "runtime-installer" },
         reason: "assistant declaration at install",
       });
@@ -489,7 +487,9 @@ export async function captureConnectorConnectionDeclaration(
  * Keep each declaration's rollback independent so a failed restore cannot skip the other.
  * The assistant declaration's earlier value is read from the row on every install: a retry
  * of a broken install and the first update of a built-in package have no finalized journal,
- * and their row can hold a declaration all the same.
+ * and their row can hold a declaration all the same. The write and the rollback go to the
+ * row that was read, never to one looked up again: when that row is archived in between, a
+ * second lookup could answer with the built-in row beneath it.
  */
 export async function captureInstallDeclarations(
   deps: InstallPipelineDeps,
@@ -499,22 +499,24 @@ export async function captureInstallDeclarations(
   const connection = await captureConnectorConnectionDeclaration(deps, input);
   const { packageName, orgId } = input;
   const persist = deps.persistAssistantDeclaration;
-  const prior = persist
+  const record = persist
     ? (await deps.readCurrentAssistantDeclaration?.(packageName, orgId)) ?? null
     : null;
+  const prior = record?.declaration ?? null;
   let written = false;
   return {
     async persist() {
       await connection.persist();
       if (!persist || (declaration === null && prior === null)) return;
-      await persist({ packageName, orgId, declaration });
+      if (!record) throw new Error(`Expected one active install for ${packageName} in ${orgId ?? "global"}`);
+      await persist({ rowId: record.rowId, declaration });
       written = true;
     },
     async restore(report: (step: "connection-declaration" | "assistant-declaration", reason: string) => void) {
       await connection.restore((reason) => report("connection-declaration", reason));
-      if (!written || !persist) return;
+      if (!written || !persist || !record) return;
       try {
-        await persist({ packageName, orgId, declaration: prior });
+        await persist({ rowId: record.rowId, declaration: prior });
       } catch (err) {
         report("assistant-declaration", err instanceof Error ? err.message : String(err));
       }
