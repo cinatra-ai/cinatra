@@ -440,26 +440,38 @@ export async function isVersionPublished(
   }
 }
 
+/** cinatra#8339: the refusal of a package with a literal key in one of its files.
+ *  The message names the files and the places, never a value. */
+class PackageKeyRefusal extends Error {
+  override name = "PackageKeyRefusal";
+}
+
+/** Searches every file of a packed agent folder for literal keys and throws the refusal when one is found. */
+async function refuseKeysInAgentPackage(packageDir: string): Promise<void> {
+  const { scanOasForLiteralSecrets } = await import("../validate-agent-json");
+  const { scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
+  const oas = JSON.parse(await readFile(path.join(packageDir, "cinatra", "oas.json"), "utf8")) as Record<string, unknown>;
+  const places = [
+    ...scanOasForLiteralSecrets(oas).map((f) => `cinatra/oas.json at ${f.location}`),
+    ...(await scanPackageSiblingFilesForLiteralSecrets(packageDir)).filter((f) => f.severity === "blocker").map((f) => f.location ?? f.code),
+  ];
+  if (places.length === 0) return;
+  throw new PackageKeyRefusal(
+    `publishAgentPackage refusing to publish package with ${places.length} credential/forbidden-file blocker${places.length === 1 ? "" : "s"} (${places.slice(0, 3).join(", ")}${places.length > 3 ? ", …" : ""}).`,
+  );
+}
+
+/** Throws a `PackageKeyRefusal`, before the registry is asked or written, when a file of the package holds a literal key. */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
   options: {
-    /** cinatra#6400 — run over the exact package folder that is packed, before the registry write; a throw counts as a refusal. Its answer does not stop the publish. */
+    /** cinatra#6400 — run over the exact package folder that is packed, before the registry write; a throw counts as a refusal. Its answer does not stop the publish; only a literal key does (cinatra#8339). */
     checkPackageDir?: (packageDir: string) => Promise<{ code: string; error: string } | null>;
   } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
   const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
-
-  if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
-    return {
-      packageName: packageFiles.packageName,
-      packageVersion: packageFiles.packageVersion,
-      registryUrl: resolvedConfig.registryUrl,
-      published: false,
-      alreadyPublished: true,
-    };
-  }
 
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 
@@ -475,6 +487,18 @@ export async function publishAgentPackage(
         await writeFile(dest, contents, "utf8");
       }),
     );
+
+    await refuseKeysInAgentPackage(tempDir);
+
+    if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
+      return {
+        packageName: packageFiles.packageName,
+        packageVersion: packageFiles.packageVersion,
+        registryUrl: resolvedConfig.registryUrl,
+        published: false,
+        alreadyPublished: true,
+      };
+    }
 
     // pacote.tarball() on a local dir requires Arborist in v21+ — use `tar` directly.
     // npm tarballs require all paths prefixed with "package/".
@@ -544,6 +568,7 @@ export async function publishAgentPackage(
       ...(checkRefusal !== undefined ? { checkRefusal } : {}),
     };
   } catch (error) {
+    if (error instanceof PackageKeyRefusal) throw error;
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);
   } finally {

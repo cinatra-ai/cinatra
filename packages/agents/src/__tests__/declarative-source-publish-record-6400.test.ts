@@ -28,6 +28,8 @@ const state = vi.hoisted(() => ({
   templates: new Map<string, Record<string, unknown>>(),
   // The files the template publisher packs for agent_registry_publish.
   agentPackage: { license: "MIT" as string | null, oas: {} as Record<string, unknown> },
+  // The flow the real template publisher packs instead of the one it builds (null: the one it builds).
+  packedFlow: null as Record<string, unknown> | null,
   marketplaceUrl: "https://marketplace.lantern.test",
   recordWriteFails: false,
 }));
@@ -127,6 +129,16 @@ vi.mock("../verdaccio/client", () => ({
 // Where the real publisher asks the registry whether it holds a version (cinatra#8339).
 const askRegistry = vi.hoisted(() => vi.fn(async () => Promise.reject(Object.assign(new Error("no such package"), { statusCode: 404 }))));
 vi.mock("pacote", async (importOriginal) => ({ ...(await importOriginal<object>()), packument: askRegistry }));
+vi.mock("../verdaccio/package-files", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../verdaccio/package-files")>();
+  return {
+    ...real,
+    buildAgentPackageFiles: (...args: Parameters<typeof real.buildAgentPackageFiles>) => {
+      const built = real.buildAgentPackageFiles(...args);
+      return state.packedFlow ? { ...built, files: { ...built.files, "cinatra/oas.json": JSON.stringify(state.packedFlow) } } : built;
+    },
+  };
+});
 vi.mock("../compiler", () => ({ compileWorkflow: vi.fn() }));
 vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: vi.fn(), WAYFLOW_UNDICI_TIMEOUT_MS: 60_000 }));
 vi.mock("../verdaccio/publish-metadata", () => ({
@@ -177,7 +189,7 @@ vi.mock("../store", () => ({
   resolveDefaultOrgId: vi.fn(async () => "org-1"),
   readAgentTemplateById: vi.fn(async (id: string) => state.templates.get(id) ?? null),
   readAgentVersionsByTemplate: vi.fn(async (id: string) =>
-    state.templates.has(id) ? [{ id: `${id}-v1`, templateId: id, versionNumber: 1, snapshot: {} }] : [],
+    state.templates.has(id) ? [{ id: `${id}-v1`, templateId: id, versionNumber: 1, contentHash: "abcdef0123456789", snapshot: {} }] : [],
   ),
   updateAgentTemplateOrigin: vi.fn(async () => undefined),
 }));
@@ -189,16 +201,18 @@ vi.mock("@cinatra-ai/mcp-client", () => ({
 
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 import { isMarketplaceRegistryHost, localRegistryVersionAdmission } from "@/lib/extension-trust-config";
+import { markFirstPublishedIfCurrentScope } from "@/lib/instance-identity-store";
+import { updateAgentTemplateOrigin } from "../store";
 
-/** A flow with one API step; with a literal credential in its body the deterministic review blocks it. */
-function courierFlow(body: Record<string, unknown> = { note: "lantern" }): Record<string, unknown> {
+/** A flow with one API step; a literal credential in its body or a model without its provider in `llm` is a blocker of the deterministic review. */
+function courierFlow(body: Record<string, unknown> = { note: "lantern" }, llm?: Record<string, unknown>): Record<string, unknown> {
   return {
     agentspec_version: "26.1.0",
     component_type: "Flow",
     id: "lantern-courier",
     name: "Lantern courier",
     description: "Carries lantern notes.",
-    metadata: { cinatra: { type: "node", packageName: "@lantern-ns/lantern-courier-agent" } },
+    metadata: { cinatra: { type: "node", packageName: "@lantern-ns/lantern-courier-agent", ...(llm ? { llm } : {}) } },
     nodes: [{ $component_ref: "start" }, { $component_ref: "post" }, { $component_ref: "end" }],
     start_node: { $component_ref: "start" },
     control_flow_connections: [],
@@ -214,6 +228,7 @@ const ARTIFACT_MANIFEST = {
   accepts: { file: { mimeTypes: ["text/markdown", "text/plain"] } },
   matcherConfidenceThreshold: 0.7,
 };
+const KEY = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
 const SKILL_MD = "---\nname: lantern-notes\ndescription: Lantern notes.\n---\nWrite lantern notes.";
 
 let tmpRoot: string;
@@ -233,6 +248,7 @@ beforeEach(async () => {
   });
   agentPublisher.publishAgentPackage.mockClear();
   state.agentPackage = { license: "MIT", oas: courierFlow() };
+  state.packedFlow = null;
   state.marketplaceUrl = "https://marketplace.lantern.test";
   state.recordWriteFails = false;
   publisher.publishExtensionPackageFromDir.mockClear();
@@ -361,8 +377,6 @@ describe("cinatra#6400: a package published by the source tools to the own regis
 // red-first-pin: skill_source_publish refuses a key beside a placeholder in
 // red-first-pin: a package with placeholders alone is published
 describe("cinatra#8339: the source tools publish no package with a key in one of its files", () => {
-  const KEY = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
-
   /** Write a package with the tool, put `text` into one of its files on disk, publish it with the tool. */
   async function publishWith(kind: "artifact" | "skill", file: string, text: string) {
     const { publishExtensionPackageFromDir } = await vi.importActual<typeof import("../verdaccio/client")>("../verdaccio/client");
@@ -457,17 +471,6 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
     });
   });
 
-  it("agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden", async () => {
-    state.agentPackage.oas = courierFlow({ Authorization: "Bearer sk-1234567890abcdef1234567890abcdef" });
-
-    const out = (await publish()) as { published?: boolean; notRecorded?: { code: string } };
-
-    expect(out.published).toBe(true);
-    expect(out.notRecorded?.code).toBe("review_blocked");
-    expect(state.metadata.size).toBe(0);
-    expect(await judge(COURIER)).toBe("hidden");
-  });
-
   it("agent_registry_publish: a member's call publishes nothing and records nothing", async () => {
     const out = await publish(false);
 
@@ -508,6 +511,111 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
     expect(out.code).toBe("publish_record_failed");
     expect(out.published).toBe(true);
     expect(out.error).toMatch(/record could not be written/);
+  });
+});
+
+// The real template publisher runs here, so the files are searched as they are before a real publish.
+// red-first-expect: agent_registry_publish refuses a key in
+// red-first-expect: agent_registry_publish: a flow with a key in a step is not published
+// red-first-pin: agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden
+// red-first-pin: agent_registry_publish: an agent with placeholders alone is published
+// red-first-pin: agent_registry_publish: a failure of the registry is thrown on
+describe("cinatra#8339: agent_registry_publish publishes no agent with a key in one of its files", () => {
+  const COURIER = "@lantern-ns/lantern-courier-agent";
+
+  /** Save a template with `fields`, publish it with the tool and the real publisher. */
+  async function publishReal(fields: Record<string, unknown>, input: Record<string, unknown> = {}, status = 201) {
+    const { publishAgentPackage } = await vi.importActual<typeof import("../verdaccio/client")>("../verdaccio/client");
+    agentPublisher.publishAgentPackage.mockImplementationOnce(publishAgentPackage as never);
+    state.templates.set("tpl-lantern-courier", {
+      ...state.templates.get("tpl-lantern-courier"),
+      name: "Lantern courier agent",
+      sourceNl: "",
+      taskSpec: "Carry lantern notes.",
+      type: "leaf",
+      status: "draft",
+      packageVersion: null,
+      inputSchema: {},
+      outputSchema: null,
+      approvalPolicy: { steps: [] },
+      hitlScreens: [],
+      compiledPlan: [],
+      executionProvider: "wayflow",
+      ...fields,
+    });
+    askRegistry.mockClear();
+    vi.mocked(updateAgentTemplateOrigin).mockClear();
+    vi.mocked(markFirstPublishedIfCurrentScope).mockClear();
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(status === 201 ? "{}" : "the registry is down", { status }));
+    try {
+      const out = (await (createAgentBuilderPrimitiveHandlers() as unknown as Handlers).agent_registry_publish(
+        req("agent_registry_publish", { templateId: "tpl-lantern-courier", semver: "1.2.0", ...input }),
+      )) as { published?: boolean; packageName?: string; error?: string; notRecorded?: { code: string; error: string } };
+      return { out, asked: askRegistry.mock.calls.length, sent: send.mock.calls.length };
+    } finally {
+      send.mockRestore();
+    }
+  }
+
+  function expectNothingPublished({ out, asked, sent }: Awaited<ReturnType<typeof publishReal>>) {
+    expect(Object.keys(out)).toEqual(["error"]);
+    expect([asked, sent]).toEqual([0, 0]);
+    expect(state.metadata.size).toBe(0);
+    expect(updateAgentTemplateOrigin).not.toHaveBeenCalled();
+    expect(markFirstPublishedIfCurrentScope).not.toHaveBeenCalled();
+  }
+
+  const TEXT = `Send \${TOKEN} ${KEY}`;
+  it.each([
+    ["the instructions", { taskSpec: TEXT }, {}, "1 credential/forbidden-file blocker (cinatra/oas.json at $referenced_components.agentImpl.system_prompt)"],
+    ["the description", { description: TEXT }, {}, "2 credential/forbidden-file blockers (package.json:4, README.md:3)"],
+    ["the release note", {}, { changelog: TEXT }, "2 credential/forbidden-file blockers (package.json:"],
+    ["the instructions, the description and the release note", { taskSpec: TEXT, description: TEXT }, { changelog: TEXT }, "5 credential/forbidden-file blockers (cinatra/oas.json at $referenced_components.agentImpl.system_prompt, "],
+  ])("agent_registry_publish refuses a key in %s and names only its places", async (_where, fields, input, places) => {
+    const answer = await publishReal(fields, input);
+
+    expect(answer.out.error).toContain(`Publish failed: publishAgentPackage refusing to publish package with ${places}`);
+    expect(JSON.stringify(answer.out)).not.toContain(KEY);
+    expectNothingPublished(answer);
+  });
+
+  it("agent_registry_publish: a flow with a key in a step is not published", async () => {
+    const key = ["s", "k-"].join("") + "1234567890abcdef".repeat(2);
+    state.packedFlow = courierFlow({ Authorization: `Bearer ${key}` });
+
+    const answer = await publishReal({});
+
+    expect(answer.out.error).toContain("1 credential/forbidden-file blocker (cinatra/oas.json at $referenced_components.post.body.Authorization)");
+    expect(JSON.stringify(answer.out)).not.toContain(key);
+    expectNothingPublished(answer);
+  });
+
+  it("agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden", async () => {
+    state.packedFlow = courierFlow({ note: "lantern" }, { preferredModel: "lantern-model" });
+
+    const { out, asked, sent } = await publishReal({});
+
+    expect(out.published).toBe(true);
+    expect(out.notRecorded?.code).toBe("review_blocked");
+    expect(out.notRecorded?.error).toContain("preferredProvider");
+    expect([asked, sent]).toEqual([1, 1]);
+    expect(state.metadata.size).toBe(0);
+    expect(await judge(COURIER)).toBe("hidden");
+  });
+
+  it("agent_registry_publish: an agent with placeholders alone is published, and its missing license still only withholds the record", async () => {
+    const { out, asked, sent } = await publishReal({ taskSpec: "Send ${TOKEN} or <TOKEN>", description: "Send ${TOKEN}" }, { changelog: "Send <TOKEN>" });
+
+    expect(out).toMatchObject({ published: true, packageName: COURIER, notRecorded: { code: "license_refused" } });
+    expect([asked, sent]).toEqual([1, 1]);
+    expect(updateAgentTemplateOrigin).toHaveBeenCalledTimes(1);
+    expect(markFirstPublishedIfCurrentScope).toHaveBeenCalledWith(COURIER);
+    expect(state.metadata.size).toBe(0);
+  });
+
+  it("agent_registry_publish: a failure of the registry is thrown on, not answered as a refusal", async () => {
+    await expect(publishReal({}, {}, 500)).rejects.toThrow("the registry is down");
+    expect(updateAgentTemplateOrigin).not.toHaveBeenCalled();
   });
 });
 
