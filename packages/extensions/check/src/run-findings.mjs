@@ -1,0 +1,58 @@
+// What one run of the extension check finds (run-check.mjs). Not exported by the
+// package; the worker of a run calls it.
+
+import { isUint8Array } from "node:util/types";
+import { loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
+import { checkExtensionFiles } from "./index.mjs";
+import { readPackageTarball } from "./read-tarball.mjs";
+import { checkSubmissionFiles, SearchError } from "./submission-rules.mjs";
+import { TarballError } from "./tarball-error.mjs";
+
+// What V8 says of a stack that has run out; other range errors say other things.
+const STACK_OUT = "Maximum call stack size exceeded";
+
+const oneError = (rule, detail) => ({ rule, severity: "error", detail });
+
+/** A list in another form is a fault of the caller, and is not read as other bytes. */
+function requireFileList(files) {
+  if (!Array.isArray(files)) throw new TypeError("The files must be given as a list.");
+  for (const file of files) {
+    if (typeof file?.path !== "string") throw new TypeError("A path in the file list is no text.");
+    if (!isUint8Array(file.bytes)) throw new TypeError(`The content of ${file.path} is no Uint8Array.`);
+  }
+  return files;
+}
+
+/**
+ * The findings of one run, in the form of the rules. `checks` stands in for the
+ * three functions of the check in a test: a fault of one of them is thrown on.
+ */
+export async function findingsOf({ bytes, files }, checks = {}) {
+  const { loadParser = loadTypeScriptParser, checkFiles = checkExtensionFiles, checkSubmission = checkSubmissionFiles } = checks;
+  if ((bytes === undefined) === (files === undefined)) throw new TypeError("Give the bytes of a tarball or a list of files.");
+  let data = files;
+  if (files === undefined) {
+    try {
+      data = await readPackageTarball(bytes);
+    } catch (error) {
+      if (!(error instanceof TarballError)) throw error;
+      return [oneError(`archive.${error.code}`, error.message)];
+    }
+  }
+  requireFileList(data);
+  // Loaded by itself, so that what fails here is no fault of the package.
+  loadParser();
+  let own = [];
+  try {
+    own = checkFiles(data).findings;
+    // The rules for a submission read plain paths only.
+    if (own.some((finding) => finding.rule === "files.unsafe-path")) return own;
+    return [...own, ...(await checkSubmission(data)).findings];
+  } catch (error) {
+    const unreadable = (message) => [...own, oneError("check.package-unreadable", message)];
+    if (error instanceof RangeError && error.message === STACK_OUT) return unreadable("A file is nested too deeply to be checked.");
+    // A search for tokens that failed says nothing about the package.
+    if (error instanceof ScannerError && !(error instanceof SearchError)) return unreadable(error.message);
+    throw error;
+  }
+}

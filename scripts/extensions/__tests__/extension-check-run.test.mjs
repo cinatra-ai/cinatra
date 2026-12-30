@@ -1,0 +1,252 @@
+// One run of the extension check and its run states (cinatra#7011).
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { EventEmitter } from "node:events";
+import { gzipSync } from "node:zlib";
+import { Worker } from "node:worker_threads";
+import { Header } from "tar";
+import { ScannerError } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
+import { checkSubmissionFiles, SearchError } from "../../../packages/extensions/check/src/submission-rules.mjs";
+
+// Loaded so that, where the run is not there, each test fails by its own assertion.
+const load = (part) => part.catch(() => ({}));
+const { findingsOf } = await load(import("../../../packages/extensions/check/src/run-findings.mjs"));
+const { runExtensionCheck, RUN_TIME_LIMIT_MS } = await load(import("../../../packages/extensions/check/src/run-check.mjs"));
+const { superviseRun } = await load(import("../../../packages/extensions/check/src/run-supervisor.mjs"));
+beforeEach(() => expect(runExtensionCheck, "the check package has a run").toBeTypeOf("function"));
+
+const STOPPED = "stopped-after-20-seconds";
+
+const fileList = (files) => Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
+const manifest = (cinatra, more = {}) => JSON.stringify({ name: "@example-org/sample", version: "0.1.0", cinatra, ...more });
+const connector = (more = {}) => fileList({ "package.json": manifest({ kind: "connector" }, more) });
+const skill = (code) => fileList({ "package.json": manifest({ kind: "skill" }), "src/index.ts": code });
+const unreadable = (message) => ({ rule: "check.package-unreadable", severity: "error", message, fix: FIXES["check.package-unreadable"] });
+
+/** A package tarball of the list `files`, as a packer writes one. */
+function packed(files) {
+  const entries = files.map(({ path, bytes }) => {
+    const header = new Header({ path: `package/${path}`, type: "File", size: bytes.length });
+    header.encode();
+    return Buffer.concat([header.block, bytes, Buffer.alloc((512 - (bytes.length % 512)) % 512)]);
+  });
+  return gzipSync(Buffer.concat([...entries, Buffer.alloc(1024)]));
+}
+
+describe("a run that was able to check", () => {
+  // In the order of their paths, as the reader gives them.
+  const files = () => fileList({
+    "README.md": "# Sample\n",
+    "package.json": manifest({ kind: "connector" }, { scripts: { postinstall: "node made-up.js" } }),
+    "src/index.ts": "export const a = 1;\n",
+  });
+
+  it("answers the findings of the check and of a submission in the result form, each with its fix", async () => {
+    const expected = formatFindings([...checkExtensionFiles(files()).findings, ...(await checkSubmissionFiles(files())).findings]);
+    const result = await runExtensionCheck({ files: files() });
+    expect(result).toEqual({ state: "checked", findings: expected });
+    expect(result.findings.map((f) => f.rule)).toContain("install.lifecycle-script");
+    for (const finding of result.findings) expect(finding.fix).toBe(FIXES[finding.rule]);
+  });
+
+  it("answers a packed tarball as it answers the list", async () => {
+    const direct = await runExtensionCheck({ files: files() });
+    expect(await runExtensionCheck({ bytes: packed(files()) })).toEqual(direct);
+  });
+
+  it("judges the input as it was at the call", async () => {
+    const list = [...connector(), { path: "vendor/made-up.bin", bytes: Buffer.from("made-up!") }];
+    const before = await runExtensionCheck({ files: list });
+    const running = runExtensionCheck({ files: list });
+    list[1].bytes.set([0x7f, 0x45, 0x4c, 0x46]);
+    expect(await running).toEqual(before);
+    expect(await runExtensionCheck({ files: list })).not.toEqual(before);
+  });
+
+  it("answers a list with a path that is no plain path by the findings about the list", async () => {
+    const result = await runExtensionCheck({ files: fileList({ "../package.json": "{}" }) });
+    expect(result.findings.map((f) => f.rule)).toEqual(["files.unsafe-path"]);
+  });
+});
+
+describe("a fault of the package is checked, with one error", () => {
+  const depth = 100_000;
+
+  it.each([
+    ["a code file that does not parse", skill("export const = ;\n"), /src\/index\.ts does not parse/],
+    ["no package.json", fileList({ "README.md": "# Sample\n" }), /no package\.json/],
+    ["a code file nested too deeply to be walked", skill(`export const a = ${"(".repeat(depth)}1${")".repeat(depth)};\n`), /^A file is nested too deeply to be checked\.$/],
+  ])("%s", async (_label, files, message) => {
+    expect(await runExtensionCheck({ files })).toEqual({ state: "checked", findings: [unreadable(expect.stringMatching(message))] });
+  });
+
+  it("a deeper package.json that only the rules for a submission read, beside the findings of the others", async () => {
+    const files = [...connector(), ...fileList({ "vendor/package.json": "{" })];
+    const own = formatFindings(checkExtensionFiles(files).findings);
+    expect(own.length).toBeGreaterThan(0);
+    expect((await runExtensionCheck({ files })).findings).toEqual([unreadable(expect.stringMatching(/vendor\/package\.json/)), ...own]);
+  });
+
+  it("a tarball the reader refuses", async () => {
+    const result = await runExtensionCheck({ bytes: gzipSync(Buffer.from("no archive")) });
+    expect(result).toEqual({
+      state: "checked",
+      findings: [{ rule: "archive.invalid-archive", severity: "error", message: expect.stringMatching(/\S/), fix: FIXES["archive.invalid-archive"] }],
+    });
+  });
+});
+
+describe("a fault of the caller or of the check is could-not-run, never an empty list", () => {
+  const failed = (message) => `The check failed. ${message}`;
+  const both = "Give the bytes of a tarball or a list of files.";
+  const otherForm = failed("The content of made-up.bin is no Uint8Array.");
+  const entry = (bytes, path = "made-up.bin") => ({ files: [...connector(), { path, bytes }] });
+
+  it.each([
+    ["no input", undefined, /^The check could not be started\. /],
+    ["a function in the input", { files: () => [] }, /^The check could not be started\. /],
+    ["neither bytes nor files", {}, failed(both)],
+    ["both", { bytes: Buffer.from("made-up"), files: [] }, failed(both)],
+    ["another key", { files: connector(), timeoutMs: 1 }, "The check could not be started. Only bytes or files can be given."],
+    ["bytes that are a text", { bytes: "made-up" }, failed("The archive must be given as bytes.")],
+    ["a list that is no list", { files: "made-up" }, failed("The files must be given as a list.")],
+    ["an entry that is nothing", { files: [null] }, failed("A path in the file list is no text.")],
+    ["a path that is no text", entry(Buffer.from("made-up"), 5), failed("A path in the file list is no text.")],
+    ["a DataView as content", entry(new DataView(new ArrayBuffer(4))), otherForm],
+    ["a typed array of wider numbers as content", entry(new Uint16Array(4)), otherForm],
+    ["a text as content", entry("made-up"), otherForm],
+  ])("%s", async (_label, input, reason) => {
+    expect(await runExtensionCheck(input)).toEqual({ state: "could-not-run", reason: expect.stringMatching(reason) });
+  });
+});
+
+describe("a fault of one of the check's functions is no finding about the package", () => {
+  const input = { files: connector() };
+  const fail = (error) => () => {
+    throw error;
+  };
+  const failAsync = (error) => async () => {
+    throw error;
+  };
+
+  it.each([
+    ["the load of the parser", (error) => ({ loadParser: fail(error) })],
+    ["the rules of the check", (error) => ({ checkFiles: fail(error) })],
+    ["the rules for a submission", (error) => ({ checkSubmission: failAsync(error) })],
+  ])("%s: a TypeError and a range error that is not the stack are thrown on", async (_label, checks) => {
+    for (const error of [new TypeError("made-up"), new RangeError("made-up")]) {
+      await expect(findingsOf(input, checks(error))).rejects.toBe(error);
+    }
+  });
+
+  it("an error of the load of the parser is thrown on, also the one that reads as a package's", async () => {
+    const error = new ScannerError("made-up");
+    await expect(findingsOf(input, { loadParser: fail(error) })).rejects.toBe(error);
+  });
+
+  it("a search for tokens that failed is thrown on", async () => {
+    const error = new SearchError("made-up");
+    await expect(findingsOf(input, { checkSubmission: failAsync(error) })).rejects.toBe(error);
+  });
+
+  it("the search for tokens throws that class when it fails", async () => {
+    vi.resetModules();
+    vi.doMock("@secretlint/core", () => ({ lintSource: fail(new Error("made-up")) }));
+    try {
+      const rules = await import("../../../packages/extensions/check/src/submission-rules.mjs");
+      await expect(rules.checkSubmissionFiles(connector())).rejects.toBeInstanceOf(rules.SearchError);
+    } finally {
+      vi.doUnmock("@secretlint/core");
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    ["the rules of the check", { checkFiles: fail(new ScannerError("made-up")) }],
+    ["the rules for a submission", { checkFiles: () => ({ findings: [] }), checkSubmission: failAsync(new ScannerError("made-up")) }],
+  ])("a package that %s cannot read is one finding", async (_label, checks) => {
+    const found = await findingsOf(input, checks);
+    expect(found.filter((f) => f.rule === "check.package-unreadable")).toEqual([{ rule: "check.package-unreadable", severity: "error", detail: "made-up" }]);
+  });
+});
+
+describe("what a worker does, in one answer", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const worker = (code) => new URL(`data:text/javascript,${encodeURIComponent(`import { parentPort } from "node:worker_threads";\n${code}`)}`);
+  // Far above what a worker that answers needs: the test waits for the answer itself.
+  const run = (code, limits = {}) => superviseRun({ files: [] }, { timeoutMs: 60_000, heapMb: 64, worker: worker(code), ...limits });
+  const couldNotRun = (reason) => ({ state: "could-not-run", reason });
+  const stopped = { state: STOPPED, reason: "The check did not finish within 0.2 seconds." };
+
+  it("is, for a real run, a limit of 20 seconds and a heap of 512 MB", async () => {
+    expect(RUN_TIME_LIMIT_MS).toBe(20_000);
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const terminate = Worker.prototype.terminate;
+    let limits;
+    vi.spyOn(Worker.prototype, "terminate").mockImplementation(function () {
+      limits = this.resourceLimits;
+      return terminate.call(this);
+    });
+    expect((await runExtensionCheck({ files: connector() })).state).toBe("checked");
+    expect(set.mock.calls.map(([, ms]) => ms)).toContain(20_000);
+    expect(limits.maxOldGenerationSizeMb).toBe(512);
+  });
+
+  it("an answer that cannot be read", async () => {
+    const on = EventEmitter.prototype.on;
+    vi.spyOn(Worker.prototype, "on").mockImplementation(function (event, listener) {
+      if (event === "messageerror") setImmediate(() => this.emit("messageerror", new Error("made-up")));
+      return on.call(this, event, listener);
+    });
+    expect(await run("setInterval(() => {}, 1000);")).toEqual(couldNotRun("The answer of the check could not be read. made-up"));
+  });
+
+  it.each([
+    ["an endless loop", "for (;;) {}"],
+    ["work that waits without end", "setInterval(() => {}, 1000); await new Promise(() => {});"],
+  ])("%s is stopped, and the worker ended", { timeout: 60_000 }, async (_label, code) => {
+    const ended = vi.spyOn(Worker.prototype, "terminate");
+    expect(await run(code, { timeoutMs: 200 })).toEqual(stopped);
+    expect(ended).toHaveBeenCalledTimes(1);
+    await ended.mock.results[0].value;
+  });
+
+  it("the real run is stopped in the same way", async () => {
+    expect((await superviseRun({ files: connector() }, { timeoutMs: 1, heapMb: 512 })).state).toBe(STOPPED);
+  });
+
+  // A heap flag of the process replaces the limit of the worker, so the worker
+  // stops by itself at 768 MB.
+  it("running out of memory", { timeout: 60_000 }, async () => {
+    const flagged = /max[-_]old[-_]space[-_]size/.test(`${process.env.NODE_OPTIONS} ${process.execArgv.join(" ")}`);
+    const result = await run("const kept = []; while (kept.length < 768) kept.push(new Array(131072).fill(kept.length));", { heapMb: 32 });
+    expect(result).toEqual(couldNotRun(flagged ? "The check ended without an answer." : expect.stringMatching(/^The check ran out of memory\. /)));
+  });
+
+  it.each([
+    ["an error", 'throw new Error("made-up");', "The check failed. made-up"],
+    ["a long message", 'throw new Error("x".repeat(2000));', `The check failed. ${"x".repeat(500)}`],
+    ["a blank message", 'throw new Error(" ");', "The check failed."],
+    ["a message that is no text", "throw { message: 5 };", "The check failed."],
+    ["a thrown nothing", "throw null;", "The check failed."],
+    ["an exit without an answer", "process.exit(0);", "The check ended without an answer."],
+    ["an end without an answer", "", "The check ended without an answer."],
+  ])("%s", async (_label, code, reason) => {
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    const ended = vi.spyOn(Worker.prototype, "terminate");
+    expect(await run(code)).toEqual(couldNotRun(reason));
+    expect(clear).toHaveBeenCalledWith(set.mock.results.at(-1).value);
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+
+  it("the first answer counts and the later ones are dropped", async () => {
+    const ended = vi.spyOn(Worker.prototype, "terminate");
+    expect(await run('parentPort.postMessage([]); parentPort.postMessage(["late"]); setInterval(() => {}, 1000);')).toEqual({ state: "checked", findings: [] });
+    await ended.mock.results[0].value;
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+});
