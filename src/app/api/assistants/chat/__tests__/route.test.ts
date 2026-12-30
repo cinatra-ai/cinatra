@@ -284,6 +284,47 @@ describe("POST /api/assistants/chat — authorization", () => {
     expect(runChatTurn).not.toHaveBeenCalled();
   });
 
+  describe("a platform administrator and another person's chat", () => {
+    const theirs = { id: "th1", ownerUserId: "someone-else", teamId: null, orgId: "org-1" };
+    beforeEach(() => void isPlatformAdmin.mockReturnValue(true));
+
+    it("403s the chat", async () => {
+      readChatThreadOwnershipById.mockReturnValue(theirs);
+      const res = await POST(chatReq({ threadId: "th1", messages: [] }));
+      expect(res.status).toBe(403);
+      expect(createAssistantThread).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+    });
+
+    it("403s a chat that appears between the two reads", async () => {
+      getAssistantThread.mockReturnValue(theirs);
+      const res = await POST(chatReq({ threadId: "th1", messages: [] }));
+      expect(res.status).toBe(403);
+      expect(createAssistantThread).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+    });
+
+    it("403s a chat that takes the id before the new one is written", async () => {
+      createAssistantThread.mockImplementation(() => {
+        getAssistantThread.mockReturnValue(theirs);
+        throw new Error("duplicate key");
+      });
+      const res = await POST(chatReq({ threadId: "th1", messages: [] }));
+      expect(res.status).toBe(403);
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+    });
+
+    it("still starts a turn in a chat of a team", async () => {
+      readChatThreadOwnershipById.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
+      getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: null, teamId: "team-9", orgId: null });
+      const res = await POST(chatReq({ threadId: "th1", messages: [] }));
+      expect(res.status).toBe(200);
+      await readSse(res);
+      expect(createAssistantThread).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("403s a team thread for a non-member", async () => {
     readChatThreadOwnershipById.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
     isActorTeamMemberForChat.mockReturnValue(false);

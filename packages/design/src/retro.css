@@ -2813,3 +2813,11 @@
   background-color: var(--foreground);
   color: var(--background);
 }
+
+/* The price line of the extension details window. The default theme draws it
+   at 16px and weight 500; the retro theme keeps 14px bold. cinatra#7026. */
+[data-theme="retro"] [data-slot="marketplace-modal-price"] {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: var(--font-weight-bold);
+}

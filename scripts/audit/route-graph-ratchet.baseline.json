@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1460,
+    "/chat": 1466,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,9 +27,9 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1459,
-      "to": 1460,
-      "reason": "Issue 6304 (a member proposes an artifact type or a skill package, with every file of the package, from the chat). The agents tool server, which this route reaches, registers the eight proposal tools: their handler module (packages/agents/src/mcp/extension-creation-request-handlers.ts), and the proposal store (src/lib/extension-creation-request-store.ts) and the propose-time file check (src/lib/extension-creation-request-files.ts) that the handlers load on call. The bootstrap DDL of the new table adds no module: it sits in src/lib/extension-update-read-model-schema.ts, which the route reached before. The install gate modules the file check runs were on the route before. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 7a8d83e9c: 1460 against 1457 on main alone (+3), one over the main ceiling of 1459.",
+      "from": 1463,
+      "to": 1466,
+      "reason": "Issue 6304 (a member proposes an artifact type or a skill package, with every file of the package, from the chat). The agents tool server, which this route reaches, registers the eight proposal tools: their handler module (packages/agents/src/mcp/extension-creation-request-handlers.ts), and the proposal store (src/lib/extension-creation-request-store.ts) and the propose-time file check (src/lib/extension-creation-request-files.ts) that the handlers load on call. The bootstrap DDL of the new table adds no module: it sits in src/lib/extension-update-read-model-schema.ts, which the route reached before. The install gate modules the file check runs were on the route before. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 8ccedf6ef6: 1466 against 1463 on main alone (+3), these three modules.",
       "pr": 6528
     },
     "/sign-in": {
