@@ -1635,8 +1635,8 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  *    the fields the question declares (`buildSchemaFieldGatePayload`).
  *  - Nothing answered: the payload as it is.
  *
- * What is sent names the answered fields with their values (`ANSWERED_FIELDS`,
- * cinatra#8711), unless the sender did. `own` holds the values before the
+ * A text that is sent has the answered fields named beside it, with their values
+ * (`ANSWERED_FIELDS`, cinatra#8711), unless the sender did. `own` holds the values before the
  * surface put its approval over them: a declared `approved` is read from there.
  *
  * `attachments` join an answer that is put into words here. A payload that
@@ -1662,11 +1662,12 @@ export function carryGateAnswer(args: {
   const given = isPlainSchemaObject(payload) ? payload : {};
   const asked = askedFields(schema);
   const oneOfSeveral = named !== null && asked.length > 1 && asked.includes("userResponse") && !namesItsComponent(schema);
-  if ((isText(given.userResponse) && !oneOfSeveral) || isText(given.approvalNote)) return payload;
+  // Without a text the payload goes as it came: named fields would be put into words, over the note or the approval.
+  if ((isText(given.userResponse) && !oneOfSeveral) || isText(given.approvalNote)) return isText(given.userResponse) ? payload : args.payload;
   const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
     attachments.length === 0 ? sent : { ...sent, userResponse: wrapUserResponseWithAttachments(words, attachments).userResponse };
   if (asksForOneValue(schema) || declaresNoField(schema)) {
-    if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return payload;
+    if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return args.payload;
     const words = typeof payload === "string" ? payload : JSON.stringify(payload);
     return attach({ approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words }, words);
   }
@@ -1676,10 +1677,10 @@ export function carryGateAnswer(args: {
   try {
     built = buildSchemaFieldGatePayload({ schema, next: answer, now: args.now });
   } catch {
-    return payload;
+    return args.payload;
   }
   // What the payload already holds is kept, a declared `approved` included.
-  return isText(built.userResponse) ? attach({ ...built, ...answer, userResponse: built.userResponse }, built.userResponse) : payload;
+  return isText(built.userResponse) ? attach({ ...built, ...answer, userResponse: built.userResponse }, built.userResponse) : args.payload;
 }
 
 /** What a surface is about to send: the values, and in a place of their own the fields that were answered. */

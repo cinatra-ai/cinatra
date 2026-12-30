@@ -225,13 +225,13 @@ vi.mock("@/lib/a2a-auth", () => ({
 }));
 
 import { Button } from "@/components/ui/button";
-import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
+import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
 import { AgenticRunPanel } from "../agentic-run-panel";
 import { makeExtensionFieldRenderer } from "../extension-field-renderer";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { approveReviewTask } from "../hitl-actions";
-import { carryGateAnswer, GATE_ANSWER_MISSING_TEXT } from "../hitl-gate-submit";
+import { carryGateAnswer, GATE_ANSWER_MISSING_TEXT, splitGateAnswer } from "../hitl-gate-submit";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
@@ -250,6 +250,13 @@ const LIST = "@cinatra-test/pack-agent:list-picker";
 const VERDICT = "@cinatra-test/pack-agent:verdict";
 /** The same, sent by the page's own Continue. */
 const VERDICT_HELD = "@cinatra-test/pack-agent:verdict-held";
+/** Components that write no text of the answer: one a note of its own, one only that it approves. */
+const NOTED = "@cinatra-test/pack-agent:noted";
+const APPROVES = "@cinatra-test/pack-agent:approves";
+const WITHOUT_TEXT: Record<string, Record<string, unknown>> = {
+  [NOTED]: { decision: "reject", approvalNote: "Wrong list" },
+  [APPROVES]: { approved: true },
+};
 /** A component whose values the surfaces also send as a note. */
 const FINAL_LIST = "@cinatra-test/pack-agent:final-list-review";
 const TASK = "wayflow-task-1";
@@ -393,6 +400,18 @@ beforeEach(() => {
       </Button>
     )) as never,
     // A card on a website draws only such a component.
+    credentialSafe: true,
+  });
+  for (const [name, answer] of Object.entries(WITHOUT_TEXT)) for (const id of [name, `${name}-held`]) fieldRendererRegistry.register({
+    id,
+    priority: 100,
+    midRunHitl: id !== name,
+    condition: strict(id),
+    renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+      <Button type="button" onClick={() => void onChange(answer)}>
+        Answer
+      </Button>
+    )) as never,
     credentialSafe: true,
   });
   fieldRendererRegistry.register({
@@ -709,6 +728,56 @@ describe.each([...SURFACES, onWebsite])("%s: the record of a step holds the fiel
     expect(recorded()).toEqual({ approved: false, userResponse: "Not yet" });
     expect(sentText()).toBe("Not yet");
   });
+
+  it.each([
+    ["a note, sent at once", NOTED, { decision: text }, "Wrong list"],
+    ["a note, sent by the page's own Continue", `${NOTED}-held`, { decision: text }, "Wrong list"],
+    ["only that it approves, sent at once", APPROVES, { approved: { type: "boolean" } }, MARKER],
+    ["only that it approves, sent by the page's own Continue", `${APPROVES}-held`, { approved: { type: "boolean" } }, MARKER],
+  ])("the run gets the words of an answer without a text: %s", async (_how, id, properties, words) => {
+    ask(id, { type: "object", properties, "x-renderer": id });
+    draw();
+    await waitFor(() => expect(document.body.textContent).toContain("Answer"));
+    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Answer")!);
+    await pressPageContinue();
+    await waitFor(() => expect(flow.sendTask).toHaveBeenCalled(), { timeout: 10_000 });
+    expect(sentText()).toBe(words);
+  });
+});
+
+it.each([SURFACES[2]!, onWebsite])("%s: a form that sends itself keeps the person's own value of a declared approved", async (_name, draw) => {
+  const id = GROUPED_SETUP_FORM_RENDERER_ID;
+  fieldRendererRegistry.register({
+    id,
+    priority: 1000,
+    midRunHitl: true,
+    condition: (_f: string, _s: unknown, ctx: { xRenderer?: string }) => ctx.xRenderer === id,
+    renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+      <Button type="button" onClick={() => void onChange({ approved: false, userResponse: "Not yet" })}>
+        Say no
+      </Button>
+    )) as never,
+    credentialSafe: true,
+  });
+  ask(id, { type: "object", properties: { approved: { type: "boolean" }, userResponse: text }, "x-renderer": id });
+  draw();
+  await waitFor(() => expect(document.body.textContent).toContain("Say no"));
+  fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Say no")!);
+  await waitFor(() => expect(flow.sendTask).toHaveBeenCalled());
+  expect(sentText()).toBe("Not yet");
+  expect(recorded()).toEqual({ approved: false, userResponse: "Not yet" });
+});
+
+it("a number that cannot be sent leaves the question open on a website", async () => {
+  const schema = { type: "object", properties: { count: { type: "number" } }, required: ["count"] };
+  ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema);
+  const sent = carryGateAnswer({ reviewTaskId: TASK, schema, payload: { count: Infinity, approved: true, approvedAt: "2026-12-17" }, own: { count: Infinity } });
+  await websiteSubmitRoute(new Request("https://app.example/submit", {
+    method: "POST",
+    body: JSON.stringify({ runId: RUN.id, reviewTaskId: TASK, ...splitGateAnswer(sent) }),
+  }));
+  expect(flow.sendTask).not.toHaveBeenCalled();
+  expect(flow.record).not.toHaveBeenCalled();
 });
 
 describe("the resume route: the record of a step holds the fields that were answered", () => {

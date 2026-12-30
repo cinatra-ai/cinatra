@@ -1357,7 +1357,7 @@ export function AgentHitlScreenCard({
   const asking = hostSuppliesScreen || gate !== null;
 
   const submit = useCallback(
-    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void, automatic = false) => {
+    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void, automatic = false, own = activeBuffered) => {
       if (!gate) return;
       // NO IDENTITY, NO REQUEST. A host that declares neither a cookie session
       // nor a credential has nothing to answer with, and firing either door
@@ -1383,7 +1383,7 @@ export function AgentHitlScreenCard({
       const { values, answeredFields } = splitGateAnswer(carryGateAnswer({
         reviewTaskId: gate.reviewTaskId,
         schema: gate.inputSchema,
-        payload: handedOver, own: activeBuffered,
+        payload: handedOver, own,
       }));
       setSubmitting(true);
       // THE RUN PANEL BESIDE THIS CARD IS TOLD AT THE PRESS (cinatra#4375,
@@ -1570,7 +1570,7 @@ export function AgentHitlScreenCard({
   // the Continue builds, from the buffer the form just wrote.
   const onSubmitBuffer = useCallback(
     async (next: Record<string, unknown>) => {
-      await submit({ ...next, approved: true, approvedAt: new Date().toISOString() }, undefined);
+      await submit({ ...next, approved: true, approvedAt: new Date().toISOString() }, undefined, undefined, false, next);
     },
     [submit],
   );

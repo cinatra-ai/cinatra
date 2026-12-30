@@ -115,6 +115,16 @@ describe("the door", () => {
     expect(res.status).toBe(400);
     expect(submitAgentHitlScreenForActor).not.toHaveBeenCalled();
   });
+
+  it("the limit counts an answer once: the values and the named fields each have it", async () => {
+    const send = (values: number, named: number) =>
+      POST(request({ runId: RUN_ID, reviewTaskId: "task-2930", values: { userResponse: "x".repeat(values) }, answeredFields: { text: "x".repeat(named) } }));
+    expect((await send(40_000, 40_000)).status).toBe(200);
+    submitAgentHitlScreenForActor.mockClear();
+    expect((await send(10, 70_000)).status).toBe(400);
+    expect((await send(70_000, 10)).status).toBe(400);
+    expect(submitAgentHitlScreenForActor).not.toHaveBeenCalled();
+  });
 });
 
 describe("the grant", () => {

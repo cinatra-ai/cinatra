@@ -108,10 +108,11 @@ export async function POST(request: Request): Promise<Response> {
 
   // A payload too large to be an answer is refused HERE rather than carried to
   // the merge, so an oversized body cannot reach a database round trip.
-  if (!body.readListAgain && (body.values !== undefined || body.answeredFields !== undefined)) {
+  // The named fields repeat the values, so each of the two has the limit.
+  for (const part of body.readListAgain ? [] : [body.values, body.answeredFields]) {
     let serialized: string;
     try {
-      serialized = JSON.stringify([body.values, body.answeredFields]);
+      serialized = JSON.stringify(part) ?? "";
     } catch {
       return Response.json({ error: "Invalid HITL screen submit" }, { status: 400 });
     }
