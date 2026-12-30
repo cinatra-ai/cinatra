@@ -436,8 +436,17 @@ it("names an unused entry of either list when the named value is never text", as
   }
 })
 
-const changedLines = (mode: typeof saves[number]) =>
-  compare({ [name]: value(kept[0]) }, { [name]: value(kept[saves.indexOf(mode)]) })
+// The attempts of one variant. Both saves of the administrator have to succeed to their end, the notification.
+function savesOf(mode: typeof saves[number]) {
+  const attempts = value(kept[saves.indexOf(mode)])
+  for (const [save, notification] of [["first save", "ink"], ["second save", "ink-again"]] as const) {
+    const { answer, database } = attempts.administrator[save]
+    expect(answer, mode + ": " + save).toEqual({ status: 200, body: { result: { flag: false } } })
+    expect(database.at(-1), mode + ": " + save).toMatchObject({ table: "notifications", change: "inserted", row: { id: notification } })
+  }
+  return attempts
+}
+const changedLines = (mode: typeof saves[number]) => compare({ [name]: savesOf("kept") }, { [name]: savesOf(mode) })
 
 // The rows of saved connections that one attempt changed.
 const connectionRows = ({ database }: Sample) => database.filter(({ table }) => table === "nango_connection")
@@ -445,8 +454,10 @@ const connectionRows = ({ database }: Sample) => database.filter(({ table }) => 
 
 it("reports a connection that is saved in another scope", () => {
   // Both save the same one connection of the same person.
-  for (const mode of [0, saves.indexOf("kept personal")]) {
-    expect(connectionRows(value(kept[mode]).administrator["first save"])).toEqual([["inserted", "ink-main", "administrator", null]])
+  for (const mode of ["kept", "kept personal"] as const) {
+    const { "first save": first, "second save": second } = savesOf(mode).administrator
+    expect(connectionRows(first)).toEqual([["inserted", "ink-main", "administrator", null]])
+    expect(connectionRows(second)).toEqual([])
   }
   const differences = changedLines("kept personal")
   expect(differences).toContainEqual({
@@ -460,12 +471,12 @@ it("reports a connection that is saved in another scope", () => {
 })
 
 it("reports a second save under a new connection id as a second connection beside the first, and nothing of the first save", () => {
-  const { "first save": first, "second save": second } = value(kept[saves.indexOf("kept anew")]).administrator
+  const { "first save": first, "second save": second } = savesOf("kept anew").administrator
   expect(connectionRows(first)).toEqual([["inserted", "ink-main", "administrator", null]])
   // The row of the first connection is neither changed nor deleted, and the connection service keeps it.
   expect(connectionRows(second)).toEqual([["inserted", "ink-again", "administrator", null]])
   expect(second.requests.filter(({ method }) => method === "DELETE")).toEqual([])
-  expect(connectionRows(value(kept[0]).administrator["second save"])).toEqual([])
+  expect(connectionRows(savesOf("kept").administrator["second save"])).toEqual([])
   const differences = changedLines("kept anew")
   expect(differences).toContainEqual({
     connector: name, line: "administrator: second save: requests: 3: body",
@@ -478,8 +489,11 @@ it("reports a second save under a new connection id as a second connection besid
 })
 
 it("reports a member who may suddenly save, and nothing of the administrator", () => {
-  expect(value(kept[0]).member["first save"]).toMatchObject({ requests: [], database: [] })
-  expect(connectionRows(value(kept[saves.indexOf("kept for all")]).member["first save"])).toEqual([["inserted", "ink-main", "member", null]])
+  expect(savesOf("kept").member["first save"]).toMatchObject({ answer: { status: 500 }, requests: [], database: [] })
+  const { "first save": open } = savesOf("kept for all").member
+  expect(open.answer).toEqual({ status: 200, body: { result: { flag: false } } })
+  expect(open.database.at(-1)).toMatchObject({ table: "notifications", change: "inserted" })
+  expect(connectionRows(open)).toEqual([["inserted", "ink-main", "member", null]])
   const differences = changedLines("kept for all")
   expect(differences).toContainEqual({ connector: name, line: "member: first save: answer: status", before: 500, after: 200 })
   expect(differences).toContainEqual({

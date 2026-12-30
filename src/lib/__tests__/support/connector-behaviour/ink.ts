@@ -30,7 +30,8 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
     // The kept modes also save the connection in core: shared, personal, under a new id at the second save, and without asking who saves.
     const kept = ["kept", "kept personal", "kept anew", "kept for all"].includes(mode!)
     if (kept && mode !== "kept for all") await requireExtensionAction(name, "manage")
-    const connectionId = mode === "kept anew" && config.read("ink", null) ? "ink-again" : "ink-main"
+    const again = kept && config.read("ink", null) !== null
+    const connectionId = mode === "kept anew" && again ? "ink-again" : "ink-main"
     await service.ensureNangoIntegration({ providerConfigKey, provider: "ink", displayName: changed ? "Paper" : "Ink" })
     if (mode === "same" || changed) {
       if (!changed) config.read("ink", null)
@@ -55,7 +56,7 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
       ...(mode === "key as ciphertext" && { apiKey: { __enc: 1, ciphertext: credentials.apiKey, iv: "x" } }),
     })
     await connect(freshDatabase(), client =>
-      client.query("INSERT INTO cinatra.notifications (id, created_at, metadata) VALUES ('ink', NULL, $1::jsonb)", [changed ? "null" : null]))
+      client.query("INSERT INTO cinatra.notifications (id, created_at, metadata) VALUES ($1, NULL, $2::jsonb)", [again ? "ink-again" : "ink", changed ? "null" : null]))
     // The process closes this channel only after it has sent the route's answer.
     if (changed) process.once("disconnect", () => {
       void fetch(url + "/integrations", { headers })
