@@ -10,9 +10,10 @@
 //
 // NO OLD ROW CHANGES, and nothing is read: the column add changes only the catalog.
 //
-// LOCK WAIT. As core__0156: `up` runs outside a transaction with a lock_timeout of
-// ANSWER_READERS_LOCK_TIMEOUT_MS. Behind a long transaction it fails (55P03) instead of
-// queueing the application's statements behind it, and the next run replays it.
+// LOCK WAIT. As in `server-owned-answers`: `up` runs outside a transaction with a
+// lock_timeout of ANSWER_READERS_LOCK_TIMEOUT_MS. Behind a long transaction it fails
+// (55P03) instead of queueing the application's statements behind it, and the next run
+// replays it.
 //
 // The application adds the same column itself when it starts, and `up` then finds
 // everything done.
