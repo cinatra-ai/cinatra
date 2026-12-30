@@ -167,6 +167,8 @@ suite("built-in install records at start", () => {
   }
 
   const OLD = ["@edge-test/before"];
+  /** The line for a record left as it is, not the line of a failed write. */
+  const SIBLING = "the package has another platform record";
 
   /** The start's lines that name this record. */
   async function said(id: string) {
@@ -213,14 +215,15 @@ suite("built-in install records at start", () => {
     expect(await row(id)).toEqual(["1.5.0", OLD]);
   });
 
-  it.each(["2.0.0", "3.0.0"])("leaves the column beside another platform record of version %s, and says so at every start", async (version) => {
+  it.each(["2.0.0", "3.0.0"])("leaves the column beside another platform record of version %s, and says so at each start that would move it", async (version) => {
     const name = "@edge-test/beside-" + version[0];
     const anchor = await installed(name, { id: "iext_anchor_" + version[0] });
     const sibling = await installed(name, { id: "iext_beside_" + version[0], version, fromRegistry: true, isDefault: false });
     image.records.push(inImage(name));
     for (const run of [1, 2]) {
       const { result, lines } = await said(anchor);
-      expect([run, result.refreshFailed, lines.length]).toEqual([run, [], 1]);
+      expect([run, result.refreshFailed]).toEqual([run, []]);
+      expect(lines).toEqual([expect.stringContaining(SIBLING)]);
     }
     expect((await sourceOf(anchor)).version).toBe("2.0.0");
     expect(await row(anchor)).toEqual(["1.0.0", OLD]);
@@ -236,7 +239,8 @@ suite("built-in install records at start", () => {
         installed("@edge-test/late-sibling", { id: "iext_late_sibling", version: "2.0.0", fromRegistry: true, isDefault: false }),
     };
     const { result, lines } = await said(anchor);
-    expect([result.refreshFailed, lines.length]).toEqual([[], 1]);
+    expect(result.refreshFailed).toEqual([]);
+    expect(lines).toEqual([expect.stringContaining(SIBLING)]);
     expect((await sourceOf(anchor)).version).toBe("2.0.0");
     expect(await row(anchor)).toEqual(["1.0.0", OLD]);
   });
@@ -247,7 +251,13 @@ suite("built-in install records at start", () => {
     const { _internalFollowSourceVersion } = await import("@cinatra-ai/extensions/canonical-store");
     const waiting = (count: number) =>
       vi.waitFor(async () => {
-        const found = await client.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+        // The waits for this package's lock in this database only.
+        const found = await client.query(
+          "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 2 " +
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) " +
+            "AND classid = hashtext('cinatra-installed-extension')::oid AND objid = hashtext($1)::oid",
+          [name],
+        );
         expect(found.rows[0].n).toBe(count);
       }, { timeout: 10_000, interval: 20 });
     // The lock of the package, held here so that the creation and then the move stand in line.
