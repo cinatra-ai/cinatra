@@ -41,7 +41,7 @@ type Caller = {
 async function registeringInstall(caller: Caller) {
   if (caller.installId) {
     const row = await readInstalledExtensionById(caller.installId);
-    return row?.packageName === caller.packageName && isLive(row) && liveVersion(row) === caller.packageVersion
+    return row?.packageName === caller.packageName && isLive(row) && sourceVersion(row) === caller.packageVersion
       ? row
       : null;
   }
@@ -62,12 +62,13 @@ async function registeringInstall(caller: Caller) {
 }
 
 /**
- * The version the row runs now, in the loader's order: an update in place rewrites
- * `source.version` and the `version` column can stay behind.
+ * The version the loader hands a registration: what the row's source names, or none, as for
+ * a repository or an archive install. The `version` column is not asked: it can stay behind an
+ * update in place, and holds a floor where the source names no version.
  */
-function liveVersion(row: { source?: unknown; version?: string | null }): string | null {
-  const ofSource = (row.source as { version?: unknown } | null | undefined)?.version;
-  return typeof ofSource === "string" ? ofSource : (row.version ?? null);
+function sourceVersion(row: { source?: unknown }): string | null {
+  const named = (row.source as { version?: unknown } | null | undefined)?.version;
+  return typeof named === "string" ? named : null;
 }
 
 const isLive = (row: { status: string }) => row.status === "active" || row.status === "locked";

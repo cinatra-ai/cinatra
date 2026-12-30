@@ -104,7 +104,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   version: "1.0.0",
   status: "active",
   dependencies: DEPENDENCIES,
-  source: { type: "verdaccio" },
+  source: { type: "verdaccio", version: "1.0.0" },
   ...over,
 });
 /** The row of code of the host image. */
@@ -265,9 +265,9 @@ describe("the records a tool's result states", () => {
   });
 
   it.each([
-    ["another version of the package declares the dependency", [row({ dependencies: [] }), row({ id: "iext-2", version: "2.0.0" })], LOADED],
+    ["another version of the package declares the dependency", [row({ dependencies: [] }), row({ id: "iext-2", version: "2.0.0", source: { type: "verdaccio", version: "2.0.0" } })], LOADED],
     ["the registering record is archived", [row({ status: "archived" })], LOADED],
-    ["the registering record moved to another version", [row({ version: "2.0.0" })], LOADED],
+    ["the registering record moved to another version", [row({ source: { type: "verdaccio", version: "2.0.0" } })], LOADED],
     ["the named record is another package's", [row({ packageName: "@example/another" })], LOADED],
     ["the named record is gone", [anchor()], LOADED],
     ["neither a record is named nor is the code the image's", [anchor()], { resolvedVersion: null }],
@@ -322,6 +322,13 @@ describe("the records a tool's result states", () => {
     const options = { resolvedVersion: registered, installId: "iext-1" };
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, options)({}));
     expect(saved).toHaveLength(stored);
+  });
+
+  it.each(["local", "git"])("stores for an install from a %s source, which names no version", async (type) => {
+    // The column holds its floor; the loader hands the registration no version.
+    installed = [row({ version: "0.0.0", source: { type } })];
+    await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, { resolvedVersion: null, installId: "iext-1" })({}));
+    expect(saved).toHaveLength(1);
   });
 
   it("a refused record does not drop the ones after it", async () => {

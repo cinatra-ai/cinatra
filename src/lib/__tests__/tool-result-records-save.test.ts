@@ -122,7 +122,7 @@ beforeEach(() => {
   orgRole = "member";
   installed = [{
     id: "iext-1", packageName: "@example/connector", organizationId: null, version: "1.0.0", status: "active",
-    dependencies: [{ packageName: "@example/records", kind: "artifact" }], source: { type: "verdaccio" },
+    dependencies: [{ packageName: "@example/records", kind: "artifact" }], source: { type: "verdaccio", version: "1.0.0" },
   }];
   objectTypeRegistry.removeByPackage("@example/records");
   objectTypeRegistry.register(
