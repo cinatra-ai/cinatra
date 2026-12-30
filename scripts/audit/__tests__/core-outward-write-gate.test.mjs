@@ -5,10 +5,11 @@
 // red-first-expect: [core-outward-write]
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import ts from "typescript";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
@@ -89,6 +90,8 @@ const PATHS = {
   "@cinatra-ai/sdk-extensions/project-template-contract": ["./packages/sdk-extensions/src/project-template-contract.ts"],
   "@cinatra-ai/sdk-extensions/email-contract": ["./packages/sdk-extensions/src/email-connector-contract.ts"],
 };
+/** The options TypeScript reads core with: the product's own, which the check takes from the tree it reads. */
+const OPTIONS = ts.parseConfigFileTextToJson("tsconfig.json", readFileSync(new URL("../../../tsconfig.json", import.meta.url), "utf8")).config.compilerOptions;
 const PROJECT_TYPES = { "pm-work-store-contract.ts": ["PmWorkItem", "PmWorkStore"], "project-template-contract.ts": ["ApprovalGate", "ProjectTemplate"] };
 const PASSES_ON = [
   { file: "packages/webhooks/src/index.ts", imports: ["deliverOutbound"], kind: "agent call", reason: "The package passes its own function on." },
@@ -97,7 +100,7 @@ const PASSES_ON = [
 
 function coreFiles(extra = {}, list = {}) {
   const files = {
-    "tsconfig.json": JSON.stringify({ compilerOptions: { paths: PATHS } }),
+    "tsconfig.json": JSON.stringify({ compilerOptions: { ...OPTIONS, paths: PATHS } }),
     "packages/webhooks/src/index.ts": `export { deliverOutbound } from "./outbound";\nexport const verifyInbound = 1;\n`,
     // A harmless function beside the writer; the writer itself is added below.
     "packages/webhooks/src/outbound.ts": `export const describe = 1;\n`,
@@ -609,14 +612,13 @@ it("22 each written form of such a table is read", () => {
   expect(files.map((_, i) => all.filter((k) => k.startsWith(`src/lib/form-${i}.ts `)).map((k) => k.slice(k.indexOf(" ") + 1)))).toEqual(wanted);
 }, 120_000);
 
-it("23 a table without a planning field passes, one without a title or a name, and a type or a value", () => {
+it("23 a table without a planning field passes, one without a title or a name, and a value", () => {
   const right = `import { pgSchema, text } from "drizzle-orm/pg-core";
 const s = pgSchema("c");
 export const teams = s.table("teams", { id: text("id"), name: text("name"), title: text("title"), status: text("status") });
 export const windows = s.table("windows", { startDate: text("start_date"), dueDate: text("due_date") });
 export const labels = s.table("labels", { nameOfTask: text("name_of_task"), dueDates: text("due_dates"), assigneeName: text("assignee_name") });
 export const window = { title: "Review", dueDate: "2027-01-01" };
-export type Row = { title: string; dueDate: string };
 `;
   expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
   // The name of a column is a text; a variable that is given to the column is no name.
@@ -891,4 +893,148 @@ it("34 a table made by SQL text can only be recorded, and against the base branc
     expect(text(added)).toContain("GREW");
     expect(text(added)).toContain(`${FILE} ${grown}`);
   }
+}, 120_000);
+
+// A type for the tasks of a project tool, as code is normally written here (cinatra#8001).
+const TASK_TYPE = `export interface ProjectTask { id: string; title: string; dueDate: string | null }\n`;
+/** The types for tasks the check finds in these files. */
+const typesIn = (files) => gate.scan(tree(files)).taskTypes?.sort();
+/** Each source in a file of its own, `src/lib/form-<n>.ts`, beside a file with types and values to take from. */
+const PARTS = `import * as React from "react";
+export type Due = { dueDate: string };
+export type Both = { id: string; title: string; dueDate: string };
+export const makeTask = () => ({ title: "", dueDate: "" });
+export type DueProps = React.HTMLAttributes<HTMLElement> & Due;
+export interface Dated extends React.AriaAttributes { dueDate: string }
+export interface Later extends Dated { id: string }
+export declare function get(): Dated;
+export declare const dated: Dated;
+export type Choice<X> = X extends React.ReactNode ? Both : never;
+export type Kinds = { kind: "a"; title: string } | { kind: "b" };
+`;
+const TAKES = 'import * as React from "react"; import type { Both, Choice, Dated, Due, DueProps, Kinds, Later } from "./parts"; import { dated, get, makeTask } from "./parts";';
+const inFiles = (forms) => ({ ...Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, `${TAKES}\n${source}\nexport {};\n`])), "src/lib/parts.ts": PARTS });
+
+it("35 a type for the tasks of a project tool fails, and no list lets it pass", () => {
+  const entry = { file: FILE, imports: ["type ProjectTask"] };
+  for (const list of [{}, { recorded: [{ ...entry, issue: "cinatra#1" }] }, { allowed: [{ ...ALLOWED, ...entry }] }]) {
+    const r = check({ [FILE]: TASK_TYPE }, list);
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain("core declares a type for tasks");
+    expect(text(r)).toContain(`+ ${FILE} type ProjectTask`);
+    expect(text(r)).toContain("name it to the maintainers");
+  }
+}, 120_000);
+
+it("36 each written form of such a type is read", () => {
+  const forms = [
+    "export type T = { name: string; due_date?: string };",
+    "type T = { readonly title: string; readonly 'dueDate': Date };",
+    "export class T { title = ''; dueDate?: Date; }",
+    "export class T { constructor(readonly title: string, private dueDate: Date) {} }",
+    "export class T { get title() { return ''; } dueDate = 1; }",
+    "export class T extends Error { name = 'late'; constructor(readonly deadline: Date) { super('late'); } }",
+    "export class T implements React.AriaAttributes { title = ''; dueDate = ''; }",
+    "export function f() { interface T { title: string; dueDate: string } return {} as T; }",
+    // The members can come from another type of core, also from one of another file.
+    "export interface T extends Due { title: string }",
+    "export type T = Due & { title: string };",
+    "export type T = Pick<Both, 'title' | 'dueDate'>;",
+    "export type T = Partial<Omit<Both, 'id'>>;",
+    "export type T = Record<'title' | 'dueDate', string>;",
+    "export type T = { kind: 'note'; text: string } | (Due & { kind: 'task'; title: string });",
+    "export type T = ReturnType<typeof makeTask>;",
+    "type Page<X> = { title: string; body: X }; export type T = Page<string> & Due;",
+    // A text with a gap in it is a type of its own.
+    "export type T = Omit<Both, `x-${string}`>;",
+    "export type T = Both & Record<Uppercase<'a'>, string>;",
+    "type Row<S> = { of: S; title: string }; export type T = Row<'all' | `org:${string}`> & Due;",
+    // What another member holds is no part of the type.
+    "export type T = Both & { icon: React.ReactNode; more: Record<string, any>; from: Dated };",
+    "export type T = Record<string, any> & Both;",
+    // TypeScript's own types are known: those of the browser too, by the product's options.
+    "export type T = HTMLElement & Both;",
+    // A text or a function: the member can hold a value.
+    "export type T = { title: string | (() => string); dueDate: string };",
+    ...["dueDate", "dueAt", "dueOn", "deadline", "startDate", "assignee", "assignees", "assigneeId", "assigneeIds", "dependsOn"].map((f) => `export interface T { title: string; ${f}: string }`),
+  ];
+  // `Both` is one for tasks itself.
+  expect(typesIn(inFiles(forms))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), "src/lib/parts.ts type Both"].sort());
+}, 120_000);
+
+it("37 other types pass, and so does one whose field is never there, only a function, or not known", () => {
+  const right = `import * as React from "react";
+import type { Change, Never } from "./parts";
+import type { Task } from "./wrong";
+export type Team = { id: string; name: string; title: string; status: string };
+export interface Window { startDate: string; dueDate: string }
+export type Label = { nameOfTask: string; dueDates: string[]; assigneeName: string };
+export type Methods = { title: string; dueDate(): string };
+export type Functions = { title: string; assignee: (id: string) => void; dueDate?: Change };
+export interface Reads { name: () => string; deadline: number }
+export type Neither = { title: string; dueDate?: never; dueAt?: undefined; deadline: Never };
+export type Without = Task & { dueDate?: never };
+export class Clock { static deadline = 1; name = "clock"; startDate() { return 1; } }
+export class Marks { static title = "marks"; static deadline = 1; }
+export type MarksClass = typeof Marks;
+export type Either = { title: string } | { dueDate: string };
+export type Chosen = ({ kind: "a"; title: string } | { kind: "b" }) & { kind: "b"; dueDate: string };
+export type Names = "title" | "dueDate";
+export type List = Task[];
+export type Slots = { title: string; assignee: React.ComponentType };
+// The name is a member of TypeScript's own type.
+export class Late extends Error { constructor(readonly deadline: Date) { super("late"); } }
+export type Upload = Pick<File, "name"> & { dueDate: string };
+export type Circle = Circle & { title: string };
+export const value = { title: "Review", dueDate: "2027-01-01" };
+`;
+  expect(typesIn({
+    [FILE]: right,
+    "src/lib/parts.ts": "export type Change = (at: Date) => void;\nexport type Never = never;\n",
+    "src/lib/wrong.ts": "export type Task = { title: string; dueDate: string };\n",
+    "src/lib/__tests__/example.test.ts": TASK_TYPE,
+    "packages/sdk-extensions/src/task.ts": TASK_TYPE,
+  })).toEqual(["src/lib/wrong.ts type Task"]);
+}, 120_000);
+
+it("38 a type that takes in a part from an outside package is not read (a stated limit)", () => {
+  const forms = [
+    "export type T = React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string };",
+    "export interface T extends React.HTMLAttributes<HTMLElement> { title: string; dueDate: string }",
+    "export class T extends React.Component { title = ''; dueDate = ''; }",
+    "export type T = import('react').AriaAttributes & { title: string; dueDate: string };",
+    // Through a name, an interface, a generic type or `typeof`.
+    "export type T = DueProps & { title: string };",
+    "export type T = Dated & { title: string };",
+    "export interface T extends Later { title: string }",
+    "export type T = (Dated | { kind: 'note' }) & { title: string };",
+    "export type T = Partial<Dated> & { title: string };",
+    "export type T = { [K in keyof Dated]: Dated[K] } & { title: string };",
+    "export type T = Record<'title' | 'dueDate', React.ReactNode>;",
+    "type With<X> = X & { title: string }; export type T = With<Dated>;",
+    "export type T = React.PropsWithChildren<Both>;",
+    "export type T = { all: Dated }['all'] & { title: string };",
+    "export type T = ReturnType<typeof get> & { title: string };",
+    "export type T = Omit<ReturnType<typeof get>, 'id'> & { title: string };",
+    "export type T = typeof dated & { title: string };",
+    "export type T = Choice<string>;",
+    "export interface T extends Choice<string> { id: string }",
+    "export type T = import('./parts').Choice<string>;",
+    "type Maybe = Choice<string> | { kind: 'none' }; declare function maybe(): Maybe; export type T = ReturnType<typeof maybe>;",
+    "type Of<X> = { title: string; of: X } | { kind: 'none' }; declare function some(): Of<Dated>; export type T = ReturnType<typeof some> & { dueDate: string };",
+    "declare function joined(): Dated & { id: string }; export type T = ReturnType<typeof joined> & { title: string };",
+    "declare function part(): Partial<Dated>; export type T = ReturnType<typeof part> & { title: string };",
+    "type Part = Partial<Dated>; declare function part(): Part; export type T = ReturnType<typeof part> & { title: string };",
+    "interface Box<X> { dueDate: string; of: X } declare function box(): Box<Dated>; export type T = ReturnType<typeof box> & { title: string };",
+    "const Base = React.Component; export class T extends Base { title = ''; dueDate = ''; }",
+    "const mixed = (base: typeof React.Component) => class extends base {}; export class T extends mixed(React.Component) { title = ''; dueDate = ''; }",
+    "const { ...rest } = dated; export type T = typeof rest & { title: string };",
+    "class Part extends React.Component { dueDate = ''; } const { ...rest } = new Part({}); export type T = typeof rest & { title: string };",
+    "export type T = Both & Record<`x-${React.Key}`, string>;",
+    "const next = () => ({ ...dated, title: '' }); export type T = ReturnType<typeof next>;",
+    // Read in part, these two would be reported wrongly.
+    "export type T = React.AriaAttributes & Kinds & { kind: 'b'; dueDate: string };",
+    "export type T = Pick<React.HTMLAttributes<HTMLElement>, 'title'> & { dueDate: string };",
+  ];
+  expect(typesIn(inFiles([...forms, "export type T = Both;"]))).toEqual([`src/lib/form-${forms.length}.ts type T`, "src/lib/parts.ts type Both"]);
 }, 120_000);
