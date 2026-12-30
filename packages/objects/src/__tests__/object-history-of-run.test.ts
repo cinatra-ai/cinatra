@@ -1,7 +1,6 @@
 // What a run gets from the history of an object that it reads now (cinatra#7659):
 // each stored state is judged by the owner and the share it had then. The access
 // check is the real one; only the store of the history is replaced.
-// red-first-pin: a personal run of the owner gets every state
 // red-first-pin: a call outside a run gets what it got before
 import { beforeEach, expect, it, vi } from "vitest";
 
