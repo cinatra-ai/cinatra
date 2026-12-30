@@ -1,5 +1,6 @@
 // The rules OAS-RUNTIME-001 to 005 on made-up flows (cinatra#7021): one flow
 // that passes them all, and one change for each finding.
+import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
@@ -133,5 +134,25 @@ describe("the runtime rules OAS-RUNTIME-001 to 005", () => {
   // red-first-pin: finds a fault in a flow that a step contains
   it.each(CASES)("finds %s", (_name, document, expected) => {
     expect(found(document)).toEqual(expected);
+  });
+
+  it("reads each case with the functions of the check package", async () => {
+    for (const file of ["agent-flow-graph.mjs", "agent-flow-runtime.mjs"]) {
+      expect(existsSync(new URL(`../../../extensions/check/src/${file}`, import.meta.url)), `${file} stands in the check package`).toBe(true);
+    }
+    const { iterFlowComponents } = await import("../../../extensions/check/src/agent-flow-graph.mjs");
+    const rules = await import("../../../extensions/check/src/agent-flow-runtime.mjs");
+    for (const [name, document, expected] of CASES) {
+      const findings = [
+        ...rules.scanForJsTernaryPlaceholders(document),
+        ...rules.scanForFloatPropertyIntegerDefault(document),
+        ...[...iterFlowComponents(document)].flatMap((component) => [
+          ...rules.scanApiNodePlaceholderInputsParity(component),
+          ...rules.scanAgentRunIdPropagation(component),
+          ...rules.scanEndNodeOutputSources(component),
+        ]),
+      ];
+      expect(findings.map((finding) => [finding.code, finding.location, finding.severity, finding.message]), name).toEqual(expected);
+    }
   });
 });
