@@ -4086,7 +4086,7 @@ async function handleAgentBuilderGitPublish(
         // cinatra#6316 — the instance's own registry: the shared install road.
         if (destination === "private") {
           await installPublishedAgentThroughPipeline({
-            packageName: result.packageName, packageVersion: result.packageVersion, integrity: result.integrity, publisherUserId: publisherActor?.userId, publisherOrgId,
+            packageName: result.packageName, packageVersion: result.packageVersion, integrity: result.integrity, publisherUserId: publisherActor?.userId, publisherOrgId, publisherIsPlatformAdmin: isAdmin,
           });
         } else await installAgentFromPackage(
           {

@@ -2212,6 +2212,7 @@ export async function installPublishedAgentThroughPipeline(input: {
   integrity: string | undefined;
   publisherUserId: string | undefined;
   publisherOrgId: string | undefined;
+  publisherIsPlatformAdmin?: boolean;
 }): Promise<void> {
   const { packageName, packageVersion, integrity, publisherUserId, publisherOrgId } = input;
   if (integrity) {
@@ -2223,6 +2224,9 @@ export async function installPublishedAgentThroughPipeline(input: {
     source: "ui" as const,
     ...(publisherUserId ? { userId: publisherUserId } : {}),
     orgId: publisherOrgId ?? null,
+    // Without an organization the installation is the platform's, and only its administrator
+    // may update it. With one, the publish stays in that organization, whoever publishes.
+    ...(!publisherOrgId && input.publisherIsPlatformAdmin ? { platformRole: "platform_admin" as const } : {}),
   };
   const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
   const { addressableLifecycleRows } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");

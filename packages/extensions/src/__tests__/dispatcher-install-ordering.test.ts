@@ -20,6 +20,8 @@ type Row = {
   organizationId: string | null;
   isDefault?: boolean;
   source: { type: string; integrity?: string } | null;
+  ownerLevel?: string;
+  ownerId?: string | null;
 };
 let rows: Row[] = [];
 const callOrder: string[] = [];
@@ -676,7 +678,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     const handler = makeHandler("artifact");
     extensionRegistry.register(handler);
     rows = [{
-      id: "iext_shared", packageName: "@v/shared", kind: "artifact", status: "active", organizationId: "org-1",
+      id: "iext_shared", packageName: "@v/shared", status: "active", organizationId: "org-1",
       source: { type: "verdaccio", integrity: "sha512-s" },
     }];
     readInstalledExtensionsByPackageName.mockRejectedValueOnce(new Error("canonical store unreachable"));
@@ -694,7 +696,7 @@ describe("dispatcher host-install ordering + rollback", () => {
       const handler = makeHandler("artifact");
       extensionRegistry.register(handler);
       rows = [{
-        id: "iext_workspace", packageName: "@v/shared", kind: "artifact", status: "active",
+        id: "iext_workspace", packageName: "@v/shared", status: "active",
         organizationId: null, ownerLevel: "workspace", ownerId: "__platform__",
         source: { type: "verdaccio", integrity: "sha512-s" },
       }];

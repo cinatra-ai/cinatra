@@ -648,6 +648,24 @@ describe("the approval asks again and installs nothing but the new agent (cinatr
     const [[call]] = pipelineMock.installExtensionWithDependencies.mock.calls as unknown as [[{ rootAction?: string }]];
     expect(call.rootAction).toBe(rootAction);
   });
+
+  it.each([
+    { publisherOrgId: undefined, publisherIsPlatformAdmin: true, platformRole: "platform_admin", rootAction: "update" },
+    { publisherOrgId: undefined, publisherIsPlatformAdmin: false, platformRole: undefined, rootAction: "update" },
+    { publisherOrgId: "org-1", publisherIsPlatformAdmin: true, platformRole: undefined, rootAction: undefined },
+  ])("beside the platform's installation the publish carries the right of its publisher: %o", async (publisher) => {
+    const { platformRole, rootAction, ...input } = publisher;
+    const store = await import("@cinatra-ai/extensions/canonical-store");
+    vi.mocked(store.readInstalledExtensionsByPackageName)
+      .mockResolvedValueOnce([{ ...row, ownerLevel: "platform", organizationId: null }] as never);
+    await installPublishedAgentThroughPipeline({
+      packageName: "@instance-ns/parent-agent", packageVersion: "0.2.0", integrity: "sha512-abc", publisherUserId: "user-1", ...input,
+    });
+    const [[call]] = pipelineMock.installExtensionWithDependencies.mock.calls as unknown as
+      [[{ rootAction?: string; actor: { platformRole?: string } }]];
+    expect(call.rootAction).toBe(rootAction);
+    expect(call.actor.platformRole).toBe(platformRole);
+  });
 });
 
 describe("the source tools' private publish returns the install guard's refusal (cinatra#6407)", () => {

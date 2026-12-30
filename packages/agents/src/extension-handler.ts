@@ -181,6 +181,17 @@ async function restoreRegisteredSkills(
 }
 
 /**
+ * An agent of the whole workspace names the organization that installed it only as its
+ * owner. The agents it needs belong there; without one, to the person's organization.
+ */
+function organizationOfNeededAgents(
+  agent: { orgId?: string | null; ownerLevel?: string | null; ownerId?: string | null },
+  actor: Actor,
+): string | undefined {
+  return agent.orgId ?? (agent.ownerLevel === "organization" ? agent.ownerId : null) ?? actor.orgId ?? undefined;
+}
+
+/**
  * Install the full dep tree, then register skills for the root package.
  * Over an installed agent a failure leaves that agent as it was (cinatra#5567).
  * On a first install a skill-registration failure is compensated by deleting the
@@ -334,13 +345,7 @@ async function installAndRegisterSkills(
         ...(nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
         ...(nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
       };
-  // An agent of the whole workspace names the organization that installed it only as its
-  // owner. The agents it needs belong there; without one, to the person's organization.
-  const dependencyOrgId = update && registeredBefore
-    ? registeredBefore.orgId ??
-      (registeredBefore.ownerLevel === "organization" ? registeredBefore.ownerId : null) ??
-      actor.orgId ?? undefined
-    : undefined;
+  const dependencyOrgId = update && registeredBefore ? organizationOfNeededAgents(registeredBefore, actor) : undefined;
   let skillsTouched = false;
   const overInstalled = registeredBefore
     ? {
