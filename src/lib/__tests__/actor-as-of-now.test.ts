@@ -93,8 +93,17 @@ describe("the person of a turn, as of now", () => {
     expect((await asOfNow(admin))?.platformRole).toBe("platform_admin");
     now.platformAdmin = false;
     expect(await asOfNow(admin)).toBeUndefined();
+    // A membership given during the turn brings no role of the organization.
     now.orgRole = "member";
-    expect((await asOfNow(admin))?.platformRole).toBe("member");
+    expect(await asOfNow(admin)).toEqual({ ...admin, platformRole: "member" });
+  });
+
+  it("leaves a platform administrator no role in an organization that this person has left", async () => {
+    now.orgRole = undefined;
+    now.platformAdmin = true;
+    expect(await asOfNow(person({ platformRole: "platform_admin", orgRole: "org_admin" }))).toEqual(
+      person({ platformRole: "platform_admin", orgRole: undefined }),
+    );
   });
 
   it("is no one for an actor that is no person, or of no organization", async () => {
