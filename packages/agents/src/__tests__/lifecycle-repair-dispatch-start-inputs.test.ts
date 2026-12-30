@@ -349,7 +349,6 @@ describe("input data cannot become repair authorization", () => {
     expect(ports.writes[0].values.status).toBe("escalated");
   });
 
-  // red-first-expect: expected [] to deeply equal
   it("cinatra#6007: a requester who lost access and started the reviewed run: that run is stopped, the repair ends owing no notice, and no decision is carried", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.gate = { runId: "run-reviewed" };
@@ -367,7 +366,6 @@ describe("input data cannot become repair authorization", () => {
     expect(ports.carried).toEqual([]);
   });
 
-  // red-first-expect: expected undefined to deeply equal 'none'
   it("cinatra#6007: a requester who lost access, on a reviewed run another person started: the run is not stopped and its decision is carried", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.gate = { runId: "run-reviewed" };
@@ -381,7 +379,6 @@ describe("input data cannot become repair authorization", () => {
     expect(ports.carried).toEqual(["lineage-current"]);
   });
 
-  // red-first-expect: expected [] to deeply equal
   it("cinatra#6007: the reviewed run is found through the lineage root, not the repair's own gate", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.gate = { runId: "run-reviewed" };
@@ -394,7 +391,6 @@ describe("input data cannot become repair authorization", () => {
     expect(gateReads.map((query) => query.params)).toEqual([["lineage-current", "repair-org"]]);
   });
 
-  // red-first-expect: expected [] to deeply equal
   it("cinatra#6007: an ordinary repair retried after a crash before its dispatch mark: its live run is stopped before the repair ends", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.reads[3] = [{ status: "queued" }];
@@ -406,7 +402,6 @@ describe("input data cannot become repair authorization", () => {
     expect(ports.queued).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected [] to deeply equal
   it("cinatra#6007: the requester and the reviewed run's other initiator both lost access: that run is stopped and no decision is carried", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.gate = { runId: "run-reviewed" };
