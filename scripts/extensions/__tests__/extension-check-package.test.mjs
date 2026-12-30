@@ -122,6 +122,7 @@ function forbiddenLoads(rel, code) {
 }
 
 describe("the extension check package stands alone", () => {
+  // red-first-pin: imports no Node module for files, processes or network and keeps the tarball reader separate
   it("imports no Node module for files, processes or network and keeps the tarball reader separate", () => {
     const modules = readdirSync(PACKAGE_DIR, { recursive: true })
       .map(String)
@@ -130,7 +131,9 @@ describe("the extension check package stands alone", () => {
     for (const rel of modules) {
       const code = readFileSync(join(PACKAGE_DIR, rel), "utf8");
       expect(forbiddenLoads(rel, code), rel).toEqual([]);
-      expect(code.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "").match(/\bprocess\.|\bfetch\(/g), rel).toBeNull();
+      // A comment is no use, and neither is a line that only gives a finding its text.
+      const used = code.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "").replace(/^[ \t]*detail: "(?:[^"\\\n]|\\.)*",$/gm, "");
+      expect(used.match(/\bprocess\.|\bfetch\(/g), rel).toBeNull();
     }
   });
 
