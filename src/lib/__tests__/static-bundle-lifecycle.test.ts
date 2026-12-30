@@ -198,6 +198,15 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     ]);
   });
 
+  it("a platform record of the version does not hold it for a workspace anchor", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      { ...anchorRow("active"), ownerLevel: "workspace", version: "0.0.9" },
+      platformNonAnchorRow("active"),
+    ]);
+    await runSeeder();
+    expect(sourceSwitchExtension.mock.calls.map((call) => [call[0], call[2].version])).toEqual([["iext_anchor", "0.1.0"]]);
+  });
+
   it("an adopted live platform row takes the image dependencies after its new provenance", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("active")]);
     await runSeeder();

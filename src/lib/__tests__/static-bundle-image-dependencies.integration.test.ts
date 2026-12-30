@@ -40,6 +40,8 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
   };
 });
 
+const actor = { actor: { source: "cli" as const }, reason: "built-in records integration test" };
+
 const suite = process.env.SUPABASE_DB_URL ? describe : describe.skip;
 
 const needs = (packageName: string, range = "*", requirement: "required" | "optional" = "required") => ({
@@ -95,6 +97,7 @@ suite("built-in install records at start", () => {
     over: Partial<{
       id: string;
       version: string;
+      sourceVersion: string;
       dependencies: ReturnType<typeof needs>[];
       status: "active" | "archived";
       organizationId: string;
@@ -102,28 +105,34 @@ suite("built-in install records at start", () => {
       fromRegistry: boolean;
     }> = {},
   ): Promise<string> {
-    const { _internalInsertInstalledExtension } = await import("@cinatra-ai/extensions/canonical-store");
+    const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
     const { staticBundleAnchorSource } = await import("@cinatra-ai/extensions/static-bundle-anchor");
     const version = over.version ?? "1.0.0";
+    const sourceVersion = over.sourceVersion ?? version;
     const id = over.id ?? `iext_${packageName.split("/")[1]}`;
-    await _internalInsertInstalledExtension({
+    await installExtensionManifest({
       id,
       packageName,
       kind: "skill",
       ownerLevel: over.organizationId ? "organization" : "platform",
       ownerId: over.organizationId ?? null,
       organizationId: over.organizationId ?? null,
-      status: over.status ?? "active",
       version,
       isDefault: over.isDefault ?? true,
       requiredInProd: false,
       manifestHash: null,
       dependencies: over.dependencies ?? before,
       source: over.fromRegistry
-        ? { type: "verdaccio", registryUrl: "http://localhost:4873", packageName, version, integrity: "sha512-x" }
-        : staticBundleAnchorSource(packageName, version),
-    });
+        ? { type: "verdaccio", registryUrl: "http://localhost:4873", packageName, version: sourceVersion, integrity: "sha512-x" }
+        : staticBundleAnchorSource(packageName, sourceVersion),
+    }, actor);
+    if (over.status === "archived") await archive(id);
     return id;
+  }
+
+  async function archive(id: string) {
+    const { transitionExtensionLifecycle } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+    await transitionExtensionLifecycle(id, "archive", actor);
   }
 
   /** The version, and the packages the edges name, as the row has them now. */
@@ -138,10 +147,6 @@ suite("built-in install records at start", () => {
     return (await readInstalledExtensionById(id))!.source as { type: string; version: string };
   }
 
-  async function archiveOn(session: Client, id: string) {
-    await session.query("UPDATE " + schema + ".installed_extension SET status = $2 WHERE id = $1", [id, "archived"]);
-  }
-
   async function start() {
     const { ensureStaticBundleLifecycleAnchors } = await import("@/lib/static-bundle-lifecycle");
     return ensureStaticBundleLifecycleAnchors();
@@ -150,8 +155,7 @@ suite("built-in install records at start", () => {
   const OLD = ["@edge-test/before"];
 
   it("moves a row version that is behind its own source", async () => {
-    const id = await installed("@edge-test/stale-version", { version: "2.0.0" });
-    await client.query(`UPDATE "${schema}".installed_extension SET version = '1.0.0' WHERE id = $1`, [id]);
+    const id = await installed("@edge-test/stale-version", { version: "1.0.0", sourceVersion: "2.0.0" });
     image.records.push(inImage("@edge-test/stale-version", before));
     await start();
     expect(await row(id)).toEqual(["2.0.0", OLD]);
@@ -248,11 +252,7 @@ suite("built-in install records at start", () => {
     await installed("@edge-test/present", { dependencies: [] });
     const id = await installed("@edge-test/leaving", { version: "2.0.0" });
     image.records.push(inImage("@edge-test/leaving", [needs("@edge-test/present")]));
-    image.afterRead = {
-      packageName: "@edge-test/leaving",
-      run: () =>
-        client.query(`UPDATE "${schema}".installed_extension SET status = 'archived' WHERE id = $1`, [id]),
-    };
+    image.afterRead = { packageName: "@edge-test/leaving", run: () => archive(id) };
     const result = await start();
     expect(result.refreshFailed).toEqual(["@edge-test/leaving"]);
     expect(await row(id)).toEqual(["2.0.0", OLD]);
@@ -311,7 +311,7 @@ suite("built-in install records at start", () => {
   it("writes no new source to a record archived after the start read it", async () => {
     const id = await installed("@edge-test/leaving-early");
     image.records.push(inImage("@edge-test/leaving-early", before));
-    image.afterRead = { packageName: "@edge-test/leaving-early", run: () => archiveOn(client, id) };
+    image.afterRead = { packageName: "@edge-test/leaving-early", run: () => archive(id) };
     const result = await start();
     expect(result.refreshFailed).toEqual(["@edge-test/leaving-early"]);
     expect((await sourceOf(id)).version).toBe("1.0.0");
@@ -321,25 +321,34 @@ suite("built-in install records at start", () => {
   it("writes no new source to a record archived while the update statement waits for it", async () => {
     const id = await installed("@edge-test/leaving-late");
     image.records.push(inImage("@edge-test/leaving-late", before));
-    // Another session archives the row and holds its lock: every read still sees it live,
-    // and the start's update waits on the lock until that session commits.
+    // Another session holds the row's lock. An archive queues on it first and the start's
+    // write behind the archive, while every read of the start still sees the row live.
     const other = await connect();
     await other.query("BEGIN");
-    await archiveOn(other, id);
+    await other.query("SELECT 1 FROM " + schema + ".installed_extension WHERE id = $1 FOR UPDATE", [id]);
+    const waiterOn = async (holder: number) => {
+      let waiter = 0;
+      await vi.waitFor(
+        async () => {
+          const waiting = await client.query(
+            "SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))",
+            [holder],
+          );
+          expect(waiting.rowCount).toBeGreaterThan(0);
+          waiter = waiting.rows[0].pid;
+        },
+        { timeout: 30_000, interval: 50 },
+      );
+      return waiter;
+    };
     const holder = (await other.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const archiving = archive(id);
+    const archiver = await waiterOn(holder);
     const run = start();
-    await vi.waitFor(
-      async () => {
-        const waiting = await client.query(
-          "SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))",
-          [holder],
-        );
-        expect(waiting.rowCount).toBeGreaterThan(0);
-      },
-      { timeout: 30_000, interval: 50 },
-    );
+    await waiterOn(archiver);
     await other.query("COMMIT");
     await other.end();
+    await archiving;
     expect((await run).refreshFailed).toEqual(["@edge-test/leaving-late"]);
     expect((await sourceOf(id)).version).toBe("1.0.0");
     expect(await row(id)).toEqual(["1.0.0", OLD]);

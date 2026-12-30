@@ -448,7 +448,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     rows: InstalledExtension[],
   ): void => {
     if (!rec.version || !written?.version || written.version === rec.version) return;
-    const holder = rows.find((r) => r.ownerLevel === "platform" && r.id !== written.id && r.version === rec.version);
+    const holder = rows.find((r) => r.ownerLevel === written.ownerLevel && r.id !== written.id && r.version === rec.version);
     console.error(
       `[static-bundle-lifecycle] the record ${written.id} of ${rec.packageName} keeps version ${written.version}: ` +
         `record ${holder?.id} already holds ${rec.version}`,
@@ -482,7 +482,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // The row's own version, which the dependency lookup reads, can be behind its source.
         // A version another platform record holds stays where it is, so it is no change to write.
         const rowVersionDrift = rec.version !== undefined && anchored.version !== rec.version &&
-          !rows.some((r) => r.ownerLevel === "platform" && r.id !== anchored.id && r.version === rec.version);
+          !rows.some((r) => r.ownerLevel === anchored.ownerLevel && r.id !== anchored.id && r.version === rec.version);
         const digestDrift = digest !== undefined && src.digest !== digest;
         if (!versionDrift && !rowVersionDrift && !digestDrift) {
           noteDependencies(rec, anchored);
