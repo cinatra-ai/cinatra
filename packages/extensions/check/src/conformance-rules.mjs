@@ -2470,7 +2470,7 @@ export function connectorSkillFindings(pkg, files) {
 // Not read: declaration files, `node_modules`, and tests (`*.test.*`,
 // `*.spec.*`, `__tests__/`, `tests/`, `test/`). Where all connectors
 // stand together, or the facts are given, every one of these files is parsed;
-// without them only a file that spells a service. One of them that does not parse is an error.
+// without them only a file that spells a service. One of them that does not parse is an error, also at an installation.
 // WHAT IT REFUSES, compared exactly:
 //   - a library as a key of `dependencies`, `optionalDependencies` or
 //     `peerDependencies`;
@@ -2498,7 +2498,7 @@ export function connectorSkillFindings(pkg, files) {
 // field of the manifest; a host with a blank in it, put together from parts, or
 // without its scheme in other letters or with more text beside it; an alias in the
 // dependencies; a loader handed over from another file, which is not followed;
-// a loader of `createRequire` under another name than `require`,
+// a loader held under another name than `require`,
 // and `import()` or
 // `require()` of a name that stands in a constant or is put together from parts;
 // a service id taken from a constant of the SDK (a value import of the SDK is
@@ -2592,13 +2592,13 @@ function ownNameReader(ts) {
     if ((ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) && scope.initializer && ts.isVariableDeclarationList(scope.initializer)) variables(scope.initializer);
     if (ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope)) scope.statements.forEach(statement);
     if (ts.isCaseBlock(scope)) for (const clause of scope.clauses) clause.statements.forEach(statement);
-    // A `var` of a block belongs to the whole function, or to the file.
-    if (ts.isSourceFile(scope) || ts.isFunctionLike(scope)) {
+    // A `var` of a block belongs to the whole function, to the namespace or to the file; a namespace keeps its own.
+    if (ts.isSourceFile(scope) || ts.isFunctionLike(scope) || ts.isModuleBlock(scope)) {
       const open = [scope];
       while (open.length > 0) {
         const node = open.pop();
         if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped) && !isDeclared(node.parent)) variables(node);
-        ts.forEachChild(node, (child) => void (ts.isFunctionLike(child) || open.push(child)));
+        ts.forEachChild(node, (child) => void (ts.isFunctionLike(child) || ts.isModuleDeclaration(child) || open.push(child)));
       }
     }
     return names;

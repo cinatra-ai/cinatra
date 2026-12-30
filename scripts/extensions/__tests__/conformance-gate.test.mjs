@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
+import { PINNED_MODEL_FACTS } from "../../../packages/extensions/check/src/model-provider-facts.mjs";
 import { parse } from "yaml";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -2340,16 +2341,17 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
 // and a connector never loads it.
 describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   const SCREEN = 'import React from "react";\nexport const V = () => <div />;\n';
-  const fixture = (kind) =>
+  const fixture = (kind, more = {}) =>
     writeFixture({
       "package.json": JSON.stringify({ name: `@example-org/made-up-${kind}`, version: "0.0.1", license: "Apache-2.0", files: ["src"], cinatra: { kind, apiVersion: "cinatra.ai/v1", dependencies: [] } }),
       "README.md": FIXTURE_README,
       "src/view.tsx": SCREEN,
+      ...more,
     });
-  const sparseRun = (kind, withParser) => {
+  const sparseRun = (kind, withParser, more) => {
     const sdkRoot = realpathSync(sdkRootFrom());
     if (withParser) installParser(sdkRoot);
-    const pkgDir = fixture(kind);
+    const pkgDir = fixture(kind, more);
     try {
       return runSparse(sdkRoot, pkgDir);
     } finally {
@@ -2372,6 +2374,14 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   it("a connector runs without the parser package", () => {
     const run = sparseRun("connector", false);
     expect(run.status, run.stderr).not.toBe(2);
+  });
+  it.each([
+    ["a library", `import Client from ${JSON.stringify(PINNED_MODEL_FACTS.libraries[0])};\nexport default Client;\n`],
+    ["a host", `export const BASE = ${JSON.stringify(`https://${PINNED_MODEL_FACTS.hosts[0]}/v1`)};\n`],
+  ])("a connector that writes %s of a pinned model provider fails closed with exit 2 without the parser package", (_what, code) => {
+    const run = sparseRun("connector", false, { "src/ask.ts": code });
+    expect(run.status, run.stderr).toBe(2);
+    expect(run.stderr).toMatch(/cannot load the TypeScript parser/);
   });
   it("both workflows install the parser next to the checker, at the version core's own install resolves", () => {
     const version = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;

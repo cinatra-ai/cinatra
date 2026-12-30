@@ -478,7 +478,7 @@ describe("the refusal", () => {
   const judged = (all) => rules.connectorModelFindings(asPackage(all).pkg, Object.keys(all), asPackage(all).readText, facts);
 
   it("names the file, the line and what to do instead", () => {
-    const all = connector(`// made up\n\n${SUMMARY}${REQUEST}`, { manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } });
+    const all = connector(`// made up\n\n${SUMMARY}${REQUEST}export * from "@spark/sdk";\nexport const again = () => fetch("https://api.spark.example");\n`, { manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } });
     const lineOf = (file, text) => all[file].split("\n").findIndex((line) => line.includes(text)) + 1;
     const found = judged(all);
     expect(found.map((f) => [f.file, f.item, Number(/^line (\d+): /.exec(f.detail)?.[1])])).toEqual([
@@ -508,6 +508,10 @@ describe("the check of one package alone reads the list that ships with it", () 
   it("refuses a library and a host of a pinned provider", () => {
     const code = `import Client from ${JSON.stringify(library)};\nexport const ask = () => [Client, fetch(${JSON.stringify(`https://${host}/v1`)})];\n`;
     expect(found(connector(code))).toEqual([["src/index.ts", `host ${host}`], ["src/index.ts", `library ${library}`]]);
+  });
+
+  it("is an error for a code file that does not parse, never a pass", () => {
+    expect(() => found(connector("export const ask = (;\n"))).toThrow("src/index.ts does not parse");
   });
 
   it("refuses nothing that no pinned provider names", () => {
@@ -590,6 +594,8 @@ describe("the name require", () => {
   it.each([
     ["a function of the file", 'function require(key) { return key; }\nexport const a = require("@spark/sdk");\n'],
     ["a constant of the file", 'const require = (key: string) => key;\nexport const a = require("@spark/sdk");\n'],
+    ["the object of module.require, as a parameter", 'export const read = (module) => module.require("@spark/sdk");\n'],
+    ["a var of a block inside the namespace of the call", 'export namespace Own { if (true) { var require = String; } export const a = require("@spark/sdk"); }\n'],
     ["a parameter", 'export const read = (require: (key: string) => string) => require("@spark/sdk");\n'],
     ["a name taken out of an object", 'export function read(settings) { const { require } = settings; return require("@spark/sdk"); }\n'],
     ["a var of the function, written after the call", 'export function read() { const a = require("@spark/sdk"); var require = String; return a; }\n'],
@@ -604,6 +610,8 @@ describe("the name require", () => {
   it.each([
     ["createRequire called directly", 'import { createRequire } from "node:module";\nexport const a = createRequire(import.meta.url)("@spark/sdk");\n'],
     ["createRequire of the module called directly", 'import * as module from "node:module";\nexport const a = module.createRequire(import.meta.url)("@spark/sdk");\n'],
+    ["module.require", 'export const a = module.require("@spark/sdk");\n'],
+    ["declared globally for the types only", 'declare global { var require: (name: string) => unknown; }\nexport const a = require("@spark/sdk");\n'],
     ["written with a type around it", 'export const a = (require as (name: string) => unknown)("@spark/sdk");\n'],
     ["made with createRequire", 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nexport const a = require("@spark/sdk");\n'],
     ["declared in another function only", 'export const read = (require) => require("x");\nexport const a = require("@spark/sdk");\n'],

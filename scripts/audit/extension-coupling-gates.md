@@ -561,11 +561,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      - a string that is as a whole a model host, but for a word without a dot and a host of digits and dots;
      - a string that is as a whole `llm-provider-adapter` or `llm-skill-delivery-adapter`.
 
-     What is gone when the code runs is not read (a comment, a type, a declaration), nor the plain quoted value of an attribute of a page element.
+     A code file that does not parse is an error, never a pass, also at an installation. What is gone when the code runs is not read (a comment, a type, a declaration), nor the plain quoted value of an attribute of a page element.
 
      **Limits**
      - A loader handed over from another file is not followed.
-     - A loader of `createRequire` held under another name than `require` is not read, nor `createRequire` imported under another name.
+     - A loader held under another name than `require` is not read, nor `createRequire` imported under another name.
      - A name or a host that stands in a constant or is put together from parts is not read where it is used, nor a host in a JSON file, an alias in the dependencies or a service id taken from a constant of the SDK.
      - A provider that core does not pin teaches nothing, and an installed package that declares itself a provider changes nothing.
      - The line quoted for a manifest entry is found in a manifest written one key a line.
