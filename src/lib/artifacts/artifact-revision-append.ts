@@ -74,6 +74,33 @@ const APPEND_BLOB_MAX_BYTES = 100 * 1024 * 1024;
  *  satisfying gate (item 0.30). */
 export const REVISION_GATE_SATISFACTION_TABLE = "artifact_revision_review_satisfaction";
 
+/**
+ * cinatra#7659 — the abort of an append whose artifact changed its owner or its
+ * project after the place check: the guard casts this text to integer, so Postgres
+ * raises an error that names it, as the in-flight fence of a publishing call does.
+ */
+const PLACE_CHANGED_SENTINEL = "cinatra_artifact_place_changed";
+
+/** The artifact's row locked, and its owner and project still the ones that were checked. */
+function sameOwnerAndProjectOps(schema: string, checked: {
+  artifactId: string; orgId: string; ownerLevel: unknown; ownerId: unknown; projectId: unknown;
+}) {
+  return [
+    {
+      text: `SELECT id FROM "${schema}"."objects" WHERE id = $1::text AND org_id = $2::text FOR UPDATE`,
+      values: [checked.artifactId, checked.orgId],
+    },
+    {
+      text: `SELECT (CASE WHEN EXISTS (
+  SELECT 1 FROM "${schema}"."objects" WHERE id = $1::text AND org_id = $2::text
+     AND owner_level IS NOT DISTINCT FROM $3::text AND owner_id IS NOT DISTINCT FROM $4::text
+     AND project_id IS NOT DISTINCT FROM $5::text
+) THEN '1' ELSE '${PLACE_CHANGED_SENTINEL}' END)::integer`,
+      values: [checked.artifactId, checked.orgId, checked.ownerLevel, checked.ownerId, checked.projectId],
+    },
+  ];
+}
+
 export type ArtifactRevisionAppendRefusal =
   | "artifact_not_found"
   | "unknown_base"
@@ -537,8 +564,20 @@ SELECT r.id AS resource_id, r.is_new AS is_new, r.metadata->>'storageKey' AS sto
       // write, held to commit, so a Publish's locked fence read never runs
       // while this revision is written but its event (below) is not. Empty when
       // no event is spliced or no run is named (see `producerRunLockOps`).
+      // cinatra#7659: then the artifact's own row, held to commit, for a run that
+      // stores a place: the artifact can move while the file is being stored.
       leadingOps: (representationRevisionId) =>
-        producerRunLockOps(schema, input.runId, producedEventOpFor(representationRevisionId)),
+        producerRunLockOps(schema, input.runId, producedEventOpFor(representationRevisionId)).concat(
+          place == null
+            ? []
+            : sameOwnerAndProjectOps(schema, {
+                artifactId: input.artifactId,
+                orgId: input.orgId,
+                ownerLevel: objectRow.owner_level,
+                ownerId: objectRow.owner_id,
+                projectId: objectRow.project_id,
+              }),
+        ),
       additionalOps: (representationRevisionId) => {
         const producedEventOp = producedEventOpFor(representationRevisionId);
         return [
@@ -626,6 +665,13 @@ ON CONFLICT (org_id, artifact_id, representation_revision_id) DO NOTHING`,
           `a publishing call of run ${input.runId} is in flight; append the ` +
           "revision again once it has ended",
       };
+    }
+    if (err instanceof Error && err.message.includes(PLACE_CHANGED_SENTINEL)) {
+      // The transaction rolled back whole. The append starts again, so the place
+      // check reads the artifact as it is now: it refuses, or this time writes.
+      await discardStaged();
+      await releaseClaim();
+      return appendArtifactRevision(input);
     }
     // The bytes are (probably) unreferenced now; the reachability-guarded delete
     // keeps anything a live row still points at.

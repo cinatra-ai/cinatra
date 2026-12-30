@@ -596,53 +596,117 @@ describe.skipIf(!HAS_REAL_DB)(
       expect(refused).toMatchObject({ ok: false, reason: "artifact_not_found" });
     });
 
+    type Place = Array<{ tier: string; id: string }> | string | null;
+    const placeOf = (...parts: Array<[tier: string, id: string]>): Place =>
+      [...parts, ["organization", ORG]].map(([tier, id]) => ({ tier: tier!, id: id! }));
+
+    /** An artifact of this owner and project, and a revision of it by a run that stores this place. */
+    async function seedForPlace(owner: readonly [string, string], projectId: string | null, place: Place) {
+      const seeded = await seedArtifact();
+      await sql(`UPDATE "${S()}"."objects" SET owner_level = $2, owner_id = $3, project_id = $4 WHERE id = $1`, [seeded.artifactId, ...owner, projectId]);
+      const runId = nextId("run");
+      await sql(
+        `INSERT INTO "${S()}"."agent_templates" (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
+         VALUES ($1, $2, 'place', 'n/a', '{}', '{}', 'none', $1)`,
+        [runId, ORG],
+      );
+      await sql(
+        `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, input_params, status, obo_ceiling)
+         VALUES ($1, $1, $2, '{}', 'running', $3)`,
+        [runId, ORG, place && JSON.stringify(place)],
+      );
+      const content = `${MARKDOWN_NOTE}\n\nA revision of ${runId}.\n`;
+      const append = () => appendMod.appendArtifactRevision({
+        orgId: ORG,
+        runId,
+        nodeId: "AppendNodePlace",
+        artifactId: seeded.artifactId,
+        baseRepresentationRevisionId: seeded.revisionId,
+        content,
+        mime: "text/markdown",
+        createdBy: "user-3030",
+        extension: NOTE_EXT,
+      });
+      return { ...seeded, runId, content, append };
+    }
+
     it("revises for a run only an artifact of the place the run stores (cinatra#7659)", async () => {
-      const team = (id: string) => [{ tier: "team", id }, { tier: "organization", id: ORG }];
+      const teamA = placeOf(["team", "team-a"]);
+      const projectA = placeOf(["project", "project-a"]);
+      const both = placeOf(["team", "team-a"], ["project", "project-a"]);
       const answers: Record<string, string> = {};
-      for (const [name, owner, place] of [
-        ["its own team", ["team", "team-a"], team("team-a")],
-        ["another team", ["team", "team-b"], team("team-a")],
-        ["the organization, for a run of a team", ["organization", ORG], team("team-a")],
-        ["a team, for a run of the organization", ["team", "team-b"], [{ tier: "organization", id: ORG }]],
-        ["another team, for a run without a stored place", ["team", "team-b"], null],
-        ["its own team, for a run whose stored place cannot be read", ["team", "team-a"], "damaged"],
-      ] as const) {
-        const seeded = await seedArtifact();
-        await sql(`UPDATE "${S()}"."objects" SET owner_level = $2, owner_id = $3 WHERE id = $1`, [seeded.artifactId, ...owner]);
-        const runId = nextId("run");
-        await sql(
-          `INSERT INTO "${S()}"."agent_templates" (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
-           VALUES ($1, $2, 'place', 'n/a', '{}', '{}', 'none', $1)`,
-          [runId, ORG],
-        );
-        await sql(
-          `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, input_params, status, obo_ceiling)
-           VALUES ($1, $1, $2, '{}', 'running', $3)`,
-          [runId, ORG, place && JSON.stringify(place)],
-        );
-        const result = await appendMod.appendArtifactRevision({
-          orgId: ORG,
-          runId,
-          nodeId: "AppendNodePlace",
-          artifactId: seeded.artifactId,
-          baseRepresentationRevisionId: seeded.revisionId,
-          content: `${MARKDOWN_NOTE}\n\n${name}\n`,
-          mime: "text/markdown",
-          createdBy: "user-3030",
-          extension: NOTE_EXT,
-        });
+      const cases: Array<[name: string, owner: [string, string], projectId: string | null, place: Place]> = [
+        ["its own team", ["team", "team-a"], null, teamA],
+        ["another team", ["team", "team-b"], null, teamA],
+        ["the organization, for a run of a team", ["organization", ORG], null, teamA],
+        ["its own project", ["organization", ORG], "project-a", projectA],
+        ["another project", ["organization", ORG], "project-b", projectA],
+        ["no project, for a run of a project", ["organization", ORG], null, projectA],
+        ["its own team and project", ["team", "team-a"], "project-a", both],
+        ["its own team in another project", ["team", "team-a"], "project-b", both],
+        ["another team in its own project", ["team", "team-b"], "project-a", both],
+        ["a team, for a run of the organization", ["team", "team-b"], null, placeOf()],
+        ["another team, for a run without a stored place", ["team", "team-b"], null, null],
+        ["its own team, for a run whose stored place cannot be read", ["team", "team-a"], null, "damaged"],
+      ];
+      for (const [name, owner, projectId, place] of cases) {
+        const seeded = await seedForPlace(owner, projectId, place);
+        const result = await seeded.append();
         answers[name] = result.ok ? `revision ${result.revision}` : result.reason;
-        // A refused revision leaves the text as it was.
-        expect((await artifactText(seeded.artifactId)).includes(name)).toBe(result.ok);
+        // A refused revision leaves the whole text as it was.
+        expect(await artifactText(seeded.artifactId)).toBe(result.ok ? seeded.content : MARKDOWN_NOTE);
       }
       expect(answers).toEqual({
         "its own team": "revision 2",
         "another team": "artifact_not_found",
         "the organization, for a run of a team": "artifact_not_found",
+        "its own project": "revision 2",
+        "another project": "artifact_not_found",
+        "no project, for a run of a project": "artifact_not_found",
+        "its own team and project": "revision 2",
+        "its own team in another project": "artifact_not_found",
+        "another team in its own project": "artifact_not_found",
         "a team, for a run of the organization": "revision 2",
         "another team, for a run without a stored place": "revision 2",
         "its own team, for a run whose stored place cannot be read": "artifact_not_found",
       });
+    });
+
+    it.each([
+      ["out of the place of the run: nothing of the revision stays", placeOf(["project", "project-a"]), "artifact_not_found"],
+      ["within the place of the run: the revision is written once", placeOf(), "revision 2"],
+    ])("an artifact that moves to another project while its revision is written, %s (cinatra#7659)", async (_name, place, answer) => {
+      const seeded = await seedForPlace(["organization", ORG], "project-a", place);
+      const count = async (table: string, where = "true", values: unknown[] = []) =>
+        Number((await sql(`SELECT count(*) AS n FROM "${S()}"."${table}" WHERE ${where}`, values)).rows[0]!.n);
+      const blobs = await count("artifact_blobs");
+      const mover = new Client({ connectionString: DB_URL });
+      await mover.connect();
+      try {
+        // The move is written and not yet committed: the append still reads the old
+        // project, stores the file, and then waits for the row of the artifact.
+        await mover.query("BEGIN");
+        await mover.query(`UPDATE "${S()}"."objects" SET project_id = 'project-b' WHERE id = $1`, [seeded.artifactId]);
+        const moverPid = (await mover.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+        const pending = seeded.append();
+        await vi.waitFor(async () => {
+          const waiting = await sql("SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [moverPid]);
+          expect(waiting.rows).toHaveLength(1);
+        }, { timeout: 20_000, interval: 50 });
+        expect(await count("artifact_blobs")).toBe(blobs + 1);
+        await mover.query("COMMIT");
+        const result = await pending;
+        expect(result.ok ? `revision ${result.revision}` : result.reason).toBe(answer);
+        const written = result.ok ? 1 : 0;
+        expect(await artifactText(seeded.artifactId)).toBe(result.ok ? seeded.content : MARKDOWN_NOTE);
+        expect(repMod.listRepresentations(ORG, seeded.artifactId)).toHaveLength(1 + written);
+        expect(await count("artifact_blobs")).toBe(blobs + written);
+        expect(await count("artifact_materializations", "run_id = $1", [seeded.runId])).toBe(written);
+        expect(await count("artifact_produced_outbox", "artifact_id = $1 AND emitter = 'artifact_revision_append'", [seeded.artifactId])).toBe(written);
+      } finally {
+        await mover.query("ROLLBACK").catch(() => {});
+        await mover.end();
+      }
     });
 
     it("records the run's declared gate as the review of the revision it appended", async () => {
