@@ -38,6 +38,10 @@ vi.mock("../graphiti-client", () => ({
   })),
   addEpisode: vi.fn(),
   deleteEpisode: vi.fn(),
+  // The graph chose the ids of its entries.
+  getEpisodes: vi.fn(async ({ group_ids }: { group_ids: string[] }) => ({
+    episodes: group_ids.map((lane) => ({ uuid: `graph-id-in-${lane}`, name: "Any name [oid:obj-1]", content: "{}", group_id: lane })),
+  })),
   identityHashToUuid: (h: string) => h,
 }));
 
@@ -81,7 +85,7 @@ describe("processProjectionOutbox — claim pattern", () => {
     // No rows claimed → 0 processed, 0 failed.
     runPg.mockReturnValue([{ rows: [] }]);
     const result = await processProjectionOutbox({ batchSize: 5, maxAttempts: 3 });
-    expect(result).toEqual({ processed: 0, failed: 0 });
+    expect(result).toEqual({ processed: 0, failed: 0, waiting: 0 });
   });
 });
 
@@ -450,7 +454,7 @@ describe("equal-version dedup", () => {
     runPg.mockReturnValue([{ rows: [] }]);
 
     const result = await processProjectionOutbox({ batchSize: 5, maxAttempts: 3 });
-    expect(result).toEqual({ processed: 1, failed: 0 });
+    expect(result).toEqual({ processed: 1, failed: 0, waiting: 0 });
     expect(addEp).not.toHaveBeenCalled();
     const doneCall = runPg.mock.calls.find((c) => {
       const t = c[0]?.queries?.[0]?.text ?? "";
@@ -478,7 +482,7 @@ describe("equal-version dedup", () => {
 // ---------------------------------------------------------------------------
 
 describe("delete operation", () => {
-  it("Test 5: delete calls deleteEpisode with current graphiti_episode_uuid", async () => {
+  it("Test 5: delete calls deleteEpisode with the id that the graph gave the entry", async () => {
     runPg.mockReturnValue([{
       rows: [{
         id: "obj-1",
@@ -489,11 +493,13 @@ describe("delete operation", () => {
         run_id: null,
         agent_id: null,
         graphiti_episode_uuid: "ep-old",
+        deleted_at: "2026-01-02T00:00:00Z",
+        projected_group_id: null,
       }],
     }]);
     delEp.mockResolvedValue(undefined);
     await deleteCurrentEpisodeFromGraphiti({ objectId: "obj-1", orgId: "org-1" });
-    expect(delEp).toHaveBeenCalledWith({ uuid: "ep-old" });
+    expect(delEp.mock.calls).toEqual([[{ uuid: "graph-id-in-cinatra-org-org-1" }]]);
   });
 });
 

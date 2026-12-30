@@ -113,6 +113,16 @@ describe("register-objects-provider (host objects DI binder)", () => {
     expect(episodeUuid).toBe("uuid:obj-2:cinatra-default");
   });
 
+  it("ends the name of an entry with the tag of its row, once", async () => {
+    const send = async (name: string) => {
+      await provider.addGraphitiEpisodeForObject({ objectId: "obj-1", orgId: "org-1", name, episodeBody: "[1]", sourceDescription: "s" });
+      return (addEpisodeMock.mock.lastCall![0] as { name: string }).name;
+    };
+    expect(await send("Alice")).toBe("Alice [oid:obj-1]");
+    expect(await send("Alice [oid:obj-1]")).toBe("Alice [oid:obj-1]");
+    expect(await send("Alice [oid:obj-1] and Bob")).toBe("Alice [oid:obj-1] and Bob [oid:obj-1]");
+  });
+
   it("registerObjectType / registerSyncAdapter delegate to the host registries", () => {
     const def = { type: "x", category: "profile" } as never;
     provider.registerObjectType(def);

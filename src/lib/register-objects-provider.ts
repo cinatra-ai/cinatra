@@ -10,7 +10,8 @@ import "server-only";
 // slot at boot.
 //
 // This file imports ONLY the SDK setter + `@cinatra-ai/objects` LEAF subpaths
-// (`/registry`, `/sync-adapters/registry`, `/graphiti-client`, `/mcp-handlers`) —
+// (`/registry`, `/sync-adapters/registry`, `/graphiti-client`,
+// `/graphiti-projection-policy`, `/mcp-handlers`) —
 // `@cinatra-ai/objects` is a host `packages/` package (NOT an extension), so this
 // adds NO core→extension edge (host→host binding, the preferred IoC mechanism).
 // Subpaths (not the barrel) per packages/objects/AGENTS.md: the barrel re-exports
@@ -30,6 +31,7 @@ import {
   addEpisode,
   identityHashToUuid,
 } from "@cinatra-ai/objects/graphiti-client";
+import { entryTag } from "@cinatra-ai/objects/graphiti-projection-policy";
 import { createObjectsPrimitiveHandlers } from "@cinatra-ai/objects/mcp-handlers";
 
 /**
@@ -62,8 +64,9 @@ setObjectsProvider({
     // a `uuid` param (Graphiti 0.28.2 mis-interprets `uuid` on add_memory as
     // "re-process existing node").
     const episodeUuid = identityHashToUuid(input.objectId, groupId);
+    const tag = entryTag(input.objectId);
     await addEpisode({
-      name: input.name,
+      name: input.name.endsWith(tag) ? input.name : `${input.name}${tag}`,
       episode_body: input.episodeBody,
       source: "json",
       source_description: input.sourceDescription,

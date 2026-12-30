@@ -1,7 +1,7 @@
 import "server-only";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
-import { addEpisode, addTriplet, deleteEpisode, identityHashToUuid } from "./graphiti-client";
+import { addEpisode, addTriplet, deleteEpisode, getEpisodes, identityHashToUuid } from "./graphiti-client";
 import { objectSyncAdapterRegistry } from "./sync-adapters/registry";
 import type { ObjectSyncAdapter, StoredObject } from "./sync-adapters/adapter";
 import { claimedTypeRegisteringPackage } from "./claims";
@@ -14,6 +14,7 @@ import { GENERIC_ARTIFACT_OBJECT_TYPE } from "./effective-identity";
 import {
   deriveProjectionGroupId,
   deriveScopeLane,
+  entryTag,
   readProjectionEpochs,
 } from "./graphiti-projection-policy";
 // Claimed-row projection (#1427 AC-3) now resolves the disposition through the
@@ -87,6 +88,9 @@ type CanonicalRow = {
   // scope — so a scope change can locate and delete the prior-lane episode
   // (identityHashToUuid is lane-scoped, so a lane change also moves the UUID).
   projected_group_id: string | null;
+  deleted_at: string | null;
+  /** The graph can still write an entry of the deleted row. */
+  recently_deleted: boolean | null;
 };
 
 // ---------------------------------------------------------------------------
@@ -413,15 +417,27 @@ function resolveClaimedRowProjection(row: CanonicalRow): ClaimedRowProjection | 
   };
 }
 
-function readCanonicalRow(objectId: string, orgId: string | null): CanonicalRow | null {
+/**
+ * How long after a delete an entry of the row can still come into the graph: a
+ * projection that had read the row before hands over within five minutes, and the
+ * graph writes from its queue within ten.
+ */
+const ENTRY_WAIT = "15 minutes";
+
+function readCanonicalRow(
+  objectId: string,
+  orgId: string | null,
+  options?: { deletedToo: boolean },
+): CanonicalRow | null {
   const schema = postgresSchema.replaceAll('"', '""');
   const [result] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT id, type, data, org_id, version, run_id, agent_id, graphiti_episode_uuid, graphiti_projected_version, source, created_at, owner_level, owner_id, visibility, project_id, projected_group_id
+        text: `SELECT id, type, data, org_id, version, run_id, agent_id, graphiti_episode_uuid, graphiti_projected_version, source, created_at, owner_level, owner_id, visibility, project_id, projected_group_id, deleted_at,
+                    deleted_at > now() - interval '${ENTRY_WAIT}' AS recently_deleted
              FROM "${schema}"."objects"
-             WHERE id = $1 AND (org_id = $2 OR $2 IS NULL) AND deleted_at IS NULL
+             WHERE id = $1 AND (org_id = $2 OR $2 IS NULL)${options?.deletedToo ? "" : " AND deleted_at IS NULL"}
              LIMIT 1`,
         values: [objectId, orgId],
       },
@@ -647,7 +663,8 @@ async function retractPriorLaneEpisode(row: CanonicalRow, reason: string): Promi
   );
 }
 
-function markDeleted(objectId: string): void {
+/** Changes nothing when the row was restored or changed since it was read. */
+function markDeleted(row: CanonicalRow): void {
   const schema = postgresSchema.replaceAll('"', '""');
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
@@ -655,10 +672,13 @@ function markDeleted(objectId: string): void {
       {
         text: `UPDATE "${schema}"."objects"
              SET graphiti_sync_status = 'deleted',
+                 graphiti_episode_uuid = NULL,
+                 graphiti_anchor_node_uuid = NULL,
+                 projected_group_id = NULL,
                  graphiti_projected_at = now(),
                  graphiti_projection_error = NULL
-             WHERE id = $1`,
-        values: [objectId],
+             WHERE id = $1 AND version = $2 AND deleted_at IS NOT NULL`,
+        values: [row.id, row.version],
       },
     ],
   });
@@ -957,7 +977,7 @@ export async function projectObjectToGraphiti(input: {
   );
 
   await addEpisode({
-    name: `${entityName} [oid:${row.id}]`,
+    name: `${entityName}${entryTag(row.id)}`,
     episode_body: episodeBody,
     source: "json",
     source_description: `objects projection (run ${row.run_id ?? "n/a"})`,
@@ -1000,27 +1020,57 @@ export async function projectObjectToGraphiti(input: {
 // loop, but executors MUST verify the resolved value is awaited (not the
 // promise) so the skipped flag is observable.
 
+/** The graph can still write an entry of the row. The job waits and has not failed. */
+class RemovalNotOverError extends Error {}
+
+/** The largest number of entries that is asked for. */
+const ENTRY_LIMIT = 100_000;
+
+/** Every lane that an entry of a row can be in, unless the row left that lane before. */
+function lanesOf(row: CanonicalRow, orgId: string | null): string[] {
+  const scope = deriveScopeLane(orgId, {
+    ownerLevel: row.owner_level,
+    ownerId: row.owner_id,
+    visibility: row.visibility,
+    projectId: row.project_id,
+  });
+  const lanes = [deriveProjectionGroupId(orgId), scope.kind === "lane" ? scope.groupId : null, row.projected_group_id];
+  return [...new Set(lanes.filter((lane) => lane !== null))];
+}
+
 /**
- * Delete the current episode pointer (does NOT hard-delete extracted entities).
+ * Remove every entry of a deleted row from the graph, then mark the row as deleted
+ * there. Extracted entities stay.
+ *
+ * The graph gives an entry its id when it writes it, later than it takes it over, and
+ * names it to nobody. So the entries of the row's lanes are listed, and the row is
+ * recognised by the tag at the end of their names. The job is done with the first
+ * removal that begins after the time in which an entry can still come.
  */
 export async function deleteCurrentEpisodeFromGraphiti(input: {
   objectId: string;
   orgId: string | null;
 }): Promise<void> {
-  const row = readCanonicalRow(input.objectId, input.orgId);
-  if (!row) return; // already gone
-  if (row.graphiti_episode_uuid) {
-    try {
-      await deleteEpisode({ uuid: row.graphiti_episode_uuid });
-    } catch (err) {
-      console.warn(
-        `[graphiti-projector] deleteEpisode failed for ${input.objectId}:`,
-        err,
-      );
-      // Continue — we still mark deleted in PG; the cleanup CLI handles orphans.
-    }
+  const read = () => readCanonicalRow(input.objectId, input.orgId, { deletedToo: true });
+  const row = read();
+  if (!row?.deleted_at) return; // Purged, or restored: its projections own the entries.
+  const { episodes } = await getEpisodes({
+    group_ids: lanesOf(row, input.orgId ?? row.org_id),
+    max_episodes: ENTRY_LIMIT,
+  });
+  // The row can be restored and projected again at any time. While it still stands as it
+  // was read, every listed entry is older than that. An entry written later has another id.
+  if (read()?.version !== row.version) {
+    throw new RemovalNotOverError("the row was changed during the removal");
   }
-  markDeleted(row.id);
+  for (const episode of episodes) {
+    if (episode.name.endsWith(entryTag(row.id))) await deleteEpisode({ uuid: episode.uuid });
+  }
+  if (episodes.length >= ENTRY_LIMIT) {
+    throw new Error(`the lanes of the row hold ${ENTRY_LIMIT} entries or more; not all of them were read`);
+  }
+  if (row.recently_deleted) throw new RemovalNotOverError("the graph can still write an entry of the row");
+  markDeleted(row);
 }
 
 /**
@@ -1030,7 +1080,7 @@ export async function deleteCurrentEpisodeFromGraphiti(input: {
 export async function processProjectionOutbox(options?: {
   batchSize?: number;
   maxAttempts?: number;
-}): Promise<{ processed: number; failed: number }> {
+}): Promise<{ processed: number; failed: number; waiting: number }> {
   const batchSize = options?.batchSize ?? 20;
   const maxAttempts = options?.maxAttempts ?? 5;
   const schema = postgresSchema.replaceAll('"', '""');
@@ -1074,6 +1124,7 @@ export async function processProjectionOutbox(options?: {
   const rows = (claimResult?.rows ?? []) as OutboxRow[];
   let processed = 0;
   let failed = 0;
+  let waiting = 0;
 
   // Stale-epoch fencing (#1427 AC-4): epoch-STAMPED items (rebuild-replay
   // enqueues) are discarded when the group's projection-policy epoch has
@@ -1137,19 +1188,25 @@ export async function processProjectionOutbox(options?: {
       });
       processed += 1;
     } catch (err) {
-      failed += 1;
+      // Waiting uses up no attempt, and the job goes behind the others.
+      const isWaiting = err instanceof RemovalNotOverError;
       const message = err instanceof Error ? err.message : String(err);
       runPostgresQueriesSync({
         connectionString: getPostgresConnectionString(),
         queries: [
           {
             text: `UPDATE "${schema}"."graphiti_projection_outbox"
-                 SET status = 'failed', last_error = $1
+                 SET ${isWaiting ? "status = 'pending', attempts = attempts - 1, created_at = now()" : "status = 'failed'"}, last_error = $1
                  WHERE id = $2`,
             values: [message.slice(0, 1000), row.id],
           },
         ],
       });
+      if (isWaiting) {
+        waiting += 1;
+        continue;
+      }
+      failed += 1;
       // Also mark canonical row as failed for observability
       runPostgresQueriesSync({
         connectionString: getPostgresConnectionString(),
@@ -1158,15 +1215,15 @@ export async function processProjectionOutbox(options?: {
             text: `UPDATE "${schema}"."objects"
                  SET graphiti_sync_status = 'failed',
                      graphiti_projection_error = $1
-                 WHERE id = $2`,
-            values: [message.slice(0, 1000), row.object_id],
+                 WHERE id = $2 AND version = $3`,
+            values: [message.slice(0, 1000), row.object_id, row.object_version],
           },
         ],
       });
     }
   }
 
-  return { processed, failed };
+  return { processed, failed, waiting };
 }
 
 

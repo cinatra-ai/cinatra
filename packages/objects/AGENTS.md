@@ -43,7 +43,7 @@ Graphiti assigns its own UUIDs — we cannot supply them for new episodes. Our s
 
 **`objects_update`** merges and persists to Postgres, then enqueues a Graphiti projection via the outbox. The projector **appends a new episode** rather than deleting the old one — preserving Graphiti's temporal trail. Never delete-then-recreate on update.
 
-**`objects_delete`** soft-deletes (`deleted_at`) in Postgres and enqueues a `'delete'` outbox row. The projector calls `deleteEpisode` asynchronously to remove the current episode pointer. Historical extracted facts remain in the graph.
+**`objects_delete`** soft-deletes (`deleted_at`) in Postgres and enqueues a `'delete'` outbox row. The projector then lists the episodes of the row's lanes, recognises those of the row by the tag at the end of their names (`entryTag`, which the host writes for an adapter's episode too), and calls `deleteEpisode` with the UUID that the graph gave. The graph writes an episode later than it takes it over, so the job repeats the removal and is done with the first one that begins 15 minutes after the delete. A removal that fails is tried again.
 
 ## Atomic outbox CTE pattern
 

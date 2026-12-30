@@ -25,6 +25,11 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
 export const REBUILD_JOURNAL_PHASES = ["clearing", "replaying", "verifying", "done"] as const;
 export type RebuildJournalPhase = (typeof REBUILD_JOURNAL_PHASES)[number];
 
+/** What the name of every entry of a row ends with, also of one that an adapter composed. */
+export function entryTag(objectId: string): string {
+  return ` [oid:${objectId}]`;
+}
+
 /** Org-group derivation — the projector's group naming, shared. */
 export function deriveProjectionGroupId(orgId: string | null): string {
   return orgId ? `cinatra-org-${orgId}` : "cinatra-default";
