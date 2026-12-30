@@ -183,7 +183,7 @@ it.each(
   toolFailures.flatMap((failure) => ["get_episodes", "delete_episode"].map((tool) => ({ ...failure, tool }))),
 )("keeps $kind reply text of $tool out of a failed delete", async ({ answer, expected, tool }) => {
   const listed = { episodes: [{
-    uuid: "graph-id", name: "Any name [oid:obj-1]", group_id: "lane", content: "{}",
+    uuid: "graph-id", name: "Any name", source_description: '[row "obj-1"] any', group_id: "lane", content: "{}",
   }] };
   const peer = await serve((id) =>
     peer.tools.at(-1) === tool

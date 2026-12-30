@@ -40,7 +40,7 @@ vi.mock("../graphiti-client", () => ({
   deleteEpisode: vi.fn(),
   // The graph chose the ids of its entries.
   getEpisodes: vi.fn(async ({ group_ids }: { group_ids: string[] }) => ({
-    episodes: group_ids.map((lane) => ({ uuid: `graph-id-in-${lane}`, name: "Any name [oid:obj-1]", content: "{}", group_id: lane })),
+    episodes: group_ids.map((lane) => ({ uuid: `graph-id-in-${lane}`, name: "Any name", source_description: '[row "obj-1"] any', content: "{}", group_id: lane })),
   })),
   identityHashToUuid: (h: string) => h,
 }));

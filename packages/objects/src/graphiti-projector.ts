@@ -14,7 +14,8 @@ import { GENERIC_ARTIFACT_OBJECT_TYPE } from "./effective-identity";
 import {
   deriveProjectionGroupId,
   deriveScopeLane,
-  entryTag,
+  entryMark,
+  hasEntryMark,
   readProjectionEpochs,
 } from "./graphiti-projection-policy";
 // Claimed-row projection (#1427 AC-3) now resolves the disposition through the
@@ -418,9 +419,9 @@ function resolveClaimedRowProjection(row: CanonicalRow): ClaimedRowProjection | 
 }
 
 /**
- * How long after a delete an entry of the row can still come into the graph: a
- * projection that had read the row before hands over within five minutes, and the
- * graph writes from its queue within ten.
+ * How long after a delete an entry of the row is expected at the latest: five minutes
+ * for a projection that had read the row before, ten for the queue of the graph. The
+ * graph states no limit for its queue, so the ten minutes are an assumption.
  */
 const ENTRY_WAIT = "15 minutes";
 
@@ -801,8 +802,8 @@ export async function projectObjectToGraphiti(input: {
       );
     }
     // externalId is the deterministic episode UUID the adapter generated +
-    // recorded with Graphiti. Use it for the projector's bookkeeping so
-    // future delete attempts hit the right episode.
+    // recorded with Graphiti. Use it for the projector's bookkeeping. The graph
+    // does not know it: the object-delete path finds the entry by its mark.
     const adapterEpisodeUuid = result.externalId ?? "";
     markProjected({
       objectId: row.id,
@@ -868,10 +869,9 @@ export async function projectObjectToGraphiti(input: {
   // can never disclose content under a scope the actor no longer has. The
   // episode purge here is therefore relevance HYGIENE, and it is best-effort:
   // Graphiti gives no episode-uuid control (see graphiti-rebuild.ts — the
-  // authoritative purge is a group rebuild, not per-episode delete), exactly
-  // like `deleteCurrentEpisodeFromGraphiti`. A delete failure must NOT block
-  // re-projection (that would strand the row out of its new lane), so it is
-  // swallowed + warned, mirroring the object-delete path.
+  // authoritative purge is a group rebuild, not per-episode delete). A delete
+  // failure must NOT block re-projection (that would strand the row out of its
+  // new lane), so it is swallowed + warned, unlike the object-delete path.
   const priorLane = row.projected_group_id;
   let groupId: string;
   if (isLaneEligible) {
@@ -919,7 +919,7 @@ export async function projectObjectToGraphiti(input: {
   }
   // EPISODE-UUID-EMPTY: knowledge-graph-mcp 1.0.x add_memory returns only a
   // message string — no uuid in any known response path. We compute a stable
-  // deterministic UUID locally for Postgres bookkeeping and delete attempts.
+  // deterministic UUID locally for Postgres bookkeeping and the lane purges.
   // NOTE: do NOT pass uuid to addEpisode. Graphiti 0.28.2 queue_service
   // interprets the uuid param as "re-process an existing node" — it issues
   // MATCH (uuid) which fails with "node not found" when the episode is new,
@@ -977,10 +977,10 @@ export async function projectObjectToGraphiti(input: {
   );
 
   await addEpisode({
-    name: `${entityName}${entryTag(row.id)}`,
+    name: `${entityName} [oid:${row.id}]`,
     episode_body: episodeBody,
     source: "json",
-    source_description: `objects projection (run ${row.run_id ?? "n/a"})`,
+    source_description: `${entryMark(row.id)}objects projection (run ${row.run_id ?? "n/a"})`,
     group_id: groupId,
     // uuid intentionally omitted — see EPISODE-UUID-EMPTY note above
   });
@@ -1040,11 +1040,13 @@ function lanesOf(row: CanonicalRow, orgId: string | null): string[] {
 
 /**
  * Remove every entry of a deleted row from the graph, then mark the row as deleted
- * there. Extracted entities stay.
+ * there. With an entry the graph removes the entities that only this entry mentions and
+ * the facts that it brought in first. A live row whose anchor was one of these entities
+ * gets a new one at its next projection.
  *
  * The graph gives an entry its id when it writes it, later than it takes it over, and
  * names it to nobody. So the entries of the row's lanes are listed, and the row is
- * recognised by the tag at the end of their names. The job is done with the first
+ * recognised by the mark that the host gave them. The job is done with the first
  * removal that begins after the time in which an entry can still come.
  */
 export async function deleteCurrentEpisodeFromGraphiti(input: {
@@ -1064,10 +1066,13 @@ export async function deleteCurrentEpisodeFromGraphiti(input: {
     throw new RemovalNotOverError("the row was changed during the removal");
   }
   for (const episode of episodes) {
-    if (episode.name.endsWith(entryTag(row.id))) await deleteEpisode({ uuid: episode.uuid });
+    if (episode.source_description?.startsWith(entryMark(row.id))) await deleteEpisode({ uuid: episode.uuid });
   }
   if (episodes.length >= ENTRY_LIMIT) {
     throw new Error(`the lanes of the row hold ${ENTRY_LIMIT} entries or more; not all of them were read`);
+  }
+  if (!episodes.every((episode) => hasEntryMark(episode.source_description))) {
+    throw new Error("a lane of the row holds an entry without the mark of its row; it can be one of this row");
   }
   if (row.recently_deleted) throw new RemovalNotOverError("the graph can still write an entry of the row");
   markDeleted(row);

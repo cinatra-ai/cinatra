@@ -25,9 +25,19 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
 export const REBUILD_JOURNAL_PHASES = ["clearing", "replaying", "verifying", "done"] as const;
 export type RebuildJournalPhase = (typeof REBUILD_JOURNAL_PHASES)[number];
 
-/** What the name of every entry of a row ends with, also of one that an adapter composed. */
-export function entryTag(objectId: string): string {
-  return ` [oid:${objectId}]`;
+const ENTRY_MARK = "[row ";
+
+/**
+ * What the source description of every entry begins with. The host writes it in front of
+ * any text of a row or a provider, so none of them can name another row. The id is
+ * quoted: no mark is the beginning of another.
+ */
+export function entryMark(objectId: string): string {
+  return `${ENTRY_MARK}${JSON.stringify(objectId)}] `;
+}
+
+export function hasEntryMark(sourceDescription: string | undefined): boolean {
+  return sourceDescription?.startsWith(`${ENTRY_MARK}"`) ?? false;
 }
 
 /** Org-group derivation — the projector's group naming, shared. */

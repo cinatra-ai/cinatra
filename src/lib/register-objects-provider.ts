@@ -31,7 +31,7 @@ import {
   addEpisode,
   identityHashToUuid,
 } from "@cinatra-ai/objects/graphiti-client";
-import { entryTag } from "@cinatra-ai/objects/graphiti-projection-policy";
+import { entryMark } from "@cinatra-ai/objects/graphiti-projection-policy";
 import { createObjectsPrimitiveHandlers } from "@cinatra-ai/objects/mcp-handlers";
 
 /**
@@ -64,12 +64,11 @@ setObjectsProvider({
     // a `uuid` param (Graphiti 0.28.2 mis-interprets `uuid` on add_memory as
     // "re-process existing node").
     const episodeUuid = identityHashToUuid(input.objectId, groupId);
-    const tag = entryTag(input.objectId);
     await addEpisode({
-      name: input.name.endsWith(tag) ? input.name : `${input.name}${tag}`,
+      name: input.name,
       episode_body: input.episodeBody,
       source: "json",
-      source_description: input.sourceDescription,
+      source_description: `${entryMark(input.objectId)}${input.sourceDescription}`,
       group_id: groupId,
       ...(input.referenceTime ? { reference_time: input.referenceTime } : {}),
     });

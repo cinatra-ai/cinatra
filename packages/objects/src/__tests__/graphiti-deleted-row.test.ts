@@ -4,7 +4,7 @@
 // an id of its own then, and refuses an id it does not know, as the server does.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type Entry = { uuid: string; name: string; content: string; group_id: string };
+type Entry = { uuid: string; name: string; source_description?: string; content: string; group_id: string };
 type Job = { id: string; object_id: string; object_version: number; org_id: string; operation: "upsert" | "delete"; status: string; attempts: number; order: number; projection_epoch: number | null };
 
 const world = vi.hoisted(() => ({
@@ -37,11 +37,11 @@ vi.mock("../graphiti-client", () => {
   return {
     identityHashToUuid: (id: string, lane: string) => `${id}@${lane}`,
     addTriplet: async () => ({ nodes: [] }),
-    addEpisode: async (input: { name: string; episode_body: string; group_id: string }) => {
+    addEpisode: async (input: { name: string; source_description?: string; episode_body: string; group_id: string }) => {
       reach();
       const { answers } = world;
       await pause("add");
-      world.queued.push({ uuid: `graph-${++world.given}`, name: input.name, content: input.episode_body, group_id: input.group_id });
+      world.queued.push({ uuid: `graph-${++world.given}`, name: input.name, source_description: input.source_description, content: input.episode_body, group_id: input.group_id });
       if (!answers) throw new Error("no answer");
     },
     getEpisodes: async (input: { group_ids: string[]; max_episodes?: number }) => {
@@ -77,6 +77,9 @@ vi.mock("@/lib/postgres-sync", () => {
     if (text.includes("count(*)")) return { rows: [{ n: jobs.filter((j) => j.status === "processing").length }] };
     if (text.includes("superseded by")) {
       const spared = text.includes("o.operation <> 'delete'") ? "delete" : "";
+      // The jobs of a row in a lane of a person, a team or a project are left alone with every operation.
+      const { projected_group_id: lane, org_id: org } = world.row;
+      if (text.includes("AND NOT EXISTS") && lane !== null && lane !== `cinatra-org-${org}`) return done(0);
       for (const j of jobs) if (["pending", "failed"].includes(j.status) && j.operation !== spared) j.status = "done";
       return done(0);
     }
@@ -134,7 +137,7 @@ const graphWrites = () => world.entries.push(...world.queued.splice(0));
 /** The lanes of the row's entries once the graph has written its queue. */
 const standing = () => {
   graphWrites();
-  return world.entries.filter((e) => e.name.endsWith(`[oid:${ID}]`)).map((e) => e.group_id);
+  return world.entries.filter((e) => e.source_description?.startsWith(`[row "${ID}"] `)).map((e) => e.group_id);
 };
 const job = (operation: Job["operation"]) =>
   world.jobs.push({ id: `job-${world.jobs.length + 1}`, object_id: ID, object_version: Number(world.row.version), org_id: "org-1", operation, status: "pending", attempts: 0, order: ++world.order, projection_epoch: null });
@@ -151,7 +154,7 @@ const pass = (minutes: number) => {
 };
 
 beforeEach(() => {
-  Object.assign(world, { entries: [], queued: [], reachable: true, answers: true, meanwhile: null, now: 1000, jobs: [], order: 0, journal: null });
+  Object.assign(world, { entries: [], queued: [], given: 0, reachable: true, answers: true, meanwhile: null, now: 1000, jobs: [], order: 0, journal: null });
   world.row = {
     id: ID, type: "@cinatra-ai/memory:concept", data: {}, org_id: "org-1", version: 1, run_id: null, agent_id: null, source: "agent",
     graphiti_projected_version: null, projected_group_id: null, deleted_at: null, created_at: "2026-01-01", graphiti_sync_status: "pending",
@@ -175,7 +178,7 @@ describe("after a delete, the graph holds", () => {
     await work();
     graphWrites();
     expect(standing()).toEqual([userLane, userLane]);
-    const others = Array.from({ length: 30 }, (_, n) => ({ uuid: `other-${n}`, name: `About [oid:${ID}] [oid:row-2]`, content: ID, group_id: userLane }));
+    const others = Array.from({ length: 30 }, (_, n) => ({ uuid: `other-${n}`, name: `About [oid:${ID}]`, source_description: `[row "${ID} 2"] about [row "${ID}"] `, content: ID, group_id: userLane }));
     world.entries.unshift(...others);
     personDeletes();
     await work();
@@ -266,7 +269,7 @@ describe("after a delete, the graph holds", () => {
     objectSyncAdapterRegistry.register({
       id: "adapted", targetSystem: "graphiti", displayName: "Adapted", supportedTypes: ["test:adapted"], configSchema: {} as never,
       export: async () => {
-        await addEpisode({ name: `Any name [oid:${ID}]`, episode_body: "[1]", source: "json", group_id: organizationLane });
+        await addEpisode({ name: "Any name", source_description: `[row "${ID}"] any`, episode_body: "[1]", source: "json", group_id: organizationLane });
         return { ok: true, externalId: "from-the-adapter" };
       },
     });
@@ -282,7 +285,9 @@ describe("after a delete, the graph holds", () => {
   });
 
   it("nothing when a rebuild came in between: the delete stays open and still removes a late entry", async () => {
+    world.row.type = "test:in-the-lane-of-the-organization";
     await work();
+    expect(world.row.projected_group_id).toBe(organizationLane);
     personDeletes();
     await work();
     world.journal = { id: "journal-1", group_id: organizationLane, org_id: "org-1", from_epoch: 1, to_epoch: 2, phase: "clearing", checkpoint: null, reason: {} };
@@ -326,6 +331,8 @@ describe("when the row is restored, the graph holds the entry of the restored ro
     pass(15);
     world.meanwhile = { at, run: restoredAndProjected };
     await work();
+    // Only a removal that had begun before the restore is carried out.
+    expect(world.entries.map((e) => e.uuid)).toEqual(at === "remove" ? ["graph-2"] : ["graph-1", "graph-2"]);
     await restored();
   });
 
@@ -407,7 +414,7 @@ describe("the delete job", () => {
   });
 
   it("fails while the lanes hold more entries than are read", async () => {
-    const other = { uuid: "other", name: "Another [oid:row-2]", content: "{}", group_id: userLane };
+    const other = { uuid: "other", name: "Another", source_description: '[row "row-2"] any', content: "{}", group_id: userLane };
     world.entries.unshift(...Array.from({ length: 100_000 }, () => other));
     personDeletes();
     pass(15);
@@ -416,5 +423,18 @@ describe("the delete job", () => {
     await work();
     expect(standing()).toEqual([]);
     expect(last().status).toBe("done");
+  });
+
+  it("leaves an entry without a mark, whatever its name says, and does not take the row as removed beside it", async () => {
+    const unmarked = { uuid: "unmarked", name: `Any name [oid:${ID}]`, content: ID, group_id: organizationLane };
+    world.entries.push(unmarked);
+    personDeletes();
+    pass(15);
+    expect(await work()).toEqual({ processed: 0, failed: 1, waiting: 0 });
+    expect(world.entries).toEqual([unmarked]);
+    expect(world.row.graphiti_sync_status).toBe("failed");
+    world.entries.length = 0;
+    await work();
+    expect(world.row.graphiti_sync_status).toBe("deleted");
   });
 });

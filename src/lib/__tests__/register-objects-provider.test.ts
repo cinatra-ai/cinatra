@@ -93,7 +93,7 @@ describe("register-objects-provider (host objects DI binder)", () => {
     expect(call).not.toHaveProperty("uuid");
     expect(call.group_id).toBe("cinatra-org-org-1");
     expect(call.source).toBe("json");
-    expect(call.source_description).toBe("cinatra contact");
+    expect(call.source_description).toBe('[row "obj-1"] cinatra contact');
     expect(call.reference_time).toBe("2026-01-01T00:00:00Z");
     // The returned UUID is the deterministic identityHashToUuid(objectId, group).
     expect(episodeUuid).toBe("uuid:obj-1:cinatra-org-org-1");
@@ -113,14 +113,9 @@ describe("register-objects-provider (host objects DI binder)", () => {
     expect(episodeUuid).toBe("uuid:obj-2:cinatra-default");
   });
 
-  it("ends the name of an entry with the tag of its row, once", async () => {
-    const send = async (name: string) => {
-      await provider.addGraphitiEpisodeForObject({ objectId: "obj-1", orgId: "org-1", name, episodeBody: "[1]", sourceDescription: "s" });
-      return (addEpisodeMock.mock.lastCall![0] as { name: string }).name;
-    };
-    expect(await send("Alice")).toBe("Alice [oid:obj-1]");
-    expect(await send("Alice [oid:obj-1]")).toBe("Alice [oid:obj-1]");
-    expect(await send("Alice [oid:obj-1] and Bob")).toBe("Alice [oid:obj-1] and Bob [oid:obj-1]");
+  it("puts the mark of the row in front of a description that names another row", async () => {
+    await provider.addGraphitiEpisodeForObject({ objectId: "obj-1", orgId: "org-1", name: "N", episodeBody: "[1]", sourceDescription: '[row "obj-2"] s' });
+    expect(addEpisodeMock.mock.lastCall![0]).toMatchObject({ name: "N", source_description: '[row "obj-1"] [row "obj-2"] s' });
   });
 
   it("registerObjectType / registerSyncAdapter delegate to the host registries", () => {
