@@ -417,7 +417,6 @@ describe("an error reaches neither the thrown error nor the log", () => {
     ["the read of the selection", () => (state.readMetadata = thrown)],
     ["a damaged selection that holds a key", () => state.metadata.set(committed, `{${key}`)],
     ["an unknown selection that holds a key", () => select(key)],
-    ["the provider name of a surface", () => registers("another package", { get providerId(): string { return thrown(); } })],
     ["the key reader, at once", () => connector("first", () => thrown())],
     ["the key reader, later", () => connector("first", async () => thrown())],
     ["a key that is no text", () => connector("first", async () => ({ trim: thrown }) as unknown as string)],
@@ -429,5 +428,19 @@ describe("an error reaches neither the thrown error nor the log", () => {
     select("first");
     arrange();
     await fails();
+  });
+
+  it("the provider name of a surface, beside the one owner of the selected provider", async () => {
+    const name = vi.fn(thrown);
+    connector("first");
+    registers("another package", {
+      get providerId(): string {
+        return name();
+      },
+    });
+    select("first");
+    await fails();
+    expect(name).toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
   });
 });
