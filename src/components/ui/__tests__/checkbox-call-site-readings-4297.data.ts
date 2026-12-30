@@ -221,7 +221,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 3,
     sites: [
       {
-        anchor: "name={`${provider.id}LoggingEnabled`}",
+        anchor: "name={loggingFieldName(provider.id)}",
         tag: "Checkbox",
         drawn: "checkbox",
         effect: "confirmed",
