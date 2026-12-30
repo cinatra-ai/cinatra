@@ -343,6 +343,8 @@ suite("built-in install records at start", () => {
         policy: {},
       });
       await waiting(name, 1);
+      // A move that waits for the package lock holds no row of the package yet.
+      await client.query(`SELECT 1 FROM "${schema}".installed_extension WHERE id = $1 FOR UPDATE NOWAIT`, [sibling]);
       follow = _internalFollowSourceVersion(anchor, "2.0.0");
       await waiting(name, 2);
     } finally {
@@ -351,6 +353,17 @@ suite("built-in install records at start", () => {
     await move;
     expect(await follow).toBeNull();
     expect(await row(anchor)).toEqual(["1.0.0", OLD]);
+  });
+
+  it("leaves the column beside an archived record without an organization, and at a version the source does not name", async () => {
+    const { _internalFollowSourceVersion } = await import("@cinatra-ai/extensions/canonical-store");
+    const name = "@edge-test/beside-archived";
+    const anchor = await installed(name, { id: "iext_arch_anchor", version: "1.0.0", sourceVersion: "2.0.0" });
+    await installed(name, { id: "iext_arch_sibling", version: "3.0.0", level: "workspace", status: "archived", fromRegistry: true, isDefault: false });
+    expect(await _internalFollowSourceVersion(anchor, "2.0.0")).toBeNull();
+    const alone = await installed("@edge-test/other-version", { id: "iext_alone", version: "1.0.0", sourceVersion: "2.0.0" });
+    expect(await _internalFollowSourceVersion(alone, "3.0.0")).toBeNull();
+    expect([await row(anchor), await row(alone)]).toEqual([["1.0.0", OLD], ["1.0.0", OLD]]);
   });
 
   it("waits for a record that is being created before it moves the version", async () => {
