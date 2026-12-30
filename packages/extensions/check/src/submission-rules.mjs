@@ -80,8 +80,9 @@ const MOST = 1000;
 const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
 const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)* )?PRIVATE KEY)-{5}/g;
-// A line that holds nothing but the base64 alphabet and `=`, without a comment mark and quotes around it.
-const KEY_TEXT = /^(?:(?:#|\/\/|\*)\s+)?["'`]?([a-z0-9+/=]+)(?:(?:\\[rn])*["'`][\s,;+]*)?$/i;
+const COMMENT_MARK = /^(?:#|\/\/|\*)\s*/;
+// The text in a pair of the same quotes, without the line ends written at its end and what joins it to the next text.
+const QUOTED = /^(["'`])([a-z0-9+/=]*)(?:\\[rn])*\1[\s,;+]*$/i;
 const SHORTEST_KEY = 40;
 
 /** The place behind the first line end at or behind `from`, else the end of the text. */
@@ -90,9 +91,17 @@ function behindLineEnd(text, from) {
   return LINE_END.exec(text) ? LINE_END.lastIndex : text.length;
 }
 
+/** The signs of a key in one line: behind at most one comment mark, bare or in one pair of quotes, and nothing else. A line
+ * that itself begins with two slashes loses them. */
+function keySigns(line) {
+  const text = line.trim().replace(COMMENT_MARK, "");
+  const bare = QUOTED.exec(text)?.[2] ?? text;
+  return /^[a-z0-9+/=]*$/i.test(bare) ? bare.replaceAll("=", "") : "";
+}
+
 /** Whether the text between the opening and the closing words is that of a key. */
 function holdsKey(text) {
-  const signs = text.split(LINE_END).map((line) => KEY_TEXT.exec(line.trim())?.[1].replaceAll("=", "") ?? "").join("");
+  const signs = text.split(LINE_END).map(keySigns).join("");
   return signs.length >= SHORTEST_KEY && /[a-z]/i.test(signs) && /[0-9]/.test(signs);
 }
 

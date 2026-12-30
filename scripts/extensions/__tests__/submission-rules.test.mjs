@@ -241,7 +241,30 @@ describe("private keys", () => {
     expect(await scan("a.txt", lines.join("\n"))).toEqual([]);
   });
 
+  // One line of the text between the words: the marks around it never count, and what they hold counts only when it is
+  // nothing but the text of a key.
+  const signs = (size) => "k7Q2".repeat(10).slice(0, size);
+  const MARKS = ["", "#", "//", "*"].flatMap((mark) => (mark ? [mark, `${mark} `, `${mark}\t `] : [mark]));
+  const QUOTES = ['"', "'", "`"];
+  const FORMS = [(text) => text, ...QUOTES.flatMap((quote) => [(text) => `${quote}${text}${quote}`, (text) => `${quote}${text}${quote},`, (text) => `${quote}${text}\\n${quote} +`])];
+  const NOT_FORMS = [...QUOTES.flatMap((quote) => [(text) => `${quote}${text}`, (text) => `${text}${quote}`, (text) => `${text}${quote},`]), (text) => `"${text}'`,
+    (text) => `# # ${text}`, (text) => `"# ${text}"`, (text) => `/ ${text}`, (text) => `${text},`, (text) => `${text} #`];
+  it.each(MARKS.flatMap((mark) => FORMS.map((form) => [`  ${mark}${form("TEXT")}`, (text) => `  ${mark}${form(text)}`])))("count the signs in a line of the form %j", async (_what, line) => {
+    expect(await scan("a.txt", [FIRST, line(signs(40)), LAST].join("\n"))).toEqual([secret("a.txt", 1)]);
+    expect(await scan("a.txt", [FIRST, line(signs(39)), LAST].join("\n"))).toEqual([]);
+    expect(await scan("a.txt", [FIRST, line(signs(20)), line(signs(20)), LAST].join("\n"))).toEqual([secret("a.txt", 1)]);
+  });
+  it.each(MARKS.flatMap((mark) => NOT_FORMS.map((form) => [`${mark}${form("TEXT")}`, (text) => `${mark}${form(text)}`])))("count nothing in a line of the form %j", async (_what, line) => {
+    expect(await scan("a.txt", [FIRST, line(signs(40)), signs(39), LAST].join("\n"))).toEqual([]);
+  });
+  it.each([...MARKS, ...QUOTES, '// "'])("count no sign of the mark %j before the closing words, and the text between the two", async (mark) => {
+    expect(await scan("a.txt", [FIRST, signs(39), `${mark}${LAST}`].join("\n"))).toEqual([]);
+    expect(await scan("a.txt", [FIRST, signs(40), `${mark}${LAST}`].join("\n"))).toEqual([secret("a.txt", 1)]);
+    if (MARKS.includes(mark)) expect(await scan("a.txt", [FIRST, signs(39), `${mark}k${LAST}`].join("\n"))).toEqual([secret("a.txt", 1)]);
+  });
+
   it.each([
+    ["40 signs of which a line begins with two slashes, read as a comment mark", [FIRST, `//${signs(38)}`, LAST].join("\n")],
     ["a PGP private key block", keyBlock("PGP PRIVATE KEY BLOCK").join("\n")],
     ["a key without its closing words", keyBlock().slice(0, -1).join("\n")],
     ["a key in one text with written line ends", JSON.stringify({ key: keyBlock().join("\n") })],
