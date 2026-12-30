@@ -7,7 +7,7 @@
  * @param {unknown} value
  * @returns {value is Record<string, unknown>}
  */
-const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+export const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * The keys through which a component holds other components (Agent Spec: a
