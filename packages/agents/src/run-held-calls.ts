@@ -11,6 +11,7 @@ import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import type { db } from "./db";
 import { insertParkedDecision, readDecisionOfStop } from "./publish-decision-store";
 import { runIsAtGeneration, transitionRunStatus } from "./run-transition";
+import { RunTransitionError } from "./run-status";
 import { updateAgentRunA2AContextId, type AgentRunRecord } from "./store";
 
 /** The name of the waiting step after the AI step `<step>` begins with this prefix. */
@@ -71,10 +72,13 @@ const lostTheRun = (err: unknown): boolean => (err as { code?: unknown } | null)
  * inside it, before the commit. The run leaves this stop only after the commit, so what a later stop writes there comes
  * after it. A key that cannot be written rolls the stop back. Then, or when the commit itself fails, a key can name a task
  * the run does not wait at: the next pause overwrites the one for the latest task, and the other is only read for its own.
- * The outputs of the finished steps are written before that transaction, each under a lock of the run at this attempt.
+ * The outputs of the finished steps are written before that transaction, each under a lock of the run at this attempt and
+ * only while this stop is not recorded.
  *
  * Whatever fails here, the run is ended as failed only if it stands as the report found it and no decision of this stop
- * is recorded; both are asked in the transaction of that move. A fault in the end itself is a StopReportNotEndedError.
+ * is recorded; both are asked in the transaction of that move. When something the run produced needs a review, the run
+ * waits for that first and fails after it (cinatra#3007), under the same two conditions. A fault in the end itself is a
+ * StopReportNotEndedError.
  *
  * Answers "changed-nothing" when the stop is recorded already, answered or not, or a retry had set the run back
  * when its generation was read, else "handled": the caller then records the end of the run's leg, which lands only on the same attempt.
@@ -87,8 +91,9 @@ export async function tellStopForHeldCalls(args: {
   claim: { node: string; attestation: string };
   attemptGeneration: number;
   authority: OrgWriteAuthority;
-  /** Stores what the finished steps handed over, as at every pause, and only while the run is at this attempt. Never throws. */
-  storeStepOutputs: () => Promise<void>;
+  /** Stores what the finished steps handed over, as at every pause, but only while the run is at this attempt and
+   *  `refused`, asked under the lock of the run, says no. Never throws. */
+  storeStepOutputs: (refused: (tx: typeof db) => Promise<boolean>) => Promise<void>;
   /** Tells the run's log the error it ended with. */
   announceFailed: (error: string) => Promise<void>;
 }): Promise<"handled" | "changed-nothing"> {
@@ -100,7 +105,7 @@ export async function tellStopForHeldCalls(args: {
   let outputsStored = false;
   const storeOutputs = async () => {
     outputsStored = true;
-    await args.storeStepOutputs();
+    await args.storeStepOutputs(recorded);
   };
   const stop = async (): Promise<"handled" | "changed-nothing"> => {
     if (await recorded()) return "changed-nothing";
@@ -137,6 +142,13 @@ export async function tellStopForHeldCalls(args: {
     // The first looks failed before the outputs were stored. A run that ends without them would leave its repair with nothing.
     if (!outputsStored) await storeOutputs();
     const error = (err instanceof StopRefused && FAILURE[err.code]) || NOT_RECORDED;
+    const { holdRunForProducedReview, isUnpersistedHold } = await import("./run-produced-review-hold");
+    const review = await holdRunForProducedReview({ runId: run.id, orgId: run.orgId, fromStatus, stepResults: [], withheld: { status: "failed", error }, attemptGeneration,
+      inTransaction: async (tx) => {
+        if (await recorded(tx)) throw new RunTransitionError({ code: "stale_from_status", runId: run.id, from: fromStatus, to: "pending_approval" });
+      } }, authority);
+    if (isUnpersistedHold(review)) throw new Error("the wait for the review of what the run produced could not be recorded");
+    if (review.held) return lookAgain();
     try {
       await transitionRunStatus(run.id, fromStatus, "failed",
         { error, completedAt: new Date(), attemptGeneration, endParkedDecisions: true, inTransaction: refuseIfRecorded }, authority);

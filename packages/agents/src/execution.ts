@@ -2431,8 +2431,8 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   const claim = attemptGeneration !== undefined && task.status?.state === "input-required" ? readGateNodeClaim(history) : null;
   if (attemptGeneration !== undefined && claim?.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
     const told = await tellStopForHeldCalls({ run, fromStatus, task, claim, attemptGeneration, authority,
-      storeStepOutputs: async () => {
-        const write: StepSnapshotWriter = (row) => writeStepSnapshotRow(row, { attemptGeneration });
+      storeStepOutputs: async (refused) => {
+        const write: StepSnapshotWriter = (row) => writeStepSnapshotRow(row, { attemptGeneration, refused });
         receiptNotStored = true;
         await persistStepSnapshots({ runId, orgId: run.orgId, history, write });
         receiptNotStored = (await persistSegmentReceipt({ runId, orgId: run.orgId, history, write })) === "not-stored";

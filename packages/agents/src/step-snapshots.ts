@@ -322,10 +322,12 @@ export type StepSnapshotWriter = (row: StepSnapshotRow) => Promise<StepSnapshotW
  *  cinatra#5983: with `sendFence` (the row of a sender's reply), the write runs in one transaction that first holds the
  *  run row while the run still holds that sender's token (lockSendFenceInTx); a lost token throws SendFenceLostError
  *  with nothing written.
- *  cinatra#6469: with `attemptGeneration`, the same for a run that no retry has set back since that attempt. */
+ *  cinatra#6469: with `attemptGeneration`, the same for a run that no retry has set back since that attempt, and only
+ *  when `refused`, asked under that lock, says no. */
 export async function writeStepSnapshotRow(
   row: StepSnapshotRow,
-  opts?: { sendFence?: import("./run-status").SendFence; attemptGeneration?: number },
+  opts?: { sendFence?: import("./run-status").SendFence; attemptGeneration?: number;
+    refused?: (tx: (typeof import("./db"))["db"]) => Promise<boolean> },
 ): Promise<StepSnapshotWriteOutcome> {
   const { db } = await import("./db");
   const attemptGeneration = opts?.attemptGeneration;
@@ -333,6 +335,7 @@ export async function writeStepSnapshotRow(
     const { runIsAtGeneration } = await import("./run-transition");
     return db.transaction(async (tx) => {
       if (!(await runIsAtGeneration({ runId: row.runId, orgId: row.orgId, attemptGeneration }, tx))) throw new Error("the run was set back");
+      if (await opts?.refused?.(tx as unknown as typeof db)) throw new Error("the report was handled already");
       return writeStepSnapshotRowVia(tx, row);
     });
   }
