@@ -275,7 +275,7 @@ describe("what a version registered", () => {
       const fails = () => {
         throw new Error("the-secret-value");
       };
-      const forms = [undefined, null, {}, { read: "yes" }, { then: fails }, { get read() { return fails(); } }];
+      const forms = [undefined, null, {}, { read: "yes" }, { then: fails, read: async () => ({ connected: true }) }, { get read() { return fails(); } }];
       for (const impl of forms) {
         versionRegisters("2.0.0", impl);
         expect(await card()).toMatchObject({ connected: false });
@@ -355,6 +355,10 @@ describe("a promise where a value is expected", () => {
       (promise) => Object.assign(promise as object, { read: async () => ({ connected: true }), then: undefined }),
     ],
     ["as its function", (promise) => ({ read: promise })],
+    [
+      "as the answer, without its `then`",
+      (promise) => ({ read: async () => Object.assign(promise as object, { connected: true, then: undefined }) }),
+    ],
     ["as whether it is connected", (promise) => ({ read: async () => ({ connected: promise }) })],
     ["as the label", (promise) => ({ read: async () => ({ connected: true, connectedLabel: promise }) })],
     [

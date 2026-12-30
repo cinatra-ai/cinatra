@@ -79,7 +79,7 @@ export type RetainedVersionKeyedObjectType = { typeId: string; ioSpec?: unknown;
 /** A version-keyed named ui action. */
 export type RetainedVersionKeyedUiAction = { id: string; handler: (input: unknown) => Promise<unknown> };
 
-/** What a version registered under `connector-readiness`, and its `read`, read once when it was registered. */
+/** What a version registered under `connector-readiness`, read once when it was registered: its `read`, and whether it is a promise. */
 export type VersionKeyedReadiness = { impl: unknown; read: unknown; isPromise: boolean };
 
 type VersionKeyedEntry = {
@@ -244,7 +244,7 @@ export function beginVersionKeyedRegistration(
         );
       }
       if (capability === "connector-readiness") {
-        const isPromise = ignoreLateFailure(provider.impl);
+        const isPromise = ignoreLateFailure(provider.impl) || typeof readOnce(provider.impl, "then") === "function";
         entry.readiness = { impl: provider.impl, read: readOnce(provider.impl, "read"), isPromise };
         return;
       }

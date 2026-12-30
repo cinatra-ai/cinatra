@@ -21,7 +21,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import type { ConnectorReadiness } from "@/lib/connectors-registry.server";
 import { resolveActiveInstallForActor } from "@/lib/extension-install-resolution";
 import { readVersionKeyedReadiness, type VersionKeyedReadiness } from "@/lib/extension-version-keyed-serving";
-import { readOnce } from "@/lib/read-once";
+import { ignoreLateFailure, readOnce } from "@/lib/read-once";
 
 /** The version this person uses, when that is not the default one and a version registered an answer. */
 async function versionThatMayAnswer(
@@ -45,13 +45,15 @@ async function plainAnswer(
   { impl, read, isPromise }: VersionKeyedReadiness,
   userId: string | null,
 ): Promise<ConnectorReadiness | "malformed"> {
-  if (isPromise || typeof read !== "function" || typeof readOnce(impl, "then") === "function") return "malformed";
+  if (isPromise || typeof read !== "function") return "malformed";
   let answer: unknown;
   try {
     answer = await Reflect.apply(read, impl, [{ userId }]);
   } catch {
     return "malformed";
   }
+  // `await` leaves a promise without a usable `then` as it is.
+  if (ignoreLateFailure(answer)) return "malformed";
   const connected = readOnce(answer, "connected");
   const connectedLabel = readOnce(answer, "connectedLabel");
   return typeof connected === "boolean" && (connectedLabel === undefined || typeof connectedLabel === "string")
