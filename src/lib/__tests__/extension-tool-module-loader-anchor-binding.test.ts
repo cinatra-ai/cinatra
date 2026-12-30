@@ -924,6 +924,7 @@ describe("the declared-module load road reads the image's seed copy where the st
     await refuses(NOT_MATERIALIZED);
   });
 
+  // red-first-expect: promise resolved
   it("a copy beside the default one is not a candidate, also with the bundled source (cinatra#7308)", async () => {
     storeRecords.length = 0;
     await seedCopy();

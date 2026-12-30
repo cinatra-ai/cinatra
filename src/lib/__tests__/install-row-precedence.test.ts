@@ -47,6 +47,7 @@ describe("applyInstallRowPrecedence", () => {
     expect(picked.map((r) => r.id)).toEqual(["org"]);
   });
 
+  // red-first-pin: a copy beside the default one gives way to it, also when it carries the bundled source (cinatra#7308)
   it("a copy beside the default one gives way to it, also when it carries the bundled source (cinatra#7308)", () => {
     const picked = applyInstallRowPrecedence([bundled("copy", { isDefault: false }), marketplace("org")]);
     expect(picked.map((r) => r.id)).toEqual(["org"]);
