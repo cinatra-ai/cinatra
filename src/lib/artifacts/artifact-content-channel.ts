@@ -30,7 +30,7 @@ import {
 } from "@cinatra-ai/sdk-extensions/artifact-content-channel";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 
-import { baseMime, isJsonDocumentMime, isTextProjectionForm } from "@/lib/artifacts/artifact-text-forms";
+import { baseMime, isJsonDocumentMime, isTextProjectionForm } from "@/lib/artifacts/stored-text-mime";
 
 export { baseMime, isJsonDocumentMime };
 

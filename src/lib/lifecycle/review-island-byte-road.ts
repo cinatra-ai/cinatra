@@ -34,7 +34,7 @@ import {
   representationMatchSpecificity,
 } from "@cinatra-ai/objects/artifact-renderer-registry";
 
-import { baseMime, isJsonDocumentMime, isTextProjectionForm } from "@/lib/artifacts/artifact-text-forms";
+import { baseMime, isJsonDocumentMime, isTextProjectionForm } from "@/lib/artifacts/stored-text-mime";
 import { GENERATED_ARTIFACT_RENDERERS } from "@/lib/generated/artifact-renderers";
 import {
   mintReviewIslandByteCapability,
