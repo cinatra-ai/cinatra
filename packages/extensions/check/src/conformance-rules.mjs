@@ -371,6 +371,7 @@ export const RULE_DAYS = Object.freeze({
     "manifest.agent-llm-requirements-missing",
     "flow.model-step-data-as-text",
     "flow.model-step-not-read",
+    "flow.name-defined-twice",
     "flow.publish-list-row",
     "flow.publish-step-without-item",
     "flow.review-targets-not-supplied",
@@ -1872,6 +1873,7 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
 
 /** The rules on the review and publish steps of a flow (cinatra#7909; scripts/audit/lifecycle-content-gate.md says what each reads). */
 export const FLOW_STEP_RULES = Object.freeze({
+  definedTwice: "flow.name-defined-twice",
   listRow: "flow.publish-list-row",
   returns: "flow.step-reached-again",
   pairs: "flow.two-steps-of-one-kind",
@@ -1884,7 +1886,7 @@ export { readRecorded } from "./agent-flow-recorded.mjs";
 /**
  * What the review and publish steps of a package's flow files break and `recorded`, the list of
  * FLOW_RECORDED_REL as `readRecorded` gives it without a problem, does not hold for this package and file. Without `recorded` nothing is known to be
- * recorded, so the findings are warnings. A file that is no JSON, or whose root is
+ * recorded, so the findings are warnings, except a name with two definitions, which cannot be recorded. A file that is no JSON, or whose root is
  * no Flow, gives nothing here. An entry that matches nothing is no finding: the package may be ahead
  * of core's pin of it, and core's own check fails such an entry.
  */
@@ -1899,8 +1901,8 @@ export function flowStepFindings(pkg, files, readText, recorded = null) {
     }
     if (!isPlainObject(flow) || flow.component_type !== "Flow") return [];
     const listed = (part) => (recorded?.[part] ?? []).filter((e) => e.pack === pkg.name && e.file === rel);
-    const { returns, pairs } = readSteps(flow);
-    const out = [];
+    const { twice, returns, pairs } = readSteps(flow);
+    const out = twice.map((name) => finding(FLOW_STEP_RULES.definedTwice, rel, `the name ${name} is defined twice; give each its own name.`, `name[${name}]`));
     const rows = listRows(flow);
     const known = listed("flows")[0]?.count ?? 0;
     if (rows > known) {
@@ -1921,7 +1923,7 @@ export function flowStepFindings(pkg, files, readText, recorded = null) {
     return out;
   });
   if (recorded !== null) return found;
-  return found.map((f) => ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
+  return found.map((f) => f.rule === FLOW_STEP_RULES.definedTwice ? f : ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
 }
 
 /** The rules that compare `cinatra.llmRequirements` with the flow, and the one for step data that is not read for it (cinatra#7022). */
