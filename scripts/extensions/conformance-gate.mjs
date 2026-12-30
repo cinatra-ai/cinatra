@@ -888,7 +888,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   if (!pkg) {
     return { infra: true, message: `unreadable/missing package.json under ${packageDir}` };
   }
-  const allFiles = walkAllFiles(packageDir).map((f) => relative(packageDir, f));
+  // With "/" on every system, as npm's list has them.
+  const allFiles = walkAllFiles(packageDir).map((f) => relative(packageDir, f).split(sep).join("/"));
   // The import and other source rules run over the PUBLISHED-PACKAGE scope (package.json
   // `files`, or src/+cinatra/ by default) — a repo's dev-only tooling
   // (eslint.config.mjs, tools/, root-level test configs) is real content but

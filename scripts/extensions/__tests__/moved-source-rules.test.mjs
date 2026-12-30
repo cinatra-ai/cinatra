@@ -200,6 +200,13 @@ it.each([
   expect(contextPortFindings(tree(files), pkg, reader(files), RULES)).toEqual(read ? [portFinding("src/boot.ts", "seed")] : []);
 });
 
+it("a file beside the start file with the name of a folder that is not entered is read, and the folder is not", async () => {
+  const { contextPortFindings } = await moved();
+  const found = (files) => contextPortFindings(tree(files), pkg, reader(files), RULES);
+  const start = { "src/register.ts": 'export*from"./build"; export*from"./dist";' };
+  expect(found({ ...start, "src/build.ts": "ctx.seed;", "src/dist/index.ts": "ctx.leaf;" })).toEqual([portFinding("src/build.ts", "seed")]);
+});
+
 it("a built start file is read with the file beside it", async () => {
   const { contextPortFindings } = await moved();
   const files = { "dist/register.js": 'export * from "./boot.js";', "dist/boot.js": "ctx.seed;" };

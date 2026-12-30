@@ -175,10 +175,13 @@ function givesValuesOn(ts, node) {
 /** The folders of a package whose files the rules over the source files do not read: tools and builds write them. */
 export const FOLDERS_NOT_ENTERED = Object.freeze(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
 
-/** The code file that the start file `entry` exports from under the relative name `from`, or null; none in a folder of the list above that this name enters. */
+/** The code file that the start file `entry` exports from under the relative name `from`, or null; none in a folder of the list above that lies on the way from the start file. */
 function fileExportedFrom(tree, entry, from) {
-  if (from.split("/").some((part) => FOLDERS_NOT_ENTERED.includes(part))) return null;
-  return codeFileOf(tree, posix.join(posix.dirname(entry), from));
+  const folder = posix.dirname(entry);
+  const file = codeFileOf(tree, posix.join(folder, from));
+  if (file === null) return null;
+  const foldersOnTheWay = posix.relative(folder, file).split("/").slice(0, -1);
+  return foldersOnTheWay.some((name) => FOLDERS_NOT_ENTERED.includes(name)) ? null : file;
 }
 
 /** The code file a path names: the file itself, one with a source ending added, or the source file of a built name (`a.js` for `a.ts`). */

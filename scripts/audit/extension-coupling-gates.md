@@ -1878,8 +1878,9 @@ only when its text holds a part of what the rule looks for.
   each file it exports from by a name with `./` or `../`, one step: `export *`,
   `export * as name`, or `export { … }` with at least one name that is no type.
   The exact file is looked for first, then one with a source ending added, then
-  the source of a built name (`./a.js` for `a.ts`). A name that leads into a
-  folder that is not entered (see below) is not followed.
+  the source of a built name (`./a.js` for `a.ts`). A file that lies in
+  a folder that is not entered (see below), seen from the start file, is not
+  read.
 - **The start file:** the one the loader takes for `cinatra.serverEntry`; of the
   conditions in `exports` it is `import`, then `default`, then `require`. Without
   an entry in `exports` it is the path that `serverEntry` itself names. When the
@@ -1907,6 +1908,7 @@ only when its text holds a part of what the rule looks for.
   re-exports, and `export * from "."` or `".."`.
 - `process["env"]`, `const { env } = process`, `process` under another name,
   `env` from `node:process`, and `import.meta.env`.
+- A name or a module name whose letters are written as escapes (`\u0065nv`).
 - `process.getBuiltinModule("fs")`, and packages that read files for the caller.
 - A published source file beside `src/` and `cinatra/` when `files` is missing;
   a file with another ending, such as `.vue`; a file in a linked folder.
