@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
+import type { requireNangoSystem as RequireSystem } from "@/lib/nango-system";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
 import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
@@ -159,7 +160,7 @@ function manifestOf({ name, sha }: { name: string; sha: string }): Manifest | un
 }
 
 describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a plain save of a connection", () => {
-  type System = ReturnType<typeof import("@/lib/nango-system")["requireNangoSystem"]>;
+  type System = ReturnType<typeof RequireSystem>;
   let system: System;
   /** The keys of the connect flow that an installed connector owns. */
   const flowKeys: Array<{ key: string; providerConfigKey: string }> = [];
@@ -207,7 +208,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     records.push({ kind: "connector", status: "active", packageName: "no-such-connector", connectorConnectionDeclaration: { connectionKeys: [noKey] } });
     setConnectionOwnershipReaders({ listConnectorRecords: async () => records, readConnectionIdentity: async () => null });
 
-    system = (await import("@/lib/nango-system")).requireNangoSystem();
+    const { requireNangoSystem } = await import("@/lib/nango-system");
+    system = requireNangoSystem();
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
       // With only the required extensions on disk, the connector of a key may not be there.
