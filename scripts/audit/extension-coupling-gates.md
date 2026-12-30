@@ -1709,6 +1709,24 @@ An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRang
 gets a warning that says what to write and refuses nothing
 (`manifest.sdk-abi-range-missing`, cinatra#7023).
 
+**What the manifest says alone** (cinatra#7704,
+`packages/extensions/check/src/manifest-values.mjs`). An installation refuses each of
+these with a function of its own; the check says it before. The kind rules of the
+installation do not call this file.
+
+| What is refused | Rule |
+|---|---|
+| no `name` or no `version`; a connector or an artifact whose name is not `@<vendor>/<name>` | `manifest.package-identity` |
+| a `cinatra.agentDependencies` that is no map of names to ranges, names the package itself, or names a package that `cinatra.dependencies` does not have as needed | `manifest.agent-dependencies-invalid` |
+| a needed package in `cinatra.dependencies`, no peer, at a Git reference | `manifest.dependency-git-reference` |
+| in `cinatra/config.json` of a connector: an unknown key at the top, in `access` or in `access.scope`; an unknown scope; a `protected` that is not true or false | `manifest.connector-access-config-invalid` |
+| a `cinatra.migrationsDir` that leaves the package or in which no file ships | `manifest.migrations-dir-invalid` |
+| the retired field `cinatra.migrations` | `manifest.migrations-retired` |
+
+Not read yet: a connector without a start file, a connector with `cinatra.visibility`,
+and that a connector with a fixed scope declares that one. The form of a version and of
+a range is not judged, and neither are the names of the migration files.
+
 **Stated limits.**
 
 - The list records a program file by its path, not by its content: a recorded

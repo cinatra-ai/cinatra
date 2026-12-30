@@ -326,6 +326,7 @@ describe("the entry checks a package that has no folder", () => {
     expect(check).toThrow("package.json is not a JSON object");
   });
 
+  // red-first-pin: checks cinatra when it is missing with and without an accepted kind
   const missing = ["manifest.missing"];
   const unknown = ["manifest.kind-missing-or-unknown"];
   const noConfig = ["manifest.connector-missing-access-config"];
@@ -338,7 +339,7 @@ describe("the entry checks a package that has no folder", () => {
     ["an object without a kind", { sdkAbiRange: "^2" }, unknown, noConfig],
     ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], noConfig],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
-    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", license: "MIT", cinatra }), "README.md": readme });
+    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);
     expect(rulesOf(checkExtensionFiles(files, { expectedKind: "connector" }))).toEqual(accepted);
   });

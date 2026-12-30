@@ -342,6 +342,14 @@ export const RULE_DAYS = Object.freeze({
     "manifest.dependency-kind-retired",
     "manifest.kind-retired",
   ],
+  "2026-12-30": [
+    "manifest.agent-dependencies-invalid",
+    "manifest.connector-access-config-invalid",
+    "manifest.dependency-git-reference",
+    "manifest.migrations-dir-invalid",
+    "manifest.migrations-retired",
+    "manifest.package-identity",
+  ],
 });
 
 /** The rules for a submitted package; their names stand here, beside their day. */
@@ -366,7 +374,7 @@ export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes"
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
-const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+export const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
 /**
  * The fields of one `cinatra` block that are present, values as written, or
@@ -1173,6 +1181,16 @@ export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
 export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 /** A name that differs from an expected one only in capitals; the rule stands in ./file-name-case.mjs. */
 export const FILE_NAME_RULES = Object.freeze({ fileNameCase: "manifest.file-name-case" });
+
+/** The rules of ./manifest-values.mjs; their names stand here, beside their day. */
+export const MANIFEST_VALUE_RULES = Object.freeze({
+  identity: "manifest.package-identity",
+  agentDependencies: "manifest.agent-dependencies-invalid",
+  gitReference: "manifest.dependency-git-reference",
+  accessConfig: "manifest.connector-access-config-invalid",
+  migrationsDir: "manifest.migrations-dir-invalid",
+  migrationsRetired: "manifest.migrations-retired",
+});
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
 export function holdsPath(entries, p) {

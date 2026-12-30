@@ -112,6 +112,7 @@ import {
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
 import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
+import { manifestValueFindings } from "../../packages/extensions/check/src/manifest-values.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
@@ -1220,6 +1221,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
     findings.push(...sdkCopyFindings(pkg, published));
+    // cinatra#7704: what package.json and cinatra/config.json say alone.
+    findings.push(...manifestValueFindings(pkg, published, readText, rules));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
