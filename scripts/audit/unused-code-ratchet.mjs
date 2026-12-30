@@ -37,6 +37,7 @@
 //   no other user than their own declaration, 40 were used only as a type, 277 only by names that are reported already,
 //   and 3,568 by live code;
 // - export default of an imported name in an entry file of a core package (none);
+// - a name bound with import x = require(...) and exported apart from it (no such binding in core's packages);
 // - what such an entry file imports and then exports in a statement of its own, without from, as far as the base has it:
 //   38 names on main that production imports from nowhere pass unused. A new one is refused (newApartExports), also one
 //   that moves to another file, so the number can fall and cannot grow. A file that newly becomes an entry keeps its own.
@@ -374,8 +375,12 @@ function coreEntryFiles() {
     const manifest = join(folder, "package.json");
     if (!includeEntryExports || !existsSync(manifest)) return [];
     const { exports, main, bin } = JSON.parse(readFileSync(manifest, "utf8"));
-    return [...targets([exports, main, bin]), ...[entry].flat()]
-      .flatMap((pattern) => globSync(join(folder, pattern.replace(/!$/, ""))))
+    const found = (pattern) => globSync(join(folder, pattern));
+    // The list of knip.json is read in its order: a pattern that starts with ! takes files out of what stands before it.
+    const listed = [entry].flat().map((pattern) => pattern.replace(/!$/, "")).reduce((files, pattern) => pattern.startsWith("!")
+      ? files.filter((file) => !matchesGlob(file, join(folder, pattern.slice(1))))
+      : [...files, ...found(pattern)], []);
+    return [...targets([exports, main, bin]).flatMap(found), ...listed]
       .map((file) => file.replaceAll("\\", "/"))
       .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !/\.d\.[cm]?ts$/.test(file) && !testPath.test(file));
   }))];

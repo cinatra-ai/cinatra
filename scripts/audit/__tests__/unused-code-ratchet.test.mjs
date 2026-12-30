@@ -1103,9 +1103,13 @@ test("a core entry file may not export an imported name apart from its import, u
     expect(added.status).toBe(1);
     project.write(index, `${onBase}export { fresh } from "./lib.ts";\n`);
     expect(project.main()).toMatchObject({ status: 0, stderr: "" });
-    // Each file that package.json names is an entry, a new one too.
+    // Each file that package.json names is an entry, a new one too: here production reaches the name by its sub-path.
     project.write(other, 'import { first as one } from "./lib.ts";\nexport { one };\n');
-    expect(project.main().stderr).toContain(refused(other, "one"));
+    project.write("src/main.ts", `${productionUses}import { one } from "@cinatra-ai/tools/other";\none();\n`);
+    const subPath = project.main();
+    expect(subPath.stderr).toContain(refused(other, "one"));
+    expect(subPath.status).toBe(1);
+    project.write("src/main.ts", productionUses);
     // A file that is no entry is read by knip as before.
     project.write(other, "export {};\n");
     project.write("packages/tools/src/more.ts", "export const more = 1;\n");
@@ -1117,6 +1121,29 @@ test("a core entry file may not export an imported name apart from its import, u
     project.remove();
   }
 }, 240_000);
+
+// knip.json may take files out of a list of entries with a pattern that starts with `!`; the list is read as a whole.
+test("a file that a later entry pattern takes out again is no entry", () => {
+  const project = withPackage("tools", 'export { first } from "./lib.ts";\n', ["src/**/*.ts!", "!src/internal/**!"]);
+  const apart = 'import { second } from "../lib.ts";\nexport { second };\n';
+  try {
+    project.write("packages/tools/src/internal/inner.ts", "export {};\n");
+    project.write("src/main.ts",
+      'import { first } from "@cinatra-ai/tools";\nimport "../packages/tools/src/internal/inner.ts";\nfirst();\n');
+    project.asBase();
+    project.write("packages/tools/src/internal/inner.ts", apart);
+    project.write("src/main.ts",
+      'import { first } from "@cinatra-ai/tools";\nimport { second } from "../packages/tools/src/internal/inner.ts";\nfirst();\nsecond();\n');
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+    // A file that the first pattern adds and no later one takes out is an entry.
+    project.write("packages/tools/src/listed.ts", 'import { second } from "./lib.ts";\nexport { second };\n');
+    expect(project.main().stderr).toContain(
+      `New export ${JSON.stringify(["packages/tools/src/listed.ts", "second"])} apart from its import.`,
+    );
+  } finally {
+    project.remove();
+  }
+}, 120_000);
 
 // Extensions import these packages and are not read, so their entry files stay outside.
 test("an entry file of a package outside core may export an imported name apart from its import", () => {
