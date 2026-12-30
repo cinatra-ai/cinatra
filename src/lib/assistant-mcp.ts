@@ -17,7 +17,7 @@ import {
   type AssistantThread,
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
-import { claimAnswer, CONVERSATION_SLOT, endAnswer } from "@/lib/assistant-answer-store";
+import { claimAnswer, CONVERSATION_SLOT, endAnswer, type EndReason } from "@/lib/assistant-answer-store";
 import { closeAnswer, fromLog, keepAnswer } from "@/lib/assistant-runtime/answer-run";
 import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
 import {

@@ -24,12 +24,20 @@ const { startAnswer, readFromElsewhere, stopAnswer } = (await import("@/lib/assi
 
 type Produce = Parameters<typeof startAnswer>[0]["produce"];
 
-async function run(produce: Produce) {
+async function start(produce: Produce) {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
     threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
   });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
+  return answer;
+}
+
+/** The same with its assistant at work. The look just before that is not counted. */
+async function run(produce: Produce) {
+  const answer = await start(produce);
+  await vi.advanceTimersByTimeAsync(0);
+  store.checkAnswer.mockClear();
   return answer;
 }
 
@@ -101,9 +109,46 @@ describe("the run of an answer", () => {
     });
   });
 
+  it.each<[string, () => Promise<unknown>, string, string]>([
+    ["another request got its place", async () => "ended", "error", "RUN_ERROR"],
+    ["somebody stopped it", async () => "stop", "stopped", "RUN_FINISHED"],
+    ["the database does not know", async () => { throw new Error("no database"); }, "error", "RUN_ERROR"],
+  ])("starts no assistant when the reply to its claim came too late: %s", async (_why, order, reason, end) => {
+    store.checkAnswer.mockImplementation(order);
+    const produce = vi.fn(all);
+    const answer = await start(produce);
+    await expect(answer.ended).resolves.toEqual({ logComplete: true });
+    expect(produce).not.toHaveBeenCalled();
+    expect(texts()).toEqual([[reason, null]]);
+    expect(types()).toEqual(["RUN_STARTED", end]);
+  });
+
+  it("starts no assistant when its log broke while it asked", async () => {
+    log.xaddRunEvent.mockRejectedValue(new Error("redis away"));
+    const produce = vi.fn(all);
+    const answer = await start(produce);
+    await expect(answer.ended).resolves.toEqual({ logComplete: false });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(produce).not.toHaveBeenCalled();
+    expect(texts()).toEqual([["error", null]]);
+  });
+
+  it("asks for its place once more, and only then starts its assistant", async () => {
+    let says = (_order: string): void => {};
+    store.checkAnswer.mockReturnValueOnce(new Promise((resolve) => { says = resolve; }));
+    const produce = vi.fn(all);
+    const answer = await start(produce);
+    await vi.advanceTimersByTimeAsync(500);
+    expect([store.checkAnswer.mock.calls, produce.mock.calls]).toEqual([[["r-1", { renew: true, left: false }]], []]);
+    says("go-on");
+    await answer.ended;
+    expect(produce).toHaveBeenCalledOnce();
+    expect(types()).toEqual(["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]);
+  });
+
   it("looks at its order before a tool, and ends when it has no place or cannot know", async () => {
     const asked: unknown[] = [];
-    const answer = await run(async (_send, signal, _identity, beforeTool) => {
+    const answer = await start(async (_send, signal, _identity, beforeTool) => {
       const look = () => beforeTool().then(() => "start", (err: Error) => err.message);
       asked.push(await look());
       store.checkAnswer.mockRejectedValueOnce(new Error("no database"));
@@ -116,8 +161,9 @@ describe("the run of an answer", () => {
     expect(asked).toEqual([
       "start", "The tool did not start: the state of this answer is not known.", false, "assistant answer ended", true,
     ]);
-    expect(store.checkAnswer).toHaveBeenCalledWith("r-1", { renew: true, left: false });
-    expect(types().at(-1)).toBe("RUN_ERROR");
+    // Once for its start, and once for each tool.
+    expect(store.checkAnswer.mock.calls).toEqual(Array(4).fill(["r-1", { renew: true, left: false }]));
+    expect(types()).toEqual(["RUN_STARTED", "RUN_ERROR"]);
   });
 
   it("says a good end only when it is stored", async () => {
@@ -314,9 +360,9 @@ describe("the run of an answer", () => {
   });
 
   it("goes on when one renewal fails", async () => {
-    store.checkAnswer.mockRejectedValueOnce(new Error("database away")).mockResolvedValue("go-on");
     const assistant = deaf();
     const answer = await run(assistant.produce);
+    store.checkAnswer.mockRejectedValueOnce(new Error("database away"));
     await vi.advanceTimersByTimeAsync(3_100);
     expect(store.checkAnswer).toHaveBeenCalledTimes(3);
     expect(assistant.heard.signal?.aborted).toBe(false);
@@ -325,8 +371,8 @@ describe("the run of an answer", () => {
   });
 
   it("is renewed within its lease when a connection to the database never replies", async () => {
-    // One of its first questions falls silent. The next ones have another connection.
-    for (const silentAt of [1, 2, 3]) {
+    // One of its first questions after the start falls silent. The next ones have another connection.
+    for (const silentAt of [2, 3, 4]) {
       const renewed: number[] = [];
       let asked = 0;
       store.checkAnswer.mockImplementation((_run: string, { renew }: { renew: boolean }) => {
@@ -358,6 +404,7 @@ describe("the run of an answer", () => {
       // The connection is given up only after this time.
       return new Promise((_resolve, reject) => setTimeout(() => { open -= 1; reject(new Error("Query read timeout")); }, 30_000));
     });
+    store.checkAnswer.mockResolvedValueOnce("go-on"); // It starts.
     const assistant = deaf();
     const refused: string[] = [];
     const answer = await run(async (send, signal, identity, beforeTool) => {
@@ -415,6 +462,7 @@ describe("the run of an answer", () => {
     ];
     for (const produce of answers) {
       vi.clearAllMocks();
+      store.checkAnswer.mockResolvedValueOnce("go-on"); // It starts.
       const answer = await run(async (send, given, ...rest) => {
         signal = given;
         return produce(send, given, ...rest);
@@ -467,7 +515,7 @@ describe("the run of an answer", () => {
   });
 
   it("stores the text when the log breaks, and says that the log has no end", async () => {
-    log.xaddRunEvent.mockRejectedValue(new Error("redis away"));
+    log.xaddRunEvent.mockResolvedValueOnce("1-0").mockRejectedValue(new Error("redis away"));
     const answer = await run(async (send) => {
       send("text", { content: "Only in the database" });
       send("done", {});
@@ -581,7 +629,7 @@ describe("the run of an answer", () => {
     const answer = await run(all);
     await vi.advanceTimersByTimeAsync(1_100);
     await answer.ended;
-    expect(store.storedEnd).toHaveBeenCalledOnce();
+    expect(store.storedEnd).toHaveBeenCalledExactlyOnceWith("r-1", "done");
     expect(types().at(-1)).toBe("RUN_ERROR");
   });
 
@@ -641,6 +689,22 @@ describe("the run of an answer", () => {
     await reading;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(store.readAgain).toHaveBeenCalledTimes(2);
-    expect(store.stopReading.mock.calls).toEqual([["r-other", "reader-1"]]);
+    expect(store.stopReading.mock.calls).toEqual([["r-other", "reader-1", expect.any(Promise)]]);
+  });
+
+  it("goes away with every question that is still open, because a late one counts it again", async () => {
+    expect(readFromElsewhere, "a second reader is known to the answer").toBeTypeOf("function");
+    // The first question gets its reply after 9 s, when the reader has asked again and is gone.
+    store.readAgain.mockImplementationOnce(() => new Promise((resolve) => { setTimeout(() => resolve(alive), 9_000); })).mockResolvedValue(alive);
+    let over = false;
+    store.stopReading.mockImplementation(async (_run: string, _reader: string, asked: Promise<unknown>) => { await asked; over = true; });
+    const page = new AbortController();
+    void readFromElsewhere("r-other", page.signal, "reader-1");
+    await vi.advanceTimersByTimeAsync(8_100);
+    page.abort();
+    await vi.advanceTimersByTimeAsync(800);
+    expect([store.readAgain.mock.calls.length, store.stopReading.mock.calls.length, over]).toEqual([2, 1, false]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(over).toBe(true);
   });
 });

@@ -149,7 +149,10 @@ export async function stopAnswer(input: { threadId: string; answer: string; wait
  *
  * Each question has a limit of its own, and a renewal that failed is tried again with the
  * next one. So one dead connection does not cost a living answer its lease ({@link looks}).
- * `assistant_send` asks in the same way before its assistant starts.
+ *
+ * BEFORE THE ASSISTANT STARTS, `beforeTool` is asked too, here and in `assistant_send`. The
+ * reply to a claim can come later than the lease of the answer lasts. Then its place, and
+ * its question too, can already have another answer.
  */
 export function keepAnswer(
   runId: string,
@@ -224,11 +227,14 @@ export const missingEnd = (threadId: string, runId: string): AgUiEvent => ({
  * end of a closed answer can take as long to come as the log has for it.
  */
 export async function readFromElsewhere(runId: string, signal: AbortSignal, reader: string = randomUUID()): Promise<void> {
+  let asked: Promise<unknown> = Promise.resolve();
   for (let silent = 0; silent < 2; ) {
-    const found = await within(LOOK_MS, readAgain(runId, reader), "the database").catch(() => ({ alive: true })); // Not known.
+    const look = readAgain(runId, reader);
+    asked = Promise.allSettled([asked, look]);
+    const found = await within(LOOK_MS, look, "the database").catch(() => ({ alive: true })); // Not known.
     await delay(found === null ? LOG_MS : ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
     if (found === null) return;
-    if (signal.aborted) return stopReading(runId, reader).catch(() => {}); // Its last word counts a few seconds.
+    if (signal.aborted) return stopReading(runId, reader, asked).catch(() => {}); // Its last word counts a few seconds.
     silent = found.alive ? 0 : silent + 1;
   }
 }
@@ -337,6 +343,8 @@ export async function startAnswer(
   const produced = (async () => {
     adapter.start();
     try {
+      await keeping.beforeTool();
+      abort.signal.throwIfAborted(); // Its log broke meanwhile.
       await produce(adapter.send, abort.signal, { turnId, runId }, keeping.beforeTool);
       // An assistant that was cut off and says nothing on its end did not finish.
       if (!adapter.terminal) abort.signal.throwIfAborted();

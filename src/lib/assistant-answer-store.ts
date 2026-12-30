@@ -249,7 +249,8 @@ export function buildAnswerClaim(request: AnswerRequest): {
  * waiting for that save.
  *
  * The same message asked again waits for a sign of life in the same way, and counts as a
- * reader from its first look on. So the answer cannot lose its place meanwhile.
+ * reader from its first look on. So the answer cannot lose its place meanwhile. A claim that
+ * does not join it takes that reader back, also when its page went away or it failed.
  *
  * It ends after {@link CLAIM_MS}, whatever the other row says and also when the database
  * says nothing. Without a reply the database can have written the answer all the same, or
@@ -261,6 +262,21 @@ export async function claimAnswer(
    *  not cut off a look: an answer that this one started has to be run. */
   request: AnswerRequest & { signal?: AbortSignal },
 ): Promise<AnswerClaim> {
+  const readings: Readings = new Map();
+  let claim: AnswerClaim | null = null;
+  try {
+    claim = await waitForPlace(request, readings);
+    return claim;
+  } finally {
+    if (claim?.kind === "joined") readings.delete(claim.runId);
+    for (const forget of readings.values()) void forget().catch(() => {}); // Its last word counts a few seconds.
+  }
+}
+
+/** The answers that count a claim as their reader, each with the way to take that back. */
+type Readings = Map<string, () => Promise<void>>;
+
+async function waitForPlace(request: Parameters<typeof claimAnswer>[0], readings: Readings): Promise<AnswerClaim> {
   ensurePostgresSchema();
   const { runId: reader, queries, undo, read } = buildAnswerClaim(request);
   const run = (statements: typeof queries) =>
@@ -286,7 +302,9 @@ export async function claimAnswer(
       return found.sameMessage ? { kind: "joined", runId, turnId, reader } : { kind: "taken", runId };
     }
     if (found?.sameMessage && found.running && seen?.runId !== found.runId) {
-      const running = await within(rest(), readAgain(found.runId, reader), "the database");
+      const asked = readAgain(found.runId, reader);
+      readings.set(found.runId, () => stopReading(found.runId, reader, asked));
+      const running = await within(rest(), asked, "the database");
       if (running === null) continue; // It ended since: look again at once.
       seen = { runId: found.runId, lease: running.lease };
     } else if (found) {
@@ -404,8 +422,10 @@ export async function readAgain(runId: string, reader: string): Promise<{ lease:
 }
 
 /** This reader went away. When it was the last one, and the first page is gone too, the
- *  next renewal gives up the place. */
-export async function stopReading(runId: string, reader: string): Promise<void> {
+ *  next renewal gives up the place. `asked`: its questions ({@link readAgain}) that can still
+ *  be open, because a late one would count it again. */
+export async function stopReading(runId: string, reader: string, asked?: Promise<unknown>): Promise<void> {
+  await asked?.catch(() => {});
   await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [{ text: `UPDATE ${TURNS} SET read_by = read_by - $2::text WHERE run_id = $1 AND status = 'running'`, values: [runId, reader] }],

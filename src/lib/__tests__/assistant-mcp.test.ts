@@ -604,12 +604,12 @@ describe("assistant_send", () => {
       finished = true;
     });
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
-    expect(out).toMatchObject({ status: "failed", code: "TURN_FAILED" });
+    const run = { runId: "run-1", threadId: "thread-new", streamRef: "cinatra:a2a:events:run-1" };
+    expect(out).toEqual({ status: "failed", code: "TURN_FAILED", message: "the answer was closed before its end", ...run });
     expect(finished).toBe(false);
-    const frames = () => mocks.xaddRunEvent.mock.calls.map(([, frame]) => (frame as { type: string }).type);
     await vi.waitFor(() => expect(finished).toBe(true), 4_000);
-    expect(frames()).toContain("turn_error");
-    expect(frames()).not.toContain("final_message");
+    expect(mocks.xaddRunEvent.mock.calls.map(([, frame]) => (frame as { type: string }).type)).toEqual(["user_message", "turn_error"]);
+    expect(mocks.endAnswer.mock.calls).toEqual([[{ runId: "run-1", reason: "error", content: null }]]);
   });
 
   it("ends at once when its answer is stopped, with the text so far (cinatra#7964)", async () => {
@@ -622,15 +622,24 @@ describe("assistant_send", () => {
       args.send("text", { content: " and more" });
     });
     const from = Date.now();
+    const run = { runId: "run-1", threadId: "thread-new", streamRef: "cinatra:a2a:events:run-1" };
     expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame))
-      .toMatchObject({ status: "completed", finalMessage: "Half an answer", stopped: true });
+      .toEqual({ status: "completed", finalMessage: "Half an answer", stopped: true, ...run });
     expect(Date.now() - from).toBeLessThan(2_000);
+    const noText = { status: "failed", code: "ANSWER_STOPPED", message: "the answer was stopped before it had any text", ...run };
     mocks.checkAnswer.mockResolvedValueOnce("go-on");
-    expect((await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).code).toBe("ANSWER_STOPPED");
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).toEqual(noText);
     // The third one is stopped before its assistant starts.
-    expect((await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).code).toBe("ANSWER_STOPPED");
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).toEqual(noText);
     expect(mocks.runAssistantTurn).toHaveBeenCalledTimes(2);
-    expect(mocks.endAnswer.mock.calls.map(([end]) => end.reason)).toEqual(["stopped", "stopped", "stopped"]);
+    expect(mocks.endAnswer.mock.calls).toEqual(Array(3).fill([{ runId: "run-1", reason: "stopped", content: null }]));
+    // What assistant_thread_get reads later.
+    const question = { channel: "assistant-mcp", type: "user_message", content: "hi" };
+    expect(mocks.xaddRunEvent.mock.calls.map(([, frame]) => frame)).toEqual([
+      question, { channel: "assistant-mcp", type: "final_message", content: "Half an answer" },
+      question, { channel: "assistant-mcp", type: "turn_error", message: noText.message },
+      question, { channel: "assistant-mcp", type: "turn_error", message: noText.message },
+    ]);
   });
 
   it.each([
@@ -677,11 +686,13 @@ describe("assistant_send", () => {
     }],
   ])("says that its answer was stopped also when only its row knows it: %s (cinatra#7964)", async (_when, end) => {
     mocks.endAnswer.mockImplementation(end);
+    const run = { runId: "run-1", threadId: "thread-new", streamRef: "cinatra:a2a:events:run-1" };
     expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame))
-      .toMatchObject({ status: "completed", finalMessage: "hello from the assistant", stopped: true });
+      .toEqual({ status: "completed", finalMessage: "hello from the assistant", stopped: true, ...run });
     // Without any text there is nothing to give.
     mocks.runAssistantTurn.mockResolvedValue(undefined);
-    expect((await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).code).toBe("ANSWER_STOPPED");
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame))
+      .toEqual({ status: "failed", code: "ANSWER_STOPPED", message: "the answer was stopped before it had any text", ...run });
   });
 
   it.each([

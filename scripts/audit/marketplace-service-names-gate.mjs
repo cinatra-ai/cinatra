@@ -9,16 +9,18 @@
  * own: `node scripts/audit/marketplace-service-names-gate.mjs`.
  */
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
+import { PRODUCT_ROOTS, walkProductFiles } from "../ci/core-extension-border-gate.mjs";
 import { compareFloorWithBase, introducesList, isPermitReason } from "./lib/floor-base-guard.mjs";
 
 const GATE = "marketplace-service-names";
 const GATE_REL = "scripts/audit/marketplace-service-names-gate.mjs";
 const RECORDED_REL = "scripts/audit/marketplace-service-names-gate.recorded.json";
+const CLIENT_DIR = "packages/marketplace-mcp-client/";
 const INTERFACE_REL = "packages/marketplace-mcp-client/src/client.ts";
 const CALLS_REL = "packages/marketplace-mcp-client/src/http-client.ts";
 const TYPES_REL = "packages/marketplace-mcp-client/src/types.ts";
@@ -111,6 +113,30 @@ function readNames(repoRoot) {
   return { members, services, fields, refused: [...refused] };
 }
 
+/** Where core uses one of these functions: its name as a name in the code or as a whole text in quotes. By `<function> in <file>`, the lines. */
+function readUses(repoRoot, functions) {
+  const uses = new Map();
+  for (const abs of PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(repoRoot, dir), [], repoRoot))) {
+    const file = relative(repoRoot, abs).split(sep).join("/");
+    if (file.startsWith(CLIENT_DIR)) continue;
+    const text = readFileSync(abs, "utf8");
+    if (![...functions].some((name) => text.includes(name))) continue;
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const visit = (node) => {
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && functions.has(node.text)) {
+        const key = placeOf(node.text, file);
+        uses.set(key, [...(uses.get(key) ?? []), sf.getLineAndCharacterOfPosition(node.getStart()).line + 1]);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return uses;
+}
+const placeOf = (name, file) => `${name} in ${file}`;
+/** The recorded uses, by the same line, each with its number. */
+const recordedUses = (list) => new Map(list.flatMap((e) => Object.entries(e.functions).map(([name, n]) => [placeOf(name, e.file), n])));
+
 const isText = (v) => typeof v === "string" && v.trim() !== "";
 /** The input fields that an entry names. A function that has to leave records only how many it has. */
 const fieldNames = (e) => (typeof e.fields === "number" ? [] : Object.keys(e.fields ?? {}));
@@ -140,7 +166,15 @@ function recordProblems(recorded) {
     const { name, fields } = e ?? {};
     if (name !== undefined && !(Number.isInteger(fields) && fields >= 0)) out.push(`leaving: ${JSON.stringify(e)} needs in "fields" how many input fields it has (0 when it has none)`);
   }
+  if (!Array.isArray(recorded.uses)) return [...out, 'it needs the list "uses" (empty when core uses no function that has to leave)'];
+  for (const e of recorded.uses) {
+    const counts = Object.values(e?.functions ?? {});
+    if (!isText(e?.file) || !/^cinatra#\d+$/.test(e?.issue ?? "") || !counts.length || !counts.every((n) => Number.isInteger(n) && n > 0)) out.push(`uses: ${JSON.stringify(e)} needs a file, the issue that removes it (cinatra#123), and in "functions" how often it uses each function`);
+  }
   if (out.length) return out;
+  const files = recorded.uses.map((e) => e.file);
+  const twice = files.filter((f, i) => files.indexOf(f) !== i).map((f) => `uses: ${f} is recorded twice`);
+  if (twice.length) return twice;
   const all = keys([...recorded.stays, ...recorded.leaving]);
   return all.filter((k, i) => all.indexOf(k) !== i).map((k) => `${k} is recorded twice`);
 }
@@ -152,7 +186,11 @@ function recordedGrowth(base, head) {
   const before = new Map(base.leaving.map((e) => [e.name, e.fields ?? 0]));
   const hasFields = [...base.stays, ...base.leaving].some((e) => e.fields !== undefined);
   const grown = hasFields ? head.leaving.filter((e) => before.has(e.name) && e.fields > before.get(e.name)) : [];
+  // Only the change that brings the uses has a base without that list.
+  const usedBefore = base.uses && recordedUses(base.uses);
+  const used = usedBefore ? [...recordedUses(head.uses)].filter(([use, n]) => n > (usedBefore.get(use) ?? 0)) : [];
   return [
+    ...used.map(([use, n]) => `use of ${use} (${usedBefore.get(use) ?? 0} before, ${n} now)`),
     ...keys(head.leaving).filter((k) => !leaving.has(k)).map((k) => `leaving ${k} (new)`),
     ...grown.map((e) => `leaving fields of ${e.name} (${before.get(e.name)} before, ${e.fields} now)`),
     ...keys(head.stays).filter((k) => leaving.has(k)).map((k) => `stays ${k} (moved from what has to leave)`),
@@ -182,6 +220,14 @@ export function runCheck({ repoRoot, env }) {
     return { ok: false, lines };
   }
 
+  const leaving = new Set(recorded.leaving.map((e) => e.name).filter(isText));
+  let usesNow;
+  try {
+    usesNow = readUses(repoRoot, leaving);
+  } catch (e) {
+    return { ok: false, lines: [`${TAG} FAIL — a file cannot be read (never a pass): ${e?.message ?? e}`] };
+  }
+
   const guard = compareFloorWithBase({
     gate: GATE,
     envVar: "MARKETPLACE_SERVICE_NAMES_BASE",
@@ -203,7 +249,6 @@ export function runCheck({ repoRoot, env }) {
   else lines.push(...guard.lines);
 
   const listed = new Set(keys([...recorded.stays, ...recorded.leaving]));
-  const leaving = new Set(recorded.leaving.map((e) => e.name));
   const written = new Set([...[...found.members].map((n) => `function ${n}`), ...[...found.services].map((n) => `service ${n}`), ...[...found.fields].filter(([owner]) => !leaving.has(owner)).flatMap(([owner, names]) => [...names].map((n) => fieldLine(owner, n)))]);
   fail("a name cannot be read", found.refused);
   // The fields are compared when every name can be read; until then the check fails by the names above.
@@ -222,8 +267,18 @@ export function runCheck({ repoRoot, env }) {
   fail(`a function that has to leave takes fewer input fields than recorded (lower "fields" in ${RECORDED_REL})`, compared.filter((e) => e.now < e.fields).map((e) => `- ${counts(e)}`));
   fail(`a recorded name is gone from the client (remove it from ${RECORDED_REL})`, missing(listed, written).map((k) => `- ${k}`));
 
+  const usesRecorded = recordedUses(recorded.uses);
+  fail(
+    `core uses a function that has to leave at a place that is not recorded (remove the use; this list only shrinks). ${WHAT_TO_DO}`,
+    [...usesNow].filter(([use, at]) => at.length > (usesRecorded.get(use) ?? 0)).map(([use, at]) => `+ ${use}, ${at.length > 1 ? "lines" : "line"} ${at.join(", ")} (${usesRecorded.get(use) ?? 0} recorded)`).sort(),
+  );
+  fail(
+    `a recorded use of a function that has to leave is gone (lower its number under "uses" in ${RECORDED_REL}, or remove it)`,
+    [...usesRecorded].filter(([use, n]) => n > (usesNow.get(use)?.length ?? 0)).map(([use, n]) => `- ${use} (${n} recorded, ${usesNow.get(use)?.length ?? 0} written)`).sort(),
+  );
+
   const ok = (guard.ok || introduces) && !failed;
-  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, input fields ${[...found.fields.values()].reduce((n, names) => n + names.size, 0)}, names that have to leave ${keys(recorded.leaving).length}.`);
+  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, input fields ${[...found.fields.values()].reduce((n, names) => n + names.size, 0)}, names that have to leave ${keys(recorded.leaving).length}, uses of them in core ${[...usesNow.values()].flat().length}.`);
   return { ok, lines };
 }
 

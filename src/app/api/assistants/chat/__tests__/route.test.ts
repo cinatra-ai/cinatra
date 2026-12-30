@@ -300,6 +300,7 @@ describe("POST /api/assistants/chat — the assistant selector (cinatra#1823)", 
       chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }], assistant: "wordpress" }),
     );
     expect(res.status).toBe(200);
+    await readSse(res);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     expect(isSelectedAssistantVisible).toHaveBeenCalledTimes(1);
   });
@@ -475,7 +476,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
   });
 
   it("a durable publish failure aborts the run, delivers a synthetic RUN_ERROR, and errors the turn", async () => {
-    xaddRunEvent.mockRejectedValue(new Error("redis down"));
+    // It takes the word for the start, and nothing after it.
+    xaddRunEvent.mockResolvedValueOnce("1-0").mockRejectedValue(new Error("redis down"));
     let sawAbort = false;
     runChatTurn.mockImplementation(
       async (args: { send: (e: string, d: unknown) => void; stopSignal?: AbortSignal }) => {
@@ -541,7 +543,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     claimAnswer.mockResolvedValue(joined);
     breaks = how;
     expect(await readSse(await POST(chatReq({ ...question, answer })))).toContain('"type":"RUN_ERROR"');
-    await vi.waitFor(() => expect(stopReading.mock.calls, "it says that it reads no more").toEqual([["run-1", "reader-1"]]));
+    await vi.waitFor(() => expect(stopReading.mock.calls, "it says that it reads no more").toEqual([["run-1", "reader-1", expect.any(Promise)]]));
     vi.mocked(console.error).mockRestore();
   });
 
