@@ -283,8 +283,10 @@ describe("POST /api/artifacts/upload", () => {
   it("returns 403 for denied placement", async () => {
     getAuthSession.mockResolvedValue({ user: { id: "u" }, session: { activeOrganizationId: "org" } });
     const { AuthzError } = await import("@/lib/authz/errors");
-    writeUploadedArtifact.mockRejectedValue(new AuthzError({ statusCode: 403, reason: "forbidden" }));
-    expect((await POST("x", { chatThreadId: "shared" })).status).toBe(403);
+    writeUploadedArtifact.mockRejectedValue(new AuthzError({ statusCode: 403, reason: "forbidden", message: "Project is archived" }));
+    const response = await POST("x", { chatThreadId: "shared" });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ ok: false, error: "Forbidden" });
   });
 
   // ---------------------------------------------------------------------------

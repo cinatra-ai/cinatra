@@ -1345,8 +1345,6 @@ function objectsOutboxSourceLiteral(source: string): string {
   return `'${source.replaceAll("'", "''")}'`;
 }
 
-export type ObjectInsertGuard = (bind: (value: unknown) => string) => string;
-
 /**
  * Build the objects-write + outbox single-CTE for one row.
  *
@@ -1369,7 +1367,6 @@ export function buildObjectsWithOutboxQuery(
   schemaName: string,
   mode: ObjectsOutboxMode,
   input: ObjectsOutboxInput,
-  guard?: ObjectInsertGuard,
 ): { text: string; values: unknown[] } {
   const schema = schemaName.replaceAll('"', '""');
   const src = objectsOutboxSourceLiteral(input.source);
@@ -1389,16 +1386,19 @@ export function buildObjectsWithOutboxQuery(
   ];
 
   if (mode === "insert") {
-    const condition = guard?.((value) => `$${values.push(value)}`);
-    const row = `$1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, ${src},
-          'pending', 1, $8::text, $9::text, $10::text,
-          $11::text`;
+    // VERBATIM the extracted create string (cinatra#1894 tier-b extraction).
+    // Byte-for-byte identical to the prior inline SQL — pinned by the golden
+    // test — so the artifact-creation hot path is behaviour-preserving. The
+    // ONLY interpolations are the escaped schema and the validated source
+    // literal (which is `'route'` on this path).
     const text = `WITH upserted AS (
   INSERT INTO "${schema}"."objects"
     (id, type, parent_id, parent_type, data, created_by, org_id, source,
      graphiti_sync_status, version, owner_level, owner_id, visibility,
      project_id)
-  ${condition ? `SELECT ${row} WHERE ${condition}` : `VALUES (${row})`}
+  VALUES ($1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, ${src},
+          'pending', 1, $8::text, $9::text, $10::text,
+          $11::text)
   RETURNING id, version, org_id
 )
 INSERT INTO "${schema}"."graphiti_projection_outbox"

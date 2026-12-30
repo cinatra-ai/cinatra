@@ -1,8 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { runPostgresQueriesAsync } from "@/lib/db/pooled";
+import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { AuthzError } from "@/lib/authz/errors";
-import type { Placement } from "./upload-place";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { readChatThreadForClassifier } from "@/lib/database";
@@ -11,7 +10,6 @@ import type {
   ArtifactOriginKind,
   ArtifactRef,
   BlobRecord,
-  BlobStore,
 } from "@cinatra-ai/artifacts";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 import {
@@ -21,6 +19,7 @@ import {
 } from "@cinatra-ai/objects/namespace";
 import { isArtifactExtensionWriteAllowed } from "./artifact-extension-access";
 import { mimeAcceptedByAccepts } from "./upload-artifact-type-map";
+import type { UploadPlace } from "./upload-place";
 
 /** The registry definition shape (or null) — a local alias so this module needs
  *  no type-only barrel import (avoids the heavy objects barrel graph). */
@@ -50,7 +49,8 @@ import {
 // is active.
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
-import type { PoolClient } from "pg";
+// Sync archive gate. Reject artifact creation when the resolved projectId points at an archived row.
+import { assertProjectWritableSync } from "@/lib/project-writable";
 // Leaf-subpath import. NOT the heavy `@cinatra-ai/objects` barrel
 // (which pulls mcp/registries surface).
 import {
@@ -82,8 +82,7 @@ import { buildBindingReconcileQueries } from "@/lib/objects/binding-write-path";
 // here = create-provenance) → floor-rebalance
 // asserts the default-artifact extension eligible (universal at creation).
 //
-// Chat and project writes run both batches in one transaction with a guarded insert.
-// Other writes use two transactions:
+// Two transactions:
 //   Tx 1 — resource handling. Resource is an org-scoped substance-keyed
 //   dedupe layer; an orphan resource (no representation pointing at it)
 //   is harmless because the next upload of the same bytes finds it again
@@ -125,7 +124,8 @@ export type CreateSemanticArtifactInput = {
    */
   objectType: string;
   createdBy: string | null;
-  // Stored chat ownership takes precedence over these defaults.
+  // Ownership is REQUIRED. The service layer derives `organization`/orgId
+  // for the upload route's public path.
   ownerLevel: OwnerLevel;
   ownerId: string;
   /**
@@ -167,7 +167,9 @@ export type CreateSemanticArtifactInput = {
    * before any row is written.
    */
   typedData?: Record<string, unknown>;
-  // Stored chat for placement and classifier signals. The service resolves
+  // The stored chat the file is added in: it decides to whom the file belongs
+  // (before `ownerLevel`, `ownerId` and `visibility`) and gives the
+  // classifier-signal intake path its context. The service resolves
   // the handle via the tenant-safe reader (`readChatThreadForClassifier`) and
   // composes the persisted `ClassifierSignals` blob server-side. Callers do
   // NOT pass a pre-built signals blob because that would be a smuggling
@@ -408,73 +410,63 @@ export async function createSemanticArtifact(
   // -------------------------------------------------------------------
   await assertWritableArtifactType(input.objectType, input.orgId);
 
+  // -------------------------------------------------------------------
+  // Pre-tx: write blob bytes to disk (orphan-safe). New writes land on the
+  // org-scoped CONTENT-ADDRESSED key (cinatra#926) — a semantic dedupe
+  // (same org + same substance/sha) therefore yields the SAME storage key
+  // as the winner, so the dedupe-loser cleanups below only fire when the
+  // keys actually differ (legacy-keyed winner), and any content-addressed
+  // removal is reachability-guarded inside deleteByStorageKey.
+  // -------------------------------------------------------------------
   const blobStore = createLocalDiskBlobStore();
   const blobInput = {
-    orgId: input.orgId, artifactId, representationRevisionId,
-    stream: input.stream, declaredMime: input.declaredMime, maxBytes,
+    orgId: input.orgId,
+    artifactId,
+    representationRevisionId,
+    stream: input.stream,
+    declaredMime: input.declaredMime,
+    maxBytes,
   };
-  const owner = {
-    ownerLevel: ownerLevelNorm, ownerId: input.ownerId, visibility,
-    projectId: resolveProjectInheritanceForType(
-      mcpRequestContextStorage.getStore()?.projectContext?.projectId,
-      input.objectType,
-    ),
-  };
-  const write = (blob: BlobRecord, place: Placement, client?: PoolClient) =>
-    writeArtifactRows(input, artifactId, representationRevisionId, blobStore, blob, place, client);
-
-  if (input.chatContextSource || owner.projectId) {
-    const { withArtifactPlacement } = await import("./upload-place");
-    // Receive the whole stream before checking placement. Refusal discards only the staged file.
-    const finish = await blobStore.withStagedBlob(blobInput, (blob, publish) =>
-      withArtifactPlacement(input, owner, async (place, client) => {
-        const afterCommit = await write(blob, place, client);
-        await publish();
-        return afterCommit;
-      }),
-    );
-    return finish();
+  // Artifact inherits projectId from the active mcpRequestContextStorage frame.
+  // A semantic-artifact type is never on the substrate exclusion list, so the
+  // helper returns the frame projectId verbatim (or null when no frame is active).
+  const projectId = resolveProjectInheritanceForType(
+    mcpRequestContextStorage.getStore()?.projectContext?.projectId,
+    input.objectType,
+  );
+  const ids = { artifactId, representationRevisionId };
+  const threadId = input.chatContextSource?.threadId;
+  if (!threadId || !input.createdBy) {
+    const owner = { ownerLevel: ownerLevelNorm, ownerId: input.ownerId, visibility, projectId };
+    return writeArtifactRows(input, ids, blobStore, await blobStore.put(blobInput), { owner });
   }
-  const finish = await write(await blobStore.put(blobInput), { owner });
-  return finish();
+
+  // A file added in a stored chat belongs to the place of that chat. The place is
+  // decided once the bytes are here and before they are kept, so a refusal keeps
+  // nothing and no lock waits for the network.
+  const chat = { threadId, userId: input.createdBy, orgId: input.orgId };
+  const { lockUploadPlace } = await import("./upload-place");
+  const held: { place?: UploadPlace } = {};
+  try {
+    const newBlob = await blobStore.put(blobInput, async () => {
+      held.place = await lockUploadPlace(chat);
+    });
+    return await writeArtifactRows(input, ids, blobStore, newBlob, held.place!);
+  } finally {
+    await held.place?.release();
+  }
 }
 
 async function writeArtifactRows(
   input: CreateSemanticArtifactInput,
-  artifactId: string,
-  representationRevisionId: string,
-  blobStore: BlobStore,
+  { artifactId, representationRevisionId }: { artifactId: string; representationRevisionId: string },
+  blobStore: ReturnType<typeof createLocalDiskBlobStore>,
   newBlob: BlobRecord,
-  place: Placement,
-  client?: PoolClient,
-) {
+  place: Pick<UploadPlace, "owner" | "unmoved"> & Partial<UploadPlace>,
+): Promise<CreateSemanticArtifactResult> {
   const schema = postgresSchema.replaceAll('"', '""');
   const preallocatedResourceId = randomUUID();
   const originKind: ArtifactOriginKind = input.originKind ?? "upload";
-
-  async function cleanFailedWrite() {
-    // The staged writer removes its own file on rollback.
-    if (client) return;
-    await blobStore
-      .deleteByStorageKey({ orgId: input.orgId, storageKey: newBlob.storageKey })
-      .catch(() => {});
-  }
-
-  async function run(
-    batch: Pick<Parameters<typeof runPostgresQueriesAsync>[0], "queries" | "transaction">,
-    requiredInsert?: ReturnType<typeof buildObjectsWithOutboxQuery>,
-  ) {
-    if (!client) return runPostgresQueriesAsync({ ...batch, connectionString: getPostgresConnectionString() });
-    const results: Awaited<ReturnType<typeof runPostgresQueriesAsync>> = [];
-    for (const query of batch.queries) {
-      const { rows, rowCount } = await client.query<Record<string, unknown>>(query);
-      if (query === requiredInsert && rowCount !== 1) {
-        throw new AuthzError({ statusCode: 403, reason: "forbidden" });
-      }
-      results.push({ rows, rowCount: rowCount ?? 0 });
-    }
-    return results;
-  }
 
   // -------------------------------------------------------------------
   // Post-stream write-boundary validation (epic #1785, wave A3), BEFORE Tx1.
@@ -533,7 +525,9 @@ async function writeArtifactRows(
       );
     }
   } catch (err) {
-    await cleanFailedWrite();
+    await blobStore
+      .deleteByStorageKey({ orgId: input.orgId, storageKey: newBlob.storageKey })
+      .catch(() => {});
     throw err;
   }
 
@@ -564,7 +558,8 @@ async function writeArtifactRows(
     // metadata (DO UPDATE SET org_id = EXCLUDED.org_id is a no-op touch that
     // does NOT overwrite metadata; substance identity is immutable, and a
     // changed metadata would be a different substance with a different key).
-    const [resourceRes] = await run({
+    const [resourceRes] = runPostgresQueriesSync({
+      connectionString: getPostgresConnectionString(),
       transaction: true,
       queries: [
         {
@@ -573,7 +568,7 @@ async function writeArtifactRows(
           // concurrent same-substance uploads Tx B's EXISTS could not
           // see Tx A's just-committed blob row → spurious orphan
           // false-positive. The check now happens in a SEPARATE
-          // statement under READ COMMITTED, where the
+          // statement AFTER this transaction commits, where the
           // snapshot is fresh.
           text: `WITH resource_op AS (
   INSERT INTO "${schema}"."resource"
@@ -683,13 +678,16 @@ FROM resource_op r`,
     // shared-statement snapshot: a concurrent same-substance upload could be
     // ON CONFLICT-resolved through us before its blob row was visible to our
     // snapshot, producing a spurious orphan false-positive. Doing the read
-    // in the next statement sees the committed winner.
+    // after the resource UPSERT commits eliminates that race.
     //
     // Only required on DEDUPE: a fresh INSERT just wrote artifact_blobs
-    // via `blob_insert`. On DEDUPE the row was written by whichever
+    // in the same tx via `blob_insert`, so the row is committed by the
+    // time we get here (the same connection's prior tx already
+    // returned). On DEDUPE the row was written long ago by whichever
     // process minted the existing resource; we re-verify.
     if (authoritative.isDedupe) {
-      const [blobRes] = await run({
+      const [blobRes] = runPostgresQueriesSync({
+        connectionString: getPostgresConnectionString(),
         queries: [
           {
             text: `SELECT 1 FROM "${schema}"."artifact_blobs"
@@ -710,7 +708,9 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     // (same-bytes reuse) and be owned by an existing row — the
     // reachability-guarded deleteByStorageKey (cinatra#926) keeps
     // referenced/young files; residuals are the verifier's to report.
-    await cleanFailedWrite();
+    await blobStore
+      .deleteByStorageKey({ orgId: input.orgId, storageKey: newBlob.storageKey })
+      .catch(() => {});
     throw err;
   }
 
@@ -784,7 +784,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
       sizeBytes: authoritative.sizeBytes,
     };
     let chatContext: ClassifierSignals["chatContext"] | undefined;
-    if (place.visibleThreadId && input.createdBy) {
+    if (input.chatContextSource?.threadId && input.createdBy) {
       // Static import (cinatra#104): this module ALREADY has database.ts in
       // its static import graph, and database.ts is an ASYNC module under
       // Turbopack dev — a runtime `require("@/lib/database")` returns the
@@ -792,7 +792,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
       // silently drop chatContext on every upload (TypeError swallowed by
       // the fail-soft catch below).
       const resolved = readChatThreadForClassifier({
-        threadId: place.visibleThreadId,
+        threadId: input.chatContextSource.threadId,
         actorUserId: input.createdBy,
         activeOrgId: input.orgId,
       });
@@ -869,7 +869,9 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
   if (authoritative.isDedupe && authoritative.mime !== newBlob.mimeDetected) {
     const refuseDedupe = async (message: string): Promise<never> => {
       if (newBlob.storageKey !== authoritative.storageKey) {
-        await cleanFailedWrite();
+        await blobStore
+          .deleteByStorageKey({ orgId: input.orgId, storageKey: newBlob.storageKey })
+          .catch(() => {});
       }
       throw new ObjectsTypeNotRegisteredError(input.objectType, message);
     };
@@ -899,6 +901,14 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     }
   }
 
+  // Archive gate. Resolved projectId is non-NULL iff the frame is active
+  // AND the type is not on the substrate exclusion list (semantic artifacts
+  // are NEVER substrate, so when a frame is set this fires). When it is set and
+  // the target project is archived, reject before opening the held-lock tx. The
+  // project of a chat was checked, and is locked, by `lockUploadPlace`.
+  if (!place.release && place.owner.projectId !== null) {
+    assertProjectWritableSync(place.owner.projectId);
+  }
   // The producer assertion ops (archive + insert-RETURNING per produced
   // extension) are spliced AFTER the artifact_audit INSERT. They run inside the
   // SAME held-lock Tx2 so producer assertion + creation commit atomically. (The
@@ -1029,7 +1039,9 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
   // happens POST-COMMIT in a best-effort block. A parse/offset throw must
   // NOT be conflated with a Tx2 failure, which would create a false
   // failed-upload and duplicate on retry.
-  let tx2Results: Awaited<ReturnType<typeof runPostgresQueriesAsync>>;
+  let tx2Results:
+    | ReturnType<typeof runPostgresQueriesSync>
+    | undefined;
 
   try {
     // ---------------------------------------------------------------
@@ -1038,18 +1050,8 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     // the live state, mirroring the canonical pattern in
     // `semantic-assertion-store.ts:runOneLockedTx`.
     // ---------------------------------------------------------------
-    const objectInsert = buildObjectsWithOutboxQuery(postgresSchema, "insert", {
-      id: artifactId,
-      type: input.objectType,
-      parentId: input.parentId ?? null,
-      parentType: input.parentType ?? null,
-      dataJson: JSON.stringify(objectData),
-      createdBy: input.createdBy ?? null,
-      orgId: input.orgId,
-      source: "route",
-      ...place.owner,
-    }, place.guard);
-    tx2Results = await run({
+    tx2Results = runPostgresQueriesSync({
+      connectionString: getPostgresConnectionString(),
       transaction: true,
       queries: [
         {
@@ -1057,7 +1059,34 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
           values: [artifactId],
         },
         ...runLockOps,
-        objectInsert,
+        // objects + outbox via the single-CTE pattern (objects-store.ts
+        // invariant — outbox INSERT only fires when the upsert actually
+        // wrote, so a cross-tenant collision NEVER spawns a phantom
+        // projector job).
+        //
+        // Plain INSERT (no ON CONFLICT). The artifactId is a freshly minted
+        // UUID, so a primary-key collision is essentially impossible — but
+        // if it ever did happen, silent DO NOTHING would commit
+        // representation/audit/assertion rows pointing at an artifactId that
+        // did NOT actually get an objects row. Letting the duplicate-key
+        // error throw rolls back the entire Tx2 (held-lock tx) cleanly.
+        // Extracted to the SHARED objects+outbox single-CTE builder
+        // (cinatra#1894 tier-b): ONE place expresses the "outbox fires only if
+        // the objects write happened" invariant, consumed identically by the
+        // dashboards-artifact twin writer. Mode `"insert"` reproduces this
+        // create path's SQL verbatim (pinned by the builder's golden test);
+        // `source: "route"` is inlined as the SQL literal it always was.
+        buildObjectsWithOutboxQuery(postgresSchema, "insert", {
+          id: artifactId,
+          type: input.objectType,
+          parentId: input.parentId ?? null,
+          parentType: input.parentType ?? null,
+          dataJson: JSON.stringify(objectData),
+          createdBy: input.createdBy ?? null,
+          orgId: input.orgId,
+          source: "route",
+          ...place.owner,
+        }),
         // Representation (revision=1 at creation — the append-only table is
         // empty for this artifactId). `classifier_signals` carries the
         // server-composed intake signals for the matcher to consume; NULL
@@ -1146,10 +1175,13 @@ VALUES ($1::text, $2::text, $3::text, $4::text)`,
         // its result is never parsed. The run lock taken before the first write
         // covers the rows above it.
         ...(producedEventOp ? [producedEventOp] : []),
+        // The chat is still in the place decided above. Last, so its row is
+        // locked only for the commit; its result is never parsed.
+        ...(place.unmoved ? [place.unmoved] : []),
       ],
-    }, objectInsert);
+    });
   } catch (err) {
-    // With a shared client both batches roll back. For separate transactions:
+    // Tx2 failed AFTER Tx1 committed.
     //  - DEDUPE hit (isDedupe=true): the new blob bytes on disk were
     //    NEVER bound to any DB row (no artifact_blobs INSERT happened;
     //    the existing resource still owns the canonical bytes). The new
@@ -1162,70 +1194,107 @@ VALUES ($1::text, $2::text, $3::text, $4::text)`,
     //    owns the bytes for future dedupes; only the artifact rollup
     //    (objects + representation + audit) failed and is rolled back.
     if (authoritative.isDedupe && newBlob.storageKey !== authoritative.storageKey) {
-      await cleanFailedWrite();
+      await blobStore
+        .deleteByStorageKey({
+          orgId: input.orgId,
+          storageKey: newBlob.storageKey,
+        })
+        .catch(() => {});
+    }
+    if (place.unmoved && err instanceof Error && err.message.includes("division by zero")) {
+      throw new AuthzError({ statusCode: 403, reason: "forbidden" });
     }
     // cinatra#4762: the in-flight fence of the produced event is surfaced typed
     // (PublishCallInFlightError); any other failure is thrown as it was.
     throw publishCallInFlightOr(err);
   }
 
-  return async function finish(): Promise<CreateSemanticArtifactResult> {
-    // A duplicate may share the stored file with the winning resource.
-    if (authoritative.isDedupe && newBlob.storageKey !== authoritative.storageKey) {
-      await blobStore
-        .deleteByStorageKey({ orgId: input.orgId, storageKey: newBlob.storageKey })
-        .catch(() => {});
-    }
+  await place.release?.();
 
-    // POST-COMMIT producer-outcome logging must not fail the upload.
-    if (producerSplice.length > 0) {
-      try {
-        producerSplice.forEach((p, i) => {
-          const outcome: AssertSemanticTypeResult = p.parseResult(
-            tx2Results,
-            PRODUCER_OPS_OFFSET + i * 2,
-          );
-          const ext = planProduces[i];
-          console.info(
-            outcome.inserted
-              ? `[producer-assertions] asserted ${ext} (agent) on artifact ${artifactId}`
-              : `[producer-assertions] ${ext} (agent) blocked by precedence on artifact ${artifactId} — skipped`,
-          );
-        });
-      } catch (parseErr) {
-        console.error(
-          `[producer-assertions] post-commit outcome parse failed for artifact ${artifactId} (creation already committed; observability-only):`,
-          parseErr instanceof Error ? parseErr.message : parseErr,
+  // -------------------------------------------------------------------
+  // Post-tx: if dedupe won, the new blob bytes on disk are an
+  // unreferenced duplicate. Best-effort delete. The retention rebuild is the
+  // proper backstop for any residual disk leak.
+  //
+  // Content-addressed keys (cinatra#926): same substance ⇒ same sha ⇒ the
+  // loser key can EQUAL the winner key (same final file — nothing to
+  // remove; deleting would unlink the winner's bytes). Skip on equality;
+  // any other content-addressed removal routes through the reachability-
+  // guarded deleteByStorageKey (which keeps young/referenced files).
+  // -------------------------------------------------------------------
+  if (authoritative.isDedupe && newBlob.storageKey !== authoritative.storageKey) {
+    await blobStore
+      .deleteByStorageKey({ orgId: input.orgId, storageKey: newBlob.storageKey })
+      .catch(() => {});
+  }
+
+  // POST-COMMIT producer-outcome parsing/logging. Tx2 has already committed
+  // atomically; this is observability ONLY. A parse throw here (e.g. a future
+  // splice-offset regression) MUST NOT fail the already-successful creation;
+  // `interpretInsertResult`'s loud throw still surfaces in dev/CI via the
+  // source-shape + unit tests, but production never converts it into a
+  // duplicate-artifact retry.
+  if (tx2Results && producerSplice.length > 0) {
+    try {
+      producerSplice.forEach((p, i) => {
+        const outcome: AssertSemanticTypeResult = p.parseResult(
+          tx2Results as ReturnType<typeof runPostgresQueriesSync>,
+          PRODUCER_OPS_OFFSET + i * 2,
         );
-      }
-    }
-
-    // Queue classification once the representation is visible to the worker.
-    if (!input.skipFallbackClassification) {
-      const { enqueueArtifactMatchRun } = await import("./matcher-enqueue");
-      await enqueueArtifactMatchRun({
-        orgId: input.orgId,
-        artifactId,
-        representationRevisionId,
-        createdByRunId: persistedRunId,
+        const ext = planProduces[i];
+        console.info(
+          outcome.inserted
+            ? `[producer-assertions] asserted ${ext} (agent) on artifact ${artifactId}`
+            : `[producer-assertions] ${ext} (agent) blocked by precedence on artifact ${artifactId} — skipped`,
+        );
       });
+    } catch (parseErr) {
+      console.error(
+        `[producer-assertions] post-commit outcome parse failed for artifact ${artifactId} (creation already committed; observability-only):`,
+        parseErr instanceof Error ? parseErr.message : parseErr,
+      );
     }
+  }
 
-    const ref: ArtifactRef = {
+  // Async LLM MEANING-matcher enqueue — REACTIVATED (epic #1883 wave A3,
+  // cinatra#1891). Every artifact is typed at write time (its STRUCTURAL type is
+  // in `objects.type`), but the matcher layers a MEANING assertion (a `matcher`
+  // DRAFT surfaced by the presentation resolver) on top — e.g. a structurally
+  // "document" upload recognized as "our marketing strategy". Enqueued POST-Tx2
+  // COMMIT so the matcher's authoritative read always resolves the committed row
+  // + its persisted classifier signals; best-effort so a queue failure never
+  // fails the committed creation.
+  //
+  // `skipFallbackClassification` is honored: the deterministic template /
+  // chat-authoring paths set it so the matcher does not race their follow-up
+  // `assertSemanticType` (their type is asserted AFTER this create returns). The
+  // agent-emit materializer sets it too and enqueues EXPLICITLY after its
+  // producer assertion has committed (run-artifact-materializer) — the issue's
+  // "after agent-emit materialization" seam.
+  if (!input.skipFallbackClassification) {
+    const { enqueueArtifactMatchRun } = await import("./matcher-enqueue");
+    await enqueueArtifactMatchRun({
+      orgId: input.orgId,
       artifactId,
       representationRevisionId,
-      digest: newBlob.sha256,
-      mime: authoritative.mime,
-      originKind,
-    };
-    return {
-      objectId: artifactId, // deprecated alias
-      artifactId,
-      resourceId: authoritative.resourceId,
-      representationRevisionId,
-      representationRevision: 1,
-      ref,
-    };
+      createdByRunId: persistedRunId,
+    });
+  }
+
+  const ref: ArtifactRef = {
+    artifactId,
+    representationRevisionId,
+    digest: newBlob.sha256,
+    mime: authoritative.mime,
+    originKind,
+  };
+  return {
+    objectId: artifactId, // deprecated alias
+    artifactId,
+    resourceId: authoritative.resourceId,
+    representationRevisionId,
+    representationRevision: 1,
+    ref,
   };
 }
 

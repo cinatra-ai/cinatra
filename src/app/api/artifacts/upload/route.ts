@@ -146,7 +146,7 @@ export async function POST(request: Request): Promise<Response> {
     const result = await createUploadedArtifact({
       orgId,
       createdBy: userId,
-      // The writer resolves stored chats in the write transaction.
+      // For a file outside a stored chat. A stored chat decides itself (`lockUploadPlace`).
       ownerLevel: "user",
       ownerId: userId,
       visibility: "private",
