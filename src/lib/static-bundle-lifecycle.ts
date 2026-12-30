@@ -21,9 +21,9 @@ import "@/lib/register-connection-ownership-readers";
 // here is what makes that gate's premise true — a violating prod boot is a
 // REAL defect (drifted image, row surgery, uninstall tombstone), not a
 // bootstrapping gap. Anchors carry the generated manifest's dependency edges
-// so the closure scan can actually validate bundled rows (pre-existing anchor
-// rows created before this change keep their persisted edges — refreshing
-// them is deliberately out of scope; new installs/anchors are complete).
+// so the closure scan can actually validate bundled rows. A live record whose
+// edges differ from the image's takes them after all records are there, one at a
+// time (cinatra#4859); an archived record keeps its own.
 //
 // The anchor is the durable "lifecycle-tracked" memory that lets "no row" be
 // read unambiguously, and it must NEVER resurrect an operator's
@@ -442,6 +442,19 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     }
   };
 
+  const sayVersionHeld = (
+    rec: NormalizedExtensionRecord,
+    written: InstalledExtension | undefined,
+    rows: InstalledExtension[],
+  ): void => {
+    if (!rec.version || !written?.version || written.version === rec.version) return;
+    const holder = rows.find((r) => r.ownerLevel === "platform" && r.id !== written.id && r.version === rec.version);
+    console.error(
+      `[static-bundle-lifecycle] the record ${written.id} of ${rec.packageName} keeps version ${written.version}: ` +
+        `record ${holder?.id} already holds ${rec.version}`,
+    );
+  };
+
   for (const rec of records) {
     try {
       const rows = await readInstalledExtensionsByPackageName(rec.packageName);
@@ -483,17 +496,19 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // through to the outer catch: its anchored-row re-read would misread
         // "anchor exists" as a benign insert race and swallow the failure.
         try {
-          await sourceSwitchExtension(
+          const written = await sourceSwitchExtension(
             anchored.id,
             staticBundleAnchorSource(rec.packageName, version, nextDigest),
             {
               ...actorOpts,
               reason: "static-bundle anchor refresh (image version/digest changed)",
               ...(rec.version ? { version: rec.version } : {}),
+              keepHeldVersion: true,
               liveOnly: true,
             },
           );
           result.refreshed.push(rec.packageName);
+          sayVersionHeld(rec, written, rows);
           noteDependencies(rec, anchored);
         } catch (err) {
           result.refreshFailed.push(rec.packageName);
@@ -514,12 +529,16 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // row IS the package's platform lifecycle state. Adopt it as the anchor
       // (provenance switch only; STATUS PRESERVED — an archived platform row
       // stays archived, so adoption can never resurrect a retired package).
-      const platformRow = rows.find((r) => r.ownerLevel === "platform");
+      // Of several platform records: the one that has the image's version, else the default one.
+      const platformRows = rows.filter((r) => r.ownerLevel === "platform");
+      const platformRow =
+        platformRows.find((r) => r.version === version) ?? platformRows.find((r) => r.isDefault) ?? platformRows[0];
       if (platformRow) {
         const live = platformRow.status === "active" || platformRow.status === "locked";
-        await sourceSwitchExtension(platformRow.id, anchorSource, {
+        const written = await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,
           liveOnly: live,
+          keepHeldVersion: true,
           reason: "static-bundle anchor adoption (existing platform row)",
           ...(live && rec.version ? { version: rec.version } : {}),
         });
@@ -527,6 +546,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);
         if (live) {
           liveAnchored.add(rec.packageName);
+          sayVersionHeld(rec, written, rows);
           noteDependencies(rec, platformRow);
         }
         (live ? result.seededLive : result.seededArchived).push(rec.packageName);

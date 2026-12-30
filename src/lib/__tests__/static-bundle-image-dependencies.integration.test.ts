@@ -133,6 +133,15 @@ suite("built-in install records at start", () => {
     return [found.version, found.dependencies.map((d) => d.packageName)];
   }
 
+  async function sourceOf(id: string) {
+    const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+    return (await readInstalledExtensionById(id))!.source as { type: string; version: string };
+  }
+
+  async function archiveOn(session: Client, id: string) {
+    await session.query("UPDATE " + schema + ".installed_extension SET status = $2 WHERE id = $1", [id, "archived"]);
+  }
+
   async function start() {
     const { ensureStaticBundleLifecycleAnchors } = await import("@/lib/static-bundle-lifecycle");
     return ensureStaticBundleLifecycleAnchors();
@@ -212,6 +221,10 @@ suite("built-in install records at start", () => {
     image.records.push(inImage("@edge-test/required", [needs("@edge-test/retired-too")]));
     await start();
     expect(await row(id)).toEqual(["2.0.0", ["@edge-test/retired-too"]]);
+    const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
+    const { buildClosureBootReport } = await import("@/lib/extension-closure-boot-gate");
+    const report = await buildClosureBootReport(await listInstalledExtensions());
+    expect(report.brokenClosures.map((b) => b.packageName)).toContain("@edge-test/required");
   });
 
   it("tries a rolled back record again after the record it needed", async () => {
@@ -243,5 +256,92 @@ suite("built-in install records at start", () => {
     const result = await start();
     expect(result.refreshFailed).toEqual(["@edge-test/leaving"]);
     expect(await row(id)).toEqual(["2.0.0", OLD]);
+  });
+
+  it("moves source and dependencies when a second record already holds the image's version", async () => {
+    await installed("@edge-test/present-too", { dependencies: [] });
+    const anchor = await installed("@edge-test/two-records", { id: "iext_two_anchor" });
+    const sibling = await installed("@edge-test/two-records", {
+      id: "iext_two_sibling",
+      version: "2.0.0",
+      fromRegistry: true,
+      isDefault: false,
+    });
+    image.records.push(inImage("@edge-test/two-records", [needs("@edge-test/present-too")]));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await start();
+    const lines = logged.mock.calls.map((call) => String(call[0])).join(" ");
+    logged.mockRestore();
+    expect(result.refreshFailed).toEqual([]);
+    expect((await sourceOf(anchor)).version).toBe("2.0.0");
+    // The version column stays: the identity is unique with its version.
+    expect(await row(anchor)).toEqual(["1.0.0", ["@edge-test/present-too"]]);
+    expect(await row(sibling)).toEqual(["2.0.0", OLD]);
+    expect(lines).toContain("@edge-test/two-records");
+    expect(lines).toContain(anchor);
+    expect(lines).toContain(sibling);
+  });
+
+  it("adopts the record that already has the image's version, else the default one", async () => {
+    const older = await installed("@edge-test/pick", { id: "iext_pick_old", fromRegistry: true });
+    const same = await installed("@edge-test/pick", {
+      id: "iext_pick_same",
+      version: "2.0.0",
+      fromRegistry: true,
+      isDefault: false,
+    });
+    const notDefault = await installed("@edge-test/pick-default", {
+      id: "iext_default_no",
+      fromRegistry: true,
+      isDefault: false,
+    });
+    const byDefault = await installed("@edge-test/pick-default", {
+      id: "iext_default_yes",
+      version: "1.5.0",
+      fromRegistry: true,
+    });
+    image.records.push(inImage("@edge-test/pick"), inImage("@edge-test/pick-default"));
+    const result = await start();
+    expect(result.failed).toEqual([]);
+    expect((await sourceOf(same)).type).toBe("bundled");
+    expect((await sourceOf(older)).type).toBe("verdaccio");
+    expect(await row(same)).toEqual(["2.0.0", []]);
+    expect((await sourceOf(byDefault)).type).toBe("bundled");
+    expect((await sourceOf(notDefault)).type).toBe("verdaccio");
+  });
+
+  it("writes no new source to a record archived after the start read it", async () => {
+    const id = await installed("@edge-test/leaving-early");
+    image.records.push(inImage("@edge-test/leaving-early", before));
+    image.afterRead = { packageName: "@edge-test/leaving-early", run: () => archiveOn(client, id) };
+    const result = await start();
+    expect(result.refreshFailed).toEqual(["@edge-test/leaving-early"]);
+    expect((await sourceOf(id)).version).toBe("1.0.0");
+    expect(await row(id)).toEqual(["1.0.0", OLD]);
+  });
+
+  it("writes no new source to a record archived while the update statement waits for it", async () => {
+    const id = await installed("@edge-test/leaving-late");
+    image.records.push(inImage("@edge-test/leaving-late", before));
+    // Another session archives the row and holds its lock: every read still sees it live,
+    // and the start's update waits on the lock until that session commits.
+    const other = await connect();
+    await other.query("BEGIN");
+    await archiveOn(other, id);
+    const run = start();
+    await vi.waitFor(
+      async () => {
+        const waiting = await client.query(
+          "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%installed_extension%'",
+        );
+        expect(waiting.rowCount).toBeGreaterThan(0);
+      },
+      { timeout: 30_000, interval: 50 },
+    );
+    await other.query("COMMIT");
+    await other.end();
+    expect((await run).refreshFailed).toEqual(["@edge-test/leaving-late"]);
+    expect((await sourceOf(id)).version).toBe("1.0.0");
+    expect(await row(id)).toEqual(["1.0.0", OLD]);
   });
 });

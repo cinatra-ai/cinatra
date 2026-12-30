@@ -225,6 +225,7 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     ]);
     const result = await runSeeder();
     expect(installExtensionManifest).not.toHaveBeenCalled();
+    expect(recordExtensionDependencies).not.toHaveBeenCalled();
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
     expect(result.seededLive).toEqual([]);
   });
