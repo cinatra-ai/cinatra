@@ -16,10 +16,8 @@
 // mount time and INJECTS the canonical context-resolution subflow for every
 // declared slot not already carried by an author-placed subflow — the slim
 // authoring format. The loader and this reader both refuse a declaration that is
-// wrong. The two take the same entries and fields, except: how an id is spelled (an
-// empty one included) is judged by the loader alone, an id used twice by the loader and
-// by the readers that look a slot up, and a count beyond the safe whole numbers is
-// refused here alone. The loader's
+// wrong. The two take the same lists, except that a count beyond the safe whole
+// numbers is refused here alone. The loader's
 // _validate_declared_slots, and contextSlotsProblem in
 // ../check/src/context-slots.mjs, are tested on one table,
 // docker/wayflow/tests/fixtures/context_slot_entries.json.
@@ -68,9 +66,6 @@ export type AgentContextSlot = {
  * A list that is wrong is refused: this throws, and the message names the slot.
  * An agent whose context slots cannot be read must never look like an agent
  * without context slots.
- *
- * Two slots with one id are not refused here: the readers that look a slot up
- * by its id refuse them.
  */
 export function readAgentContextSlotsFromOas(oas: unknown): AgentContextSlot[] {
   const slots = (oas as { metadata?: { cinatra?: { contextSlots?: unknown } | null } | null } | null | undefined)

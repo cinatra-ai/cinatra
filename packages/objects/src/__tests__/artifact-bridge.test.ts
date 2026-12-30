@@ -789,7 +789,7 @@ describe("registerArtifactExtensions — semantic slot registration (S7 listRow)
 // cinatra#1896 / epic #1883 §D8 — the CROSS-NAMESPACE renderer-registration
 // bridge. Registration previously registered semantic renderers ONLY for a
 // pack's self-owned declared types; a meaning-type dashboard pack must render
-// the BASE `@cinatra-ai/dashboard-artifact:dashboard` rows (whose meaning is the
+// the BASE `@acme/board-artifact:board` rows (whose meaning is the
 // pack's, via its eligible assertion) even though the base pack OWNS that type.
 // A well-formed cross-namespace `objectTypes` claim now also registers the pack's
 // `ui.renderers` for the foreign type — keyed by (foreignType, THIS pack, slot),
@@ -797,9 +797,9 @@ describe("registerArtifactExtensions — semantic slot registration (S7 listRow)
 // and never shadows the owner's own renderer, and never REGISTERS the foreign
 // type (the owner is the sole registrar).
 describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatra#1896)", () => {
-  const BASE = "@cinatra-ai/dashboard-artifact:dashboard";
-  const MEANING_PKG = "@cinatra-ai/web-analytics-dashboard-artifact";
-  const BASE_PKG = "@cinatra-ai/dashboard-artifact";
+  const BASE = "@acme/board-artifact:board";
+  const MEANING_PKG = "@acme/tide-report-artifact";
+  const BASE_PKG = "@acme/board-artifact";
   const meaningWinner: EffectiveIdentity = { kind: "extension", extension: MEANING_PKG };
   const baseWinner: EffectiveIdentity = { kind: "extension", extension: BASE_PKG };
 
@@ -825,8 +825,8 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
       {
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
-          { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
-          // CROSS-NAMESPACE: owned by @cinatra-ai/dashboard-artifact, not this pack.
+          { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
+          // CROSS-NAMESPACE: owned by @acme/board-artifact, not this pack.
           { type: BASE, claim: "dedicated", schema: { type: "object" } },
         ],
         ui: {
@@ -842,7 +842,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
     // It did NOT register the foreign BASE type (the owner is the sole registrar).
     expect(objectTypeRegistry.resolve(BASE)).toBeNull();
     // Its own meaning type IS registered.
-    expect(objectTypeRegistry.resolve(`${MEANING_PKG}:web-analytics-dashboard`)).not.toBeNull();
+    expect(objectTypeRegistry.resolve(`${MEANING_PKG}:tide-report`)).not.toBeNull();
     // The cross-namespace renderer resolves for the BASE type when THIS pack wins.
     expect(semanticRendererRegistry.resolve(BASE, meaningWinner)).toMatchObject({
       slot: "detail",
@@ -853,7 +853,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
     // Pack-wide renderers also apply to the pack's own type (inert for dashboard
     // rows, which are base-typed, but consistent with the self-owned model).
     expect(
-      semanticRendererRegistry.resolve(`${MEANING_PKG}:web-analytics-dashboard`, meaningWinner),
+      semanticRendererRegistry.resolve(`${MEANING_PKG}:tide-report`, meaningWinner),
     ).not.toBeNull();
     // The base pack is NOT a winner for this descriptor — a losing/other claimant
     // never reaches the meaning pack's renderer (keyspace isolation).
@@ -879,7 +879,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
       {
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
-          { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
+          { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
           { type: BASE, claim: "dedicated", schema: { type: "object" } },
         ],
         ui: {
@@ -908,7 +908,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
       {
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
-          { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
+          { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
           { type: BASE, claim: "dedicated", schema: { type: "object" } },
         ],
         ui: {
@@ -949,7 +949,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
       {
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
-          { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
+          { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
           // No `:` namespace separator → claimedTypeRegisteringPackage === null → skipped.
           { type: "not-a-namespaced-id", claim: "dedicated", schema: { type: "object" } },
         ],
@@ -964,14 +964,14 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
     // Only the pack's own type carries a renderer; the malformed id is inert.
     expect(semanticRendererRegistry.resolve("not-a-namespaced-id", meaningWinner)).toBeNull();
     const snap = semanticRendererRegistry._snapshot().filter((d) => d.packageName === MEANING_PKG);
-    expect(snap.map((d) => d.objectTypeId).sort()).toEqual([`${MEANING_PKG}:web-analytics-dashboard`]);
+    expect(snap.map((d) => d.objectTypeId).sort()).toEqual([`${MEANING_PKG}:tide-report`]);
   });
 
   it("fs install path: a dependency-declared cross-namespace claim registers the foreign renderer", () => {
     // The real install path: a pack dir whose cross-namespace claim has NO inline
     // schema but declares a cinatra.dependencies entry on the owner — the
     // schema-source rule (validateObjectTypeClaimSchemaSources) is satisfied.
-    writeExt(root, "web-analytics-dashboard-artifact", {
+    writeExt(root, "tide-report-artifact", {
       name: MEANING_PKG,
       version: "0.0.1",
       cinatra: {
@@ -981,7 +981,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
           accepts: { file: { mimeTypes: ["application/json"] } },
           objectTypes: [
             // Own type (inline schema).
-            { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
+            { type: `${MEANING_PKG}:tide-report`, claim: "dedicated", schema: { type: "object" } },
             // CROSS-namespace claim WITHOUT inline schema — sourced via the dep.
             { type: BASE, claim: "dedicated" },
           ],
@@ -1027,20 +1027,20 @@ describe("registerParsedArtifactManifest — explicit declared types (entry 95, 
     const registered = registerParsedArtifactManifest(
       {
         accepts: { file: { mimeTypes: ["text/markdown"] } },
-        skills: { matchers: ["@cinatra-ai/marketing-strategy-artifact:marketing-strategy-matcher"] },
+        skills: { matchers: ["@acme/tide-strategy-artifact:tide-strategy-matcher"] },
         matcherConfidenceThreshold: 0.7,
       } as unknown as SemanticArtifactManifest,
-      "@cinatra-ai/marketing-strategy-artifact",
+      "@acme/tide-strategy-artifact",
     );
     // No object type minted (the no-objectTypes deprecation path).
     expect(registered).toBe(false);
     expect(objectTypeRegistry.listArtifacts()).toHaveLength(0);
     // …but the meaning surface IS in the channel — the matcher runtime can now
     // discover it.
-    const meaning = matcherManifestRegistry.get("@cinatra-ai/marketing-strategy-artifact");
+    const meaning = matcherManifestRegistry.get("@acme/tide-strategy-artifact");
     expect(meaning).not.toBeNull();
     expect(meaning!.matcherSkillIds).toEqual([
-      "@cinatra-ai/marketing-strategy-artifact:marketing-strategy-matcher",
+      "@acme/tide-strategy-artifact:tide-strategy-matcher",
     ]);
     expect(meaning!.matcherConfidenceThreshold).toBe(0.7);
     expect(meaning!.fileMimeTypes).toEqual(["text/markdown"]);

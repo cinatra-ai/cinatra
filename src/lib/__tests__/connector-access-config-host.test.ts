@@ -43,7 +43,7 @@ afterEach(() => {
 describe("readConnectorAccessDeclarationFromStore (cinatra#951)", () => {
   it("resolves a declared file through the SDK validator", async () => {
     writePkg({
-      name: "@cinatra-ai/github-connector",
+      name: "@example/mailbox-connector",
       kind: "connector",
       config: { formatVersion: 1, access: { scope: { default: "user" } } },
     });
@@ -65,14 +65,14 @@ describe("readConnectorAccessDeclarationFromStore (cinatra#951)", () => {
   });
 
   it("absent file REFUSES at install for a non-protected slug (cinatra#955 — the W1 leniency is deleted)", async () => {
-    writePkg({ name: "@cinatra-ai/github-connector", kind: "connector" });
+    writePkg({ name: "@example/mailbox-connector", kind: "connector" });
     await expect(readConnectorAccessDeclarationFromStore(dir)).rejects.toThrow(
       /absence is not accepted at install/,
     );
   });
 
   it("absent file on a PROTECTED slug REFUSES at install, naming the forced declaration", async () => {
-    writePkg({ name: "@cinatra-ai/openai-connector", kind: "connector" });
+    writePkg({ name: "@example/openai-connector", kind: "connector" });
     await expect(readConnectorAccessDeclarationFromStore(dir)).rejects.toThrow(
       /protected slug "openai"/,
     );
@@ -80,7 +80,7 @@ describe("readConnectorAccessDeclarationFromStore (cinatra#951)", () => {
 
   it("FAIL-CLOSED: the misspelled nested key throws (never a silent default)", async () => {
     writePkg({
-      name: "@cinatra-ai/github-connector",
+      name: "@example/mailbox-connector",
       kind: "connector",
       config: { formatVersion: 1, access: { scpoe: { default: "user" } } },
     });
@@ -91,7 +91,7 @@ describe("readConnectorAccessDeclarationFromStore (cinatra#951)", () => {
 
   it("FAIL-CLOSED: a protected slug declaring anything but only:admin throws", async () => {
     writePkg({
-      name: "@cinatra-ai/anthropic-connector",
+      name: "@example/anthropic-connector",
       kind: "connector",
       config: { formatVersion: 1, access: { scope: { default: "admin" } } },
     });
@@ -100,7 +100,7 @@ describe("readConnectorAccessDeclarationFromStore (cinatra#951)", () => {
 
   it("FAIL-CLOSED: malformed JSON in a PRESENT file throws (never the absence rule)", async () => {
     writePkg({
-      name: "@cinatra-ai/github-connector",
+      name: "@example/mailbox-connector",
       kind: "connector",
       rawConfig: "{ not json",
     });
