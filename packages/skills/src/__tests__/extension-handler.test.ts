@@ -23,6 +23,11 @@ const { installMock, matchMock, uninstallMock, rebuildMock } =
   }));
 
 vi.mock("server-only", () => ({}));
+const revokeConsent = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/database", async (original) => ({
+  ...(await original<object>()),
+  revokeSkillUploadConsentInDatabase: revokeConsent,
+}));
 vi.mock("../github", () => ({ installSkillPackageFromRepository: installMock }));
 vi.mock("../skills-store", () => ({ uninstallSkillPackage: uninstallMock }));
 // Explicit catalog rebuild at lifecycle points (cinatra#1364). Mocked so the
@@ -102,5 +107,12 @@ describe("createSkillExtensionHandler", () => {
     expect(rebuildMock.mock.invocationCallOrder[0]).toBeGreaterThan(
       uninstallMock.mock.invocationCallOrder[0]
     );
+  });
+
+  it("uninstall() fails when the upload consent cannot be revoked", async () => {
+    revokeConsent.mockImplementationOnce(() => {
+      throw new Error("refused");
+    });
+    await expect(handler.uninstall(makeRef(), makeActor())).rejects.toThrow("refused");
   });
 });

@@ -1054,7 +1054,7 @@ export async function _runAgentTemplateUpdate(
   return deserializeTemplate(row);
 }
 
-/** `withRecords`: an uninstall also deletes the agent's saved versions and its registry entries. Runs always refuse. */
+/** `withRecords`: an uninstall also deletes the agent's saved versions, registry entries and their sharing. Runs always refuse. */
 export async function deleteAgentTemplate(id: string, options?: { withRecords?: boolean }): Promise<boolean> {
   // Clean up the polymorphic
   // `extension_co_owners` + `extension_access_policy` rows for this
@@ -1084,6 +1084,8 @@ export async function deleteAgentTemplate(id: string, options?: { withRecords?: 
     await tx.delete(agentVersions).where(eq(agentVersions.templateId, id));
     if (options?.withRecords) {
       await tx.delete(agentTemplateVersions).where(eq(agentTemplateVersions.templateId, id));
+      const entries = tx.select({ id: agentRegistryEntries.id }).from(agentRegistryEntries).where(eq(agentRegistryEntries.templateId, id));
+      await tx.delete(agentShareBindings).where(inArray(agentShareBindings.registryEntryId, entries));
       await tx.delete(agentRegistryEntries).where(eq(agentRegistryEntries.templateId, id));
       await tx.delete(agentForks).where(eq(agentForks.forkedTemplateId, id));
     }

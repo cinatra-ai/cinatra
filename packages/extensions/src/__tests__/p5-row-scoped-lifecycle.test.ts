@@ -136,7 +136,7 @@ vi.mock("@cinatra-ai/agents", () => ({
   }),
   withInstallLock: (_name: string, fn: () => unknown) => fn(),
 }));
-vi.mock("@cinatra-ai/agents/extension-handler-rollback", () => ({ removeAgentRest: vi.fn(async () => {}) }));
+vi.mock("@cinatra-ai/agents/extension-handler-rollback", () => ({ removeAgentRest: vi.fn(async () => {}), removeAttachedContext: vi.fn(async () => {}) }));
 
 import { extensionRegistry } from "../index";
 import {

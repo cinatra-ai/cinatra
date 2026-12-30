@@ -8,8 +8,9 @@
  * folders are searched for anything that still names the extension.
  *
  * What stands in: the flow runtime's reload call, the execution plane, the query
- * thread and the connector handler (the real one only logs). The agent
- * and skill handlers, the stores, the locks and the boot phases are the real ones.
+ * thread and the connector handler (the real one only logs). The agent, skill
+ * and artifact handlers, the stores, the locks and the boot phases are the real
+ * ones. No artifact here has claims, so their retirement is not measured.
  *
  * Runs in the install-semantics tier (pnpm test:install-semantics) with a real
  * SUPABASE_DB_URL; skips itself otherwise.
@@ -112,10 +113,14 @@ const admin: Actor = {
   actorType: "human", source: "ui", userId: "admin", orgId: ORG, orgRole: "org_admin", platformRole: "platform_admin",
 };
 
-/** Every removal keeps the revision history of an agent's own skills, and the empty catalog group they stood in. */
-const KEPT_BY_EVERY_REMOVAL = /^(skill_revisions|skill_revision_files|skill_bundle_heads): |^skill_packages: \(custom:/;
+/**
+ * What every uninstall keeps today, interrupted or not: the revision history of
+ * an agent's own skills, the empty catalog group they stood in and their files.
+ */
+const KEPT_BY_EVERY_REMOVAL =
+  /^(skill_revisions|skill_revision_files|skill_bundle_heads): |^skill_packages: \(custom:|^file: skill-store\//;
 
-type Kind = "agent" | "connector" | "skill";
+type Kind = "agent" | "connector" | "artifact" | "skill";
 type Extension = { token: string; packageName: string; rowId: string; typeId: Kind };
 
 describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres", () => {
@@ -123,7 +128,6 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
   let dataRoot: string;
   let everyRow: string;
   let counter = 0;
-  let undeletable: string | null = null;
   const realQuery = pg.Client.prototype.query;
   const realConnect = pg.Pool.prototype.connect;
   const realRm = fsPromises.rm;
@@ -142,6 +146,9 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
     await replayStoreSchema(db, buildCreateStoreSchemaQueries(SCHEMA));
     (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+    await db.query(
+      `INSERT INTO "${SCHEMA}".resource (id, org_id, kind, substance_key, mime) VALUES ('some-artifact', $1, 'blob', 'x', 'text/plain')`, [ORG],
+    );
     // The audit trail names what was removed: it stays by design.
     const { rows: tables } = await db.query<{ t: string }>(
       `SELECT table_name AS t FROM information_schema.tables
@@ -184,7 +191,6 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     } as typeof realConnect;
     vi.spyOn(fsPromises, "rm").mockImplementation(async (...args) => {
       if (world.ended) return never();
-      if (undeletable && String(args[0]).includes(undeletable)) throw new Error("permission denied");
       await realRm(...args);
       if (String(args[0]).startsWith(dataRoot)) {
         world.foldersDeleted += 1;
@@ -201,9 +207,12 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     const { extensionRegistry } = await import("@cinatra-ai/extensions");
     const { createAgentExtensionHandler } = await import("@cinatra-ai/agents/extension-handler");
     const { createSkillExtensionHandler } = await import("@cinatra-ai/skills/extension-handler");
+    const { createArtifactExtensionHandler } = await import("../../../../packages/extensions/src/artifact-handler");
+    await import("@/lib/objects/extension-artifact-claim-archival-wiring");
     const nothing = async () => {};
     extensionRegistry.register(createAgentExtensionHandler());
     extensionRegistry.register(createSkillExtensionHandler());
+    extensionRegistry.register(createArtifactExtensionHandler());
     extensionRegistry.register({
       typeId: "connector", install: nothing, update: nothing, uninstall: nothing, archive: nothing, restore: nothing,
     });
@@ -364,6 +373,39 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
          VALUES ($1, $2, 1, '1.0.0', 'major', 'h', '{}')`,
         [`saved-${token}`, `tpl-${token}`],
       );
+      await db.query(
+        `INSERT INTO "${SCHEMA}".agent_registry_entries
+           (id, template_id, version_id, org_id, published_by, semver, title, tool_access, risk_level)
+         VALUES ($1, $2, $3, $4, 'admin', '1.0.0', 'x', 'none', 'low')`,
+        [`entry-${token}`, `tpl-${token}`, `ver-${token}`, ORG],
+      );
+      await db.query(
+        `INSERT INTO "${SCHEMA}".agent_share_bindings (id, registry_entry_id, subject_type, subject_id, granted_by)
+         VALUES ($1, $2, 'user', 'u', 'admin')`,
+        [`share-${token}`, `entry-${token}`],
+      );
+      await db.query(
+        `INSERT INTO "${SCHEMA}".agent_forks (id, registry_entry_id, forked_template_id, forked_by) VALUES ($1, 'other', $2, 'admin')`,
+        [`fork-${token}`, `tpl-${token}`],
+      );
+      // What an administrator attached to it: a skill and an artifact.
+      await db.query(
+        `INSERT INTO "${SCHEMA}".agent_assigned_skills (agent_package_name, skill_id, scope_kind, scope_id, "position", created_by)
+         VALUES ($1, 'some-skill', 'organization', $2, 0, 'admin')`,
+        [ext.packageName, ORG],
+      );
+      await db.query(
+        `INSERT INTO "${SCHEMA}".agent_assigned_context
+           (agent_package_name, slot_id, artifact_id, scope_kind, scope_id, "position", created_by)
+         VALUES ($1, 'slot', 'some-artifact', 'organization', $2, 0, 'admin')`,
+        [ext.packageName, ORG],
+      );
+      await db.query(
+        `INSERT INTO "${SCHEMA}".skill_matches
+           (agent_id, skill_id, source, matched, score, evaluator_version, agent_input_hash, skill_input_hash, status, evaluated_at, job_started_at)
+         VALUES ($1, 'some-skill', 'rule', true, 1, '1', 'h', 'h', 'ok', now(), now())`,
+        [ext.packageName],
+      );
       await db.query(`INSERT INTO "${SCHEMA}".objects (id, type, data) VALUES ($1, 'agent_template', '{}')`, [`tpl-${token}`]);
       file(".agent-mount", "acme", `${token}-agent`, "cinatra", "oas.json");
       const { upsertSkill } = await import("@cinatra-ai/skills");
@@ -371,9 +413,6 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
         type: "agent", packageName: ext.packageName, agentId: ext.packageName, name: "help", description: "x",
         content: SKILL, skillId: `custom:acme-${token}-agent:help`, prefillText: "-",
       });
-      await db.query(`INSERT INTO "${SCHEMA}".skill_co_owners (skill_id, user_id, granted_by) VALUES ($1, 'u', 'u')`, [
-        `custom:acme-${token}-agent:help`,
-      ]);
     }
     if (typeId === "skill") {
       // As a repository install leaves it: the marker names the package that the folder belongs to.
@@ -381,13 +420,6 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
       const repositoryPath = path.dirname(file("skills", token, ".cinatra-skill-source.json"));
       writeFileSync(path.join(repositoryPath, ".cinatra-skill-source.json"), JSON.stringify({ packageId }));
       file("skills", token, "skills", "help", "SKILL.md");
-      // An agent folder of the repository, and the skill that its install registered.
-      file("skills", token, "agents", `${token}-helper`, "skills", "guide", "SKILL.md");
-      const { upsertSkill } = await import("@cinatra-ai/skills");
-      await upsertSkill({
-        type: "agent", packageName: `${token}-helper`, agentId: `${token}-helper`, name: "guide", description: "x",
-        content: SKILL, skillId: `custom:${token}-helper:guide`, prefillText: "-",
-      });
       const { upsertRepositoryBackedSkillPackage } = await import("../../../../packages/skills/src/skills-store");
       await upsertRepositoryBackedSkillPackage({
         packageId, name: token, slug: token, description: "x", repositoryUrl: "https://git.example", repositoryPath,
@@ -409,7 +441,7 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
   async function left(ext: Extension): Promise<string[]> {
     const { rows } = await db.query<{ found: string }>(everyRow, [ext.token]);
     const files = readdirSync(dataRoot, { recursive: true }).map(String).filter((f) => f.includes(ext.token));
-    return [...rows.map((row) => row.found).filter((row) => !KEPT_BY_EVERY_REMOVAL.test(row)), ...files.map((f) => `file: ${f}`)];
+    return [...rows.map((row) => row.found), ...files.map((f) => `file: ${f}`)].filter((found) => !KEPT_BY_EVERY_REMOVAL.test(found));
   }
 
   async function uninstall(ext: Extension) {
@@ -444,7 +476,7 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     return outcome;
   }
 
-  const kinds: Kind[] = ["agent", "skill", "connector"];
+  const kinds: Kind[] = ["agent", "skill", "connector", "artifact"];
 
   it.each(kinds)("%s: an uninstall that runs to its end leaves nothing", async (kind) => {
     const ext = await installed(kind);
@@ -453,7 +485,7 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     await uninstall(ext);
     expect(await left(ext)).toEqual([]);
     // What the interruption counts: every folder, and no batch that commits in parts.
-    expect(world.foldersDeleted > 0).toBe(kind !== "connector");
+    expect(world.foldersDeleted > 0).toBe(kind === "agent" || kind === "skill");
     expect(world.looseBatches).toEqual([]);
   });
 
@@ -492,6 +524,58 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     if (kind === "agent") expect((await left(ext)).filter((found) => found.startsWith("agent_templates"))).toHaveLength(1);
     await uninstall(ext);
     expect(await left(ext)).toEqual([]);
+  });
+
+  it.each(kinds)("%s: a deletion that any one table refuses is still recorded, and made at the next start", async (kind) => {
+    const tables = new Set((await left(await installed(kind))).filter((found) => !found.startsWith("file:")).map((found) => found.split(":")[0]!));
+    expect(tables.size).toBeGreaterThan(2);
+    const wrong: Record<string, unknown> = {};
+    for (const table of tables) {
+      const ext = await installed(kind);
+      await db.query(`CREATE FUNCTION "${SCHEMA}".refuse_table() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF strpos(OLD::text, '${ext.token}') > 0 THEN RAISE EXCEPTION 'refused'; END IF; RETURN OLD; END $$`);
+      await db.query(`CREATE TRIGGER refuse_table BEFORE DELETE ON "${SCHEMA}"."${table}" FOR EACH ROW EXECUTE FUNCTION "${SCHEMA}".refuse_table()`);
+      await uninstall(ext).catch(() => undefined);
+      const recorded = await isRecorded(ext);
+      // What applies again after an install: while it is left, no install may begin.
+      const mustRefuse = /^(metadata|agent_assigned_skills|agent_assigned_context)$/.test(table);
+      const refused = !mustRefuse || (await insertRow(ext, `new-${ext.token}`).then(() => false, (error: Error) => error.message.includes("is not finished")));
+      await db.query(`DROP FUNCTION "${SCHEMA}".refuse_table() CASCADE`);
+      await nextStart();
+      const rest = await left(ext);
+      if (!recorded || !refused || rest.length > 0) wrong[table] = { recorded, refused, rest };
+    }
+    expect(wrong).toEqual({});
+  });
+
+  it("an update that finishes a stopped uninstall stops there and installs nothing", async () => {
+    const ext = await installed("artifact", { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null });
+    expect(await endsAfter(/extension_removal:/, () => uninstall(ext))).toBe(true);
+    const { extensionRegistry } = await import("@cinatra-ai/extensions");
+    await expect(extensionRegistry.update("artifact", refOf(ext), admin)).rejects.toThrow("Install it again");
+    expect(await left(ext)).toEqual([]);
+  });
+
+
+  it("an upload consent that cannot be revoked is still recorded, and revoked at the next start", async () => {
+    const ext = await installed("skill");
+    const { grantSkillUploadConsentInDatabase } = await import("@/lib/database");
+    grantSkillUploadConsentInDatabase({
+      scopeKind: "extension", scopeKey: `github:${ext.packageName}`, grantedBy: "admin", sourceEvent: "extension-install",
+    });
+    const granted = async () =>
+      (await db.query(`SELECT 1 FROM "${SCHEMA}".skill_upload_consent WHERE strpos(scope_key, $1) > 0 AND revoked_at IS NULL`, [ext.token])).rows.length;
+    expect(await granted()).toBe(1);
+    await db.query(`CREATE FUNCTION "${SCHEMA}".refuse_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'refused'; END $$`);
+    await db.query(`CREATE TRIGGER refuse_revoke BEFORE UPDATE ON "${SCHEMA}".skill_upload_consent FOR EACH ROW EXECUTE FUNCTION "${SCHEMA}".refuse_revoke()`);
+    const failed = await uninstall(ext).then(() => false, () => true);
+    const recorded = await isRecorded(ext);
+    await db.query(`DROP FUNCTION "${SCHEMA}".refuse_revoke() CASCADE`);
+    expect({ failed, recorded }).toEqual({ failed: true, recorded: true });
+    await nextStart();
+    expect(await granted()).toBe(0);
+    expect(await isRecorded(ext)).toBe(false);
   });
 
   it("no new install begins before the stopped uninstall is finished, and it keeps its own settings", async () => {
@@ -647,20 +731,6 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
       expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "archived" }]);
       expect(await isRecorded(ext)).toBe(false);
     });
-  });
-
-  it.each(["agent", "skill"] as const)("%s: a skill whose file cannot be deleted stays in the catalog, and is deleted later", async (kind) => {
-    const ext = await installed(kind);
-    const skill = async () => (await left(ext)).filter((found) => /^skills: \(custom:|^file: skill-store.*SKILL\.md$/.test(found));
-    const before = await skill();
-    expect(before).toHaveLength(2);
-    undeletable = path.join(dataRoot, "skill-store");
-    await uninstall(ext).catch(() => undefined);
-    undeletable = null;
-    expect(await skill()).toEqual(before);
-    expect(await isRecorded(ext)).toBe(true);
-    await nextStart();
-    expect(await left(ext)).toEqual([]);
   });
 
   it("an extension that another one requires by now stays until that one is gone", async () => {

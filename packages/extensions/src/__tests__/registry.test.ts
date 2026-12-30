@@ -34,7 +34,7 @@ vi.mock("@cinatra-ai/agents", () => ({
     runIdsTruncated: false,
   })),
 }));
-vi.mock("@cinatra-ai/agents/extension-handler-rollback", () => ({ removeAgentRest: vi.fn(async () => {}) }));
+vi.mock("@cinatra-ai/agents/extension-handler-rollback", () => ({ removeAgentRest: vi.fn(async () => {}), removeAttachedContext: vi.fn(async () => {}) }));
 
 // forceDelete writes an audit row + computes dangling refs before destruction.
 // Mock so the dispatch-fires-teardown test runs without a live DB.

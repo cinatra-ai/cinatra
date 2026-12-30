@@ -1682,7 +1682,11 @@ class ExtensionRegistryImpl {
     const { withInstallLock } = await import("@cinatra-ai/agents");
     return withInstallLock(ref.packageName, async () => {
       // An uninstall that stopped is finished first, or it would take this install's data.
-      await finishRemoval(ref.packageName, this.removalSteps(), "install");
+      const removed = await finishRemoval(ref.packageName, this.removalSteps(), "install");
+      // Its scope and who may use it are gone with it: only an install asks for them.
+      if (op === "update" && removed) {
+        throw new Error(`The uninstall of ${ref.packageName} was finished. Install it again.`);
+      }
       await this.runHostInstallLocked(typeId, ref, actor, op, options);
       // cinatra#2698 (S4, change 2) — SUPERSESSION ON INSTALL. A "Workspace:
       // All" / "Workspace: Admins only" install has now FINALIZED, so the
@@ -2384,7 +2388,13 @@ class ExtensionRegistryImpl {
       // the backing goes: across every ORG scope (platform deferred, R1), or the
       // uninstall stops here. A no-op for non-artifact kinds.
       retireClaims: ({ typeId, ref }, actor) => fireArtifactClaimArchivalAllScopesForPackage(typeId, ref, actor),
-      removeBacking: ({ typeId, ref }, actor) => this.resolve(typeId).uninstall(ref, actor),
+      removeBacking: async ({ typeId, ref }, actor) => {
+        if (typeId === "agent") {
+          const { removeAttachedContext } = await import("@cinatra-ai/agents/extension-handler-rollback");
+          await removeAttachedContext(ref.packageName);
+        }
+        await this.resolve(typeId).uninstall(ref, actor);
+      },
       removeRows: ({ packageName }, actor) => syncCanonicalPackageGlobalTransition(packageName, "uninstall", actor),
     };
   }

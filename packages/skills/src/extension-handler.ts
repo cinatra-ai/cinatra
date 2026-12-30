@@ -12,7 +12,7 @@ import {
 } from "@cinatra-ai/extension-types";
 import { installSkillPackageFromRepository } from "./github";
 import { installSkillPackageFromVerdaccio } from "./verdaccio";
-import { readSkillsCatalog, removeInstalledSkillFolder, uninstallSkillPackage } from "./skills-store";
+import { uninstallSkillPackage } from "./skills-store";
 // Explicit catalog rebuild at skill-extension lifecycle points (cinatra#1364).
 import { rebuildSkillsCatalog } from "./skill-packages";
 import {
@@ -181,15 +181,6 @@ function takesLegacyGitHubRoad(ref: PackageRef, sourceKind: SkillPackageSourceKi
   return sourceKind === "github" && !isSuppliedPackageProvenance(ref.provenance);
 }
 
-export { removeInstalledSkillFolder };
-
-/** Where the files of an installed skill package are; null when it has none. */
-export async function readInstalledSkillFolder(ref: PackageRef): Promise<string | null> {
-  const { packageId } = resolveSkillPackageSource(ref);
-  const { skillPackages } = await readSkillsCatalog();
-  return skillPackages.find((entry) => entry.id === packageId)?.repositoryPath ?? null;
-}
-
 export function createSkillExtensionHandler(): ExtensionTypeHandler {
   return {
     typeId: "skill",
@@ -266,8 +257,8 @@ export function createSkillExtensionHandler(): ExtensionTypeHandler {
       // re-install of the same package must ask for consent again instead of
       // silently inheriting the old grant. The rebuild's catalog transaction
       // schedules the delayed GC row at grace-window expiry, so the remote
-      // copies are reclaimed with no manual step. Never fatal — the uninstall
-      // itself must complete.
+      // copies are reclaimed with no manual step. A failed revoke
+      // stops the uninstall here, so that it is repeated.
       try {
         const { revokeSkillPackageUploadConsent } = await import(
           "@/lib/anthropic-skill-config-service"
@@ -281,6 +272,7 @@ export function createSkillExtensionHandler(): ExtensionTypeHandler {
           "[skills/extension-handler] upload-consent revoke on uninstall failed:",
           err instanceof Error ? err.message : err,
         );
+        throw err;
       }
       await rebuildSkillsCatalog({ reason: "skill-extension-uninstall" });
     },

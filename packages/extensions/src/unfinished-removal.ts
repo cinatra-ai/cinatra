@@ -25,7 +25,6 @@ export type UnfinishedRemoval = {
   /** The install records that existed at the start. Another one means: installed again. */
   rows: { id: string; kind: ExtensionKind }[];
   templateIds: string[];
-  skillFolder: string | null;
   /** Everything is gone but files, access rows and references that nobody owns any more. */
   removed: boolean;
 };
@@ -98,11 +97,6 @@ async function describe(typeId: string, ref: PackageRef): Promise<UnfinishedRemo
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   const { readAgentTemplateByPackageName } = await import("@cinatra-ai/agents");
   const template = await readAgentTemplateByPackageName(packageName);
-  let skillFolder: string | null = null;
-  if (typeId === "skill") {
-    const { readInstalledSkillFolder } = await import("@cinatra-ai/skills/extension-handler");
-    skillFolder = await readInstalledSkillFolder(ref);
-  }
   return {
     id: crypto.randomUUID(),
     packageName,
@@ -110,7 +104,6 @@ async function describe(typeId: string, ref: PackageRef): Promise<UnfinishedRemo
     ref,
     rows: (await readInstalledExtensionsByPackageName(packageName)).map(({ id, kind }) => ({ id, kind })),
     templateIds: template ? [template.id] : [],
-    skillFolder,
     removed: false,
   };
 }
@@ -165,11 +158,6 @@ async function finish(removal: UnfinishedRemoval, steps: RemovalSteps, actor: Ac
   );
   if (!dataDeleted) throw new Error(`The stored settings of ${packageName} could not be deleted. Uninstall it again.`);
   if (goesOn) {
-    // Before the backing: the skill catalog is rebuilt from the folders that are there.
-    if (!first && removal.skillFolder) {
-      const { removeInstalledSkillFolder } = await import("@cinatra-ai/skills/extension-handler");
-      await removeInstalledSkillFolder(removal.skillFolder);
-    }
     await steps.removeBacking(removal, actor);
     await steps.removeRows(removal, actor);
     removal.removed = true;
@@ -200,8 +188,8 @@ async function removeRest(removal: UnfinishedRemoval, installedAgain: boolean, f
     const { deleteExtensionPermissions } = await import("./permissions-store");
     await deleteExtensionPermissions(kind, id);
   }
-  for (const templateId of templateIds) {
+  if (removal.typeId === "agent") {
     const { removeAgentRest } = await import("@cinatra-ai/agents/extension-handler-rollback");
-    await removeAgentRest({ packageName, templateId, installedAgain, first });
+    await removeAgentRest({ packageName, templateIds, installedAgain, first });
   }
 }

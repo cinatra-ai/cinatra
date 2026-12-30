@@ -222,28 +222,35 @@ export async function restoreExtensionDirFromTarball(input: {
   }
 }
 
+/** Delete what was attached to the agent's inputs: it would apply again after an install. */
+export async function removeAttachedContext(packageName: string): Promise<void> {
+  const { deleteAssignedContextForAgentPackage } = await import("@/lib/agent-assigned-context-store");
+  await deleteAssignedContextForAgentPackage(packageName);
+}
+
 /**
  * What the uninstall deletes after the template row is gone. A stop in between
  * leaves it behind, and the uninstall itself returns early without a template.
- * `installedAgain`: skills, matches and files are the new install's and stay.
+ * `installedAgain`: matches and files are the new install's and stay.
  * `first`: the uninstall has just tried to delete the files; a later one tries again.
  */
 export async function removeAgentRest(input: {
   packageName: string;
-  templateId: string;
+  templateIds: string[];
   installedAgain: boolean;
   first: boolean;
 }): Promise<void> {
-  const { packageName, templateId } = input;
+  const { packageName } = input;
   const { deleteExtensionPermissions } = await import("@cinatra-ai/extensions/permissions-store");
-  await deleteExtensionPermissions("agent_template", templateId);
-  const { shadowDeleteObject } = await import("@/lib/objects-dual-write");
-  shadowDeleteObject(templateId);
+  // Not the shadow delete of the uninstall itself: that one only logs a failure.
+  const { deleteObject } = await import("@/lib/objects-store");
+  for (const templateId of input.templateIds) {
+    await deleteExtensionPermissions("agent_template", templateId);
+    deleteObject(templateId);
+  }
   if (input.installedAgain) return;
-  const { deleteAgentSkillsForSlugs, cleanupForAgent } = await import("@cinatra-ai/skills");
-  const { failedIds } = await deleteAgentSkillsForSlugs([packageName.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "")]);
+  const { cleanupForAgent } = await import("@cinatra-ai/skills");
   await cleanupForAgent(packageName);
-  if (failedIds?.length) throw new Error(`the files of ${failedIds.join(", ")} could not be deleted`);
   if (input.first) {
     if (extensionDirPresent(packageName)) throw new Error("the runtime files could not be deleted");
     return;
