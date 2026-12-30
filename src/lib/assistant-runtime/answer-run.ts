@@ -241,7 +241,7 @@ export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promi
   for (;;) {
     try {
       const ended = await inTime(endAnswer(end)) ?? (unknown ? await inTime(storedEnd(runId, reason)) : null);
-      if (ended === null) console.warn(`[answer-run] run ${runId} was already closed; its end (${reason}) is not written`);
+      if (ended === null) console.warn(`[answer-run] run ${runId} was already closed when it wrote its end (${reason})`);
       return ended;
     } catch (err) {
       console.error(`[answer-run] the end of run ${runId} was not written:`, err instanceof Error ? err.message : err);
@@ -320,13 +320,17 @@ export async function startAnswer(
     keeping.pageGone();
   };
 
+  /** The database says that the answer has its place. It does not know that its log broke,
+   *  also while it was asked: then the answer has ended all the same. */
+  const unlessCut = (ask: () => Promise<void>) => async (): Promise<void> => {
+    await ask();
+    abort.signal.throwIfAborted();
+  };
+
   const produced = (async () => {
     adapter.start();
     try {
-      await produce(adapter.send, abort.signal, { turnId, runId }, keeping.beforeTool, async () => {
-        await keeping.beforeModel();
-        abort.signal.throwIfAborted(); // Its log can have broken before.
-      });
+      await produce(adapter.send, abort.signal, { turnId, runId }, unlessCut(keeping.beforeTool), unlessCut(keeping.beforeModel));
       // An assistant that was cut off and says nothing on its end did not finish.
       if (!adapter.terminal) abort.signal.throwIfAborted();
       adapter.ensureTerminal();

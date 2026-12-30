@@ -313,7 +313,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
   });
 
   it.each<[string, Checked, Checked]>([
-    ["an administrator asks in the conversation of another person", { ...MINE, ownerUserId: "u-9" }, { ...MINE, ownerUserId: "u-9" }],
+    ["it has the same owner, and that is not the asker", { ...MINE, ownerUserId: "u-9" }, { ...MINE, ownerUserId: "u-9" }],
     ["it belongs to a team", { ...NOBODY, teamId: "team-1" }, { ...NOBODY, teamId: "team-1" }],
     ["it has no owner", NOBODY, NOBODY],
     ["its first save gave it to the asker", NOBODY, { ...MINE, orgId: "org-1" }],

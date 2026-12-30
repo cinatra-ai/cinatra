@@ -24,8 +24,10 @@ import "server-only";
  *
  * AN ANSWER WHOSE PAGE WENT AWAY is told to stop, and ends with its text so far. Its row
  * says `lost`, as for an answer whose server went away: it does not stand for its message
- * any more. So a page that only lost its connection asks again and gets a whole answer, but
- * never while this one still runs.
+ * any more. So a page that lost its connection before the first event can ask the same
+ * message again and gets a whole answer, but never while this one still runs. After an event
+ * it does not ask again: it reads the log of this answer, and gets the text so far and an
+ * error.
  *
  * ANOTHER REQUEST CAN READ THE ANSWER, on any server: a page repeats a request that
  * failed, before or after the server knows that it failed. Each such reader has a name
@@ -492,7 +494,8 @@ export async function endAnswer(input: {
 }
 
 /** What {@link endAnswer} gave to a run that got no reply: the end that it wrote with this
- *  `reason`. Null: it wrote none. */
+ *  `reason`. Null: it wrote none, or its page went away. That end is `lost`, and a claim
+ *  writes the same, so nobody can tell the two apart. */
 export async function storedEnd(runId: string, reason: EndReason): Promise<EndReason | null> {
   const [found] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),

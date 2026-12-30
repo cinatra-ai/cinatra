@@ -335,8 +335,9 @@ export async function streamAgUiChatTurn(params: {
     );
   }
   const { runId } = answer;
-  /** This page went away, or its person pressed "Stop", which only closes the connection. As
-   *  before (#503) that ends the answer, unless another request reads it. */
+  /** This page went away, or its person pressed "Stop", which only closes the connection.
+   *  That ends the answer (#503), also when its provider does not listen, unless another
+   *  request reads it. */
   const pageGone = () => {
     if (answer.kind === "started") answer.pageGone();
   };
