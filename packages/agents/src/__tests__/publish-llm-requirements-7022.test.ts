@@ -211,6 +211,16 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["a name that a placeholder picks, above a value that one fills in", '{"{{ name }}": {{ value }}, "n": 1}'],
     ["a name that a condition picks", '{"{% if a %}x{% else %}cinatra_llm{% endif %}": {"preferredProvider": "openai"}}'],
     ["two names that placeholders write", `{"{{ 'cinatra_llm' }}": {"preferredProvider": "openai"}, "{{ name }}": 1}`],
+    ["two whole names that placeholders write", '{ {{ a }}: {"preferredProvider": "openai"}, {{ b }}: 1}'],
+    ["a whole name that a placeholder writes, beside text that is no JSON", `{ {{ '"cinatra_llm"' }}: {"preferredProvider": "openai"}, "n": {{ a }}{{ b }}}`],
+    ["a name that a condition picks, beside text that is no JSON", '{"{% if a %}x{% else %}cinatra_llm{% endif %}": {"preferredProvider": "openai"}, "n": {{ a }}{{ b }}}'],
+    ["a key with an escaped sign beside a name that a placeholder writes", `{"cinatra\\u005fllm": {"preferredProvider": "openai"}, "{{ 'cinatra_llm' }}": "x"}`],
+    ["a placeholder that writes them with escaped quotes", '{{ "{\\"cinatra_llm\\": {\\"preferredProvider\\": \\"openai\\"}}" }}'],
+    ["a placeholder that adds them with escaped quotes", '{"a": 1{{ ", \\"cinatra_llm\\": {\\"preferredProvider\\": \\"openai\\"}" }}}'],
+    ["a statement that writes them with escaped quotes", '{% set s = "{\\"cinatra_llm\\": {\\"preferredProvider\\": \\"openai\\"}}" %}{{ s }}'],
+    ["a raw block that shows a comment sign, and a name that a placeholder writes", `{"t": "{% raw %}{#{% endraw %}", "{{ 'cinatra_llm' }}": {"preferredProvider": "openai"}}`],
+    ["a raw block that shows a placeholder sign, and a comment in the key", '{"t": "{%- raw %}{{{% endraw %}", "cinatra{# note #}_llm": {"preferredProvider": "openai"}}'],
+    ["a raw block that does not end", `{${SETTINGS}, "t": "{% raw %}{{"}`],
     ["a name that a placeholder writes, beside text that is no JSON", `{"{{ 'cinatra_llm' }}": {"preferredProvider": "openai"}, "n": {{ a }}{{ b }}}`],
   ])("the settings in a text with %s are refused", (_, text) => {
     expect(() => llmRequirementsFromFlow(flow({ ask: model(text) })), text).toThrow("$.$referenced_components.ask.data");
@@ -231,6 +241,8 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["closing signs in a text", `"items": {{ items | default("}} %} #} { [ (") | tojson }}, "more": {{ x | default('it\\'s "}}"') | tojson }}`],
     ["opening signs in a text", '"items": {{ items | default("{# {% {{") | tojson }}'],
     ["white space control", '"items": {{- items | tojson -}}, "n": {#- note -#} 1'],
+    ["closing signs in single quotes", '"items": {{ items | default(\'}} {{\') | tojson }}'],
+    ["a name deeper in it that a placeholder writes", '"vars": {"{{ name }}": {"a": 1}}'],
     ["several lines", '"items": {{\n  items\n  | tojson\n}}'],
     ["percent and number signs in its own text", '"rate": "100% of #1 {x} { {", "items": {{ items }}'],
     ["a prompt that speaks of the settings", '"prompt": "Write \\"cinatra_llm\\": {} and {{ b }}"'],
@@ -243,6 +255,10 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["a statement with a longer name", '{"n": {% if cinatra_llm_ready %}1{% else %}2{% endif %}}'],
     ["a statement that looks the name up", '{"n": {% if inputs["cinatra_llm"] %}1{% else %}2{% endif %}}'],
     ["a part that does not end", '{"n": {{ a'],
+    ["a statement that compares the name", '{"n": {% if cinatra_llm == 1 %}1{% else %}2{% endif %}}'],
+    ["a statement that sets a longer name", '{% set my_cinatra_llm = 1 %}{"n": 1}'],
+    ["a raw block that shows the signs", '{"prompt": "{% raw %}Write {{ name }}, {# note, {% if a %}{% endraw %}", "n": 1}'],
+    ["a name that a placeholder writes above a text, beside text that is no JSON", '{"{{ a }}": "about cinatra_llm", "n": {{ a }}{{ b }}}'],
     ["a name that a placeholder writes above a text", '{"{{ field }}": "{{ value }}", "prompt": "p"}'],
     ["names deeper in it that placeholders write", '{"vars": {"{{ a }}": {"x": 1}, "{{ b }}": {{ b }}}, "n": [{"{{ c }}": {}}]}'],
     ["a name that a placeholder writes beside text that is no JSON", '{"vars": {"{{ a }}": {"x": 1}}, "n": {{ a }}{{ b }}}'],
@@ -253,6 +269,7 @@ describe("the need that a flow states (cinatra#7022)", () => {
   it.each([
     ["the key", '"cinatra_llm{# routing #}": {"preferredProvider": "openai"}'],
     ["a name in the settings", '"cinatra_llm": {"preferred{# routing #}Provider": "openai"}'],
+    ["the key that takes the white space away", '"cinatra_ {#- routing -#} llm": {"preferredProvider": "openai"}'],
   ])("a comment in %s is left out, as the template language does", (_, settings) => {
     expect(llmRequirementsFromFlow(flow({ ask: model(`{${settings}, "items": {{ items }}}`) }))).toEqual([OPENAI]);
   });
@@ -287,6 +304,13 @@ describe("the need that a flow states (cinatra#7022)", () => {
   it.each(["{#", "{#-", "{#\n"])("a comment sign %j at the very end of a text is a comment", (end) => {
     expect(llmRequirementsFromFlow(flow({ ask: model(`{${SETTINGS}, "n": {{ a }}}${end}`) }))).toEqual([OPENAI]);
     expect(() => llmRequirementsFromFlow(flow({ ask: model(`{"{{ name }}": ${JSON.stringify(OPENAI)}}${end}`) }))).toThrow("Write the name out");
+  });
+
+  it.each(["preferred{# note #}Provider", "{{ 'preferredProvider' }}", "preferred{% if a %}Provider{% endif %}", "preferredProvider{#"])("a name inside the settings of an object with a template in it is refused: %s", (name) => {
+    for (const settings of [{ [name]: "openai" }, { capabilityRequired: "media_input", [name]: "openai" }]) {
+      expect(() => llmRequirementsFromFlow(flow({ ask: model({ cinatra_llm: settings }) }))).toThrow("a template stands in them");
+      expect(() => llmRequirementsFromFlow(flow({}, settings))).toThrow("a template stands in them");
+    }
   });
 
   it("the refusal says what to write", () => {

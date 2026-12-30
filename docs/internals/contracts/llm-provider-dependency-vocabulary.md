@@ -53,7 +53,8 @@ beside the settings stops the step too, and a placeholder (`{{ … }}`) that is 
 a whole value nor part of a text. A comment is left out, and a name inside a placeholder
 is no setting. A member name of the data that a template fills in can be the one of the
 settings: it stops the step beside settings, and above an object or a value that is not
-known, also where the data is an object. Write such data as an object with its names
+known, also where the data is an object. In a text that is no JSON it is seen only when
+`cinatra_llm` stands in the text. Write such data as an object with its names
 written out. The entry
 states a need: nothing in the product picks a model from it, and it is no
 dependency on a connector.

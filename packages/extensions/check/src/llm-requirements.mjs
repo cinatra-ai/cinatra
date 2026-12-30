@@ -18,7 +18,7 @@ function hasForm(/** @type {string} */ key, /** @type {unknown} */ value) {
 /** The flow states a need that cannot be read. It is never left out in silence. */
 export class UnreadableNeed extends Error {}
 
-/** Whether a template fills in or picks a text anywhere in the settings, or does not end there. A comment does neither. */
+/** Whether a template fills in or picks a text anywhere in the settings, or does not end there. A comment does neither in a value; a name is written out. */
 function hasTemplate(/** @type {unknown} */ settings) {
   const open = [settings];
   while (open.length > 0) {
@@ -27,7 +27,10 @@ function hasTemplate(/** @type {unknown} */ settings) {
       const parts = partsOf(value);
       if (!parts || parts.rest.includes(FILLED) || parts.statements.length) return true;
     }
-    if (value !== null && typeof value === "object") for (const [key, held] of Object.entries(value)) open.push(key, held);
+    if (value !== null && typeof value === "object") for (const [key, held] of Object.entries(value)) {
+      if (TEMPLATE.test(key)) return true;
+      open.push(held);
+    }
   }
   return false;
 }
@@ -46,8 +49,9 @@ function needOf(/** @type {unknown} */ block, /** @type {string} */ place) {
 const FILLED = "{{}}";
 const STATEMENT = "{%%}";
 const SETTINGS_KEY = '"cinatra_llm"';
-// A part of a template that writes the key: in an object, or as the name of an argument.
-const WRITES_KEY = /(["'])cinatra_llm\1\s*:|\bcinatra_llm\s*=(?!=)/;
+const TEMPLATE = /\{[{%#]/;
+// A part of a template that writes the key: in an object, also with escaped quotes, or as the name of an argument.
+const WRITES_KEY = /(\\?["'])cinatra_llm\1\s*:|\bcinatra_llm\s*=(?!=)/;
 const ENDS = { "{{": "}}", "{%": "%}", "{#": "#}" };
 
 /** Where a part of a template ends that begins at `from`, as the template language reads it: a comment at the next closing sign, a placeholder or a statement at the one outside of quotes and brackets. -1 when it does not end. */
@@ -74,35 +78,49 @@ function endOfPart(/** @type {string} */ text, /** @type {number} */ from) {
   return -1;
 }
 
-/** A text with its comments left out, `{{}}` for each placeholder and `{%%}` for each statement; the statements of it; and whether a part writes the key of the settings. `null` when a part does not end. */
+/**
+ * A text with its comments left out, `{{}}` for each placeholder and `{%%}` for each
+ * statement; the statements of it; and whether a part writes the key of the settings.
+ * White space that a `-` takes away is gone. What stands in a raw block stays, without
+ * its opening signs. `null` when a part does not end.
+ */
 function partsOf(/** @type {string} */ text) {
   const statements = [];
   let rest = "";
   let writesKey = false;
   let at = 0;
+  const behind = (/** @type {string} */ part, /** @type {number} */ end) => (part.at(-3) === "-" ? text.length - text.slice(end).trimStart().length : end);
+  const before = (/** @type {number} */ from) => (text[from + 2] === "-" ? text.slice(at, from).trimEnd() : text.slice(at, from));
   for (;;) {
-    const from = text.slice(at).search(/\{[{%#]/) + at;
+    const from = text.slice(at).search(TEMPLATE) + at;
     if (from < at) return { rest: rest + text.slice(at), statements, writesKey };
     const end = endOfPart(text, from);
     // The one rule of the walk: a step ends behind the start of its part, or the walk stops.
     if (end <= from) return null;
     const opening = text.slice(from, from + 2);
     const part = text.slice(from, end);
-    rest += text.slice(at, from) + (opening === "{{" ? FILLED : opening === "{%" ? STATEMENT : "");
+    rest += before(from) + (opening === "{{" ? FILLED : opening === "{%" ? STATEMENT : "");
     if (opening === "{%") statements.push(part);
     if (opening !== "{#") writesKey ||= WRITES_KEY.test(part);
-    at = end;
+    at = behind(part, end);
+    if (/^\{%[-+]?\s*raw\s*-?%\}$/.test(part)) {
+      const closing = /\{%[-+]?\s*endraw\s*[-+]?%\}/.exec(text.slice(at));
+      if (!closing) return null;
+      const to = at + closing.index;
+      rest += before(to).replace(/\{(?=[{%#])/g, "(");
+      at = behind(closing[0], to + closing[0].length);
+    }
   }
 }
 
 /**
  * The settings among the members of the data. A name that a template fills in can be
- * theirs: it is refused beside settings (`isBeside`) and above an object or a value that
- * is not known.
+ * theirs: it is refused beside settings, and above an object or a value that is not known.
  */
-function settingsAmong(/** @type {Record<string, unknown>} */ members, /** @type {string} */ place, isBeside = members.cinatra_llm !== undefined) {
+function settingsAmong(/** @type {Record<string, unknown>} */ members, /** @type {string} */ place) {
+  const isBeside = members.cinatra_llm !== undefined;
   for (const [name, value] of Object.entries(members)) {
-    if (/\{[{%#]/.test(name) && (isBeside || isPlainObject(value) || isWholeValue(value))) {
+    if (TEMPLATE.test(name) && (isBeside || isPlainObject(value) || isWholeValue(value))) {
       throw new UnreadableNeed(`a template fills in the name of a member of ${place}, so the model settings are not certain before the run. Write the name out`);
     }
   }
@@ -144,9 +162,7 @@ function settingsInText(/** @type {string} */ text, /** @type {string} */ place)
   if (!parts) return text.includes(SETTINGS_KEY) ? refuse() : undefined;
   const { statements, writesKey } = parts;
   const rest = parts.rest.replaceAll(STATEMENT, "");
-  // In a raw block a comment is no comment.
-  const isRaw = statements.some((part) => /^\{%[-+]?\s*raw\b/.test(part));
-  const hasKey = writesKey || rest.includes(SETTINGS_KEY) || (isRaw && text.includes(SETTINGS_KEY));
+  const hasKey = writesKey || rest.includes(SETTINGS_KEY);
   if (hasKey && statements.length) refuse();
   let value;
   try {
@@ -156,7 +172,7 @@ function settingsInText(/** @type {string} */ text, /** @type {string} */ place)
   }
   // A placeholder for the whole text can write the settings; one for a member writes them below that member only.
   if (!isPlainObject(value)) return writesKey ? refuse() : undefined;
-  return settingsAmong(value, place, hasKey);
+  return settingsAmong(value, place);
 }
 
 /** The model settings in the data of a step. */
