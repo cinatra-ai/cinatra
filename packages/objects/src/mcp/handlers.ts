@@ -398,7 +398,8 @@ export function resetInternalReadAuthzDropMetric(): void {
 function isOwnCallOfPerson(userId: string, actor: PrimitiveActorContext): boolean {
   if (getActorExt(actor).userId !== userId) return false;
   const frame = mcpRequestContextStorage.getStore();
-  if (frame?.userIsCaller === false) return false;
+  // A call between agents, and a caller the request names as another, are never the person's own.
+  if (actor.actorType === "a2a" || frame?.a2aActorContext || frame?.userIsCaller === false) return false;
   // Outside a request, and inside an agent run, the actor is the person it names.
   if (!frame || frame.runId || frame.runAttempt || frame.oboCeiling) return true;
   return (frame.delegatedActor ?? frame.personOfCall)?.userId === userId;

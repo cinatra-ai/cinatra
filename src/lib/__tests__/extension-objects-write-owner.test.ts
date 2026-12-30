@@ -228,6 +228,8 @@ describe("a record an extension writes through its objects port", () => {
   it.each([
     ["a call that is not the person's own", transport, "user-1", {}],
     ["a run whose request says the person is not the caller", { ...transport, runId: "run-1", userIsCaller: false }, "user-1", {}],
+    ["a call between agents that states the person", { ...transport, personOfCall, a2aActorContext: { userId: "user-1", orgId: "org-1" } }, "user-1", {}],
+    ["a call between agents beside a run mark", { ...transport, runId: "run-1", a2aActorContext: { userId: "user-1", orgId: "org-1" } }, "user-1", {}],
     ["a development caller without a session", { orgId: "org-1" }, null, { A2A_DEV_BYPASS: "true" }],
   ])("takes no save of %s", async (_name, frame, userId, env) => {
     await inFrame({ ...transport, personOfCall }, () => write());
@@ -237,6 +239,19 @@ describe("a record an extension writes through its objects port", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+    expect(notes()).toEqual([undefined]);
+  });
+
+  it("takes no save of an identity of another agent, also beside a run mark", async () => {
+    await inFrame({ ...transport, personOfCall }, () => write());
+    const save = () =>
+      createObjectsPrimitiveHandlers()["objects_save"]({
+        primitiveName: "objects_save",
+        input: { typeHint: TYPE, rawData: { key: "k-1", note: "other" } },
+        actor: { actorType: "a2a", source: "a2a", orgId: "org-1", userId: "user-1" },
+        mode: "agentic",
+      } as never);
+    await expect(inFrame({ ...transport, runId: "run-1" }, save)).rejects.toThrow("own call");
     expect(notes()).toEqual([undefined]);
   });
 
