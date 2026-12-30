@@ -381,6 +381,34 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     expect((await proposalStore.readInstallIntent(runId))!.status).toBe("installing");
   });
 
+  it("LEASE FENCE: the trigger row is written for the holder of the lease only -6981", async () => {
+    const templateId = await seedTemplate();
+    const { runId } = (await confirmOnce({ consumeKey: `ck-${randomUUID()}`, templateId })) as { runId: string };
+    const { createOrUpdateRunTrigger, readRunTriggerByRunId, InstallLeaseLostError } = await import("../trigger-store");
+    const first = { runId, triggerType: "scheduled" as const, scheduledAt: new Date("2031-05-06T07:08:09.123Z"), timezone: "Asia/Kolkata" };
+    const second = { ...first, scheduledAt: new Date("2031-06-06T07:08:09.000Z"), enabled: false, jobSchedulerId: "job-2" };
+
+    const lost = (installLease: string) =>
+      expect(createOrUpdateRunTrigger({ ...second, installLease })).rejects.toBeInstanceOf(InstallLeaseLostError);
+    await lost("a-stale-lease");
+    expect(await readRunTriggerByRunId(runId)).toBeNull();
+
+    const [held] = await proposalStore.claimPendingInstallIntents({ runId, limit: 1 });
+    const lease = held!.leaseToken!;
+    const written = await createOrUpdateRunTrigger({ ...first, installLease: lease });
+    expect(written).toMatchObject({ ...first, enabled: true, cronExpression: null, releasedAt: null, stoppedAt: null, lastFiredAt: null, jobSchedulerId: null });
+    await lost("a-stale-lease");
+    expect(await readRunTriggerByRunId(runId)).toMatchObject(first);
+    await createOrUpdateRunTrigger({ ...second, installLease: lease });
+    expect(await readRunTriggerByRunId(runId)).toMatchObject({ ...second, createdAt: written.createdAt });
+
+    await proposalStore.markInstallIntentArmed(runId, lease);
+    expect(await proposalStore.markInstallIntentDone(runId, lease)).toBe(true);
+    await createOrUpdateRunTrigger(first);
+    await lost(lease);
+    expect(await readRunTriggerByRunId(runId)).toMatchObject(first);
+  });
+
   it("RECONCILIATION: a crashed drain leaves the intent claimable, and the next pass finishes it", async () => {
     const templateId = await seedTemplate();
     const consumeKey = `ck-${randomUUID()}`;
