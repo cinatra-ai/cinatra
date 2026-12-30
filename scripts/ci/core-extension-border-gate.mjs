@@ -4769,11 +4769,12 @@ function declaredAs(d, modules, path) {
  *  that returns one, an object, array or condition with one in it, or a name or a property that stands for
  *  one of these (standsFor). Of `a ? b : c` the branches are read, of `a || b` and `a ?? b` both sides, and of
  *  `a && b` the right one: a picture on the left is only the condition. `seen` holds what the names
- *  read so far stand for, so a circle ends. Of a statement, what it returns is read. */
-function isPicture(node, seen, modules) {
+ *  read so far stand for, so a circle ends. Of a statement, what it returns is read. `unread` holds the functions
+ *  that are not read. */
+function isPicture(node, seen, modules, unread = new Set()) {
   const n = node && unwrap(node);
   if (!n) return false;
-  const holds = (x) => isPicture(x, seen, modules);
+  const holds = (x) => isPicture(x, seen, modules, unread);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
@@ -4785,7 +4786,7 @@ function isPicture(node, seen, modules) {
       typeof x === "symbol" ? x !== REACT_MODULE && x !== HANDS_ON : x !== n && !seen.has(x) && seen.add(x) && holds(x));
   }
   if (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
-    return holds(n.body);
+    return !unread.has(n) && holds(n.body);
   }
   if (ts.isBlock(n) || ts.isStatement(n)) return returnedBy(n).some(holds);
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
@@ -4819,25 +4820,26 @@ function conditionOf(n) {
   return [];
 }
 
-/** What the statement of an `if` puts somewhere: the right side of an assignment (`icon = <Mark />`), and the
+/** Whether the statement of an `if` puts a picture somewhere: the right side of an assignment (`icon = <Mark />`), and the
  *  arguments of a call that is a statement of its own (`rows.push(<Mark />)`), but not of one of `console`. A
- *  function written in the statement is not read, not as an argument either. Empty for an expression. */
-function putBy(body) {
-  if (!ts.isStatement(body)) return [];
+ *  function written in the statement is not read, wherever it stands in what is put. No for an expression. */
+function putsPicture(body, modules) {
+  if (!ts.isStatement(body)) return false;
   const out = [];
+  const written = new Set();
   const visit = (x) => {
-    if (ts.isFunctionLike(x)) return;
+    if (ts.isFunctionLike(x)) return void written.add(x);
     if (ts.isBinaryExpression(x) && PUTS.has(x.operatorToken.kind)) out.push(x.right);
     if (ts.isExpressionStatement(x)) {
       let call = unwrap(x.expression);
       while (ts.isAwaitExpression(call) || ts.isVoidExpression(call)) call = unwrap(call.expression);
       const logs = ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && call.expression.expression.getText() === "console";
-      if (ts.isCallExpression(call) && !logs) out.push(...call.arguments.filter((a) => !ts.isFunctionLike(unwrap(a))));
+      if (ts.isCallExpression(call) && !logs) out.push(...call.arguments);
     }
     ts.forEachChild(x, visit);
   };
   visit(body);
-  return out;
+  return out.some((value) => isPicture(value, new Set(), modules, written));
 }
 
 const PUTS = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken]);
@@ -4872,7 +4874,7 @@ function comparedTexts(condition) {
  *  (`{ linkedin: <Mark /> }`), as the first member of a pair (`["linkedin", <Mark />]`, the row of a
  *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`). Read like a
  *  row: the properties of one JSX element, and a condition that asks for a name with a capital letter in it
- *  and gives a picture, or puts one somewhere (putBy). The vendor short-name rules read the names without
+ *  and gives a picture, or puts one somewhere (putsPicture). The vendor short-name rules read the names without
  *  one there.
  *  `modules` reads the other files that a picture comes from (productModuleReader). */
 export function scanExtensionPictureTables({ file, text, names, modules = () => null }) {
@@ -4904,7 +4906,7 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
     }
     const [condition, then] = conditionOf(n);
     for (const name of new Set(condition ? comparedTexts(condition) : [])) {
-      if (names.has(name) && name !== name.toLowerCase() && [then, ...putBy(then)].some(holdsPicture) && !(ts.isExpression(n) && isOnlyAsked(n))) report(n, name, "condition");
+      if (names.has(name) && name !== name.toLowerCase() && (holdsPicture(then) || putsPicture(then, modules)) && !(ts.isExpression(n) && isOnlyAsked(n))) report(n, name, "condition");
     }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {

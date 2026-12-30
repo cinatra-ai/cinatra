@@ -2060,7 +2060,8 @@ picture:
   the vendor short-name rules read short names in a condition. Of an `if`, three things are read:
   what it returns, what it assigns with `=`, `??=` or `||=` (`icon = <Mark />`, `row.icon = Mark`), and what it
   hands to a call that is a statement of its own (`rows.push({ icon: <Mark /> })`, `setIcon(<Mark />)`), except to
-  one of `console`. A function written inside the `if` is not read.
+  one of `console`. A function written inside the `if` is not read, wherever it stands in what is
+  assigned or handed over: `register({ render: () => <Mark /> })` and `row.render = () => <Mark />` pass.
   A picture that is only asked for is not given, so
   `if (name === "LinkedIn" && mark.blurDataURL) return "available"` and
   `(name === "LinkedIn" ? mark.src : null) === undefined` pass. Only asked for means: in the condition of
@@ -2133,7 +2134,9 @@ somewhere inside. A condition that gives a picture to a name or to a function is
 that name or function only asks for it: `const has = name === "LinkedIn" && mark.src`. So is one whose result
 is compared with `<` or `>`. In an `if` on a name, a text written as JSX
 is refused where it is assigned or handed over, as it is where it is returned, and so is a picture handed to a
-call that only loads or checks it: `preload(mark.src);`.
+call that only loads or checks it: `preload(mark.src);`. A call of `console` under a name of the program is taken
+for such a call: `console[level](mark.src)`. And `createElement`, `lazy` or `dynamic` beside a name counts as a
+picture also where it is not called: `{ name: "LinkedIn", load: lazy }`.
 
 Path data as text (`"M4.98 3.5…"`) is not read either. The one table that core holds in this form is the
 row of share buttons (`src/components/svg-icons/share-network-icons.tsx`). It draws the networks a page can
