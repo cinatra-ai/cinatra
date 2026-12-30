@@ -17,6 +17,7 @@ const outside = new Set([
   "staleKnownFinding", "partitionAgainstBaseline",
   "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
   "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
+  "scanForCinatraLlmInSource", "scanForToolboxIdsInSource", "scanForStepToolDeclarations",
 ]);
 
 function check(condition, node) {
