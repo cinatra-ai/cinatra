@@ -1,3 +1,4 @@
+// red-first-expect: _internalFollowSourceVersion is not a function
 // The column write that follows a record's source, when the database answers that
 // the version is taken: another record committed while the statement ran.
 import { afterAll, describe, expect, it, vi } from "vitest";
