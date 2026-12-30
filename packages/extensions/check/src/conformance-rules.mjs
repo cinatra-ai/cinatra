@@ -3251,7 +3251,7 @@ export function staticModuleSpecifiers(rel, text) {
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
 
 /** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
-export function packageFileOf(pkg, files, from, spec) {
+function packageFileOf(pkg, files, from, spec) {
   let path = null;
   if (/^\.\.?\//.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
   else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`)) && isPlainObject(pkg.exports)) {

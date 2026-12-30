@@ -6,8 +6,10 @@
 //
 // Read: `dependencies` and `cinatra.dependencyMode` of `package.json`, the start file, and the
 // static `import` and `export … from` of the start file and of each file of the package that
-// it reaches through them. Not read: `import()` and `require()`, which a bundle can hold in a
-// part that never runs; a relative path that leads to no file; a specifier that starts with `#`.
+// it reaches through them, each file as Node resolves it (./node-resolve.mjs). Not read:
+// `import()` and `require()`, which a bundle can hold in a part that never runs; a relative path
+// that leads to no file; a specifier that starts with `#` or is an address (`node:fs`); what a
+// library that is in the package lets an import reach.
 //
 // A package with `cinatra.dependencyMode: "closure"` gets its declared libraries from a signed
 // plan that is made when it is published. The files do not show that plan, so its declared
@@ -18,16 +20,21 @@ import {
   FINISHED_PACKAGE_RULES as RULES,
   HOST_PEER_PACKAGES,
   declaredServerEntry,
-  packageFileOf,
   staticModuleSpecifiers,
 } from "./conformance-rules.mjs";
+import { importedFile } from "./node-resolve.mjs";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const found = (rule, file, detail, item) => ({ rule, file, detail, item });
 
-/** The modules that come with Node, without `node:` and without a path behind the name. A test compares the list with Node. */
+/** What an import can name of the modules that come with Node, without `node:`. A test compares the list with Node. */
 export const NODE_MODULES = Object.freeze([
-  "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto", "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder", "sys", "timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib",
+  "_http_agent", "_http_client", "_http_common", "_http_incoming", "_http_outgoing", "_http_server", "_stream_duplex", "_stream_passthrough", "_stream_readable",
+  "_stream_transform", "_stream_wrap", "_stream_writable", "_tls_common", "_tls_wrap", "assert", "assert/strict", "async_hooks", "buffer", "child_process", "cluster",
+  "console", "constants", "crypto", "dgram", "diagnostics_channel", "dns", "dns/promises", "domain", "events", "fs", "fs/promises", "http", "http2", "https", "inspector",
+  "inspector/promises", "module", "net", "os", "path", "path/posix", "path/win32", "perf_hooks", "process", "punycode", "querystring", "readline", "readline/promises",
+  "repl", "stream", "stream/consumers", "stream/promises", "stream/web", "string_decoder", "sys", "timers", "timers/promises", "tls", "trace_events", "tty", "url",
+  "util", "util/types", "v8", "vm", "wasi", "worker_threads", "zlib",
 ]);
 
 /** The package that a specifier names; null for a path, an address (`node:fs`) and a `#` name. */
@@ -47,7 +54,7 @@ function libraryFindings(pkg, paths, reached) {
     ...missing.map((name) => found(RULES.libraryMissing, "package.json", `dependencies names ${name}, and the package does not hold it. An installation does not fetch it: build it into the start file, or ship it in node_modules/${name}.`, name)),
     ...reached.flatMap(({ file, spec }) => {
       const name = packageOf(spec);
-      if (name === null || name === pkg.name || NODE_MODULES.includes(name) || declared.includes(name) || !judged(name)) return [];
+      if (name === null || name === pkg.name || NODE_MODULES.includes(spec) || declared.includes(name) || !judged(name)) return [];
       return [found(RULES.importedLibraryMissing, file, `${file} imports ${spec}, and the package holds no ${name}. The start file cannot be loaded without it.`, spec)];
     }),
   ];
@@ -74,7 +81,7 @@ function importsFrom(pkg, start, paths, readText) {
   for (const file of queue) {
     if (!CODE_FILE_RE.test(file)) continue;
     for (const spec of staticModuleSpecifiers(file, readText(file))) {
-      const next = packageFileOf(pkg, files, file, spec);
+      const next = importedFile(pkg, files, file, spec);
       reached.push({ file, spec, next });
       if (next !== null && !queue.includes(next)) queue.push(next);
     }

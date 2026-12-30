@@ -1744,7 +1744,9 @@ repository does not run them: it reads the sources, before the build.
 With `cinatra.dependencyMode: "closure"` the declared libraries come from a signed plan that is
 made when the package is published. The files do not show it, so they are not judged; an import of
 a library that is not declared is. Not read either: `import()` and `require()`, which a bundle can
-hold in a part that never runs, and a relative path that leads to no file.
+hold in a part that never runs, a relative path that leads to no file, and what a library that is
+in the package lets an import reach. An import is resolved as Node does it: the exact file, and in
+`exports` the first condition that fits.
 
 **What the manifest says alone** (cinatra#7704,
 `packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with

@@ -1,8 +1,13 @@
 // The rules for the finished package (cinatra#7704). Every package is made up. Where an
 // installation has a function for the same question, the case asks it, too.
 
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
 import { checkExtensionFiles, NODE_MODULES, RULE_DAYS } from "../../../packages/extensions/check/src/index.mjs";
 import { FIXES } from "../../../packages/extensions/check/src/result.mjs";
 import { classifyServerEntryArtifact } from "../../../packages/sdk-extensions/src/runtime-loader";
@@ -136,8 +141,7 @@ describe("an import of a library", () => {
   });
 
   it("knows the modules of this version of Node", () => {
-    const names = builtinModules.filter((name) => !name.startsWith("_") && !name.startsWith("node:")).map((name) => name.split("/")[0]);
-    expect([...NODE_MODULES].sort()).toEqual([...new Set(names)].sort());
+    expect([...NODE_MODULES].sort()).toEqual(builtinModules.filter((name) => !name.startsWith("node:")).sort());
   });
 });
 
@@ -155,6 +159,69 @@ describe("an import of the package's own name", () => {
   it("is followed into the file it leads to", () => {
     const parts = { start, pkg: { exports: { "./part": "./lib/part.mjs" } }, files: { "lib/part.mjs": 'import "made-up";\n' } };
     expect(own(parts)).toEqual([[RULES.importedLibraryMissing, "lib/part.mjs", "made-up"]]);
+  });
+});
+
+// Each case is written to a folder, and Node itself imports its start file.
+describe("an import is resolved as Node does it", () => {
+  const PART = { "lib/part.mjs": "export const a = 1;\n" };
+  const own1 = (exports, spec = `${NAME}/part`, files = PART) => ({ pkg: { exports }, start: `import "${spec}";\n`, files });
+  const CASES = {
+    "exports leads to a built file, and only its source is there": [own1({ "./part": "./part.js" }, undefined, { "part.ts": "export const a = 1;\n" }), false],
+    "exports leads to a path without its ending": [own1({ "./part": "./lib/part" }), false],
+    "exports leads to a folder": [own1({ "./part": "./lib" }, undefined, { "lib/index.js": "" }), false],
+    "the condition node stands before import, and its file is missing": [own1({ "./part": { node: "./missing.mjs", import: "./lib/part.mjs" } }), false],
+    "the condition node stands behind import, and its file is missing": [own1({ "./part": { import: "./lib/part.mjs", node: "./missing.mjs" } }), true],
+    "the condition default stands before import, and its file is missing": [own1({ "./part": { default: "./missing.mjs", import: "./lib/part.mjs" } }), false],
+    "conditions that do not fit stand first": [own1({ "./part": { types: "./missing.d.ts", browser: "./missing.mjs", require: "./missing.cjs", default: "./lib/part.mjs" } }), true],
+    "only require": [own1({ "./part": { require: "./lib/part.mjs" } }), false],
+    "a condition inside another that fits in no part": [own1({ "./part": { node: { require: "./missing.cjs" }, default: "./lib/part.mjs" } }), true],
+    "a closed condition stands first": [own1({ "./part": { node: null, default: "./lib/part.mjs" } }), false],
+    "a closed path": [own1({ "./part": null }), false],
+    "a list whose first target has a wrong form": [own1({ "./part": ["lib/part.mjs", "./lib/part.mjs"] }), true],
+    "a list whose first file is missing": [own1({ "./part": ["./missing.mjs", "./lib/part.mjs"] }), false],
+    "a list whose first item is closed": [own1({ "./part": [null, "./lib/part.mjs"] }), true],
+    "an empty list": [own1({ "./part": [] }), false],
+    "a pattern": [own1({ "./*": "./lib/*.mjs" }), true],
+    "a pattern with a longer head": [own1({ "./*": "./lib/*.mjs", "./pa*": "./missing/*.mjs" }), false],
+    "an exact name before a pattern": [own1({ "./*": "./missing/*.mjs", "./part": "./lib/part.mjs" }), true],
+    "a pattern that is closed for the path": [own1({ "./*": "./lib/*.mjs", "./par*": null }), false],
+    "exports is a text": [own1("./lib/part.mjs", NAME), true],
+    "exports is conditions": [own1({ import: "./lib/part.mjs" }, NAME), true],
+    "exports is a text, and a path behind the name is asked for": [own1("./lib/part.mjs"), false],
+    "exports mixes paths and conditions": [own1({ "./part": "./lib/part.mjs", import: "./lib/part.mjs" }), false],
+    "no exports": [own1(undefined), false],
+    "a target outside of the package": [own1({ "./part": "./lib/../../part.mjs" }), false],
+    "a target with a step back": [own1({ "./part": "./lib/../lib/part.mjs" }), false],
+    "a target without ./": [own1({ "./part": "lib/part.mjs" }), false],
+    "a target with an encoded sign": [own1({ "./part": "./a%20b.mjs" }, undefined, { "a b.mjs": "" }), true],
+    "a query behind the own name": [own1({ "./part": "./lib/part.mjs" }, `${NAME}/part?v=1`), false],
+    "a number as target": [own1({ "./part": 1 }), false],
+    "a number as condition": [own1({ "./part": { 0: "./lib/part.mjs", default: "./lib/part.mjs" } }), false],
+    "a module of Node": [{ start: 'import "events";\nimport "fs/promises";\n' }, true],
+    "the package with the name of a module of Node": [{ start: 'import "events/";\n' }, false],
+    "a path behind a module of Node that it does not have": [{ start: 'import "fs/other";\n' }, false],
+    "a missing library behind a path with a query": [{ start: 'import "./worker.mjs?v=1";\n', files: { "worker.mjs": 'import "made-up";\n' } }, false],
+    "a missing library behind a path with a mark": [{ start: 'import "./worker.mjs#one";\n', files: { "worker.mjs": 'import "made-up";\n' } }, false],
+    "a missing library behind an encoded path": [{ start: 'import "./a%20b.mjs";\n', files: { "a b.mjs": 'import "made-up";\n' } }, false],
+    "a file with a query": [{ start: 'import "./worker.mjs?v=1";\n', files: { "worker.mjs": "export const a = 1;\n" } }, true],
+  };
+
+  const root = mkdtempSync(join(tmpdir(), "finished-package-"));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  const starts = Object.values(CASES).map(([parts], i) => {
+    for (const [rel, text] of Object.entries(packageOf(parts))) {
+      mkdirSync(dirname(join(root, `${i}`, rel)), { recursive: true });
+      writeFileSync(join(root, `${i}`, rel), text);
+    }
+    return pathToFileURL(join(root, `${i}`, "register.mjs")).href;
+  });
+  const RUN = "const out = []; for (const start of JSON.parse(process.argv[1])) out.push(await import(start).then(() => true, () => false)); console.log(JSON.stringify(out));";
+  const inNode = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", RUN, JSON.stringify(starts)], { encoding: "utf8", env: {}, stdio: ["ignore", "pipe", "ignore"] }));
+
+  it.each(Object.entries(CASES).map(([name, [parts, loads]], i) => [name, parts, loads, inNode[i]]))("%s", (_, parts, loads, node) => {
+    expect(node).toBe(loads);
+    expect(own(parts).length).toBe(loads ? 0 : 1);
   });
 });
 
