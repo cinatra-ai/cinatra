@@ -360,7 +360,9 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     `${mark}h.${mark}placeholder${mark}z.${mark}s`,
   ];
   const wordEnds = [" ", "\n", "\t", ",", ", ", '"', "'", '","', "`", ") (", ";", ":", "|", "[", "]", "{", "}", "<", ">"];
-  const separators = [...wordEnds, "/", "=", "&", "\\", "\\n", "\\t", "\\r", "\\r\\n", "+", "@", "#", "?", "%", "*", "~", "$", "!", "^", '\\"'];
+  // As a JSON text writes them, also inside another JSON text.
+  const writtenBreaks = ["\\n", "\\t", "\\r", "\\r\\n", "\\u000a", "\\u000A", "\\u000d", "\\u0009", "\\\\n"];
+  const separators = [...wordEnds, "/", "=", "&", "\\", ...writtenBreaks, "+", "@", "#", "?", "%", "*", "~", "$", "!", "^", '\\"'];
 
   it("accepts a sample of a JSON web token that stands alone", () => {
     for (const sample of samples) {
@@ -400,7 +402,7 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
   // other excused texts are not taken out: beside them a key has to be a word.
   const beside: Array<[string, string[]]> = [
     ...pieces.filter((piece) => piece.includes(mark)).map((piece): [string, string[]] => [piece, separators]),
-    ...["${HOST}", "<API_URL>"].map((piece): [string, string[]] => [piece, [...separators.filter((sign) => sign !== "$"), "", "-", "_", ".", "/=", "\\n\\n", "\\n- "]]),
+    ...["${HOST}", "<API_URL>"].map((piece): [string, string[]] => [piece, [...separators, "", "-", "_", ".", "/=", "\\n\\n", "\\n- "]]),
     ...["sk-EXAMPLE", "{{first}}"].map((piece): [string, string[]] => [piece, wordEnds]),
   ];
 
@@ -421,15 +423,15 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
   });
 
   // The signs on the left and on the right are different ones here.
-  const signs = [...separators.filter((sign) => sign !== "$"), "", "-", "_", ".", "/=", "\\n\\n", "\\n- "];
+  const signs = [...separators, "", "-", "_", ".", "/=", "\\n\\n", "\\n- "];
   it("finds every key between two placeholders with every two different signs beside it", () => {
     const wrong: string[] = [];
     for (const left of signs) {
       for (const right of signs) {
         for (const [pattern, key] of [...keys, ["aws-access-key", awsExample]]) {
           for (const text of [`\${HOST}${left}${key}${right}<API_URL>`, `<API_URL>${left}${key}${right}\${HOST}`]) {
-            // `<NAME>` is a placeholder itself.
-            const due = left === "<" && right === ">" && /^[A-Z0-9]+$/.test(key) ? null : pattern;
+            // `<NAME>` is a placeholder itself, and `$NAME` a variable reference.
+            const due = /^[A-Z0-9]+$/.test(key) && ((left === "<" && right === ">") || left === "$") ? null : pattern;
             if (detectCredentialPattern(text) !== due) wrong.push(`${pattern}: ${text}`);
           }
         }
@@ -453,6 +455,23 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     expect(wrong).toEqual([]);
   });
 
+  it("judges the words on both sides of a written line break or tab on their own, as at the sign itself", () => {
+    const wrong: string[] = [];
+    for (const between of ["\n", "\t", ...writtenBreaks]) {
+      for (const [pattern, key] of [...keys, ["aws-access-key", awsExample]]) {
+        for (const word of ["example", "sk-EXAMPLE", "this-is-a-placeholder", "lantern", "REDACTED", "$HOST"]) {
+          for (const text of [word + between + key, key + between + word, `{"a":"${word}${between}${key}"}`, `{"a":"${word}${between}${key}${between}${word}"}`]) {
+            if (detectCredentialPattern(text) !== pattern) wrong.push(`${pattern}: ${text}`);
+          }
+        }
+      }
+      // Neither half is a key; together they would be long enough for one.
+      const halves = tail.slice(0, 14) + between + tail.slice(14);
+      if (detectCredentialPattern(halves) !== null) wrong.push(halves);
+    }
+    expect(wrong).toEqual([]);
+  });
+
   // Only one of the readings of an edge finds each of these.
   it.each<[string, string, string]>([
     ["the shortest key of its kind that ends with a sign, before another sign", `\${HOST}/${["s", "k-"].join("")}${tail.slice(0, 15)}_/\${PORT}`, "openai-sk"],
@@ -464,12 +483,12 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     expect(detectCredentialPattern(text)).toBe(pattern);
   });
 
-  // Each name looks like a key: without its `$` it is found.
+  // Each name looks like a key: without its `$` it is found. `$$NAME` is no reference.
   it("accepts a variable reference beside a placeholder, with every two signs around it", () => {
     const wrong: string[] = [];
     for (const name of [["AS", "IA"].join("") + "PACIFICREGIONKEY", tail.toUpperCase(), `${tail.toUpperCase().slice(0, 12)}_${tail.toUpperCase().slice(12)}`]) {
       expect(detectCredentialPattern(`\${HOST} ${name}`)).not.toBeNull();
-      for (const left of signs) {
+      for (const left of signs.filter((sign) => sign !== "$")) {
         for (const right of signs) {
           for (const text of [`\${HOST}${left}$${name}${right}<API_URL>`, `\${HOST}${left}$${name}`, `$${name}${right}<API_URL>`]) if (detectCredentialPattern(text) !== null) wrong.push(text);
         }

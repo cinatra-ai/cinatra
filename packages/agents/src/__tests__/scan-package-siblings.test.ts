@@ -375,6 +375,17 @@ describe("scanPackageSiblingFilesForLiteralSecrets — edge cases", () => {
 
 // cinatra#8339: a placeholder excuses only itself, on the last look before the registry too.
 describe("a key beside a placeholder", () => {
+  // red-first-expect: flags a key behind a written line break and an example, in a JSON file of one line
+  it("flags a key behind a written line break and an example, in a JSON file of one line", async () => {
+    const key = ["s", "k-"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+    for (const [i, between] of ["\\n", "\\r\\n", "\\t", "\\u000a"].entries()) {
+      await write(`data/${i}.json`, `{"text":"an-example${between}${key}"}`);
+    }
+    const findings = await scanPackageSiblingFilesForLiteralSecrets(tmpRoot);
+    expect(findings.map((f) => f.location)).toEqual(["data/0.json:1", "data/1.json:1", "data/2.json:1", "data/3.json:1"]);
+    expect(findings.every((f) => f.message.includes("pattern=openai-sk"))).toBe(true);
+  });
+
   const key = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
   const registry = { registryUrl: "http://registry.invalid", packageScope: "@cinatra", token: "t" } as never;
 

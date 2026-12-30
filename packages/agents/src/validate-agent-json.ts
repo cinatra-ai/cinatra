@@ -153,9 +153,7 @@ const KNOWN_PREFIX_PATTERNS: Array<{ name: string; re: RegExp }> = [
 // text is cut at every character that no token holds, and each piece at its dots.
 // One regex for the shape, without an anchor, is quadratic on a long run of header
 // marks (js/polynomial-redos).
-//
-// A JSON file writes a line end as `\n`: that letter is no part of a token either.
-const JWT_CHARACTERS_RE = /(?<=\\)[nrt](?=\.*eyJ)|[A-Za-z0-9_.-]+/g;
+const JWT_CHARACTERS_RE = /[A-Za-z0-9_.-]+/g;
 /** One token and nothing else but dots around it, as in a sentence. */
 const ONE_JWT_RE = /^\.*eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.*$/;
 
@@ -173,15 +171,11 @@ function holdsJwtShape(piece: string): boolean {
 const TAKEN_OUT = "\0";
 
 /** Where a word begins and ends without the signs at its edges; both are the same
- *  place in a word of signs only. A line end written as `\n` counts as signs. */
+ *  place in a word of signs only. */
 function withoutSigns(word: string): [from: number, to: number] {
-  const from = /^(?:\\[nrt]|[^A-Za-z0-9])*/.exec(word)?.[0].length ?? 0;
+  const from = /^[^A-Za-z0-9]*/.exec(word)?.[0].length ?? 0;
   let to = word.length;
-  while (to > from) {
-    if (/^\\[nrt]$/.test(word.slice(Math.max(from, to - 2), to))) to -= 2;
-    else if (/[^A-Za-z0-9]/.test(word[to - 1])) to -= 1;
-    else break;
-  }
+  while (to > from && /[^A-Za-z0-9]/.test(word[to - 1])) to -= 1;
   return [from, to];
 }
 
@@ -234,6 +228,11 @@ const ENTROPY_MIN_LENGTH = 24;
 // below the level of typical opaque credentials and above natural text.
 const ENTROPY_THRESHOLD = 4.5;
 
+// A line break or a tab as a JSON text writes it: `\n`, `\r`, `\t` or by its number.
+// Each separates words as the sign itself does. A JSON text inside another one writes
+// it with more backslashes.
+const WRITTEN_BREAK_RE = /(?<!\\)\\+(?:[nrt]|u000[9ad])/gi;
+
 // Token splitter — separates words, JSON punctuation, and brackets.
 const TOKEN_SPLIT_RE = /[\s,;:|()\[\]<>{}"'`]+/;
 
@@ -281,8 +280,9 @@ function isPlaceholderToken(token: string): boolean {
  * Pure function: given any string, returns a credential-pattern label
  * ("openai-sk", "github-pat", "jwt", "high-entropy-token", etc.) or null.
  */
-export function detectCredentialPattern(value: string): string | null {
-  if (typeof value !== "string" || value.length === 0) return null;
+export function detectCredentialPattern(text: string): string | null {
+  if (typeof text !== "string" || text.length === 0) return null;
+  const value = text.replace(WRITTEN_BREAK_RE, "\n");
   const marked = value.replace(PLACEHOLDER_IN_TEXT_RE, TAKEN_OUT);
   if (isPlaceholderValue(marked.replaceAll(TAKEN_OUT, " "))) return null;
 
