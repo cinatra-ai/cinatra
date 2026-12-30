@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
 import { gzipSync } from "node:zlib";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { Header } from "tar";
 import { ScannerError } from "../../../packages/extensions/check/src/conformance-rules.mjs";
@@ -232,7 +233,7 @@ describe("a fault of the package is checked, with one error", () => {
     const result = await runExtensionCheck({ bytes: gzipSync(Buffer.from("no archive")) });
     expect(result).toEqual({
       state: "checked",
-      findings: [{ rule: "archive.invalid-archive", severity: "error", message: expect.stringMatching(/\S/), fix: FIXES["archive.invalid-archive"] }],
+      findings: [{ rule: "archive.invalid-archive", severity: "error", message: "The gzip tar archive is damaged or incomplete.", fix: FIXES["archive.invalid-archive"] }],
     });
   });
 });
@@ -589,17 +590,27 @@ describe("what a worker does, in one answer", () => {
     expect(await run("setInterval(() => {}, 1000);", { timeoutMs: 60_000 })).toEqual(couldNotRun("The answer of the check could not be read. made-up"));
   });
 
-  // What the worker really gets: the length of each content and of the memory under it.
-  const report = "data:text/javascript,import { parentPort, workerData } from 'node:worker_threads'; const of = (b) => [b.byteLength, b.buffer.byteLength, b.buffer.constructor.name]; parentPort.postMessage(workerData.files ? workerData.files.map((f) => of(f.bytes)) : [of(workerData.bytes)]);";
+  // What the worker really gets: the length of each content and of the memory under it, and every byte of it.
+  const report = "data:text/javascript,import { createHash } from 'node:crypto'; import { parentPort, workerData } from 'node:worker_threads'; const of = (b) => [b.byteLength, b.buffer.byteLength, b.buffer.constructor.name, createHash('sha256').update(b).digest('hex')]; parentPort.postMessage(workerData.files ? workerData.files.map((f) => of(f.bytes)) : [of(workerData.bytes)]);";
   const received = async (input) => (await superviseRun(input, { timeoutMs: 60_000, heapMb: 64, worker: new URL(report) })).findings;
-  const slice = (Memory = ArrayBuffer) => new Uint8Array(new Memory(1 << 20), 100, 10);
-  const overLimit = () => new Uint8Array(new ArrayBuffer(FILE_LIST_LIMITS.totalBytes + 5000));
+  // Memory in which no stretch near another holds the same bytes, so that a copy from a wrong place shows.
+  const filled = (size, Memory = ArrayBuffer) => {
+    const memory = new Memory(size);
+    Buffer.from(memory).fill(Buffer.from(Array.from({ length: 251 }, (_, at) => at)));
+    return memory;
+  };
+  const slice = (Memory = ArrayBuffer, start = 100) => new Uint8Array(filled(1 << 20, Memory), start, 10);
+  const overLimit = () => new Uint8Array(filled(FILE_LIST_LIMITS.totalBytes + 5000));
+  const copied = (bytes) => [bytes.length, bytes.length, "ArrayBuffer", createHash("sha256").update(bytes).digest("hex")];
+  // The bytes of `slice()` and of `slice(…, 7000)`, written down apart from them.
+  const tenFrom = (start) => copied(Uint8Array.from({ length: 10 }, (_, at) => (start + at) % 251));
+  const ten = tenFrom(100);
 
   it.each([
-    ["an archive over the limit, only as far as the reader needs to refuse it", () => ({ bytes: overLimit() }), [[FILE_LIST_LIMITS.totalBytes + 1, FILE_LIST_LIMITS.totalBytes + 1, "ArrayBuffer"]]],
-    ["a slice of a large buffer, without the rest of it", () => ({ bytes: slice() }), [[10, 10, "ArrayBuffer"]]],
-    ["bytes on shared memory, as a copy", () => ({ bytes: slice(SharedArrayBuffer) }), [[10, 10, "ArrayBuffer"]]],
-    ["slices as the contents of a file list", () => ({ files: [{ path: "a", bytes: slice() }, { path: "b", bytes: slice(SharedArrayBuffer) }] }), [[10, 10, "ArrayBuffer"], [10, 10, "ArrayBuffer"]]],
+    ["an archive over the limit, only as far as the reader needs to refuse it", () => ({ bytes: overLimit() }), [copied(overLimit().subarray(0, FILE_LIST_LIMITS.totalBytes + 1))]],
+    ["a slice of a large buffer, without the rest of it", () => ({ bytes: slice() }), [ten]],
+    ["bytes on shared memory, as a copy", () => ({ bytes: slice(SharedArrayBuffer) }), [ten]],
+    ["slices as the contents of a file list", () => ({ files: [{ path: "a", bytes: slice() }, { path: "b", bytes: slice(SharedArrayBuffer, 7000) }] }), [ten, tenFrom(7000)]],
   ])("the worker gets %s", async (_label, input, expected) => {
     expect(await received(input())).toEqual(expected);
   });
@@ -614,7 +625,7 @@ describe("what a worker does, in one answer", () => {
     const view = slice();
     const memory = Reflect.get(Uint8Array.prototype, "buffer", view);
     Object.defineProperties(view, own(view));
-    expect(await received({ bytes: view })).toEqual([[10, 10, "ArrayBuffer"]]);
+    expect(await received({ bytes: view })).toEqual([ten]);
     expect(memory.detached).toBe(false);
   });
 
@@ -639,7 +650,7 @@ describe("what a worker does, in one answer", () => {
     } }))],
     ["an iterator of its own", () => Object.defineProperty([entry()], Symbol.iterator, own(() => other()[Symbol.iterator]()))],
   ])("a list with %s is read by index", async (_label, list) => {
-    expect(await received({ files: list() })).toEqual([[10, 10, "ArrayBuffer"]]);
+    expect(await received({ files: list() })).toEqual([ten]);
   });
 
   it("the list and each entry are read once, and what was read first counts", async () => {
@@ -653,8 +664,8 @@ describe("what a worker does, in one answer", () => {
     const list = Object.defineProperty([null], 0, { get: changing("entry", item, null) });
     const length = changing("length", 1, 0);
     const files = new Proxy(list, { get: (target, name) => (name === "length" ? length() : Reflect.get(target, name)) });
-    const names = "data:text/javascript,import { parentPort, workerData } from 'node:worker_threads'; parentPort.postMessage(workerData.files.map((f) => [f.path, f.bytes.length]));";
-    expect((await superviseRun({ files }, { timeoutMs: 60_000, heapMb: 64, worker: new URL(names) })).findings).toEqual([["a", 10]]);
+    const names = "data:text/javascript,import { parentPort, workerData } from 'node:worker_threads'; parentPort.postMessage(workerData.files.map((f) => [f.path, [...f.bytes]]));";
+    expect((await superviseRun({ files }, { timeoutMs: 60_000, heapMb: 64, worker: new URL(names) })).findings).toEqual([["a", [100, 101, 102, 103, 104, 105, 106, 107, 108, 109]]]);
     expect(reads).toEqual({ length: 1, entry: 1, path: 1, bytes: 1 });
   });
 
@@ -676,6 +687,31 @@ describe("what a worker does, in one answer", () => {
     ["a content of the wrong kind", { path: "made-up.bin", bytes: new Uint16Array(4) }, "The content of made-up.bin is no Uint8Array."],
   ])("the reading of a list ends at its first fault: %s", async (_label, refused, message) => {
     expect(await runExtensionCheck({ files: [...connector(), refused, unread] })).toEqual(couldNotRun(`The check failed. ${message}`));
+  });
+
+  // A proxy of a list can answer anything for its length.
+  const reading = (length, read) => new Proxy([...connector(), ...connector()], { get: (target, name) => {
+    read.push(name);
+    return name === "length" ? length : Reflect.get(target, name);
+  } });
+  let asked = 0;
+  const shrinking = { valueOf: () => (asked++ === 0 ? 2 : 0) };
+
+  it.each([
+    ["an object that gives 2 and then 0", shrinking],
+    ["a text", "2"],
+    ["no whole number", 1.5],
+    ["below zero", -1],
+    ["not a number", Number.NaN],
+    ["without end", Infinity],
+    ["beyond the safe numbers", 2 ** 53],
+    ["a big whole number", 2n],
+    ["nothing", undefined],
+  ])("a list whose length is %s is refused before an entry is read", async (_label, length) => {
+    const read = [];
+    expect(await runExtensionCheck({ files: reading(length, read) })).toEqual(couldNotRun("The check could not be started. The length of the file list is no count."));
+    expect(read).toEqual(["length"]);
+    expect(asked).toBe(0);
   });
 
   it("nothing of a list is read behind an entry that is refused", async () => {
@@ -718,12 +754,12 @@ describe("what a worker does, in one answer", () => {
       return push.apply(this, values);
     };
     try {
-      answer = received({ files: [{ path: "a", bytes: slice() }, { path: "b", bytes: slice() }] });
+      answer = received({ files: [{ path: "a", bytes: slice() }, { path: "b", bytes: slice(ArrayBuffer, 7000) }] });
     } finally {
       Array.prototype.push = push;
     }
     expect(listed.map((memory) => memory.detached)).toEqual([true, true]);
-    await answer;
+    expect(await answer).toEqual([ten, tenFrom(7000)]);
   });
 
   it("the answer does not wait for the worker to end", async () => {

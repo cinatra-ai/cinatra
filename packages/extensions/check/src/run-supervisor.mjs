@@ -40,8 +40,9 @@ export function readEntry(file) {
  *
  * No method of the caller's values runs: a list is read by index, and its length,
  * each entry, each path and each content once. The reading ends at the first entry
- * the run refuses (`readEntry`), which the worker then names. No size and no count
- * is judged here: the worker judges the copies.
+ * the run refuses (`readEntry`), which the worker then names. A length that is no
+ * count is refused here, so that no object is asked again at each entry. No size
+ * and no limit on a count is judged here: the worker judges the copies.
  */
 function workerInput(bytes, files) {
   const transferList = [];
@@ -57,6 +58,7 @@ function workerInput(bytes, files) {
   };
   const listOf = (files) => {
     const { length } = files;
+    if (!Number.isSafeInteger(length) || length < 0) throw new TypeError("The length of the file list is no count.");
     const list = [];
     for (let index = 0; index < length; index += 1) {
       const { path, bytes, taken } = readEntry(files[index]);
