@@ -33,18 +33,27 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { Actor, PackageRef } from "@cinatra-ai/extension-types";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
-/** The running process: how many writes it did, and the write it ends after. */
-const { world, sent, isWrite, wrote, never } = vi.hoisted(() => {
-  const world = { writes: 0, endAfter: Infinity as number | RegExp, ended: false };
+/**
+ * The running process: how many writes it did, and the write it ends after. Code
+ * that an ended process started belongs to that process for good, also when it
+ * would go on only while the next one runs.
+ */
+const { processes, world, sent, isWrite, wrote, never } = await vi.hoisted(async () => {
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  type Process = { writes: number; endAfter: number | RegExp; ended: boolean };
+  const start = (endAfter: number | RegExp = Infinity): Process => ({ writes: 0, endAfter, ended: false });
+  const processes = { of: new AsyncLocalStorage<Process>(), latest: start(), start };
+  const world = () => processes.of.getStore() ?? processes.latest;
   return {
+    processes,
     world,
     /** What the last call on the query thread that inserts sent. */
     sent: { last: [] as { text: string; values?: unknown[] }[] },
     // The last step of an uninstall is one message, which starts with its lock.
     isWrite: (text: string) => /\bfor update;|^\s*(insert|update|delete|commit|with\b[\s\S]*\b(insert|update|delete)\b)/i.test(text),
-    wrote: (what: string) => {
-      world.writes += 1;
-      if (typeof world.endAfter === "number" ? world.writes >= world.endAfter : world.endAfter.test(what)) world.ended = true;
+    wrote: (what: string, by = world()) => {
+      by.writes += 1;
+      if (typeof by.endAfter === "number" ? by.writes >= by.endAfter : by.endAfter.test(what)) by.ended = true;
     },
     never: () => new Promise<never>(() => {}),
   };
@@ -59,11 +68,12 @@ vi.mock("@/lib/postgres-sync", async (original) => {
   const { port1, port2 } = new MessageChannel();
   const answered = new Int32Array(new SharedArrayBuffer(4));
   let worker: InstanceType<typeof Worker> | undefined;
+  let silent = false;
   const ask = (input: Input) => {
     if (!worker) {
       worker = new Worker(
         `const { workerData: { port, answered, connectionString } } = require("node:worker_threads");
-         const client = new (require("pg").Client)({ connectionString, application_name: "removal-test" });
+         const client = new (require("pg").Client)({ connectionString, application_name: "removal-test", lock_timeout: 10_000 });
          const ready = client.connect();
          port.on("message", async ({ queries, transaction }) => {
            let answer;
@@ -91,18 +101,22 @@ vi.mock("@/lib/postgres-sync", async (original) => {
     }
     Atomics.store(answered, 0, 0);
     port1.postMessage({ queries: input.queries, transaction: input.transaction === true });
-    if (Atomics.wait(answered, 0, 0, 30_000) === "timed-out") throw new Error("no answer from Postgres");
+    if (silent || Atomics.wait(answered, 0, 0, 30_000) === "timed-out") {
+      // Every further call would wait as long: the test fails now, not at the limit of the job.
+      silent = true;
+      throw new Error(`no answer from Postgres to: ${input.queries.map((q) => q.text).join("; ")}`);
+    }
     return real.resultsOrThrow(JSON.parse(receiveMessageOnPort(port1)!.message as string));
   };
   return {
     ...real,
     runPostgresQueriesSync: (input: Input) => {
-      if (world.ended) throw new Error("the process has ended");
+      if (world().ended) throw new Error("the process has ended");
       const result = ask(input);
       if (input.queries.some((q) => /insert into/i.test(q.text))) sent.last = input.queries;
       const writes = input.queries.filter((q) => isWrite(q.text));
       if (writes.length > 0) wrote(writes.map((q) => `${q.text} ${JSON.stringify(q.values ?? [])}`).join("; "));
-      if (world.ended) throw new Error("the process has ended");
+      if (world().ended) throw new Error("the process has ended");
       return result;
     },
   };
@@ -161,26 +175,35 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
       const run = () => (realQuery as (...a: unknown[]) => unknown).apply(this, args);
       if (this === db) return run();
-      if (world.ended) return never();
+      const by = world();
+      if (by.ended) return never();
       const text = typeof args[0] === "string" ? args[0] : ((args[0] as { text?: string })?.text ?? "");
       const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] })?.values;
-      if (!isWrite(text)) return run();
+      const counts = isWrite(text);
       const what = `${text} ${JSON.stringify(values ?? [])}`;
       // `Pool.query` asks with a callback, everything else awaits a promise.
       const callback = args.at(-1);
       if (typeof callback === "function") {
         args[args.length - 1] = (...answer: unknown[]) => {
-          if (world.ended) return;
-          wrote(what);
-          if (!world.ended) callback(...answer);
+          if (by.ended) return;
+          if (counts) wrote(what, by);
+          if (!by.ended) callback(...answer);
         };
         return run();
       }
-      return (run() as Promise<unknown>).then((value) => {
-        if (world.ended) return never();
-        wrote(what);
-        return world.ended ? never() : value;
-      });
+      const answer = run();
+      // A cursor or a stream is no promise: nothing to hold back.
+      if (!(answer instanceof Promise)) return answer;
+      return answer.then(
+        (value) => {
+          if (counts && !by.ended) wrote(what, by);
+          return by.ended ? never() : value;
+        },
+        (error) => {
+          if (by.ended) return never();
+          throw error;
+        },
+      );
     } as typeof realQuery;
     // A session of an ended process is never handed back, so no pool may run full.
     pg.Pool.prototype.connect = function (this: pg.Pool, ...args: unknown[]) {
@@ -188,10 +211,11 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
       return (realConnect as (...a: unknown[]) => unknown).apply(this, args);
     } as typeof realConnect;
     vi.spyOn(fsPromises, "rm").mockImplementation(async (...args) => {
-      if (world.ended) return never();
+      const by = world();
+      if (by.ended) return never();
       await realRm(...args);
-      if (String(args[0]).startsWith(dataRoot)) wrote(`rm ${args[0]}`);
-      if (world.ended) return never();
+      if (String(args[0]).startsWith(dataRoot)) wrote(`rm ${args[0]}`, by);
+      if (by.ended) return never();
     });
     // Without it, `import { rm }` keeps the real one.
     syncBuiltinESMExports();
@@ -228,14 +252,14 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
   beforeEach(() => newProcess());
 
   function newProcess(endAfter: number | RegExp = Infinity) {
-    Object.assign(world, { writes: 0, endAfter, ended: false });
+    processes.latest = processes.start(endAfter);
   }
 
   /** The ended process loses its database sessions and everything it held in memory. */
   async function processIsGone() {
-    await db.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1`, [SCHEMA]);
-    const open = `SELECT 1 FROM pg_stat_activity WHERE application_name = $1`;
-    while ((await db.query(open, [SCHEMA])).rows.length > 0) await new Promise((r) => setTimeout(r, 5));
+    // Again and again: one that was still logging in is there only later.
+    const end = `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1`;
+    while ((await db.query(end, [SCHEMA])).rows.length > 0) await new Promise((r) => setTimeout(r, 5));
     // The pools hear of it, and hand none of these sessions out again.
     await new Promise((r) => setTimeout(r, 25));
     const locks = (globalThis as unknown as Record<symbol, { installLocks: Map<string, unknown>; globalChain: Promise<void> }>)[LOCKS];
@@ -252,14 +276,14 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
   async function endsAfter(write: number | RegExp, work: () => Promise<unknown>): Promise<boolean> {
     newProcess(write);
     const outcome = await Promise.race([
-      work().then(() => "done", (error: unknown) => ({ error })),
+      processes.of.run(processes.latest, work).then(() => "done", (error: unknown) => ({ error })),
       (async () => {
-        while (!world.ended) await new Promise((r) => setTimeout(r, 5));
+        while (!world().ended) await new Promise((r) => setTimeout(r, 5));
         await new Promise((r) => setTimeout(r, 25));
         return "ended";
       })(),
     ]);
-    const ended = world.ended;
+    const ended = world().ended;
     if (!ended && typeof outcome === "object") throw outcome.error;
     await processIsGone();
     return ended;
