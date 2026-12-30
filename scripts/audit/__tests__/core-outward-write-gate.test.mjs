@@ -657,8 +657,26 @@ it("24 each operation on tasks that core declares itself counts, in each written
     (name) => `export let ${name}: (id: string) => null = () => null;`,
     (name) => `export function f() { const ${name} = () => null; return ${name}(); }`,
     (name) => `export const ${name} = (() => null) satisfies () => null;`,
+    (name) => `export function f() { for (let ${name} = () => null; ; ) return ${name}(); }`,
+    // One behind a fallback or a choice, on either side.
+    (name) => `export const f = (o: any) => { const ${name} = o.create ?? (async () => null); return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.create || function () { return null; }; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = (() => null) ?? o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = (() => null) || o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on && (() => null); return ${name}; };`,
+    (name) => `export const f = (o: any) => { const ${name} = (o.seen(), () => null); return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on ? () => null : o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on ? o.create : () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.a ? o.create : (o.b ?? (() => null)) as any; return ${name}(); };`,
+    // One that is assigned later.
+    (name) => `export const f = () => { let ${name}; ${name} = () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} ??= async () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} ||= () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} &&= () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name}: any; (${name} as any) = o.on ? () => null : o.create; return ${name}(); };`,
+    (name) => `export const f = () => { let ${name}: any, other: any; ${name} = other = () => null; return [${name}, other]; };`,
   ]);
-  expect(places).toHaveLength(9 * 19);
+  expect(places).toHaveLength(9 * 35);
   expect(found(files).sort()).toEqual(places);
 }, 120_000);
 
@@ -702,11 +720,17 @@ it("25 each place that takes an operation out of an object counts; another name 
     "export declare const createWorkItem: () => Promise<void>;",
     "export const f = (createWorkItem = () => null, { make: getWorkItem = () => null }: any = {}) => [createWorkItem, getWorkItem];",
     "export const createItem = async () => null;",
-    // Not read yet: a function behind a fallback or a choice, one that a call makes, one that is assigned later.
-    "export const f = (opts: any) => { const createWorkItem = opts.create ?? (async () => null); return createWorkItem(); };",
-    "export const f = (on: boolean) => { const createWorkItem = on ? () => 1 : () => 2; return createWorkItem(); };",
+    // A function that only decides, or that the variable never gets.
+    "export const f = (o: any) => { const createWorkItem = (() => null) && o.list; return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = (() => null) ? o.a : o.b; return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = ((() => null), o.list); return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = o.a === (() => null); return createWorkItem; };",
+    // One assigned later that holds no function, and a comparison.
+    "export const f = (o: any) => { let createWorkItem; createWorkItem = o.a ?? null; createWorkItem = { make: () => null }; return createWorkItem; };",
+    "export const f = (o: any, createWorkItem: any) => createWorkItem === (() => null) || createWorkItem !== o.a;",
+    "export const f = (o: any) => { let createItem; createItem = () => o; return createItem; };",
+    // Not read yet: a function that a call makes.
     "export const f = (wrap: any) => { const createWorkItem = wrap(async () => null); return createWorkItem(); };",
-    "export const f = () => { let createWorkItem; createWorkItem = () => null; return createWorkItem(); };",
   ];
   const names = "const a = 1;\nexport const b = 2;\nexport default a;\n";
   expect(right.filter((source) => found({ "src/lib/names.ts": names, "src/lib/right.ts": `${source}\n` }).length)).toEqual([]);
