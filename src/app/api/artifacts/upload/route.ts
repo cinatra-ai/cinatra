@@ -153,12 +153,11 @@ export async function POST(request: Request): Promise<Response> {
   }
   const filename = request.headers.get("x-artifact-filename") ?? undefined;
   const title = request.headers.get("x-artifact-title") ?? filename;
-  // Opt-in classifier signal: an x-artifact-* header, matching the existing
-  // x-artifact-filename/x-artifact-title convention, carries a chat-thread
-  // handle. `placeOfChatFile` reads its messages with the place; for the widget
-  // the service-layer composer authorizes via readChatThreadForClassifier; unknown, cross-user, or wrong-org threads are
-  // silently omitted. An id longer than the signal holds gives no signal; it is
-  // never shortened, because a shorter id can name another chat.
+  // The chat the file is added in. `placeOfChatFile` reads its place and its last
+  // messages for the classifier signal. The widget asks for no place; there
+  // `readChatThreadForClassifier` reads the messages, and an unknown, cross-user or
+  // wrong-org chat gives none. An id longer than the signal holds gives no signal;
+  // it is never shortened, because a shorter id can name another chat.
   // The id is sent encoded, in a header of its own, because a header cannot carry
   // every id as it is.
   let chatThreadId: string | undefined;

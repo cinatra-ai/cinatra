@@ -69,14 +69,16 @@ const rows = `
     SELECT id, id, id, 'user', owner, org, archived::timestamptz FROM (VALUES
       ('own', 'ada', 'org', NULL), ('granted', 'bob', 'org', NULL), ('via-team', 'bob', 'org', NULL),
       ('co-owned', 'bob', 'org', NULL), ('to-read', 'bob', 'org', NULL), ('closed', 'bob', 'org', NULL),
-      ('archived', 'ada', 'org', '2026-01-01'), ('elsewhere', 'ada', 'second', NULL)
+      ('archived', 'ada', 'org', '2026-01-01'), ('elsewhere', 'ada', 'second', NULL),
+      ('without an organization', 'ada', NULL, NULL)
     ) AS p (id, owner, org, archived);
   INSERT INTO cinatra.project_access (project_id, principal_level, principal_id, role, granted_by) VALUES
     ('granted', 'user', 'ada', 'write', 'bob'), ('via-team', 'team', 'team', 'write', 'bob'),
     ('to-read', 'user', 'ada', 'read', 'bob');
   INSERT INTO cinatra.project_co_owners (project_id, user_id, granted_by) VALUES ('co-owned', 'ada', 'bob');
   INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, team_id, project_id) VALUES
-    ('personal', 'ada', 'org', NULL, NULL), ('without a place', NULL, NULL, NULL, NULL),
+    ('personal', 'ada', 'org', NULL, NULL), ('personal, second organization', 'ada', 'second', NULL, NULL),
+    ('without a place', NULL, NULL, NULL, NULL),
     ('team', NULL, NULL, 'team', NULL), ('team, moved into a project', NULL, NULL, 'team', 'via-team'),
     ('team she is not in', NULL, NULL, 'other', NULL), ('team of her second organization', NULL, NULL, 'in-second', NULL),
     ('team of a foreign organization', NULL, NULL, 'in-third', NULL),
@@ -200,6 +202,11 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     expect(await chatOfFile()).toEqual(saidIn(threadId));
   });
 
+  it("a chat of another organization gives no messages", async () => {
+    expect((await upload("personal, second organization")).status).toBe(201);
+    expect(await chatOfFile()).toBeUndefined();
+  });
+
   it.each(["project own", "project granted", "team, moved into a project"])(
     "%s: the file belongs to a project, so it carries no messages of the chat",
     async (threadId) => {
@@ -212,7 +219,9 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     ["personal", ofPerson("ada")],
     ["team", inTeam("team")],
     ["team, moved into a project", inProject("via-team")],
+    ["personal, second organization", ofPerson("ada")],
     ["project own", inProject("own")],
+    ["project without an organization", inProject("without an organization")],
     ["project granted", inProject("granted")],
     ["project co-owned", inProject("co-owned")],
     ["without a place", ofPerson("ada")],
@@ -305,15 +314,19 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     expect(await chatOfFile()).toEqual(saidIn("team"));
   });
 
-  it.each(["ada", "bob"])("without a place: a chat of %s stored under the same id gives no messages", async (owner) => {
+  it.each([
+    ["team", "ada"],
+    ["team", "bob"],
+    ["personal", "ada"],
+  ])("without a place: %s, replaced by a chat of %s under the same id, gives no messages", async (threadId, owner) => {
     const { readChatThreadForClassifier } = await import("@/lib/database");
     const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
     const { getPostgresConnectionString } = await import("@/lib/postgres-config");
-    const read = () => readChatThreadForClassifier({ threadId: "team", actorUserId: "ada", activeOrgId: "org" });
-    expect(read()).toEqual(saidIn("team"));
+    const read = () => readChatThreadForClassifier({ threadId, actorUserId: "ada", activeOrgId: "org" });
+    expect(read()).toEqual(saidIn(threadId));
     beforeMessagesAreRead.mockImplementationOnce(() => {
       runPostgresQueriesSync({
-        connectionString: getPostgresConnectionString(), transaction: true, queries: replaceChat("team", owner),
+        connectionString: getPostgresConnectionString(), transaction: true, queries: replaceChat(threadId, owner),
       });
     });
     expect(read()).toBeNull();
@@ -406,7 +419,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     it.each([
       ["bob", undefined],
       ["team", saidIn("team")],
-    ])("%s: only a chat of a team gives its messages", async (threadId, context) => {
+    ])("%s: the personal chat of somebody else gives no messages, the chat of a team does", async (threadId, context) => {
       expect((await upload(threadId)).status).toBe(201);
       expect(await chatOfFile()).toEqual(context);
     });
