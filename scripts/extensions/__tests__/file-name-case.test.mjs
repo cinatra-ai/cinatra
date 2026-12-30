@@ -410,6 +410,8 @@ describe("the file that an import below the server entry names", () => {
       expect(named(inList(files({ "src/dist/package.json": JSON.stringify(own) })))).toEqual([["src/dist/B.mjs", "src/dist/b.mjs"]]);
     }
     expect(named(inList(files({ "src/other/package.json": "{}" })))).toEqual([["src/dist/B.mjs", "src/dist/b.mjs"], ["lib/Helper.mjs", "lib/helper.mjs"]]);
+    // A folder beside it in other capitals is none above it.
+    expect(named(inList(files({ "src/Dist/package.json": "{}" })))).toEqual([["src/dist/B.mjs", "src/dist/b.mjs"], ["lib/Helper.mjs", "lib/helper.mjs"]]);
   });
 
   // red-first-pin: a loaded file that does not parse is an error of the check of a folder, not a crash

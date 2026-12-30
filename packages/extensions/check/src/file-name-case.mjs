@@ -42,7 +42,8 @@
 // read: a name in other capitals beside an entry or an import that has a file, also
 // where the check would try it before that file; `require()` in every form, with the
 // static imports of a .cts file, and the files that are loaded only so (next stage);
-// an import of the own name below a folder with a package.json of its own;
+// an import of the own name below a folder with a package.json of its own; a name that
+// starts with "#" (`imports` of the manifest, next stage); the imports of a file without an ending whose name starts with a dot;
 // the imports of a file that the server entry does not import, those of a file below node_modules, and those of the
 // misnamed file itself, until it has its name; the targets of an exports key that
 // no such import goes through; the folder src/ of a package that is no agent; a folder within a
@@ -58,7 +59,7 @@ import {
   declaredServerEntry,
   isAgentPack,
   isRolePack,
-  importedFileOf,
+  importedFile,
   isTestFile,
   isUiEntryContained,
   normalizePackagePath,
@@ -131,8 +132,8 @@ function misnamedEntries(pkg, present, sameFold) {
 function misnamedImports(pkg, present, sameFold, readText) {
   const own = [...present].filter((name) => !name.split("/").includes("node_modules"));
   const anyCapitals = { has: (rel) => sameFold.has(lower(rel)) };
-  return [...serverEntryImports(pkg, own, readText)].flatMap(({ rel, spec, next }) => {
-    const expected = next === null ? importedFileOf(pkg, anyCapitals, rel, spec) : null;
+  return [...serverEntryImports(pkg, own, readText)].flatMap(({ rel, spec, path, next }) => {
+    const expected = path !== null && next === null ? importedFile(anyCapitals, path) : null;
     return expected === null ? [] : [[expected, `the module ${JSON.stringify(spec)} that ${rel} imports`]];
   });
 }

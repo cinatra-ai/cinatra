@@ -3262,11 +3262,11 @@ function ownNameAddress(pkg, spec) {
 }
 
 /**
- * The file of the package that a file `from` imports by `spec`, or null: a relative path, or the
+ * The path in the package that a file `from` imports by `spec`, or null: a relative path, or the
  * package's own name through `exports`, where no folder above `from` has a `package.json` of its
- * own. Both are addresses, as Node reads them; the file is then tried as above. `files` answers `has(path)`.
+ * own among `files`. Both are addresses, as Node reads them. The path of a folder is "" or ends in "/".
  */
-export function importedFileOf(pkg, files, from, spec) {
+function importedPath(pkg, files, from, spec) {
   let folder = PACKAGE_FOLDER;
   let address = null;
   // The folders of `from` are names on a disk, so they are encoded for the address.
@@ -3278,18 +3278,21 @@ export function importedFileOf(pkg, files, from, spec) {
     address = ownNameAddress(pkg, spec);
   }
   if (address === null || !address.startsWith(folder) || /%2f|%5c/i.test(address)) return null;
-  let path;
   try {
-    path = decodeURIComponent(address.slice(folder.length)).replace(/\/{2,}/g, "/").replace(/^\//, "");
+    return decodeURIComponent(address.slice(folder.length)).replace(/\/{2,}/g, "/").replace(/^\//, "");
   } catch {
     return null; // a "%" that is no code of a character
   }
-  // An address that ends in "/" names a folder: its index file is loaded, and no file beside the folder.
+}
+
+/** The file that an imported `path` leads to, or null. `files` answers `has(path)`. */
+export function importedFile(files, path) {
+  // A folder is asked for its index file, and no file beside the folder.
   if (path === "" || path.endsWith("/")) return RUNTIME_EXTENSIONS.map((ext) => `${path}index${ext}`).find((p) => files.has(p)) ?? null;
   return fileTried(files, path);
 }
 
-/** What the server entry imports, followed through the package's own files: each `spec` of a file `rel`, and `next`, the file of the package it names or null. Read are the code files (`CODE_FILE_RE`) and, in a package of the type "module", the files without an ending, which Node loads as modules. `require()` is not read. */
+/** What the server entry imports, followed through the package's own files: each `spec` of a file `rel`, the `path` in the package it names, and `next`, the file there; both null where there is none. Read are the code files (`CODE_FILE_RE`) and, in a package of the type "module", the files without an ending, which Node loads as modules; not one whose whole name starts with a dot. `require()` is not read. */
 export function* serverEntryImports(pkg, files, readText) {
   const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
   const all = new Set(files);
@@ -3298,8 +3301,9 @@ export function* serverEntryImports(pkg, files, readText) {
   for (const rel of queue) {
     if (!CODE_FILE_RE.test(rel) && !(pkg.type === "module" && !rel.slice(rel.lastIndexOf("/") + 1).includes("."))) continue;
     for (const spec of runtimeModuleSpecifiers(rel, readText(rel), { byRequire: false })) {
-      const next = importedFileOf(pkg, all, rel, spec);
-      yield { rel, spec, next };
+      const path = importedPath(pkg, all, rel, spec);
+      const next = path === null ? null : importedFile(all, path);
+      yield { rel, spec, path, next };
       if (next !== null) queue.add(next);
     }
   }
