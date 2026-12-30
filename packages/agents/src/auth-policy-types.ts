@@ -170,6 +170,15 @@ export function isExactlyOwner(
   return selection.length === 1 && selection[0] === "owner";
 }
 
+/**
+ * May a run of this agent have co-owners? `parent` is the agent's stored row in
+ * extension_access_policy, or nothing when it has none. The one rule of the run's
+ * page and of the copy to a scheduled run.
+ */
+export function templateAdmitsRunCoOwners(parent: AgentAuthPolicy | null | undefined): boolean {
+  return !isExactlyOwner(parent?.runListVisibility ?? ["owner"]);
+}
+
 // ---------------------------------------------------------------------------
 // Agent-creation approval access-scope mapping (cinatra#1327).
 //

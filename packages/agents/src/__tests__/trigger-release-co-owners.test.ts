@@ -1,5 +1,3 @@
-import type { SQL } from "drizzle-orm";
-import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const copy = vi.hoisted(() => ({
@@ -76,7 +74,7 @@ it("carries the co-owners before the gate of the new run opens and before it sta
 
 const read = vi.hoisted(() => vi.fn());
 vi.mock("../db", () => ({
-  db: { execute: read },
+  db: { transaction: read },
 }));
 
 // red-first-pin: returns after a failed read and warns once with only the run ids
@@ -96,14 +94,4 @@ it("returns after a failed read and warns once with only the run ids", async () 
   } finally {
     warn.mockRestore();
   }
-});
-
-it("asks the rule and writes both lists in one statement", async () => {
-  const { carryCoOwnersToScheduledRun } =
-    await vi.importActual<typeof import("../run-co-owners-store")>("../run-co-owners-store");
-  await carryCoOwnersToScheduledRun({ scheduleRunId: "source", runId: "copy", orgId: "org" });
-  expect(read).toHaveBeenCalledOnce();
-  const { sql } = new PgDialect().sqlToQuery(read.mock.calls[0]![0] as SQL);
-  expect(sql).toContain("runListVisibility");
-  expect(sql.match(/INSERT INTO/g)).toHaveLength(2);
 });

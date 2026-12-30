@@ -16,9 +16,10 @@ import "server-only";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
+import { AgentAuthPolicySchema, templateAdmitsRunCoOwners } from "./auth-policy-types";
 import { db } from "./db";
 import { holdsMembershipRoleSql } from "./membership-role-sql";
-import { agentRuns, agentTemplates, runCoOwners } from "./schema";
+import { agentRuns, runCoOwners } from "./schema";
 
 export type RunCoOwnerRecord = {
   runId: string;
@@ -95,13 +96,14 @@ export async function clearRunRunBy(runId: string): Promise<void> {
  * Carry grants held in both lists by current members of the run's organization. Each list
  * keeps its own grantor.
  *
- * Nobody is carried when the new run's agent lists its runs for their owner only, has no stored
- * policy or is gone. This is the rule of permissions-actions.ts for a co-owner of a run.
+ * THE RULE is the one of the run's page (templateAdmitsRunCoOwners), asked of the policy row of
+ * the new run's agent. FOR SHARE holds that row until the copy commits, so a change of it
+ * waits. With no row there is nothing to hold, and nobody is carried.
  *
- * ONE STATEMENT reads the rule and the lists as they stood when it began and writes both copies. It holds
+ * ONE STATEMENT reads the lists as they stood when it began and writes both copies. It holds
  * the membership rows until it commits and passes over one whose removal is under way, as the
- * notice does (./run-wait-notifier). No lock outlives it. It locks no row of the schedule's
- * lists: a removal there never waits.
+ * notice does (./run-wait-notifier). No lock outlives the transaction. It locks no row of the
+ * schedule's lists: a removal there never waits.
  */
 export async function carryCoOwnersToScheduledRun({
   scheduleRunId,
@@ -113,39 +115,39 @@ export async function carryCoOwnersToScheduledRun({
   orgId: string;
 }): Promise<void> {
   try {
-    const shared = sql`${sql.identifier(getTableConfig(runCoOwners).schema ?? "cinatra")}.extension_co_owners`;
-    await db.execute(sql`
-      WITH carried AS MATERIALIZED (
-        SELECT own.user_id, own.granted_by AS own_by, shared.granted_by AS shared_by
-        FROM ${runCoOwners} own
-        JOIN ${shared} shared
-          ON shared.resource_kind = 'agent_run'
-          AND shared.resource_id = own.run_id AND shared.user_id = own.user_id
-        JOIN public."member" org_member
-          ON org_member."organizationId" = ${orgId} AND org_member."userId" = own.user_id
-          AND ${sql.raw(holdsMembershipRoleSql("org_member.role"))}
-        WHERE own.run_id = ${scheduleRunId}
-          AND EXISTS (
-            -- OFFSET 0 keeps the cast on the policy of this one agent.
-            SELECT 1 FROM (
-              SELECT template.agent_auth_policy::jsonb -> 'runListVisibility' AS list
-              FROM ${agentRuns} new_run
-              JOIN ${agentTemplates} template ON template.id = new_run.template_id
-              WHERE new_run.id = ${runId}
-              OFFSET 0
-            ) rule
-            WHERE jsonb_typeof(rule.list) IN ('string', 'array')
-              AND rule.list NOT IN ('"owner"'::jsonb, '["owner"]'::jsonb, '[]'::jsonb)
-          )
-        FOR KEY SHARE OF org_member SKIP LOCKED
-      ), own_copy AS (
-        INSERT INTO ${runCoOwners} (run_id, user_id, granted_by)
-        SELECT ${runId}, user_id, own_by FROM carried
-        ON CONFLICT DO NOTHING
-      )
-      INSERT INTO ${shared} (resource_kind, resource_id, user_id, granted_by)
-      SELECT 'agent_run', ${runId}, user_id, shared_by FROM carried
-      ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`);
+    const namespace = sql.identifier(getTableConfig(runCoOwners).schema ?? "cinatra");
+    const shared = sql`${namespace}.extension_co_owners`;
+    await db.transaction(async (tx) => {
+      const found = await tx.execute<{ policy: unknown }>(sql`
+        SELECT parent.policy FROM ${agentRuns} new_run
+        JOIN ${namespace}.extension_access_policy parent
+          ON parent.resource_kind = 'agent_template' AND parent.resource_id = new_run.template_id
+        WHERE new_run.id = ${runId}
+        FOR SHARE OF parent`);
+      // The product's parser: a row it refuses counts as none.
+      const parent = AgentAuthPolicySchema.safeParse(found.rows[0]?.policy);
+      if (!templateAdmitsRunCoOwners(parent.success ? parent.data : null)) return;
+      await tx.execute(sql`
+        WITH carried AS MATERIALIZED (
+          SELECT own.user_id, own.granted_by AS own_by, shared.granted_by AS shared_by
+          FROM ${runCoOwners} own
+          JOIN ${shared} shared
+            ON shared.resource_kind = 'agent_run'
+            AND shared.resource_id = own.run_id AND shared.user_id = own.user_id
+          JOIN public."member" org_member
+            ON org_member."organizationId" = ${orgId} AND org_member."userId" = own.user_id
+            AND ${sql.raw(holdsMembershipRoleSql("org_member.role"))}
+          WHERE own.run_id = ${scheduleRunId}
+          FOR KEY SHARE OF org_member SKIP LOCKED
+        ), own_copy AS (
+          INSERT INTO ${runCoOwners} (run_id, user_id, granted_by)
+          SELECT ${runId}, user_id, own_by FROM carried
+          ON CONFLICT DO NOTHING
+        )
+        INSERT INTO ${shared} (resource_kind, resource_id, user_id, granted_by)
+        SELECT 'agent_run', ${runId}, user_id, shared_by FROM carried
+        ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`);
+    });
   } catch {
     console.warn(`[trigger-release] Could not carry co-owners from run ${scheduleRunId} to run ${runId}`);
   }
