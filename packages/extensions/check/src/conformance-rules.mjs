@@ -41,6 +41,7 @@ import {
 import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { reviewTargetFindings } from "./agent-flow-review.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -345,6 +346,7 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-30": [
     "flow.model-step-not-read",
+    "flow.review-targets-not-supplied",
   ],
 });
 
@@ -1735,9 +1737,10 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs). */
+/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs). */
 export const AGENT_FLOW_RULES = Object.freeze({
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
   "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
@@ -1769,6 +1772,7 @@ export function agentFlowFindings(pkg, files, readText) {
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
     return [
       ...visibleInputFindings(document, String(pkg.name)),
+      ...reviewTargetFindings(document),
       ...modelStepPlaceFindings(document),
       ...environmentPlaceholderFindings([text, document], String(pkg.name)),
       ...authoredCatchFindings(document),

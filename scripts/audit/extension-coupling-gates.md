@@ -563,9 +563,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (OAS-RUNTIME-018) reads every component; `flow.model-step-not-read`
      (OAS-RUNTIME-016) reads where a model step stands; `flow.visible-input-not-asked`
      (visible_input_setup_omission) reads the inputs and the start step of the
-     root flow. The install roads call the same functions
-     (`packages/extensions/check/src/agent-flow.mjs` and
-     `agent-flow-inputs.mjs`) and refuse.
+     root flow; `flow.review-targets-not-supplied` (OAS-RUNTIME-013, its review
+     step part) reads the steps marked for artifact review. The install roads call
+     the same functions (`packages/extensions/check/src/agent-flow.mjs`,
+     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
