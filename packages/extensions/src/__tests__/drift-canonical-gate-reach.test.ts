@@ -215,10 +215,6 @@ describe("canonical lifecycle status reachability guard", () => {
         // The same migration's shape test reads the statement text only; it
         // runs no SQL.
         "src/lib/__tests__/migration-extension-source-git-core0146.test.ts",
-        // Built-in record version test (cinatra#4859): a second connection holds
-        // an uncommitted sibling row with a raw INSERT on purpose, so that the
-        // store's version write meets a row it cannot read. Own per-test schema.
-        "src/lib/__tests__/static-bundle-anchor-version.integration.test.ts",
         // Org-anchor backfill migration test (cinatra#1125): its FIXTURE seeds
         // pre-migration org-less rows with raw INSERTs to reproduce the legacy
         // DB state the canonical primitive would refuse to recreate under

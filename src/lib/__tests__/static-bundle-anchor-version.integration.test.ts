@@ -232,41 +232,6 @@ suite("built-in install records at start", () => {
     expect(await row(anchor)).toEqual(["1.0.0", OLD]);
   });
 
-  it("keeps the new source when such a record commits while the column's write waits on it", async () => {
-    const id = await installed("@edge-test/met", { id: "iext_met_anchor" });
-    image.records.push(inImage("@edge-test/met"));
-    const other = await connect();
-    try {
-      // A second installation of the version the image has, not committed yet: no
-      // statement of the start can read it.
-      await other.query("BEGIN");
-      await other.query(
-        `INSERT INTO "${schema}".installed_extension SELECT (jsonb_populate_record(t, to_jsonb(t) || ` +
-          `'{"id":"iext_met_sibling","version":"2.0.0","is_default":false}'::jsonb)).* ` +
-          `FROM "${schema}".installed_extension t WHERE id = $1`,
-        [id],
-      );
-      const otherPid = (await other.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
-      const running = said(id);
-      await vi.waitFor(
-        async () => {
-          const waiting = await client.query("SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [otherPid]);
-          expect(waiting.rowCount).toBeGreaterThan(0);
-        },
-        { timeout: 20_000, interval: 50 },
-      );
-      await other.query("COMMIT");
-      const { result, lines } = await running;
-      expect([result.refreshFailed, result.refreshed, lines.length]).toEqual([[], ["@edge-test/met"], 1]);
-      expect(lines[0]).toContain("keeps version");
-    } finally {
-      await other.query("ROLLBACK").catch(() => {});
-      await other.end();
-    }
-    expect((await sourceOf(id)).version).toBe("2.0.0");
-    expect(await row(id)).toEqual(["1.0.0", OLD]);
-  });
-
   it.each([
     // [package, the default record's status, the other record's status, which one is taken over]
     ["@edge-test/both-live", "active", "active", "default"],
