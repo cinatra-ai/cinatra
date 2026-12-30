@@ -17,7 +17,6 @@ vi.mock("../src/db", () => {
   const chain = {
     from: () => chain,
     where: () => chain,
-    orderBy: () => chain,
     limit: async () => [] as unknown[],
   };
   return { db: { select: () => chain } };
