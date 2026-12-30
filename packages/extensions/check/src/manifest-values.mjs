@@ -58,7 +58,7 @@ function agentDependenciesFindings(pkg) {
   return problems.map((problem) => found(RULES.agentDependencies, `${at}: ${problem}. cinatra.dependencies is the list that counts; correct the map or leave it out.`));
 }
 
-/** A needed package is fetched by its version (`assertPinSatisfiesConstraint`, src/lib/extension-dependency-plan.ts). A peer and an optional package are not fetched (`isInstallBlockingEdge`). */
+/** A needed package is fetched by its version (`assertPinSatisfiesConstraint`, src/lib/extension-dependency-plan.ts). A peer and an optional package are not fetched (`isAutoInstallableEdge`). */
 function gitReferenceFindings(pkg) {
   return (readList(pkg) ?? []).flatMap((dep, i) =>
     dep.versionConstraint?.kind === "git-ref" && dep.requirement === "required" && dep.edgeType !== "peer"
@@ -104,7 +104,10 @@ function migrationsFindings(pkg, files) {
   const path = dir.replace(/^\.\//, "");
   if (path.startsWith("/") || path.split("/").includes("..")) return wrong("it leaves the package");
   const folder = normalizePackagePath(path);
-  return folder === "" || files.some((file) => file.startsWith(`${folder}/`)) ? findings : wrong("the package holds no file in such a folder");
+  if (folder === "") return wrong("it is the package itself");
+  // The installation reads the entries of the folder itself, none below it.
+  const isInside = (file) => file.startsWith(`${folder}/`) && !file.includes("/", folder.length + 1);
+  return files.some(isInside) ? findings : wrong("the package holds no file directly in such a folder");
 }
 
 /**
