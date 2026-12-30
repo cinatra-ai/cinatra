@@ -44,7 +44,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseDocument } from "yaml";
+import { isAlias, isCollection, isMap, isPair, isSeq, parseDocument } from "yaml";
 
 import {
   GRAPHITI_ALL_KEY_NAMES,
@@ -125,8 +125,11 @@ const GENERATOR_FILE = "-";
 
 /** The two commands the generator builds, by the script that asks for each. */
 const BUILT = {
-  "kg:up": ["development", "docker compose -f docker-compose.yml -f docker-compose.dev.yml -f - up -d graphiti"],
-  "kg:up:prod": ["production", "docker compose -f docker-compose.yml -f - up -d graphiti"],
+  "kg:up": [
+    "development",
+    ["docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.dev.yml", "-f", "-", "up", "-d", "graphiti"],
+  ],
+  "kg:up:prod": ["production", ["docker", "compose", "-f", "docker-compose.yml", "-f", "-", "up", "-d", "graphiti"]],
 };
 
 /** The entries of the graphiti service that no arm of the generator touches. */
@@ -147,13 +150,50 @@ const COMPOSE_FILE = /^(docker-)?compose[^/]*\.ya?ml$/;
 /** A `$` that compose fills in; `$$` is a written dollar. */
 const VARIABLE = /(?<!\$)(\$\$)*\$(?!\$)/;
 
+/** The settings of the graphiti service that these tests read. */
+const READ_SETTINGS = ["environment", "env_file", "volumes", "command", "entrypoint", "extends", "configs", "secrets"];
+
+/** The tags of compose (`!reset`, `!override`) on the way to those settings and
+ *  in them, through aliases and merge keys. A tag anywhere else changes none. */
+function tagsOnReadSettings(document) {
+  const found = [];
+  const look = (written) => {
+    const node = isAlias(written) ? written.resolve(document) : written;
+    if (node?.tag && !node.tag.startsWith("tag:yaml.org,2002:")) found.push(`the tag ${node.tag}`);
+    return node;
+  };
+  const within = (node) => {
+    const seen = look(node);
+    if (isCollection(seen)) for (const item of seen.items) within(isPair(item) ? item.value : item);
+  };
+  /** The values a mapping gives `name`, its own and merged ones. */
+  const under = (node, name) => {
+    const map = look(node);
+    if (!isMap(map)) return [];
+    return map.items.flatMap(({ key, value }) => {
+      const written = key?.value?.description ?? key?.value;
+      if (written === name) return [value];
+      if (written !== "<<") return [];
+      const source = look(value);
+      return (isSeq(source) ? source.items : [value]).flatMap((merged) => under(merged, name));
+    });
+  };
+  const services = under(document.contents, "services").flatMap((node) => under(node, "graphiti"));
+  for (const service of services) {
+    look(service);
+    for (const name of READ_SETTINGS) under(service, name).forEach(within);
+  }
+  return found;
+}
+
 /** A compose file as compose reads it: comments, anchors, aliases and merge keys
- *  resolved. A tag or anything else the parser does not resolve is a problem. */
+ *  resolved. A parse error is a problem, and so is a tag the parser does not
+ *  resolve where these tests read. A whole number is kept apart from `384.0`. */
 function readCompose(text) {
-  const document = parseDocument(text, { merge: true });
+  const document = parseDocument(text, { merge: true, intAsBigInt: true });
   return {
-    problems: [...document.errors, ...document.warnings].map((problem) => problem.message),
-    file: document.toJS() ?? {},
+    problems: [...document.errors.map((error) => error.message), ...tagsOnReadSettings(document)],
+    file: document.toJS({ maxAliasCount: -1 }) ?? {},
   };
 }
 
@@ -167,7 +207,7 @@ function environmentOf(service) {
       return [name, value.length ? value.join("=") : null];
     });
   }
-  return Object.entries(written).map(([name, value]) => [name, value === null ? null : String(value)]);
+  return Object.entries(written).map(([name, value]) => [name, typeof value === "bigint" ? String(value) : value]);
 }
 
 /** A volume in its short or long form. */
@@ -197,6 +237,14 @@ function graphiti(...texts) {
   };
 }
 
+/** The words of a volume, a command or an entrypoint, in any of their forms. */
+const wordsOf = (written) =>
+  (typeof written === "object" && written !== null ? Object.values(written) : [written]).filter(
+    (word) => typeof word === "string",
+  );
+
+const ENV_FILE = /\.env(\.|$)/;
+
 /** What one compose file, for itself, could let into the indexer. */
 function providerFaults(text) {
   const { problems, file } = readCompose(text);
@@ -204,17 +252,27 @@ function providerFaults(text) {
   const faults = [...problems];
   if (file.include !== undefined) faults.push("include");
   for (const key of ["env_file", "extends"]) if (service[key] !== undefined) faults.push(key);
-  if (VARIABLE.test(JSON.stringify([service.command, service.entrypoint]))) faults.push("a variable in the command");
+  if ([service.command, service.entrypoint].flatMap(wordsOf).some((word) => VARIABLE.test(word))) {
+    faults.push("a variable in the command");
+  }
   // An env file carries keys, mounted as well as read; a variable can name one.
-  if (JSON.stringify(service).includes(".graphiti.env")) faults.push("the old key file");
-  if (VARIABLE.test(JSON.stringify(service.volumes ?? []))) faults.push("a variable in a mount");
-  for (const { source } of (service.volumes ?? []).map(mountOf)) {
-    if (/\.env(\.|$)/.test(path.basename(source ?? ""))) faults.push("a mount of an env file");
+  for (const volume of service.volumes ?? []) {
+    if (wordsOf(volume).some((word) => VARIABLE.test(word))) faults.push("a variable in a mount");
+    if (ENV_FILE.test(path.basename(mountOf(volume).source ?? ""))) faults.push("a mount of an env file");
+  }
+  // A config or secret is a file in the container too.
+  for (const kind of ["configs", "secrets"]) {
+    for (const entry of service[kind] ?? []) {
+      const defined = file[kind]?.[entry.source ?? entry] ?? {};
+      if (defined.environment !== undefined || ENV_FILE.test(path.basename(defined.file ?? ""))) {
+        faults.push(`${kind} from an env file or the shell`);
+      }
+    }
   }
   for (const [name, value] of environmentOf(service)) {
     if (STATIC_NAMES.includes(name)) continue;
     if (value === null) faults.push(`${name} is taken from the shell`);
-    else if (VARIABLE.test(`${name}=${value}`)) faults.push(`${name} reads a variable`);
+    else if (wordsOf([name, value]).some((word) => VARIABLE.test(word))) faults.push(`${name} reads a variable`);
   }
   return faults;
 }
@@ -222,17 +280,18 @@ function providerFaults(text) {
 /** What the container gets from these file texts when compose holds
  *  `variables`. `:?` refuses a variable that is not set. */
 function containerSettings(texts, variables = {}) {
+  const fill = (text) =>
+    text.replace(/\$\{([A-Za-z0-9_]+)(?::([-?])([^}]*))?\}/g, (_, variable, operator, rest) => {
+      if (variables[variable]) return variables[variable];
+      if (operator === "?") throw new Error(`compose refuses: ${variable} is not set`);
+      return rest ?? "";
+    });
+  // An entry without a value that no variable fills is not set at all.
   return Object.fromEntries(
-    Object.entries(graphiti(...texts).settings).map(([name, text]) => [
-      name,
-      text === null
-        ? variables[name]
-        : text.replace(/\$\{([A-Za-z0-9_]+)(?::([-?])([^}]*))?\}/g, (_, variable, operator, rest) => {
-            if (variables[variable]) return variables[variable];
-            if (operator === "?") throw new Error(`compose refuses: ${variable} is not set`);
-            return rest ?? "";
-          }),
-    ]),
+    Object.entries(graphiti(...texts).settings).flatMap(([name, text]) => {
+      if (text === null) return name in variables ? [[name, variables[name]]] : [];
+      return [[name, typeof text === "string" ? fill(text) : text]];
+    }),
   );
 }
 
@@ -1010,6 +1069,38 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     expect(providerFaults(text)).not.toEqual([]);
   });
 
+  const other = (...lines) => ["services:", "  neo4j:", ...lines, "  graphiti:", "    image: x"].join("\n");
+  it.each([
+    ["a tag on the service", "services:\n  graphiti: !reset null"],
+    ["a tag on the services", "services: !override\n  graphiti:\n    image: x"],
+    ["a tag on the environment", service("    environment: !override", "      LLM__PROVIDER: openai")],
+    ["a tag on one value", service("    environment:", "      LLM__PROVIDER: !reset null")],
+    ["a tag on a list entry", service("    volumes:", "      - !reset /a:/b")],
+    ["a tag on env_file", service("    env_file: !reset []")],
+    ["a tag on the command", service("    command: !reset []")],
+    ["a tag on the entrypoint", service("    entrypoint: !reset []")],
+    ["a tag behind an alias", ["x-v: &v !reset []", service("    volumes: *v")].join("\n")],
+    ["a tag behind a merge key", ["x-s: &s", "  volumes: !reset []", service("    <<: *s")].join("\n")],
+    ["a tag behind merged lists", ["x-s: &s", "  command: !reset []", service("    <<: [*s]")].join("\n")],
+    ["a parse error elsewhere in the file", other("    image: a", "    image: b")],
+    ["a secret from the shell", [service("    secrets:", "      - k"), "secrets:", "  k:", "    environment: KEY"].join("\n")],
+    ["a config from an env file", [service("    configs:", "      - source: k"), "configs:", "  k:", "    file: ./.env"].join("\n")],
+    ["a command word with a variable", service("    command:", "      - run", "      - ${OTHER_KEY}")],
+    ["a long mount of an env file", service("    volumes:", "      - type: bind", "        source: ./.env", "        target: /x")],
+  ])("finds %s as well", (_, text) => {
+    expect(providerFaults(text)).not.toEqual([]);
+  });
+
+  it.each([
+    ["a tag on another service", other("    ports: !reset []")],
+    ["a tag on the indexer's ports", service("    ports: !reset []")],
+    ["a merged tag that is not read", ["x-s: &s", "  ports: !reset []", service("    <<: *s")].join("\n")],
+    ["many aliases", ["x-a: &a x", service(`    labels: [${Array(150).fill("*a").join(", ")}]`)].join("\n")],
+    ["a number as a setting", service("    environment:", "      EMBEDDER__DIMENSIONS: 384")],
+  ])("does not fail on %s", (_, text) => {
+    expect(providerFaults(text)).toEqual([]);
+  });
+
   it("does not fail on what gives the indexer nothing from outside", () => {
     const text = service(
       "    restart: unless-stopped",
@@ -1047,9 +1138,11 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
 
   it.each(Object.entries(BUILT))("`%s` starts exactly its command", async (script, [start, command]) => {
     const { scripts } = JSON.parse(composeText("package.json"));
-    expect(scripts[script]).toMatch(new RegExp(`scripts/gen-graphiti-env\\.mjs --start ${start}$`));
+    expect(scripts[script]).toBe(
+      `node --conditions=react-server --env-file-if-exists=.env.local --import tsx scripts/gen-graphiti-env.mjs --start ${start}`,
+    );
     await generate({ start, resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }) });
-    expect([runs[0].command, ...runs[0].args].join(" ")).toBe(command);
+    expect([runs[0].command, ...runs[0].args]).toEqual(command);
     expect(received()).toEqual({ ...KEYLESS, ...buildGraphitiEnv(FAKE_KEY).env });
   });
 
@@ -1111,8 +1204,11 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     const texts = files.map((file) => (file === GENERATOR_FILE ? composeOverrideText() : composeText(file)));
     const { command, mounts, environment } = graphiti(...texts);
     const words = typeof command === "string" ? command.trim().split(/\s+/) : command;
-    const [option, target] = words.slice(-2);
-    expect(option).toBe("--config");
+    // The server takes the last `--config`; words after its path are its own.
+    const at = words.lastIndexOf("--config");
+    expect(at).toBeGreaterThan(-1);
+    expect(words.filter((word) => typeof word === "string" && word.startsWith("--config="))).toEqual([]);
+    const target = words[at + 1];
     expect(mounts[target]).toEqual({ source: "./docker/graphiti/config.yaml", target, readOnly: true });
     expect(environment).not.toHaveProperty("CONFIG_PATH");
   });

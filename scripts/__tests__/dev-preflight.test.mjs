@@ -3376,7 +3376,7 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
   it("delegates the graphiti bring-up to a step that starts the indexer with the key", () => {
     expect(PKG.scripts["kg:refresh"]).toContain("npm run kg:up");
     expect(PKG.scripts["kg:up"]).toContain("scripts/gen-graphiti-env.mjs --start development");
-    expect(indexerStartCommand("development").join(" ")).toContain("up -d graphiti");
+    expect(indexerStartCommand("development").slice(-3)).toEqual(["up", "-d", "graphiti"]);
   });
 
   // …and no other shell setting stands in for the key: the resolver behind `kg:up`
