@@ -63,7 +63,8 @@ import type { ReviewActorContext } from "@/app/artifacts/[id]/review-gate-ports"
 // oracle as the body: answering 403 for "you may not read this" and 200
 // `absent` for "there is nothing here" would let anyone holding a ref probe
 // which rows exist. Only a malformed request (400) and no session (401) are
-// distinguishable, and neither depends on the ref.
+// distinguishable, and neither depends on the ref. A schedule card whose read
+// failed is answered 503 (cinatra#6981): no denial, the next read decides.
 //
 // THE ANSWER IS A PER-KIND ENVELOPE (epic S9, slice S9c): `{ kind, state, body }`.
 // The state ladder is shared by every kind and unchanged; the BODY is per-kind,
@@ -293,7 +294,14 @@ export async function POST(request: Request): Promise<Response> {
       // this route already placed — never a wider claim, and never a role the
       // caller asserted about itself.
       access: { actor: actorCtx.actor, roles: actorCtx.roleHints },
-    });
+    }).catch(() => null);
+    // Not a refusal: an open card keeps what it shows and reads again.
+    if (card === null) {
+      return Response.json(
+        { error: "Temporarily unavailable" },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     return Response.json(
       {
         kind: "trigger_schedule_proposal",
