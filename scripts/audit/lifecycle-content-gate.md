@@ -48,12 +48,14 @@ that is not checked out fails the check.
 A review step is a node with a text in
 `metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
 `metadata.cinatra.publishes: true`. The nodes are the entries of a flow's `nodes`,
-in the root flow and in every flow a node holds (`subflow`, `subflows`, `flow`), at
+in the root flow and in every flow a node or its agent holds (see "Forms of a flow"), at
 any depth. Such a step can be reached more than once when:
 
 - it stands on a loop of the flow's `control_flow_connections`, or
 - a node whose flow holds it stands on such a loop, or
-- a `MapNode` or `ParallelMapNode` runs the flow that holds it.
+- a node that can run its flow more than once holds it: a `MapNode`, `ParallelMapNode`,
+  `ExtendedMapNode`, `ExtendedParallelMapNode` or `PluginRetryNode`, or
+- an agent holds the flow, because an agent calls its flows as often as it wants.
 
 A loop that does not pass through the step, two ways that meet at it, and a loop
 through an input step that reviews no item are fine.
@@ -80,8 +82,18 @@ as one that deletes a page, is recorded with that reason.
 ### Forms of a flow
 
 Read are these places: the entries of the list `nodes`; the flow that a node holds as its
-`subflow`, its `flow` or an entry of its list `subflows`, when it is of the type `Flow`;
+`subflow`, its `flow` or an entry of its list `subflows`, and an entry of the list `flows`
+of an `ExtendedParallelFlowNode`, when it is of the type `Flow` or `ExtendedFlow`;
 the entries of the list `control_flow_connections`, and both ends of each.
+
+Read too are the flows of an agent that a node runs: the entries of the list `flows` of an
+`ExtendedAgent`. That agent stands as the `agent` of an `AgentNode` or `ExtendedAgentNode`,
+in the list `agents` of another `ExtendedAgent`, as the `group_manager` or one of the
+`workers` of a `ManagerWorkers`, or as the `first_agent` or in the `relationships` of a
+`Swarm`, at any depth. An agent that a node holds in several of these places is read at
+the first one. Core's own rules on review and publish steps do not enter the `flows` of a
+node or of an agent: core neither refuses a marked step there nor makes it a review or a
+publish card.
 
 Each place is read in every form in which the runtime loads it (tried with core's loader
 and `pyagentspec` 26.1.2). Every pinned flow uses the first one:
@@ -107,7 +119,10 @@ alike. A step is printed as the nodes that lead to it, joined with `/`:
   `id` follows in brackets, `<name>(<id>)`; the brackets are empty when it has none;
 - a node in place by its `id`, or as `[<position in nodes>]` when it has none;
 - after a node, `[<position>]` for a flow of its `subflows`, and `[flow]` for its `flow`
-  when it has a `subflow` too;
+  when it has a `subflow` too, and `[flows][<position>]` for a flow of its `flows`;
+- for a flow of an agent, after the node, each place that leads to it in brackets:
+  `[agent][flows][0]`, `[agent][agents][1][flows][0]`, `[agent][workers][0][flows][0]`. A
+  position in `relationships` counts the agents of all its pairs in a row;
 - a name or an `id` with one of the characters `/ [ ] ( ) , "` in it stands in quotes.
 
 Core's compile takes all of these forms in a flow that a node holds. In the root flow it
@@ -121,7 +136,15 @@ Not read, because the runtime refuses the file:
 - names that lead to each other in a circle;
 - a flow that holds itself;
 - a list where one value is expected, and one value where a list is expected;
-- a node in place without an `id`, at an end of an edge.
+- a node in place without an `id`, at an end of an edge;
+- a step that no `nodes` list names, at an end of an edge or as the start of a flow. When
+  another component with its `id` is in `nodes`, the file loads and that one runs; the
+  check reads that one;
+- a flow in place of a tool, or as the `agent` of a node.
+
+Not read, because the runtime drops it and no run reaches it: a flow under a key that its
+holder does not have, such as the `flow` or `subflow` of a tool, the `flows` of a plain
+`Agent` or of a `ParallelFlowNode`. No tool of the runtime holds a flow.
 
 A name that stands in no list around the place, and more than once in the rest of the
 file, is not read either. The runtime refuses it when it loads two of them. When it loads
@@ -195,9 +218,8 @@ Not read, and so not caught:
   coming back, and the pair is not named beside them;
 - one step that is handed several items or several parts at once, one item that an
   agent files as several, and the steps of a second agent that a tool starts;
-- a flow that a tool holds: the tool of an agent or of a `ToolNode`; or that stands in
-  a node under another key than `subflow`, `subflows` and `flow`;
-- a step that no `nodes` list names;
+- the flow of a context provider, of an agent or of an `ExtendedFlow`. The runtime refuses
+  one that waits for a person, so it holds no review step; a publish step there is not seen;
 - a step, a way back or a pair behind a place that passes unread (see "Forms of a
   flow"; next stage);
 - whether a publish step sends the item that its card shows, whether the flow fills

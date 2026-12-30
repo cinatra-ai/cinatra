@@ -739,6 +739,85 @@ describe("the forms in which a flow is written", () => {
     expect(once.ok, text(once)).toBe(true);
   });
 
+  // Each place in which a node or its agent holds a flow besides `subflow`, `subflows` and `flow`: the
+  // node, the flow as it is printed, and whether one run can run the flow more than once.
+  const agent = (id, more = {}) => ({ component_type: "ExtendedAgent", id, ...more });
+  const runs = (held, component_type = "AgentNode") => ({ component_type, agent: held });
+  const swarm = (first_agent, ...relationships) => ({ component_type: "Swarm", id: "group", first_agent, relationships });
+  const FURTHER = {
+    "a parallel node with a list flows": [(held) => ({ component_type: "ExtendedParallelFlowNode", flows: [two("look", "check", calls), held] }), "hold[flows][1]", false],
+    "a node that holds an extended flow": [(held) => ({ component_type: "FlowNode", subflow: { ...held, component_type: "ExtendedFlow" } }), "hold", false],
+    "an extended map node": [(held) => ({ component_type: "ExtendedMapNode", flow: held }), "hold", true],
+    "an extended parallel map node": [(held) => ({ component_type: "ExtendedParallelMapNode", flow: held }), "hold", true],
+    "a retry node": [(held) => ({ component_type: "PluginRetryNode", flow: held }), "hold", true],
+    "the agent of a node": [(held) => runs(agent("a", { flows: [two("look", "check", calls), held] })), "hold[agent][flows][1]", true],
+    "the agent of an extended node": [(held) => runs(agent("a", { flows: [held] }), "ExtendedAgentNode"), "hold[agent][flows][0]", true],
+    "an agent two agents down": [
+      (held) => runs(agent("a", { agents: [agent("b"), agent("c", { agents: [agent("d", { flows: [held] })] })] })),
+      "hold[agent][agents][1][agents][0][flows][0]",
+      true,
+    ],
+    "the manager of a group": [(held) => runs({ component_type: "ManagerWorkers", group_manager: agent("a", { flows: [held] }), workers: [agent("b")] }), "hold[agent][group_manager][flows][0]", true],
+    "a worker of a group": [(held) => runs({ component_type: "ManagerWorkers", group_manager: agent("a"), workers: [agent("b"), agent("c", { flows: [held] })] }), "hold[agent][workers][1][flows][0]", true],
+    "the first agent of a swarm, which its relationships name too": [
+      (held) => ({ ...runs(swarm(ref("a"), [ref("a"), ref("b")], [ref("b"), ref("a")])), $referenced_components: { a: agent("a", { flows: [held] }), b: agent("b") } }),
+      "hold[agent][first_agent][flows][0]",
+      true,
+    ],
+    "the last agent of a swarm": [(held) => runs(swarm(agent("a"), [agent("a"), agent("b")], [agent("b"), agent("c", { flows: [held] })])), "hold[agent][relationships][3][flows][0]", true],
+  };
+
+  it.each(Object.entries(FURTHER))("reads the flow of %s", (_name, [holder, at, again]) => {
+    for (const [held, more] of [[two("look", "check", reviews), {}], [ref("shared"), { shared: two("look", "check", reviews) }]]) {
+      const r = check({ doc: inPlace(holder(held), more) });
+      refused(r);
+      const [first, second] = [`${at}/look(text)`, `${at}/check(facts)`];
+      expect(refusals(r)).toEqual([...(again ? [returned(second), returned(first)] : []), both(first, second)]);
+    }
+    const fine = check({ doc: inPlace(holder(two("look", "check", calls))) });
+    expect(fine.ok, text(fine)).toBe(true);
+  });
+
+  it.each(Object.entries(FURTHER))("one review in the flow of %s is refused when the flow can run again", (_name, [holder, at, again]) => {
+    const r = check({ doc: inPlace(holder(two("look", "check", { ...calls, check: reviews.check }))) });
+    expect(refusals(r)).toEqual(again ? [returned(`${at}/check(facts)`)] : []);
+    expect(r.ok, text(r)).toBe(!again);
+  });
+
+  it("ends at agents that hold each other", () => {
+    const doc = inPlace(runs(ref("a")), { a: agent("a", { agents: [ref("b")] }), b: agent("b", { agents: [ref("a")] }) });
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  // The runtime drops a key that the component does not have, so no run reaches these flows.
+  const held = two("look", "check", reviews);
+  const tool = { component_type: "ServerTool", id: "send" };
+  it.each(Object.entries({
+    "under a tool of a node": { component_type: "ToolNode", tool: { ...tool, flow: held, subflow: held } },
+    "under a tool of an agent": runs(agent("a", { tools: [{ ...tool, flow: held }] })),
+    "in the list flows of a plain agent": runs({ component_type: "Agent", id: "a", flows: [held] }),
+    "in the list flows of a plain parallel node": { component_type: "ParallelFlowNode", subflows: [two("look", "check", calls)], flows: [held] },
+  }))("passes a flow that no run reaches: %s", (_name, node) => {
+    const r = check({ doc: inPlace(node) });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("reads the listed component when an end of an edge brings another one with its id", () => {
+    // The runtime runs the one in `nodes`.
+    const doc = (listed, atEdge) => {
+      const flow = inPlace(listed);
+      flow.$referenced_components.make = { ...REVIEW, id: "make" };
+      flow.control_flow_connections[0].to_node = { ...atEdge, id: "hold" };
+      return flow;
+    };
+    const r = check({ doc: doc(REVIEW, STEP) });
+    refused(r);
+    expect(refusals(r)).toEqual([both("make", "hold")]);
+    const fine = check({ doc: doc(STEP, REVIEW) });
+    expect(fine.ok, text(fine)).toBe(true);
+  });
+
   it("reads a held flow by its name two flows further out", () => {
     // `hold` holds a flow in place, and its node `deep` another one; the node `deeper` of that holds
     // `shared`, a flow of the root.
