@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { readSharedRules } from "../../ci/extension-suite-gate.mjs";
-import { ruleNamesInCode } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { ruleNamesInCode, SOURCE_RULES } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
@@ -65,6 +65,12 @@ const portFinding = (file, name) => ({
   rule: "ctx-ports.undocumented-access", file,
   detail: `ctx.${name} is not one of the documented host ports (logger, settings) — register(ctx) may only use documented ports.`,
 });
+it("a name in a list of types and values is given on: the file behind it is read", async () => {
+  const { contextPortFindings } = await moved();
+  const files = { "src/register.ts": 'export { type Boot, bootstrap } from "./boot";', "src/boot.ts": "ctx.seed;" };
+  expect(contextPortFindings(tree(files), pkg, reader(files), RULES)).toEqual([portFinding("src/boot.ts", "seed")]);
+});
+
 it("a port that is not documented is one finding per file, in the start file and what it exports from beside it", async () => {
   const { contextPortFindings } = await moved();
   const files = {
@@ -76,11 +82,46 @@ it("a port that is not documented is one finding per file, in the start file and
   ]);
 });
 
+it.each([
+  ["a name with a dot in it", "./boot.service", "src/boot.service.ts"],
+  ["a name with a dot and the ending of the built file", "./boot.service.js", "src/boot.service.ts"],
+  ["the file of that name before a source file beside it", "./end.js", "src/end.js"],
+  ["the ending of the source file", "./leaf.ts", "src/leaf.ts"],
+  ["the file of that ending before one of another ending", "./start.cjs", "src/start.cjs"],
+])("the file a start file exports from is found: %s", async (_, from, file) => {
+  const { contextPortFindings } = await moved();
+  const files = { "src/register.ts": `export * from "${from}";` };
+  for (const rel of ["src/boot.ts", "src/boot.service.ts", "src/end.js", "src/end.ts", "src/leaf.ts", "src/start.mjs", "src/start.cjs"]) files[rel] = "ctx.seed;";
+  expect(contextPortFindings(tree(files), pkg, reader(files), RULES)).toEqual([portFinding(file, "seed")]);
+});
+
+it.each([
+  ["types only", 'export type { Boot } from "./boot";'],
+  ["all of its types", 'export type * from "./boot";'],
+  ["names that are types each", 'export { type Boot, type Seed } from "./boot";'],
+  ["all of it under one name", 'export * as boot from "./boot";'],
+  ["a file that is no code", 'export { default as data } from "./data.json";'],
+  ["another package", 'export * from "react";'],
+])("a start file gives on %s: the file behind it is not read", async (_, code) => {
+  const { contextPortFindings } = await moved();
+  const files = { "src/register.ts": code, "src/boot.ts": "ctx.seed;", "src/data.json": '{ "a": "ctx.seed" }' };
+  expect(contextPortFindings(tree(files), pkg, reader(files), RULES)).toEqual([]);
+});
+
+it("a file that does not parse is an error of the import, file and environment rules only when its text contains what they look for", async () => {
+  const { fsAndEnvFindings, importFindings } = await moved();
+  const none = { fs: new Set(), env: new Set() };
+  const files = { "src/a.ts": "const a = ; (" };
+  expect([...importFindings(pkg, ["src/a.ts"], reader(files), RULES), ...fsAndEnvFindings(pkg, ["src/a.ts"], reader(files), none)]).toEqual([]);
+  expect(() => importFindings(pkg, ["src/a.ts"], () => 'import "@/a"; (', RULES)).toThrow("does not parse");
+  expect(() => fsAndEnvFindings(pkg, ["src/a.ts"], () => 'import "fs"; (', none)).toThrow("does not parse");
+});
+
 const at = (exports, serverEntry = "./register") => ({ ...pkg, exports, cinatra: { serverEntry } });
 it.each([
   ["a built name for a source file", at({ "./register": "./src/register.js" }), "src/register.ts"],
   ["the default of the conditions", at({ "./register": { types: "./src/a.d.ts", default: "./src/register.ts" } }), "src/register.ts"],
-  ["the first text of the conditions", at({ "./register": { node: {}, import: "./src/register.ts" } }), "src/register.ts"],
+  ["import beside a condition that names no file", at({ "./register": { node: {}, import: "./src/register.ts" } }), "src/register.ts"],
   ["a path without exports", at(undefined, "./src/register"), "src/register.ts"],
   ["a path beside exports of another name", at({ ".": "./src/a.ts" }, "src/register"), "src/register.ts"],
   ["the index file of a folder", at(undefined, "./src/start"), "src/start/index.mjs"],
@@ -97,8 +138,8 @@ it.each([
 });
 
 it.each([
-  "ctx?.seed;", "ctx!.seed;", "(ctx as Host).seed;", "(ctx satisfies Host)?.seed();", "this.ctx.seed;", "this.ctx?.seed;", "type Seed = typeof ctx.seed;", "const a = `${ctx.seed}`;",
-])("a port is read in each way to write a member: %s", async (code) => {
+  "ctx?.seed;", "ctx!.seed;", "(<Host>ctx).seed;", "(ctx as Host).seed;", "(ctx satisfies Host)?.seed();", "this.ctx.seed;", "this.ctx?.seed;", "type Seed = typeof ctx.seed;", "const a = `${ctx.seed}`;",
+])("a port is read in each of these ways to write a member: %s", async (code) => {
   const { contextPortFindings } = await moved();
   const files = { "src/register.ts": code };
   expect(contextPortFindings(tree(files), pkg, reader(files), RULES)).toEqual([portFinding("src/register.ts", "seed")]);
@@ -107,23 +148,24 @@ it.each([
 it.each([
   "import '@/a';", "import type { A } from '@/a';", "import a, { b as $c } from '@/a';", "import a from '@/a' with { type: 'json' };", "export * as a from '@/a';", "import a = require('@/a');",
   "module.require('@/a');", "await import(`@/a`);", "type A = import('@/a').A;",
-])("an import is read in each way to write it: %s", async (code) => {
+  "await import('@/a' as const);", "await import(('@/a' satisfies string)!);", "require(<string>'@/a');",
+])("an import is read in each of these ways to write it: %s", async (code) => {
   const { importFindings } = await moved();
   expect(importFindings(pkg, ["src/a.ts"], reader({ "src/a.ts": code }), RULES).map((f) => f.rule)).toEqual(["imports.core-internal"]);
 });
 
 it.each([
-  "import 'node:fs';", "import 'fs/promises';", "import type { Stats } from 'fs';", "import fs = require('fs');", "export { readFile } from 'node:fs/promises';", "_require('fs');", "await import(`node:fs`);",
-])("the file system is read in each way to import it: %s", async (code) => {
+  "import 'node:fs';", "import 'fs/promises';", "import type { Stats } from 'fs';", "import fs = require('fs');", "export { readFile } from 'node:fs/promises';", "_require('fs');", "await import(`node:fs`);", "await import('node:fs' as const);", "await import('node:fs' as string);",
+])("the file system is read in each of these ways to import it: %s", async (code) => {
   const { fsAndEnvFindings } = await moved();
   const found = fsAndEnvFindings(pkg, ["src/a.ts"], reader({ "src/a.ts": code }), { fs: new Set(), env: new Set() });
   expect(found.map((f) => f.rule)).toEqual(["fs-ban.direct-filesystem-access"]);
 });
 
 it.each([
-  "process?.env.A;", "process!.env.A;", "globalThis.process.env.A;", "globalThis.process?.env;", "const a = `${process.env.A}`;", "type Env = typeof process.env;", "const { A } = process.env;",
+  "process?.env.A;", "process!.env.A;", "(process as any).env.A;", "globalThis.process.env.A;", "globalThis.process?.env;", "const a = `${process.env.A}`;", "type Env = typeof process.env;", "const { A } = process.env;",
   "var process = require('node:process'); process.env.A;",
-])("process.env is read in each way to write it: %s", async (code) => {
+])("process.env is read in each of these ways to write it: %s", async (code) => {
   const { fsAndEnvFindings } = await moved();
   const found = fsAndEnvFindings(pkg, ["src/a.ts"], reader({ "src/a.ts": code }), { fs: new Set(), env: new Set() });
   expect(found.map((f) => f.rule)).toEqual(["env-ban.direct-process-env-access"]);
@@ -137,14 +179,22 @@ it.each([
 ])("code that is only shown is no finding of any rule: %s", async (_, shown) => {
   const { contextPortFindings, fsAndEnvFindings, importFindings } = await moved();
   const file = "src/register.tsx";
-  for (const code of ["ctx.seed", "import '@/a';", "import a from '@cinatra-ai/pear';", "import a from 'react/dist/a';", "import 'node:fs';", "process.env.A", "export { a } from './boot';"]) {
-    const files = { [file]: shown(code), "src/boot.ts": "ctx.seed;" };
+  const rulesFound = (text) => {
+    const files = { [file]: text, "src/boot.ts": "ctx.seed;" };
     const read = reader(files);
-    expect([
+    return [
       ...importFindings(pkg, [file], read, RULES), ...fsAndEnvFindings(pkg, [file], read, { fs: new Set(), env: new Set() }),
       ...contextPortFindings(tree(files), at({ "./register": `./${file}` }), read, RULES),
-    ], code).toEqual([]);
-  }
+    ].map((f) => f.rule);
+  };
+  const uses = [
+    "ctx.seed", "import '@/a';", "import a from '@cinatra-ai/pear';", "import a from 'react/dist/a';", "import a from '@cinatra-ai/sdk-extensions/other';",
+    "import a from '@cinatra-ai/sdk-ui/other';", "import 'node:fs';", "process.env.A", "export { a } from './boot';",
+  ];
+  // Each of them is a finding as code, and together they meet all seven rules.
+  for (const code of uses) expect(rulesFound(code), code).toHaveLength(1);
+  expect(new Set(uses.flatMap(rulesFound))).toEqual(new Set(Object.values(SOURCE_RULES)));
+  for (const code of uses) expect(rulesFound(shown(code)), code).toEqual([]);
 });
 
 it("the file system and process.env are a finding each, but for the files the caller names", async () => {
@@ -185,6 +235,32 @@ it("the gate hands its two lists of files on, each for its own rule; a file that
     // Each rule reads the broken file for itself: an import, a port, the environment.
     for (const [rel, code] of [["src/nango.ts", 'import "@/a"; ('], ["src/register.ts", "ctx.seed; ("], ["src/nango.ts", "process.env.A; ("]]) {
       expect(run("@cinatra-ai/plum", { "src/nango.ts": "", "src/register.ts": "", [rel]: code })).toContain(`${rel} does not parse`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ["a pattern of files", ["src/**/*.ts"], ["src/a.ts", "src/deep/b.ts", "src/deep/b.test.ts"]],
+  ["a pattern that leaves files out", ["src", "!src/**/*.test.ts"], ["src/a.ts", "src/c.mjs", "src/deep/b.ts"]],
+  ["a folder with a dot before it", ["./src"], ["src/a.ts", "src/c.mjs", "src/deep/b.test.ts", "src/deep/b.ts"]],
+  ["a folder", ["src/deep/"], ["src/deep/b.test.ts", "src/deep/b.ts"]],
+  ["a file list that npm does not make for this package: only the plain names count", ["src/deep", "lib/*.ts"], ["src/deep/b.test.ts", "src/deep/b.ts"], { workspaces: ["a"] }],
+  ["no files: the folders src and cinatra", undefined, ["cinatra/d.ts", "src/a.ts", "src/c.mjs", "src/deep/b.test.ts", "src/deep/b.ts"]],
+  ["no files, and .npmignore leaves some out", undefined, ["cinatra/d.ts", "src/a.ts", "src/c.mjs", "src/deep/b.ts"], {}, "*.test.ts\n"],
+])("the gate reads the source files that npm publishes: %s", (_, files, read, more = {}, npmignore = null) => {
+  const dir = mkdtempSync(join(tmpdir(), "moved-source-rules-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@cinatra-ai/plum", version: "0.0.1", files, cinatra: { kind: "connector" }, ...more }));
+    if (npmignore) writeFileSync(join(dir, ".npmignore"), npmignore);
+    for (const rel of ["src/a.ts", "src/c.mjs", "src/deep/b.ts", "src/deep/b.test.ts", "lib/e.ts", "cinatra/d.ts", "tools/f.ts"]) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), 'import "node:fs"; import "@/a"; process.env.A;');
+    }
+    const { blocking } = runConformanceGate({ packageDir: dir, sdkRoot: repoRoot, baseline: {} });
+    for (const rule of [SOURCE_RULES.fileSystem, SOURCE_RULES.processEnv, SOURCE_RULES.coreInternal]) {
+      expect(blocking.filter((f) => f.rule === rule).map((f) => f.file).sort(), rule).toEqual([...read].sort());
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -894,12 +894,17 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // (eslint.config.mjs, tools/, root-level test configs) is real content but
   // outside the extension→host boundary this gate polices. See `isInScope`.
   const inScope = scopedFiles(allFiles, pkg);
-  const inScopeSource = inScope.filter(isSourceFile);
   // cinatra#7012: the private name and internal host rules read the files npm publishes,
   // whatever their ending. A file with a zero byte is not read as text. Without npm's
   // list they read nothing, and `checkPacklist` fails the package.
   // npm's list for this run: made once, here, and handed on. The next run makes its own.
   const packlist = resolvePacklist(packageDir);
+  // The source files that are read are published ones, by npm's list: it reads patterns in
+  // `files`, such as `src/**/*.ts`, and `.npmignore`. Without `files` only those in src/ and
+  // cinatra/ count. Without npm's list `isInScope` alone says it.
+  const packedNames = packlist.files && new Set(packlist.files);
+  const namesFiles = Array.isArray(pkg.files) && pkg.files.length > 0;
+  const inScopeSource = (packedNames ? (namesFiles ? allFiles : inScope).filter((rel) => packedNames.has(rel)) : inScope).filter(isSourceFile);
   const publishedTexts = new Map();
   for (const rel of packlist.files ?? []) {
     const bytes = readFileSync(join(packageDir, rel));

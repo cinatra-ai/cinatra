@@ -125,7 +125,7 @@ function forbiddenLoads(rel, code) {
 const withoutFindingTexts = (code) => code.replace(/^[ \t]*detail: "(?:[^"\\\n]|\\.)*",$/gm, "");
 
 describe("the extension check package stands alone", () => {
-  it("only the text of a finding mentions process.env in the rules over the source files", () => {
+  it("only the text of a finding mentions process.env in the code of the rules over the source files, comments aside", () => {
     const code = readFileSync(join(PACKAGE_DIR, "src", "source-rules.mjs"), "utf8");
     expect(code).toContain('detail: "reads process.env directly');
     expect(withoutFindingTexts(code)).not.toMatch(/^[^/*]*\bprocess\./m);

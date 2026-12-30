@@ -3,8 +3,9 @@
 // Only the gate of the repositories asks them today; an install does not.
 //
 // Each rule reads the syntax tree of a file, so a text in quotes and a comment are no code.
-// `readText(rel)` gives the text of a file. A file is parsed only when its text can hold what the
-// rule looks for; one that does not parse is a ScannerError. The caller says which files are read.
+// `readText(rel)` gives the text of a file. The start file is always parsed, another file only when
+// its text can hold what the rule looks for; one that does not parse is a ScannerError. The caller
+// says which files are read.
 
 import { posix } from "node:path";
 import { CODE_FILE_RE, CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredServerEntry, loadTypeScriptParser, parseCodeFile } from "./conformance-rules.mjs";
@@ -18,10 +19,10 @@ function everyNode(ts, rel, text, visit) {
   walk(parseCodeFile(ts, rel, text, rel));
 }
 
-/** The value itself, without brackets around it, a type given to it or a `!` behind it. */
+/** The value itself, without brackets around it, a type given to it (`as`, `satisfies`, `<…>`) or a `!` behind it. */
 function plainValue(ts, node) {
   let value = node;
-  while (ts.isParenthesizedExpression(value) || ts.isNonNullExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) value = value.expression;
+  while (ts.isParenthesizedExpression(value) || ts.isNonNullExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isTypeAssertionExpression(value)) value = value.expression;
   return value;
 }
 
@@ -41,7 +42,8 @@ function memberOf(ts, node, owner) {
 /**
  * The module a node names, or null: an import with or without names, an export from a file,
  * `import x = require("…")`, `import("…")` in code or in a type, and a call of a function whose
- * name ends in `require`. The name is a text in quotes or a template without a value in it.
+ * name ends in `require`. The name is a text in quotes or a template without a value in it, also
+ * with a type given to it (`"…" as const`).
  */
 function moduleNamedBy(ts, node) {
   let named = null;
@@ -53,7 +55,8 @@ function moduleNamedBy(ts, node) {
     const name = ts.isPropertyAccessExpression(called) ? called.name : called;
     if (called.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(name) && name.text.endsWith("require"))) named = node.arguments[0];
   }
-  return named && ts.isStringLiteralLike(named) ? named.text : null;
+  const text = named && plainValue(ts, named);
+  return text && ts.isStringLiteralLike(text) ? text.text : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +167,19 @@ export function importFindings(pkg, relFiles, readText, rules) {
 // 3. ctx-port discipline — register(ctx) uses documented ports only.
 // ---------------------------------------------------------------------------
 
+/** Whether an export declaration gives names of the other file on that are more than types: `export *` or a name without `type`. */
+function givesValuesOn(ts, node) {
+  if (node.isTypeOnly) return false;
+  if (!node.exportClause) return true;
+  return ts.isNamedExports(node.exportClause) && node.exportClause.elements.some((name) => !name.isTypeOnly);
+}
+
+/** The code file a path names: the file itself, one with a source ending added, or the source file of a built name (`a.js` for `a.ts`). */
+function codeFileOf(tree, rel) {
+  const file = candidateFile(tree, rel) ?? candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
+  return file !== null && CODE_FILE_RE.test(file) ? file : null;
+}
+
 /**
  * The file `cinatra.serverEntry` names, as the loader finds it (`declaredServerEntry`: of the
  * conditions of an `exports` entry `import` is first, then `default`, then `require`), or its source
@@ -173,8 +189,7 @@ export function importFindings(pkg, relFiles, readText, rules) {
 function serverEntryFileOf(tree, pkg) {
   const rel = pkg?.cinatra ? declaredServerEntry(pkg)?.rel : undefined;
   if (!rel) return null;
-  const file = candidateFile(tree, rel) ?? candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
-  return file !== null && CODE_FILE_RE.test(file) ? file : null;
+  return codeFileOf(tree, rel);
 }
 
 /**
@@ -189,7 +204,8 @@ function serverEntryFileOf(tree, pkg) {
  * source tree for a bare `ctx.` produced exactly that false-positive class
  * during this checker's own fleet spot-check. This is a heuristic, not a
  * type-aware call-graph analysis: a ctx-taking helper imported into
- * serverEntry and called with a RENAMED ctx parameter is not followed. It
+ * serverEntry and called with ctx is not followed, and a `ctx` of another
+ * kind inside the files read (a callback's own parameter) counts as the host's. It
  * DOES follow one level of local relative RE-EXPORT from the entry file
  * (`export {bootstrap} from "./bootstrap"` / `export * from "./lifecycle"`)
  * — the `register`/`bootstrap`/`destroy` ABI hooks are commonly split across
@@ -208,10 +224,10 @@ export function contextPortFindings(tree, pkg, readText, rules) {
   // The list grows only while its first file, the entry, is read.
   for (const file of filesToScan) {
     everyNode(ts, file, readText(file), (node) => {
-      if (file === entryFile && ts.isExportDeclaration(node) && !node.isTypeOnly && !(node.exportClause && ts.isNamespaceExport(node.exportClause))) {
+      if (file === entryFile && ts.isExportDeclaration(node) && givesValuesOn(ts, node)) {
         const from = moduleNamedBy(ts, node);
-        const beside = from !== null && /^\.\.?\//.test(from) ? candidateFile(tree, posix.join(posix.dirname(entryFile), from).replace(/\.[^./]+$/, "")) : null;
-        if (beside && CODE_FILE_RE.test(beside) && !filesToScan.includes(beside)) filesToScan.push(beside);
+        const beside = from !== null && /^\.\.?\//.test(from) ? codeFileOf(tree, posix.join(posix.dirname(entryFile), from)) : null;
+        if (beside && !filesToScan.includes(beside)) filesToScan.push(beside);
       }
       const name = memberOf(ts, node, "ctx");
       if (name === null || rules.hostPortNames.has(name) || CTX_NON_PORT_KEYS.has(name)) return;
