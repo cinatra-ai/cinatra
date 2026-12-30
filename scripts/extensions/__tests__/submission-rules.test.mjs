@@ -348,6 +348,19 @@ describe("private key blocks", () => {
     expect(await scan("a.txt", `${first}${mark}${keyBlock("", 30)[1].slice(1)}${mark}`)).toEqual([]);
   });
 
+  // A comment sign and a body meet at every length. Each line holds nothing but signs, one word with a letter in it and
+  // what can stand behind a text, so whether it holds 40 encoded characters in a row is the whole question.
+  const signs = ["", "#", "//", "///", "--", ";", "%", "*", "/*", "!", ">", "'", '"', "`", "|", "+", "REM", "rem", "dnl", 'b"', "rb'", '// "', 'REM "', '# b"'];
+  it.each(signs.flatMap((sign) => ["", " "].map((blank) => [`${sign}${blank}`])))("reads a line behind the sign '%s' as a body from 40 encoded characters on", async (sign) => {
+    const wrong = [];
+    for (const mark of ["/", "+"]) for (const word of ["Ab", "REM", "dnl", 'b"', 'Ab"', "9=", "A=="]) for (let count = 36; count <= 41; count += 1) for (const behind of ["", " ", ": x", " type: x", '", type: "x"', " */"]) {
+      const line = `${sign}${mark.repeat(count)}${word}${behind}`;
+      const found = (await scan("a.txt", `${first}\n${line}`)).length === 1;
+      if (found !== /[A-Za-z0-9+/]{38}(?:[A-Za-z0-9+/]{2}|[A-Za-z0-9+/]=|==)/.test(line)) wrong.push(line);
+    }
+    expect(wrong).toEqual([]);
+  });
+
   // Stated limits: characters that are written in another way.
   it.each(["&#10;", "%0D%0A"])("says nothing of a key whose line ends are written as %s", async (end) => {
     expect(await scan("a.txt", keyBlock().join(end))).toEqual([]);

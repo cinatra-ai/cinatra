@@ -19,13 +19,13 @@
 //   and `\015`. It is read as the character it stands for. Then the lines are read one by
 //   one, the rest of the first line included. The signs at the start of a line do not
 //   count: all that is no letter from A to Z and no digit, a comment word (REM or dnl),
-//   and one or two letters before a quote, as in `b"`. A line without more than that is
-//   passed over, and so is a header, `Name: value`. The next line decides: it is the body
-//   when 40 characters of encoded text stand at its start, one or two `=` at their end
-//   included, and otherwise there is none.
-//   The plus signs and slashes directly before the first letter or digit are counted as
-//   part of the body, so a row of 38 or more slashes with letters directly behind it is
-//   reported as well. The reading ends at the first line of the next block;
+//   and one or two letters before a quote, as in `b"`. A line of signs alone is passed
+//   over, and so is a header, `Name: value`, both only when no body begins among the
+//   signs. The body is 40 characters of encoded text with a letter or a digit in it, one
+//   or two `=` at their end included. It begins where the text of the line begins or among
+//   the signs before it, as a slash, a plus sign and a comment word can be a part of it:
+//   a comment line of slashes and a word that is long enough is reported as well. Any
+//   other text ends the reading, and so does the first line of the next block;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
@@ -91,8 +91,10 @@ const plain = (text) => text.replace(WRITTEN, (_written, name, four, two, octal)
   name ? NAMED[name] ?? name : String.fromCharCode(octal ? parseInt(octal, 8) : parseInt(four ?? two, 16)));
 
 const LINE_END = /\r\n|[\r\n\u2028\u2029]/;
-/** The signs at the start of a line that are no part of its text. Letters behind 38 plus signs or slashes end a body. */
-const OWN_SIGNS = /^(?:(?<![+/]{38})(?:(?:rem|dnl)(?=\s|$)|[a-z]{1,2}(?=\\*["'`]))|[^a-z0-9]+)+/i;
+/** The signs at the start of a line that are no part of its text. */
+const OWN_SIGNS = /^(?:(?:rem|dnl)(?=\s|$)|[a-z]{1,2}(?=\\*["'`])|[^a-z0-9]+)+/i;
+/** 40 characters of encoded text with a letter or a digit in it, one or two `=` at their end included. */
+const BODY = /(?=[+/]{0,39}[a-z0-9])[a-z0-9+/]{38}(?:==|[a-z0-9+/][a-z0-9+/=])/i;
 
 /** Whether the body of a key stands behind a first line, as stated above. */
 function hasKeyBody(behind) {
@@ -100,11 +102,14 @@ function hasKeyBody(behind) {
   // A sixth hyphen: what stands before it is no first line.
   if (read.startsWith("-")) return false;
   for (const line of read.split(LINE_END)) {
-    let start = OWN_SIGNS.exec(line)?.[0].length ?? 0;
+    const start = OWN_SIGNS.exec(line)?.[0].length ?? 0;
     const text = line.slice(start);
-    if (text === "" || /^[a-z][a-z0-9-]*:/i.test(text)) continue;
-    while (line[start - 1] === "+" || line[start - 1] === "/") start -= 1;
-    return /^[a-z0-9+/]{38}(?:==|[a-z0-9+/][a-z0-9+/=])/i.test(line.slice(start));
+    // A slash, a plus sign and a comment word can be the start of a body as well, so a body may begin among the signs.
+    const body = line.search(BODY);
+    if (body !== -1 && body < start) return true;
+    if (/^[a-z][a-z0-9-]*:/i.test(text)) continue;
+    if (body === start) return true;
+    if (text !== "") return false;
   }
   return false;
 }
