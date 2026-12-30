@@ -1,9 +1,9 @@
 import "server-only";
 
 // What core can say about the connection of ANY connector, without a readiness
-// probe of its own in core: whether the connector states that it saves a
-// connection (`cinatra.connectionKeys`), and which connections are saved under
-// those keys.
+// probe of its own in core: whether this person has a connection of it that they
+// may use, and whether the connector states that it saves one at all
+// (`cinatra.connectionKeys`).
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { ConnectorReadiness, ConnectorReadinessContext } from "@/lib/connectors-registry.server";
@@ -38,29 +38,50 @@ function keysOf(stated: readonly Stated[]): string[] {
 const UNDECIDED: ConnectorReadiness = { connected: false, undecided: true };
 
 /**
- * Connected: a connection of this person, or of the whole app, is saved under a
- * key of the connector. Not connected: nothing is saved under its keys.
- * Undecided: the connector states no key, only other people have saved one (it
- * may be shared), or it cannot be read.
+ * Whether this person has a connection of the connector's own package that they
+ * may use: the question of the start check (`listUsableConnections`).
+ *
+ * Not connected: they have none, and saving one is possible.
+ * Undecided: the acting person is not known here, several people share one with
+ * them, the connector states no key or one that is not its alone, a saved
+ * connection is registered for nobody, or something cannot be read.
  */
 export async function readStoredConnectionReadiness(
   packageId: string,
   { userId }: ConnectorReadinessContext,
 ): Promise<ConnectorReadiness> {
   try {
-    const keys = keysOf((await statedConnections(packageId)) ?? []);
-    if (keys.length === 0) return UNDECIDED;
-    const { readStoredConnectionRecords } = await import("@/lib/connection-use-gate");
+    const { connectionSubjectUserId, listUsableConnections, readStoredConnectionRecords } = await import(
+      "@/lib/connection-use-gate"
+    );
+    const { resolveExtensionActorContext } = await import("@/lib/extension-host-actor");
+    const actor = await resolveExtensionActorContext();
+    if (!actor || !userId || connectionSubjectUserId(actor) !== userId) return UNDECIDED;
+
     const records = await readStoredConnectionRecords();
-    const saved = keys.flatMap((key) => {
+    const savedUnder = (key: string) => {
       const list = records && Object.hasOwn(records, key) ? records[key] : [];
       if (!Array.isArray(list)) throw new Error("The saved connections of a key are no list.");
-      return list as { scope?: unknown; userId?: unknown }[];
-    });
-    if (saved.some((record) => record.scope !== "user" || (userId !== null && record.userId === userId))) {
-      return { connected: true };
+      return list as { connectionId: string; scope?: unknown; userId?: unknown }[];
+    };
+    const { own, shared } = await listUsableConnections(packageId, actor);
+    const usable = (own.length > 0 ? own : shared).filter((row) =>
+      savedUnder(row.connectorKey).some((record) => record.connectionId === row.connectionId),
+    );
+    if (usable.length > 0) return own.length > 0 || shared.length === 1 ? { connected: true } : UNDECIDED;
+
+    const keys = keysOf((await statedConnections(packageId)) ?? []);
+    if (keys.length === 0) return UNDECIDED;
+    const { readConnectionKeyOwner } = await import("@/lib/static-bundle-lifecycle");
+    const { readNangoConnectionByNaturalKey } = await import("@cinatra-ai/extensions/connection-identity-store");
+    for (const key of keys) {
+      if ((await readConnectionKeyOwner(key)) !== packageId) return UNDECIDED;
+      for (const { connectionId, scope, userId: savedBy } of savedUnder(key)) {
+        if (scope === "user" && savedBy !== userId) continue;
+        if (!(await readNangoConnectionByNaturalKey(key, connectionId))) return UNDECIDED;
+      }
     }
-    return saved.length === 0 ? { connected: false } : UNDECIDED;
+    return { connected: false };
   } catch (err) {
     console.warn(
       "[connector-stored-connection] the saved connection of \"%s\" could not be read:",

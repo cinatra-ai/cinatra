@@ -836,6 +836,31 @@ export async function rowsNotLeftBehind(rows: readonly NangoConnectionIdentity[]
   return rows.filter((row) => !isLeftRegistration(records, row.connectorKey, row.connectionId));
 }
 
+/**
+ * The connections of a connector's OWN package that this person may use: their
+ * own ones, and those of others in their organization that are shared with them.
+ * The start check and the state on the pages both ask this.
+ */
+export async function listUsableConnections(packageId: string, actor: ActorContext) {
+  const subjectUserId = connectionSubjectUserId(actor);
+  const { listNangoConnectionsForScopeFilter } = await import("@cinatra-ai/extensions/connection-identity-store");
+  const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
+  // Only the package's OWN rows: a connection saved for another package never
+  // counts, also when both declare its key (the decision below then refuses it).
+  const candidates = await rowsNotLeftBehind([...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()]);
+  const authorized: NangoConnectionIdentity[] = [];
+  for (const row of candidates) {
+    // Row grants, org and only:user ceilings remain load-bearing for admins.
+    const decision = await decideConnectionUse({identity:row,actor,subjectUserId});
+    if (decision.allowed) authorized.push(row);
+  }
+  return {
+    authorized,
+    own: authorized.filter(row => subjectUserId && row.ownerUserId === subjectUserId),
+    shared: authorized.filter(row => row.ownerUserId !== subjectUserId && row.organizationId != null && row.organizationId === actor.organizationId),
+  };
+}
+
 /** Required start predicate, separate from token fetching. Caller has already
  * authorized the connector PACKAGE. Discovery uses trusted human/runAs and the
  * existing grant/ceiling predicate, before any provider metadata query. */
@@ -893,20 +918,8 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       return state === "present" ? true : await missing();
     }
     const packageId = descriptor?.packageId ?? input.packageId;
-    const { listNangoConnectionsForScopeFilter } = await import("@cinatra-ai/extensions/connection-identity-store");
-    const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
-    // Only the package's OWN rows: a connection saved for another package never
-    // counts, also when both declare its key (the decision below then refuses it).
-    const candidates = await rowsNotLeftBehind([...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()]);
-    const authorized: NangoConnectionIdentity[] = [];
-    for (const row of candidates) {
-      // Row grants, org and only:user ceilings remain load-bearing for admins.
-      const decision = await decideConnectionUse({identity:row,actor,subjectUserId});
-      if (decision.allowed) authorized.push(row);
-    }
+    const { authorized, own: authorizedOwn, shared: authorizedShared } = await listUsableConnections(packageId, actor);
     if (!authorized.length) return await missing();
-    const authorizedOwn = authorized.filter(row => subjectUserId && row.ownerUserId === subjectUserId);
-    const authorizedShared = authorized.filter(row => row.ownerUserId !== subjectUserId && row.organizationId != null && row.organizationId === actor.organizationId);
     // Match canonical resolution BEFORE provider presence can prune an
     // ambiguous grant set into an apparent single usable connection.
     if (!authorizedOwn.length && authorizedShared.length > 1) {
