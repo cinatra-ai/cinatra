@@ -39,6 +39,7 @@ import "server-only";
 // caller then uses the unchanged connection-addressed fetch primitives.
 // ---------------------------------------------------------------------------
 
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { AuthzError } from "@/lib/authz";
 import type { ActorContext } from "@/lib/authz";
 import {
@@ -502,6 +503,14 @@ export async function enforceConnectionUse(input: {
   return settleConnectionUse({ ...input, decision });
 }
 
+/** Run attribution for connection records and refusal cooldowns only. */
+function connectionAuditRunId(explicit?: string): string | undefined {
+  if (explicit !== undefined) return explicit;
+  const frame = mcpRequestContextStorage.getStore();
+  const runId = frame?.verifiedRunScopeId ?? frame?.runId ?? frame?.runAttempt?.runId;
+  return runId ?? (frame?.delegatedActor?.delegation === "agent_run" ? frame.delegatedActor.runId : undefined);
+}
+
 /** Record a decision, then return it or throw the refusal. */
 async function settleConnectionUse(input: {
   identity: NangoConnectionIdentity;
@@ -513,7 +522,8 @@ async function settleConnectionUse(input: {
   /** For a decision about one call: its organization, and who can give access (read only on a refusal). */
   forCall?: { organizationId: string; whoCanGiveAccess: () => Promise<string> };
 }): Promise<ConnectionUseDecision> {
-  const { identity, actor, subjectUserId, runId, source, decision, forCall } = input;
+  const { identity, actor, subjectUserId, source, decision, forCall } = input;
+  const runId = connectionAuditRunId(input.runId);
 
   const delegatedBy =
     decision.allowed && !decision.asOwner ? identity.ownerUserId : undefined;
@@ -622,15 +632,15 @@ function refusalCooldown(runId: string | undefined, ...parts: Array<string | nul
  * connection was made in the organization of the call; one without an
  * organization serves its owner only. Its own setting allows the person: teams
  * and projects are read now, and the platform administrator role adds nothing.
- * `orgRole` is the role the person has in that organization, as just read.
+ * Check membership again with the grants used for this decision.
  */
 export async function enforceConnectionUseForCall(input: {
   identity: NangoConnectionIdentity;
   call: ConnectionCall;
-  orgRole: NonNullable<ActorContext["orgRole"]>;
+  refuseNotMember: () => Promise<never>;
   source: string;
 }): Promise<ConnectionUseDecision> {
-  const { identity, call, orgRole, source } = input;
+  const { identity, call, refuseNotMember, source } = input;
   const { userId, organizationId } = call;
   if (!userId || !organizationId) throw connectionCallMissing();
 
@@ -640,11 +650,12 @@ export async function enforceConnectionUseForCall(input: {
   const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
   // Read on the database itself, so that nothing comes from the cache of the request.
   const grants = await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb);
+  if (!grants.orgRole) return refuseNotMember();
   const actor: ActorContext = {
     principalType: "HumanUser",
     principalId: userId,
     organizationId,
-    orgRole,
+    orgRole: grants.orgRole,
     teamIds: grants.teamIds,
     projectGrants: grants.projectGrants,
     projectIds: grants.projectGrants.map((grant) => grant.projectId),
@@ -688,6 +699,7 @@ export async function refuseConnectionForCall(input: {
   message: string;
 }): Promise<never> {
   const { connectorKey, registrationId, connectionId, reason, call, source, message } = input;
+  const runId = connectionAuditRunId(call.runId);
   await logDeniedAuditEventStrictWithCooldown({
     organizationId: call.organizationId ?? undefined,
     actorPrincipalId: call.userId ?? undefined,
@@ -696,9 +708,9 @@ export async function refuseConnectionForCall(input: {
     resourceType: "connection",
     resourceId: `connector:${connectorKey}`,
     operation: "use",
-    runId: call.runId,
+    runId,
     metadata: { connectorKey, source, registrationId, connectionId, reason },
-    deniedCooldown: refusalCooldown(call.runId, connectorKey, registrationId, connectionId, reason, call.organizationId),
+    deniedCooldown: refusalCooldown(runId, connectorKey, registrationId, connectionId, reason, call.organizationId),
   });
   if (!call.userId || !call.organizationId) throw connectionCallMissing();
   throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message });
@@ -735,7 +747,8 @@ export async function auditSentinelDeny(input: {
   reason: "no_candidate" | "ambiguous_shared_candidates";
   candidateCount?: number;
 }): Promise<void> {
-  const { connectorKey, actor, subjectUserId, runId, reason, candidateCount } = input;
+  const { connectorKey, actor, subjectUserId, reason, candidateCount } = input;
+  const runId = connectionAuditRunId(input.runId);
   await logDeniedAuditEventStrictWithCooldown({
     organizationId: actor.organizationId,
     actorPrincipalId: actor.principalId,

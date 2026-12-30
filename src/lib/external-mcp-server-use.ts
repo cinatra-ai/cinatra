@@ -132,7 +132,8 @@ export async function decideExternalMcpServerUse(
     "This server is not open to you in this organization. An administrator of the organization can give access.";
   if (!call.userId || !call.organizationId) return refuse("no_person_or_organization", notOpen);
   const orgRole = mapMembershipRoleToOrgRole(row.member_role);
-  if (!orgRole) return refuse("not_a_member", notOpen);
+  const refuseNotMember = () => refuse("not_a_member", notOpen);
+  if (!orgRole) return refuseNotMember();
   if (!isOpenToCall(row, call)) return refuse("not_open_to_call", notOpen);
 
   if (!server.nangoConnectionId) {
@@ -155,7 +156,7 @@ export async function decideExternalMcpServerUse(
     createdAt: new Date(c.created_at),
     deletedAt: null,
   };
-  await enforceConnectionUseForCall({ identity, call, orgRole, source: "external-mcp-server-use" });
+  await enforceConnectionUseForCall({ identity, call, refuseNotMember, source: "external-mcp-server-use" });
   const readKey = async () => {
     const key = await readExternalMcpServerKey(server);
     if (await stillStands(c)) return key;

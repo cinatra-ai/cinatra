@@ -350,9 +350,7 @@ async function decideForCurrentCall(input: {
   const frame = mcpRequestContextStorage.getStore();
   const userId = summary?.userId ?? null;
   const organizationId = summary?.organizationId ?? null;
-  // The run is for the record only: the host writes both fields from a run it has proved.
-  const runId = frame?.verifiedRunScopeId ?? frame?.runId;
-  const call = { userId, organizationId, runId, authSource: actor?.authSource };
+  const call = { userId, organizationId, authSource: actor?.authSource };
   const refuse = (reason: string) =>
     gate.refuseConnectionForCall({
       connectorKey, registrationId: null, connectionId, reason, call, source, message: CONNECTION_NOT_OPEN,
@@ -365,12 +363,13 @@ async function decideForCurrentCall(input: {
   const { betterAuthDb } = await import("@/lib/better-auth-db");
   // Read on the database itself, so that nothing comes from the cache of the request.
   const { orgRole } = await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb);
-  if (!orgRole) return refuse("not_a_member");
+  const refuseNotMember = () => refuse("not_a_member");
+  if (!orgRole) return refuseNotMember();
 
   const { readNangoConnectionByNaturalKey } = await import("@cinatra-ai/extensions/connection-identity-store");
   const identity = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
   if (!identity) return refuse("no_recorded_owner");
-  await gate.enforceConnectionUseForCall({ identity, call, orgRole, source });
+  await gate.enforceConnectionUseForCall({ identity, call, refuseNotMember, source });
 }
 
 /**
