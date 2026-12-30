@@ -471,13 +471,13 @@ describe("the materialization seam", () => {
     expect(warning).toContain("LOCAL embedder");
   });
 
-  it("does NOT recreate the container when it could not ASK", async () => {
+  it.each(["development", "production"])("does NOT recreate the container when it could not ASK (%s)", async (start) => {
     // The cold-bring-up case, moved from the file to the container: the stored
     // key is unreadable on this pass, and the container may well be running on
     // a good one. Recreating it here would silently turn indexing off on a
     // working install, so nothing is recreated and the reason is said out loud.
     const result = await generate({
-      start: "production",
+      start,
       resolveKey: async () => ({
         key: null,
         reason: "the app's provider-key resolver was not reachable (Error)",
@@ -878,8 +878,8 @@ describe("the start of the indexer", () => {
     expect(runs.map((run) => [run.command, run.args])).toEqual([["docker", args]]);
   });
 
-  it("hands a real process its arguments, environment and compose file, and returns its status", async () => {
-    // A stand-in `docker` that keeps what it gets and ends with status 17.
+  it.each([0, 17])("hands a real process its arguments, environment and compose file, and returns its status %i", async (status) => {
+    // A stand-in `docker` that keeps what it gets and ends with that status.
     const seen = path.join(sweepDir, "seen.json");
     // It gives up after a while, so a run that hands it no input fails here.
     writeFileSync(
@@ -892,7 +892,7 @@ describe("the start of the indexer", () => {
         'process.stdin.on("data", (part) => (input += part));',
         'process.stdin.on("end", () => {',
         `  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), env: process.env, input }));`,
-        "  process.exit(17);",
+        `  process.exit(${status});`,
         "});",
         "",
       ].join("\n"),
@@ -904,7 +904,7 @@ describe("the start of the indexer", () => {
       baseEnv: { PATH: `${sweepDir}${path.delimiter}${process.env.PATH}`, COMPOSE_PROJECT_NAME: "a-project" },
     };
     const result = await generateGraphitiEnv({ ...options, sweepDir, ...sink });
-    expect(result).toMatchObject({ ran: true, status: 17 });
+    expect(result).toMatchObject({ ran: true, status });
 
     await generate(options);
     const got = JSON.parse(readFileSync(seen, "utf8"));
@@ -930,7 +930,9 @@ describe("the start of the indexer", () => {
         ...sink,
       });
       expect(result).toMatchObject({ ran: true, status: 1 });
-      expect(error.mock.calls.flat().join("\n")).toMatch(said);
+      const printed = error.mock.calls.flat().join("\n");
+      expect(printed).toMatch(said);
+      expect(printed).not.toContain(FAKE_KEY);
     } finally {
       error.mockRestore();
     }
