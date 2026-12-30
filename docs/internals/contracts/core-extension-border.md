@@ -28,11 +28,13 @@ declaration of a package that is installed later is checked and not used yet.
 
 The declaration counts at a save alone. The save encrypts each declared path, each
 path that a writer in core names for its save, and the client secret of core's own
-Google sign-in row, whose connector is not in every image. It keeps the stored value when
+Google sign-in row, whose connector is not in every image. The manifest generator puts
+that field into the map of the declarations and judges them together. The save keeps the stored value when
 the field is blank or missing, encrypts it if it was stored plain, and removes it
 when the field is null. A value that is not text at a declared path, a head of a
 list that is neither a list nor null, or an entry that is neither an object nor
-null refuses the save, and the error names the path. A save that brings an encrypted
+null refuses the save, and the error names the path. Settings that are neither an
+object nor null as a whole refuse the save too, and that error names the settings id. A save that brings an encrypted
 value instead of text is refused when that value does not open at its path. An entry of a
 list is the same entry across saves when it carries the same text `id`; an entry
 without one, or with an `id` that two stored or two saved entries share, has to bring its values
@@ -46,7 +48,8 @@ share their place.
 
 A read asks no declaration. It opens every value that is stored encrypted and
 answers the rest as it is stored. A value that cannot be opened is left out of the
-answer, and a warning names its path.
+answer, and a warning names its path. A process keeps a row that it has read for some
+seconds as it is stored, once all declared fields of the row are encrypted.
 
 ## Family contracts stay in the SDK and are neutral
 

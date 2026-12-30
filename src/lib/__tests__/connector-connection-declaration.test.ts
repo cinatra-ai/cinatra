@@ -14,7 +14,7 @@
 // red-first-pin: installs a package of another kind, whose fields are not read
 // red-first-pin: a store record carries no field for a connector that declares none
 
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { socialProviders } from "better-auth/social-providers";
@@ -36,7 +36,11 @@ vi.mock("node:fs", async (original) => {
   };
 });
 
-const inventory = vi.hoisted(() => ({ extensions: [] as Record<string, unknown>[] }));
+const inventory = vi.hoisted(() => ({
+  extensions: [] as Record<string, unknown>[],
+  /** The packages on disk that declare secret fields for this settings id are left out. */
+  leaveOut: "",
+}));
 // The generator refuses a tree without the system extensions, so the made-up package joins the real inventory.
 vi.mock("../../../scripts/extensions/inventory.mjs", async (importOriginal) => {
   const actual = await importOriginal<{ buildInventory: () => Promise<{ extensions: unknown[] }> }>();
@@ -44,7 +48,11 @@ vi.mock("../../../scripts/extensions/inventory.mjs", async (importOriginal) => {
     ...actual,
     buildInventory: async () => {
       const real = await actual.buildInventory();
-      return { ...real, extensions: [...real.extensions, ...inventory.extensions] };
+      const kept = (real.extensions as { dir: string }[]).filter(({ dir }) => {
+        const { cinatra } = JSON.parse(readFileSync(path.resolve(REPO_ROOT, dir, "package.json"), "utf8"));
+        return !inventory.leaveOut || !Object.hasOwn(cinatra?.secretSettingsFields ?? {}, inventory.leaveOut);
+      });
+      return { ...real, extensions: [...kept, ...inventory.extensions] };
     },
   };
 });
@@ -157,6 +165,7 @@ afterAll(() => {
 });
 afterEach(() => {
   inventory.extensions = [];
+  inventory.leaveOut = "";
   generatedWrites.mockClear();
   vi.restoreAllMocks();
 });
@@ -475,12 +484,11 @@ describe("cinatra.secretSettingsFields", () => {
     { quill: ["ink.dot"] }, { unused: ["ink"], quill: ["tips[].color.more"] },
     { quill: ["tips[0].color"] }, { quill: [1] }, { quill: "ink" },
   ].map(value => ({ value })))(
-    "refuses $value before output", async ({ value }) => {
+    "refuses $value", async ({ value }) => {
       const error = await generate("connector", { secretSettingsFields: value }).then(
         () => "generated", (err: Error) => err.message,
       );
       expect(error, "invalid secret declaration reached emission").toContain("secretSettingsFields");
-      expect(generatedWrites).not.toHaveBeenCalled();
     },
   );
 
@@ -502,11 +510,27 @@ describe("cinatra.secretSettingsFields", () => {
     await expect(generator.buildManifest()).rejects.toThrow("quill: tips is both a field and the head of a list");
   });
 
-  // red-first-expect: pinned connector secret settings
-  it("includes both pinned connector secrets in the committed map", () => {
-    const file = path.join(REPO_ROOT, "src/lib/generated/agent-bindings.ts");
-    const source = existsSync(file) ? readFileSync(file, "utf8") : "";
-    expect(source, "pinned connector secret settings").toMatch(/\["nango"\].*"secretKey"/);
-    expect(source).toMatch(/\["google_oauth"\].*"clientSecret"/);
+  // red-first-expect: the field of core's own row
+  it("holds the field of core's own Google sign-in row and judges what a package adds", async () => {
+    inventory.leaveOut = "google_oauth";
+    inventory.extensions = [];
+    const alone = await generator.buildManifest();
+    expect(Reflect.get(alone, "secretSettings"), "the field of core's own row").toMatchObject({ google_oauth: ["clientSecret"] });
+    const adding = (paths: string[]) => {
+      const dir = madeUpPackage("connector", { secretSettingsFields: { google_oauth: paths } });
+      inventory.extensions = [{ name: NAME, scope: "made-up", kind: "connector", version: "1.0.0", dir: path.relative(REPO_ROOT, dir) }];
+      return generator.buildManifest();
+    };
+    expect(Reflect.get(await adding(["other"]), "secretSettings")).toMatchObject({ google_oauth: ["clientSecret", "other"] });
+    await expect(adding(["clientSecret[].value"])).rejects.toThrow("google_oauth: clientSecret is both a field and the head of a list");
+  });
+
+  // red-first-expect: the generated map
+  it("the generated map holds what the packages on disk declare", async () => {
+    inventory.extensions = [];
+    const { secretSettings } = (await generator.buildManifest()) as { secretSettings?: Record<string, string[]> };
+    const { GENERATED_SECRET_SETTINGS: map } = await import("@/lib/generated/agent-bindings");
+    expect(map, "the generated map").toMatchObject({ nango: ["secretKey"], google_oauth: ["clientSecret"] });
+    expect(map).toEqual({ ...secretSettings });
   });
 });

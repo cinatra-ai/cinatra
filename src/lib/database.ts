@@ -39,6 +39,7 @@ import { buildRevisionBundleQueries, readRevisionBundleFromDatabase } from "@/li
 // row is the durable trigger; the kick only shortens the latency.
 import { kickAnthropicSkillReconcileDrain } from "@/lib/skill-lifecycle-store";
 import {
+  isSealedRow,
   prepareSealedWrite,
   secretFieldsFor,
   unsealSecretFields,
@@ -765,7 +766,10 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
   }
 
   const value = readMetadataValueInternal(cacheKey, fallback);
-  cache.set(cacheKey, { value: clonePersistedValue(value), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
+  // A row is kept here once all its declared fields are encrypted.
+  if (isSealedRow(connectorId, value)) {
+    cache.set(cacheKey, { value: clonePersistedValue(value), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
+  }
   return unsealSecretFields(connectorId, clonePersistedValue(value)).value as T;
 }
 

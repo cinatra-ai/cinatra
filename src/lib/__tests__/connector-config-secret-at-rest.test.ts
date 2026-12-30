@@ -5,16 +5,13 @@ import { inspect } from "node:util";
 
 import {
   isSealed,
+  isSealedRow,
   prepareSealedWrite,
   secretFieldsFor,
   unsealSecretFields,
 } from "@/lib/connector-config-secret-fields";
 
 import { decryptSecret, encryptSecret } from "@/lib/instance-secrets";
-
-// Read by a name held in a constant, so this file also loads on a tree without the module.
-const GENERATED_MODULE = "@/lib/generated/agent-bindings";
-type Generated = typeof import("@/lib/generated/agent-bindings");
 
 vi.mock("@/lib/generated/agent-bindings", () => ({
   GENERATED_SECRET_SETTINGS: {
@@ -251,7 +248,7 @@ function makeFakeDb() {
     }
     const raw = rawString(connectorId);
     const value = raw === null ? fallback : JSON.parse(raw);
-    cache.set(connectorId, structuredClone(value)); // as it is stored
+    if (isSealedRow(connectorId, value)) cache.set(connectorId, structuredClone(value)); // as it is stored
     const { value: unsealed } = unsealSecretFields(connectorId, structuredClone(value));
     return unsealed as T;
   }
@@ -314,7 +311,8 @@ describe("settings paths", () => {
     db.kv.set(`connector_config:${id}`, JSON.stringify(row));
     const opened = { ink: "black", box: [{}, null, { lid: "green", size: 2 }], label: "kept" };
     expect(db.read(id, {})).toEqual(opened);
-    expect(db.cache.get(id)).toEqual(row);
+    // The declared field `box` of the shelf holds a list here, so that row is read again each time.
+    expect(db.cache.get(id)).toEqual(id === "shelf" ? undefined : row);
     expect(db.read(id, {})).toEqual(opened);
   });
 
@@ -414,6 +412,25 @@ describe("a declared field", () => {
       expect(() => db.write("nango", { secretKey, serverUrl: "u" }), JSON.stringify(secretKey)).toThrow("was not accepted");
       expect(db.kv.has("connector_config:nango")).toBe(false);
     }
+  });
+
+  it("refuses settings that are no object, and leaves the row", () => {
+    const db = makeFakeDb();
+    db.write("nango", { secretKey: "stored" });
+    const before = db.kv.get("connector_config:nango");
+    for (const settings of ["made-up-text", ["made-up-text"], 7, true]) {
+      let thrown: unknown;
+      try {
+        db.write("nango", settings);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(String(thrown), JSON.stringify(settings)).toContain("connector_config:nango were not accepted");
+      expect(inspect(thrown, { depth: null })).not.toContain("made-up-text");
+      expect(db.kv.get("connector_config:nango")).toBe(before);
+    }
+    db.write("nango", null);
+    expect(db.rawRow("nango")).toBeNull();
   });
 
   it("refuses a given encrypted value that does not open there, and leaves the row", () => {
@@ -598,13 +615,6 @@ function rowWith(path: string, secret: unknown): Record<string, unknown> {
 }
 
 describe("declared fields are encrypted and never printed", () => {
-  it("the image declarations hold every declared field of a connector", async () => {
-    const { GENERATED_SECRET_SETTINGS: image } = await vi.importActual<Generated>(GENERATED_MODULE);
-    for (const [id, path] of DECLARED.filter(([id]) => id !== "notebook")) {
-      expect(image[id] ?? [], id).toContain(path);
-    }
-  });
-
   it.each(DECLARED)("%s %s: stored sealed, and no log or error carries the value", (id, path) => {
     const printed: unknown[] = [];
     for (const method of ["log", "info", "warn", "error", "debug"] as const) {

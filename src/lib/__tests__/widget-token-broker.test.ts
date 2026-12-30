@@ -402,6 +402,7 @@ describe("widget-token-broker — long-lived key auth + flag", () => {
       expect(accepts("sample-key", auth)).toBe(true);
       CONFIG.gate = { apiKey: sealed("replacement") };
       expect(accepts("sample-key", auth)).toBe(false);
+      expect(accepts("replacement", auth)).toBe(true);
     } finally {
       vi.unstubAllEnvs();
     }

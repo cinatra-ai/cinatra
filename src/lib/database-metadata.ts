@@ -419,5 +419,8 @@ export async function readConnectorConfigurationForPreflight(connectorId: string
 }
 export async function readStoredNangoPlatformSettingsForPreflight(options?: {secretKeySuppliedByEnv?:boolean}): Promise<{secretKey?:string;serverUrl?:string}> {
   const value = await readConnectorConfigurationForPreflight("nango",options);
-  return {secretKey:typeof value?.secretKey === "string" ? value.secretKey : undefined,serverUrl:typeof value?.serverUrl === "string" ? value.serverUrl : undefined};
+  const secretKey = value?.secretKey ?? undefined;
+  // A stored key of another form is no evidence that none is configured.
+  if (secretKey !== undefined && typeof secretKey !== "string" && !options?.secretKeySuppliedByEnv) throw new Error("Connection configuration evidence unavailable");
+  return {secretKey:typeof secretKey === "string" ? secretKey : undefined,serverUrl:typeof value?.serverUrl === "string" ? value.serverUrl : undefined};
 }

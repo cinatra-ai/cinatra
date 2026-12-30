@@ -1,23 +1,16 @@
 // Encrypts the secret fields of connector_config:<id> rows. A connector of the image
-// declares them in cinatra.secretSettingsFields, as `field` or `list[].field`; a
-// writer in core can name fields for its save, and the row of core's own Google
-// sign-in package stands here. The declaration counts at a save
+// declares them in cinatra.secretSettingsFields, as `field` or `list[].field`; the
+// generated map holds them, with the field of core's own Google sign-in row. A writer
+// in core can name fields for its save. The declaration counts at a save
 // alone: a read opens what is stored encrypted and answers the rest as it is
 // stored. The row id and the place are the authenticated data of each value.
 
 import { GENERATED_SECRET_SETTINGS } from "@/lib/generated/agent-bindings";
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
 
-// The connector that shares this row with core is not in every image, so its
-// declaration does not cover every save (cinatra#7395).
-const CORE_SECRET_SETTINGS: Readonly<Record<string, readonly string[]>> = { google_oauth: ["clientSecret"] };
-
-/** The paths of a settings id: core's own, and those that the connectors of the image declare. */
+/** The declared paths of a settings id in this image. */
 export function secretFieldsFor(id: string): readonly string[] {
-  const paths = [CORE_SECRET_SETTINGS, GENERATED_SECRET_SETTINGS].flatMap((settings) =>
-    Object.hasOwn(settings, id) ? settings[id] : [],
-  );
-  return [...new Set(paths)];
+  return Object.hasOwn(GENERATED_SECRET_SETTINGS, id) ? GENERATED_SECRET_SETTINGS[id] : [];
 }
 
 /**
@@ -121,11 +114,17 @@ export function prepareSealedWrite(
   currentRaw: unknown,
   named: readonly string[] = [],
 ): unknown {
+  const paths = new Set([...secretFieldsFor(id), ...named]);
   const root = asRecord(incoming);
-  if (!root) return incoming;
+  if (!root) {
+    if (paths.size > 0 && incoming !== undefined && incoming !== null) {
+      throw new Error(`[connector-config-secret] not saved: the settings connector_config:${id} were not accepted, they have the wrong form`);
+    }
+    return incoming;
+  }
   const current = asRecord(currentRaw);
   const next = { ...root };
-  for (const path of new Set([...secretFieldsFor(id), ...named])) {
+  for (const path of paths) {
     const [head, leaf] = path.split("[].");
     if (!leaf) {
       sealField(id, [head], next, head, own(current, head));
@@ -148,6 +147,19 @@ export function prepareSealedWrite(
     });
   }
   return next;
+}
+
+/** Whether every declared value of a stored row is encrypted, blank or missing. */
+export function isSealedRow(id: string, stored: unknown): boolean {
+  const root = asRecord(stored);
+  const sealed = (value: unknown) =>
+    value === undefined || value === null || value === "" || (isSealed(value) && Object.keys(value).length === 3);
+  return secretFieldsFor(id).every((path) => {
+    const [head, leaf] = path.split("[].");
+    const value = own(root, head);
+    if (!leaf || value === undefined || value === null) return sealed(value);
+    return Array.isArray(value) && value.every((entry) => entry === null || (asRecord(entry) !== null && sealed(own(asRecord(entry), leaf))));
+  });
 }
 
 export interface UnsealResult {

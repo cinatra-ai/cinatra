@@ -1330,6 +1330,10 @@ export function resolveConnectWindow(records, repoRoot = REPO_ROOT) {
   return { packageName };
 }
 
+// The connector that shares the row of core's own Google sign-in is not in every image,
+// so core's field stands here, and the declarations are judged together with it (cinatra#7395).
+const CORE_SECRET_SETTINGS = { google_oauth: ["clientSecret"] };
+
 export async function buildManifest() {
   const inv = await buildInventory();
   // Generator-owned presence classification (cinatra#7): `"required"` =
@@ -1370,7 +1374,7 @@ export async function buildManifest() {
       console.log(`  - ${e.packageName} (${e.dir})`);
     }
   }
-  const secretSettings = Object.create(null);
+  const secretSettings = Object.assign(Object.create(null), structuredClone(CORE_SECRET_SETTINGS));
   const records = inv.extensions.map((x) => {
     const flags = entryFlags(x);
     const cin = readCinatraManifest(x.dir);
@@ -3456,7 +3460,8 @@ export function emitAgentBindings(
     `export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n` +
     `${newAgentReviewerLines}` +
     `];\n\n` +
-    `// Which paths of a settings row the host encrypts at rest, by settings id (cinatra.secretSettingsFields).\n` +
+    `// Which paths of a settings row the host encrypts at rest, by settings id: what the packages declare\n` +
+    `// (cinatra.secretSettingsFields) and the field of core's own Google sign-in row.\n` +
     `export const GENERATED_SECRET_SETTINGS: Record<string, readonly string[]> = {\n` +
     `${secretLines}` +
     `};\n`

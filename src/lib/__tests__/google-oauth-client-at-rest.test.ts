@@ -3,9 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { rows, compareAndSwap, afterRead, declared } = vi.hoisted(() => ({
-  // What a connector of the image declares for the Google sign-in row: nothing, but for one case.
-  declared: [] as string[],
+const { rows, compareAndSwap, afterRead } = vi.hoisted(() => ({
   rows: new Map<string, string>(),
   compareAndSwap: vi.fn(),
   // Runs once after the next read of a row: another writer's change.
@@ -22,8 +20,8 @@ const readRow = (key: string) => {
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  // Invented connectors; the two settings of core below find no declaration, but for one case.
-  GENERATED_SECRET_SETTINGS: { folio: ["ink"], quill: ["ink"], rack: ["slots[].code"], google_oauth: declared },
+  // Invented connectors and the row of core's own Google sign-in; the connection service has no declaration.
+  GENERATED_SECRET_SETTINGS: { folio: ["ink"], quill: ["ink"], rack: ["slots[].code"], google_oauth: ["clientSecret"] },
 }));
 vi.mock("@/lib/objects-dual-write", () => ({}));
 vi.mock("@/lib/drizzle-store", () => ({}));
@@ -157,11 +155,11 @@ it("refuses the save and leaves the row when it changes at each of five tries", 
   expect(read("google_oauth", {})).toEqual({ clientId: "dummy-id" });
 });
 
-it("encrypts the Google sign-in secret when no connector of the image declares it, also on a save that names no field", async () => {
+it("encrypts the Google sign-in secret, also on a save that names no field", async () => {
   const stored = () => rows.get("connector_config:google_oauth")!;
   await saveGoogleOAuthSettings(CLIENT);
   expect(JSON.parse(stored()).clientSecret.__enc).toBe(1);
-  // A connector that is not in the image saves its row without naming a field.
+  // A connector saves this row without naming a field.
   write("google_oauth", { ...CLIENT, clientSecret: "SYNTHETIC_NEXT_SECRET" });
   expect(JSON.parse(stored()).clientSecret.__enc).toBe(1);
   expect(stored()).not.toContain("SYNTHETIC");
@@ -170,15 +168,37 @@ it("encrypts the Google sign-in secret when no connector of the image declares i
   expect(() => updateConnectorConfigInDatabase("google_oauth", () => CLIENT)).toThrow("secret fields");
 });
 
-// red-first-expect: core and the declaration add up
-it("encrypts what core names and what a connector declares for the Google sign-in row", () => {
-  declared.push("other");
-  try {
-    write("google_oauth", { clientId: "id-1", clientSecret: "SYNTHETIC_ONE", other: "SYNTHETIC_TWO" });
-    expect(rows.get("connector_config:google_oauth"), "core and the declaration add up").not.toContain("SYNTHETIC");
-    expect(read("google_oauth", {})).toEqual({ clientId: "id-1", clientSecret: "SYNTHETIC_ONE", other: "SYNTHETIC_TWO" });
-  } finally {
-    declared.length = 0;
+// red-first-expect: kept in the cache
+it("keeps a row in the cache only when its declared fields are encrypted, blank or missing", () => {
+  const sealedInk = () => ({ __enc: 1, ...encryptSecret("black", "connector_config:folio.ink") });
+  const sealedCode = () => ({ __enc: 1, ...encryptSecret("blue", 'connector_config_entry:["rack","slots","code"]') });
+  const cases: Array<[id: string, row: Record<string, unknown>, kept: boolean]> = [
+    ["folio", { ink: "black" }, false],
+    ["folio", { ink: 7 }, false],
+    ["folio", { ink: { ...sealedInk(), note: "black" } }, false],
+    ["folio", { ink: sealedInk(), size: 1 }, true],
+    ["folio", { ink: "", size: 1 }, true],
+    ["folio", { size: 1 }, true],
+    ["rack", { slots: [{ code: "blue" }] }, false],
+    ["rack", { slots: [{ code: sealedCode() }, { code: "blue" }] }, false],
+    ["rack", { slots: ["blue"] }, false],
+    ["rack", { slots: "blue" }, false],
+    ["rack", { slots: [{ code: sealedCode() }, { id: "a" }, { code: "" }, null] }, true],
+    ["rack", { slots: null }, true],
+    ["rack", { size: 1 }, true],
+    ["other", { ink: "black" }, true],
+  ];
+  for (const [id, row, kept] of cases) {
+    const key = `connector_config:${id}`;
+    rows.set(key, JSON.stringify(row));
+    globalThis.__cinatraConnectorConfigCache?.clear();
+    const first = read(id, {});
+    const cached = globalThis.__cinatraConnectorConfigCache?.get(key)?.value;
+    expect(cached, `kept in the cache: ${id} ${JSON.stringify(Object.keys(row))}`).toEqual(kept ? row : undefined);
+    expect(read(id, {})).toEqual(first);
+    // A row that is not kept is read again.
+    rows.set(key, JSON.stringify({ size: 2 }));
+    expect(read(id, {})).toEqual(kept ? first : { size: 2 });
   }
 });
 
@@ -193,7 +213,7 @@ it("encrypts the entries of a list, and a blank save keeps their values", () => 
 });
 
 // red-first-expect: provisioner names secretKey
-it("seals the provisioned service secret with an empty image", () => {
+it("seals the provisioned service secret when no connector of the image declares it", () => {
   vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
   const input = { secretKey: "dummy" };
   provisionConnectorServiceSecret(input);
