@@ -2633,7 +2633,7 @@ class ExtensionRegistryImpl {
       // retire across every ORG scope (platform deferred, R1) or abort. A no-op
       // for non-artifact kinds. Inside the held install lock (package serialized).
       await fireArtifactClaimArchivalAllScopesForPackage(typeId, ref, actor);
-      await handler.uninstall(ref, actor); // hard-delete; cascade bypassed by design
+      await handler.uninstall(ref, actor, { force: true }); // hard-delete; cascade bypassed by design
       // Drop the canonical manifest row(s) — EXPLICIT platform-admin-only per-row
       // cleanup (this method is platform-admin-gated above), so no sibling org
       // row is left active pointing at the now-deleted package backing.
