@@ -27,15 +27,26 @@
 // Ways out: remove it, use it in production code, or tag an export @internal if
 // it exists only for tests. A whole file that only helps tests belongs in a
 // __tests__, tests or test-support folder.
-// Next stage, not read: a re-export of everything (export * and export * as),
-// members of enums and namespaces, and, in a file that only tests use, export
+// Next stage, not read: members of enums and namespaces, and, in a file that only
+// tests use, a re-export of everything (export * and export * as), export
 // namespace, export import, export = , a destructuring export, assignments to
-// module.exports and a tag on a declaration that stands in another file. Exports of a package's entry file and extensions are outside
-// both runs.
+// module.exports and a tag on a declaration that stands in another file.
+// Next stage, not read in any file: an export that its own file uses inside. knip.json sets
+// ignoreExportsUsedInFile, so such an export passes in both runs, also when no other file imports it. The same holds
+// for what an entry file imports and then exports in a statement of its own, without from.
+// An export of a core package counts as used only when code imports it. A package's entry file that passes it on,
+// with export { a } from or export * from, is no use of it: knip.json sets includeEntryExports for core's packages. A page,
+// route, layout or other file that Next.js loads by its name (isLoadedByNext) is one when it passes the export on with
+// export { a } from: the check follows it to its declaration, also through other files. Any other file under src
+// that passes it on is none. An export * in such a page or route is not followed.
+// Not read: what a test exports that knip.json lists as an entry, and declaration files (withoutOtherEntries); and, as
+// before, what a file exports that knip starts by itself, from a script of package.json or for a test runner.
+// Outside both runs: what the entry files of mcp-client, design, sdk-dashboard, sdk-extensions and sdk-ui pass on, because
+// extensions import it and are not read; the entry files of the extension check, of src and of scripts.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, join, matchesGlob, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import ts from "typescript";
@@ -103,6 +114,122 @@ export function scan(source = () => runKnip()) {
 /** The files, exports and types of the production run that the first run does not report. */
 export function testOnly(production, all) {
   return new Set([...production.difference(all)].filter((key) => testOnlyKinds.includes(JSON.parse(key)[0])));
+}
+
+/** A test by its path: the folders and names that the project patterns of knip.json leave out of production. */
+const testPath = /(^|\/)(__tests__|tests|test-support)\/|\.(test|spec)\.|(^|\/)vitest[^/]*(config|setup)\./;
+
+/**
+ * The findings without two kinds of entry that includeEntryExports would read as well, because it holds for a whole
+ * package: a test that knip.json lists as an entry, and a declaration file (.d.ts, .d.mts, .d.cts), which knip starts
+ * from the package's tsconfig and which no import reaches. An unused export of a helper of tests stays a finding.
+ */
+export function withoutOtherEntries(found) {
+  const { workspaces = {} } = existsSync("knip.json") ? JSON.parse(readFileSync("knip.json", "utf8")) : {};
+  const entries = Object.entries(workspaces).filter(([, { includeEntryExports }]) => includeEntryExports)
+    .flatMap(([folder, { entry = [] }]) => [entry].flat().map((pattern) => join(folder, pattern.replace(/!$/, ""))));
+  return new Set([...found].filter((key) => {
+    const [kind, file] = JSON.parse(key);
+    if (!["exports", "types", "enumMembers", "namespaceMembers"].includes(kind)) return true;
+    if (file.startsWith("packages/") && /\.d\.[cm]?ts$/.test(file)) return false;
+    return !(testPath.test(file) && entries.some((pattern) => matchesGlob(file, pattern)));
+  }));
+}
+
+/**
+ * Is this a file that Next.js loads by its name? Pages, routes and their neighbours count in every folder of src/app, a
+ * few names only at its top, and three files stand beside it. A folder that starts with _ is private: nothing in it is
+ * loaded. Every other file is an ordinary module.
+ */
+export function isLoadedByNext(file) {
+  // `join` writes a backslash on Windows.
+  const path = file.replaceAll("\\", "/");
+  return !path.includes("/_") && [
+    /^src\/app\/(.*\/)?(page|route|layout|template|default|loading|error|not-found|forbidden|unauthorized|sitemap)\.tsx?$/,
+    /^src\/app\/(.*\/)?((apple-)?icon|opengraph-image|twitter-image)\d?\.tsx?$/,
+    /^src\/app\/(global-error|global-not-found|robots|manifest)\.tsx?$/,
+    /^src\/(proxy|middleware|instrumentation|instrumentation-client)\.ts$/,
+  ].some((pattern) => pattern.test(path));
+}
+
+/**
+ * The names a file exports itself, in every form of declaration and with every tag. Such a name hides the one that
+ * `export *` would bring. An `export default` declaration exports no name of its own.
+ */
+function ownNames(statements) {
+  const names = new Set();
+  for (const node of statements) {
+    if (ts.isExportDeclaration(node)) {
+      if (node.exportClause && ts.isNamespaceExport(node.exportClause)) names.add(node.exportClause.name.text);
+      continue;
+    }
+    const kinds = ((ts.canHaveModifiers(node) && ts.getModifiers(node)) || []).map((modifier) => modifier.kind);
+    if (!kinds.includes(ts.SyntaxKind.ExportKeyword) || kinds.includes(ts.SyntaxKind.DefaultKeyword)) continue;
+    if (ts.isVariableStatement(node)) {
+      for (const { name } of node.declarationList.declarations) for (const bound of boundNames(name)) names.add(bound);
+    } else if (node.name) {
+      names.add(node.name.text);
+    }
+  }
+  return names;
+}
+
+/** Follows the export `name` of a file to its declaration, and adds each file and name on the way to `reached`. */
+function follow(file, name, reached, resolve) {
+  const step = JSON.stringify([file, name]);
+  if (reached.has(step)) return;
+  reached.add(step);
+  const { statements } = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+  const go = (specifier, next) => {
+    const target = resolve(specifier.text, file);
+    if (target) follow(target, next, reached, resolve);
+  };
+  const passedOn = statements.filter(ts.isExportDeclaration);
+  for (const { moduleSpecifier, exportClause } of passedOn) {
+    if (!exportClause || !ts.isNamedExports(exportClause)) continue;
+    const item = exportClause.elements.find((element) => element.name.text === name);
+    if (!item) continue;
+    const local = (item.propertyName ?? item.name).text;
+    if (moduleSpecifier) return go(moduleSpecifier, local);
+    return;
+  }
+  // A name that the file declares itself hides the one that export * would bring; export * never brings a default.
+  if (name === "default" || ownNames(statements).has(name)) return;
+  for (const { moduleSpecifier, exportClause } of passedOn) if (!exportClause) go(moduleSpecifier, name);
+}
+
+/**
+ * The findings without the declarations of a package that a page or another file that Next.js loads passes on:
+ * export { X as default } from "@cinatra-ai/dashboards/screens". Knip takes that for a re-export like the one of a
+ * package's entry file.
+ */
+export function withoutPageExports(found) {
+  const config = existsSync("tsconfig.json") ? ts.readConfigFile("tsconfig.json", ts.sys.readFile).config : {};
+  const { options: compiler } = ts.convertCompilerOptionsFromJson(
+    { module: "esnext", moduleResolution: "bundler", ...config.compilerOptions }, process.cwd(),
+  );
+  const resolve = (specifier, from) => {
+    const target = ts.resolveModuleName(specifier, join(process.cwd(), from), compiler, ts.sys).resolvedModule;
+    const file = target && relative(realpathSync("."), realpathSync(target.resolvedFileName)).replaceAll("\\", "/");
+    if (!/^(packages|src)\/.*\.[cm]?[jt]sx?$/.test(file ?? "")) return null;
+    // Types that stand beside a JavaScript file: knip reads the JavaScript.
+    const script = file.replace(/\.d\.([cm]?)ts$/, ".$1js");
+    return existsSync(script) ? script : file;
+  };
+  const reached = new Set();
+  const files = existsSync("src") ? readdirSync("src", { recursive: true }).map((name) => join("src", name)) : [];
+  for (const file of files.filter(isLoadedByNext)) {
+    const { statements } = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+    for (const { moduleSpecifier, exportClause } of statements.filter(ts.isExportDeclaration)) {
+      const target = moduleSpecifier && exportClause && ts.isNamedExports(exportClause) && resolve(moduleSpecifier.text, file);
+      if (!target) continue;
+      for (const item of exportClause.elements) follow(target, (item.propertyName ?? item.name).text, reached, resolve);
+    }
+  }
+  return new Set([...found].filter((key) => {
+    const [kind, file, name] = JSON.parse(key);
+    return !(["exports", "types"].includes(kind) && reached.has(JSON.stringify([file, name])));
+  }));
 }
 
 function baselineKeys(doc) {
@@ -339,12 +466,12 @@ function main() {
   const [mode, ...rest] = process.argv.slice(2);
   if (rest.length || ![undefined, "--write", "--init"].includes(mode)) throw new Error("Unknown arguments");
   const ref = process.env.UNUSED_CODE_RATCHET_BASE;
-  const all = scan();
+  const all = withoutOtherEntries(withoutPageExports(scan()));
   const runs = [
     { record: path, label: "unused-code-ratchet", current: all },
     {
       record: testOnlyPath, label: "unused-code-ratchet test-only", hint: testOnlyHint,
-      current: testOnly(scan(() => runKnip("--production")), all),
+      current: testOnly(withoutOtherEntries(withoutPageExports(scan(() => runKnip("--production")))), all),
     },
   ].map((run) => ({
     ...run,
