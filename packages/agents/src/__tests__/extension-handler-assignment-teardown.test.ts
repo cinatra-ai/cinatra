@@ -210,9 +210,9 @@ describe("agent extension uninstall — direct skill-assignment teardown", () =>
       observed.push("sweep:end");
       return { removed: [] };
     });
-    // …and every destructive step after it, up to the END of the last one, the
-    // deletion of the attached context, so the window under test is the whole
-    // uninstall rather than the sweep alone.
+    // …and the deletion of the template and the folder, the reload, and the END of
+    // the last step, the deletion of the attached context, so the window under test
+    // reaches to the end of the uninstall.
     mocks.deleteAgentTemplate.mockImplementation(async () => {
       observed.push("template");
       return true;
