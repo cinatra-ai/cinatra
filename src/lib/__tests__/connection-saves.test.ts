@@ -102,6 +102,8 @@ type Kind = keyof typeof credentials;
 const kinds = Object.keys(credentials) as Kind[];
 /** The kind of the connection that the connection service has now. */
 let kind: Kind = "BASIC";
+/** The provider key under which it has that connection. */
+let provider = "";
 
 const noKey = "no-such-key";
 const connectionId = "saved-connection";
@@ -124,16 +126,17 @@ const service = createServer((request, response) => {
   if (request.headers.authorization !== `Bearer ${secretKey}`) {
     return answer(401, { error: { code: "unknown_account", message: "Unauthorized" } });
   }
-  if (pathname === `/connections/${connectionId}`) {
+  if (pathname === `/connections/${connectionId}` && searchParams.get("provider_config_key") === provider) {
     const at = "2026-01-01T00:00:00.000Z";
     return answer(200, {
-      id: 1, connection_id: connectionId, provider_config_key: searchParams.get("provider_config_key"), provider: "probe",
+      id: 1, connection_id: connectionId, provider_config_key: provider, provider: "probe",
       connection_config: {}, metadata: null, errors: [], tags: {}, created_at: at, updated_at: at, last_fetched_at: at,
       end_user: { id: "probe", display_name: "Probe", email: "probe@example.org", tags: null, organization: null },
       credentials: credentials[kind],
     });
   }
-  if (pathname === "/proxy/oauth2/v3/userinfo") {
+  const { "connection-id": connection, "provider-config-key": providerKey } = request.headers;
+  if (pathname === "/proxy/oauth2/v3/userinfo" && connection === connectionId && providerKey === provider) {
     if (kind !== "OAUTH2") return answer(401, { error: "invalid_request", error_description: "Invalid Credentials" });
     return answer(200, { sub: "1", name: "Probe", given_name: "Probe", email: "account@example.org", email_verified: true });
   }
@@ -143,9 +146,10 @@ const service = createServer((request, response) => {
 /** The services that a save asks directly, by address without the query. Each takes only the credentials of its own kind. */
 const bearer = `Bearer ${token}`;
 const basic = `Basic ${Buffer.from("probe:probe-password").toString("base64")}`;
-const outside = new Map<string, [authorization: string, body: unknown]>([
+const outside = new Map<string, [authorization: string, body: unknown, status?: number]>([
   ["https://api.linkedin.com/v2/userinfo", [bearer, { sub: "member", name: "Probe", given_name: "Probe", family_name: "Member" }]],
-  ["https://api.linkedin.com/v2/organizationAcls", [bearer, { elements: [], paging: { count: 10, start: 0, links: [] } }]],
+  // The connect flow does not ask for the right to read organizations.
+  ["https://api.linkedin.com/v2/organizationAcls", [bearer, { status: 403, code: "ACCESS_DENIED", message: "Not enough permissions" }, 403]],
   [`${siteUrl}/wp/v2/users/me`, [basic, { id: 1, name: "Probe", slug: "probe" }]],
   [`${siteUrl}/wp/v2/settings`, [basic, { title: "Site" }]],
 ]);
@@ -164,7 +168,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
   let system: System;
   /** The keys of the connect flow that an installed connector owns. */
   const flowKeys: Array<{ key: string; providerConfigKey: string }> = [];
-  const logs = mkdtempSync(join(tmpdir(), "connection-saves-"));
+  let logs = "";
 
   beforeAll(async () => {
     if (!requiredOnly) expect(missing, "Missing pinned extensions").toEqual([]);
@@ -173,6 +177,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     vi.stubEnv("NANGO_SECRET_KEY", secretKey);
     vi.stubEnv("NANGO_SERVER_URL", serverUrl);
     // The logs of a connector go below this folder.
+    logs = mkdtempSync(join(tmpdir(), "connection-saves-"));
     vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", logs);
     const send = globalThis.fetch;
     vi.stubGlobal("fetch", async (...asked: Parameters<typeof fetch>) => {
@@ -181,10 +186,10 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       const { origin, pathname, searchParams } = new URL(request.url);
       // A site takes the road also as the query `rest_route`, and below /wp-json.
       const road = searchParams.get("rest_route") ?? pathname.replace(/^\/wp-json/, "");
-      const [authorization, body] = outside.get(origin + road) ?? [];
+      const [authorization, body, status = 200] = outside.get(origin + road) ?? [];
       if (!authorization) return Response.json({ message: "Not found" }, { status: 404 });
       return request.headers.get("authorization") === authorization
-        ? Response.json(body)
+        ? Response.json(body, { status })
         : Response.json({ message: "Unauthorized" }, { status: 401 });
     });
     // The signed-in user who saves, with an active organization.
@@ -237,17 +242,21 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    rmSync(logs, { recursive: true, force: true });
+    if (logs) rmSync(logs, { recursive: true, force: true });
   });
 
-  const save = (connectorKey: string, providerConfigKey: string, scope: (typeof scopes)[number]) =>
-    system.handleNangoConnectionSaveRequest(
+  /** The request as the screens send it: a shared save names no scope, and only the site connector sends an address. */
+  const save = (connectorKey: string, providerConfigKey: string, scope: (typeof scopes)[number]) => {
+    provider = providerConfigKey;
+    const more = { ...(scope === "user" ? { scope } : {}), ...(connectorKey === "wordpress" ? { siteUrl } : {}) };
+    return system.handleNangoConnectionSaveRequest(
       new Request("https://app.example/api/nango/connections/save", {
         method: "POST",
-        body: JSON.stringify({ connectorKey, providerConfigKey, connectionId, scope, siteUrl }),
+        body: JSON.stringify({ connectorKey, providerConfigKey, connectionId, ...more }),
       }),
       { userId: "probe" },
     );
+  };
 
   it("works for every key of the connect flow, with only the fields of one kind of credential", async () => {
     /** The answers to one key in one scope: one for each kind, until a save succeeds; and what is stored then. */
@@ -259,6 +268,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
         const { status = 200, body } = answer;
         answers.push(JSON.stringify(answer));
         if (status >= 200 && status < 300 && body.success === true) {
+          // Read what is stored, not what the cache of the save still has.
+          globalThis.__cinatraConnectorConfigCache?.clear();
           return { scope, answers, saved: system.listSavedNangoConnections(key as Parameters<System["listSavedNangoConnections"]>[0]) };
         }
       }
