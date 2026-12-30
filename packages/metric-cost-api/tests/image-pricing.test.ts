@@ -72,7 +72,8 @@ describe("an image statement that is right except for its date", () => {
     ["no date", undefined],
     ["an empty text", ""],
     ["a text that is no date", "last week"],
-    ["a day that does not exist", "2026-13-45"],
+    ["a month that does not exist", "2026-13-01"],
+    ["a day that does not exist", "2026-02-30"],
     ["a number", 2026],
   ])("is refused with %s", (_name, asOf) => {
     expect(cost(asOf)).toBeNull();

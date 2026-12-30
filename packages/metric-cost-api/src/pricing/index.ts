@@ -22,7 +22,11 @@ export type StatedModelPrice = ReturnType<
 const isRate = (value: unknown): boolean =>
   value === undefined || (typeof value === "number" && Number.isFinite(value) && value >= 0);
 
-/** The shape check: a connector's answer is `unknown` until every field reads. */
+/**
+ * The shape check: a connector's answer is `unknown` until every field reads.
+ * `asOf` is a calendar date, `2026-12-30`. `Date.parse` alone moves a day that
+ * does not exist into the next month, so the date is compared with its text.
+ */
 function isStatedModelPrice(value: unknown): value is StatedModelPrice {
   if (typeof value !== "object" || value === null) return false;
   const price = value as Record<string, unknown>;
@@ -30,6 +34,7 @@ function isStatedModelPrice(value: unknown): value is StatedModelPrice {
     typeof price.model === "string" &&
     typeof price.asOf === "string" &&
     !Number.isNaN(Date.parse(price.asOf)) &&
+    new Date(price.asOf).toISOString().slice(0, 10) === price.asOf &&
     isRate(price.inputPerMillion) &&
     isRate(price.outputPerMillion) &&
     isRate(price.cachedInputPerMillion) &&

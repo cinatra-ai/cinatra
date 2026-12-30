@@ -512,9 +512,9 @@ describe("known-open paths are recorded, not hidden", () => {
     );
     expect(card).toBeDefined();
     expect(card!.text).toMatch(/export function computeImageCostUsd\(/);
-    // This file quotes no provider's price page: the rate comes from the
-    // connector (`image-pricing.test.ts` proves that by behaviour).
-    expect(card!.text).not.toMatch(/source: "https:\/\//);
+    // No web address of a price page stands in this file, in code or in a comment:
+    // the rate comes from the connector (`image-pricing.test.ts` proves it).
+    expect(card!.text).not.toMatch(/https?:\/\/\S*pric/i);
     // And the provider is part of the rate identity — a model NAME alone would
     // let any connector borrow another provider's rate by naming its model.
     expect(card!.text).toMatch(/provider: string \| null \| undefined/);
