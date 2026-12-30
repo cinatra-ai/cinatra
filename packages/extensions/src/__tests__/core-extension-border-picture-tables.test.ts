@@ -91,6 +91,14 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a getter that returns JSX", "", "{ get icon() { return <svg />; } }", true],
     ["an image address in a nested object", "", "{ label: 'Site', logo: 'data:image/svg+xml;base64,AA==' }", true],
     ["an address of a page in a nested object", "", "{ label: 'Site', href: '/connectors/svg' }", false],
+    ["SVG path data", "", '"M22 12a10 10 0 1 0-11.6 9.9v-7H7.9V12h2.5z"', true],
+    ["SVG path data of a few points", "", '"m3 3 18 0v18z"', true],
+    ["SVG path data in a nested object", "", '{ label: "Site", d: "M1 1h22v22H1z" }', true],
+    ["SVG path data in a constant", 'const QUILL = "M1,1 L22.5,-3e1 Z";', "QUILL", true],
+    ["a text that starts with M", "", '"Move 3 files to the folder"', false],
+    ["the name of a model", "", '"M4 Max"', false],
+    ["a size", "", '"m 12"', false],
+    ["a version", "", '"m1.2.3"', false],
     ["a picture in an array", "", "[<svg />]", true],
     ["a condition", "", "dark ? <svg /> : null", true],
     ["the other branch of a condition", "", "dark ? null : <svg />", true],
@@ -329,6 +337,16 @@ describe("core/extension border — a table that gives an extension a picture", 
       "1 planner-agent (object key)",
       "1 @example-vendor/writer (object key)",
     ]);
+  });
+
+  it("leaves out linkedin in the share row of the approved design, and nothing else there or elsewhere", () => {
+    const share = "src/components/svg-icons/share-network-icons.tsx";
+    const names = new Map([["linkedin", ["@example-org/linkedin-connector"]], ["quillpress", ["@example-org/quillpress-connector"]]]);
+    const read = (text: string, file: string) => gate.scanExtensionPictureTables({ file, text, names }).map((f) => f.detail);
+    const row = readFileSync(path.join(REPO_ROOT, share), "utf8");
+    expect(read(row, share)).toEqual([]);
+    expect(read(row, "src/components/svg-icons/more-icons.tsx")).toEqual(["linkedin (object key)"]);
+    expect(read(`${row}\nconst MORE = { quillpress: "M1 1h22v22H1z" };\nconst PAIR = ["linkedin", <svg />];`, share)).toEqual(["quillpress (object key)", "linkedin (pair)"]);
   });
 
   it("does not read declaration files and test helper modules", () => {

@@ -4611,6 +4611,16 @@ export function extensionPictureNames(packs, manifests) {
 
 const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
 
+/** Whether a text is the path data of an SVG drawing: a move to a point, at least one drawing command behind it,
+ *  and nothing but the letters and the numbers of path data. */
+const isPathData = (text) =>
+  /^\s*m\s*[-+.]?\d/i.test(text) && /^[-+.,\s\demlhvcsqtaz]+$/i.test(text) && /\d[\s,]*[lhvcsqtaz]/i.test(text) && text.match(/\d+/g).length > 2;
+
+/** The rows a picture belongs in although a connector bears the name, as `<path>::<detail>`: the approved design
+ *  draws the share row of the extension detail (specs/app-extensions.html), where the mark stands for a link to
+ *  share a page, not for the connector. */
+const DESIGN_DRAWN_ROWS = new Set(["src/components/svg-icons/share-network-icons.tsx::linkedin (object key)"]);
+
 /** The packages core takes icons from. Every value they export counts as a picture. */
 const ICON_PACKAGE_RE = /^(?:lucide-react|react-icons|@icons-pack\/react-simple-icons)(?:\/|$)/;
 
@@ -4765,7 +4775,7 @@ function declaredAs(d, modules, path) {
   return (nameCheckerOf(from).getExportSpecifierLocalTargetSymbol(d)?.declarations ?? []).flatMap((x) => declaredAs(x, modules, on));
 }
 
-/** Whether a value written in a row holds a picture: JSX, an image address, a function
+/** Whether a value written in a row holds a picture: JSX, an image address, SVG path data, a function
  *  that returns one, an object, array or condition with one in it, what a list spreads (`...icons`), or a name or a property that stands for
  *  one of these (standsFor). Of `a ? b : c` the branches are read, of `a || b` and `a ?? b` both sides, and of
  *  `a && b` the right one: a picture on the left is only the condition. `seen` holds what the names
@@ -4779,7 +4789,7 @@ function isPicture(node, seen, modules, unread = new Set()) {
   if (ts.isSpreadElement(n)) return holds(n.expression);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
-  if (text !== null) return IMAGE_ADDRESS_RE.test(text);
+  if (text !== null) return IMAGE_ADDRESS_RE.test(text) || isPathData(text);
   // A call gives what its function returns; `createElement` and what an icon package exports give a picture.
   if (ts.isCallExpression(n) && standsFor(n.expression, modules).includes(HANDS_ON)) return holds(n.arguments[0]);
   if (ts.isCallExpression(n) || ts.isAwaitExpression(n)) return holds(n.expression);
@@ -4886,6 +4896,7 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
   const out = [];
   const counts = new Map();
   const report = (node, name, position) =>
+    DESIGN_DRAWN_ROWS.has(`${file}::${name} (${position})`) ||
     out.push(
       finding(
         EXTENSION_PICTURE_TABLE_RULE,
