@@ -176,6 +176,7 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     const connection = await connect("workspace");
     const during = () => softDeleteNangoConnection(connection.id);
     expect(await use(connection.connectionId, PACKAGE, during)).toEqual({ got: "refused", reads: 1 });
+    expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "no_recorded_owner" });
   });
 
   it("throws away what was read when the sharing ends during the read", async () => {
@@ -335,9 +336,28 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     const got = await ask(connection.connectionId, call);
     const [record, ...more] = await records(connection);
     expect(more).toEqual([]);
-    expect(record).toMatchObject({ decision: refused ? "denied" : "allowed", reason: refused });
+    expect(record).toMatchObject({ decision: refused ? "denied" : "allowed", reason: refused, run: call.runId });
     if (!refused) expect(got).toEqual({ answer: undefined });
     else expect(got).toEqual(refused.startsWith("run_") ? RUN_REFUSED : REFUSED);
+  });
+
+  it.each(["scheduled", "recurring"] as const)("a run stays without a connection after its %s schedule is removed", async (triggerType) => {
+    const connection = await connect("owner");
+    const call = await runCall(OWNER);
+    const { createOrUpdateRunTrigger, deleteRunTriggerByRunId } = await import("@cinatra-ai/agents/trigger-store");
+    await createOrUpdateRunTrigger({ runId: call.runId!, triggerType });
+    await deleteRunTriggerByRunId(call.runId!);
+    expect(await ask(connection.connectionId, call)).toEqual(RUN_REFUSED);
+    expect(await records(connection)).toMatchObject([{ reason: "run_not_started_by_person", run: call.runId }]);
+  });
+
+  it("records the refusal of each run, also for the same connection and reason", async () => {
+    const connection = await connect("owner");
+    const first = await runCall(OWNER, { humanPresent: null });
+    const second = await runCall(OWNER, { humanPresent: null });
+    await ask(connection.connectionId, first);
+    await ask(connection.connectionId, second);
+    expect((await records(connection)).map((r) => r.run).sort()).toEqual([first.runId, second.runId].sort());
   });
 
   it("does not mark a waiting call of a run as asked by the person", async () => {

@@ -22,6 +22,11 @@ import { POLICY_VERSION } from "@/lib/authz/actor-context";
 // resolves to NOTHING.
 
 vi.mock("server-only", () => ({}));
+const deniedAudit = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/authz/audit", async (original) => ({
+  ...(await original<object>()),
+  logDeniedAuditEventStrictWithCooldown: deniedAudit,
+}));
 
 // Heavy host deps the binder pulls at module load — stubbed so the boot-time
 // auto-run (registerTransportConnectors()) completes in a unit context.
@@ -368,6 +373,8 @@ import {
 } from "@cinatra-ai/sdk-extensions/internal";
 import {
   registerCapabilityProvider,
+  providersForCaller,
+  setConnectionOwnershipReaders,
   invalidateProvidersForPackage,
   resolveCapabilityProviders,
   snapshotCapabilityProviders,
@@ -1090,15 +1097,38 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
 
   // red-first-expect: withConnectionForCurrentCall is not a function
   it("instance-connection-gate publishes the ask for the current call, and it refuses where nobody is named", async () => {
-    const gate = resolveSingle<HostInstanceConnectionGateService>(
-      HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate,
-    );
-    const read = vi.fn(async () => "made-up-value");
-    const error = await gate
-      .withConnectionForCurrentCall({ connectorKey: "wordpress", connectionId: "denied-conn", source: "test" }, read)
-      .catch((failure: unknown) => failure);
-    expect(gate.isConnectionUseDenied(error)).toBe(true);
-    expect(read).not.toHaveBeenCalled();
+    // A connector that alone declares the key, so that only the missing person can refuse.
+    const connector = "@example/mail-connector";
+    const holder = globalThis as Record<symbol, unknown>;
+    const slot = Symbol.for("cinatra.connection-ownership-readers");
+    const before = holder[slot];
+    setConnectionOwnershipReaders({
+      listConnectorRecords: async () => [
+        { packageName: connector, kind: "connector", status: "active", connectorConnectionDeclaration: { connectionKeys: ["example-key"] } },
+      ],
+      readConnectionIdentity: async () => null,
+    });
+    deniedAudit.mockClear();
+    try {
+      // The published service as the capability port hands it to this connector.
+      const [provider] = providersForCaller(
+        HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate,
+        resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate).filter(
+          (p) => p.packageName === "@cinatra-ai/host",
+        ),
+        connector,
+      );
+      const gate = provider!.impl as HostInstanceConnectionGateService;
+      const read = vi.fn(async () => "made-up-value");
+      const error = await gate
+        .withConnectionForCurrentCall({ connectorKey: "example-key", connectionId: "a-connection", source: "test" }, read)
+        .catch((failure: unknown) => failure);
+      expect(gate.isConnectionUseDenied(error)).toBe(true);
+      expect(deniedAudit.mock.calls.map(([event]) => event.metadata.reason)).toEqual(["no_person_or_organization"]);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      holder[slot] = before;
+    }
   });
 
   it("instance-connection-gate FAIL-LOUD: a use-gate DENY propagates out of the enforce members and the published classifier identifies it", async () => {

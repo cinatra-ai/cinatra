@@ -1,7 +1,7 @@
 import "server-only";
 import { eq } from "drizzle-orm";
 import { db } from "./db";
-import { agentRunTriggers } from "./schema";
+import { agentRuns, agentRunTriggers } from "./schema";
 
 // ---------------------------------------------------------------------------
 // trigger-store CRUD
@@ -120,6 +120,13 @@ export async function createOrUpdateRunTrigger(
   };
   if (input.releasedAt === undefined) {
     insertValues.releasedAt = null;
+  }
+
+  // A schedule lets the run go when nobody starts it. The run's own record says so from here on:
+  // the schedule can be removed while the run is still under way, this record stays. Written first,
+  // so that a failed write leaves no schedule on a run that still reads as started by a person.
+  if (input.triggerType !== "immediate") {
+    await db.update(agentRuns).set({ humanPresent: false }).where(eq(agentRuns.id, input.runId));
   }
 
   const [row] = await db

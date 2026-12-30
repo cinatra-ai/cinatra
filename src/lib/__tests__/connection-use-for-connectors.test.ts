@@ -58,11 +58,11 @@ it.each([
 });
 
 it.each([
-  ["the connection went to another person", () => identity.mockResolvedValue({ ...stored, ownerUserId: "successor" })],
-  ["the connection has another record", () => identity.mockResolvedValue({ ...stored, id: "successor" })],
-  ["the connection has ended", () => identity.mockResolvedValue(null)],
-  ["the person is no member any more", () => grants.mockResolvedValue({ orgRole: undefined })],
-])("throws away what was read where %s during the read", async (_name, change) => {
+  ["the connection went to another person", () => identity.mockResolvedValue({ ...stored, ownerUserId: "successor" }), "connection_changed"],
+  ["the connection has another record", () => identity.mockResolvedValue({ ...stored, id: "successor" }), "connection_changed"],
+  ["the connection has ended", () => identity.mockResolvedValue(null), "no_recorded_owner"],
+  ["the person is no member any more", () => grants.mockResolvedValue({ orgRole: undefined }), "not_a_member"],
+])("throws away what was read where %s during the read", async (_name, change, reason) => {
   const spies = (["log", "warn", "error", "info", "debug"] as const).map((level) =>
     vi.spyOn(console, level).mockImplementation(() => {}),
   );
@@ -71,6 +71,7 @@ it.each([
     return SECRET;
   }, OWN).catch((failure: unknown) => failure);
   expect(error).toMatchObject({ connectionUseDenied: true });
+  expect(reasons()).toEqual([reason]);
   const said = JSON.stringify([error, String((error as Error).stack), audit.mock.calls, spies.flatMap((s) => s.mock.calls)]);
   expect(said).not.toContain(SECRET);
   spies.forEach((spy) => spy.mockRestore());

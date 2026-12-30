@@ -107,7 +107,7 @@ describe("the run of a confirmed call", () => {
       { pendingCallId: "cipc_t1", action: "confirm", token: "t", session: { userId: decider, orgId: "org1", sessionId: "s" }, actor: { principalType: "HumanUser", principalId: decider } as never },
       deps,
     );
-    return { result, seen };
+    return { result, seen, audited: JSON.stringify(vi.mocked(deps.audit!).mock.calls) };
   }
 
   it("marks exactly the confirmed run, and nothing before or after it", async () => {
@@ -124,8 +124,9 @@ describe("the run of a confirmed call", () => {
   });
 
   it("runs nothing for another person who confirms", async () => {
-    const { result, seen } = await confirm({ askedByPerson: true }, "u2");
+    const { result, seen, audited } = await confirm({ askedByPerson: true }, "u2");
     expect(result).toEqual({ outcome: "refused" });
+    expect(audited).toContain('"reason":"ownership"');
     expect(seen).toEqual([]);
   });
 });

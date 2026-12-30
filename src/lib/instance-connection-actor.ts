@@ -415,6 +415,8 @@ type CurrentCaller = {
   refusal: "not_a_person" | "call_not_answered" | "person_is_not_the_caller" | "run_not_started_by_person" | "run_on_a_schedule" | null;
   /** The call is one of an agent run. */
   ofRun?: boolean;
+  /** The run of the call, where its token names one: every record of the decision names it. */
+  runId?: string;
 };
 
 /** Says only something about the run, nothing about a connection. */
@@ -434,23 +436,24 @@ async function callerOfRun(
   actor: Extract<DelegatedMcpActor, { delegation: "agent_run" }>,
 ): Promise<CurrentCaller> {
   const { readAgentRunById } = await import("@cinatra-ai/agents");
+  const refused = (refusal: CurrentCaller["refusal"]) => ({ ...refusedCaller(refusal), runId: actor.runId });
   const run = await readAgentRunById(actor.runId);
   if (
     !run || run.status !== "running" || run.executionAttemptId !== actor.executionAttemptId || !actor.executionAttemptId ||
     transport.runId !== actor.runId || run.orgId !== actor.orgId || transport.orgId !== actor.orgId ||
     run.runBy !== actor.userId || transport.userId !== actor.userId
   ) {
-    return refusedCaller("call_not_answered");
+    return refused("call_not_answered");
   }
   // Written once, from the frame that created the run, and only when the person
   // of that frame is the one the run belongs to.
-  if (run.humanPresent !== true) return refusedCaller("run_not_started_by_person");
+  if (run.humanPresent !== true) return refused("run_not_started_by_person");
   // A schedule lets the run go later, when nobody starts it.
   const { readRunTriggerByRunId } = await import("@cinatra-ai/agents/trigger-store");
   const trigger = await readRunTriggerByRunId(run.id);
-  if (trigger && trigger.triggerType !== "immediate") return refusedCaller("run_on_a_schedule");
-  if (transport.userIsCaller !== true) return refusedCaller("person_is_not_the_caller");
-  return { userId: actor.userId, organizationId: actor.orgId, refusal: null, ofRun: true };
+  if (trigger && trigger.triggerType !== "immediate") return refused("run_on_a_schedule");
+  if (transport.userIsCaller !== true) return refused("person_is_not_the_caller");
+  return { userId: actor.userId, organizationId: actor.orgId, refusal: null, ofRun: true, runId: actor.runId };
 }
 
 /**
@@ -522,8 +525,8 @@ async function decideForCurrentCall(
     recording(gate.refuseConnectionForCall({
       connectorKey, registrationId: null, connectionId, reason, call, source, message: record.message,
     }));
-  const { refusal, userId, organizationId } = await callerOfCurrentCall();
-  Object.assign(call, { userId, organizationId, authSource: "mcp" });
+  const { refusal, userId, organizationId, runId } = await callerOfCurrentCall();
+  Object.assign(call, { userId, organizationId, runId, authSource: "mcp" });
   if (refusal === "run_not_started_by_person" || refusal === "run_on_a_schedule") record.message = RUN_NOT_STARTED_BY_PERSON;
 
   if (refusal) return refuse(refusal);
