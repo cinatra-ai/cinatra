@@ -166,8 +166,13 @@ function storingHandler(
 ): HostMcpToolRegistration["handler"] {
   return async (input) => {
     const result = await handler(input);
-    const { storeToolResultRecords } = await import("@/lib/tool-result-records");
-    await storeToolResultRecords(caller, records, result);
+    // The call has succeeded: nothing about its records may fail it.
+    try {
+      const { storeToolResultRecords } = await import("@/lib/tool-result-records");
+      await storeToolResultRecords(caller, records, result);
+    } catch (err) {
+      console.warn(`[tool-records] ${caller.packageName}: the records could not be stored:`, err instanceof Error ? err.message : err);
+    }
     return result;
   };
 }

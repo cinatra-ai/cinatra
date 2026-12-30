@@ -197,7 +197,8 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
 
   it("anchor already exists (live) → no write", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([
-      { ...anchorRow("active"), dependencies: imageDependencies },
+      // A field of the edge that the image does not declare is no difference.
+      { ...anchorRow("active"), dependencies: imageDependencies.map((d) => ({ ...d, resolvedInstallId: null })) },
     ]);
     const result = await runSeeder();
     expect(installExtensionManifest).not.toHaveBeenCalled();

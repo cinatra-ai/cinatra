@@ -80,6 +80,8 @@ vi.mock("@/lib/auth-session", () => ({
 const TYPE = "@fixture-scope/fixture-artifacts:sent";
 const OWNER = "@fixture-scope/fixture-artifacts";
 
+/** What the classifier answers. */
+let classified = TYPE;
 /** Runs while the save is under way, between the first read of the type and its use. */
 let meanwhile: (() => void) | null = null;
 vi.mock("../../classifier", () => ({
@@ -87,7 +89,7 @@ vi.mock("../../classifier", () => ({
     meanwhile?.();
     meanwhile = null;
     return {
-      type: TYPE, confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
+      type: classified, confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
       inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
     };
   }),
@@ -135,13 +137,21 @@ function save(rawData: Record<string, unknown>, extra: Record<string, unknown> =
 }
 
 const register = (packageName: string) => objectTypeRegistry.register(definition, packageName);
-const tearDown = () => void objectTypeRegistry.removeByPackage(OWNER);
+/** The package goes and another one takes the type over, with another identity and no rule. */
+function takeOver() {
+  objectTypeRegistry.removeByPackage(OWNER);
+  objectTypeRegistry.register(
+    { ...(definition as object), schema: { safeParse: () => ({ success: true }) }, identityKey: () => "other" } as never,
+    "@fixture-scope/other",
+  );
+}
 
 beforeEach(() => {
   store.clear();
   inserts = 0;
   updates = 0;
   meanwhile = null;
+  classified = TYPE;
   objectTypeRegistry.removeByPackage(OWNER);
   objectTypeRegistry.removeByPackage("@fixture-scope/other");
 });
@@ -175,16 +185,24 @@ describe("objects_save definedBy (cinatra#4859)", () => {
     register(OWNER);
     const untouched = await save({ key: "a" }, { definedBy: [OWNER] });
     store.clear();
-    meanwhile = tearDown;
+    meanwhile = takeOver;
     const answer = await save({ key: "a" }, { definedBy: [OWNER] });
-    expect(objectTypeRegistry.resolve(TYPE)).toBeNull();
+    expect(objectTypeRegistry.definerOf(TYPE)).toBe("@fixture-scope/other");
     expect(answer.objectId).toBe(untouched.objectId);
   });
 
   it("validates by the definition it read when the package is torn down meanwhile", async () => {
     register(OWNER);
-    meanwhile = tearDown;
+    meanwhile = takeOver;
     await expect(save({ value: "no key" }, { definedBy: [OWNER] })).rejects.toThrow("payload refused by the type");
+    expect(store.size).toBe(0);
+  });
+
+  it("writes nothing when the classifier answers another type than the named one", async () => {
+    register(OWNER);
+    objectTypeRegistry.register({ ...(definition as object), type: `${TYPE}-other` } as never, OWNER);
+    classified = `${TYPE}-other`;
+    await expect(save({ key: "a" }, { definedBy: [OWNER] })).rejects.toThrow();
     expect(store.size).toBe(0);
   });
 

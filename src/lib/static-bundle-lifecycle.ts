@@ -185,6 +185,12 @@ export type StaticBundleLifecycleResult = {
   agentTemplateFailed: string[];
 };
 
+/** What an install record keeps of an edge: a field it drops is no difference. */
+function declaredEdges(edges: InstalledExtension["dependencies"] | undefined) {
+  return (edges ?? []).map(({ packageName, kind, role, edgeType, versionConstraint, requirement }) =>
+    ({ packageName, kind: kind ?? null, role: role ?? null, edgeType, versionConstraint, requirement }));
+}
+
 /**
  * Ensure every bundled serverEntry package AND every bundled required-in-prod
  * package has a static-bundle anchor row.
@@ -402,7 +408,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         await ensureDeclarationCached(rec, anchored.id, anchored.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
         // A declaration can change with the image (cinatra#4859): the anchor keeps the image's edges.
-        if (!isDeepStrictEqual(anchored.dependencies, rec.dependencies ?? [])) {
+        if (!isDeepStrictEqual(declaredEdges(anchored.dependencies), declaredEdges(rec.dependencies))) {
           try {
             const { recordExtensionDependencies } = await import("@cinatra-ai/extensions/lifecycle-primitive");
             await recordExtensionDependencies(anchored.id, rec.dependencies ?? [], actorOpts);

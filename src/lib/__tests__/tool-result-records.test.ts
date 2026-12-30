@@ -7,6 +7,8 @@ vi.mock("server-only", () => ({}));
 
 const saved: Array<{ typeHint: string; rawData: unknown }> = [];
 const actors: Array<Record<string, unknown>> = [];
+/** When set, the install records the host reads. */
+let installed: Array<{ packageName: string; dependencies: unknown[] }> | null = null;
 let saveFails = false;
 vi.mock("@cinatra-ai/objects", () => ({
   createSessionObjectsClient: (actor: Record<string, unknown>) => {
@@ -31,7 +33,7 @@ vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   listInstalledExtensions: async ({ organizationId }: { organizationId: string | null }) =>
     organizationId === null
-      ? [{ packageName: "@example/connector", dependencies: [{ packageName: "@example/records", kind: "artifact" }] }]
+      ? (installed ?? [{ packageName: "@example/connector", dependencies: [{ packageName: "@example/records", kind: "artifact" }] }])
       : [],
 }));
 vi.mock("@/lib/objects/artifact-claim-store", () => ({
@@ -75,6 +77,7 @@ beforeEach(() => {
   actors.length = 0;
   saveFails = false;
   admitted = true;
+  installed = null;
   identity = (data) => (data as { key?: string }).key ?? null;
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -84,14 +87,20 @@ describe("the records a tool's result states", () => {
     const result = { ok: true, record: RECORD };
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
+    expect(result).toEqual({ ok: true, record: { key: "k-1", subject: "Hello" } });
     expect(saved).toEqual([{ typeHint: RECORDS.typeId, rawData: RECORD, definedBy: ["@example/records"] }]);
-    expect(actors[0]).toMatchObject({ principalId: "user-1", organizationId: "org-1" });
+    expect(actors[0]).toMatchObject({
+      principalType: "HumanUser",
+      principalId: "user-1",
+      organizationId: "org-1",
+      orgRole: "member",
+    });
   });
 
   it("stores every item of a list", async () => {
     const handler = register(RECORDS, { record: [RECORD, { key: "k-2" }] });
     await inFrame(FRAME, () => handler({}));
-    expect(saved).toHaveLength(2);
+    expect(saved.map((s) => s.rawData)).toEqual([RECORD, { key: "k-2" }]);
   });
 
   it.each([
@@ -100,6 +109,21 @@ describe("the records a tool's result states", () => {
     ["the result has no such field", FRAME, { other: RECORD }],
   ])("stores nothing when %s", async (_name, frame, result) => {
     await inFrame(frame, () => register(RECORDS, result)({}));
+    expect(saved).toEqual([]);
+  });
+
+  it("stores under the organization's system principal, as a member, when the call has no user", async () => {
+    await inFrame({ orgId: "org-1" }, () => register(RECORDS, { record: RECORD })({}));
+    expect(actors[0]).toMatchObject({ principalType: "System", organizationId: "org-1", orgRole: "member" });
+    expect(saved).toHaveLength(1);
+  });
+
+  it("asks the dependencies of the caller's own install record only", async () => {
+    installed = [
+      { packageName: "@example/connector", dependencies: [] },
+      { packageName: "@example/another", dependencies: [{ packageName: "@example/records", kind: "artifact" }] },
+    ];
+    await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
     expect(saved).toEqual([]);
   });
 
@@ -116,6 +140,21 @@ describe("the records a tool's result states", () => {
     const result = { record: RECORD };
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
+  });
+
+  it("a storing code that cannot be loaded does not fail the call", async () => {
+    const result = { record: RECORD };
+    const handler = register(RECORDS, result);
+    vi.resetModules();
+    vi.doMock("@/lib/tool-result-records", () => {
+      throw new Error("cannot load");
+    });
+    try {
+      await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("could not be stored"), expect.anything());
+    } finally {
+      vi.doUnmock("@/lib/tool-result-records");
+    }
   });
 
   it("stores nothing when the tool itself fails", async () => {

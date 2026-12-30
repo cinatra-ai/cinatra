@@ -2477,7 +2477,9 @@ export function createObjectsPrimitiveHandlers() {
         // Fail-closed registry check: even a "confident" match must resolve to a
         // type registered by an installed extension — otherwise there is no
         // defining extension and the write is refused.
-        !(pinned ?? objectTypeRegistry.resolve(classification.type))
+        !(pinned ?? objectTypeRegistry.resolve(classification.type)) ||
+        // A pinned definition holds for the named type only.
+        (pinned !== undefined && classification.type !== pinned.type)
       ) {
         refuseUnregisteredWrite(attemptedType);
       }
