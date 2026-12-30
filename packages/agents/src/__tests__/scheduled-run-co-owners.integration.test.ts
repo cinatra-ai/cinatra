@@ -171,6 +171,34 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     }
   });
 
+  it("commits the run and its co-owners together, through the real creation", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const { createAgentRunPendingInput } = await import("../store");
+    const { mintTriggerReleaseAuthority } = await import("@/lib/org-write/agent-run-authority-mint");
+    // The creation asks the agent's scope, so this one is the organization's.
+    const templateId = await seedTemplate(`${tag}-owned`, OPEN);
+    await c.query(`UPDATE ${templates} SET owner_level = 'organization', owner_id = $2 WHERE id = $1`, [templateId, orgId]);
+    const scheduleRunId = await seedRun(templateId);
+    await grant(scheduleRunId, member, owner);
+    const runs = async (id: string) =>
+      (await c.query(`SELECT 1 FROM "${schema}".agent_runs WHERE id = $1`, [id])).rows.length;
+    let seenBeforeCommit: number | undefined;
+    const created = await createAgentRunPendingInput({
+      templateId, runBy: owner, orgId, inputParams: {},
+      withinCreateTx: async (tx, { id }) => {
+        await carryCoOwnersToScheduledRun(
+          { scheduleRunId, runId: id, orgId },
+          tx as unknown as Parameters<typeof carryCoOwnersToScheduledRun>[1],
+        );
+        seenBeforeCommit = await runs(id);
+      },
+    }, mintTriggerReleaseAuthority(orgId));
+    expect(seenBeforeCommit).toBe(0);
+    expect(await runs(created.id)).toBe(1);
+    const expected = [{ user_id: member, granted_by: owner }];
+    expect(await lists(created.id)).toEqual([expected, expected]);
+  });
+
   it("leaves the transaction that creates the run usable when the copy fails", async () => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const { db } = await import("../db");
@@ -312,7 +340,8 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     expect(await lists(opened.runId)).toEqual([GRANT, GRANT]);
   });
 
-  it("carries a person only, not a bot account on both lists", async () => {
+  it.each(["bot", "assistant"])("carries a person only, not an account of type %s on both lists", async (type) => {
+    await c.query('UPDATE public."user" SET "userType" = $2 WHERE id = $1', [assistant, type]);
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const scheduleRunId = await seedRun();
     const runId = await seedRun();
