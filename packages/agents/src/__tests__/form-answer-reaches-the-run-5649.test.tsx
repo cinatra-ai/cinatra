@@ -119,7 +119,7 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("../actions", () => ({
   approveReviewTask: async (...args: [string, unknown?, string?, (Record<string, unknown> | null)?, Record<string, unknown>?]) => {
     const { approveReviewTaskInternal } = await import("../review-task-actions");
-    await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3], undefined, undefined, args[4]);
+    await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3], undefined, undefined, { answeredFields: args[4] });
   },
   rejectReviewTask: vi.fn(async () => undefined),
 }));

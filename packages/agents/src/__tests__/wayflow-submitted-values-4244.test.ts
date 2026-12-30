@@ -125,7 +125,7 @@ describe("the approve core and the resume tool use the one reading (cinatra#8711
   it("both through requireAnswerToPausedGate", () => {
     const core = readFileSync(join(__dirname, "..", "review-task-actions.ts"), "utf8");
     expect(core.match(/readGateAnswer\(\{/g)).toHaveLength(1);
-    expect(core).toContain("requireAnswerToPausedGate(run.id, reviewTaskId, values, answeredFields)");
+    expect(core).toContain("requireAnswerToPausedGate(run.id, reviewTaskId, values, options?.answeredFields)");
     expect(readFileSync(join(__dirname, "..", "mcp", "handlers.ts"), "utf8")).toContain("{ userResponse, approvalNote }, answeredFields)");
   });
 

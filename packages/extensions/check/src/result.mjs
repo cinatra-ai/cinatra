@@ -73,7 +73,7 @@ export const FIXES = Object.freeze({
   "manifest.package-identity": "Give package.json a nonblank name and version, such as 0.1.0. Name a connector or artifact @<vendor>/<name>, each part starting with a small letter or digit and holding only small letters, digits and hyphens.",
   "manifest.kind-missing-or-unknown": "Set cinatra.kind to agent, connector, artifact or skill and include the files and settings required for that kind.",
   "manifest.kind-retired": "Set cinatra.kind to agent, connector, artifact or skill and include the files and settings required for that kind.",
-  "manifest.file-name-case": "Rename a permitted file or folder to match the exact path shown, including capitals. Omit forbidden files and remove a misnamed cinatra/oas.json if the package is not an agent.",
+  "manifest.file-name-case": "Rename a permitted file or folder to match the exact path shown, including capitals, or correct the name in the import. Omit forbidden files and remove a misnamed cinatra/oas.json if the package is not an agent.",
   "manifest.license-missing": "Set license in package.json to the package’s license and include its matching text in LICENSE.",
   "manifest.license-list": "Write the licenses as one expression in package.json, such as MIT OR ISC.",
   "manifest.license-file-missing": "Include a nonblank LICENSE file at the package root and point any SEE LICENSE IN reference to it.",

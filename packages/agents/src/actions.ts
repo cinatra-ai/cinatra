@@ -315,8 +315,15 @@ export async function approveReviewTask(
     schemaSnapshot,
     actor.actorContext,
     actor.roleHints,
-    answeredFields,
+    { answeredFields },
   );
+}
+
+export async function readListAgain(taskId: string) {
+  "use server";
+  const actor = await requireHitlActor();
+  await approveReviewTaskInternal(taskId, actor.userId, undefined, undefined, undefined,
+    actor.actorContext, actor.roleHints, { readListAgain: true });
 }
 
 // rejectReviewTask

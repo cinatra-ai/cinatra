@@ -51,6 +51,7 @@ import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { sampleDeclaration, samplePackage } from "./sample-assistant-fixture";
 
 const TEST_SCHEMA = "cinatra_test_install_semantics_2698";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -60,7 +61,7 @@ const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-2698-a";
 const PKG = "@cinatra-ai/ws-artifact-2698";
 const PKG_BUNDLED = "@cinatra-ai/bundled-artifact-2698";
-const ALL_PKGS = [PKG, PKG_BUNDLED];
+const ALL_PKGS = [PKG, PKG_BUNDLED, samplePackage];
 
 let canonicalStore: typeof import("@cinatra-ai/extensions/canonical-store");
 let lifecycle: typeof import("@cinatra-ai/extensions/lifecycle-primitive");
@@ -145,7 +146,7 @@ function source(packageName: string, version: string) {
  *  call `syncCanonicalManifestInstall` makes. */
 async function installAtAnchor(
   anchor: { ownerLevel: string; ownerId: string | null; organizationId: string | null },
-  over: { packageName?: string; version?: string } = {},
+  over: { packageName?: string; version?: string; kind?: string } = {},
 ): Promise<string> {
   const packageName = over.packageName ?? PKG;
   const id = `iext_${randomUUID().slice(0, 12)}`;
@@ -156,7 +157,7 @@ async function installAtAnchor(
       ownerLevel: anchor.ownerLevel as never,
       ownerId: anchor.ownerId,
       organizationId: anchor.organizationId,
-      kind: "artifact" as never,
+      kind: (over.kind ?? "artifact") as never,
       source: source(packageName, over.version ?? "1.0.0") as never,
       requiredInProd: false,
       dependencies: [],
@@ -631,5 +632,37 @@ describe.skipIf(!HAS_DB)("cinatra#2698 — removing the workspace install revive
     expect((await rawRowById(orgRowId))?.status).toBe("active");
     // And the workspace row stayed archived — the restore touched one row.
     expect((await rawRowById(wsId))?.status).toBe("archived");
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe.skipIf(!HAS_DB)("cinatra#1927 — the last step of an install records the assistant declaration", () => {
+  const opts = { actor: { source: "dispatcher", userId: "u-1927" }, reason: "cinatra#1927 fixture" };
+  const record = async (id: string, activeDigest: string, declaration: typeof sampleDeclaration | null) =>
+    lifecycle.recordExtensionAssistantDeclaration?.(id, { activeDigest, declaration }, opts);
+
+  it.each([
+    ["writes it on the live record that holds the installed files", "new-files", "activate", true],
+    ["refuses an archived record", "new-files", "archive", false],
+    ["refuses a record that holds other files by now", "other-files", "activate", false],
+  ] as const)("%s", async (_name, holds, transition, written) => {
+    const id = await installAtAnchor(WORKSPACE_ANCHOR, { packageName: samplePackage, kind: "agent" });
+    await lifecycle.sourceSwitchExtension(
+      id, { ...source(samplePackage, "2.0.0"), activeDigest: holds } as never, opts,
+    );
+    if (transition === "archive") await lifecycle.transitionExtensionLifecycle(id, "archive", opts);
+    const before = await rawRowById(id);
+
+    const outcome = await record(id, "new-files", sampleDeclaration).then(() => "done", (err: Error) => err.message);
+
+    const after = await rawRowById(id);
+    expect(outcome).toMatch(written ? /^done$/ : /not live with the files just installed/);
+    expect(after).toEqual(
+      written ? { ...before, assistant_declaration: sampleDeclaration, updated_at: after?.updated_at } : before,
+    );
+    if (written) {
+      await record(id, "new-files", null);
+      expect((await rawRowById(id))?.assistant_declaration).toBeNull();
+    }
   });
 });

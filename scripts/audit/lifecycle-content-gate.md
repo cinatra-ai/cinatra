@@ -226,8 +226,8 @@ refuses them at the pin; only a name with two definitions is refused there too. 
 `packages/extensions/check/src/agent-flow-recorded.mjs`, so a list that is there and is not
 well formed is an error of both. Today the workflow of an agent's repository does not take
 the list along, so the author gets warnings there; next stage: one line in the file list of
-`.github/workflows/extension-conformance-gate-reusable.yml` turns them into refusals. A new exception is then recorded in core only with the pin of the commit
-that needs it, so that stage also has to say how such a commit gets to its pin.
+`.github/workflows/extension-conformance-gate-reusable.yml` turns them into refusals. A new exception is then recorded in core first, with
+`"ahead": true` (see "The recorded list").
 
 A recorded entry whose step is gone is no finding there, so an agent can be cured before
 core pins the cure. A flow file that is no JSON, or is a link, gives nothing there, while core's
@@ -261,6 +261,19 @@ The same rules hold as for `returns`. There are two today.
 Under `withoutItem` stand the publish steps that show no item. An entry names the
 `pack`, the `file`, the `step` by its name in `$referenced_components`, an `issue` and
 a `reason`. The same rules hold as for `returns`. There are four today.
+
+An entry of these three parts may have `"ahead": true`: core records the step before the pin
+that brings it. The order is:
+
+1. a pull request in core adds the entry with its reason and the mark;
+2. the pull request in the agent's repository brings the step, which the entry covers there;
+3. the pull request in core that moves the pin to that commit removes the mark. The entry stays.
+
+While the step is not at the pin, the check passes and names the entry in its output. When the
+step is there and the entry still has the mark, the check fails. The only value is `true`; an
+entry under `code` or `flows` cannot have the mark. The check does not limit how long an entry
+waits, and it does not compare its pack with the pins: an entry with a wrong name stays in
+the output as one that waits.
 
 ## Limits
 

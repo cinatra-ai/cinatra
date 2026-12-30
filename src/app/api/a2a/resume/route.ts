@@ -43,6 +43,7 @@ export const runtime = "nodejs";
 
 const ResumeBodySchema = z.object({
   reviewTaskId: z.string().min(1),
+  readListAgain: z.literal(true).optional(),
   values: z.unknown().optional(),
   /** The fields that were answered, with their values, beside the answer (cinatra#8711). */
   answeredFields: z.record(z.string(), z.unknown()).optional(),
@@ -79,7 +80,7 @@ export async function POST(req: Request): Promise<Response> {
     });
   }
 
-  const { reviewTaskId, values, answeredFields } = parsed.data;
+  const { reviewTaskId, values, answeredFields, readListAgain } = parsed.data;
   const actorId = authed.subject;
   // The A2A Bearer authenticates only the caller CLASS — it does NOT prove this
   // principal may approve THIS reviewTaskId's
@@ -114,18 +115,21 @@ export async function POST(req: Request): Promise<Response> {
     await approveReviewTaskInternal(
       reviewTaskId,
       actorId,
-      values,
+      readListAgain ? undefined : values,
       undefined,
       undefined,
       actorContext,
       roleHints,
-      answeredFields,
+      readListAgain ? { readListAgain } : { answeredFields },
     );
     return new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { "Content-Type": "application/json", ...cors },
     });
   } catch (err) {
+    if (readListAgain) {
+      return Response.json({ ok: false }, { headers: cors });
+    }
     // Run-access denial -> map AuthzError to the route's contract without
     // leaking run existence: a hidden run stays 404 "not found"-shaped; a
     // forbidden run is 403.

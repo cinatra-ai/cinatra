@@ -74,6 +74,8 @@ const requestSchema = z
     runId: z.string().min(1).max(256),
     /** The gate the card was drawing. Checked against the run's own gate. */
     reviewTaskId: z.string().min(1).max(256),
+    /** Ask an empty list for its rows again; carries no answer. */
+    readListAgain: z.literal(true).optional(),
     /** The answer, in the shape the run panel submits. Shape-bounded here;
      *  the merge itself is bounded against the template's declared inputs by
      *  the same core the in-app submit goes through. */
@@ -106,7 +108,7 @@ export async function POST(request: Request): Promise<Response> {
 
   // A payload too large to be an answer is refused HERE rather than carried to
   // the merge, so an oversized body cannot reach a database round trip.
-  if (body.values !== undefined || body.answeredFields !== undefined) {
+  if (!body.readListAgain && (body.values !== undefined || body.answeredFields !== undefined)) {
     let serialized: string;
     try {
       serialized = JSON.stringify([body.values, body.answeredFields]);
@@ -131,9 +133,8 @@ export async function POST(request: Request): Promise<Response> {
   const outcome = await submitAgentHitlScreenForActor({
     runId: body.runId,
     reviewTaskId: body.reviewTaskId,
-    ...(body.values !== undefined ? { values: body.values } : {}),
+    ...(body.readListAgain ? { readListAgain: body.readListAgain } : { values: body.values, answeredFields: body.answeredFields }),
     ...(body.fieldName !== undefined ? { fieldName: body.fieldName } : {}),
-    ...(body.answeredFields !== undefined ? { answeredFields: body.answeredFields } : {}),
     actorId,
     who: {
       actor: caller.actorCtx.actor,

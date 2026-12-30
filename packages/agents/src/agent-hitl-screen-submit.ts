@@ -148,6 +148,7 @@ export async function submitAgentHitlScreenForActor(input: {
   values?: unknown;
   /** The fields that were answered, with their values (cinatra#8711). */
   answeredFields?: Record<string, unknown>;
+  readListAgain?: true;
   /** Set on a single-field setup gate, exactly as the panel sets it. */
   fieldName?: string;
   /** The principal the write is grounded on (audit + org-authority mint). */
@@ -179,7 +180,7 @@ export async function submitAgentHitlScreenForActor(input: {
     await approveReviewTaskInternal(
       gate.reviewTaskId,
       actorId,
-      input.values,
+      input.readListAgain ? undefined : input.values,
       // The DERIVED field, not the caller's echo of it.
       gate.fieldName,
       null,
@@ -188,9 +189,10 @@ export async function submitAgentHitlScreenForActor(input: {
       // the cookie-bound action. Omitting it would make that gate a NO-OP.
       who.actor,
       who.roleHints,
-      input.answeredFields,
+      input.readListAgain ? { readListAgain: true } : { answeredFields: input.answeredFields },
     );
   } catch (error) {
+    if (input.readListAgain) return REFUSED;
     const message = error instanceof Error ? error.message : String(error);
     // The gate was answered while this reader was typing — on the run page, in
     // the composer, in another tab. The question IS answered, so the screen

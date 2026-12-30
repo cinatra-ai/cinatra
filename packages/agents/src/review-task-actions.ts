@@ -1,4 +1,5 @@
 import "server-only";
+import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
 import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
@@ -32,6 +33,7 @@ import {
 } from "./store";
 import { claimPause, keepSenderAlive, type SenderAliveKeeper } from "./run-pause-claim";
 import {
+  emptyListRetryValue,
   choiceAnswerRefusalForPause,
   DECISION_REFUSAL_PREFIX,
   decisionAnswerRefusalForPause,
@@ -186,8 +188,10 @@ export async function requireAnswerToPausedGate(runId: string, reviewTaskId: str
  *                       caller already enforced run access itself.
  * @param roleHints    - Optional role hints forwarded to enforceRunAccess so
  *                       the actor's org is taken from the token (not run.orgId).
- * @param answeredFields - Optional. The fields that were answered, with their
- *                       values (cinatra#8711). Read on the wayflow- path.
+ * @param options      - Optional. `answeredFields`: the fields that were
+ *                       answered, with their values (cinatra#8711), read on the
+ *                       wayflow- path. `readListAgain`: no answer of a person,
+ *                       so neither values nor fields are taken from the caller.
  */
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -279,7 +283,7 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
-  answeredFields?: Record<string, unknown>,
+  options?: { readListAgain?: true; answeredFields?: Record<string, unknown> },
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
   // caller-class-only authenticated entry point (the A2A resume route), so it
@@ -366,6 +370,7 @@ export async function approveReviewTaskInternal(
     // enqueue. A null run throws a 404-shaped AuthzError so a caller-class
     // principal cannot probe foreign setup-<runId> ids via the error text.
     await enforceResumeAccess(run);
+    if (options?.readListAgain) throw new GateNotPendingError({ runId, currentStatus: run?.status ?? "unknown", message: "No list to read" });
     if (!run) {
       throw new Error(`[approveReviewTaskInternal] run ${runId} not found (setup path)`);
     }
@@ -1007,10 +1012,15 @@ export async function approveReviewTaskInternal(
     }
     const resumeAuthority = sessionAuthorityFromResolvedRole(run.orgId, resumeRole);
 
+    if (options?.readListAgain) {
+      const text = await emptyListRetryValue(run, taskId, template.approvalPolicy?.steps);
+      if (text === null) throw new GateNotPendingError({ runId: run.id, currentStatus: run.status, message: "No list to read" });
+      values = choiceRetryPayload(text);
+    }
     // A question that has fields is never resumed as an approval without its
     // answer (cinatra#5649): refused here, before the gate is claimed, nothing
     // is recorded or sent and the question stays open.
-    const answer = await requireAnswerToPausedGate(run.id, reviewTaskId, values, answeredFields);
+    const answer = await requireAnswerToPausedGate(run.id, reviewTaskId, values, options?.answeredFields);
     values = answer.values;
 
     // -------------------------------------------------------------------
@@ -1258,9 +1268,8 @@ export async function approveReviewTaskInternal(
         }
       }
 
-      // UNCONDITIONAL write. Empty `message` is allowed (column NOT NULL accepts
-      // ""). Bare-approval flagged excluded=true.
-      capturedPromptId = await captureHitlPromptForContinue({
+      // A bare approval is recorded with excluded=true. An automatic read is no answer and is not recorded.
+      capturedPromptId = options?.readListAgain ? null : await captureHitlPromptForContinue({
         runId: run.id,
         agentId: template.packageName,
         stepKey: taskId,

@@ -201,7 +201,7 @@ describe("agent-run resume + WayFlow text-only envelope", () => {
   it("envelope userResponse: writeHitlPrompt records the named fields, without the files", async () => {
     await approveReviewTaskInternal("wayflow-task-r1", "actor-1", {
       userResponse: JSON.stringify({ text: "see attached", attachments: [REF] }),
-    }, undefined, undefined, undefined, undefined, { comment: "see attached" });
+    }, undefined, undefined, undefined, undefined, { answeredFields: { comment: "see attached" } });
     expect(storeMock.writeHitlPrompt).toHaveBeenCalledTimes(1);
     const arg = storeMock.writeHitlPrompt.mock.calls[0]?.[0] as unknown as { submittedValues?: unknown };
     expect(arg?.submittedValues).toEqual({ comment: "see attached" });
