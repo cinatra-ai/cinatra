@@ -70,7 +70,8 @@ const ROWS = {
 } as const;
 type RowName = keyof typeof ROWS;
 const NAMES = Object.keys(ROWS) as RowName[];
-const WITHOUT_TEAMS_AND_PROJECTS = NAMES.filter((name) => name !== "another person's" && !name.startsWith("only "));
+/** With the starter's own private row. */
+const OPEN_TO_THE_ORGANIZATION = NAMES.filter((name) => name !== "another person's" && !name.startsWith("only "));
 
 const person = { orgId: ORG, userId: STARTER, orgRole: "member", platformRole: "member" };
 const floor = { tier: "organization", id: ORG };
@@ -83,8 +84,8 @@ const TEAM_RUN = runOf({ tier: "team", id: TEAM_A });
 const PERSONAL_RUN = runOf({ tier: "user", id: STARTER });
 
 const PLACES: Array<[string, Record<string, unknown>, RowName[]]> = [
-  ["a call outside a run", person, WITHOUT_TEAMS_AND_PROJECTS],
-  ["a run of the organization", runOf(), NAMES.filter((name) => name !== "another person's")],
+  ["a call outside a run", person, OPEN_TO_THE_ORGANIZATION],
+  ["a run of the organization", runOf(), OPEN_TO_THE_ORGANIZATION],
   ["a run of team A", TEAM_RUN, ["team A", "only team A"]],
   ["a run of the project", runOf({ tier: "project", id: PROJECT }), ["project", "only project"]],
   ["a run of the workspace", runOf({ tier: "workspace", id: WORKSPACE }), ["workspace"]],

@@ -28,7 +28,7 @@ import { resolveScope } from "../mcp-tool-scope";
 beforeEach(() => {
   getStore.mockReset();
   readGrants.mockReset();
-  readGrants.mockResolvedValue({ teamIds: ["team-1"], projectGrants: [{ projectId: "p-1" }] });
+  readGrants.mockResolvedValue({ teamIds: ["team-1", "team-2"], projectGrants: [{ projectId: "p-1" }, { projectId: "p-2" }] });
 });
 
 describe("fail-closed scoping", () => {
@@ -96,13 +96,20 @@ describe("the place of a run", () => {
     expect(readGrants).not.toHaveBeenCalled();
   });
 
-  it("hands the teams and projects of the person on together with the place of a run", async () => {
-    getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", runId: "run-1", oboCeiling: PLACE });
-    expect((await resolveScope()).actor).toMatchObject({
-      oboCeiling: PLACE,
-      extra: { teamIds: ["team-1"], projectGrants: [{ projectId: "p-1" }] },
-    });
+  it.each([
+    ["team", ["team-1"], []],
+    ["project", [], [{ projectId: "p-1" }]],
+  ])("hands on only the %s of the place of a run", async (tier, teamIds, projectGrants) => {
+    const place = [{ tier, id: tier === "team" ? "team-1" : "p-1" }, { tier: "organization", id: "org-1" }];
+    getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", runId: "run-1", oboCeiling: place });
+    expect((await resolveScope()).actor).toMatchObject({ oboCeiling: place, extra: { teamIds, projectGrants } });
     expect(readGrants).toHaveBeenCalledWith("u-1", "org-1");
+  });
+
+  it("reads no teams or projects for a run of the organization", async () => {
+    getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", runId: "run-1", oboCeiling: PLACE.slice(1) });
+    expect((await resolveScope()).actor).toMatchObject({ extra: { teamIds: undefined, projectGrants: undefined } });
+    expect(readGrants).not.toHaveBeenCalled();
   });
 
   it("keeps the place of a run when the teams and projects cannot be read", async () => {
