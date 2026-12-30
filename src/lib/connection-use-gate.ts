@@ -928,6 +928,20 @@ async function selectConnectionForStart(packageId: string, actor: ActorContext):
   return { state: "selected", selected, records };
 }
 
+/**
+ * The one reading of which address a saved record names, for the start check and for the use in a run:
+ * null when there is no record of the connection. An empty key counts like a missing one, and then the
+ * connector's own key holds, if there is one.
+ */
+export function addressInRecords(
+  saved: readonly (Partial<SavedNangoConnection> | null | undefined)[] | null | undefined,
+  connectionId: string,
+  connectorsOwnKey: string | undefined,
+): { providerConfigKey: string | undefined; connectionId: string } | null {
+  const record = saved?.find((entry) => entry?.connectionId === connectionId);
+  return record ? { providerConfigKey: record.providerConfigKey || connectorsOwnKey || undefined, connectionId } : null;
+}
+
 /** Where the provider keeps this connection, from its saved record; nothing when there is no record of it. */
 async function savedAddressOf(
   identity: NangoConnectionIdentity,
@@ -938,9 +952,8 @@ async function savedAddressOf(
   if (!surface) throw new ConnectionAvailabilityUnknownError();
   const saved = savedListOf(records, identity.connectorKey);
   if (saved === null) throw new ConnectionAvailabilityUnknownError();
-  const record = saved?.find(r => r.connectionId === identity.connectionId);
-  const providerConfigKey = record?.providerConfigKey || surface.providerConfigKeys[identity.connectorKey];
-  return record && providerConfigKey ? { providerConfigKey, connectionId: identity.connectionId } : null;
+  const address = addressInRecords(saved, identity.connectionId, surface.providerConfigKeys[identity.connectorKey]);
+  return address?.providerConfigKey ? { providerConfigKey: address.providerConfigKey, connectionId: address.connectionId } : null;
 }
 
 /** Required start predicate, separate from token fetching. Caller has already

@@ -532,6 +532,33 @@ describe("a connection without its saved record is no candidate", () => {
     await expect(use()).rejects.toBeInstanceOf(AmbiguousSharedConnectionError);
   });
 
+  it.each([
+    ["an empty key", "", "cinatra-github"],
+    ["no key", undefined, "cinatra-github"],
+    ["the key null", null, "cinatra-github"],
+    ["a key of its own", "another-key", "another-key"],
+  ])("a record with %s has the same address in the start and in the run", async (_what, providerConfigKey, expected) => {
+    const github = [null, { connectionId: "now", providerConfigKey }];
+    rows(now);
+    configRead.mockResolvedValue({ connections: { github } });
+    listSavedNangoConnections.mockReturnValue(github);
+    metadataList.mockResolvedValue({ state: "present", addresses: [{ connectionId: "now", providerConfigKey: expected }] });
+    expect(await start().catch((error: unknown) => error)).toBe(true);
+    expect(metadataList.mock.calls).toEqual([[{ providerConfigKeys: [expected], connectionIds: ["now"] }]]);
+    expect(await resolveConnectionForUse({ connectorKey: "github", actor })).toMatchObject({ providerConfigKey: expected, connectionId: "now" });
+  });
+
+  it("a record without a key gives no address in the start and in the run when the connector has none either", async () => {
+    const github = [{ connectionId: "now", providerConfigKey: "" }];
+    const elsewhere = { ...now, connectorKey: "keyless" };
+    rows(elsewhere);
+    configRead.mockResolvedValue({ connections: { keyless: github } });
+    listSavedNangoConnections.mockReturnValue(github);
+    expect(await start()).toBe(false);
+    expect(metadataList).not.toHaveBeenCalled();
+    await expect(resolveConnectionForUse({ connectorKey: "keyless" as never, actor })).rejects.toThrow('No provider config key is known for connector "keyless".');
+  });
+
   it("external MCP servers have no saved record and stay candidates", async () => {
     const server = { connectorPackageId: "@cinatra-ai/host:external-mcp", connectorKey: "externalMcp" };
     rows({ ...before, ...server }, { ...now, ...server });
@@ -576,9 +603,13 @@ describe("a start over every pairing of own and shared connections", () => {
     ];
     states = Object.fromEntries(all.map(({ state, connection }) => [connection.connectionId, state]));
     const rows = all.map(({ connection }) => connection);
-    listNangoConnectionsForScopeFilter.mockResolvedValue(turned ? rows.reverse() : rows);
+    if (turned) rows.reverse();
+    listNangoConnectionsForScopeFilter.mockResolvedValue(rows);
+    listNangoConnectionsByConnector.mockResolvedValue(rows);
     const saved = Object.keys(states).filter((id) => states[id] !== "removed").map((connectionId) => ({ connectionId, providerConfigKey: provider }));
-    configRead.mockReset().mockResolvedValue({ connections: { github: empty ? [null, ...saved] : saved } });
+    const github = empty ? [null, ...saved] : saved;
+    configRead.mockReset().mockResolvedValue({ connections: { github } });
+    listSavedNangoConnections.mockReset().mockReturnValue(github);
   }
   beforeEach(() => {
     readExtensionAccessPolicy.mockResolvedValue(policy("workspace"));
@@ -628,6 +659,13 @@ describe("a start over every pairing of own and shared connections", () => {
         expect(await outcome(), JSON.stringify({ empty, turned })).toBe(answer);
         // One reading of the saved records for the choice and the address.
         expect(configRead.mock.calls.length).toBe(own.length + shared.length > 0 ? 1 : 0);
+        // A run that starts then uses the very address that the start asked for, and reads the records itself.
+        const run = () => resolveConnectionForUse({ connectorKey: "github", actor });
+        if (answer === SEVERAL) await expect(run()).rejects.toBeInstanceOf(AmbiguousSharedConnectionError);
+        if (answer === true) {
+          const { providerConfigKey, connectionId } = await run();
+          expect(metadataList.mock.lastCall, JSON.stringify({ empty, turned })).toEqual([{ providerConfigKeys: [providerConfigKey], connectionIds: [connectionId] }]);
+        }
       }
     }
   });
