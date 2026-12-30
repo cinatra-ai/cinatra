@@ -60,6 +60,7 @@ import {
   normalizeDelegatedChatToolClass,
 } from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
 import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
+import { ignoreLateFailure, readOnce } from "@/lib/read-once";
 
 /** A version-keyed MCP tool, carrying the authoritative provider identity. */
 export type RetainedVersionKeyedMcpTool = HostMcpToolRegistration & {
@@ -78,6 +79,9 @@ export type RetainedVersionKeyedObjectType = { typeId: string; ioSpec?: unknown;
 /** A version-keyed named ui action. */
 export type RetainedVersionKeyedUiAction = { id: string; handler: (input: unknown) => Promise<unknown> };
 
+/** What a version registered under `connector-readiness`, and its `read`, read once when it was registered. */
+export type VersionKeyedReadiness = { impl: unknown; read: unknown };
+
 type VersionKeyedEntry = {
   /** The identity the entry was begun under (for whole-registry listings). */
   packageName: string;
@@ -90,7 +94,7 @@ type VersionKeyedEntry = {
   // provider per capability — a POINT lookup, not a growable list.
   capabilityProviders: Map<string, RetainedVersionKeyedCapabilityProvider>;
   /** What this version registered to say whether it is ready, unchecked. Kept apart: only core reads it. */
-  readiness?: { impl: unknown };
+  readiness?: VersionKeyedReadiness;
   objectTypes: Map<string, RetainedVersionKeyedObjectType>;
   uiSetupSurfaces: unknown[];
   uiSettingsSurfaces: unknown[];
@@ -240,7 +244,8 @@ export function beginVersionKeyedRegistration(
         );
       }
       if (capability === "connector-readiness") {
-        entry.readiness = { impl: provider.impl };
+        ignoreLateFailure(provider.impl);
+        entry.readiness = { impl: provider.impl, read: readOnce(provider.impl, "read") };
         return;
       }
       entry.capabilityProviders.set(capability, provider);
@@ -461,8 +466,8 @@ export function resolveVersionKeyedCapabilityProviders(
  * are ready, by version. `resolveVersionKeyedCapabilityProviders` does not serve
  * it, so no extension gets hold of the one of another.
  */
-export function readVersionKeyedReadiness(packageName: string): Map<string, { impl: unknown }> {
-  const answers = new Map<string, { impl: unknown }>();
+export function readVersionKeyedReadiness(packageName: string): Map<string, VersionKeyedReadiness> {
+  const answers = new Map<string, VersionKeyedReadiness>();
   for (const { servable, readiness, ...entry } of registry.values()) {
     if (servable && readiness && entry.packageName === packageName) answers.set(entry.version, readiness);
   }

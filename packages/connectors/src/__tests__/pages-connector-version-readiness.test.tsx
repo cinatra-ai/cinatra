@@ -235,6 +235,22 @@ describe("a version that is not the default one answers itself", () => {
       },
     });
     expect(await card()).toMatchObject({ connected: true, connectedLabel: "2 calendars" });
+    expect({ reads, labelReads }).toEqual({ reads: 1, labelReads: 1 });
+  });
+
+  it("reads what is registered once, when it is registered", async () => {
+    catalogConnector(false);
+    installed({ org: "org-1", version: "2.0.0", isDefault: false });
+    let reads = 0;
+    versionRegisters("2.0.0", {
+      get read() {
+        reads += 1;
+        return async () => ({ connected: true });
+      },
+    });
+    expect(reads).toBe(1);
+    expect(await card()).toMatchObject({ connected: true });
+    expect(reads).toBe(1);
   });
 
   it("reads not connected when the answer is malformed", async () => {
@@ -295,7 +311,39 @@ describe("a version that changes while the installations are read", () => {
   });
 });
 
+/** Answers the errors that nobody handled while `work` ran and shortly after it. */
+async function unhandledDuring(work: (pending: Promise<unknown>, fail: () => void) => Promise<void>) {
+  const unhandled: unknown[] = [];
+  const note = (reason: unknown) => void unhandled.push(reason);
+  process.on("unhandledRejection", note);
+  try {
+    let fail: () => void = () => undefined;
+    const pending = new Promise((_resolve, reject) => {
+      fail = () => reject(new Error("the-secret-value"));
+    });
+    await work(pending, fail);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } finally {
+    process.off("unhandledRejection", note);
+  }
+  return unhandled;
+}
+
 describe("a promise where a value is expected", () => {
+  it.each<[string, (promise: unknown) => unknown]>([
+    ["as what is registered", (promise) => promise],
+    ["as its function", (promise) => ({ read: promise })],
+  ])("may fail before the page is opened, %s", async (_where, impl) => {
+    catalogConnector(true);
+    installed({ org: "org-1", version: "2.0.0", isDefault: false });
+    const unhandled = await unhandledDuring(async (pending, fail) => {
+      versionRegisters("2.0.0", impl(pending));
+      fail();
+    });
+    expect(unhandled).toEqual([]);
+    expect(await card()).toMatchObject({ connected: false });
+  });
+
   it.each<[string, (promise: unknown) => unknown]>([
     ["as what is registered", (promise) => promise],
     [
@@ -319,21 +367,11 @@ describe("a promise where a value is expected", () => {
   ])("reads not connected and may fail later, %s", async (_where, impl) => {
     catalogConnector(true);
     installed({ org: "org-1", version: "2.0.0", isDefault: false });
-    const unhandled: unknown[] = [];
-    const note = (reason: unknown) => void unhandled.push(reason);
-    process.on("unhandledRejection", note);
-    try {
-      let fail: (reason: Error) => void = () => undefined;
-      const pending = new Promise((_resolve, reject) => {
-        fail = reject;
-      });
+    const unhandled = await unhandledDuring(async (pending, fail) => {
       versionRegisters("2.0.0", impl(pending));
       expect(await card()).toMatchObject({ connected: false });
-      fail(new Error("the-secret-value"));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    } finally {
-      process.off("unhandledRejection", note);
-    }
+      fail();
+    });
     expect(unhandled).toEqual([]);
   });
 });
