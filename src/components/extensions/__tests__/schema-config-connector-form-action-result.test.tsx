@@ -200,6 +200,52 @@ describe("schema-config action results — the error-banner verdict (#2752)", ()
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  // An action may have completed although its answer never came or cannot be read.
+  // Catches: "Done." for such an answer, and an error text the connector declares in place of the advice.
+  const UNREADABLE = /^The answer to this action could not be read\./;
+  const IN_TIME = /^This action did not respond in time/;
+  const timedOut = () => Promise.reject(new DOMException("signal timed out", "TimeoutError"));
+  const UNCERTAIN: Array<[string, () => Response | Promise<Response>, RegExp]> = [
+    ["an OK answer that is no JSON", () => new Response("<!DOCTYPE html><title>Sign in</title>", { status: 200 }), UNREADABLE],
+    ["an OK answer that stops in the middle", () => new Response('{"result":{"ban', { status: 200 }), UNREADABLE],
+    ["an error page from in front of the server", () => new Response("<html>Bad gateway</html>", { status: 502 }), UNREADABLE],
+    ["a connection that breaks", () => Promise.reject(new TypeError("Failed to fetch")), UNREADABLE],
+    ["no answer within the time limit", timedOut, IN_TIME],
+    ["an OK answer whose text runs into the time limit", () => Object.assign(new Response("{}", { status: 200 }), { json: timedOut }), IN_TIME],
+    ["the server's own give-up", () => Response.json({ error: "We stopped waiting for it: reload the page and check whether it completed before you try again." }, { status: 504 }), /^We stopped waiting for it/],
+  ];
+  const SURFACES = [
+    ["no error text", NO_BANNER_SURFACE, "Add schedule"],
+    ["its own error text", DECLARED_BANNER_SURFACE, "Save"],
+  ] as const;
+  // red-first-pin: the time limit and the server's own give-up, for a connector that declares no error text
+  describe.each(SURFACES)("a connector that declares %s", (_which, surface, label) => {
+    it.each(UNCERTAIN)("%s: the message says to reload before the next try", async (_what, answer, message) => {
+      vi.stubGlobal("fetch", vi.fn(async () => answer()) as unknown as typeof fetch);
+      await renderForm(surfaceOf(surface));
+      await clickAction(label);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(message));
+      expect(vi.mocked(toast.error).mock.calls[0][0]).toMatch(/reload the page .*before you try again\.$/);
+    });
+  });
+
+  // Catches: the reload advice for an action that the server refused.
+  // red-first-pin: keeps the error text the connector declares
+  it.each([
+    ["the handler's error", () => Response.json({ error: "Upstream said no." }, { status: 500 })],
+    ["a refusal", () => Response.json({ error: "Authentication required." }, { status: 401 })],
+    ["a refusal without a readable text", () => new Response("<html>Forbidden</html>", { status: 403 })],
+  ])("%s keeps the error text the connector declares", async (_what, answer) => {
+    vi.stubGlobal("fetch", vi.fn(async () => answer()) as unknown as typeof fetch);
+    await renderForm(surfaceOf(DECLARED_BANNER_SURFACE));
+    await clickAction("Save");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(vi.mocked(toast.error).mock.calls).toEqual([["Couldn't save the settings."]]);
+  });
+
   it("a declared SUCCESS variant is unchanged — its static message toasts as success", async () => {
     stubAction({ result: { banner: "saved" } });
     await renderForm(surfaceOf(DECLARED_BANNER_SURFACE));

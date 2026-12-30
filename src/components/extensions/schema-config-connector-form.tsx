@@ -17,7 +17,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckIcon, CopyIcon, ListIcon, PlusIcon, Trash2Icon, Unplug } from "lucide-react";
+import { CheckIcon, CopyIcon, ListIcon, PlusIcon, SaveIcon, Trash2Icon, Unplug } from "lucide-react";
 // The Connect action's glyph is the first-party joined plug (cinatra#2356) —
 // the SAME mark the status badge and the §I card grid draw for Connected.
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
@@ -123,8 +123,8 @@ export type SchemaConfigConnectorFormProps = {
   /**
    * The connector's initial connected state (host readiness — the resolved
    * status-probe signal, the SAME `resolveConnectorBadgeState` seed the
-   * right-column status card reads). Seeds the canonical Connect / Disconnect
-   * pair: Disconnect is disabled until connected (design §II item 8). A
+   * right-column status card reads). Seeds the buttons of the
+   * connection: Connect while not connected, then Disconnect and Save. A
    * successful `role:"connect"` action flips it true; `role:"disconnect"` flips
    * it false. Absent → treated as not connected.
    */
@@ -175,7 +175,13 @@ export type SchemaConfigConnectorFormProps = {
   conformanceState?: ConnectorSetupState;
 };
 
-type ActionResult = { ok: boolean; result?: unknown; error?: string };
+type ActionResult = {
+  ok: boolean;
+  result?: unknown;
+  error?: string;
+  /** The action may have completed: no answer came, or none that can be read. `error` then says what to do. */
+  outcomeUnknown?: boolean;
+};
 
 /**
  * How long this surface waits for a named action before it stops waiting and
@@ -202,21 +208,29 @@ async function invokeAction(installId: string, actionId: string, input: unknown)
       body: JSON.stringify(input ?? {}),
       signal: actionTimeoutSignal(),
     });
-    const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: string };
-    return res.ok ? { ok: true, result: body.result } : { ok: false, error: body.error ?? `Request failed (${res.status}).` };
+    // An answer counts only when its text can be read: the sign-in page of a lost
+    // session answers OK too, and a connection can end in the middle. A refusal
+    // (4xx) stands without its text, for nothing has run then.
+    const body = (await (res.status >= 400 && res.status < 500 ? res.json().catch(() => ({})) : res.json())) as {
+      result?: unknown;
+      error?: string;
+    };
+    if (res.ok) return { ok: true, result: body.result };
+    // 504 is the host's own give-up: the action may still be running, and the text says so.
+    return { ok: false, error: body.error ?? `Request failed (${res.status}).`, outcomeUnknown: res.status === 504 };
   } catch (e) {
-    // An abort is the bound above, never a server answer: say what happened in
-    // words the person can act on rather than surfacing "signal is aborted".
+    // An abort is the bound above; everything else is an answer that broke off or
+    // cannot be read. Say so in words the person can act on, not in the browser's.
     const name = e && typeof e === "object" && "name" in e ? String((e as { name?: unknown }).name) : "";
-    if (name === "TimeoutError" || name === "AbortError") {
-      return {
-        ok: false,
-        error:
-          "This action did not respond in time and was given up on. It may not have completed — " +
-          "reload the page before you try again.",
-      };
-    }
-    return { ok: false, error: e instanceof Error ? e.message : "Request failed." };
+    const what =
+      name === "TimeoutError" || name === "AbortError"
+        ? "This action did not respond in time and was given up on."
+        : "The answer to this action could not be read.";
+    return {
+      ok: false,
+      outcomeUnknown: true,
+      error: `${what} It may not have completed — reload the page before you try again.`,
+    };
   }
 }
 
@@ -322,21 +336,24 @@ export function SchemaConfigConnectorForm({
   const [connected, setConnected] = useState<boolean>(initialConnected);
   const bannerVariants = useMemo(() => collectBannerVariants(surface), [surface]);
 
+  /** Shows the outcome of an action; false when the action failed or its answer names an error. */
   const onActionResult = useCallback(
-    (result: ActionResult) => {
+    (result: ActionResult): boolean => {
       // EVERY non-success outcome funnels through here (cinatra#2752): a
       // transport failure, a schema-declared error banner, AND any banner name
       // the surface never declared. The text preference is server-first —
       // the handler's own `message`, then the schema-declared "error" variant's
       // static message, then the action's transport error, then a generic
-      // fallback. The tone is the declared "error" variant's tone when it has
+      // fallback. When nobody knows whether the action completed, its error text
+      // goes before the static one: it says to reload before the next try. The tone is the declared "error" variant's tone when it has
       // one, but NEVER a success tone: a failure may not be dressed as one.
       const fail = (message?: string | null) => {
         const declared = bannerVariants["error"];
         const tone = declared && TONE_TO_TOAST[declared.tone] !== "success"
           ? TONE_TO_TOAST[declared.tone]
           : "error";
-        toast[tone](message ?? declared?.message ?? result.error ?? "Action failed.");
+        const own = result.outcomeUnknown ? result.error : declared?.message;
+        toast[tone](message ?? own ?? result.error ?? "Action failed.");
         setListEpoch((e) => e + 1);
       };
 
@@ -345,7 +362,7 @@ export function SchemaConfigConnectorForm({
       const serverMessage = messageFromResult(result.result);
       if (!result.ok) {
         fail(serverMessage);
-        return;
+        return false;
       }
       // An `ok` transport says only that the ACTION RAN — not that it
       // succeeded. A handler that returns `{ banner: "error", message }`
@@ -363,7 +380,7 @@ export function SchemaConfigConnectorForm({
       const v = name ? bannerVariants[name] : undefined;
       if (name && !v) {
         fail(serverMessage);
-        return;
+        return false;
       }
       if (v) {
         // A declared variant OWNS its tone. Its static message is the default;
@@ -380,6 +397,9 @@ export function SchemaConfigConnectorForm({
       // ...and the SERVER half with them, so the Sharing tab reflects a
       // connection this form just saved without a manual reload.
       router.refresh();
+      // The name "error" is a failure in every tone, and so is a message that
+      // the person reads as an error.
+      return name !== "error" && (!v || TONE_TO_TOAST[v.tone] !== "error");
     },
     [bannerVariants, router],
   );
@@ -389,7 +409,7 @@ export function SchemaConfigConnectorForm({
   //
   // Canonical connection actions (design §II items 7/8/15/16): any `named-action`
   // carrying a `role` ("connect"/"disconnect") is LIFTED out of the normal
-  // one-row-per-field flow and rendered together as ONE side-by-side
+  // one-row-per-field flow and rendered together as ONE right-aligned
   // `ConnectionActionsRow`, at the slot of the FIRST role action. Role-less named
   // actions (e.g. the openai "Save skills administration") render unchanged.
   const renderGroup = (fields: SchemaConfigField[]) => {
@@ -473,10 +493,10 @@ export function SchemaConfigConnectorForm({
   // deliberately NOT rendered here (they would duplicate the page header).
   return (
     // `data-connected` reflects the form's LIVE connection state — the same
-    // `connected` that gates Disconnect. It is the surface's observable
-    // "connect -> connected" outcome on a connector that declares NO
+    // `connected` that decides which buttons are drawn. It is the surface's
+    // observable "connect -> connected" outcome on a connector that declares NO
     // Disconnect (the multi-connection Setup tab: Connect only), where the
-    // gated Disconnect cannot witness the transition.
+    // buttons do not change.
     <FieldSet
       data-testid="schema-config-form"
       data-package={packageName}
@@ -813,10 +833,13 @@ function NamedActionRow({
 /**
  * The canonical connection-actions row (design/specs/app-connectors.html §II,
  * "One connection" — items 7/8/15/16). Renders the `role`-bearing named actions
- * SIDE BY SIDE, never stacked: Connect (indigo primary, plug leadingIcon) on the
- * left, Disconnect (destructive red, unplug leadingIcon) on the right. Disconnect
- * is disabled until the connector is connected, and its confirmation is a neutral
- * AlertDialog (never a bare prompt). The icons are the SAME PlugConnected /
+ * SIDE BY SIDE at the right end, never stacked, and only those that work now:
+ * Connect (indigo primary, plug leadingIcon) while nothing is connected; once
+ * connected, Disconnect (destructive red, unplug leadingIcon) and then Save
+ * (indigo primary, disk leadingIcon), which runs the connect action again. A
+ * connector that declares no disconnect action keeps its Connect: there it adds
+ * a connection. The confirmation of Disconnect is a neutral AlertDialog (never a
+ * bare prompt). The icons are the SAME PlugConnected /
  * Unplug the status badge + §I card grid use (cinatra#2356 — the joined plug
  * replaces `PlugZap` on the Connect action; Disconnect and its confirm keep
  * `Unplug`), so the whole surface speaks one status language (item 33).
@@ -832,111 +855,104 @@ function ConnectionActionsRow({
   installId: string;
   connected: boolean;
   setConnected: (v: boolean) => void;
-  onActionResult: (result: ActionResult) => void;
+  onActionResult: (result: ActionResult) => boolean;
 }) {
-  // Canonical order is Connect then Disconnect regardless of declared order.
+  // The order is the same regardless of the declared order.
   const connect = actions.find((a) => a.role === "connect");
   const disconnect = actions.find((a) => a.role === "disconnect");
+  // One action of the row runs at a time: the buttons follow the answers, so a
+  // late answer of one must not undo what the other has done meanwhile. The ref
+  // holds a second click that comes before the row is drawn again.
+  const running = useRef(false);
+  const [pending, setPending] = useState(false);
+  const run = async (field: NamedActionField, origin: HTMLElement | null) => {
+    if (running.current) return;
+    const inputs = collectFormInputs(origin);
+    running.current = true;
+    setPending(true);
+    const result = await invokeAction(installId, field.actionId, inputs);
+    running.current = false;
+    setPending(false);
+    if (onActionResult(result)) setConnected(field.role === "connect");
+  };
+  if (!connect && !(disconnect && connected)) return null;
   return (
-    <div data-testid="connection-actions" className="flex flex-wrap gap-2.5 pt-2">
+    <div data-testid="connection-actions" className="flex flex-wrap justify-end gap-2 pt-2">
+      {disconnect && connected ? (
+        <DisconnectButton
+          field={disconnect}
+          pending={pending}
+          run={run}
+        />
+      ) : null}
       {connect ? (
         <ConnectButton
           field={connect}
-          installId={installId}
-          onConnected={() => setConnected(true)}
-          onActionResult={onActionResult}
-        />
-      ) : null}
-      {disconnect ? (
-        <DisconnectButton
-          field={disconnect}
-          installId={installId}
-          connected={connected}
-          onDisconnected={() => setConnected(false)}
-          onActionResult={onActionResult}
+          saves={connected && disconnect !== undefined}
+          pending={pending}
+          run={run}
         />
       ) : null}
     </div>
   );
 }
 
-/** Connect (role:"connect") — indigo primary + the joined plug. Saves the form inputs. */
+type RowButtonProps = {
+  field: NamedActionField;
+  /** True while an action of the row runs, this one or the other. */
+  pending: boolean;
+  /** Runs the action with the inputs of the form that `origin` stands in. */
+  run: (field: NamedActionField, origin: HTMLElement | null) => Promise<void>;
+};
+
+/**
+ * Connect (role:"connect") — indigo primary + the joined plug. Saves the form
+ * inputs; on a connected connector it says so: Save, with the disk.
+ */
 function ConnectButton({
   field,
-  installId,
-  onConnected,
-  onActionResult,
-}: {
-  field: NamedActionField;
-  installId: string;
-  onConnected: () => void;
-  onActionResult: (result: ActionResult) => void;
-}) {
-  const [pending, setPending] = useState(false);
-  const run = useCallback(async (e: React.MouseEvent<HTMLButtonElement>) => {
-    // Scope the input scan to THIS button's own form (see collectFormInputs).
-    const origin = e.currentTarget;
-    setPending(true);
-    const r = await invokeAction(installId, field.actionId, collectFormInputs(origin));
-    setPending(false);
-    if (r.ok) onConnected();
-    onActionResult(r);
-  }, [installId, field.actionId, onConnected, onActionResult]);
+  saves,
+  pending,
+  run,
+}: RowButtonProps & { saves: boolean }) {
   return (
-    <Button type="button" data-testid="connector-connect" onClick={run} disabled={pending}>
-      <PlugConnected />
-      {field.label}
+    <Button type="button" data-testid="connector-connect" onClick={(e) => void run(field, e.currentTarget)} disabled={pending}>
+      {saves ? <SaveIcon data-icon="inline-start" /> : <PlugConnected data-icon="inline-start" />}
+      {saves ? "Save" : field.label}
     </Button>
   );
 }
 
 /**
- * Disconnect (role:"disconnect") — destructive red + unplug, disabled until
+ * Disconnect (role:"disconnect") — destructive red + unplug, drawn only while
  * connected. Its confirmation is a neutral AlertDialog (title "Disconnect
  * connector?", connector-neutral body); `field.confirm` is intentionally NOT
  * used (the dialog is the sole confirmation path, per the vocabulary precedence).
  */
-function DisconnectButton({
-  field,
-  installId,
-  connected,
-  onDisconnected,
-  onActionResult,
-}: {
-  field: NamedActionField;
-  installId: string;
-  connected: boolean;
-  onDisconnected: () => void;
-  onActionResult: (result: ActionResult) => void;
-}) {
+function DisconnectButton({ field, pending, run }: RowButtonProps) {
   const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState(false);
   // The confirm button lives in a PORTAL (outside the form), so it cannot
   // resolve its own form via closest(). Anchor the input scan to the TRIGGER,
   // which is inside this form. (See collectFormInputs.)
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const confirm = useCallback(async () => {
-    setPending(true);
-    const r = await invokeAction(installId, field.actionId, collectFormInputs(triggerRef.current));
-    setPending(false);
+  const confirm = async () => {
+    await run(field, triggerRef.current);
     setOpen(false);
-    if (r.ok) onDisconnected();
-    onActionResult(r);
-  }, [installId, field.actionId, onDisconnected, onActionResult]);
+  };
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
       {/* asChild trigger (not a bare Button) so Radix owns the trigger ref and
           restores focus to it on Cancel/close — a plain controlled Button leaves
-          focus on <body>. `disabled` gates opening until connected. */}
+          focus on <body>. */}
       <AlertDialogTrigger asChild>
         <Button
           ref={triggerRef}
           type="button"
           variant="destructive"
           data-testid="connector-disconnect"
-          disabled={!connected}
+          disabled={pending}
         >
-          <Unplug />
+          <Unplug data-icon="inline-start" />
           {field.label}
         </Button>
       </AlertDialogTrigger>

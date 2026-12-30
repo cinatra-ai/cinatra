@@ -553,78 +553,240 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
       { kind: "secret", key: "apiKey", label: "API key" },
       { kind: "named-action", label: "Connect", actionId: "saveConnection", role: "connect" },
       { kind: "named-action", label: "Disconnect", actionId: "clearConnection", role: "disconnect" },
+      {
+        kind: "banner",
+        label: "Outcome",
+        variants: [
+          { name: "saved", tone: "success", message: "Saved." },
+          { name: "cleared", tone: "warning", message: "Removed." },
+          { name: "error", tone: "destructive", message: "It failed." },
+        ],
+      },
     ],
   } as const;
 
-  it("renders the connect/disconnect roles as ONE side-by-side actions row", async () => {
-    const surface = surfaceOf(CONN_SURFACE);
-    await renderForm({ installId: "i1", packageName: "@x/y", surface, initialConnected: true });
-    // Exactly one connection-actions row, holding both buttons side by side.
-    const rows = container.querySelectorAll('[data-testid="connection-actions"]');
-    expect(rows.length).toBe(1);
-    expect(container.querySelector('[data-testid="connector-connect"]')?.textContent).toContain("Connect");
-    expect(container.querySelector('[data-testid="connector-disconnect"]')?.textContent).toContain("Disconnect");
-    // The role actions are NOT ALSO rendered as their own labelled field rows.
-    const connectButtons = [...container.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Connect");
-    expect(connectButtons.length).toBe(1);
-  });
+  const NOT_CONNECTED = [["Connect", "lucide-plug-connected"]];
+  const CONNECTED = [["Disconnect", "lucide-unplug"], ["Save", "lucide-save"]];
 
-  it("Disconnect is disabled until connected; Connect is always available", async () => {
-    const surface = surfaceOf(CONN_SURFACE);
-    await renderForm({ installId: "i1", packageName: "@x/y", surface, initialConnected: false });
-    const connect = container.querySelector<HTMLButtonElement>('[data-testid="connector-connect"]');
-    const disconnect = container.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]');
-    expect(connect?.disabled).toBe(false);
-    expect(disconnect?.disabled).toBe(true);
-  });
+  const rowOfButtons = () => container.querySelector<HTMLElement>('[data-testid="connection-actions"]')!;
+  /** The name and the icon of each button of the row, in the order drawn. */
+  const drawn = () =>
+    [...rowOfButtons().querySelectorAll("button")].map((button) => [
+      button.textContent?.trim(),
+      [...button.querySelector("svg")!.classList].find((name) => /^lucide-(plug-connected|unplug|save)$/.test(name)),
+    ]);
+  const press = (testId: string) =>
+    act(async () => {
+      document.body.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
 
-  it("a successful Connect flips the state so Disconnect becomes enabled", async () => {
-    const seenUrls: string[] = [];
-    const fetchMock = vi.fn(async (url: string) => {
-      seenUrls.push(String(url));
-      return new Response(JSON.stringify({ result: { banner: "saved" } }), { status: 200 });
+  /** The host answers every action like this; returns the called addresses, and adds what was sent to `sent`. */
+  function answerWith(body: object | string, status = 200, sent: unknown[] = []) {
+    const urls: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      urls.push(String(url));
+      sent.push(JSON.parse(String(init?.body)));
+      return new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
     });
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
-    const surface = surfaceOf(CONN_SURFACE);
-    await renderForm({ installId: "i9", packageName: "@x/y", surface, initialConnected: false });
-    const connect = container.querySelector<HTMLButtonElement>('[data-testid="connector-connect"]');
-    await act(async () => {
-      connect!.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    // saveConnection was POSTed to the host action endpoint…
-    expect(seenUrls.some((u) => u.includes("/api/extensions/i9/actions/saveConnection"))).toBe(true);
-    // …and Disconnect is now enabled.
-    expect(container.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]')?.disabled).toBe(false);
+    return urls;
+  }
+  const mount = (initialConnected: boolean, surface: object = CONN_SURFACE) =>
+    renderForm({ installId: "i9", packageName: "@x/y", surface: surfaceOf(surface), initialConnected });
+
+  // Catches: a button that does not work now, another order, a wrong or missing icon, the left end.
+  it.each([
+    [false, NOT_CONNECTED],
+    [true, CONNECTED],
+  ])("draws only the buttons that work, at the right end (connected: %s)", async (connected, buttons) => {
+    await mount(connected);
+    expect(container.querySelectorAll('[data-testid="connection-actions"]')).toHaveLength(1);
+    expect(drawn()).toEqual(buttons);
+    // As drawn: 8px between the buttons, and the narrower space beside an icon that stands first.
+    expect([...rowOfButtons().classList].sort()).toEqual(["flex", "flex-wrap", "gap-2", "justify-end", "pt-2"]);
+    const icons = [...rowOfButtons().querySelectorAll("button svg")];
+    expect(icons.map((icon) => icon.getAttribute("data-icon"))).toEqual(buttons.map(() => "inline-start"));
+    // No other action stands on the page: every button beside the tabs is one of the row.
+    const names = [...container.querySelectorAll('button:not([role="tab"])')].map((button) => button.textContent?.trim());
+    expect(names).toEqual(buttons.map(([name]) => name));
   });
 
-  it("Disconnect opens the neutral AlertDialog; confirming POSTs clearConnection + flips state", async () => {
-    const seenUrls: string[] = [];
-    const fetchMock = vi.fn(async (url: string) => {
-      seenUrls.push(String(url));
-      return new Response(JSON.stringify({ result: { banner: "cleared" } }), { status: 200 });
-    });
-    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
-    const surface = surfaceOf(CONN_SURFACE);
-    await renderForm({ installId: "i9", packageName: "@x/y", surface, initialConnected: true });
-    const disconnect = container.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]');
-    await act(async () => {
-      disconnect!.click();
-      await Promise.resolve();
-    });
-    // The dialog (portaled to body) shows the connector-NEUTRAL title.
+  // Catches: a state that stays, a Save that runs another action than Connect, or one that sends the earlier values.
+  it("after a connect it draws Disconnect and Save, and Save sends the changed values", async () => {
+    const sent: unknown[] = [];
+    const urls = answerWith({ result: { banner: "saved" } }, 200, sent);
+    await mount(false);
+    const key = container.querySelector<HTMLInputElement>('input[name="apiKey"]')!;
+    key.value = "first";
+    await press("connector-connect");
+    expect(drawn()).toEqual(CONNECTED);
+    key.value = "second";
+    await press("connector-connect");
+    expect(drawn()).toEqual(CONNECTED);
+    expect(urls.filter((url) => url.includes("/api/extensions/i9/actions/saveConnection"))).toHaveLength(2);
+    expect(sent).toEqual([expect.objectContaining({ apiKey: "first" }), expect.objectContaining({ apiKey: "second" })]);
+  });
+
+  const FAILURES: Array<[string, object | string, number]> = [
+    ["names an error", { result: { banner: "error", message: "The key is wrong." } }, 200],
+    ["names an outcome the connector does not declare", { result: { banner: "other" } }, 200],
+    ["is refused", { error: "No." }, 500],
+    ["is the sign-in page of a lost session", "<!DOCTYPE html><title>Sign in</title>", 200],
+    ["is empty", "", 200],
+  ];
+
+  // Catches: reading "the action ran" as "the action succeeded".
+  it.each(FAILURES)("a connect whose answer %s leaves the buttons", async (_what, body, status) => {
+    const urls = answerWith(body, status);
+    await mount(false);
+    await press("connector-connect");
+    expect(urls).toHaveLength(1);
+    expect(drawn()).toEqual(NOT_CONNECTED);
+  });
+
+  it.each(FAILURES)("a disconnect whose answer %s leaves the buttons", async (_what, body, status) => {
+    const urls = answerWith(body, status);
+    await mount(true);
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
+    expect(urls).toHaveLength(1);
+    expect(drawn()).toEqual(CONNECTED);
+  });
+
+  // Catches: reading the look of the message as the outcome.
+  it.each(["warning", "info"])("an answer that names an error leaves the buttons, also when its message has the tone %s", async (tone) => {
+    const banner = { ...CONN_SURFACE.fields[3], variants: [{ name: "error", tone, message: "It failed." }] };
+    const surface = { fields: [...CONN_SURFACE.fields.slice(0, 3), banner] };
+    answerWith({ result: { banner: "error", message: "The key is wrong." } });
+    await mount(false, surface);
+    await press("connector-connect");
+    expect(drawn()).toEqual(NOT_CONNECTED);
+    await act(() => root.unmount());
+    root = createRoot(container);
+    await mount(true, surface);
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
+    expect(drawn()).toEqual(CONNECTED);
+  });
+
+  // Catches: a disconnect without a question.
+  it("Disconnect asks first; then only Connect stands there", async () => {
+    const urls = answerWith({ result: { banner: "cleared" } });
+    await mount(true);
+    await press("connector-disconnect");
     expect(document.body.textContent).toContain("Disconnect connector?");
-    const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect-confirm"]');
-    expect(confirmBtn).toBeTruthy();
+    expect(urls).toEqual([]);
+    await press("connector-disconnect-confirm");
+    expect(urls.some((url) => url.includes("/api/extensions/i9/actions/clearConnection"))).toBe(true);
+    expect(drawn()).toEqual(NOT_CONNECTED);
+  });
+
+  /** The host answers only when told: `answers[i]` answers the i-th action. */
+  function heldAnswers() {
+    const urls: string[] = [];
+    const answers: Array<(body: object, status?: number) => Promise<void>> = [];
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      urls.push(String(url).split("/").at(-1)!);
+      return new Promise<Response>((resolve) => {
+        answers.push((body, status = 200) =>
+          act(async () => {
+            resolve(new Response(JSON.stringify(body), { status }));
+            await new Promise((done) => setTimeout(done, 0));
+          }));
+      });
+    }));
+    return { urls, answers };
+  }
+  const off = () => [...rowOfButtons().querySelectorAll("button")].map((button) => button.disabled);
+  const question = () => document.body.querySelector('[role="alertdialog"]');
+
+  // Catches: a disconnect that starts while Save runs, so that the late answer of Save brings its buttons back.
+  it.each([
+    ["succeeds", { result: { banner: "saved" } }, 200],
+    ["fails", { error: "No." }, 500],
+  ])("while Save runs, neither button starts anything; both can be pressed once it %s", async (_how, body, status) => {
+    const { urls, answers } = heldAnswers();
+    await mount(true);
+    await press("connector-connect");
+    expect(off()).toEqual([true, true]);
+    await press("connector-disconnect");
+    expect(question()).toBeNull();
+    await press("connector-connect");
+    expect(urls).toEqual(["saveConnection"]);
+    await answers[0](body, status);
+    expect(drawn()).toEqual(CONNECTED);
+    expect(off()).toEqual([false, false]);
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
+    await answers[1]({ result: { banner: "cleared" } });
+    expect(urls).toEqual(["saveConnection", "clearConnection"]);
+    expect(drawn()).toEqual(NOT_CONNECTED);
+    expect(off()).toEqual([false]);
+  });
+
+  // Catches: a Save that starts while the disconnect runs, after Escape has closed the question.
+  it.each([
+    ["succeeds", { result: { banner: "cleared" } }, 200, NOT_CONNECTED],
+    ["fails", { error: "No." }, 500, CONNECTED],
+  ])("while a disconnect runs, neither button starts anything; the row can be used once it %s", async (_how, body, status, after) => {
+    const { urls, answers } = heldAnswers();
+    await mount(true);
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
     await act(async () => {
-      confirmBtn!.click();
-      await Promise.resolve();
-      await Promise.resolve();
+      question()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
-    expect(seenUrls.some((u) => u.includes("/api/extensions/i9/actions/clearConnection"))).toBe(true);
-    // State flipped back → Disconnect disabled again.
-    expect(container.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]')?.disabled).toBe(true);
+    expect(question()).toBeNull();
+    expect(off()).toEqual([true, true]);
+    await press("connector-connect");
+    await press("connector-disconnect");
+    expect(question()).toBeNull();
+    expect(urls).toEqual(["clearConnection"]);
+    await answers[0](body, status);
+    expect(drawn()).toEqual(after);
+    expect(off()).toEqual(after.map(() => false));
+  });
+
+  // Catches: two actions of two clicks that come before the row is drawn again.
+  it("starts one action for two clicks at once", async () => {
+    const { urls } = heldAnswers();
+    await mount(false);
+    const connect = rowOfButtons().querySelector("button")!;
+    await act(async () => {
+      connect.click();
+      connect.click();
+    });
+    expect(urls).toEqual(["saveConnection"]);
+    expect(off()).toEqual([true]);
+  });
+
+  // Catches: buttons that change beside a message that the person reads as an error.
+  it("an answer whose message is marked as an error leaves the buttons, whatever its name", async () => {
+    const banner = { ...CONN_SURFACE.fields[3], variants: [{ name: "refused", tone: "destructive", message: "Refused." }] };
+    answerWith({ result: { banner: "refused" } });
+    await mount(true, { fields: [...CONN_SURFACE.fields.slice(0, 3), banner] });
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
+    expect(drawn()).toEqual(CONNECTED);
+  });
+
+  // Catches: an empty row where no button works.
+  it("a connector with a disconnect action alone draws no row until it is connected", async () => {
+    const surface = { fields: [CONN_SURFACE.fields[0], CONN_SURFACE.fields[2]] };
+    await mount(false, surface);
+    expect(rowOfButtons()).toBeNull();
+    await act(() => root.unmount());
+    root = createRoot(container);
+    await mount(true, surface);
+    expect(drawn()).toEqual([CONNECTED[0]]);
+  });
+
+  // Catches: "Save" where the button adds one more connection.
+  // red-first-pin: a connector without a disconnect action keeps its Connect
+  it("a connector without a disconnect action keeps its Connect", async () => {
+    await mount(true, { fields: [CONN_SURFACE.fields[0], CONN_SURFACE.fields[1]] });
+    expect(drawn()).toEqual(NOT_CONNECTED);
   });
 
   it("a role-less named-action still renders as its own plain button (back-compat)", async () => {
