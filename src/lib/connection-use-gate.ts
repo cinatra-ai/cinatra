@@ -837,6 +837,69 @@ export async function rowsNotLeftBehind(rows: readonly NangoConnectionIdentity[]
   return rows.filter((row) => !isLeftRegistration(records, row.connectorKey, row.connectionId));
 }
 
+/**
+ * The ONE connection of a connector's OWN package that a start would use for this
+ * person: their own first, else the only one that is shared with them. The start
+ * check and the state on the pages both take it from here. It asks no provider.
+ */
+export async function selectConnectionForStart(packageId: string, actor: ActorContext): Promise<
+  | { state: "none" }
+  | { state: "ambiguous"; candidateCount: number }
+  | {
+      state: "selected";
+      selected: NangoConnectionIdentity | undefined;
+      authorized: NangoConnectionIdentity[];
+      /** The saved records; read only when a connection needs one. */
+      records: Awaited<ReturnType<typeof readStoredConnectionRecords>>;
+    }
+> {
+  const subjectUserId = connectionSubjectUserId(actor);
+  const { listNangoConnectionsForScopeFilter } = await import("@cinatra-ai/extensions/connection-identity-store");
+  const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
+  // Only the package's OWN rows: a connection saved for another package never
+  // counts, also when both declare its key (the decision below then refuses it).
+  const candidates = await rowsNotLeftBehind([...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()]);
+  const authorized: NangoConnectionIdentity[] = [];
+  for (const row of candidates) {
+    // Row grants, org and only:user ceilings remain load-bearing for admins.
+    const decision = await decideConnectionUse({identity:row,actor,subjectUserId});
+    if (decision.allowed) authorized.push(row);
+  }
+  if (!authorized.length) return { state: "none" };
+  const authorizedOwn = authorized.filter(row => subjectUserId && row.ownerUserId === subjectUserId);
+  const authorizedShared = authorized.filter(row => row.ownerUserId !== subjectUserId && row.organizationId != null && row.organizationId === actor.organizationId);
+  // Match canonical resolution BEFORE provider presence can prune an
+  // ambiguous grant set into an apparent single usable connection.
+  if (!authorizedOwn.length && authorizedShared.length > 1) return { state: "ambiguous", candidateCount: authorizedShared.length };
+  let ownPrimary = authorizedOwn[0];
+  const records = authorized.some(row => row.connectorKey !== "externalMcp") ? await readStoredConnectionRecords() : undefined;
+  if (ownPrimary && authorizedOwn.length > 1) {
+    const primaryOrder = records?.[ownPrimary.connectorKey];
+    if (Array.isArray(primaryOrder)) {
+      const first = (primaryOrder as SavedNangoConnection[]).find(record => authorizedOwn.some(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === record.connectionId));
+      if (first) ownPrimary = authorizedOwn.find(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === first.connectionId) ?? ownPrimary;
+    }
+  }
+  return { state: "selected", selected: ownPrimary ?? authorizedShared[0], authorized, records };
+}
+
+/** Where the provider keeps these connections, from their saved records. One without a record is left out. */
+export async function savedAddressesOf(
+  identities: readonly NangoConnectionIdentity[],
+  records: Awaited<ReturnType<typeof readStoredConnectionRecords>>,
+): Promise<{ identity: NangoConnectionIdentity; providerConfigKey: string; connectionId: string }[]> {
+  const { getNangoSystem } = await import("@/lib/nango-system");
+  const surface = getNangoSystem();
+  if (!surface) throw new ConnectionAvailabilityUnknownError();
+  return identities.flatMap(identity => {
+    const entries = records?.[identity.connectorKey];
+    if (entries !== undefined && !Array.isArray(entries)) throw new ConnectionAvailabilityUnknownError();
+    const record = (entries as SavedNangoConnection[] | undefined)?.find(r => r.connectionId === identity.connectionId);
+    const providerConfigKey = record?.providerConfigKey || surface.providerConfigKeys[identity.connectorKey];
+    return record && providerConfigKey ? [{identity,providerConfigKey,connectionId:identity.connectionId}] : [];
+  });
+}
+
 /** Required start predicate, separate from token fetching. Caller has already
  * authorized the connector PACKAGE. Discovery uses trusted human/runAs and the
  * existing grant/ceiling predicate, before any provider metadata query. */
@@ -894,27 +957,13 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       return state === "present" ? true : await missing();
     }
     const packageId = descriptor?.packageId ?? input.packageId;
-    const { listNangoConnectionsForScopeFilter } = await import("@cinatra-ai/extensions/connection-identity-store");
-    const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
-    // Only the package's OWN rows: a connection saved for another package never
-    // counts, also when both declare its key (the decision below then refuses it).
-    const candidates = await rowsNotLeftBehind([...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()]);
-    const authorized: NangoConnectionIdentity[] = [];
-    for (const row of candidates) {
-      // Row grants, org and only:user ceilings remain load-bearing for admins.
-      const decision = await decideConnectionUse({identity:row,actor,subjectUserId});
-      if (decision.allowed) authorized.push(row);
-    }
-    if (!authorized.length) return await missing();
-    const authorizedOwn = authorized.filter(row => subjectUserId && row.ownerUserId === subjectUserId);
-    const authorizedShared = authorized.filter(row => row.ownerUserId !== subjectUserId && row.organizationId != null && row.organizationId === actor.organizationId);
-    // Match canonical resolution BEFORE provider presence can prune an
-    // ambiguous grant set into an apparent single usable connection.
-    if (!authorizedOwn.length && authorizedShared.length > 1) {
-      await auditSentinelDeny({connectorKey:packageId,actor,subjectUserId,reason:"ambiguous_shared_candidates",candidateCount:authorizedShared.length});
+    const selection = await selectConnectionForStart(packageId, actor);
+    if (selection.state === "none") return await missing();
+    if (selection.state === "ambiguous") {
+      await auditSentinelDeny({connectorKey:packageId,actor,subjectUserId,reason:"ambiguous_shared_candidates",candidateCount:selection.candidateCount});
       throw new AmbiguousSharedConnectionError({statusCode:403,reason:"forbidden",message:"More than one shared connection is available. Ask its owners to narrow the grants."});
     }
-    let ownPrimary = authorizedOwn[0];
+    const { selected, authorized, records } = selection;
     const existing: NangoConnectionIdentity[] = [];
     const external = authorized.filter(row => row.connectorKey === "externalMcp");
     if (external.length) {
@@ -930,31 +979,14 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
     }
     const accountRows = authorized.filter(row => row.connectorKey !== "externalMcp");
     if (accountRows.length) {
-      const { getNangoSystem,listNangoConnectionAddressesForPreflight } = await import("@/lib/nango-system");
-      const records = await readStoredConnectionRecords();
-      if (ownPrimary && authorizedOwn.length > 1) {
-        const primaryOrder = records?.[ownPrimary.connectorKey];
-        if (Array.isArray(primaryOrder)) {
-          const first = (primaryOrder as SavedNangoConnection[]).find(record => authorizedOwn.some(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === record.connectionId));
-          if (first) ownPrimary = authorizedOwn.find(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === first.connectionId) ?? ownPrimary;
-        }
-      }
-      const surface = getNangoSystem();
-      if (!surface) throw new ConnectionAvailabilityUnknownError();
-      const addresses = accountRows.flatMap(identity => {
-        const entries = records?.[identity.connectorKey];
-        if (entries !== undefined && !Array.isArray(entries)) throw new ConnectionAvailabilityUnknownError();
-        const record = (entries as SavedNangoConnection[] | undefined)?.find(r => r.connectionId === identity.connectionId);
-        const providerConfigKey = record?.providerConfigKey || surface.providerConfigKeys[identity.connectorKey];
-        return record && providerConfigKey ? [{identity,providerConfigKey,connectionId:identity.connectionId}] : [];
-      });
+      const addresses = await savedAddressesOf(accountRows, records);
       if (addresses.length) {
+        const { listNangoConnectionAddressesForPreflight } = await import("@/lib/nango-system");
         const presence = await listNangoConnectionAddressesForPreflight({providerConfigKeys:[...new Set(addresses.map(r=>r.providerConfigKey))],connectionIds:[...new Set(addresses.map(r=>r.connectionId))]});
         if (presence.state === "unknown") throw new ConnectionAvailabilityUnknownError();
         for (const address of addresses) if (presence.addresses.some(r=>r.providerConfigKey===address.providerConfigKey && r.connectionId===address.connectionId)) existing.push(address.identity);
       }
     }
-    const selected = ownPrimary ?? authorizedShared[0];
     if (selected && !existing.some(row => row.id === selected.id)) return await missing();
     if (!selected) return await missing();
     await enforceConnectionUse({identity:selected,actor,subjectUserId,source:"required-run-start"});

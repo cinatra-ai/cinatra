@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CONNECTOR_DESCRIPTORS,
+  listConnectorDescriptors,
   packageIdForSlug,
 } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import {
@@ -13,6 +14,7 @@ import {
   hasConnectorSetupPage,
   listConnectorSetupPageSlugs,
 } from "@/lib/connector-setup-pages";
+import { GENERATED_CONNECTOR_SETUP_PAGES } from "@/lib/generated/connector-setup-pages";
 import { slugRequiresSetupPageLoader } from "@/lib/connectors-registry.server";
 
 describe("connector setup-page loader map parity", () => {
@@ -31,12 +33,23 @@ describe("connector setup-page loader map parity", () => {
     }
   });
 
-  it("the loader map has no entries that are not in the catalog", () => {
-    const catalogSlugs = new Set(CONNECTOR_DESCRIPTORS.map((d) => d.slug));
-    for (const loaderSlug of listConnectorSetupPageSlugs()) {
-      expect(catalogSlugs.has(loaderSlug), `orphan loader ${loaderSlug}`).toBe(
-        true,
-      );
+  it("the loader map has no entries that are not in the catalog, a connector without a hand entry included", () => {
+    // red-first-expect: orphan loader example-connector
+    const key = Symbol.for("cinatra.built-in-connector-descriptors");
+    const host = globalThis as Record<symbol, unknown>;
+    const published = host[key] as unknown[] | undefined;
+    host[key] = [...(published ?? []), { packageId: "@example/example-connector", slug: "example-connector", mcpPrimitivePrefixes: [] }];
+    GENERATED_CONNECTOR_SETUP_PAGES["example-connector"] = Object.values(GENERATED_CONNECTOR_SETUP_PAGES)[0];
+    try {
+      const catalogSlugs = new Set(listConnectorDescriptors().map((d) => d.slug));
+      expect(listConnectorSetupPageSlugs()).toContain("example-connector");
+      for (const loaderSlug of listConnectorSetupPageSlugs()) {
+        expect(catalogSlugs.has(loaderSlug), `orphan loader ${loaderSlug}`).toBe(true);
+      }
+    } finally {
+      delete GENERATED_CONNECTOR_SETUP_PAGES["example-connector"];
+      if (published === undefined) delete host[key];
+      else host[key] = published;
     }
   });
 

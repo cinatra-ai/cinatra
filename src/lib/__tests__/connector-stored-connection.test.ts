@@ -1,0 +1,313 @@
+// A connector that core has never heard of: the build answers for it, and core has
+// no readiness probe for it (cinatra#5317). Real catalog, real reading, real start
+// check, real decision about each connection; only the stored rows are made up.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type Row = { id: string; connectorPackageId: string; connectorKey: string; connectionId: string; ownerUserId: string; organizationId: string | null; deletedAt: null };
+const world = vi.hoisted(() => ({
+  /** The live install records of connectors. */
+  installs: [] as { packageName: string; connectorConnectionDeclaration?: unknown }[],
+  installDown: false,
+  /** The saved connections, by key. */
+  records: undefined as Record<string, unknown> | undefined,
+  recordsDown: false,
+  /** Whom a saved connection is registered for. */
+  identities: [] as Row[],
+  identitiesDown: false,
+  /** Who else may use a connection, by its id. */
+  shared: {} as Record<string, string[]>,
+  actor: null as { principalId: string } | null,
+}));
+vi.mock("@/lib/extension-host-actor", () => ({ resolveExtensionActorContext: async () => world.actor }));
+vi.mock("@/lib/database-metadata", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readConnectorConfigurationForPreflight: async () => {
+    if (world.recordsDown) throw new Error("store down");
+    return { connections: world.records };
+  },
+}));
+vi.mock("@cinatra-ai/extensions/connection-identity-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  // As the query: the organization's rows and the person's own.
+  listNangoConnectionsForScopeFilter: async (organizationId: string | null, userId: string) => {
+    if (world.identitiesDown) throw new Error("store down");
+    return world.identities.filter((row) => row.ownerUserId === userId || (organizationId !== null && row.organizationId === organizationId));
+  },
+  readNangoConnectionByNaturalKey: async (key: string, id: string) =>
+    world.identities.find((row) => row.connectorKey === key && row.connectionId === id) ?? null,
+}));
+vi.mock("@cinatra-ai/extensions/permissions-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readExtensionAccessPolicy: async (_kind: string, id: string) => {
+    const to = world.shared[id];
+    return to ? { runListVisibility: to, runDataVisibility: to, runExecuteVisibility: to, allowRunSharing: false } : null;
+  },
+  readExtensionCoOwners: async () => [],
+  readExtensionInstalledBy: async () => null,
+}));
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
+  const read = () => {
+    if (world.installDown) throw new Error("store down");
+    return world.installs;
+  };
+  return {
+    ...(await importOriginal<object>()),
+    listInstalledExtensions: async () => read(),
+    readInstalledExtensionsByPackageName: async (name: string) => read().filter((row) => row.packageName === name),
+  };
+});
+vi.mock("@/lib/nango-system", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getNangoSystem: () => ({ providerConfigKeys: {} }),
+  listNangoConnectionAddressesForPreflight: async ({ connectionIds }: { connectionIds: string[] }) => ({
+    state: "present", addresses: connectionIds.map((connectionId) => ({ providerConfigKey: "p", connectionId })),
+  }),
+}));
+vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: async () => undefined, logDeniedAuditEventStrictWithCooldown: async () => ({ id: "audit" }) }));
+vi.mock("@/lib/connector-access-resolver", () => ({
+  resolveConnectorCanonicalAccessSync: () => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: { formatVersion: 1, mode: "default", scope: "workspace", source: "declared" } } }),
+}));
+
+import { ConnectorNotConfiguredError, runConnectorPreflight } from "@/lib/agent-run-enqueue";
+import { AmbiguousSharedConnectionError, ConnectionAvailabilityUnknownError } from "@/lib/connection-use-gate";
+import { evaluateAgentRunReadiness } from "@/lib/agent-run-readiness";
+import { resolveConfigurationNeedsForAgents } from "@/lib/configuration-needs.server";
+import { buildConnectorInventory, DEFAULT_CONNECTOR_INVENTORY_DEPS } from "@/lib/connector-inventory.server";
+import { resolveConnectorBadgeState } from "@/lib/connectors-registry.server";
+import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS as built } from "@/lib/generated/extensions.server";
+import { __resetInstalledConnectorViewForTests } from "@/lib/static-bundle-lifecycle";
+
+const PKG = "@one/mail";
+const TWO = "@two/mail-too";
+const host = globalThis as Record<symbol, unknown>;
+const key = Symbol.for("cinatra.built-in-connector-descriptors");
+const published = host[key] as unknown[] | undefined;
+const descriptor = (packageId: string) => ({ packageId, slug: packageId.split("/")[1], displayName: "Mail", setupSubroute: "setup", mcpPrimitivePrefixes: [] });
+
+/** A live install record of a connector. */
+const install = (packageName: string, declaration: unknown, more: object = {}) => ({
+  id: packageName, packageName, kind: "connector", status: "active", version: "1.0.0", organizationId: null, ownerId: null, ownerLevel: "platform", isDefault: true, dependencies: [],
+  connectorConnectionDeclaration: declaration, accessDeclaration: { formatVersion: 1, mode: "default", scope: "workspace", source: "declared" }, ...more,
+});
+const person = (principalId: string, organizationId = "o", more: object = {}) =>
+  ({ principalType: "HumanUser", principalId, organizationId, orgRole: "member", platformRole: "member", authSource: "ui", policyVersion: "1", ...more }) as never;
+/** Save a connection as the connect flow does: a record, and whom it is registered for. */
+function save(connectionId: string, owner: string, { scope = "user", organizationId = "o", connectorKey = "mail", packageId = PKG, registered = true, sharedWith = ["owner"] } = {}) {
+  const records = (world.records ??= {}) as Record<string, unknown[]>;
+  (records[connectorKey] ??= []).push({ connectionId, scope, ...(scope === "user" ? { userId: owner } : {}), providerConfigKey: "p" });
+  if (registered) world.identities.push({ id: `row-${connectionId}`, connectorPackageId: packageId, connectorKey, connectionId, ownerUserId: owner, organizationId, deletedAt: null });
+  world.shared[`row-${connectionId}`] = sharedWith;
+}
+
+beforeEach(() => {
+  __resetInstalledConnectorViewForTests();
+  Object.assign(world, {
+    installs: [install(PKG, { connectionKeys: ["mail"] })], installDown: false, records: undefined, recordsDown: false,
+    identities: [], identitiesDown: false, shared: {}, actor: person("ada"),
+  });
+  host[key] = [...(published ?? []), descriptor(PKG), descriptor(TWO)];
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => {
+  host[key] = published;
+  delete built[PKG];
+  vi.restoreAllMocks();
+});
+
+const dependency = { kind: "connector" as const, edgeType: "runtime" as const, requirement: "required" as const, versionConstraint: { kind: "semver-range" as const, range: "*" } };
+
+/** Why a start is refused; an error that no case expects shows as itself. */
+function refusalOf(error: unknown): unknown {
+  if (error instanceof AmbiguousSharedConnectionError) return "several are shared";
+  if (error instanceof ConnectionAvailabilityUnknownError) return "not confirmed";
+  if (error instanceof ConnectorNotConfiguredError && error.reason === "no_usable_connection") return "refused";
+  return error;
+}
+
+/** What the page shows, what the agent asks for, whether its start goes on, and whether the chat offers the tools. */
+async function met(userId: string | null = "ada", packageName = PKG) {
+  const actor = world.actor;
+  const state = await resolveConnectorBadgeState(packageName, { userId });
+  const byAgent = await resolveConfigurationNeedsForAgents([{ kind: "agent", packageName: "@one/agent", dependencies: [{ packageName, ...dependency }] }], { userId });
+  const summary = byAgent["@one/agent"] ?? { needs: [], hasConnectors: true, allConfigured: true };
+  // Whatever the first check says here, the second one decides on its own.
+  const start = await runConnectorPreflight({ [packageName]: "*" }, actor as never, "use").then(() => "goes on", refusalOf);
+  // The page and the start choose the same connection, in every case below.
+  expect(state.connected).toBe(start === "goes on");
+  const chat = await buildConnectorInventory({
+    ...DEFAULT_CONNECTOR_INVENTORY_DEPS,
+    resolveActor: async () => ({ actor: actor as never, subjectUserId: userId, organizationId: (actor as { organizationId?: string } | null)?.organizationId ?? null }),
+    listCatalog: async () => [{ packageId: packageName, connectorKey: "mail", displayName: "Mail" }],
+  }).then(({ connectors }) => connectors.some((row) => row.hasAuthorizedConnection), () => "not decided");
+  const refusal = evaluateAgentRunReadiness({ agentIdentifier: "@one/agent", summary });
+  return { connected: state.connected, asksFor: summary.needs.map((need) => need.packageName), refusedAtOnce: refusal !== null, start, chat };
+}
+const CONNECTED = { connected: true, asksFor: [], refusedAtOnce: false, start: "goes on", chat: true };
+const MISSING = { connected: false, asksFor: [PKG], refusedAtOnce: true, start: "refused", chat: false };
+const UNDECIDED = { connected: false, asksFor: [], refusedAtOnce: false, start: "refused", chat: false };
+
+describe("page, agent card, start and chat give one answer", () => {
+  it("a connection of the person's own", async () => {
+    save("a", "ada");
+    save("c", "ben");
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it("one that another person shares with them", async () => {
+    save("b", "ben", { scope: "app", sharedWith: ["workspace"] });
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it("nothing saved: the setup is asked for", async () => {
+    expect(await met()).toEqual(MISSING);
+    world.records = { mail: [] };
+    expect(await met()).toEqual(MISSING);
+  });
+
+  it("one whose sharing was narrowed to its owner", async () => {
+    save("b", "ben", { scope: "app" });
+    expect(await met()).toEqual(MISSING);
+    world.actor = person("ben");
+    expect(await met("ben")).toEqual(CONNECTED);
+  });
+
+  it("one of another organization, whatever its sharing says", async () => {
+    save("b", "ben", { scope: "app", organizationId: "other", sharedWith: ["workspace"] });
+    expect(await met()).toEqual(MISSING);
+    world.actor = person("ada", "other");
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it("one that is registered for nobody: not known", async () => {
+    save("b", "ben", { scope: "app", registered: false });
+    expect(await met()).toEqual(UNDECIDED);
+  });
+
+  it("the unregistered one of another person says nothing about this one", async () => {
+    save("b", "ben", { registered: false });
+    expect(await met()).toEqual(MISSING);
+  });
+
+  it("a key that two packages declare: not known, for the package that saved one and for the other", async () => {
+    world.installs.push(install(TWO, { connectionKeys: ["mail"] }));
+    const both = async () => [await met("ada", PKG), await met("ada", TWO)];
+    const neither = [UNDECIDED, UNDECIDED];
+    expect(await both()).toEqual(neither);
+    save("a", "ada");
+    expect(await both()).toEqual(neither);
+    world.identities[0]!.connectorPackageId = TWO;
+    expect(await both()).toEqual(neither);
+  });
+
+  it("a second key that another package declares too: not known", async () => {
+    world.installs = [install(PKG, { connectionKeys: ["mail", "letters"] }), install("@two/letters", { connectionKeys: ["letters"] })];
+    expect(await met()).toEqual(UNDECIDED);
+  });
+
+  it("their own beside several shared ones", async () => {
+    save("b", "ben", { scope: "app", sharedWith: ["workspace"] });
+    save("d", "dan", { scope: "app", sharedWith: ["workspace"] });
+    save("a", "ada");
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it("their own that was taken away, beside one that is shared: the shared one counts", async () => {
+    save("a", "ada");
+    world.records = {};
+    save("b", "ben", { scope: "app", sharedWith: ["workspace"] });
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it("their own whose record cannot be found under its key, beside one that is shared: their own decides", async () => {
+    world.installs = [install(PKG, { connectionKeys: ["mail", "letters"] })];
+    save("a", "ada", { connectorKey: "letters" });
+    world.records = {};
+    save("b", "ben", { scope: "app", sharedWith: ["workspace"] });
+    expect(await met()).toEqual({ ...MISSING, chat: true });
+  });
+
+  it("one that another package saved under the key it no longer declares is not this package's", async () => {
+    save("a", "ada", { packageId: TWO });
+    expect(await met()).toEqual(MISSING);
+  });
+
+  it("the usable one of another connector is not this connector's", async () => {
+    world.installs.push(install("@two/letters", { connectionKeys: ["letters"] }));
+    save("a", "ada", { connectorKey: "letters", packageId: "@two/letters" });
+    expect(await met()).toEqual(MISSING);
+  });
+
+  it("one that was taken away and is still registered", async () => {
+    save("a", "ada");
+    world.records = { mail: [] };
+    expect(await met()).toEqual({ ...MISSING, chat: true });
+  });
+
+  it("several that are shared with the person: not known, and the start says why", async () => {
+    save("b", "ben", { scope: "app", sharedWith: ["workspace"] });
+    save("d", "dan", { scope: "app", sharedWith: ["workspace"] });
+    expect(await met()).toEqual({ ...UNDECIDED, start: "several are shared", chat: true });
+  });
+
+  it("two of their own under two keys: the one that a start takes decides", async () => {
+    world.installs = [install(PKG, { connectionKeys: ["mail", "letters"] })];
+    save("old", "ada", { connectorKey: "letters" });
+    save("new", "ada");
+    expect(await met()).toEqual(CONNECTED);
+    delete world.records!.letters;
+    expect(await met()).toEqual({ ...MISSING, chat: true });
+    world.identities.reverse();
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it("one whose record does not say where the provider keeps it", async () => {
+    save("a", "ada");
+    world.records = { mail: [{ connectionId: "a", scope: "user", userId: "ada" }] };
+    expect(await met()).toEqual({ ...MISSING, chat: true });
+  });
+
+  it("the connector states no key: not known, and the start needs a connection as before", async () => {
+    world.installs = [install(PKG, { connectionKeys: [] })];
+    expect(await met()).toEqual(UNDECIDED);
+  });
+
+  it.each([
+    ["recordsDown", { start: "not confirmed", chat: true }],
+    ["identitiesDown", { start: "not confirmed", chat: "not decided" }],
+    ["installDown", { start: "not confirmed", chat: false }],
+  ] as const)("a store that cannot be read: %s", async (down, more) => {
+    save("a", "ada");
+    world[down] = true;
+    expect(await met()).toEqual({ ...UNDECIDED, ...more });
+  });
+
+  it("reads every key that the connector states", async () => {
+    world.installs = [install(PKG, { connectionKeys: ["mail", "letters"] })];
+    save("a", "ada", { connectorKey: "letters" });
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it.each([["nobody", null], ["another person", person("ben")]])("is not known where the acting person is %s", async (_name, actor) => {
+    save("a", "ada");
+    world.actor = actor;
+    expect(await resolveConnectorBadgeState(PKG, { userId: "ada" })).toEqual({ connected: false, undecided: true });
+  });
+});
+
+describe("where the key is stated", () => {
+  const state = () => resolveConnectorBadgeState(PKG, { userId: "ada" });
+
+  it("nowhere, or by nobody who is installed: not known", async () => {
+    world.installs = [install(PKG, { connectionKeys: [] })];
+    expect(await state()).toEqual({ connected: false, undecided: true });
+    world.installs = [install(PKG, null)];
+    built[PKG] = { connectionKeys: ["mail"] };
+    expect(await state()).toEqual({ connected: false, undecided: true });
+  });
+
+  it("a usable connection counts also when the install record holds nothing", async () => {
+    world.installs = [install(PKG, null)];
+    save("a", "ada");
+    expect(await state()).toEqual({ connected: true });
+  });
+});

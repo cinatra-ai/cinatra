@@ -2,13 +2,19 @@
 // probes, which the built-in probe module registers from host-owned signals and
 // manifest-resolved connector modules. This locks the wiring: probes register
 // for catalog connectors, resolve through the generated entry-module map, and
-// an unprobed connector falls back to "not connected".
+// an unprobed connector is read from its saved connections.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+// What the saved connections say of a connector without a probe.
+vi.mock("@/lib/connector-stored-connection.server", () => ({
+  readStoredConnectionReadiness: vi.fn(async (packageId: string, { userId }: { userId: string | null }) => ({
+    connected: true, connectedLabel: `${packageId} for ${userId}`,
+  })),
+}));
 
 // Host-owned readiness signals — mocked so the probe module imports stay light.
 vi.mock("@/lib/nango-system", () => ({
@@ -73,6 +79,7 @@ vi.mock("@/lib/connector-modules.server", () => ({
 
 import "@/lib/connector-readiness.server";
 import {
+  getConnectorReadinessProbe,
   getConnectorRegistryEntryBySlug,
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
@@ -136,9 +143,9 @@ describe("built-in connector readiness probes", () => {
     await expect(gmail!.readinessProbe({ userId: null })).resolves.toEqual({ connected: false });
   });
 
-  it("a connector without a probe (and a disconnected one) reports not connected", async () => {
-    const github = getConnectorRegistryEntryBySlug("github-connector");
-    await expect(github!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
+  it("a connector without a probe is read from its saved connections, and a disconnected one reports not connected", async () => {
+    const probeless = "@one/probeless-connector";
+    expect(await getConnectorReadinessProbe(probeless)(CTX)).toEqual({ connected: true, connectedLabel: `${probeless} for ${CTX.userId}` });
     const tailscale = getConnectorRegistryEntryBySlug("tailscale-connector");
     await expect(tailscale!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
     const drupal = getConnectorRegistryEntryBySlug("drupal-mcp-connector");
