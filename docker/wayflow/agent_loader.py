@@ -56,6 +56,7 @@ surface they protect is present in this multi-tenant loader.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import contextvars
 import copy
@@ -115,6 +116,45 @@ except Exception:  # pragma: no cover — host-side typecheck fallback
 #: cinatra#3745: the source binding of the assistant that executes the current
 #: task (set per task in the patched run_task, read when a step is signed).
 _WAYFLOW_EXECUTED_SOURCE: contextvars.ContextVar[Optional[Mapping[str, str]]] = contextvars.ContextVar("_WAYFLOW_EXECUTED_SOURCE", default=None)
+#: cinatra#5944: node id -> slot record for embedded agents that declare slots.
+#: Records from one definition share a slots list. Encode only the record being signed.
+_WAYFLOW_CONTEXT_RECORDS: contextvars.ContextVar[Mapping[str, Dict[str, Any]]] = contextvars.ContextVar(
+    "_WAYFLOW_CONTEXT_RECORDS", default=MappingProxyType({})
+)
+
+
+def _set_context_records_for(assistant: Any) -> "contextvars.Token[Mapping[str, Dict[str, Any]]]":
+    records = getattr(assistant, "_cinatra_context_records", None)
+    return _WAYFLOW_CONTEXT_RECORDS.set(
+        records if isinstance(records, MappingProxyType) else MappingProxyType({})
+    )
+
+
+def encode_context_record(record: Dict[str, Any]) -> str:
+    raw = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return base64.urlsafe_b64encode(raw.encode("utf-8")).rstrip(b"=").decode("ascii")
+
+
+def sign_context_attestation(
+    key: str, context_id: str, node_id: str, expiry: int, record: Optional[str] = None
+) -> str:
+    version = "v3" if record is not None else "v2"
+    material = f"{version}\n{context_id}\n{node_id}\n{expiry}"
+    if record is not None:
+        material += f"\n{record}"
+    sig = hmac.new(key.encode(), material.encode(), hashlib.sha256).hexdigest()
+    return f"{version}:{expiry}:{sig}"
+
+
+def _refuse_unsigned_records(records: Mapping[str, Any], written: Mapping[str, str], label: str) -> None:
+    """Every step with a slot record gets a signed call. `written` and the table
+    below are the two that decide this when the step runs (`_step_host_route`)."""
+    for step_id in records:
+        if _HOST_ROUTE_WRITTEN_URLS.get(written.get(step_id, "")) != "context":
+            raise ValueError(
+                f"{label}: the context step {step_id!r} of an embedded agent stands where the "
+                "loader signs no call. Place that agent as a step of the flow."
+            )
 
 
 def _set_executed_source_for(assistant: Any) -> "contextvars.Token[Optional[Mapping[str, str]]]":
@@ -301,7 +341,7 @@ _DEFAULT_HTTPX_TIMEOUT_SECONDS: float = 86_400.0
 #: emitting a -32603 "Time out error".
 _DEFAULT_BLOCKING_TIMEOUT_SECONDS: int = 86_400
 
-#: #1192 — TTL (seconds) for the v2 per-node context-callback attestation. The
+#: #1192 — TTL (seconds) for the v2/v3 per-node context-callback attestation. The
 #: attestation is minted FRESH on each context-resolve/finalize ApiNode call and
 #: verified server-side within one HTTP round-trip, so a short lifetime is ample
 #: and closes the intra-run replay window (v1 had none → a captured pair replayed
@@ -1823,32 +1863,37 @@ def _patch_api_call_step_bridge_token() -> None:
             _run_tok = _WAYFLOW_RUN_TOKEN.get()
             if _run_tok and _route in ("context", "llm-bridge"):
                 request["headers"]["X-Cinatra-Run-Token"] = _run_tok
-            # #907/#1192: mint the per-node context-callback attestation for the
-            # internal context-resolution ApiNodes. `self` IS the executing
-            # compiled step; `self.id` is the inlined context node's id
-            # (`ctx-<slotId>-<kind>`, e.g. `ctx-ideaContext-resolve_context`) —
-            # the AUTHORITATIVE execution-position identity the OAS author cannot
-            # substitute at callback time. Sign `(contextId, nodeId, expiry)`
-            # with the dedicated key so the server can prove WHICH child is
-            # calling (a composed child cannot obtain an attestation for a
-            # sibling's node without executing it) AND bind the claim to a short
-            # lifetime (#1192 replay-window fix — v2 material adds the expiry). The
-            # server re-anchors nodeId against the run OAS structure, so the id
-            # SHAPE is not trusted — only a genuine, uniquely-marked context node
-            # for the claimed slot passes.
-            if attest_key and _ctx_id and _route == "context":
-                _node_id = getattr(self, "id", "") or ""
-                if _node_id:
-                    _expiry = int(time.time()) + _CONTEXT_ATTESTATION_TTL_SECONDS
-                    _material = (
-                        f"v2\n{_ctx_id}\n{_node_id}\n{_expiry}".encode("utf-8")
-                    )
-                    _sig = hmac.new(
-                        attest_key.encode("utf-8"), _material, hashlib.sha256
-                    ).hexdigest()
-                    request["headers"]["X-Cinatra-Context-Node"] = _node_id
-                    request["headers"]["X-Cinatra-Context-Attestation"] = (
-                        f"v2:{_expiry}:{_sig}"
+            # #907/#1192: sign WHICH context step of WHICH run is calling: `self.id` is the
+            # executing compiled step's own id, which the flow's author cannot substitute at
+            # call time. For a context step of an embedded agent that declares its slots,
+            # the loader also signs the mount's slot record (cinatra#5944). It names the
+            # owner package and the slots the agent still asks for, with their limits.
+            # Drop the flow's node and attestation headers and contextRecord body field.
+            if _route == "context":
+                body = request.get("json")
+                if isinstance(body, dict):
+                    body = body.copy()
+                    body.pop("contextRecord", None)
+                    request["json"] = body
+                headers = request["headers"]
+                for name in list(headers):
+                    if str(name).lower() in (
+                        "x-cinatra-context-node",
+                        "x-cinatra-context-attestation",
+                    ):
+                        del headers[name]
+                node_id = getattr(self, "id", "")
+                if attest_key and _ctx_id and node_id:
+                    encoded = None
+                    if isinstance(body, dict):
+                        record = _WAYFLOW_CONTEXT_RECORDS.get().get(node_id)
+                        if record is not None:
+                            encoded = encode_context_record(record)
+                            body["contextRecord"] = encoded
+                    headers["X-Cinatra-Context-Node"] = node_id
+                    headers["X-Cinatra-Context-Attestation"] = sign_context_attestation(
+                        attest_key, _ctx_id, node_id,
+                        int(time.time()) + _CONTEXT_ATTESTATION_TTL_SECONDS, encoded,
                     )
             # cinatra#3745: sign the identity of the executing step, the
             # execution attempt the task's own message named, and the source of
@@ -2355,6 +2400,7 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
         _rt_token = None
         _snap_token = None
         _source_token = None
+        _records_token = None
         _attempt_token = None
         _decision_token = None
 
@@ -2402,6 +2448,7 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
             _ctx_token = _WAYFLOW_CONTEXT_ID.set(task.get("context_id", "") or "")
             # cinatra#3745: the assistant that executes THIS task, never the active registry.
             _source_token = _set_executed_source_for(self.assistant)
+            _records_token = _set_context_records_for(self.assistant)
             # cinatra#3745: the execution attempt THIS task's own message named.
             _attempt_token = _WAYFLOW_EXECUTION_ATTEMPT.set(
                 _execution_attempt_from_message(params.get("message"))
@@ -2743,6 +2790,8 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 _WAYFLOW_PUBLISH_DECISION.reset(_decision_token)
             if _attempt_token is not None:
                 _WAYFLOW_EXECUTION_ATTEMPT.reset(_attempt_token)
+            if _records_token is not None:
+                _WAYFLOW_CONTEXT_RECORDS.reset(_records_token)
             if _source_token is not None:
                 _WAYFLOW_EXECUTED_SOURCE.reset(_source_token)
             if _rt_token is not None:
@@ -6599,12 +6648,13 @@ def _mount_one_sync(
     composed_oas: Optional[Dict[str, Any]] = None
     composed_sha256: Optional[str] = None
     injection_report: List[Dict[str, Any]] = []
+    records: Dict[str, Dict[str, Any]] = {}
     parsed_doc = json.loads(raw_text)
     # cinatra#6415 — refuse any catch construct the flow wrote itself, before
     # any pass reads the document (the loader's wrapping below writes them).
     _refuse_reserved_optional_constructs(parsed_doc, label)
     if isinstance(parsed_doc, dict):
-        composed_doc, injection_report = inject_context_subflows(parsed_doc, label)
+        composed_doc, injection_report = inject_context_subflows(parsed_doc, label, records=records)
         if injection_report:
             raw_text = json.dumps(composed_doc)
             composed_oas = composed_doc
@@ -6738,6 +6788,10 @@ def _mount_one_sync(
     setattr(agent, "_cinatra_executed_source", source_binding)
     if getattr(agent, "_cinatra_executed_source", None) is not source_binding:
         raise ValueError("executed_source_sidecar_unavailable")
+
+    if records:
+        _refuse_unsigned_records(records, agent._cinatra_written_api_node_urls, label)
+        setattr(agent, "_cinatra_context_records", MappingProxyType(records))
 
     if injection_report:
         # Per-run template-version logging needs the injection info at
