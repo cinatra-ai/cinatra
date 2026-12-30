@@ -398,19 +398,22 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     const takenTwice: string[] = [];
     for (const { key, providerConfigKey } of Object.values(system.connectorDefinitions)) {
       const takers = new Set<string>();
-      for (const { scope, body } of Object.values(screens)) {
+      for (const [screen, { scope, body }] of Object.entries(screens)) {
         for (const { packageName, impl } of handlers) {
+          // A handler is asked in a save when the connection is stored and the handlers before it have done their work.
           empty();
-          provider = providerConfigKey;
           kind = savedToday[key]?.kind ?? "API_KEY";
-          // What the save request hands on: what the screen sent, the scope, and the person only for a personal connection.
+          await save(screen as Screen, key, providerConfigKey);
+          table.changes.length = 0;
+          // What such a save knows: what the screen sent, the scope, and the person only for a personal connection. The
+          // product asks for some keys and scopes only; here each handler is asked for all.
           const asked = { ...body({ connectorKey: key, providerConfigKey, connectionId }), scope, ...(scope === "user" ? { userId: "probe" } : {}) };
-          // A handler says when a key is not its own. One that fails, at once or later, has taken it.
+          // A handler says when a key is not its own. One that fails, at once or later, has taken it, and so has one that stores something.
           let handled = true;
           try {
             handled = (await (impl as NangoConnectionMaterializer).materialize(asked)).handled;
           } catch {}
-          if (handled) takers.add(packageName);
+          if (handled || table.changes.length > 0) takers.add(packageName);
         }
       }
       // One handler for the key on all screens: not one for the workspace and another one for a person.
@@ -418,7 +421,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       taken.push(...takers);
     }
     expect(takenTwice).toEqual([]);
-    // Every handler that is there takes a key, so none was asked in vain.
+    // Every handler that is there takes at least one key.
     expect([...new Set(taken)].sort()).toEqual([...new Set(handlers.map(({ packageName }) => packageName))].sort());
     if (!requiredOnly) expect(handlers).not.toEqual([]);
   }, 120_000);
