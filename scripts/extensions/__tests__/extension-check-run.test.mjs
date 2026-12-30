@@ -6,9 +6,9 @@ import { createRequire } from "node:module";
 import { posix } from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
-import { applyConnectorKnownFindingsFloor, builtInRules, checkExtensionFiles, isInScope, loadTypeScriptParser, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
+import { applyConnectorKnownFindingsFloor, builtInRules, checkExtensionFiles, isInScope, loadTypeScriptParser, modelFactsOf, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
-import { readPackageTarball } from "../../../packages/extensions/check/src/read-tarball.mjs";
+import { readPackageTarball, TarballError } from "../../../packages/extensions/check/src/read-tarball.mjs";
 import { runExtensionCheck, RUN_TIME_LIMIT_MS } from "../../../packages/extensions/check/src/run-check.mjs";
 
 const STOPPED = "stopped-after-20-seconds";
@@ -85,6 +85,38 @@ describe("a run that was able to check", () => {
   });
 });
 
+describe("an entry of the list in another form is not read as other bytes", () => {
+  const elf = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0, 0, 0]);
+  const whole = () => new Uint8Array(elf).buffer;
+  const list = (bytes, path = "made-up.bin") => [...connector(), { path, bytes }];
+
+  it.each([
+    ["a DataView", () => new DataView(whole())],
+    ["an ArrayBuffer", whole],
+    ["a typed array of wider numbers", () => new Uint16Array(whole())],
+    ["a text", () => "made-up"],
+    ["a list of numbers", () => [...elf]],
+    ["an object with the prototype of the class only", () => Object.create(Uint8Array.prototype)],
+    ["nothing", () => null],
+  ])("%s", async (_label, make) => {
+    for (const submission of [true, false]) {
+      expect(await runExtensionCheck(list(make()), { submission })).toEqual({ state: "could-not-run", reason: "the content of made-up.bin is no Uint8Array." });
+    }
+  });
+
+  it.each([
+    ["a part of a larger buffer", () => new Uint8Array(new Uint8Array([120, 120, ...elf, 121]).buffer, 2, elf.length)],
+    ["a subclass that says it is something else", () => new (class extends Uint8Array { valueOf() { return "made-up"; } })(elf)],
+  ])("%s is read as its own bytes", async (_label, make) => {
+    const result = await runExtensionCheck(list(make()), { submission: true });
+    expect(result.findings.filter((f) => f.rule === "install.machine-code").map((f) => f.file)).toEqual(["made-up.bin"]);
+  });
+
+  it("a path that is no text", async () => {
+    expect(await runExtensionCheck(list(elf, 5))).toEqual({ state: "could-not-run", reason: "a path in the file list is no text." });
+  });
+});
+
 describe("a fault of the package is checked, with one error", () => {
   it.each([
     ["a code file that does not parse", brokenCode(), /src\/index\.ts does not parse/],
@@ -156,7 +188,7 @@ describe("a fault of the check is could-not-run, never an empty list", () => {
   it.each([
     ["the files cannot be read", async () => { throw new Error("made-up read error"); }, /^made-up read error$/],
     ["the list is no list", "made-up", /^files must be a list or a function\.$/],
-    ["an entry has no bytes", [{ path: "package.json" }], /^The first argument must be of type string .* Received undefined$/],
+    ["an entry has no bytes", [{ path: "package.json" }], /^the content of package\.json is no Uint8Array\.$/],
   ])("%s", async (_label, files, reason) => {
     const result = await runExtensionCheck(files, { submission: true });
     expect(result).toEqual({ state: "could-not-run", reason: expect.stringMatching(reason) });
@@ -212,7 +244,7 @@ describe("an outcome that arrives after the time is stopped, whatever it is", ()
   const late = () => {
     clock += limit + 100;
   };
-  const refusal = () => Object.assign(new Error("made-up refusal"), { name: "TarballError", code: "made-up" });
+  const refusal = () => new TarballError("made-up", "made-up refusal");
   const stopped = { state: STOPPED, reason: "The check did not finish within 60 seconds." };
 
   const readers = [
@@ -408,9 +440,11 @@ describe("every form of the arguments is answered, never thrown", () => {
     ...[undefined, null, "made-up", 5, 1n, Symbol("s"), {}, { length: 0 }].map((value) => [`files of the type ${value === null ? "null" : typeof value}`, () => runExtensionCheck(value), couldNot(/^files must be a list or a function\.$/)]),
     ["a list with an entry that is nothing", () => runExtensionCheck([null]), couldNot(/^Cannot read properties of null \(reading 'path'\)$/)],
     ["a list that throws on every read", () => runExtensionCheck(new Proxy([], { get: boom })), couldNot(/^made-up getter$/)],
-    ["a reader that gives nothing", () => runExtensionCheck(async () => undefined), couldNot(/^Cannot read properties of undefined \(reading 'map'\)$/)],
+    ["a reader that gives nothing", () => runExtensionCheck(async () => undefined), couldNot(/^The function that reads the files must give a list\.$/)],
     ["a reader whose answer has a then that throws", () => runExtensionCheck(() => thrower("then")), couldNot(/^made-up getter$/)],
-    ["a refusal whose code is a symbol", () => runExtensionCheck(async () => { throw { name: "TarballError", code: Symbol("s") }; }), couldNot(/^Cannot convert a Symbol value to a string$/)],
+    ["a refusal whose code is a symbol", () => runExtensionCheck(async () => { throw new TarballError(Symbol("s"), "made-up"); }), couldNot(/^Cannot convert a Symbol value to a string$/)],
+    ["an error that is only named like a refusal", () => runExtensionCheck(async () => { throw Object.assign(new Error("made-up"), { name: "TarballError" }); }), couldNot(/^made-up$/)],
+    ["a reader that gives a text", () => runExtensionCheck(async () => "made-up"), couldNot(/^The function that reads the files must give a list\.$/)],
   ])("%s", async (_label, call, expected) => {
     await expect(call()).resolves.toEqual(expected);
   });
@@ -516,14 +550,24 @@ describe("a value of a package file that is no text is read as empty", () => {
     expect(await where(NO_TEXT())).toEqual(empty);
   });
 
+  const hard = (rule) => [{ rule, severity: "error", file: "package.json", detail: "d" }];
+
   it("the name in the known findings of a connector", () => {
-    const out = applyConnectorKnownFindingsFloor(named({ kind: "connector" }, { name: NO_TEXT() }), [{ rule: "made-up", severity: "error", file: "package.json", detail: "d" }], {});
-    expect(out.findings).toHaveLength(1);
+    const rule = "env-ban.direct-process-env-access";
+    const out = applyConnectorKnownFindingsFloor(named({ kind: "connector" }, { name: NO_TEXT() }), hard(rule), { [`:package.json:${rule}`]: "made-up" });
+    expect(out.floored.map((f) => f.floorKey)).toEqual([`:package.json:${rule}`]);
+    expect(out.findings).toEqual([]);
   });
 
   it("the name a recorded baseline is asked for", () => {
-    const out = partitionAgainstBaseline(NO_TEXT(), [{ rule: "made-up", severity: "error", file: "package.json", detail: "d" }], {}, false, "b");
-    expect(out.blocking).toHaveLength(1);
+    const out = partitionAgainstBaseline(NO_TEXT(), hard("made-up"), { "": { "made-up::package.json": "made-up" } }, false, "b");
+    expect(out.known).toHaveLength(1);
+    expect(out.blocking).toEqual([]);
+  });
+
+  it("a declared library of a model", () => {
+    const pkg = named({ kind: "connector", llmProvider: {}, serverExternalPackages: [NO_TEXT(), "made-up"] }, { dependencies: { "": "1", "made-up": "1" } });
+    expect(modelFactsOf(pkg, [], () => "").libraries).toEqual(["made-up"]);
   });
 
   it("an entry of the files field", () => {
@@ -564,24 +608,29 @@ describe("a value of a package file that is no text is read as empty", () => {
     ["artifact", false],
     ["connector", true],
     ["skill", true],
-  ])("every place of a %s package (exports: %s) is answered by findings", { timeout: 60_000 }, async (kind, exported) => {
+  ])("every place of a %s package (exports: %s) is checked without a throw and answered with findings", { timeout: 60_000 }, async (kind, exported) => {
     const base = full(kind, exported);
     const thrown = [];
+    // Which finding the rules give differs from place to place; only that there is one is claimed.
+    const unanswered = [];
+    const compiled = { path: "vendor/made-up.node", bytes: Buffer.from("made-up") };
     for (const path of inside(base)) {
       for (const make of VALUES) {
         const docs = structuredClone(base);
         const holder = path.slice(0, -1).reduce((at, key) => at[key], docs);
         holder[path.at(-1)] = make();
-        const list = files(docs["package.json"], { ...texts, "cinatra/config.json": docs["cinatra/config.json"], "cinatra/oas.json": docs["cinatra/oas.json"] });
+        const list = [...files(docs["package.json"], { ...texts, "cinatra/config.json": docs["cinatra/config.json"], "cinatra/oas.json": docs["cinatra/oas.json"] }), compiled];
         try {
-          checkExtensionFiles(list);
-          await checkSubmissionFiles(list);
+          const rules = checkExtensionFiles(list).findings.map((f) => f.rule);
+          const submitted = (await checkSubmissionFiles(list)).findings.map((f) => f.rule);
+          if (rules.length === 0 || !submitted.includes("install.machine-code")) unanswered.push(path.join("."));
         } catch (error) {
           thrown.push(`${path.join(".")} = ${JSON.stringify(make())}: ${error.message}`);
         }
       }
     }
     expect(thrown).toEqual([]);
+    expect(unanswered).toEqual([]);
   });
 });
 

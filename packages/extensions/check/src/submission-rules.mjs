@@ -44,16 +44,25 @@ function installScripts(path, bytes) {
   return INSTALL_SCRIPTS.filter((name) => typeof scripts?.[name] === "string" && scripts[name].trim() !== "");
 }
 
+/** What is wrong with the form of one entry of a file list, or null. */
+export function entryFault(path, bytes) {
+  if (typeof path !== "string") return "a path in the file list is no text";
+  return isUint8Array(bytes) ? null : `the content of ${path} is no Uint8Array`;
+}
+
+/** The bytes of an entry of that form, as a copy of their own. */
+export const copyOfBytes = (bytes) => Buffer.from(new Uint8Array(bytes).buffer);
+
 /** The findings for a submitted package, in the order of its paths. */
 export async function checkSubmissionFiles(files) {
   if (!Array.isArray(files)) throw new ScannerError("the file list is no list; the check fails closed.");
   const findings = [];
   for (const { path, bytes: given } of files) {
-    if (typeof path !== "string") throw new ScannerError("a path in the file list is no text; the check fails closed.");
+    const fault = entryFault(path, given);
+    if (fault !== null) throw new ScannerError(`${fault}; the check fails closed.`);
     if (!isPlainPath(path)) throw new ScannerError(`${JSON.stringify(path)} is no plain path below the package folder; the check fails closed.`);
-    if (!isUint8Array(given)) throw new ScannerError(`the content of ${path} is no Uint8Array; the check fails closed.`);
     // Copied once, and only the copy is read from here on.
-    const bytes = Buffer.from(new Uint8Array(given).buffer);
+    const bytes = copyOfBytes(given);
     const name = posix.basename(path);
     if (name === "binding.gyp" || name.endsWith(".node") || isProgram(bytes)) {
       findings.push({

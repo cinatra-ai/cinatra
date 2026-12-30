@@ -2408,7 +2408,8 @@ export function modelFactsOf(pkg, files, readText) {
   const declared = pkg.cinatra.serverExternalPackages;
   const dependsOn = (name) => MODEL_DEPENDENCY_FIELDS.some((field) => isPlainObject(pkg[field]) && hasOwn(pkg[field], name));
   const hosts = modelRuleFiles(pkg, files).flatMap((rel) => [...modelUses(rel, readText(rel)).hosts]);
-  return { libraries: Array.isArray(declared) ? declared.filter(dependsOn) : [], hosts: [...new Set(hosts)].sort() };
+  const libraries = Array.isArray(declared) ? declared.map(textOrEmpty).filter((name) => name !== "" && dependsOn(name)) : [];
+  return { libraries, hosts: [...new Set(hosts)].sort() };
 }
 
 /** RULE: a connector that declares no model provider asks no model. `facts` are given, also empty ones, when all connectors stand together; without them one package is read alone, and only for the host's services. */
@@ -5687,7 +5688,8 @@ export function findingKey(f) {
 export function partitionAgainstBaseline(pkgName, findings, baseline, strict, BASELINE_REL) {
   const advisory = findings.filter((f) => f.severity === "advisory" || f.severity === "info");
   const hard = findings.filter((f) => !advisory.includes(f));
-  const recorded = hasOwn(baseline, pkgName) ? baseline[pkgName] : {};
+  const name = textOrEmpty(pkgName);
+  const recorded = hasOwn(baseline, name) ? baseline[name] : {};
   const blocking = [];
   const known = [];
   const matched = new Set();

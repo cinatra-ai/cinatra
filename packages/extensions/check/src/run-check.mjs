@@ -40,7 +40,8 @@ import { createRequire } from "node:module";
 import { createContext, Script } from "node:vm";
 import { forgetTypeScriptParser, loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
 import { checkExtensionFiles } from "./index.mjs";
-import { checkSubmissionFiles } from "./submission-rules.mjs";
+import { checkSubmissionFiles, copyOfBytes, entryFault } from "./submission-rules.mjs";
+import { TarballError } from "./tarball-error.mjs";
 
 export const RUN_TIME_LIMIT_MS = 20_000;
 
@@ -155,11 +156,12 @@ export async function runExtensionCheck(files, options) {
       try {
         list = await within(end, files());
       } catch (error) {
-        // The tarball reader's refusal, told by its class name.
-        if (read(error, "name") === "TarballError") return answer("checked", { findings: [oneError(`archive.${read(error, "code")}`, textOf(error))] });
+        // The tarball reader's refusal. Every other error is a failure of the reader.
+        if (error instanceof TarballError) return answer("checked", { findings: [oneError(`archive.${error.code}`, textOf(error))] });
         return failed(error);
       }
       if (list === LATE) return stopped();
+      if (!Array.isArray(list)) return failed(new TypeError("The function that reads the files must give a list."));
     }
 
     // The parser is part of the check: it is loaded by itself, so that what fails
@@ -173,8 +175,15 @@ export async function runExtensionCheck(files, options) {
     }
 
     const work = () => {
-      // One copy, so that both sets of rules judge the same bytes.
-      const data = list.map((file) => ({ path: file.path, bytes: Buffer.from(Buffer.from(file.bytes)) }));
+      // One copy, so that both sets of rules judge the same bytes, of entries in the
+      // form the rules for a submission take: another form would be copied as other bytes.
+      const data = Array.from(list, (file) => {
+        const path = file.path;
+        const bytes = file.bytes;
+        const fault = entryFault(path, bytes);
+        if (fault !== null) throw new TypeError(`${fault}.`);
+        return { path, bytes: copyOfBytes(bytes) };
+      });
       const own = checkExtensionFiles(data, { expectedKind, rules }).findings;
       // The rules for a submission read plain paths only.
       const also = submission && !own.some((finding) => finding.rule === "files.unsafe-path");
