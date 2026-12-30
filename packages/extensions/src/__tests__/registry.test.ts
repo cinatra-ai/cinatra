@@ -424,6 +424,24 @@ describe("ExtensionRegistry", () => {
       expect(fired).toEqual([ref.packageName]);
     });
 
+    it("uninstall fails when settings cannot be deleted, keeps the install record, and the second one finishes it", async () => {
+      const handler = makeHandler("agent");
+      extensionRegistry.register(handler);
+      const ref = makeRef("@v/half-removed");
+      mockNeverUsedNoDepScenario();
+      setExtensionDataTeardownHook((pkg) => {
+        fired.push(pkg);
+        return { dataDeleted: fired.length > 1 };
+      });
+      vi.mocked(transitionExtensionLifecycle).mockClear();
+      await expect(extensionRegistry.uninstall("agent", ref, makeActor())).rejects.toThrow("could not be deleted");
+      expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+      mockNeverUsedNoDepScenario();
+      await extensionRegistry.uninstall("agent", ref, makeActor());
+      expect(fired).toEqual([ref.packageName, ref.packageName]);
+      expect(transitionExtensionLifecycle).toHaveBeenCalledTimes(1);
+    });
+
     it("uninstall ARCHIVE branch does NOT fire the data-teardown hook (config preserved for restore)", async () => {
       const handler = makeHandler("agent");
       extensionRegistry.register(handler);

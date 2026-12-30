@@ -2344,21 +2344,27 @@ class ExtensionRegistryImpl {
     // rows across every ORG scope (platform deferred, R1), or abort the destroy
     // (no orphaned live claim). A no-op for non-artifact kinds.
     await fireArtifactClaimArchivalAllScopesForPackage(typeId, ref, actor);
+    // THE INSTALL RECORD GOES LAST: a step that fails or is interrupted leaves
+    // it standing, and a second uninstall deletes the settings and the record. The
+    // backing goes first: a refused one leaves the settings of a package that stays.
     await handler.uninstall(ref, actor);
-    await syncCanonicalPackageGlobalTransition(ref.packageName, "uninstall", actor);
-    // Process-local deregistration — fires for the HARD-DELETE branch too (then
-    // the durable teardown below removes DB rows).
+    // Process-local deregistration — fires for the HARD-DELETE branch too, and
+    // before the durable teardown, so that nothing registered writes again.
     fireExtensionCapabilityTeardown(ref.packageName);
     // Durable teardown of this package's org-scoped settings/secrets rows. Fires
     // ONLY in this HARD-DELETE branch — NOT the archive branch above, which
-    // preserves run history and is restorable. Awaited + idempotent + best-effort.
+    // preserves run history and is restorable. Awaited + idempotent.
     //
     // NO teardown context is passed, deliberately: this branch is reached only
     // when the extension was never USED (the predicate above routes anything
     // with run history to archive), so there are no run rows and therefore no
     // sandbox jobs or workspaces bound to them — see the FK note above.
     const { fireExtensionDataTeardown } = await import("./data-teardown-hook");
-    await fireExtensionDataTeardown(ref.packageName);
+    const { dataDeleted } = await fireExtensionDataTeardown(ref.packageName);
+    if (!dataDeleted) {
+      throw new Error(`The stored settings of ${ref.packageName} could not be deleted. Uninstall it again.`);
+    }
+    await syncCanonicalPackageGlobalTransition(ref.packageName, "uninstall", actor);
   }
 
   // Explicit archive (no predicate/cascade — user-initiated). ROW-SCOPED +
