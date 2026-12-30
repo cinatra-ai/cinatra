@@ -133,6 +133,23 @@ describe("PaginatedTable", () => {
     expect(classes.contains("flex-col")).toBe(false);
   });
 
+  it("keeps the drawn space between the range and the buttons, and above and below them", async () => {
+    const container = await renderTable(200, { pageSize: 10 });
+
+    expect([...getLine(container).classList]).toEqual(
+      expect.arrayContaining(["gap-6", "lg:gap-8", "border-t", "px-3", "py-4"]),
+    );
+  });
+
+  it("mutes the range alone, so Previous and Next keep the colour of the text", async () => {
+    const container = await renderTable(200, { pageSize: 10 });
+    const line = getLine(container);
+    const range = line.querySelector('[aria-live="polite"]');
+
+    expect(range?.classList.contains("text-muted-foreground")).toBe(true);
+    expect(line.classList.contains("text-muted-foreground")).toBe(false);
+  });
+
   it("separates the line with the pages from plain rows too, which draw no line of their own", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
