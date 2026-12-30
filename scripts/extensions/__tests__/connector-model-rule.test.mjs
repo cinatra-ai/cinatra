@@ -511,7 +511,8 @@ describe("the check of one package alone reads the list that ships with it", () 
   });
 
   it("is an error for a code file that does not parse, never a pass", () => {
-    expect(() => found(connector("export const ask = (;\n"))).toThrow("src/index.ts does not parse");
+    // Not the server entry: the rules of that file would stop the run on their own.
+    expect(() => found(connector(NONE, { more: { "src/ask.ts": "export const ask = (;\n" } }))).toThrow("src/ask.ts does not parse");
   });
 
   it("refuses nothing that no pinned provider names", () => {

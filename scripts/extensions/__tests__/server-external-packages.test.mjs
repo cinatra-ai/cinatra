@@ -171,8 +171,9 @@ describe("the list of what the pinned model providers name (cinatra#7999)", () =
     const spark = pack("spark", { llmProvider: {}, serverExternalPackages: ["@spark/sdk"] }, { dependencies: { "@spark/sdk": "1" } }, 'export const A = "https://api.spark.example/v1";\n');
     const other = pack("other", { llmProvider: {}, serverExternalPackages: ["zod"] }, { dependencies: { zod: "1" } }, 'export const B = "https://other.example";\n');
     writeFileSync(join(root, "cinatra-dev-extensions.lock.json"), JSON.stringify({ packages: [{ packageName: "spark" }] }));
-    writeFileSync(join(root, "cinatra-required-extensions.lock.json"), JSON.stringify({ packages: [] }));
-    return { spark, other };
+    const ember = pack("ember", { llmProvider: {}, serverExternalPackages: ["@ember/sdk"] }, { dependencies: { "@ember/sdk": "1" } }, "export {};\n");
+    writeFileSync(join(root, "cinatra-required-extensions.lock.json"), JSON.stringify({ packages: [{ packageName: "ember" }] }));
+    return { spark, other, ember };
   };
   const inRoot = (run) => {
     const root = mkdtempSync(join(tmpdir(), "model-facts-"));
@@ -185,9 +186,9 @@ describe("the list of what the pinned model providers name (cinatra#7999)", () =
 
   it("takes the pinned providers only, by the check's own reading", () => {
     // red-first-expect: is not a function
-    inRoot((root, { spark, other }) => {
-      const text = emitModelProviderFacts([spark, other], root);
-      expect(text).toContain('libraries: Object.freeze(["@spark/sdk"])');
+    inRoot((root, { spark, other, ember }) => {
+      const text = emitModelProviderFacts([spark, other, ember], root);
+      expect(text).toContain('libraries: Object.freeze(["@ember/sdk","@spark/sdk"])');
       expect(text).toContain('hosts: Object.freeze(["api.spark.example"])');
       expect(text).not.toContain("zod");
       expect(text).not.toContain("other.example");
