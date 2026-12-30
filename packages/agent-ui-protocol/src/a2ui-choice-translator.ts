@@ -82,7 +82,7 @@ export type ChoiceGateInput = {
   /** A failed read shows the host's own message; no caller text is drawn. */
   errorText?: never;
   retryAction?: ChoiceAction;
-  /** The value the retry is answered with (cinatra#6050); read only with a retry action. */
+  /** The answer for an empty list or a failed read with a retry action. */
   retryValue?: string | undefined;
   submitAction: ChoiceAction;
 };
@@ -159,7 +159,7 @@ function actionButton(
  * Data model: with a picker `{ selection, minSelected, read, selected: [], rows }`;
  * with no picker (no rows, or a failed read) only `{ selection, read, rows: [] }`:
  * the step's selection stays so the host words its waiting pill for one pick or
- * several, and it is not a requirement (cinatra#5785). A failed read whose retry
+ * several, and it is not a requirement (cinatra#5785). An empty or failed read whose retry
  * has a value also holds it, under `retry` (cinatra#6050).
  */
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
@@ -169,7 +169,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
     { id: "question", component: "Text", text: input.question },
   ];
   const rootChildren = ["question"];
-  const retryValue = input.read === "failed" && input.retryAction ? input.retryValue : undefined;
+  const retryValue = !drawsPicker && (input.read === "ok" || input.retryAction) ? input.retryValue : undefined;
 
   if (input.read === "failed") {
     components.push({ id: "error", component: "Text", text: CHOICE_FAILED_READ_TEXT });
@@ -271,8 +271,8 @@ export const CHOICE_RETRY_LABEL = "Try again";
 const CHOICE_FAILED_READ_TEXT = "This list could not be read.";
 
 /** The rows of a step input, or null (a failed read) for anything but a list of rows with distinct ids. */
-function readStepRows(value: unknown): ChoiceRow[] | null {
-  if (!Array.isArray(value)) return null;
+function readStepRows(value: unknown, minSelected: number): ChoiceRow[] | null {
+  if (!Array.isArray(value) || (value.length > 0 && value.length < minSelected)) return null;
   const rows: ChoiceRow[] = [];
   const ids = new Set<string>();
   for (const item of value) {
@@ -286,6 +286,26 @@ function readStepRows(value: unknown): ChoiceRow[] | null {
   return rows;
 }
 
+/** The one reading of a list step's rows (cinatra#7457), always from the step's own signed message. */
+export function readChoiceRows(
+  message: unknown,
+  { rowsFrom, minSelected }: { rowsFrom: string; minSelected: number },
+): { state: "rows"; rows: ChoiceRow[] } | { state: "empty" } | { state: "unread" } {
+  if (typeof message !== "string") return { state: "unread" };
+  let inputs: unknown;
+  try {
+    inputs = JSON.parse(message);
+  } catch {
+    return { state: "unread" };
+  }
+  if (typeof inputs !== "object" || inputs === null || Array.isArray(inputs) || !Object.hasOwn(inputs, rowsFrom)) return { state: "unread" };
+  // The gate template writes null for an empty list.
+  const value = (inputs as Record<string, unknown>)[rowsFrom];
+  const rows = readStepRows(value === null ? [] : value, minSelected);
+  if (rows === null) return { state: "unread" };
+  return rows.length ? { state: "rows", rows } : { state: "empty" };
+}
+
 /**
  * Translate a paused choice step into the choice surface: the rows are the
  * value of the input its declaration names. A value that is no list of rows
@@ -297,8 +317,7 @@ function readStepRows(value: unknown): ChoiceRow[] | null {
  */
 export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPause): A2UiMessage[] {
   const { declaration } = pause;
-  const listed = readStepRows(pause.rows);
-  const rows = listed !== null && listed.length > 0 && declaration.minSelected > listed.length ? null : listed;
+  const rows = readStepRows(pause.rows, declaration.minSelected);
   return translateChoiceGateToA2Ui({
     surfaceId,
     question: declaration.question,
