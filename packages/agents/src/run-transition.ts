@@ -404,7 +404,8 @@ export async function updateAgentRunStatusConditional(
  * covered; see the column comment in ./schema.ts). ONE caller only: the
  * leg handler in execution.ts, for the worker's first dispatch and the three resume
  * roads on which one handler runs per leg (see the column comment in ./schema.ts). Written only while `execution_leg` is still `leg`, so
- * it never marks a later leg, and cleared again by the next edge into `running`.
+ * it never marks a later leg, and cleared again by the next edge into `running`. A retry sets the run back without a
+ * new leg, so the run must also still be at `attemptGeneration`, the reset generation the leg belongs to.
  * The time is the database clock when this UPDATE runs (`clock_timestamp()`),
  * not the start of the guarded transaction. Best-effort: a failure is logged and
  * leaves the record empty, which reads as "not verifiably ended"; it never fails
@@ -412,10 +413,10 @@ export async function updateAgentRunStatusConditional(
  * ./run-status.ts).
  */
 export async function recordExecutionLegEnded(
-  input: { runId: string; orgId: string; leg: number },
+  input: { runId: string; orgId: string; leg: number; attemptGeneration: number },
   authority: OrgWriteAuthority | undefined,
 ): Promise<boolean> {
-  const { runId, orgId, leg } = input;
+  const { runId, orgId, leg, attemptGeneration } = input;
   try {
     let written = false;
     await guardedRunWrite(authority, { orgId, runId, capability: "run.execute" }, async (guardedTx) => {
@@ -423,7 +424,8 @@ export async function recordExecutionLegEnded(
       const rows = await dtx
         .update(agentRuns)
         .set({ executionLegEndedAt: sql`clock_timestamp()` })
-        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.executionLeg, leg)))
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.executionLeg, leg),
+          eq(agentRuns.resetGeneration, attemptGeneration)))
         .returning({ id: agentRuns.id });
       written = rows.length === 1;
     });
@@ -629,6 +631,8 @@ async function settleLeaseInTx(
   );
   // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction.
   await tx.execute(sql`DELETE FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_run_waiting_conversations WHERE run_id = ${runId}`);
+  // cinatra#6469: nor do its calls that wait for a person. They have no expiry, so the run's end is what closes them.
+  await tx.execute(sql`UPDATE ${sql.identifier(orgWriteLeaseSchemaName())}.connector_instance_pending_call SET status = 'cancelled', args = NULL, updated_at = now() WHERE run_id = ${runId} AND status = 'pending'`);
 }
 
 /** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
@@ -851,28 +855,50 @@ export async function bindResumeLegToTask(input: {
   contextId?: string | null;
   sendFence?: SendFence;
 }): Promise<boolean> {
-  const { runId, orgId, claimed, taskId } = input;
-  if (!runId || !taskId) throw new Error("bindResumeLegToTask: runId and taskId are required");
+  const { runId, claimed } = input;
+  const bound = await bindAnswerTask(input, [
+    eq(agentRuns.status, "running"),
+    eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
+    claimed.executionAttemptId === null
+      ? isNull(agentRuns.executionAttemptId)
+      : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
+    ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
+  ]);
+  if (!bound && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
+  return bound;
+}
+
+/**
+ * Binds the answer of a first dispatch to the generation of the run that sent it (cinatra#6469): the run takes the
+ * answer's task (and context) only while no retry has set it back since. `false`: a retry did, and nothing was written.
+ * The generation is the whole condition: a stopped run keeps the task of its answer, and a stopped run that was resumed
+ * goes on in the same conversation, whose first answer still belongs to it. A database error is thrown.
+ */
+export async function bindDispatchAnswer(input: {
+  runId: string;
+  orgId: string;
+  attemptGeneration: number;
+  taskId: string;
+  contextId?: string | null;
+}): Promise<boolean> {
+  return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)]);
+}
+
+/** The one write of an answer's task and context on the run's row, only while every condition holds. */
+async function bindAnswerTask(
+  input: { runId: string; orgId: string; taskId: string; contextId?: string | null },
+  conditions: SQL[],
+): Promise<boolean> {
+  const { runId, orgId, taskId } = input;
+  if (!runId || !taskId) throw new Error("bindAnswerTask: runId and taskId are required");
   const MAX_ATTEMPTS = 3;
   for (let attempt = 1; ; attempt++) {
     try {
       const rows = await db
         .update(agentRuns)
         .set({ a2aTaskId: taskId, ...(input.contextId ? { a2aContextId: input.contextId } : {}) })
-        .where(
-          and(
-            eq(agentRuns.id, runId),
-            eq(agentRuns.orgId, orgId),
-            eq(agentRuns.status, "running"),
-            eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
-            claimed.executionAttemptId === null
-              ? isNull(agentRuns.executionAttemptId)
-              : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
-            ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
-          ),
-        )
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), ...conditions))
         .returning({ id: agentRuns.id });
-      if (rows.length !== 1 && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
       return rows.length === 1;
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).

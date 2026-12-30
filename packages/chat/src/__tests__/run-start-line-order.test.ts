@@ -17,7 +17,7 @@ import { drawOrderWithRunStartLinesFirst } from "../run-start-line-order";
 
 const RUN_A = "762a2aae-9028-4dcb-86be-ac4e0fa08027";
 const RUN_B = "6ec9055b-db10-408f-aabb-695020f99c20";
-const PKG = "@cinatra-ai/lint-policy-agent";
+const PKG = "@example/flow-rules-agent";
 
 const line = (runId: string, clause = " The run paused for a decision on the recommended skills.") =>
   `Dispatched \`${PKG}\` (runId: \`${runId}\`, status: \`pending_input\`).${clause}`;

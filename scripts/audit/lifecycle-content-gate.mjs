@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
+import { listRows, readSteps, stepsWithoutItem } from "../../packages/extensions/check/src/agent-flow-steps.mjs";
 import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
@@ -93,10 +94,38 @@ function isTypeOnly(node) {
   return !!named && (ts.isNamedImports(named) || ts.isNamedExports(named)) && named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly);
 }
 
+/** The names under which a file has `createElement` of React, and React itself, by its imports. */
+function reactNames(sf) {
+  const made = new Set();
+  const react = new Set();
+  for (const n of sf.statements) {
+    if (!ts.isImportDeclaration(n) || n.moduleSpecifier.text !== "react" || !n.importClause) continue;
+    const { name, namedBindings } = n.importClause;
+    if (name) react.add(name.text);
+    if (namedBindings && ts.isNamespaceImport(namedBindings)) react.add(namedBindings.name.text);
+    if (!namedBindings || !ts.isNamedImports(namedBindings)) continue;
+    for (const e of namedBindings.elements) {
+      const from = (e.propertyName ?? e.name).text;
+      if (from === "createElement") made.add(e.name.text);
+      if (from === "default") react.add(e.name.text);
+    }
+  }
+  return { made, react };
+}
+
 /** The refused places of one lifecycle file: one string per place. */
 export function placesIn(source, file) {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, /\.jsx?$/.test(file) ? ts.ScriptKind.JSX : file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out = [];
+  const { made, react } = reactNames(sf);
+  /** An element by its name: `Table`, and the member form `Ui.Table`. */
+  const drawn = (element) => {
+    const tag = ts.isPropertyAccessExpression(element) ? element.name : element;
+    if ((ts.isIdentifier(tag) || ts.isStringLiteralLike(tag)) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
+  };
+  /** Whether a call makes an element: `createElement(…)` or `React.createElement(…)`, not the one of `document`. */
+  const makesElement = ({ expression: e }) =>
+    ts.isIdentifier(e) ? made.has(e.text) : ts.isPropertyAccessExpression(e) && e.name.text === "createElement" && ts.isIdentifier(e.expression) && react.has(e.expression.text);
   const imported = (specifier) => {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
     const module = moduleOf(specifier.text, file);
@@ -105,11 +134,8 @@ export function placesIn(source, file) {
     if (RESULT_DRAWING_RE.test(module) && !file.startsWith("packages/agents/src/result-renderers/")) out.push("import of a run result drawing");
   };
   const walk = (n) => {
-    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
-      // `<Table>` and the member form `<Ui.Table>`.
-      const tag = ts.isPropertyAccessExpression(n.tagName) ? n.tagName.name : n.tagName;
-      if (ts.isIdentifier(tag) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
-    }
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) drawn(n.tagName);
+    if (ts.isCallExpression(n) && makesElement(n) && n.arguments.length > 0) drawn(ts.skipOuterExpressions(n.arguments[0]));
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && !isTypeOnly(n)) imported(n.moduleSpecifier);
     if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
       imported(n.arguments[0]);
@@ -142,125 +168,6 @@ export function scanCode(root) {
     }
   }
   return { items: [...counts.values()], filesRead: files.length };
-}
-
-/** The rows of kind "list" that the steps of a parsed flow declare. */
-function listRows(doc) {
-  let count = 0;
-  const walk = (n) => {
-    if (Array.isArray(n)) return n.forEach(walk);
-    if (!isPlainObject(n)) return;
-    const rows = n.metadata?.cinatra?.publishRows;
-    if (Array.isArray(rows)) count += rows.filter((r) => r?.kind === "list").length;
-    for (const v of Object.values(n)) walk(v);
-  };
-  walk(doc);
-  return count;
-}
-
-/** The node kinds that run their flow once for each part of a list. */
-const MAP_KINDS = new Set(["MapNode", "ParallelMapNode"]);
-/** What a step does with an item: "review", "publish", both or nothing. */
-function kindsOf(node) {
-  const own = node.metadata?.cinatra;
-  const targets = own?.artifactReview?.targetsInput;
-  return [...(typeof targets === "string" && targets.length > 0 ? ["review"] : []), ...(own?.publishes === true ? ["publish"] : [])];
-}
-
-/** The id of a plain reference, `{ "$component_ref": id }` and nothing else; undefined for every other form. */
-const refOf = (v) => (isPlainObject(v) && Object.keys(v).length === 1 && typeof v.$component_ref === "string" ? v.$component_ref : undefined);
-
-/**
- * `returns`: the review and publish steps of a parsed flow that one run can reach
- * more than once. The step, or a node whose flow holds it, stands on a loop of
- * control edges, or a map node runs its flow. Each step is named by the node ids
- * that lead to it.
- *
- * `pairs`: two steps of one kind (`first`, `second`) that one run can pass both. The
- * second, or the node whose flow holds it, can be reached from the first; or one node
- * holds both, in two of its flows or as a step of its own.
- *
- * A place written in another form than a plain reference is passed over and is no
- * finding, whether the runtime loads it or not; lifecycle-content-gate.md lists both.
- */
-export function readSteps(doc) {
-  const returns = new Set();
-  const pairs = new Map();
-  const pair = (before, after) => {
-    for (const a of before) for (const b of after) if (a.kind === b.kind) pairs.set(`${a.step}, then ${b.step}`, { first: a.step, second: b.step });
-  };
-  /** Reads one flow; answers its review and publish steps, those of the flows it holds included. */
-  const visit = (flow, prefix, again) => {
-    const listOf = (value) => (Array.isArray(value) ? value : []);
-    /** The id of a plain reference; undefined also where the holder brings names of its own. */
-    const idIn = (holder, value) => (holder.$referenced_components == null ? refOf(value) : undefined);
-    /** The component of this id in this flow's own names; undefined when it is not there or is a reference itself. */
-    const own = (id) => {
-      const names = flow.$referenced_components;
-      const found = id !== undefined && isPlainObject(names) && Object.hasOwn(names, id) ? names[id] : undefined;
-      return isPlainObject(found) && !Object.hasOwn(found, "$component_ref") ? found : undefined;
-    };
-
-    const next = new Map();
-    for (const edge of listOf(flow.control_flow_connections).filter(isPlainObject)) {
-      if (Object.hasOwn(edge, "$component_ref")) continue;
-      const [from, to] = [idIn(edge, edge.from_node), idIn(edge, edge.to_node)];
-      if (from !== undefined && to !== undefined) next.set(from, [...(next.get(from) ?? []), to]);
-    }
-    /** The nodes a run can come to after this one. */
-    const after = (id) => {
-      const seen = new Set();
-      const stack = [...(next.get(id) ?? [])];
-      while (stack.length) {
-        const at = stack.pop();
-        if (seen.has(at)) continue;
-        seen.add(at);
-        stack.push(...(next.get(at) ?? []));
-      }
-      return seen;
-    };
-    const read = [];
-
-    for (const id of listOf(flow.nodes).map(refOf)) {
-      const node = own(id);
-      if (!node) continue;
-      const later = after(id);
-      const repeated = again || later.has(id);
-      const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${id}` }));
-      if (repeated && steps.length) returns.add(steps[0].step);
-      const flows = [[node.subflow, id], [node.flow, id], ...listOf(node.subflows).map((f, i) => [f, `${id}[${i}]`])];
-      for (const [value, name] of flows) {
-        const held = own(idIn(node, value));
-        if (held?.component_type !== "Flow") continue;
-        const inside = visit(held, `${prefix}${name}/`, repeated || MAP_KINDS.has(node.component_type));
-        pair(steps, inside);
-        steps.push(...inside);
-      }
-      for (const other of read) {
-        const [on, back] = [other.later.has(id), later.has(other.id)];
-        // Two nodes on one loop are named by their ids, so the order of `nodes` does not matter.
-        if (on && !(back && id < other.id)) pair(other.steps, steps);
-        else if (back) pair(steps, other.steps);
-      }
-      read.push({ id, later, steps });
-    }
-    return read.flatMap((r) => r.steps);
-  };
-  visit(doc, "", false);
-  return { returns: [...returns].sort(), pairs: [...pairs.keys()].sort().map((key) => pairs.get(key)) };
-}
-
-/**
- * The publish steps of a parsed flow with no publish row of kind "artifacts", the one
- * kind whose value is an item with its revision. Only the flow's own components are
- * read: core's compile accepts a publish step nowhere else.
- */
-export function stepsWithoutItem(doc) {
-  const names = isPlainObject(doc.$referenced_components) ? doc.$referenced_components : {};
-  return Object.keys(names).filter((id) => {
-    const own = names[id]?.metadata?.cinatra;
-    return own?.publishes === true && !(Array.isArray(own.publishRows) && own.publishRows.some((row) => row?.kind === "artifacts"));
-  });
 }
 
 /**

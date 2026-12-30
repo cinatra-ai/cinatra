@@ -17,8 +17,8 @@
  * setup page and no per-connector layout (`connector-setup-badge.test.ts`
  * locks that single mount). Those two paths therefore publish through that
  * shape instead of through two branch-level mounts, so this file reads BOTH
- * sources and asserts the publisher on each of the seven surviving paths by
- * its own content. The number of publishing sites is unchanged: seven.
+ * sources and asserts the publisher on each of the six surviving paths by
+ * its own content. There are six publishing sites.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -78,7 +78,7 @@ describe("connector dispatch route — the crumb publisher", () => {
     expect(declaredAt).toBeGreaterThan(ROUTE.lastIndexOf("redirect(redirectDecision.target)"));
   });
 
-  // The five surfaces the route draws inline, each named by a string only its
+  // The four surfaces the route draws inline, each named by a string only its
   // own render carries. `where` picks the occurrence where two branches draw
   // the same treatment (the two "requires a rebuild" states are twins).
   const INLINE_SURFACES: ReadonlyArray<{
@@ -99,10 +99,6 @@ describe("connector dispatch route — the crumb publisher", () => {
       path: "the unloadable-module rebuild error",
       anchor: "This connector requires a rebuild.",
       where: "last",
-    },
-    {
-      path: "the wordpress-assistant host-status-card page",
-      anchor: "<ConnectorStatusProbeCard",
     },
     { path: "the plain bundled-react page", anchor: "{setupPage}", where: "last" },
   ];
@@ -143,17 +139,17 @@ describe("connector dispatch route — the crumb publisher", () => {
   });
 
   it("carries the publisher on EVERY surviving render path", () => {
-    // Seven surfaces survive on this route: schema-config with a status probe,
+    // Six surfaces survive on this route: schema-config with a status probe,
     // probe-less schema-config, the invalid-schema error, the runtime-only
-    // rebuild error, the unloadable-module rebuild error, the
-    // wordpress-assistant host-status-card page, and the plain bundled-react
-    // page. Seven mounts publish for them: the route's six (its five inline
-    // surfaces plus the hand-off into the shared shape) and the shared shape's
-    // own, which serves the two schema-config paths it draws as one.
+    // rebuild error, the unloadable-module rebuild error, and the plain
+    // bundled-react page. Six mounts publish for them: the route's five (its
+    // four inline surfaces plus the hand-off into the shared shape) and the
+    // shared shape's own, which serves the two schema-config paths it draws as
+    // one.
     const routeMounts = ROUTE.match(/\{crumbTrail\}/g) ?? [];
     const sharedMounts = SHARED_SETUP.match(/\{crumbTrail\}/g) ?? [];
-    expect(routeMounts).toHaveLength(6);
+    expect(routeMounts).toHaveLength(5);
     expect(sharedMounts).toHaveLength(1);
-    expect(routeMounts.length + sharedMounts.length).toBe(7);
+    expect(routeMounts.length + sharedMounts.length).toBe(6);
   });
 });

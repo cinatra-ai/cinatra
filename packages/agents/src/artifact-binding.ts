@@ -1501,18 +1501,9 @@ export function readFlowControlTopology(doc: Record<string, unknown>): {
   return { adjacency, reachable };
 }
 
-/**
- * The artifact-review marker exactly as the compiler puts it on an
- * InputMessageNode step (cinatra#1796): `metadata.cinatra.artifactReview.targetsInput`
- * when it is a non-empty string, otherwise undefined.
- */
-export function readArtifactReviewTargetsInput(component: unknown): string | undefined {
-  const raw = (component as
-    | { metadata?: { cinatra?: { artifactReview?: { targetsInput?: unknown } } } }
-    | null
-    | undefined)?.metadata?.cinatra?.artifactReview?.targetsInput;
-  return typeof raw === "string" && raw.length > 0 ? raw : undefined;
-}
+// The artifact-review marker of a step. The common extension check judges a review
+// step by it, so the reading lives there (cinatra#7020).
+export { readArtifactReviewTargetsInput } from "../../extensions/check/src/agent-flow-review.mjs";
 
 // ---------------------------------------------------------------------------
 // The EXECUTED artifact-binding declaration, persisted (cinatra#3208).

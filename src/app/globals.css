@@ -643,12 +643,13 @@ select {
 
 /* Hide the placeholder while the field is focused so it doesn't fight with
    the user's cursor. It returns on blur when the field is empty (native
-   placeholder behavior). Fade for a calmer transition. */
+   placeholder behavior). Fade for a calmer transition.
+   The search in an open list keeps it: that field has the focus from the start. */
 input::placeholder,
 textarea::placeholder {
   transition: color 120ms ease-out, opacity 120ms ease-out;
 }
-input:focus::placeholder,
+input:focus:not([data-slot="command"] *)::placeholder,
 textarea:focus::placeholder {
   color: transparent;
 }

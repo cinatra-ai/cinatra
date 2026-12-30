@@ -26,7 +26,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 4). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 6). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
 The recorded dependencies today: none. A new one is not recorded; it fails.
 
@@ -119,7 +119,6 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 | File | Name | Issue |
 |---|---|---|
 | `packages/llm/src/tools/anthropic-custom-skills-client.ts` | `ANTHROPIC_API_BASE` (five calls) | cinatra#5117 |
-| `packages/metric-cost-api/src/litellm-sync.ts` | `LITELLM_PRICES_URL` | cinatra#5066 |
 | `src/app/configuration/mcp/llm-access/test/route.ts` | `endpoint` (the key check of one LLM vendor; stage 3) | cinatra#5114 |
 
 ### Next stage / stated limits of the host rule
@@ -202,28 +201,91 @@ The examples assume core serves only `/api/a2a`.
 | B | If the first operand on a `+` chain’s left spine is an address, read later text, split untagged templates into text and substitutions, and count each other operand as one expression. | `serverUrl + "/kites/" + id` | `serverUrl + "/api/" + "a2a"` |
 | C | In `new URL(first, address)` with identifier `URL`, read a text, an untagged template or a left-spine `+` chain starting with text and continuing as in B. | `new URL("/kites/" + id, siteUrl)` | `new URL("/api/./a2a", siteUrl)` |
 
+Stage 6 also reads comparisons of an address with a path, in one file. An address
+here is what the list above describes, and for a comparison also an address behind
+`href`, `toString()`, `toLowerCase()` or `toUpperCase()`, directly or through a
+name of the file. What starts with `//`, put together from its written parts,
+names a host and is no path. An empty text, written there or named by a `const`, in front of an address or beside it
+changes nothing.
+
+| Position | What the rule reads | Refused | Accepted |
+|---|---|---|---|
+| E | `===`, `!==`, `==`, `!=` with an address on one side and a text on the other. | `parseRoot(siteUrl).pathname === "/kites/view"` | `other.pathname === "/kites/view"` |
+| F | The text given to `startsWith`, `endsWith`, `includes`, `indexOf`, `lastIndexOf`, `split`, `replace` or `replaceAll` on an address. | `new URL(siteUrl).pathname.startsWith("/kites/")` | the same with `"/api/a2a"` |
+| G | Each text of an array, written there or kept in a `const`, also as the argument of `Object.freeze`, whose `includes` or `indexOf` takes an address. | `["/kites/view"].includes(new URL(siteUrl).pathname)` | `["/api/a2a"].includes(new URL(siteUrl).pathname)` |
+| H | The text of a `case` in a `switch` over an address. | `switch (siteUrl) { case "/kites/view": }` | the same over `other` |
+| I | A regular expression used on an address (`test`, `exec`, `match`, `matchAll`, `search`, `replace`, `replaceAll`, `split`): written there, made with `RegExp` from a text, a template or a `+` chain, or kept in a `const`. | `/\/kites\/view$/.test(siteUrl)` | `siteUrl.replace(/\/+$/, "")` |
+
+In E to I a text, a list and a regular expression are read behind brackets, `as`,
+`satisfies`, `<T>`, `!`, `Object.freeze` and the name of a `const` of the file, in
+any order and depth. A text is a literal, a template or a `+` chain. Its parts are
+read the same way, such as `` `/kites/${"view"}` ``, and a part that is not written
+stands for a value. In A to C the name of a `const` counts in the same way, and no
+parts are put together. In I an
+expression is read only when its path is plain text from start to end: letters,
+digits, `_`, `~`, `%`, `-`, `/` and an escaped `/`, `.`, `-`, `_` or `~`, after an
+optional `^` and in front of an optional `$`. A `RegExp` made from a template or a
+`+` chain is read when all of it is written. A
+path that core serves passes. With `startsWith`, and in a regular expression right
+after `^`, the beginning of a route that core serves passes too.
+
+A comparison of an origin says nothing about a path and passes, also when the
+origin is kept under a name, as in `const at = new URL(siteUrl).origin`. A name
+that is given an origin anywhere in the file counts as one.
+
+A URL counts as an address also when the file compares its `origin` for equality
+with the origin of an address, such as
+`if (pasted.origin !== new URL(siteUrl).origin)`; `pasted` is then read like the
+saved address in every rule of this section. When the two origins are compared through
+`toString()`, `toLowerCase()` or `toUpperCase()`, comparisons read it so and joins do not,
+on whichever side the change stands. The compared origin can stand under a
+name of the file, as in `const incoming = pasted.origin` or
+`const { origin } = pasted`, and `raw` of `new URL(raw)` is read the same way.
+Only a side that is an address without any such comparison passes this on, and
+only what is written in place counts: here a parameter takes neither the
+arguments of its calls nor its default, and a URL is followed back through a name
+only when the name holds one value. So a chain of comparisons is not read (next
+stage). A comparison of the origin of an address with the origin of the product's
+own base URL, as a guard against a connection to itself, makes that base count.
+
+Not read yet: a part of a path compared without its `/` (such as
+`segments[0] === "kites"`), a text without a leading `/`, a comparison that a function of
+another file makes, a comparison in a callback over a list of paths (such as
+`PATHS.some((p) => pathname.startsWith(p))`), and a `Set` or a `Map` of paths.
+Next stage, not read yet: what a regular expression can match. An expression with
+a group, a choice, an optional or repeated part, a class or a wildcard, or made
+from a part that is not written, reports nothing, such as `/\/kites\/[^/]+$/`.
+Also not read: a value that changes inside one segment of a compared text ends the
+path there, so `` `/kites/v${version}/view` `` is read as `/kites/v`. Nor is an
+origin that is looked up in a list or a set instead of compared, such as
+`allowed.includes(pasted.origin)`. Not read either: a compared URL that is not
+under a name, such as `new URL(req.url)` written twice, an origin that another
+function returns, and the text a URL was made from after another step, as in
+`new URL(raw.trim())`.
+
 Stage 4 also reads tables of paths. The declaration is a `const` with one plain
 name, at the top of a file or in a function. Its value is an object literal, alone
 or as the argument of `Object.freeze`. No address has to be near it.
 
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
-| D | Each `key: value` property with a text as its value, also in an object literal that is such a value. The key does not matter. | `const PAGES = { kite: { open: "/kites/view" } }` | `const PAGES = { open: "/api/a2a" }` |
+| D | Each `key: value` property with a written text as its value, also in an object literal that is such a value. The key does not matter. The table, its values and an object inside it are read behind the forms named above. A table is read under the name it is written with; a second name of it adds nothing. | `const PAGES = { kite: { open: "/kites/view" } }` | `const PAGES = { open: "/api/a2a" }` |
 | D, core's own path | A path that a page or route file under `src/app` serves, or that is the beginning of such a route, passes. | `{ open: "/api/kites" }` | `{ open: "/api/a2a" }`, and `{ base: "/api/v1" }` when a route is below it |
 | D, other texts | The text starts with `/`, has no white space and has at least two path segments. A text below a top folder of a file system is a file path (see below); `.` and `..` are resolved first. | `{ open: "/kites/view?id=1" }` | `{ open: "/kites" }`, `{ out: "/tmp/kites/view" }` |
 
 The top folders are those of the Filesystem Hierarchy Standard 3.0 (`/bin`, `/boot`,
 `/dev`, `/etc`, `/home`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/media`, `/mnt`, `/opt`, `/proc`,
 `/root`, `/run`, `/sbin`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`), those of macOS
-(`/Applications`, `/Library`, `/Network`, `/System`, `/Users`, `/Volumes`, `/cores`, `/private`) and the two
-of the application's own container (`/app`, `/data`). Upper and lower case count.
+(`/Applications`, `/Library`, `/Network`, `/System`, `/Users`, `/Volumes`, `/cores`, `/private`), the two
+of the application's own container (`/app`, `/data`) and the working folder of the sandbox
+containers (`/workspace`). Upper and lower case count.
 No recorded path starts with one of them.
 
 Every template is checked independently against A, even at the start of an excluded chain.
 B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
 In A–C, the plain name of a `const` counts as its text if this file declares the
-`const` with a written text (stage 5): `const VIEW = "/kites/view"`, then
+`const` with a written text, or with the name of such a `const` (stage 5): `const VIEW = "/kites/view"`, then
 `siteUrl + VIEW`. A `let`, a value that is put together and an import do not count so.
 
 A and B require the added text to start with `/`. C resolves the first argument
@@ -267,10 +329,6 @@ that core does not serve.
 ### Not read, next stage
 
 - `new URL(address, base)` with a second argument as an address.
-- Every comparison: of a path name or an address with a path (`===`, `startsWith`, `endsWith`,
-  `includes`), of two origins, a `case` of a `switch`, and a regular expression. One regular
-  expression on main cuts `/mcp` from the end of a path name
-  (`src/lib/external-mcp-registry.ts`).
 - A path in a plain constant that no address is near. Three such constants on main hold
   the path of the WordPress adapter's server, `/mcp/mcp-adapter-default-server`:
   `DEFAULT_SERVER_REST_PATH` (`src/lib/connector-instance-server-store.ts`),
@@ -278,28 +336,27 @@ that core does not serve.
   (`src/lib/connector-instance-site-inventory-contract.ts`) and `WP_MCP_ADAPTER_ROUTE`
   (`src/lib/wordpress-mcp-connection.ts`). Paths of core's own services stand in the
   same form, so the form alone does not tell them apart.
-- `href`, `toString()` and other URL parts such as `hostname`, also an address that is
+- In a join, `href`, `toString()` and other URL parts such as `hostname`, also an address that is
   put together from `protocol` and `host`.
 - A choice between two values before the path, such as `url.pathname === "/" ? "" : url.pathname`.
 - Uses of a constant made by appending a path, query, fragment or suffix to
   an address with `+` or a template. This includes uses through a helper.
 - Tagged templates.
-- A `+` chain beginning with a template that holds substitutions and text, in any position.
+- In a join, a `+` chain beginning with a template that holds substitutions and text, in any position.
 - The operands of a right-side addition as part of the outer path.
 - The contents of substitutions after the address in A, or in path templates in B and C.
 - `new globalThis.URL` or any constructor expression other than the identifier
   `URL`, and any first argument outside C's forms.
-- Paths in lists, in `new Map` or `new Set`, in an object literal that is passed
+- Without a comparison that takes an address, paths in lists. Paths in `new Map` or `new Set`, in an object literal that is passed
   to another call, returned or exported as default, and in a `let`, a `var`, a
   `using` declaration or a destructured declaration.
-- `Object.freeze` around an object literal that is a value inside the table.
 - Shorthand, spread and method properties in D, and a path there that is not a
   text or has one segment only.
 - The columns of database tables.
 - Return values of functions other than the helpers above. The rule does not inspect
   a function's body to decide what its call returns.
 - A part of a helper result read with a dot, other than `origin` and `pathname`
-  (`parseRoot(siteUrl).root`), and text methods on an address other than `replace`,
+  (`parseRoot(siteUrl).root`), and in a join text methods on an address other than `replace`,
   `replaceAll`, `trim`, `trimEnd` and `slice`, such as `split` or `toLowerCase`.
 - Arguments of a method, of a constructor, of `call`, `apply` and `bind`, of a function
   called from another file, of a function handed to another call (`rows.map((base) => …)`)
@@ -312,16 +369,12 @@ that core does not serve.
   or `url.pathname = "/kites/view"`. A property with the name of an address still counts.
 - An address given by `?:`, `&&`, `await` or the right side of `??` and `||`.
 - A join made by a method, such as `concat` or `join`.
+- A spread element of a list.
+- What follows a value that changes inside one segment of a compared text.
+- A member of a table or of a list taken as the compared text or list, such as `pathname.endsWith(PATHS.mcp)`.
 - Declarations in other files, a path in an imported constant included.
 - Address names outside the three listed above, such as those that a record type or a
   database table declares.
-
-These paths remain in core. They stand in comparisons, so this stage does not find them.
-
-| File | Function | Path |
-|---|---|---|
-| `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
-| `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/index.php` |
 
 ## Repository scripts (`fixed-outside-host-in-script`)
 
@@ -371,8 +424,7 @@ for a direct literal or template. An unlisted finding fails. Each entry in
 `project-tooling-calls` needs a reason. Both allowed and recorded entries
 must match a finding. Duplicate and overlapping keys fail.
 
-The recorded call is `fetch(url, …)` in `scripts/vendor-anthropic-skills.mjs`
-(cinatra#5320). Its template head starts with `https://codeload.github.com/`.
+No call is recorded.
 
 ### What the script rule skips
 
@@ -469,7 +521,7 @@ Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
   head must always have that array, even when empty. Its
-  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (4).
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (6).
   A missing stage on the base means stage 1. When the base stage is lower,
   the guard prints one line and skips the path comparison for that run.
   At the same or a higher base stage, each new path entry fails.
