@@ -77,6 +77,7 @@ import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS as built, STATIC_EXTENSION_
 import { __resetInstalledConnectorViewForTests } from "@/lib/static-bundle-lifecycle";
 
 const PKG = "@one/mail";
+const TWO = "@two/mail-too";
 const host = globalThis as Record<symbol, unknown>;
 const key = Symbol.for("cinatra.built-in-connector-descriptors");
 const published = host[key] as unknown[] | undefined;
@@ -103,7 +104,7 @@ beforeEach(() => {
     installs: [install(PKG, { connectionKeys: ["mail"] })], installDown: false, records: undefined, recordsDown: false,
     identities: [], identitiesDown: false, shared: {}, actor: person("ada"),
   });
-  host[key] = [...(published ?? []), descriptor(PKG), descriptor("@one/checked")];
+  host[key] = [...(published ?? []), descriptor(PKG), descriptor(TWO), descriptor("@one/checked")];
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -113,19 +114,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const dependency = { packageName: PKG, kind: "connector" as const, edgeType: "runtime" as const, requirement: "required" as const, versionConstraint: { kind: "semver-range" as const, range: "*" } };
+const dependency = { kind: "connector" as const, edgeType: "runtime" as const, requirement: "required" as const, versionConstraint: { kind: "semver-range" as const, range: "*" } };
 
 /** What the page shows, what the agent asks for, whether its start goes on, and whether the chat offers the tools. */
-async function met(userId: string | null = "ada", actor = world.actor) {
-  const state = await resolveConnectorBadgeState(PKG, { userId });
-  const byAgent = await resolveConfigurationNeedsForAgents([{ kind: "agent", packageName: "@one/agent", dependencies: [dependency] }], { userId });
+async function met(userId: string | null = "ada", packageName = PKG) {
+  const actor = world.actor;
+  const state = await resolveConnectorBadgeState(packageName, { userId });
+  const byAgent = await resolveConfigurationNeedsForAgents([{ kind: "agent", packageName: "@one/agent", dependencies: [{ packageName, ...dependency }] }], { userId });
   const summary = byAgent["@one/agent"] ?? { needs: [], hasConnectors: true, allConfigured: true };
   // Whatever the first check says here, the second one decides on its own.
-  const start = await runConnectorPreflight({ [PKG]: "*" }, actor as never, "use").then(() => "goes on", (error: Error) => error.name === "ConnectionAvailabilityUnknownError" ? "not confirmed" : "refused");
+  const start = await runConnectorPreflight({ [packageName]: "*" }, actor as never, "use").then(() => "goes on", (error: Error) => error.name === "ConnectionAvailabilityUnknownError" ? "not confirmed" : "refused");
   const chat = await buildConnectorInventory({
     ...DEFAULT_CONNECTOR_INVENTORY_DEPS,
     resolveActor: async () => ({ actor: actor as never, subjectUserId: userId, organizationId: (actor as { organizationId?: string } | null)?.organizationId ?? null }),
-    listCatalog: async () => [{ packageId: PKG, connectorKey: "mail", displayName: "Mail" }],
+    listCatalog: async () => [{ packageId: packageName, connectorKey: "mail", displayName: "Mail" }],
   }).then(({ connectors }) => connectors.some((row) => row.hasAuthorizedConnection), () => "not decided");
   const refusal = evaluateAgentRunReadiness({ agentIdentifier: "@one/agent", summary });
   return { connected: state.connected, asksFor: summary.needs.map((need) => need.packageName), refusedAtOnce: refusal !== null, start, chat };
@@ -177,16 +179,45 @@ describe("page, agent card, start and chat give one answer", () => {
   });
 
   it("a key that two packages declare: not known, for the package that saved one and for the other", async () => {
-    world.installs.push(install("@two/mail-too", { connectionKeys: ["mail"] }));
-    expect(await met()).toEqual(UNDECIDED);
+    world.installs.push(install(TWO, { connectionKeys: ["mail"] }));
+    const both = async () => [await met("ada", PKG), await met("ada", TWO)];
+    const neither = [UNDECIDED, UNDECIDED];
+    expect(await both()).toEqual(neither);
     save("a", "ada");
-    expect(await met()).toEqual(UNDECIDED);
-    world.identities[0]!.connectorPackageId = "@two/mail-too";
+    expect(await both()).toEqual(neither);
+    world.identities[0]!.connectorPackageId = TWO;
+    expect(await both()).toEqual(neither);
+  });
+
+  it("a second key that another package declares too: not known", async () => {
+    world.installs = [install(PKG, { connectionKeys: ["mail", "letters"] }), install("@two/letters", { connectionKeys: ["letters"] })];
     expect(await met()).toEqual(UNDECIDED);
   });
 
+  it("their own beside several shared ones", async () => {
+    save("b", "ben", { scope: "app", sharedWith: ["workspace"] });
+    save("d", "dan", { scope: "app", sharedWith: ["workspace"] });
+    save("a", "ada");
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it("their own that was taken away, beside one that is shared: the shared one counts", async () => {
+    save("a", "ada");
+    world.records = {};
+    save("b", "ben", { scope: "app", sharedWith: ["workspace"] });
+    expect(await met()).toEqual(CONNECTED);
+  });
+
+  it("their own whose record cannot be found under its key, beside one that is shared: their own decides", async () => {
+    world.installs = [install(PKG, { connectionKeys: ["mail", "letters"] })];
+    save("a", "ada", { connectorKey: "letters" });
+    world.records = {};
+    save("b", "ben", { scope: "app", sharedWith: ["workspace"] });
+    expect(await met()).toEqual({ ...MISSING, chat: true });
+  });
+
   it("one that another package saved under the key it no longer declares is not this package's", async () => {
-    save("a", "ada", { packageId: "@two/mail-too" });
+    save("a", "ada", { packageId: TWO });
     expect(await met()).toEqual(MISSING);
   });
 

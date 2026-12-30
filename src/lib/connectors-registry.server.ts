@@ -34,7 +34,8 @@ export type ConnectorReadiness = {
   unknown?: true;
   /**
    * Nothing that core can read says whether it is connected. The badge shows
-   * disconnected, but no setup is asked for and it refuses no start.
+   * disconnected and no setup is asked for. The start check asks on its own and
+   * can still refuse.
    */
   undecided?: true;
   connectedLabel?: string;
