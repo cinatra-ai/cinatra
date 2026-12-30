@@ -11,7 +11,7 @@ import type { ExtensionDataTeardownContext } from "../data-teardown-hook";
 import { setExtensionArtifactClaimArchivalHook } from "../artifact-claim-lifecycle-hook";
 import { setExtensionArtifactClaimReactivationHook } from "../artifact-claim-lifecycle-hook";
 import { setExtensionArtifactClaimArchivalAllScopesHook } from "../artifact-claim-lifecycle-hook";
-import { transitionExtensionLifecycle } from "../lifecycle-primitive";
+import { removeInstallRecordsOfPackage, transitionExtensionLifecycle } from "../lifecycle-primitive";
 import { makeHandler, makeRef, makeActor } from "./__mocks__/extension-handler";
 
 // ---------------------------------------------------------------------------
@@ -87,6 +87,7 @@ vi.mock("../canonical-store", () => ({
 vi.mock("../lifecycle-primitive", () => ({
   installExtensionManifest: vi.fn(async () => ({})),
   transitionExtensionLifecycle: vi.fn(async () => null),
+  removeInstallRecordsOfPackage: vi.fn(async () => 1),
   deleteNonFinalizedCanonicalRow: vi.fn(async () => {}),
 }));
 vi.mock("../activate-hook", () => ({
@@ -433,14 +434,14 @@ describe("ExtensionRegistry", () => {
         fired.push(pkg);
         return { dataDeleted: fired.length > 1 };
       });
-      vi.mocked(transitionExtensionLifecycle).mockClear();
+      vi.mocked(removeInstallRecordsOfPackage).mockClear();
       const outcome = await extensionRegistry.uninstall("agent", ref, makeActor()).then(() => "uninstalled", (error: Error) => error.message);
       expect(outcome).toContain("could not be deleted");
-      expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+      expect(removeInstallRecordsOfPackage).not.toHaveBeenCalled();
       mockNeverUsedNoDepScenario();
       await extensionRegistry.uninstall("agent", ref, makeActor());
       expect(fired).toEqual([ref.packageName, ref.packageName]);
-      expect(transitionExtensionLifecycle).toHaveBeenCalledTimes(1);
+      expect(removeInstallRecordsOfPackage).toHaveBeenCalledTimes(1);
     });
 
     it("uninstall ARCHIVE branch does NOT fire the data-teardown hook (config preserved for restore)", async () => {

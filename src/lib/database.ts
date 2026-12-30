@@ -850,7 +850,7 @@ function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
   return unsealSecretFields(connectorId, value).value as T;
 }
 
-export function writeConnectorConfigToDatabase(connectorId: string, value: unknown) {
+export function writeConnectorConfigToDatabase(connectorId: string, value: unknown, whileInstalled?: string) {
   const cacheKey = `connector_config:${connectorId}`;
   let toPersist = value;
 
@@ -864,7 +864,7 @@ export function writeConnectorConfigToDatabase(connectorId: string, value: unkno
     toPersist = prepareSealedWrite(connectorId, toPersist, currentRaw) as typeof toPersist;
   }
 
-  writeMetadataValueInternal(cacheKey, toPersist);
+  writeMetadataValueInternal(cacheKey, toPersist, whileInstalled);
   // Cache the SEALED value (never plaintext — MF#1).
   getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
 }

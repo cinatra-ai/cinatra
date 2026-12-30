@@ -16,6 +16,7 @@ import "server-only";
 
 import {
   _internalDeleteInstalledExtension as deleteRow,
+  _internalDeleteInstalledExtensionsOfPackage as deleteRowsOfPackage,
   _internalInsertInstalledExtension as insertRow,
   _internalReanchorInstallRowAtomic as reanchorRow,
   _internalUpdateInstalledExtensionMetadata as updateRowMetadata,
@@ -113,6 +114,7 @@ const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) =
 const _internalUpdateInstalledExtensionMetadata: typeof updateRowMetadata = (...a) => signalAfter(updateRowMetadata(...a), rowPackage);
 const _internalReanchorInstallRowAtomic: typeof reanchorRow = (...a) => signalAfter(reanchorRow(...a));
 const _internalDeleteInstalledExtension: typeof deleteRow = (...a) => signalAfter(deleteRow(...a));
+const _internalDeleteInstalledExtensionsOfPackage: typeof deleteRowsOfPackage = (...a) => signalAfter(deleteRowsOfPackage(...a));
 
 /**
  * Structured error returned when a lifecycle transition is refused.
@@ -326,6 +328,54 @@ export async function installExtensionManifest(
 }
 
 /**
+ * Clean the polymorphic access rows for installed-extension-anchored
+ * kinds (connector / artifact / workflow), whose resource_id IS this row's
+ * id. agent / skill are NOT cleaned here — their permission resources are
+ * keyed by agent_template / skill_package ids and are cleaned in their own
+ * teardown paths (deleteAgentTemplate / uninstallSkillPackage); cleaning
+ * here would be wrong-keyed. Best-effort: the row is already gone, so a
+ * cleanup failure is logged, never thrown. Archive/restore (non-destructive)
+ * intentionally PRESERVE access rows.
+ */
+async function deleteAccessRowsOf(ext: InstalledExtension): Promise<void> {
+  if (ext.kind === "connector" || ext.kind === "artifact" || ext.kind === "workflow") {
+    try {
+      await deleteExtensionPermissions(ext.kind, ext.id);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[lifecycle] deleteExtensionPermissions failed for ${ext.kind}:${ext.id} (row already removed):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+}
+
+/**
+ * Removes every install record of a package, in all organizations, in one
+ * transaction: none goes when one is locked or the store fails. An `uninstall`
+ * archives a bundled row, as `transitionExtensionLifecycle` does, and deletes the
+ * settings and secrets in the same transaction. Returns how many records it found.
+ */
+export async function removeInstallRecordsOfPackage(
+  packageName: string,
+  op: "uninstall" | "force_delete",
+): Promise<number> {
+  const rows = await readInstalledExtensionsByPackageName(packageName);
+  if (rows.length === 0) return 0;
+  for (const row of rows) transitionMatrix(row.status, op);
+  const archived = rows.filter((row) => op === "uninstall" && isStaticBundleAnchorSource(row.source));
+  const deleted = rows.filter((row) => !archived.includes(row));
+  await _internalDeleteInstalledExtensionsOfPackage(packageName, {
+    deleteIds: deleted.map((row) => row.id),
+    archiveIds: archived.filter((row) => row.status !== "archived").map((row) => row.id),
+    settings: op === "uninstall",
+  });
+  for (const row of deleted) await deleteAccessRowsOf(row);
+  return rows.length;
+}
+
+/**
  * Generic status transition.
  *
  * The lifecycle primitive returns the new row; for `force_delete` / `purge`
@@ -390,25 +440,7 @@ export async function transitionExtensionLifecycle(
       return _internalUpdateInstalledExtensionStatus(id, "archived");
     }
     await _internalDeleteInstalledExtension(id);
-    // Clean the polymorphic access rows for installed-extension-anchored
-    // kinds (connector / artifact / workflow), whose resource_id IS this row's
-    // id. agent / skill are NOT cleaned here — their permission resources are
-    // keyed by agent_template / skill_package ids and are cleaned in their own
-    // teardown paths (deleteAgentTemplate / uninstallSkillPackage); cleaning
-    // here would be wrong-keyed. Best-effort: the row is already gone, so a
-    // cleanup failure is logged, never thrown. Archive/restore (non-destructive)
-    // intentionally PRESERVE access rows.
-    if (ext.kind === "connector" || ext.kind === "artifact" || ext.kind === "workflow") {
-      try {
-        await deleteExtensionPermissions(ext.kind, id);
-      } catch (err) {
-        // eslint-disable-next-line no-console
-        console.warn(
-          `[lifecycle] deleteExtensionPermissions failed for ${ext.kind}:${id} (row already removed):`,
-          err instanceof Error ? err.message : String(err),
-        );
-      }
-    }
+    await deleteAccessRowsOf(ext);
     return null;
   }
 

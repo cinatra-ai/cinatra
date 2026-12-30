@@ -56,12 +56,44 @@ export function readMetadataValueInternal<T>(key: string, fallback: T): T {
   return safeParseJson(row.value, fallback);
 }
 
-export function writeMetadataValueInternal(key: string, value: unknown) {
+/**
+ * With `whileInstalled`, the value is written only while that package has a live
+ * install record, and the record is held until the write is committed: the last
+ * step of an uninstall waits for it, or it finds no record and throws.
+ */
+export function writeMetadataValueInternal(key: string, value: unknown, whileInstalled?: string) {
   ensurePostgresSchema();
-  runPostgresQueriesSync({
+  const json = JSON.stringify(value);
+  const results = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
-    queries: [buildWriteMetadataQuery(postgresSchema, key, JSON.stringify(value))],
+    transaction: whileInstalled !== undefined,
+    queries:
+      whileInstalled === undefined
+        ? [buildWriteMetadataQuery(postgresSchema, key, json)]
+        : [
+            // This thread waits with it, so never for long.
+            { text: `SET LOCAL lock_timeout = '5s'` },
+            buildWriteWhileInstalledQuery(postgresSchema, key, json, whileInstalled),
+          ],
   });
+  if (whileInstalled !== undefined && !results[1]?.rows.length) {
+    throw new Error(`${whileInstalled} is not installed, so nothing was saved.`);
+  }
+}
+
+function buildWriteWhileInstalledQuery(schema: string, key: string, json: string, packageName: string) {
+  const s = `"${schema.replaceAll('"', '""')}"`;
+  return {
+    text: `WITH held AS (
+             SELECT id FROM ${s}."installed_extension"
+              WHERE package_name = $3 AND status <> 'archived' FOR KEY SHARE
+           )
+           INSERT INTO ${s}."metadata" (key, value)
+           SELECT $1, $2 WHERE (SELECT count(*) FROM held) > 0
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+           RETURNING key`,
+    values: [key, json, packageName],
+  };
 }
 
 // Read the RAW stored `value` string for a metadata key (no parse/normalize),

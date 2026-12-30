@@ -1033,6 +1033,44 @@ export async function _internalDeleteInstalledExtension(id: string): Promise<voi
   await db.delete(installedExtensionTable).where(eq(installedExtensionTable.id, id));
 }
 
+/**
+ * The last step of removing a package: every record of it, in all organizations,
+ * in ONE transaction. With `settings` it first locks the records and deletes the
+ * settings and secrets once more: a save that was under way (it holds a record
+ * while it writes) is committed by then, and a later one finds no live record.
+ *
+ * Sent as one message without parameters, which Postgres runs as one transaction:
+ * no lock waits for this process, whose synchronous writes would wait for it.
+ */
+export async function _internalDeleteInstalledExtensionsOfPackage(
+  packageName: string,
+  change: { deleteIds: string[]; archiveIds: string[]; settings: boolean },
+): Promise<void> {
+  const client = await (await getCanonicalPool()).connect();
+  try {
+    const text = (value: string) => client.escapeLiteral(value);
+    const table = (name: string) => `${client.escapeIdentifier(schemaName)}.${client.escapeIdentifier(name)}`;
+    const ids = (list: string[]) => list.map(text).join(", ");
+    const records = table("installed_extension");
+    const statements = [`SELECT id FROM ${records} WHERE package_name = ${text(packageName)} ORDER BY id FOR UPDATE`];
+    if (change.settings) {
+      for (const prefix of ["ext", "ext-secret", "ext-fixture-prov"]) {
+        const keys = text(`connector_config:${prefix}:${packageName}:`);
+        statements.push(`DELETE FROM ${table("metadata")} WHERE starts_with(key, ${keys})`);
+      }
+    }
+    if (change.archiveIds.length > 0) {
+      statements.push(`UPDATE ${records} SET status = 'archived', updated_at = now() WHERE id IN (${ids(change.archiveIds)})`);
+    }
+    if (change.deleteIds.length > 0) {
+      statements.push(`DELETE FROM ${records} WHERE id IN (${ids(change.deleteIds)})`);
+    }
+    await client.query(statements.join(";\n"));
+  } finally {
+    client.release();
+  }
+}
+
 // Test-only exports of the two PURE halves of the dependency-edge round-trip.
 // Not part of the production surface: every production caller goes through
 // `replaceDependencyEdgesInTx` / `hydrateSingleRow`.

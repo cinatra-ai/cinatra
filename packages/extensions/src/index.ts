@@ -609,27 +609,15 @@ async function fireArtifactClaimArchivalAllScopesForPackage(
 async function syncCanonicalPackageGlobalTransition(
   packageName: string,
   op: "uninstall" | "force_delete",
-  actor: Actor,
 ): Promise<void> {
-  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-  const { transitionExtensionLifecycle } = await import("./lifecycle-primitive");
-  const rows = await readInstalledExtensionsByPackageName(packageName);
-  if (rows.length === 0) {
+  const { removeInstallRecordsOfPackage } = await import("./lifecycle-primitive");
+  if ((await removeInstallRecordsOfPackage(packageName, op)) === 0) {
     // Data-quality signal: a legacy template without a backfilled row does not
     // hard-fail the (already committed) package-global destruction.
     // eslint-disable-next-line no-console
     console.warn(
       `[extensions] syncCanonicalPackageGlobalTransition('${packageName}', '${op}') — no canonical installed_extension row to ${op}.`,
     );
-    return;
-  }
-  for (const row of rows) {
-    const scope =
-      row.organizationId == null ? "platform (NULL-org)" : `org ${row.organizationId}`;
-    await transitionExtensionLifecycle(row.id, op, {
-      actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
-      reason: `platform_admin ${op} (package-global) of ${scope} row ${row.id}`,
-    });
   }
 }
 
@@ -2347,6 +2335,8 @@ class ExtensionRegistryImpl {
     // THE INSTALL RECORD GOES LAST: a step that fails or is interrupted leaves
     // it standing, and a second uninstall deletes the settings and the record. The
     // backing goes first: a refused one leaves the settings of a package that stays.
+    // The records of all organizations go in one transaction, which also deletes
+    // what was saved in the meantime.
     await handler.uninstall(ref, actor);
     // Process-local deregistration — fires for the HARD-DELETE branch too, before
     // the settings go.
@@ -2364,7 +2354,7 @@ class ExtensionRegistryImpl {
     if (!dataDeleted) {
       throw new Error(`The stored settings of ${ref.packageName} could not be deleted. Uninstall it again.`);
     }
-    await syncCanonicalPackageGlobalTransition(ref.packageName, "uninstall", actor);
+    await syncCanonicalPackageGlobalTransition(ref.packageName, "uninstall");
   }
 
   // Explicit archive (no predicate/cascade — user-initiated). ROW-SCOPED +
@@ -2648,7 +2638,7 @@ class ExtensionRegistryImpl {
       // Drop the canonical manifest row(s) — EXPLICIT platform-admin-only per-row
       // cleanup (this method is platform-admin-gated above), so no sibling org
       // row is left active pointing at the now-deleted package backing.
-      await syncCanonicalPackageGlobalTransition(ref.packageName, "force_delete", actor);
+      await syncCanonicalPackageGlobalTransition(ref.packageName, "force_delete");
       // Process-local deregistration of the package's in-memory register(ctx)
       // registrations so a force-deleted extension stops being
       // listable/invocable/resolvable without a restart. Best-effort + host-injected.

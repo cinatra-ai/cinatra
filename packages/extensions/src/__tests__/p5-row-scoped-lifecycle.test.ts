@@ -40,6 +40,7 @@ function row(
 // --- captured side effects -------------------------------------------------
 type Transition = { id: string; op: string; reason: string };
 const transitions: Transition[] = [];
+const packageRemovals: Array<{ packageName: string; op: string }> = [];
 type TransitionAudit = {
   operation: string;
   resolvedRowId: string;
@@ -75,6 +76,10 @@ vi.mock("../lifecycle-primitive", () => ({
       return null;
     },
   ),
+  removeInstallRecordsOfPackage: vi.fn(async (packageName: string, op: string) => {
+    packageRemovals.push({ packageName, op });
+    return 1;
+  }),
   installExtensionManifest: vi.fn(async () => ({})),
   deleteNonFinalizedCanonicalRow: vi.fn(async () => {}),
 }));
@@ -193,6 +198,7 @@ beforeEach(() => {
   extensionRegistry._resetForTesting();
   vi.clearAllMocks();
   transitions.length = 0;
+  packageRemovals.length = 0;
   transitionAudits.length = 0;
   forceDeleteAudits.length = 0;
   preCleanedTemplateIds.length = 0;
@@ -351,7 +357,7 @@ describe("positive parity", () => {
     expect(transitionAudits[0]).toMatchObject({ resolvedRowId: "iext-y", orgId: "org-y" });
   });
 
-  it("platform admin force_delete succeeds: run-rows pre-cleaned, audit written, all rows cleaned", async () => {
+  it("platform admin force_delete succeeds: run-rows pre-cleaned, audit written, the records removed in one call", async () => {
     (readAgentTemplateByPackageName as ReturnType<typeof vi.fn>).mockResolvedValue({ id: "tpl-1" });
     const result = await extensionRegistry.forceDelete("agent", ref(), platformAdmin(), "cleanup");
     expect(result.danglingReferences).toBeDefined();
@@ -367,9 +373,9 @@ describe("positive parity", () => {
         expect.objectContaining({ id: "iext-y" }),
       ]),
     );
-    // package-global canonical cleanup transitions EVERY row (explicit, platform-admin-only)
-    expect(transitions.map((t) => t.id).sort()).toEqual(["iext-p", "iext-x", "iext-y"]);
-    expect(transitions.every((t) => t.op === "force_delete")).toBe(true);
+    // package-global canonical cleanup, not one row after the other
+    expect(packageRemovals).toEqual([{ packageName: PKG, op: "force_delete" }]);
+    expect(transitions).toEqual([]);
     expect(dataTeardownFired).toEqual([PKG]);
   });
 });

@@ -1167,7 +1167,7 @@ function makeSettings(
     },
     set: async <T = unknown>(key: string, value: T) => {
       const orgId = await organizationId();
-      writeConnectorConfigToDatabase(`ext:${packageName}:${orgId}:${key}`, value);
+      writeConnectorConfigToDatabase(`ext:${packageName}:${orgId}:${key}`, value, packageName);
       // A direct write makes this row USER-owned: drop any dev-fixture
       // provenance sidecar so the dev seeder never re-seeds/clobbers it.
       deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
@@ -1214,7 +1214,7 @@ function makeSecrets(
     set: async (key: string, value: string) => {
       const { storeKey, aad } = await secretMeta(key);
       const { encryptSecret } = await import("@/lib/instance-secrets");
-      writeConnectorConfigToDatabase(storeKey, encryptSecret(value, aad));
+      writeConnectorConfigToDatabase(storeKey, encryptSecret(value, aad), packageName);
     },
     delete: async (key: string) => {
       const { storeKey } = await secretMeta(key);

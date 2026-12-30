@@ -10,7 +10,11 @@
  * still there. Measured are the settings, the secrets and the install record, and where the
  * agent or skill cannot be deleted also its own row.
  *
- * What stands in: the flow runtime's reload call, the query thread and the
+ * Then the last step against a setting or secret saved at the same moment. Such a
+ * save is the real one; where two servers are meant, the statements it sent are
+ * sent again on a session of their own.
+ *
+ * What stands in: the organization of the person who saves, the flow runtime's reload call, the query thread and the
  * connector handler (the real one only logs). The agent, skill and artifact
  * handlers, the stores and the locks are the real ones.
  *
@@ -29,11 +33,14 @@ import type { Actor, PackageRef } from "@cinatra-ai/extension-types";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 /** The running process: how many writes it did, and the write it ends after. */
-const { world, isWrite, wrote, never } = vi.hoisted(() => {
+const { world, sent, isWrite, wrote, never } = vi.hoisted(() => {
   const world = { writes: 0, endAfter: Infinity as number | RegExp, ended: false };
   return {
     world,
-    isWrite: (text: string) => /^\s*(insert|update|delete|commit|with\b[\s\S]*\b(insert|update|delete)\b)/i.test(text),
+    /** What the last call on the query thread that inserts sent. */
+    sent: { last: [] as { text: string; values?: unknown[] }[] },
+    // The last step of an uninstall is one message, which starts with its lock.
+    isWrite: (text: string) => /\bfor update;|^\s*(insert|update|delete|commit|with\b[\s\S]*\b(insert|update|delete)\b)/i.test(text),
     wrote: (what: string) => {
       world.writes += 1;
       if (typeof world.endAfter === "number" ? world.writes >= world.endAfter : world.endAfter.test(what)) world.ended = true;
@@ -91,6 +98,7 @@ vi.mock("@/lib/postgres-sync", async (original) => {
     runPostgresQueriesSync: (input: Input) => {
       if (world.ended) throw new Error("the process has ended");
       const result = ask(input);
+      if (input.queries.some((q) => /insert into/i.test(q.text))) sent.last = input.queries;
       const writes = input.queries.filter((q) => isWrite(q.text));
       if (writes.length > 0) wrote(writes.map((q) => `${q.text} ${JSON.stringify(q.values ?? [])}`).join("; "));
       if (world.ended) throw new Error("the process has ended");
@@ -98,6 +106,10 @@ vi.mock("@/lib/postgres-sync", async (original) => {
     },
   };
 });
+vi.mock("@/lib/extension-host-actor", async (original) => ({
+  ...(await original<object>()),
+  requireExtensionOrganizationId: async () => "org-removal",
+}));
 vi.mock("../../../../packages/agents/src/wayflow-reload-client", async (original) => ({
   ...(await original<object>()),
   triggerWayflowReload: async () => ({ ok: true, report: { failed: [], mounted: [] } }),
@@ -132,6 +144,7 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     // Names every session of the code under test, so that only these are ended.
     vi.stubEnv("PGAPPNAME", SCHEMA);
     vi.stubEnv("BETTER_AUTH_SECRET", "x".repeat(32));
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "ab".repeat(32));
     vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", dataRoot);
     await db.query(`CREATE SCHEMA "${SCHEMA}"`);
     const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
@@ -364,6 +377,35 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     return outcome;
   }
 
+  async function hostOf(ext: Extension) {
+    const { createExtensionHostContext } = await import("@/lib/extension-host-context");
+    return createExtensionHostContext(ext.packageName, ["settings", "secrets"]);
+  }
+
+  const outcomeOf = (work: Promise<unknown>) => work.then(() => "success", () => "failure");
+
+  /** Saves once, takes down what was sent, and removes the saved entry again. */
+  async function statementsOfSave(ext: Extension, what: "setting" | "secret") {
+    const host = await hostOf(ext);
+    await (what === "secret" ? host.secrets.set("late", "s3") : host.settings.set("late", "blue"));
+    const save = sent.last;
+    expect(await settingsOf(ext)).toHaveLength(4);
+    await db.query(`DELETE FROM "${SCHEMA}".metadata WHERE key LIKE '%:late' AND strpos(key, $1) > 0`, [ext.token]);
+    return save;
+  }
+
+  async function otherServer() {
+    const other = new pg.Client({ connectionString: dbUrl, application_name: "removal-test" });
+    other.query = realQuery;
+    await other.connect();
+    return other;
+  }
+
+  async function sessionWaitsFor(condition: string): Promise<boolean> {
+    const { rows } = await db.query(`SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND ${condition}`, [SCHEMA]);
+    return rows.length > 0;
+  }
+
   async function backingOf(table: string, ext: Extension): Promise<number> {
     return (await db.query(`SELECT 1 FROM "${SCHEMA}"."${table}" x WHERE strpos(x::text, $1) > 0`, [ext.token])).rows.length;
   }
@@ -388,6 +430,102 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     expect(stops).toBeGreaterThan(3);
     expect(wrong).toEqual({});
   }, 300_000);
+
+  it("installed in two organizations: whichever write an uninstall stops after, both install records are there or none, and a second one finishes", async () => {
+    const wrong: Record<string, unknown> = {};
+    let stops = 0;
+    for (let k = 1; ; k += 1) {
+      const ext = await installed("connector");
+      await insertRow(ext, `${ext.rowId}-b`, { organizationId: "org-b", ownerId: "org-b" });
+      if (!(await endsAfter(k, () => uninstall(ext)))) break;
+      stops += 1;
+      const stopped = (await rowsOf(ext)).length;
+      if (stopped > 0) await uninstall(ext).catch(() => {});
+      const after = { rows: (await rowsOf(ext)).length, settings: (await settingsOf(ext)).length };
+      if (stopped === 1 || after.rows > 0 || after.settings > 0) wrong[`stopped after write ${k}`] = { stopped, after };
+    }
+    expect(stops).toBeGreaterThan(3);
+    expect(wrong).toEqual({});
+  }, 300_000);
+
+  // red-first-pin: a connector in two organizations loses its co-owners
+  it("a connector in two organizations loses its co-owners with its install records", async () => {
+    const ext = await installed("connector");
+    await insertRow(ext, `${ext.rowId}-b`, { organizationId: "org-b", ownerId: "org-b" });
+    for (const id of [ext.rowId, `${ext.rowId}-b`]) {
+      await db.query(
+        `INSERT INTO "${SCHEMA}".extension_co_owners (resource_kind, resource_id, user_id, granted_by) VALUES ('connector', $1, 'u', 'admin')`, [id],
+      );
+    }
+    expect(await backingOf("extension_co_owners", ext)).toBe(2);
+    await uninstall(ext);
+    expect(await backingOf("extension_co_owners", ext)).toBe(0);
+  });
+
+  // red-first-pin: a setting and a secret are saved while
+  it("a setting and a secret are saved while the extension is installed", async () => {
+    const ext = await installed("connector");
+    const host = await hostOf(ext);
+    await host.settings.set("color", "blue");
+    await host.secrets.set("key", "s3");
+    expect([await host.settings.get("color"), await host.secrets.get("key")]).toEqual(["blue", "s3"]);
+    expect(await settingsOf(ext)).toHaveLength(5);
+  });
+
+  it("a setting and a secret saved after an uninstall are refused, and nothing is stored", async () => {
+    const ext = await installed("connector");
+    const host = await hostOf(ext);
+    await uninstall(ext);
+    const outcomes = await Promise.all([outcomeOf(host.settings.set("color", "blue")), outcomeOf(host.secrets.set("key", "s3"))]);
+    expect(await settingsOf(ext)).toEqual([]);
+    expect(outcomes).toEqual(["failure", "failure"]);
+  });
+
+  it("a bundled extension keeps an archived install record after an uninstall, and a setting saved then is refused", async () => {
+    const ext = await installed("connector", { source: { type: "bundled", packageName: "@acme/bundled", version: "1.0.0" } });
+    const host = await hostOf(ext);
+    await uninstall(ext);
+    expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "archived" }]);
+    expect(await outcomeOf(host.settings.set("color", "blue"))).toBe("failure");
+    expect(await settingsOf(ext)).toEqual([]);
+  });
+
+  it.each(["setting", "secret"] as const)("another server is saving a %s when an uninstall comes to its last step: it goes with the rest", async (what) => {
+    const ext = await installed("connector");
+    const save = await statementsOfSave(ext, what);
+    const other = await otherServer();
+    await other.query("BEGIN");
+    for (const { text, values } of save) await other.query(text, values);
+    let done = false;
+    const removal = uninstall(ext).finally(() => { done = true; });
+    // The uninstall waits for the save, or it is through without waiting.
+    while (!done && !(await sessionWaitsFor("wait_event_type = 'Lock'"))) await new Promise((r) => setTimeout(r, 5));
+    await other.query("COMMIT");
+    await removal;
+    await other.end();
+    expect(await rowsOf(ext)).toEqual([]);
+    expect(await settingsOf(ext)).toEqual([]);
+  });
+
+  // red-first-pin: another server saves a setting during
+  // red-first-pin: another server saves a secret during
+  it.each(["setting", "secret"] as const)("another server saves a %s during the last step of an uninstall: nothing is stored", async (what) => {
+    const ext = await installed("connector");
+    const save = await statementsOfSave(ext, what);
+    const other = await otherServer();
+    await db.query(`CREATE FUNCTION "${SCHEMA}".slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN OLD; END $$`);
+    await db.query(`CREATE TRIGGER slow BEFORE DELETE ON "${SCHEMA}".installed_extension FOR EACH ROW EXECUTE FUNCTION "${SCHEMA}".slow()`);
+    const removal = uninstall(ext);
+    while (!(await sessionWaitsFor("wait_event = 'PgSleep'"))) await new Promise((r) => setTimeout(r, 5));
+    await other.query("BEGIN");
+    for (const { text, values } of save) await other.query(text, values);
+    await other.query("COMMIT");
+    await removal;
+    await other.end();
+    await db.query(`DROP FUNCTION "${SCHEMA}".slow() CASCADE`);
+    expect(await rowsOf(ext)).toEqual([]);
+    expect(await settingsOf(ext)).toEqual([]);
+  });
 
   it.each(["ext", "ext-fixture-prov"])("an uninstall fails too when the keys %s: cannot be deleted, and keeps the install record", async (prefix) => {
     const ext = await installed("connector");
