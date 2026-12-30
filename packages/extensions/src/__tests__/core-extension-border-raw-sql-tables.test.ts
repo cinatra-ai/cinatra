@@ -79,7 +79,7 @@ describe("tables that raw SQL in core declares", () => {
       TABLE,
     ],
     "A new temporary or unlogged table": [
-      ["CREATE TEMP TABLE quill_notes (id int)", "CREATE LOCAL TEMPORARY TABLE quill_notes (id int)", "CREATE UNLOGGED TABLE quill_notes (id int)"],
+      ["CREATE TEMP TABLE quill_notes (id int)", "CREATE LOCAL TEMPORARY TABLE quill_notes (id int)", "CREATE GLOBAL TEMP TABLE quill_notes (id int)", "CREATE UNLOGGED TABLE quill_notes (id int)"],
       TABLE,
     ],
     "A new table with `AS` and a query, `PARTITION OF` or `ON COMMIT`": [
@@ -87,6 +87,9 @@ describe("tables that raw SQL in core declares", () => {
         "CREATE TABLE quill_notes AS SELECT 1",
         "CREATE TABLE quill_notes AS (SELECT 1)",
         "CREATE TABLE quill_notes AS WITH a AS (SELECT 1) SELECT * FROM a",
+        "CREATE TABLE quill_notes AS TABLE notes",
+        "CREATE TABLE quill_notes AS VALUES (1)",
+        "CREATE TABLE quill_notes AS EXECUTE read_notes",
         "CREATE TABLE quill_notes PARTITION OF notes DEFAULT",
         "CREATE TEMP TABLE quill_notes ON COMMIT DROP AS SELECT 1",
       ],
@@ -140,14 +143,16 @@ describe("tables that raw SQL in core declares", () => {
       null,
     ],
     "A statement put together from separate texts": [['` + "CREATE TABLE " + "quill_notes (id int)" + `', '` + "CREATE TABLE quill_notes" + " (id int)" + `'], null],
+    "Spaces around the dot behind a schema": [["CREATE TABLE app . quill_notes (id int)"], null],
   };
 
-  it("has one entry here for each row of the border document's table", () => {
+  it("has one entry here for each row of the border document's table, with the row's example", () => {
     const doc = readFileSync(path.join(ROOT, "docs/internals/contracts/core-extension-border.md"), "utf8");
     const section = doc.split(`### \`${RULE}\``)[1].split("\n### ")[0];
     const rows = section.split("\n").filter((line) => line.startsWith("| ")).slice(2).map((row) => row.split(" | "));
     expect(rows.map((row) => row[0].slice(2))).toEqual(Object.keys(ROWS));
     expect(rows.map((row) => row.at(-1) === "finding |")).toEqual(Object.values(ROWS).map(([, detail]) => detail !== null));
+    for (const row of rows) expect(ROWS[row[0].slice(2)][0].some((statement) => statement.includes(row[1].slice(1, -1))), row[1]).toBe(true);
   });
 
   it.each(Object.entries(ROWS))("%s", (_row, [statements, detail]) => {
@@ -162,6 +167,7 @@ describe("tables that raw SQL in core declares", () => {
     "a parameter": [(query) => `function make(TABLE: string) { run(\`${query}\`); }`, false],
     "a destructured parameter": [(query) => `const make = ({ TABLE }: Names) => run(\`${query}\`);`, false],
     "an inner constant": [(query) => `function make() { const TABLE = "note_pages"; run(\`${query}\`); }`, false],
+    "a let": [(query) => `function make() { let TABLE = "quill_notes"; run(\`${query}\`); }`, false],
     "a let that is assigned again": [(query) => `function make() { let TABLE = "quill_notes"; TABLE = next(); run(\`${query}\`); }`, false],
   };
   // The written name and the name the place carries when TABLE is the module's constant.
@@ -181,7 +187,8 @@ describe("tables that raw SQL in core declares", () => {
     expect(details(`const TABLE = "quill_notes"; ${code(`CREATE TABLE ${schema}${written} (id int)`)}`)).toEqual(expected);
   });
 
-  it("reads an inner constant that carries the vendor", () => {
+  it("reads an inner constant that carries the vendor, and not the constant of another function", () => {
+    expect(details('const TABLE = "notes"; function other() { const TABLE = "quill_notes"; } run(`CREATE TABLE ${TABLE} (id int)`);')).toEqual([]);
     expect(details('const TABLE = "notes"; function make() { const TABLE = "quill_notes"; run(`CREATE TABLE ${TABLE} (id int)`); }')).toEqual([TABLE]);
   });
 
@@ -225,9 +232,15 @@ describe("tables that raw SQL in core declares", () => {
     expect(details(sql("CREATE TABLE ink_notes (id int); CREATE TABLE notes_nib (id int)"))).toEqual(["table ink_notes", "table notes_nib"]);
   });
 
-  it("counts a name once in a file and points to the line of its first statement", () => {
-    const { findings } = scan(sql("SELECT 1;\nCREATE TABLE quill_notes (id int);\nCREATE TABLE IF NOT EXISTS quill_notes (id int)"));
+  it("counts a name once in a file, also over two texts, and points to the line of its first statement", () => {
+    const statement = "CREATE TABLE quill_notes (id int);";
+    const { findings } = scan(`run(\`SELECT 1;\n${statement}\n${statement}\`);\nrun("${statement}");`);
     expect(findings).toMatchObject([{ file: FILE, line: 2, detail: TABLE }]);
+    expect(findings).toHaveLength(1);
+  });
+
+  it("points to the line of a plain string, whose line breaks are written as \\n", () => {
+    expect(scan('run(\n  "SELECT 1;\\nCREATE TABLE quill_notes (id int)");').findings).toMatchObject([{ line: 2 }]);
   });
 
   it("counts a table that carries two vendors once and names both", () => {
@@ -243,9 +256,10 @@ describe("tables that raw SQL in core declares", () => {
     expect(other.stale).toEqual([`${RULE}::${entries[0].key}`]);
   });
 
-  it("names the removing issue for each recorded table", () => {
+  // The table of the connection service goes with one issue, every other recorded table with the other.
+  it("names for each recorded table the issue that removes it", () => {
     const { entries } = JSON.parse(readFileSync(path.join(ROOT, gate.FLOOR_FILE), "utf8")) as { entries: Entry[] };
     const recorded = entries.filter((e) => e.rule === RULE);
-    for (const entry of recorded) expect(entry.reason, entry.key).toMatch(/cinatra#\d+ removes it/);
+    for (const entry of recorded) expect(entry.reason.match(/cinatra#\d+(?= removes it)/)?.[0], entry.key).toBe(entry.key.endsWith("::table nango_connection") ? "cinatra#7254" : "cinatra#5117");
   });
 });

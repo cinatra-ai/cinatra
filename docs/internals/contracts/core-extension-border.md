@@ -2479,6 +2479,7 @@ change nothing. `${…}` stands for a substitution.
 | A sentence about a table | `Create table quill first` | none |
 | A definition behind a comment, or `OF`, `USING` or `WITH` behind the name | `CREATE TABLE quill_notes USING heap AS SELECT 1` | not read |
 | A statement put together from separate texts | `"CREATE TABLE " + "quill_notes (id int)"` | not read |
+| Spaces around the dot behind a schema | `CREATE TABLE app . quill_notes (id int)` | not read |
 
 A constant or a plain string counts with its text in any part of a name. The nearest declaration of a
 name decides: a parameter, a `let` and an import are unknown parts, also beside a constant of the
