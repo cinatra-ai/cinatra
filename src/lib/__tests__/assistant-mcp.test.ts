@@ -179,6 +179,8 @@ const asking = (model: (turn: Turn) => Promise<void>) => async (_config: unknown
 const memberFrame: Frame = { userId: USER, orgId: ORG, platformRole: "member" };
 /** The run of a send, as each reply names it. */
 const RUN = { runId: "run-1", threadId: "thread-new", streamRef: "cinatra:a2a:events:run-1" };
+/** The text of an answer as its row keeps it. */
+const kept = (text: string, own = true) => ({ format: "assistant-send-v1", text, own });
 const adminFrame: Frame = { userId: "admin-1", orgId: ORG, platformRole: "platform_admin" };
 
 function thread(overrides: Record<string, unknown> = {}) {
@@ -539,7 +541,7 @@ describe("assistant_send", () => {
     expect(mocks.claimAnswer).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ threadId: "thread-new", assistantUserId: CINATRA_ID, slot: "conversation", withQuestion: true }),
     );
-    expect(mocks.endAnswer).toHaveBeenCalledWith({ runId: "run-1", reason: "done", content: null });
+    expect(mocks.endAnswer).toHaveBeenCalledWith({ runId: "run-1", reason: "done", content: kept("hello from the assistant") });
     // The claim checks the owner again, so it is told what was checked, and for whom.
     expect(mocks.claimAnswer.mock.calls[0]![0]).toMatchObject({ checked: mocks.createAssistantThread.mock.results[0]!.value, askedBy: USER });
     // Durable trail: user_message then final_message on the SAME run stream.
@@ -570,7 +572,7 @@ describe("assistant_send", () => {
     // Let the turn finish AFTER the bounded wait returned.
     release();
     await vi.waitFor(() => {
-      expect(mocks.endAnswer).toHaveBeenCalledWith({ runId: "run-1", reason: "done", content: null });
+      expect(mocks.endAnswer).toHaveBeenCalledWith({ runId: "run-1", reason: "done", content: kept("late answer") });
     });
     const types = mocks.xaddRunEvent.mock.calls.map((c) => c[1].type);
     expect(types).toContain("final_message");
@@ -646,7 +648,7 @@ describe("assistant_send", () => {
     // The third one is stopped before its model is asked.
     expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).toEqual(noText);
     expect(model).toHaveBeenCalledTimes(2);
-    expect(mocks.endAnswer.mock.calls).toEqual(Array(3).fill([{ runId: "run-1", reason: "stopped", content: null }]));
+    expect(mocks.endAnswer.mock.calls).toEqual([kept("Half an answer"), null, null].map((content) => [{ runId: "run-1", reason: "stopped", content }]));
     // What assistant_thread_get reads later.
     const question = { channel: "assistant-mcp", type: "user_message", content: "hi" };
     expect(mocks.xaddRunEvent.mock.calls.map(([, frame]) => frame)).toEqual([
@@ -753,6 +755,76 @@ describe("assistant_send", () => {
     const said = mocks.xaddRunEvent.mock.calls.map(([, event]) => (event as { type: string }).type);
     expect(said).toEqual(["user_message", "turn_error"]);
     vi.spyOn(Date, "now").mockRestore();
+  });
+
+  // Every way in which an answer ends (cinatra#7964). `does`: its assistant, step by step;
+  // "waits" is until it is told to end, and then it tries one more tool.
+  const did = "The assistant completed the following actions:\n- agent_run: Started";
+  const completed = (finalMessage: string, stopped = false) => ({ status: "completed", finalMessage, ...(stopped ? { stopped } : {}), ...RUN });
+  const failed = (code: string, message: string) => ({ status: "failed", code, message, ...RUN });
+  const said = (content: string, stopped = false) => ({ type: "final_message", content, ...(stopped ? { stopped } : {}) });
+  const noAnswer = (message: string, stopped = false) => ({ type: "turn_error", message, ...(stopped ? { stopped } : {}) });
+  const [STOPPED, CLOSED, CUT] = ["the answer was stopped before it had any text", "the answer was closed before its end", "the assistant turn ended before its answer was complete"];
+  type Step = "a word" | "a tool" | "an error" | "waits";
+  type Ends = {
+    does: Step[]; order?: "stop" | "ended"; ends?: () => Promise<string | null>; logBreaks?: true;
+    reply: Record<string, unknown>; writes: unknown[][]; frame: Record<string, unknown> | null; later?: string;
+  };
+  it.each<[string, Ends]>([
+    ["by itself, with its text", { does: ["a word"], reply: completed("A word"), writes: [["done", kept("A word")]], frame: said("A word"), later: "A word" }],
+    ["by itself, after a tool and without a word", { does: ["a tool"], reply: completed(did), writes: [["done", kept(did, false)]], frame: said(did), later: did }],
+    ["by itself, without anything", { does: [], reply: completed(""), writes: [["done", null]], frame: said("") }],
+    ["with an error, before any text", { does: ["an error"], reply: failed("TURN_FAILED", "the assistant turn failed"), writes: [["error", null]], frame: noAnswer("the assistant turn failed") }],
+    ["with an error, after a tool", { does: ["a tool", "an error"], reply: failed("TURN_FAILED", "the assistant turn failed"), writes: [["error", null]], frame: noAnswer("the assistant turn failed") }],
+    ["with an error, after a word", { does: ["a word", "an error"], reply: completed("A word"), writes: [["done", kept("A word")]], frame: said("A word"), later: "A word" }],
+    ["with Stop, before any text", { does: ["waits"], order: "stop", reply: failed("ANSWER_STOPPED", STOPPED), writes: [["stopped", null]], frame: noAnswer(STOPPED, true) }],
+    ["with Stop, after a tool", { does: ["a tool", "waits"], order: "stop", reply: failed("ANSWER_STOPPED", STOPPED), writes: [["stopped", null]], frame: noAnswer(STOPPED, true) }],
+    ["with Stop, after a word", { does: ["a tool", "a word", "waits"], order: "stop", reply: completed("A word", true), writes: [["stopped", kept("A word")]], frame: said("A word", true), later: "A word" }],
+    ["with a Stop that only its row knows, after a tool", { does: ["a tool"], ends: async () => "stopped", reply: failed("ANSWER_STOPPED", STOPPED), writes: [["done", kept(did, false)]], frame: said("", true) }],
+    ["with a Stop that only its row knows, after a word", { does: ["a word"], ends: async () => "stopped", reply: completed("A word", true), writes: [["done", kept("A word")]], frame: said("A word", true), later: "A word" }],
+    ["closed by somebody else while it works", { does: ["a word", "waits"], order: "ended", ends: async () => null, reply: failed("TURN_FAILED", CLOSED), writes: [["error", null]], frame: noAnswer(CLOSED) }],
+    ["closed by somebody else just before its end", { does: ["a word"], ends: async () => null, reply: failed("TURN_FAILED", CUT), writes: [["done", kept("A word")]], frame: noAnswer(CUT) }],
+    ["with a text that the database does not take", {
+      does: ["a word"], ends: async () => { throw Object.assign(new Error("not this text"), { code: "22P05" }); },
+      reply: failed("TURN_FAILED", CUT), writes: [["done", kept("A word")], ["error", null]], frame: noAnswer(CUT),
+    }],
+    ["by itself, while its log takes nothing", { does: ["a word"], logBreaks: true, reply: completed("A word"), writes: [["done", kept("A word")]], frame: null, later: "A word" }],
+  ])("gives its caller, its row, its log and a later reader the same end: %s", async (_how, { does, order, ends, logBreaks, reply, writes, frame, later }) => {
+    let row: Record<string, unknown> = { status: "running", content: null };
+    const further: string[] = [];
+    mocks.runAssistantTurn.mockImplementation(asking(async ({ send, stopSignal, beforeTool }) => {
+      for (const step of does) {
+        if (step === "a word") send("text", { content: "A word" });
+        if (step === "a tool") send("tool_result", { name: "agent_run", resultLabel: "Started" });
+        if (step === "an error") send("error", { message: "the provider broke" });
+        if (step !== "waits") continue;
+        mocks.checkAnswer.mockResolvedValue(order);
+        await new Promise((resolve) => { stopSignal.addEventListener("abort", resolve, { once: true }); });
+        await beforeTool().then(() => further.push("a further tool"), () => {});
+      }
+    }));
+    // As the store does it: only what it takes stands in the row.
+    mocks.endAnswer.mockImplementation(async ({ reason, content }: { reason: string; content: unknown }) => {
+      const ended = ends && mocks.endAnswer.mock.calls.length === 1 ? await ends() : reason;
+      if (ended !== null) row = { status: ended === "error" ? "error" : "completed", content, ...(ended === "stopped" ? { stopped: true } : {}) };
+      return ended;
+    });
+    if (logBreaks) mocks.xaddRunEvent.mockRejectedValue(new Error("redis away"));
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out).toEqual(reply);
+    expect(mocks.endAnswer.mock.calls).toEqual(writes.map(([reason, content]) => [{ runId: "run-1", reason, content }]));
+    const events = mocks.xaddRunEvent.mock.calls.map(([, { channel: _channel, ...event }]) => event);
+    if (frame) expect(events).toEqual([{ type: "user_message", content: "hi" }, frame]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(further).toEqual([]);
+
+    // One hour later its log is gone.
+    mocks.getAssistantThread.mockReturnValue(thread());
+    mocks.listAssistantTurns.mockReturnValue([
+      { id: "turn-2", threadId: "thread-1", runId: "run-1", assistantUserId: CINATRA_ID, role: "assistant", createdAt: "", updatedAt: "", ...row },
+    ]);
+    const { turns } = await call("assistant_thread_get", { threadId: "thread-1" }, memberFrame) as { turns: Array<Record<string, unknown>> };
+    expect(turns.map((turn) => turn.text)).toEqual([later]);
   });
 
   it("reconstructs prior-turn history (best-effort) for a continuation send", async () => {
@@ -898,7 +970,7 @@ describe("assistant_send", () => {
       // …and never in the durable event log (the terminal frame is the final text).
       const frames = mocks.xaddRunEvent.mock.calls.map((c) => JSON.stringify(c[1])).join("|");
       expect(frames).not.toContain("sk-LATE-SECRET");
-      expect(mocks.endAnswer).toHaveBeenCalledWith({ runId: "run-1", reason: "done", content: null });
+      expect(mocks.endAnswer).toHaveBeenCalledWith({ runId: "run-1", reason: "done", content: kept("partial answer") });
     } finally {
       warnSpy.mockRestore();
     }
@@ -1002,15 +1074,15 @@ describe("assistant_thread_get", () => {
     expect(turns[0].status).toBe("completed");
     expect(turns[0].text).toBe("late but done");
     // ...and the row is best-effort repaired, while it still runs.
-    expect(mocks.endAnswer).toHaveBeenCalledExactlyOnceWith({ runId: "run-1", reason: "done", content: null });
+    expect(mocks.endAnswer).toHaveBeenCalledExactlyOnceWith({ runId: "run-1", reason: "done", content: kept("late but done") });
   });
 
   // A caller whose time ran out asks here what became of its answer (cinatra#7964).
   const asRead = { turnId: "turn-2", runId: "run-1", role: "assistant", createdAt: "", updatedAt: "", streamRef: RUN.streamRef };
-  const late: Array<[string, Record<string, unknown>, boolean, unknown[]]> = [
-    ["its row was read before its end", { status: "running" }, true, [[{ runId: "run-1", reason: "stopped", content: null }]]],
-    ["its row says it too", { status: "completed", stopped: true }, true, []],
-    ["only its row knows it any more", { status: "completed", stopped: true }, false, []],
+  const late: Array<[string, Record<string, unknown>, boolean, boolean]> = [
+    ["its row was read before its end", { status: "running" }, true, true],
+    ["its row says it too", { status: "completed", stopped: true }, true, false],
+    ["only its row knows it any more", { status: "completed", stopped: true }, false, false],
   ];
   it.each(["Half an answer", null].flatMap((text) => late.map((given) => [text, ...given] as const)))(
     "says that an answer was stopped, with the text %j, when %s (cinatra#7964)", async (text, _when, row, framed, repairs) => {
@@ -1021,15 +1093,17 @@ describe("assistant_thread_get", () => {
       }));
       expect((await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).stopped).toBe(text ? true : undefined);
       const frames = mocks.xaddRunEvent.mock.calls.map(([, event], n) => ({ id: `${n}-0`, event }));
+      const content = text ? kept(text) : null;
+      expect(mocks.endAnswer.mock.calls).toEqual([[{ runId: "run-1", reason: "stopped", content }]]);
       mocks.endAnswer.mockClear();
       mocks.getAssistantThread.mockReturnValue(thread());
       mocks.listAssistantTurns.mockReturnValue([
-        { id: "turn-2", threadId: "thread-1", runId: "run-1", assistantUserId: CINATRA_ID, role: "assistant", createdAt: "", updatedAt: "", ...row },
+        { id: "turn-2", threadId: "thread-1", runId: "run-1", assistantUserId: CINATRA_ID, role: "assistant", createdAt: "", updatedAt: "", content, ...row },
       ]);
       mocks.readRecentRunEventsReverse.mockResolvedValue(framed ? frames.reverse() : []);
       const out = await call("assistant_thread_get", { threadId: "thread-1" }, memberFrame);
-      expect(out.turns).toEqual([{ ...asRead, status: "completed", stopped: true, ...(framed && text ? { text } : {}) }]);
-      expect(mocks.endAnswer.mock.calls).toEqual(repairs);
+      expect(out.turns).toEqual([{ ...asRead, status: "completed", stopped: true, ...(text ? { text } : {}) }]);
+      expect(mocks.endAnswer.mock.calls).toEqual(repairs ? [[{ runId: "run-1", reason: "stopped", content }]] : []);
     });
 
   it("leaves a genuinely running turn as 'running' (no terminal frame yet)", async () => {

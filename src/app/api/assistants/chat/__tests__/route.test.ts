@@ -664,6 +664,43 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     expect(runChatTurn).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "wordpress"].flatMap((assistant) => ["its request breaks", "it closes its stream"].map((how) => [assistant, how] as const)))(
+    "lets the answer go on when the page goes away, and gives up its place: chosen assistant %s, %s", async (assistant, how) => {
+      const tools: string[] = [];
+      let release = (): void => {};
+      const until = new Promise<void>((resolve) => { release = resolve; });
+      const told: boolean[] = [];
+      let work = Promise.resolve();
+      type Turn = { send: (e: string, d: unknown) => void; stopSignal: AbortSignal; beforeTool: () => Promise<void> };
+      const turn = ({ send, stopSignal, beforeTool }: Turn) => (work = (async () => {
+        const tool = (name: string) => beforeTool().then(() => tools.push(name), () => {});
+        send("text", { content: "Half an answer" });
+        await tool("the first tool");
+        await until;
+        send("text", { content: " and more" });
+        await tool("a further tool");
+        told.push(stopSignal.aborted);
+      })());
+      runChatTurn.mockImplementation(turn);
+      runAssistantTurn.mockImplementation((_cfg: unknown, args: Turn) => turn(args));
+      const page = new AbortController();
+      const res = await POST(new Request(chatReq({ ...question, answer, ...(assistant ? { assistant } : {}) }), { signal: page.signal }));
+      await vi.waitFor(() => expect(tools).toEqual(["the first tool"]));
+      if (how === "its request breaks") page.abort();
+      else await res.body!.cancel();
+      await vi.waitFor(() => expect(checkAnswer).toHaveBeenCalledWith("run-1", { renew: true, left: true }));
+      expect(endAnswer).not.toHaveBeenCalled();
+      release();
+      await work;
+      await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());
+      expect([tools, told]).toEqual([["the first tool", "a further tool"], [false]]);
+      expect([runChatTurn.mock.calls.length, runAssistantTurn.mock.calls.length]).toEqual(assistant ? [0, 1] : [1, 0]);
+      expect(endAnswer.mock.calls).toEqual([[{
+        runId: "run-1", reason: "done", left: true,
+        content: { format: "assistant-turn-v1", role: "assistant", content: "Half an answer and more", parts: [{ type: "text", text: "Half an answer and more" }] },
+      }]]);
+    });
+
   it("refuses names that are not strings of a sensible length", async () => {
     for (const messageId of ["", "x".repeat(201), 7]) {
       expect((await POST(chatReq({ ...question, answer: { messageId } }))).status).toBe(400);

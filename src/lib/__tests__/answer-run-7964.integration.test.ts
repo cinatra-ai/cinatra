@@ -355,6 +355,43 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(no.asked()).toBe(0);
   }, 20_000);
 
+  // The page asks the same message again after its connection broke, on this server or on another one.
+  it.each([
+    ["in the same moment", false, false],
+    ["in the same moment, on another server", false, true],
+    ["after its answer has ended", true, false],
+    ["after its answer has ended, on another server", true, true],
+  ])("gives a page that lost only its connection the whole of the same answer, and does nothing twice: asked again %s", async (_when, late, elsewhere) => {
+    const threadId = await conversation();
+    const page = new AbortController();
+    const did: string[] = [];
+    let release = (): void => {};
+    const until = new Promise<void>((resolve) => { release = resolve; });
+    const works = (which: string): Producer => async (send, _signal, _identity, beforeTool) => {
+      send("text", { content: "Half an answer" });
+      await until;
+      await beforeTool();
+      did.push(`the tool of the ${which} question`);
+      send("text", { content: " and the rest" });
+      send("done", {});
+    };
+    await ask(threadId, works("first"), "m-1", page.signal);
+    await expect.poll(() => turns(threadId), { interval: 10 }).toHaveLength(1);
+    page.abort();
+    if (late) {
+      release();
+      await expect.poll(async () => (await turns(threadId)).map((turn) => turn.status)).toEqual(["completed"]);
+    }
+    const again = await ask(threadId, works("second"), "m-1", undefined, elsewhere ? otherServer : route);
+    release();
+    const seen = await again.text();
+    expect([again.status, seen.includes("Half an answer"), seen.includes(" and the rest"), seen.includes("RUN_FINISHED")]).toEqual([200, true, true, true]);
+    expect(did).toEqual(["the tool of the first question"]);
+    expect(await turns(threadId)).toEqual([
+      { run_id: expect.any(String), status: "completed", end_reason: late ? "left" : "done", text: "Half an answer and the rest" },
+    ]);
+  });
+
   it("frees the place when the page goes away and its second request was cancelled while it waited", async () => {
     const threadId = await conversation();
     const [first, second] = [new AbortController(), new AbortController()];

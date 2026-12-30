@@ -7,14 +7,14 @@ import "server-only";
  * writes the end: text, state and reason. Whoever wants to read reads the log.
  * The response to the page is one such reader, and nothing here depends on it.
  *
- * A PAGE THAT GOES AWAY (`leave`): the answer gives up its place, so that it holds up
- * nobody, and goes on without it. Its assistant is not told: a page that is only loaded
- * again looks the same, and its answer must not be cut. The text and the cards are stored
- * at the end. When another request reads the answer (`readFromElsewhere`), it keeps its
- * place.
+ * A PAGE THAT GOES AWAY, OR CANNOT READ ANY MORE (`leave`): the answer gives up its place,
+ * so that it holds up nobody, and goes on without it. Its assistant is not told: a page that
+ * is only loaded again looks the same, and its answer must not be cut. The text and the
+ * cards are stored at the end. When another request reads the answer (`readFromElsewhere`),
+ * it keeps its place.
  *
- * AN ANSWER THAT WAS CLOSED, OR WHOSE LOG BROKE, ends at once. Nobody waits for its
- * assistant, and what that still says is ignored.
+ * AN ANSWER THAT WAS CLOSED, OR WHOSE LOG BROKE OR SAYS NOTHING, ends at once. Nobody waits
+ * for its assistant, and what that still says is ignored.
  *
  * "STOP" ENDS IT AT ONCE. The text so far is the answer. The assistant is told,
  * and nobody waits for it: a tool that already runs goes on to its end, and what
@@ -60,7 +60,7 @@ const LOOK_MS = 5_000;
  *  connection until it is given up, and all answers share them. */
 const LOOKS = 2;
 /** How long an answer waits for its log: each time anew, so that a slow step does not take
- *  the time of the next one. */
+ *  the time of the next one. A log that needs longer for one event counts as broken. */
 const LOG_MS = 10_000;
 /** How long a run tries to write its end. After that the answer ends with its lease. */
 const CLOSE_MS = 20_000;
@@ -89,7 +89,8 @@ export type RunningAnswer = {
   /** Settles when the answer is closed, and never rejects. `logComplete` is false
    *  when the log broke: its readers wait for an end that will not come. */
   ended: Promise<{ logComplete: boolean }>;
-  /** The page that asked for the answer went away. It does nothing after the last word. */
+  /** The page that asked for the answer went away, or cannot read it any more. It does
+   *  nothing after the last word. */
   leave: () => void;
 };
 
@@ -233,22 +234,26 @@ export const missingEnd = (threadId: string, runId: string): AgUiEvent => ({
 });
 
 /**
- * Read an answer that another request started, here or on another server: it keeps its
- * place as long as this goes on. Settles after `signal`, or some seconds after the answer
- * is closed or its server is gone. A reader of its log that has no end by then waits for
- * one that will not come. A server that only stood still can renew, so it looks twice. The
- * end of a closed answer can take as long to come as the log has for it.
+ * Read an answer that another request started, here or on another server: it goes on and
+ * keeps its place as long as this does. Settles after `signal`, or some seconds after the
+ * answer is closed or its server is gone. A reader of its log that has no end by then waits
+ * for one that will not come. A server that only stood still can renew, so it looks twice.
+ * The end of a closed answer can take as long to come as the log has for it.
  */
 export async function readFromElsewhere(runId: string, signal: AbortSignal, reader: string = randomUUID()): Promise<void> {
   let asked: Promise<unknown> = Promise.resolve();
-  for (let silent = 0; silent < 2; ) {
-    const look = readAgain(runId, reader);
-    asked = Promise.allSettled([asked, look]);
-    const found = await within(LOOK_MS, look, "the database").catch(() => ({ alive: true })); // Not known.
-    await delay(found === null ? LOG_MS : ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
-    if (found === null) return;
-    if (signal.aborted) return stopReading(runId, reader, asked).catch(() => {}); // Its last word counts a few seconds.
-    silent = found.alive ? 0 : silent + 1;
+  try {
+    for (let silent = 0; silent < 2; ) {
+      const look = readAgain(runId, reader);
+      asked = Promise.allSettled([asked, look]);
+      const found = await within(LOOK_MS, look, "the database").catch(() => ({ alive: true })); // Not known.
+      await delay(found === null ? LOG_MS : ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
+      if (found === null || signal.aborted) return;
+      silent = found.alive ? 0 : silent + 1;
+    }
+  } finally {
+    // Nobody waits for it: a question that is still open can take long. Its last word counts a few seconds.
+    void stopReading(runId, reader, asked).catch(() => {});
   }
 }
 
@@ -331,7 +336,7 @@ export async function startAnswer(
     threadId: input.threadId,
     publish: async (event) => {
       if (event.type === "RUN_FINISHED") good = event;
-      else await publish(runId, event);
+      else await fromLog(publish(runId, event));
     },
     onPublishFailure: (err) => {
       // Do not burn work onto a dead wire.

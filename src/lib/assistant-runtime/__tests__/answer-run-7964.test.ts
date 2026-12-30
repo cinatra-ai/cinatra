@@ -537,6 +537,29 @@ describe("the run of an answer", () => {
     await expect(answer.ended).resolves.toEqual({ logComplete: false });
   });
 
+  it.each<[string, () => Promise<unknown>, number]>([
+    ["never replies", () => new Promise(() => {}), 10_000],
+    ["breaks", () => Promise.reject(new Error("redis away")), 0],
+  ])("ends an answer whose assistant goes on when its log %s for one event", async (_how, reply, after) => {
+    // The first event is taken, and the text is not.
+    log.xaddRunEvent.mockResolvedValueOnce("1-0").mockImplementation(reply);
+    const assistant = deaf();
+    const answer = await run(assistant.produce);
+    const ended = settles(answer.ended);
+    if (after) {
+      await vi.advanceTimersByTimeAsync(after - 100);
+      expect([ended(), assistant.heard.signal?.aborted]).toEqual([null, false]);
+    }
+    await vi.advanceTimersByTimeAsync(200);
+    expect([ended(), assistant.heard.signal?.aborted]).toEqual([{ logComplete: false }, true]);
+    expect(texts()).toEqual([["error", "Half an answer"]]);
+    // It holds up nobody any more: nothing renews it.
+    store.checkAnswer.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(store.checkAnswer).not.toHaveBeenCalled();
+    expect(types()).toEqual(["RUN_STARTED", "TEXT_MESSAGE_START"]);
+  });
+
   it.each<[string, number, boolean]>([
     ["takes its time for the last words, and then for the end", 9_000, true],
     ["does not take the end", 20_000, false],
@@ -694,7 +717,26 @@ describe("the run of an answer", () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(closed).toBe(true);
     expect(store.readAgain.mock.calls).toEqual(Array(3).fill(["r-other", "reader-1"]));
+  });
+
+  it.each<[string, () => Promise<unknown>, (page: AbortController) => void]>([
+    ["the answer was closed", async () => null, () => {}],
+    ["the server of the answer is gone", async () => silent, () => {}],
+    ["its page goes away", async () => alive, (page) => page.abort()],
+    ["its page goes away while the database says nothing", () => new Promise(() => {}), (page) => page.abort()],
+  ])("is no reader any more after its reading, however that ended: %s", async (_how, look, goes) => {
+    expect(readFromElsewhere, "a second reader is known to the answer").toBeTypeOf("function");
+    store.readAgain.mockImplementation(look);
+    // The word that it does not read any more can fail, and can take long: nobody waits for it.
+    store.stopReading.mockReturnValue(new Promise(() => {}));
+    const page = new AbortController();
+    const reading = settles(readFromElsewhere("r-other", page.signal, "reader-1").then(() => "over"));
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(store.stopReading).not.toHaveBeenCalled();
+    goes(page);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(reading()).toBe("over");
+    expect(store.stopReading.mock.calls).toEqual([["r-other", "reader-1", expect.any(Promise)]]);
   });
 
   it("ends the reading of an answer whose server is gone, and not when that server only stood still", async () => {
