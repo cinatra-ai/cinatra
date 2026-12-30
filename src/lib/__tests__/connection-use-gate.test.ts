@@ -540,6 +540,114 @@ describe("a connection without its saved record is no candidate", () => {
   });
 });
 
+describe("required preflight asks only for the chosen connection",()=>{
+  const own=row({id:"own",connectionId:"c-own",ownerUserId:ME});
+  const start=()=>hasRequiredConnectorConnectionForUse({packageId:own.connectorPackageId,actor}).catch((error:unknown)=>error);
+  beforeEach(()=>{
+    readExtensionAccessPolicy.mockResolvedValue(policy("workspace"));
+    getNangoSystem.mockReturnValue({providerConfigKeys:{github:"cinatra-github"}});
+    metadataList.mockReset().mockResolvedValue({state:"present",addresses:[{connectionId:"c-own",providerConfigKey:"cinatra-github"}]});
+  });
+  it("an own connection starts the run beside another one whose records cannot be read",async()=>{
+    listNangoConnectionsForScopeFilter.mockResolvedValue([own,row({id:"other",connectorKey:"githubToo",connectionId:"c-other",ownerUserId:ME})]);
+    configRead.mockResolvedValue({connections:{github:[{connectionId:"c-own",providerConfigKey:"cinatra-github"}],githubToo:"broken"}});
+    expect(await start()).toBe(true);
+    listNangoConnectionsForScopeFilter.mockResolvedValue([row({id:"other",connectorKey:"githubToo",connectionId:"c-other",ownerUserId:ME}),own]);
+    expect(await start()).toBeInstanceOf(ConnectionAvailabilityUnknownError);
+  });
+  it("the provider is asked for no other connection",async()=>{
+    listNangoConnectionsForScopeFilter.mockResolvedValue([own,row({id:"shared",connectionId:"c-shared",ownerUserId:OTHER_A})]);
+    configRead.mockResolvedValue({connections:{github:[{connectionId:"c-own",providerConfigKey:"cinatra-github"},{connectionId:"c-shared",providerConfigKey:"cinatra-github"}]}});
+    expect(await start()).toBe(true);
+    expect(metadataList.mock.calls).toEqual([[{providerConfigKeys:["cinatra-github"],connectionIds:["c-own"]}]]);
+  });
+});
+
+// Each connection is saved or removed (still registered, no saved record), and the provider has it, lost it or does not answer.
+describe("a start over every pairing of own and shared connections", () => {
+  type State = "saved" | "removed" | "lost" | "silent";
+  const provider = "cinatra-github";
+  const outcome = () => hasRequiredConnectorConnectionForUse({ packageId: row({}).connectorPackageId, actor }).catch((error: unknown) => (error as Error).constructor.name);
+  let states: Record<string, State>;
+  function world(own: State[], shared: State[], { empty = false, turned = false } = {}) {
+    const all = [
+      ...own.map((state, n) => ({ state, connection: row({ connectionId: `own-${n}`, ownerUserId: ME }) })),
+      ...shared.map((state, n) => ({ state, connection: row({ connectionId: `shared-${n}`, ownerUserId: `other-${n}` }) })),
+    ];
+    states = Object.fromEntries(all.map(({ state, connection }) => [connection.connectionId, state]));
+    const rows = all.map(({ connection }) => connection);
+    listNangoConnectionsForScopeFilter.mockResolvedValue(turned ? rows.reverse() : rows);
+    const saved = Object.keys(states).filter((id) => states[id] !== "removed").map((connectionId) => ({ connectionId, providerConfigKey: provider }));
+    configRead.mockReset().mockResolvedValue({ connections: { github: empty ? [null, ...saved] : saved } });
+  }
+  beforeEach(() => {
+    readExtensionAccessPolicy.mockResolvedValue(policy("workspace"));
+    getNangoSystem.mockReturnValue({ providerConfigKeys: { github: provider } });
+    metadataList.mockReset().mockImplementation(async ({ connectionIds }: { connectionIds: string[] }) =>
+      connectionIds.some((id) => states[id] === "silent")
+        ? { state: "unknown", addresses: [] }
+        : { state: "present", addresses: connectionIds.filter((id) => states[id] === "saved").map((connectionId) => ({ connectionId, providerConfigKey: provider })) });
+  });
+
+  const SEVERAL = "AmbiguousSharedConnectionError";
+  const UNKNOWN = "ConnectionAvailabilityUnknownError";
+  it.each<[own: State[], shared: State[], answer: boolean | string]>([
+    [[], [], false],
+    [[], ["saved"], true],
+    [[], ["lost"], false],
+    [[], ["silent"], UNKNOWN],
+    [[], ["removed"], false],
+    [[], ["removed", "saved"], true],
+    [[], ["removed", "removed"], false],
+    [[], ["saved", "saved"], SEVERAL],
+    [[], ["lost", "saved"], SEVERAL],
+    [["saved"], [], true],
+    [["saved"], ["saved"], true],
+    [["saved"], ["silent"], true],
+    [["saved"], ["removed"], true],
+    [["saved"], ["saved", "saved"], true],
+    [["lost"], ["saved"], false],
+    [["silent"], ["saved"], UNKNOWN],
+    [["removed"], [], false],
+    [["removed"], ["saved"], true],
+    [["removed"], ["lost"], false],
+    [["removed"], ["silent"], UNKNOWN],
+    [["removed"], ["removed"], false],
+    [["removed"], ["removed", "saved"], true],
+    [["removed"], ["saved", "saved"], SEVERAL],
+    [["removed", "saved"], ["saved"], true],
+    [["removed", "removed"], ["saved"], true],
+    [["removed", "removed"], [], false],
+    [["saved", "silent"], [], true],
+    [["silent", "saved"], [], UNKNOWN],
+    [["lost", "saved"], ["saved"], false],
+  ])("own %j, shared %j", async (own, shared, answer) => {
+    for (const empty of [false, true]) {
+      for (const turned of [false, true]) {
+        world(own, shared, { empty, turned });
+        expect(await outcome(), JSON.stringify({ empty, turned })).toBe(answer);
+        // One reading of the saved records for the choice and the address.
+        expect(configRead.mock.calls.length).toBe(own.length + shared.length > 0 ? 1 : 0);
+      }
+    }
+  });
+
+  it("goes by one reading when the saved records change meanwhile", async () => {
+    const saved = (connectionId: string) => ({ connections: { github: [{ connectionId, providerConfigKey: provider }] } });
+    world(["saved"], ["saved"]);
+    configRead.mockResolvedValueOnce(saved("own-0")).mockResolvedValue(saved("shared-0"));
+    expect(await outcome()).toBe(true);
+    expect(metadataList.mock.calls).toEqual([[{ providerConfigKeys: [provider], connectionIds: ["own-0"] }]]);
+  });
+
+  it("a person who may not use the shared one is refused, whatever the provider has", async () => {
+    world([], ["saved"]);
+    readExtensionAccessPolicy.mockResolvedValue(policy("owner"));
+    expect(await outcome()).toBe(false);
+    expect(metadataList).not.toHaveBeenCalled();
+  });
+});
+
 describe("required preflight keeps own primary before presence",()=>{
   it("does not switch from absent own primary to another present own address",async()=>{
     const first=row({id:"own-first",connectionId:"primary-first",ownerUserId:ME});
