@@ -367,6 +367,9 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-30": [
     "files.path-too-long",
+    "manifest.agent-entrypoint",
+    "manifest.agent-field-invalid",
+    "manifest.agent-graph-not-in-package",
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-missing",
     "flow.model-step-data-as-text",
@@ -377,6 +380,7 @@ export const RULE_DAYS = Object.freeze({
     "flow.step-reached-again",
     "flow.two-steps-of-one-kind",
     "manifest.agent-dependencies-invalid",
+    "manifest.agent-top-level-dependencies",
     "manifest.connector-access-config-invalid",
     "manifest.connector-fixed-scope",
     "manifest.connector-start-file-missing",
@@ -1240,6 +1244,14 @@ export const FINISHED_PACKAGE_RULES = Object.freeze({
   libraryMissing: "manifest.library-not-in-package",
   startFileNotBuilt: "manifest.start-file-not-built",
   pathTooLong: "files.path-too-long",
+});
+
+/** The rules of ./agent-manifest.mjs. */
+export const AGENT_MANIFEST_RULES = Object.freeze({
+  field: "manifest.agent-field-invalid",
+  libraries: "manifest.agent-top-level-dependencies",
+  entrypoint: "manifest.agent-entrypoint",
+  graph: "manifest.agent-graph-not-in-package",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */

@@ -17,6 +17,8 @@ const FIXTURE_README =
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 
+/** The fields that each agent has in its manifest. */
+const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 function writeFixture(files) {
   const root = mkdtempSync(join(tmpdir(), "conformance-gate-"));
   for (const [rel, content] of Object.entries(files)) {
@@ -372,7 +374,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
           license: "Apache-2.0",
           files: ["src", "cinatra"],
           main: "src/index.ts",
-          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
+          cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
         },
         null,
         2,
@@ -419,7 +421,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
           license: "Apache-2.0",
           files: ["src", "cinatra"],
           main: "src/index.ts",
-          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
+          cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
         },
         null,
         2,
@@ -448,7 +450,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         version: "0.0.1",
         license: "Apache-2.0",
         files: pkgFiles,
-        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
+        cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
       }),
       "README.md": FIXTURE_README,
       ...files,
@@ -2314,7 +2316,7 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
         version: "0.0.1",
         license: "Apache-2.0",
         files: ["cinatra"],
-        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+        cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
       }),
       "README.md": FIXTURE_README,
       "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }),
