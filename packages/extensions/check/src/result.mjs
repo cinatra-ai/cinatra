@@ -1,0 +1,206 @@
+// These declarations are checked even on packages that must omit them.
+const viewFix = (action) => `Remove cinatra.views from agents and assistants. Elsewhere ${action}`;
+const providerFix = (action) => `Remove cinatra.llmProvider from artifacts. Elsewhere ${action}`;
+const uiFix = (action) => `In a connector or artifact, remove the stray cinatra/oas.json. Otherwise ${action}`;
+
+// Some rules report several faults. Their detail names the affected field or file.
+export const FIXES = Object.freeze({
+  "files.too-many-entries": "Reduce the package to at most 20,000 files.",
+  "files.file-too-large": "Shrink each oversized file to at most 64 MiB or omit it if unused.",
+  "files.total-too-large": "Reduce the combined size of the files to at most 128 MiB.",
+  "files.unsafe-path": "Use a relative path with plain names separated by single forward slashes and no drive prefix, dot segments, backslashes or control characters.",
+  "install.lifecycle-script": "Delete the named install script from the listed package.json.",
+  "install.machine-code": "Leave binding.gyp, .node files and compiled programs out of the package.",
+  "readme.section-contract": "Use 250–2500 bytes of Markdown with no HTML or frontmatter. Include only a # title, a plain paragraph, optional ## Works with (one or more bullets) and ## Capabilities (two or more bullets).",
+
+  "assistant.chat-manifest-field": "Remove cinatra.views. In an agent, remove only the component key from each reported fieldRenderers entry. In a connector, skill or artifact, remove cinatra.fieldRenderers.",
+  "assistant.chat-port": "Remove cinatra.requestedHostPorts from artifacts. Elsewhere remove every occurrence of the named port from cinatra.requestedHostPorts.",
+  "assistant.chat-provider": "In an agent, leave the reported program file out of the package. Elsewhere remove every registration of the named capability from the reported file.",
+  "border.connector-declares-produces": "Remove produces from cinatra in package.json and from metadata.cinatra in cinatra/oas.json.",
+  "border.connector-claims-artifact": "Remove cinatra.artifact from the connector, even if its value is null.",
+  "border.connector-requests-artifact-writing-port": "Remove every occurrence of the named writing port from cinatra.requestedHostPorts.",
+  "connector.starts-agent": "Remove content editor dispatch references and rename any unrelated contentEditorDispatch identifiers or strings.",
+  "connector.calls-chat-route": "Remove all fetch calls to both chat routes, /api/chat and /api/assistants/chat.",
+  "connector.asks-model": "Remove the named library, host or model service from this connector and let an agent with a skill do the work that needs a model. Only a connector that is the connection to a model provider declares cinatra.llmProvider.",
+  "connector.undeclared-skill": "Put the skill at skills/<name>/SKILL.md and include <name> as a value in the cinatra.capabilities object.",
+  "flow.environment-placeholder": "Keep only {{CINATRA_BASE_URL}} as an environment placeholder. Pass other values as flow inputs such as {{name}}. An input written in all capitals as {{NAME}} still counts as an environment placeholder.",
+  "flow.catch-node-or-reserved-name": "Remove runtime catch nodes. To allow a step to fail, declare metadata.cinatra.optional on the step. Rename ids and component keys that start with cinatra_optional_.",
+  "flow.model-step-not-read": "In cinatra/oas.json, move the named step into the $referenced_components at the top of the file and reference it with $component_ref.",
+  "flow.visible-input-not-asked": "In cinatra/oas.json, put the start step in the $referenced_components at the top of the file, point start_node to it with $component_ref and list the named input in metadata.cinatra.required on that step. Or give the input a default in the inputs of both the flow and the start step.",
+  "imports.host-peer-value-import": "Remove cinatra.serverEntry from agents and artifacts and omit program files from agents. Elsewhere, remove runtime imports, re-exports and require calls for this package. Use import type for types and the register context for values.",
+  "imports.sharing-panels-in-extension": "In an agent, omit the program file. Elsewhere remove all imports, re-exports and require calls for the sharing panels. The application draws the Sharing tab.",
+
+  "roles.artifact-display-outside-artifact": "Remove cinatra.artifact from this package and declare the display in an artifact extension.",
+  "roles.artifact-claim-outside-artifact": "Move the cinatra.artifact type claim to an artifact extension.",
+  "roles.dashboard-contribution-outside-artifact": "Move cinatra.dashboardContribution to an artifact extension.",
+  "roles.setup-surface-outside-connector": "Remove cinatra.uiSurface from this package.",
+  "roles.setup-page-file-outside-connector": "Move the setup page path out of this package and into a connector.",
+  "roles.setup-page-export-outside-connector": "List explicit subpaths in exports without patterns or folder mappings. Omit ./setup-page, ./settings-page and ./skills-settings-page.",
+  "roles.step-screen-component-declared": "Remove cinatra.fieldRenderers from this package. The step belongs to an agent.",
+  "roles.step-screen-component-in-artifact": "Remove cinatra.fieldRenderers from this package. The step belongs to an agent.",
+  "roles.host-run-code-declared-in-agent": "Remove the reported tools, serverEntry or views declaration. In a reported fieldRenderers entry, remove only the component key. If fieldRenderers is not a list, remove the malformed declaration.",
+  "roles.migrations-dir-declared-in-agent": "Remove cinatra.migrationsDir from the agent.",
+  "roles.ui-import-in-agent-skill-or-workflow": uiFix("leave the program file out of an agent. In a skill or workflow, remove imports and re-exports of the named UI package."),
+  "roles.program-file-in-agent": "If the package is not an agent, remove cinatra/oas.json. Otherwise leave the reported file out of the package.",
+  "roles.extension-tool-step": "Use valid JSON for the flow and step data, give tools plain names and replace extension_tool calls with host steps or connector tools.",
+  "roles.ui-dependency-in-agent-skill-or-workflow": uiFix("use dependency objects and bundle name lists that omit UI packages and their aliases."),
+  "roles.hitl-declaration-outside-agent": "Remove cinatra.fieldRenderers from this package. Declare the step in an agent without a screen component.",
+  "roles.primitive-copy-in-agent-skill-or-workflow": uiFix("remove the copied design primitive from the package."),
+  "roles.screen-file-in-skill-or-workflow": "Remove the reported screen file from the skill or workflow.",
+
+  "manifest.missing": "Add a cinatra object to package.json with the appropriate kind and its required settings.",
+  "manifest.kind-missing-or-unknown": "Set cinatra.kind to agent, connector, artifact or skill and include the files and settings required for that kind.",
+  "manifest.kind-retired": "Set cinatra.kind to agent, connector, artifact or skill and include the files and settings required for that kind.",
+  "manifest.file-name-case": "Rename a permitted file or folder to match the exact path shown, including capitals. Omit forbidden files and remove a misnamed cinatra/oas.json if the package is not an agent.",
+  "manifest.license-missing": "Set license in package.json to the package’s license and include its matching text in LICENSE.",
+  "manifest.license-list": "Write the licenses as one expression in package.json, such as MIT OR ISC.",
+  "manifest.license-file-missing": "Include a nonblank LICENSE file at the package root and point any SEE LICENSE IN reference to it.",
+  "manifest.license-text-not-confirmed": "Put the unchanged standard text of the declared license in a top-level LICENSE file.",
+  "manifest.license-text-of-another-license": "Make the license name in package.json and the standard text in LICENSE agree.",
+  "manifest.sdk-abi-range-malformed": "Remove cinatra.sdkAbiRange from artifacts. For other kinds use a supported range such as ^2.",
+  "manifest.sdk-abi-range-missing": "Declare the SDK major version the package supports in cinatra.sdkAbiRange, for example ^2.",
+  "manifest.dependencies-malformed": "List each dependency once in cinatra.dependencies and exclude this package. Use entries like {\"packageName\":\"other\",\"edgeType\":\"runtime\",\"requirement\":\"required\",\"versionConstraint\":{\"kind\":\"exact\",\"version\":\"1.0.0\"}}.",
+  "manifest.dependency-kind-retired": "Remove the optional retired kind from the dependency or replace it with its current kind.",
+  "manifest.requested-host-ports-unknown": "Remove cinatra.requestedHostPorts from artifacts. Elsewhere list only ports allowed for the package, using [] for none.",
+  "manifest.server-entry-unresolved": "Remove cinatra.serverEntry from agents and artifacts. In a connector or skill, remove any stray cinatra/oas.json and point serverEntry and any matching export directly to a shipped code file such as ./src/index.js.",
+  "manifest.first-party-dependency": "Remove the package from dependencies, peerDependencies and optionalDependencies. Declare any extension dependency in cinatra.dependencies.",
+  "manifest.config-schema-invalid": 'Correct the setting named in the message. A minimal valid schema is {"fields":[{"kind":"text","key":"name","label":"Name"}]}. If no settings form is needed, remove both cinatra.configSchema and cinatra.uiSurface.',
+  "manifest.sdk-copy-in-package": "Remove the host package from dependencies and exclude bundled copies. Use a peer declaration only for permitted SDK packages. Agents, skills, workflows and any package with a cinatra/oas.json must omit UI dependencies even as peers.",
+  "manifest.context-slots-invalid": "Use a contextSlots list and correct the reported slot or remove it from the list.",
+  "manifest.logo-malformed": "Set cinatra.logo to a nonblank relative path to an SVG file.",
+  "manifest.logo-not-svg": "Export the logo as SVG and point cinatra.logo to the .svg file.",
+  "manifest.logo-escapes-package": "Place the logo inside the package and point cinatra.logo directly to it.",
+  "manifest.logo-unresolved": "Ship a readable SVG file at the exact path in cinatra.logo.",
+  "manifest.logo-too-large": "Shrink the SVG logo to at most 16 KiB.",
+  "manifest.logo-not-shown": "Export a valid SVG using only supported shapes, gradients and attributes without external references.",
+  "manifest.logo-out-of-scope": "Include the declared SVG in the published files and remove any matching exclusion.",
+
+  "manifest.agent-missing-oas": "Move an old definition in cinatra/agent.json or agent.json to cinatra/oas.json; do not only delete it. With no definition at all, ship valid JSON at cinatra/oas.json or declare an assistant in cinatra/config.json.",
+  "manifest.agent-oas-invalid-json": "Write cinatra/oas.json as a valid JSON file.",
+  "manifest.agent-oas-unpublished": "Include cinatra/oas.json in the published files and remove any matching exclusion.",
+  "manifest.agent-assistant-config-unpublished": "Include cinatra/config.json in the published files and remove any matching exclusion.",
+  "manifest.agent-assistant-config-invalid": "Repair the JSON in cinatra/config.json. For an assistant adapt {\"formatVersion\":1,\"assistant\":{\"abiVersion\":1,\"displayName\":\"Helper\",\"preferredTag\":\"helper\",\"persona\":\"Help\",\"skillBundle\":[],\"launch\":{\"kind\":\"local\"},\"delivery\":{\"kind\":\"host-runtime\"}}}.",
+  "manifest.agent-assistant-executor-exclusive": "Remove the access block from the assistant’s cinatra/config.json.",
+  "manifest.agent-llm-requirements-malformed": "List one or more objects in cinatra.llmRequirements with only preferredProvider (a lowercase id like example-ai), capabilityRequired from the listed options, or both.",
+  "manifest.connector-missing-access-config": "Ship cinatra/config.json with formatVersion 1 and exactly one of access.scope.default or access.scope.only.",
+  "manifest.connector-access-config-invalid-json": "Write cinatra/config.json as a JSON object with formatVersion 1 and exactly one of access.scope.default or access.scope.only.",
+  "manifest.connector-access-config-format-version": "Set formatVersion to the number 1 in cinatra/config.json.",
+  "manifest.connector-access-config-scope-xor": "Give access.scope exactly one of default or only.",
+  "manifest.connector-connection-fields": "Follow the stated format or omit the invalid field, including the whole category if necessary. For setup pages keep a valid settingsOwner such as person.",
+  "manifest.connector-settings-owner-advisory": "Declare who owns the settings in cinatra.settingsOwner, for example person.",
+  "manifest.webhooks-shape": "List one or more objects in cinatra.webhooks.hooks with distinct kebab-case ids, handler paths like ./src/post and factory identifiers.",
+
+  "manifest.artifact-extraneous-keys": "Remove the listed keys from the artifact’s cinatra object.",
+  "manifest.artifact-sdk-abi-range-present": "Remove sdkAbiRange from the top level of the artifact’s cinatra object.",
+  "manifest.artifact-descriptor-invalid": "Set cinatra.artifact.accepts to match the content, such as {\"file\":{\"mimeTypes\":[\"text/plain\"]}} or {\"dashboard\":true}. Remove unknown keys and repair or omit invalid optional sections such as objectTypes.",
+  "manifest.artifact-ui-shape": "Use an object with abiVersion 1, sdkAbiRange \"^2.26.0\" and a nonempty renderers map or registryItems list.",
+  "manifest.artifact-ui-extraneous-key": "Remove the unexpected keys listed for cinatra.artifact.ui.",
+  "manifest.artifact-ui-abi-version": "Set cinatra.artifact.ui.abiVersion to the number 1.",
+  "manifest.artifact-ui-sdk-abi-range": "Set cinatra.artifact.ui.sdkAbiRange to a range that includes the current SDK ABI, such as ^2.26.0.",
+  "manifest.artifact-ui-empty": "Add a nonempty registryItems list or a renderers map with at least one exported renderer.",
+  "manifest.artifact-ui-renderers-empty": "Map a supported slot such as detail to an exported renderer with entry and propsApiVersion 1.",
+  "manifest.artifact-ui-exports-invalid": "Keep only explicit subpaths at the top of exports and map each renderer directly to its file under its path without the .ts or .tsx suffix.",
+  "manifest.artifact-ui-unknown-slot": "Use detail, preview or listRow for an exported renderer with entry and propsApiVersion 1.",
+  "manifest.artifact-ui-renderer-shape": "Use an object with propsApiVersion 1 and entry pointing to a shipped file like ./src/detail.tsx exported as ./src/detail.",
+  "manifest.artifact-ui-renderer-ports": "Keep only entry, propsApiVersion and optional representations on the renderer.",
+  "manifest.artifact-ui-entry-uncontained": "Point entry to a shipped file like ./src/detail.tsx and export it directly under its path without the .ts or .tsx suffix.",
+  "manifest.artifact-ui-entry-unresolved": "Point entry to a shipped file like ./src/detail.tsx and export it directly under its path without the .ts or .tsx suffix.",
+  "manifest.artifact-ui-entry-out-of-scope": "Include the renderer module in the published files and remove any matching exclusion.",
+  "manifest.artifact-ui-exports-missing": "Set entry to the actual renderer file and add an exports map from its path without the .ts or .tsx suffix to that file.",
+  "manifest.artifact-ui-entry-not-exported": "Point entry to the actual file and export it directly under its path without the .ts or .tsx suffix, such as ./src/detail for ./src/detail.tsx.",
+  "manifest.artifact-ui-props-api-version": "Set the renderer’s propsApiVersion to a positive integer.",
+  "manifest.artifact-ui-representations": "Give representations a nonempty list of nonempty MIME pattern strings.",
+  "manifest.artifact-ui-registry-items-shape": "List at least one item with a unique name such as my-item (lowercase letters or digits, joined by single hyphens), an entry like ./src/item.tsx for a shipped file, type registry:ui or registry:lib and a description.",
+  "manifest.artifact-ui-registry-item-shape": "Give the item a unique name such as my-item (lowercase letters or digits, joined by single hyphens), an entry like ./src/item.tsx for a shipped file, type registry:ui or registry:lib and a description.",
+  "manifest.artifact-ui-registry-item-extraneous-key": "Keep only name, entry, type and description on the registry item.",
+  "manifest.artifact-ui-registry-item-name": "Use a unique name made of lowercase letters or digits with single hyphens between groups.",
+  "manifest.artifact-ui-registry-item-duplicate-name": "Use a unique name made of lowercase letters or digits with single hyphens between groups.",
+  "manifest.artifact-ui-registry-item-entry-uncontained": "Point the item entry directly to a shipped file such as ./src/item.tsx.",
+  "manifest.artifact-ui-registry-item-entry-unresolved": "Point the registry item entry to an existing file in the package.",
+  "manifest.artifact-ui-registry-item-entry-out-of-scope": "Include the registry item file in the published files and remove any matching exclusion.",
+  "manifest.artifact-ui-registry-item-type": "Set the registry item type to registry:ui or registry:lib.",
+  "manifest.artifact-ui-registry-item-description": "Describe the registry item in a nonempty string.",
+
+  "manifest.chat-views-shape": viewFix("use an object with abiVersion 1 and a nonempty entries list of views."),
+  "manifest.chat-views-extraneous-key": viewFix("keep only abiVersion and entries in cinatra.views."),
+  "manifest.chat-views-abi-version": viewFix("set cinatra.views.abiVersion to the number 1."),
+  "manifest.chat-views-empty": viewFix("list at least one view with a unique viewType, a shipped entry and propsApiVersion 1."),
+  "manifest.chat-views-entry-shape": viewFix("use an object with a unique viewType like chart, an entry like ./src/chart.js for a shipped file and propsApiVersion 1."),
+  "manifest.chat-views-entry-extraneous-key": viewFix("keep only viewType, entry and propsApiVersion on the view."),
+  "manifest.chat-views-viewtype": viewFix("use a unique viewType made of lowercase letters or digits with single underscores between groups."),
+  "manifest.chat-views-duplicate-viewtype": viewFix("use a unique viewType made of lowercase letters or digits with single underscores between groups."),
+  "manifest.chat-views-entry-path": viewFix("point the view entry directly to a shipped file such as ./src/chart.js."),
+  "manifest.chat-views-entry-unresolved": viewFix("point the view entry to an existing file in the package."),
+  "manifest.chat-views-entry-out-of-scope": viewFix("include the view module in the published files and remove any matching exclusion."),
+  "manifest.chat-views-props-api-version": viewFix("set the view’s propsApiVersion to a positive integer."),
+
+  "manifest.llm-provider-shape": providerFix("omit an unused cinatra.llmProvider or use an object with abiVersion 2, provider, capabilities, models and boolean defaultCapable and wizardEligible flags."),
+  "manifest.llm-provider-extraneous-key": providerFix("remove the listed unexpected keys from cinatra.llmProvider."),
+  "manifest.llm-provider-abi-version": providerFix("set cinatra.llmProvider.abiVersion to the number 2."),
+  "manifest.llm-provider-flag-type": providerFix("use booleans for both flags and set wizardEligible to false unless defaultCapable is true."),
+  "manifest.llm-provider-wizard-subset": providerFix("set wizardEligible to false unless defaultCapable is true."),
+  "manifest.llm-provider-skill-delivery-transport": providerFix("choose hosted_shell, system_prompt_inline or provider_container for skillDeliveryTransport."),
+  "manifest.llm-provider-provider": providerFix("use 1–64 characters in total for provider, with lowercase letters or digits in groups separated by single hyphens."),
+  "manifest.llm-provider-capabilities-shape": providerFix("set capabilities to an object with boolean media_input and function_tools flags and a native_mcp object with status native, unsupported or dormant."),
+  "manifest.llm-provider-capabilities-missing": providerFix("supply the missing boolean media_input or function_tools flags and any missing native_mcp object with status native, unsupported or dormant."),
+  "manifest.llm-provider-capabilities-extraneous-key": providerFix("remove the unexpected keys from the provider’s capabilities object."),
+  "manifest.llm-provider-capability-flag": providerFix("set media_input and function_tools to boolean values."),
+  "manifest.llm-provider-native-mcp-shape": providerFix("give native_mcp an object with status set to native, unsupported or dormant."),
+  "manifest.llm-provider-native-mcp-extraneous-key": providerFix("keep only status and optional transports and approval in native_mcp."),
+  "manifest.llm-provider-native-mcp-status": providerFix("set native_mcp.status to native, unsupported or dormant."),
+  "manifest.llm-provider-native-mcp-transports": providerFix("list at least one transport in native_mcp.transports and use nonempty strings throughout."),
+  "manifest.llm-provider-native-mcp-approval": providerFix("set native_mcp.approval to auto_execute, approval_required or unsupported."),
+  "manifest.llm-provider-models-shape": providerFix("use a models object with a nonempty allowed list of nonempty model ids and a default from that list."),
+  "manifest.llm-provider-models-extraneous-key": providerFix("keep only default and allowed in models."),
+  "manifest.llm-provider-models-allowed": providerFix("list nonempty model id strings in models.allowed and include the default model."),
+  "manifest.llm-provider-models-default": providerFix("choose a nonempty model id string from models.allowed for models.default."),
+  "manifest.llm-provider-models-default-not-allowed": providerFix("choose a default model from models.allowed."),
+});
+
+const fallback = "Review the reported problem and correct it in the extension.";
+
+function field(finding, key) {
+  try {
+    return finding?.[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function nonblank(value, otherwise) {
+  return typeof value === "string" && value.trim() ? value : otherwise;
+}
+
+function entry(finding) {
+  const rule = nonblank(field(finding, "rule"), "unknown");
+  const level = field(finding, "severity");
+  // This rule's file field is a key of path and specifier, not a file; its message names both.
+  const file = rule === "imports.sharing-panels-in-extension" ? undefined : field(finding, "file");
+  const line = field(finding, "line");
+  return {
+    rule,
+    severity: ["warning", "advisory", "info"].includes(level) ? "warning" : "error",
+    ...(typeof file === "string" ? { file } : {}),
+    ...(Number.isSafeInteger(line) && line >= 1 ? { line } : {}),
+    message: nonblank(field(finding, "detail"), "The check reported a problem without details."),
+    fix: nonblank(FIXES[rule], fallback),
+  };
+}
+
+// String comparisons use UTF-16 code units. No file precedes any file, no line precedes line 1.
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+
+function order(a, b) {
+  return Object.hasOwn(a, "file") - Object.hasOwn(b, "file") ||
+    compare(a.file ?? "", b.file ?? "") ||
+    (a.line ?? 0) - (b.line ?? 0) ||
+    compare(a.rule, b.rule) ||
+    compare(a.message, b.message) ||
+    compare(a.severity, b.severity);
+}
+
+/** Return a new ordered list, keeping one entry for every raw finding. */
+export function formatFindings(findings) {
+  if (!Array.isArray(findings)) throw new TypeError("Expected an array of findings.");
+  return Array.from(findings, entry).sort(order);
+}
