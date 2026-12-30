@@ -14,22 +14,25 @@
 // - private key blocks: the line that begins a private key in the PEM form, of any type, or a
 //   PGP private key block, with the body of a key behind it. A body is 40 characters of
 //   encoded text on one line, with a letter or a digit in it. It stands at once behind the
-//   opening line, on the same line or on a later one, with nothing before it but blank lines,
-//   the headers of a key (`Proc-Type`, `DEK-Info`, `Version`, `Comment`) and, at the start of a
-//   line, signs that are no letters and no digits, a comment word (`REM`, `dnl`) or one or two
-//   letters before a quote. What stands behind the opening line is also read when its line
-//   ends and signs are written with backslashes (`\n`, `\:`, `\u002f`, `\u{2f}`, `\x2f`, `\057`), in
-//   a text of another text too. Read are 2,048 characters, up to the next opening line. When all
-//   of them decide nothing and the text goes on, the block is reported; a last line of fewer
-//   than 40 characters decides nothing. A key is reported in a README and a test file as well, also
-//   when it is marked as an example;
+//   opening line, on the same line or on a later one. Only this may stand before it: blank
+//   lines, the headers of a key (`Proc-Type`, `DEK-Info`, `Version`, `Comment`), each on a line of
+//   its own of at most 200 characters, and, at the start of a line, a comment sign (`COMMENT` below),
+//   other signs that are no letters and no digits, or one or two letters before a quote. A
+//   comment sign that is the first thing on a line is no part of the 40 characters, also when
+//   it is two slashes or a plus sign. What stands behind the opening line is
+//   also read when its line ends and signs are written with backslashes (`\n`, `\:`, `\u002f`,
+//   `\u{2f}`, `\x2f`, `\057`), in a text of another text too. Read are 2,048 characters, up to
+//   the next opening line. When all of them decide nothing and the text goes on, the block is
+//   reported; a last line of fewer than 40 characters decides nothing. A key is reported in a
+//   README and a test file as well, also when it is marked as an example;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
 //   program by the first bytes of the file, whatever it is called.
 // Nothing beyond these forms is found. Known and not read: a key with other text
 // between its opening line and its body (`&#10;`, `<br>`, a call or a variable's name on each
-// line, headers on one line with the body), a password in an address
+// line, headers on one line with the body), a body of 40 characters or hardly more that
+// itself starts a line with a plus sign or two slashes, a password in an address
 // (`scheme://user:password@host`), and native build files other than `binding.gyp`.
 //
 // A file is read in parts, so that no list of all its lines is held. A part ends at the
@@ -84,7 +87,7 @@ const MOST = 1000;
 const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
 // The type as RFC 7468 writes it: printable signs, with single blanks or hyphens between them.
-const KEY_FIRST_LINE = /(?<!-)-{5}BEGIN (?:[!-,.-~]+[ -])*PRIVATE KEY(?: BLOCK)?-{5}/g;
+const KEY_FIRST_LINE = /-{5}BEGIN (?:[!-,.-~]+[ -])*PRIVATE KEY(?: BLOCK)?-{5}/g;
 const BEHIND_KEY_LINE = 2048;
 /** A character that is written with backslashes: a line end, a tab, a sign as it is, or a character as its number. More than
  *  one backslash stands before it in a text of another text. */
@@ -94,9 +97,13 @@ const BEGUN = /(?<!\\)\\+(?:u(?:\{[0-9a-fA-F]{0,8}|[0-9a-fA-F]{0,3})|x[0-9a-fA-F
 const NAMED = { n: "\n", r: "\r", t: "\t" };
 const plain = (text) => text.replace(WRITTEN, (_written, sign, four, some, two, octal) =>
   sign ? NAMED[sign] ?? sign : String.fromCharCode(octal ? parseInt(octal, 8) : parseInt(four ?? some ?? two, 16)));
-/** What stands at the start of a line and is no part of its text. */
-const OWN_SIGNS = /^(?:rem|dnl|[a-z]{1,2}(?=\\*["'`])|[^\p{L}\p{N}]+)+/iu;
+/** The comment signs at the start of a line, with the blanks around them. A plus sign and a hyphen also mark the lines of a
+ *  patch. A word is one only when a blank follows. */
+const COMMENT = /^(?:\s|#|\/{2,}|\/?\*|-|;|%|!|>|<!|\||\+|(?:rem|dnl)(?=\s))+/i;
+/** What else stands before the text of a line and is no part of it. A comment word can stand behind a sign (`@REM`). */
+const OWN_SIGNS = /^(?:(?:rem|dnl)(?=\s)|[a-z]{1,2}(?=\\*["'`])|[^\p{L}\p{N}]+)+/iu;
 const KEY_HEADER = /^(?:proc-type|dek-info|version|comment):/i;
+const LONGEST_HEADER = 200;
 /** 40 characters of encoded text with a letter or a digit in it, one or two `=` at their end included. */
 const BODY = /(?=[+/]{0,39}[a-z0-9])[a-z0-9+/]{38}(?:==|[a-z0-9+/][a-z0-9+/=])/i;
 
@@ -113,11 +120,13 @@ function holdsKey(behind, cut) {
   if (read.startsWith("-")) return false;
   for (let at = 0, end; at < read.length; at = end) {
     end = behindLineEnd(read, at);
-    const line = read.slice(at, end);
+    // What stands on the opening line itself is behind its comment sign.
+    const line = at === 0 ? read.slice(at, end) : read.slice(at, end).replace(COMMENT, "");
     const start = OWN_SIGNS.exec(line)?.[0].length ?? 0;
     const text = line.slice(start);
-    if (KEY_HEADER.test(text)) continue;
-    // A slash, a plus sign and a comment word can be the start of a body as well, so a body may begin among the signs.
+    // A longer line is no header but packed code, whose next setting has such a name.
+    if (KEY_HEADER.test(text) && text.trimEnd().length <= LONGEST_HEADER) continue;
+    // A slash and a plus sign can be the start of a body as well, so a body may begin among the signs.
     const body = line.search(BODY);
     if (body !== -1 && body <= start) return true;
     // Fewer than 40 characters, and the text goes on: a body or a header can still come of them.

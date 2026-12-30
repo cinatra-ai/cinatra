@@ -189,6 +189,8 @@ const ENCRYPTED = keyBlock("RSA ", 120, ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AE
 const [FIRST, ...REST] = keyBlock();
 /** What stands behind the first line of a key block, with each sign that is no letter and no digit written by `write`. */
 const written = (write) => (text) => text.replace(/^(.*?KEY(?: BLOCK)?-{5})([^]*)$/, (_, begin, rest) => begin + rest.replace(/[^A-Za-z0-9]/g, write));
+/** Each comment sign, with a blank behind it and without one; a word needs the blank. */
+const COMMENT_SIGNS = [...["#", "//", "///", "--", ";", "%", "*", " *", "/*", "/**", "!", ">", "<!--", "|", "+", "-", "'"].flatMap((sign) => [sign, `${sign} `]), "REM ", "rem ", "dnl ", "+// ", "@REM ", "+REM ", "'dnl "];
 const number = (sign) => `\\u${sign.charCodeAt(0).toString(16).padStart(4, "0")}`;
 
 describe.each([
@@ -210,10 +212,14 @@ describe.each([
     ["a PGP key", keyBlock("PGP ", 120, ["Version: Made Up 1.0", "Comment: made up", ""]).join("\n").replaceAll(/KEY-/g, "KEY BLOCK-")],
     ["a key in a list of texts", JSON.stringify(keyBlock(), null, 2).slice(1).trim()],
     ["an indented key", keyBlock().join("\n    ")],
-    ...["#", "//", "--", ";", "%", " *", "!", ">", "'", "|", "+", "REM", "rem", "dnl"].map((mark) => [`an encrypted key in a comment with ${mark} on each line`, ENCRYPTED.map((line) => `${mark} ${line}`.trimEnd()).join("\n")]),
-    ["a key in a comment without a blank behind the sign", `//${keyBlock().join("\n//")}`],
-    ["a key of texts with a letter before the quote", keyBlock().map((line) => `    b"${line}\n"`).join("\n")],
+    // The shortest body as well: the sign is no part of it.
+    ...COMMENT_SIGNS.flatMap((sign) => [["an encrypted key", ENCRYPTED], ["the shortest key", keyBlock("", 28)]].map(([what, key]) =>
+      [`${what} in a comment with ${JSON.stringify(sign)} before each line`, key.map((line) => sign + line).join("\n")])),
+    ["an encrypted key in a comment of its own lines", `/* ${ENCRYPTED.join("\n")}\n*/`],
+    ["a key whose opening line alone has a comment sign", `<!--${keyBlock().join("\n")}-->`],
+    ...["b", "rb"].map((letters) => [`a key of texts with ${letters} before the quote`, keyBlock().map((line) => `    ${letters}"${line}\n"`).join("\n")]),
     ["a key on one line", keyBlock().join("")],
+    ["a body of 40 characters that starts with slashes, on the opening line", `${FIRST}//${REST[0].slice(0, 38)}`],
     ["a key on one line with blanks", keyBlock().join(" ")],
     ["a key whose last line is missing", keyBlock().slice(0, -1).join("\n")],
     ["a quoted body that starts with 38 slashes", [FIRST, `"${"/".repeat(38)}Ab"`].join("\n")],
@@ -231,6 +237,8 @@ describe.each([
     ["encoded text behind the last line of an empty block", [FIRST, REST.at(-1), REST[0]].join("\n")],
     ["a body of 39 characters", [FIRST, REST[0].slice(0, 39), REST.at(-1)].join("\n")],
     ["a line of slashes in place of the key", [FIRST, "/".repeat(40), REST.at(-1)].join("\n")],
+    ["a line of slashes that ends in a word", [`//${FIRST}`, `${"/".repeat(38)}setup`].join("\n")],
+    ...COMMENT_SIGNS.map((sign) => [`39 characters of encoded text in a comment with ${JSON.stringify(sign)} before each line`, [FIRST, REST[0].slice(0, 39), REST.at(-1)].map((line) => sign + line).join("\n")]),
     ["a setting with an encoded value behind the first line", [FIRST, `digest: ${REST[0]}`].join("\n")],
     ["encoded text behind words in another script", [FIRST, `\u041a\u043b\u044e\u0447: ${REST[0]}`].join("\n")],
   ])("says nothing of %s", async (_what, text) => {
@@ -240,8 +248,10 @@ describe.each([
 
 describe("private key blocks", () => {
   it.each([
-    ["slashes and plus signs", [FIRST, "+b/9".repeat(10)].join("\n").replace(/[+/]/g, "\\$&")],
+    ["slashes and plus signs", [FIRST, "b/9+".repeat(10)].join("\n").replace(/[+/]/g, "\\$&")],
     ["the colons of an encrypted key", ENCRYPTED.join("\\n").replaceAll(":", "\\:")],
+    ["each line end, as a list on one line,", JSON.stringify(ENCRYPTED.map((line) => `${line}\n`))],
+    ["the line end behind a header of 200 characters", keyBlock("", 120, [`Comment: ${"x".repeat(191)}`, ""]).join("\\n")],
     ["the two signs at the end of the shortest key", keyBlock("", 28).join("\\n").replaceAll("=", "\\=")],
     ["each sign as its number to the base 8", written((sign) => `\\${sign.charCodeAt(0).toString(8).padStart(3, "0")}`)(ENCRYPTED.join("\n"))],
     ["each sign as its number in braces", written((sign) => `\\u{${sign.charCodeAt(0).toString(16)}}`)(ENCRYPTED.join("\n"))],
@@ -252,11 +262,16 @@ describe("private key blocks", () => {
 
   it.each([
     ["a public key", keyBlock().join("\n").replaceAll("PRIVATE", "PUBLIC")],
-    ["a first line with a sixth hyphen before it", [`-${FIRST}`, ...REST].join("\n")],
     ["settings behind the first line, more than are read", `begin: "${FIRST}"\n${'name: "Made up",\n'.repeat(300)}`],
     ["the opening line with code in place of its type", `const text = "${FIRST.replace("BEGIN ", 'BEGIN " + type + " ')}" + body.map((line) => line.trim()).join("");`],
-    ["the opening words in packed code", `var a={begin:"${FIRST}",size:64};${"b();".repeat(2000)}`],
+    ...["size", "version", "comment"].flatMap((name) => ["", "\\n", "\\r\\n"].map((end) => [`the opening words${end && ` and ${end}`} in packed code, with ${name} as the next setting`, `var a={begin:"${FIRST}${end}",${name}:64};${"b();".repeat(2000)}`])),
+    ["packed code that writes a header", `var a="${FIRST}\\nDEK-Info: "+b;${"b();".repeat(2000)}`],
+    ["a stated limit: a header of more than 200 characters", keyBlock("", 120, [`Comment: ${"x".repeat(192)}`, ""]).join("\n")],
     ["a stated limit: lines ended by &#10;", keyBlock().join("&#10;")],
+    ["a stated limit: lines ended by <br>", keyBlock().join("<br>")],
+    ["a stated limit: headers on one line with the body", ENCRYPTED.join(" ")],
+    ["a stated limit: another header", keyBlock("", 120, ["Made-Up: 1", ""]).join("\n")],
+    ["a stated limit: a body of 40 characters that starts with a plus sign", [FIRST, `+${REST[0].slice(0, 39)}`].join("\n")],
     ["a stated limit: a name on each line", keyBlock().map((line) => `key += "${line}\\n";`).join("\n")],
   ])("say nothing of %s", async (_what, text) => {
     expect(await scan("a.txt", text)).toEqual([]);
@@ -277,6 +292,8 @@ describe("private key blocks", () => {
     ["39 characters that go on behind it", `${blank(2009)}${"made up ".repeat(5)}`, [1]],
     ["blank lines alone, and other text behind it", `${blank(2048)}made up`, [1]],
     ["blank lines alone, and nothing behind it", blank(2048), []],
+    ["signs alone, and other text behind it", `\n${"* ".repeat(1024)}made up`, [1]],
+    ["whole headers alone, and other text behind it", `\n${"Comment: a b c\n".repeat(140)}made up`, [1]],
     ["a header that goes on behind it", `${blank(1900)}Comment: ${"x ".repeat(100)}`, [1]],
     ["an opening line that goes on behind it, with a body", `${blank(2040)}${FIRST}\n${REST[0]}`, [2041]],
   ])("are decided within a fixed length: %s", async (_what, behind, lines) => {
