@@ -227,6 +227,7 @@ describe("a record an extension writes through its objects port", () => {
 
   it.each([
     ["a call that is not the person's own", transport, "user-1", {}],
+    ["a run whose request says the person is not the caller", { ...transport, runId: "run-1", userIsCaller: false }, "user-1", {}],
     ["a development caller without a session", { orgId: "org-1" }, null, { A2A_DEV_BYPASS: "true" }],
   ])("takes no save of %s", async (_name, frame, userId, env) => {
     await inFrame({ ...transport, personOfCall }, () => write());
