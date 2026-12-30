@@ -78,7 +78,7 @@ function forbiddenLoads(rel, code) {
   // A run is a worker thread of its own, so that the time limit ends whatever it does.
   if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:worker_threads");
   if (rel === join("src", "run-worker.mjs")) allowed.add("node:worker_threads");
-  if (rel === join("src", "run-findings.mjs")) allowed.add("node:util/types");
+  if (rel === join("src", "run-findings.mjs") || rel === join("src", "run-supervisor.mjs")) allowed.add("node:util/types");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];

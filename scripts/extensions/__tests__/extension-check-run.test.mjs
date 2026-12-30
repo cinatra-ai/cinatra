@@ -438,12 +438,60 @@ describe("what a worker does, in one answer", () => {
     });
   });
 
+  // The clock runs on while the answer is put together: it is read when the answer is taken.
+  const runningClock = (after) => {
+    let clock = 5000 + after;
+    vi.spyOn(performance, "now").mockReturnValueOnce(5000).mockImplementation(() => clock);
+    const terminate = Worker.prototype.terminate;
+    vi.spyOn(Worker.prototype, "terminate").mockImplementation(function () {
+      clock += 10_000;
+      return terminate.call(this);
+    });
+    return () => (clock += 10_000);
+  };
+
   it.each([
     ["just before the limit", 999, { state: "checked", findings: [] }],
     ["exactly at the limit", 1000, { state: STOPPED, reason: "The check did not finish within 1 seconds." }],
   ])("an answer taken %s", async (_label, after, expected) => {
-    vi.spyOn(performance, "now").mockReturnValueOnce(5000).mockReturnValue(5000 + after);
+    runningClock(after);
     expect(await run("parentPort.postMessage([]); setInterval(() => {}, 1000);", { timeoutMs: 1000 })).toEqual(expected);
+  });
+
+  it("a failure taken just before the limit, whatever reading it costs", async () => {
+    const spend = runningClock(999);
+    const on = EventEmitter.prototype.on;
+    const slow = { get message() {
+      spend();
+      return "made-up";
+    } };
+    vi.spyOn(Worker.prototype, "on").mockImplementation(function (event, listener) {
+      if (event === "messageerror") setImmediate(() => this.emit("messageerror", slow));
+      return on.call(this, event, listener);
+    });
+    expect(await run("setInterval(() => {}, 1000);", { timeoutMs: 1000 })).toEqual(couldNotRun("The answer of the check could not be read. made-up"));
+  });
+
+  // What the worker really gets: the length of each content and of the memory under it.
+  const report = "data:text/javascript,import { parentPort, workerData } from 'node:worker_threads'; const of = (b) => [b.byteLength, b.buffer.byteLength, b.buffer.constructor.name]; parentPort.postMessage(workerData.files ? workerData.files.map((f) => of(f.bytes)) : [of(workerData.bytes)]);";
+  const received = async (input) => (await superviseRun(input, { timeoutMs: 60_000, heapMb: 64, worker: new URL(report) })).findings;
+  const slice = (Memory = ArrayBuffer) => new Uint8Array(new Memory(1 << 20), 100, 10);
+  const overLimit = () => new Uint8Array(new ArrayBuffer(FILE_LIST_LIMITS.totalBytes + 5000));
+
+  it.each([
+    ["an archive over the limit, only as far as the reader needs to refuse it", () => ({ bytes: overLimit() }), [[FILE_LIST_LIMITS.totalBytes + 1, FILE_LIST_LIMITS.totalBytes + 1, "ArrayBuffer"]]],
+    ["a slice of a large buffer, without the rest of it", () => ({ bytes: slice() }), [[10, 10, "ArrayBuffer"]]],
+    ["bytes on shared memory, as a copy", () => ({ bytes: slice(SharedArrayBuffer) }), [[10, 10, "ArrayBuffer"]]],
+    ["slices as the contents of a file list", () => ({ files: [{ path: "a", bytes: slice() }, { path: "b", bytes: slice(SharedArrayBuffer) }] }), [[10, 10, "ArrayBuffer"], [10, 10, "ArrayBuffer"]]],
+  ])("the worker gets %s", async (_label, input, expected) => {
+    expect(await received(input())).toEqual(expected);
+  });
+
+  it("an archive over the limit is the reader's one finding", async () => {
+    expect(await runExtensionCheck({ bytes: overLimit() })).toEqual({
+      state: "checked",
+      findings: [{ rule: "archive.input-too-large", severity: "error", message: "Compressed archive exceeds the size limit.", fix: FIXES["archive.input-too-large"] }],
+    });
   });
 
   it("the first answer counts and the later ones are dropped", async () => {

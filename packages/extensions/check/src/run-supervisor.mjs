@@ -1,7 +1,9 @@
 // Starts the worker of one run and turns what it does into one answer
 // (run-check.mjs). Not exported by the package.
 
+import { isUint8Array } from "node:util/types";
 import { Worker } from "node:worker_threads";
+import { FILE_LIST_LIMITS } from "./list-limits.mjs";
 
 const STOPPED = "stopped-after-20-seconds";
 const REASON_LENGTH = 500;
@@ -17,6 +19,27 @@ function reasonOf(sentence, error) {
   return sentence;
 }
 
+/**
+ * What the worker is given: a copy of exactly the bytes of each view, made at the
+ * call and moved to the worker, never the rest of the memory under it. An archive
+ * over the limit is cut one byte behind it, which the reader refuses as it refuses
+ * the whole. What is no bytes is not copied: null stands for it and is refused.
+ */
+function workerInput(bytes, files) {
+  const transferList = [];
+  const copyOf = (view, most) => {
+    if (!isUint8Array(view)) return null;
+    const copy = new Uint8Array(view.subarray(0, most));
+    transferList.push(copy.buffer);
+    return copy;
+  };
+  const workerData = {
+    bytes: bytes === undefined ? undefined : copyOf(bytes, FILE_LIST_LIMITS.totalBytes + 1),
+    files: Array.isArray(files) ? files.map((file) => (file === null || typeof file !== "object" ? file : { path: file.path, bytes: copyOf(file.bytes) })) : files,
+  };
+  return { workerData, transferList };
+}
+
 /** As `runExtensionCheck`, with its limits given. `worker` stands in for the worker in a test. */
 export function superviseRun(input, { timeoutMs, heapMb, worker }) {
   return new Promise((resolve) => {
@@ -28,20 +51,24 @@ export function superviseRun(input, { timeoutMs, heapMb, worker }) {
     // Once: what comes after the first answer is dropped. The time is judged here,
     // by a clock that does not go back, and not by which callback runs first: from
     // the deadline on, what the worker brings is "stopped", also a message it sent
-    // in time and this thread, being busy, takes only now.
-    const answer = (state, rest) => {
+    // in time and this thread, being busy, takes only now. `at` is read before
+    // anything else is done with what was brought.
+    const answer = (state, rest, at = performance.now()) => {
       if (answered) return;
       answered = true;
       clearTimeout(timer);
       thread?.terminate();
-      resolve(performance.now() < deadline ? { state, ...rest } : { state: STOPPED, ...stopped });
+      resolve(at < deadline ? { state, ...rest } : { state: STOPPED, ...stopped });
     };
-    const couldNotRun = (sentence, error) => answer("could-not-run", { reason: reasonOf(sentence, error) });
+    const couldNotRun = (sentence, error) => {
+      const at = performance.now();
+      answer("could-not-run", { reason: reasonOf(sentence, error) }, at);
+    };
     try {
       if (typeof input !== "object" || input === null) throw new TypeError("The input must be an object.");
       if (Reflect.ownKeys(input).some((key) => key !== "bytes" && key !== "files")) throw new TypeError("Only bytes or files can be given.");
       const { bytes, files } = input;
-      const options = { workerData: { bytes, files }, resourceLimits: { maxOldGenerationSizeMb: heapMb } };
+      const options = { ...workerInput(bytes, files), resourceLimits: { maxOldGenerationSizeMb: heapMb } };
       // Written out, so that a bundler can find the file of the worker.
       thread = worker ? new Worker(worker, options) : new Worker(new URL("./run-worker.mjs", import.meta.url), options);
     } catch (error) {

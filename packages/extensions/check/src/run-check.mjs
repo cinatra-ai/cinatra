@@ -23,7 +23,9 @@
 // the worker, which this thread makes. The worker copies the answer while the time
 // runs. An answer that this thread has not taken when the time is up is "stopped",
 // also one the worker sent in time.
-// Bytes on shared memory are not copied, so they are not fixed at the call.
+// The bytes of the tarball and of each file are copied at the call, also those on
+// shared memory, and only those of the view: of a tarball at most one byte more
+// than the reader takes.
 //
 // The heap of the worker is limited to 512 MB with Node's `resourceLimits`. Bytes
 // of buffers do not count in it; for those the limits of the tarball reader are
