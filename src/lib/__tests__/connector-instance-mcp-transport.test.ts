@@ -320,6 +320,24 @@ describe("callConnectorInstanceMcpTool — a failure says whether the call was s
     expect(attempts).toBe(2);
   });
 
+  it("is not marked when a dropped session is refused at both connects", async () => {
+    await expect(
+      callConnectorInstanceMcpTool({
+        endpoint: "https://site.example/mcp",
+        authHeader: "Basic x",
+        name: "t",
+        arguments: {},
+        clientFactory: () => ({
+          connect: async () => {
+            throw sdkHttp(404, '{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"Session not found"}}');
+          },
+          callTool: async () => ({}),
+          close: async () => {},
+        }),
+      }),
+    ).rejects.not.toHaveProperty("sent", true);
+  });
+
   it("is not marked when the connection fails", async () => {
     const failure = await call({ connectError: new Error("ECONNREFUSED") }).then(() => null, (err: unknown) => err);
     expect(failure).toMatchObject({ name: "InvokerError" });

@@ -70,6 +70,19 @@ vi.mock("@/lib/authz/mcp-boundary", () => ({
   enforceMcpBoundary: async () =>
     hoisted.refused ? { allowed: false, shouldBlock: true, reason: "not_admitted" } : { allowed: true },
 }));
+// A chat call of an extension's tool takes the dispatch pinned to its registration, which says when the handler
+// starts. The dispatch and the chat admission are stood in.
+vi.mock("@/lib/extension-authorized-dispatch", () => ({
+  dispatchAuthorizedExtensionPrimitive: async (_target: unknown, input: unknown, beforeHandler?: () => void) => {
+    beforeHandler?.();
+    return hoisted.handler(input);
+  },
+}));
+vi.mock("@cinatra-ai/mcp-server/delegated-chat-admission", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  evaluateDelegatedChatAdmission: () => ({ allowed: true }),
+}));
+vi.mock("@/lib/delegated-chat-admission-store", () => ({ loadDelegatedChatAdmissionSnapshot: async () => ({}) }));
 vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: async () => "member" }));
 vi.mock("../../../packages/agents/src/mcp/agent-tools-registry", () => ({ registerPublishedAgentTools: async () => undefined }));
 vi.mock("../../../packages/agents/src/mcp/discovery", () => ({ registerAgentBuilderDiscovery: () => undefined }));
@@ -89,12 +102,14 @@ import { decidePendingCall } from "@/lib/connector-instance-pending-call-executo
 const NAME = "agent_creation_request_edit";
 const OWNER = { kind: "host" as const, packageName: "@cinatra-ai/host", version: "1.0.0", name: NAME };
 
-function confirm(owner: typeof OWNER | { kind: "extension-default"; packageName: string; version: string; name: string } = OWNER) {
+const EXTENSION = { kind: "extension-default" as const, packageName: "@acme/records", version: "1.0.0", name: NAME };
+
+function confirm(owner: typeof OWNER | typeof EXTENSION = OWNER, surface: "session" | "chat" = "session") {
   const row = {
     id: "cipc_o1", callKind: "tool", connectorKey: OWNER.packageName, instanceId: "tool:1.0.0", serverId: "tool:host",
     toolName: NAME, args: { id: "acr_1" }, argsPreview: "{…}",
     toolFingerprint: computeOutwardToolFingerprint({ name: NAME, declaredOutward: { subject: null } }),
-    targetFingerprint: computeOutwardTargetFingerprint(owner), surface: "session", userId: "u1", orgId: "org1",
+    targetFingerprint: computeOutwardTargetFingerprint(owner), surface, userId: "u1", orgId: "org1",
     context: null, status: "pending", failureCode: null,
   } as unknown as ConnectorInstancePendingCallRecord;
   return decidePendingCall(
@@ -146,8 +161,16 @@ describe("how the end of a confirmed tool call is told (cinatra#6324)", () => {
   it("tells an extension's answer whose mark stands inside its data as outcome unknown", async () => {
     hoisted.extension = true;
     hoisted.handler = async () => ({ structuredContent: { isError: true, content: [] } });
-    expect(await confirm({ kind: "extension-default", packageName: "@acme/records", version: "1.0.0", name: NAME }))
-      .toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+    expect(await confirm(EXTENSION)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+  });
+
+  it.each([
+    ["throws", async () => { throw new Error("the site is down"); }],
+    ["marks its answer inside its data", async () => ({ structuredContent: { isError: true, content: [] } })],
+  ])("tells an extension's tool on a chat call that %s as outcome unknown", async (_label, handler) => {
+    hoisted.extension = true;
+    hoisted.handler = handler;
+    expect(await confirm(EXTENSION, "chat")).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
   });
 
   it("keeps the mark of an edit whose handler marks its answer, through the real registration", async () => {

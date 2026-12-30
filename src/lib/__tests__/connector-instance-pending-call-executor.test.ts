@@ -465,7 +465,7 @@ describe("decidePendingCall — TOCTOU spine at invoke + execution failures", ()
     const h = makeDeps({ recordOutcome });
     const result = await DECIDE(h.deps);
     expect(result).not.toMatchObject({ status: "failed" });
-    expect(recordOutcome).toHaveBeenCalledTimes(1);
+    expect(recordOutcome).toHaveBeenCalledTimes(2);
   });
 
   it("reads the row back when a sent call throws and its end cannot be written (cinatra#6324)", async () => {
@@ -485,10 +485,28 @@ describe("decidePendingCall — TOCTOU spine at invoke + execution failures", ()
   it("records a refusal before the call once more when its first record fails (cinatra#6324)", async () => {
     const h = makeDeps();
     h.listTools.mockResolvedValue({ tools: [], catalogRevision: "rev-1" } as never);
-    h.recordOutcome.mockRejectedValueOnce(new Error("db down"));
+    h.recordOutcome.mockRejectedValueOnce(new Error("db down")).mockRejectedValueOnce(new Error("db down"));
     expect(await DECIDE(h.deps)).toMatchObject({ status: "failed", failureCode: "error" });
-    expect(h.recordOutcome).toHaveBeenCalledTimes(2);
+    expect(h.recordOutcome).toHaveBeenCalledTimes(3);
     expect(h.invoke).not.toHaveBeenCalled();
+  });
+
+  it("writes the end once more when its first write fails, so the result is kept (cinatra#6324)", async () => {
+    const h = makeDeps();
+    h.recordOutcome.mockRejectedValueOnce(new Error("db down"));
+    expect(await DECIDE(h.deps)).toMatchObject({ outcome: "decided", status: "executed" });
+    expect(h.recordOutcome).toHaveBeenCalledTimes(2);
+    expect(h.recordOutcome.mock.calls[1][1]).toEqual(h.recordOutcome.mock.calls[0][1]);
+  });
+
+  it("tells a sent call that fails after the time limit as outcome unknown (cinatra#6324)", async () => {
+    let rejectInvoke: (e: unknown) => void = () => {};
+    const invoke = vi.fn<InvokeFn>(() => new Promise((_resolve, reject) => (rejectInvoke = reject)));
+    const h = makeDeps({ invoke, executeTimeoutMs: 5 });
+    await DECIDE(h.deps);
+    rejectInvoke(Object.assign(new InvokerError("tool_error", "site 500"), { sent: true }));
+    await vi.waitFor(() => expect(h.recordOutcome).toHaveBeenCalledTimes(2));
+    expect(h.recordOutcome.mock.calls[1][1]).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
   });
 
   it("ordinary wire failure → pending_call_execution_failed (not toctou)", async () => {
@@ -515,6 +533,22 @@ describe("decidePendingCall — TOCTOU spine at invoke + execution failures", ()
 });
 
 describe("decidePendingCall — executor deadline + late upgrade (exactly-once truth)", () => {
+  it("stores the result that comes after the time limit also when the time-out could not be written (cinatra#6324)", async () => {
+    let resolveInvoke: (v: unknown) => void = () => {};
+    const invoke = vi.fn<InvokeFn>(() => new Promise((resolve) => (resolveInvoke = resolve)));
+    const h = makeDeps({ invoke, executeTimeoutMs: 5 });
+    h.recordOutcome.mockRejectedValueOnce(new Error("db down")).mockRejectedValueOnce(new Error("db down"));
+    h.readPendingCall.mockResolvedValueOnce(row()).mockResolvedValueOnce(row({ status: "executing" }));
+    expect(await DECIDE(h.deps)).toMatchObject({ outcome: "decided", status: "executing" });
+
+    resolveInvoke({ success: true });
+    await vi.waitFor(() => expect(h.recordOutcome).toHaveBeenCalledTimes(3));
+    expect(h.recordOutcome.mock.calls[2][1]).toMatchObject({
+      status: "executed",
+      resultSummary: buildResultSummary({ success: true }),
+    });
+  });
+
   it("deadline expiry → INDETERMINATE execution_interrupted; the settled wire upgrades to the real outcome exactly once", async () => {
     let resolveInvoke: (v: unknown) => void = () => {};
     const invoke = vi.fn<InvokeFn>(

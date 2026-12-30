@@ -613,7 +613,9 @@ describe("a released call that does not end well is used up", () => {
     let started!: () => void;
     const running = new Promise<void>((resolve) => { started = resolve; });
     register(SEND, { handler: () => new Promise((resolve) => { answer = resolve; started(); }) });
-    const recordOutcome = vi.fn(store.recordOutcome).mockRejectedValueOnce(new Error("database down"));
+    // A write is tried twice (cinatra#6324): both fail here.
+    const recordOutcome = vi.fn(store.recordOutcome)
+      .mockRejectedValueOnce(new Error("database down")).mockRejectedValueOnce(new Error("database down"));
     await expect(whenTheLimitPasses(() => release({ recordOutcome }), running)).rejects.toThrow("database down");
     answer({ structuredContent: { sent: true } });
     await vi.waitFor(() => expect(row).toMatchObject({ status: "executed" }));

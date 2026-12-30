@@ -396,15 +396,19 @@ async function recordAndAuditOutcome(
     durationMs?: number;
   },
 ): Promise<ConnectorInstancePendingCallRecord | null> {
-  const recorded = await d.record(
-    row.id,
-    {
-      status: input.status,
-      failureCode: input.failureCode ?? null,
-      ...(input.resultSummary !== undefined ? { resultSummary: input.resultSummary } : {}),
-    },
-    d.storeDeps,
-  );
+  const write = () =>
+    d.record(
+      row.id,
+      {
+        status: input.status,
+        failureCode: input.failureCode ?? null,
+        ...(input.resultSummary !== undefined ? { resultSummary: input.resultSummary } : {}),
+      },
+      d.storeDeps,
+    );
+  // A write that fails is tried once more, so that one dropped connection does not lose how the call ended
+  // (cinatra#6324). The store takes an end once: a first write that did land leaves nothing for the second.
+  const recorded = await write().catch(() => write());
   if (!recorded) return null; // already terminal in another state — nothing to audit
   const operation = input.toctou
     ? "pending_call_toctou_denied"
@@ -601,29 +605,32 @@ async function executeConfirmedCall(
       // INDETERMINATE: the wire may still be running. Terminalize honestly and
       // let the settled promise late-upgrade to the truth (audited by the
       // store as pending_call_outcome_late; we add the executor-side row).
-      const interrupted = await failTerminal("execution_interrupted", false);
-      void settled.then(async (outcome) => {
-        try {
-          if (outcome.ok) {
-            await recordAndAuditOutcome(d, row, session, {
-              status: "executed",
-              resultSummary: buildResultSummary(outcome.result),
-              durationMs: Date.now() - startedAt,
-            });
-          } else {
-            const code = connectorFailureCode(outcome.err);
-            await recordAndAuditOutcome(d, row, session, {
-              status: "failed",
-              failureCode: code,
-              toctou: TOCTOU_DENIAL_CODES.has(code),
-              durationMs: Date.now() - startedAt,
-            });
+      try {
+        return await failTerminal("execution_interrupted", false);
+      } finally {
+        // Also when that could not be written: the call may still end, and its row then says how.
+        void settled.then(async (outcome) => {
+          try {
+            if (outcome.ok) {
+              await recordAndAuditOutcome(d, row, session, {
+                status: "executed",
+                resultSummary: buildResultSummary(outcome.result),
+                durationMs: Date.now() - startedAt,
+              });
+            } else {
+              const code = connectorFailureCode(outcome.err);
+              await recordAndAuditOutcome(d, row, session, {
+                status: "failed",
+                failureCode: code,
+                toctou: TOCTOU_DENIAL_CODES.has(code),
+                durationMs: Date.now() - startedAt,
+              });
+            }
+          } catch (lateErr) {
+            console.error("[pending-call-executor] late outcome record failed", lateErr);
           }
-        } catch (lateErr) {
-          console.error("[pending-call-executor] late outcome record failed", lateErr);
-        }
-      });
-      return interrupted;
+        });
+      }
     }
 
     if (raced.ok) {
@@ -735,17 +742,20 @@ async function executeConfirmedToolCall(
 
     if (raced === TIMED_OUT) {
       timedOut = true;
-      const interrupted = await failTerminal("execution_interrupted", false);
-      void settled.then(async (outcome) => {
-        try {
-          await (outcome.ok
-            ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
-            : record("failed", thrown()));
-        } catch (lateErr) {
-          console.error("[pending-call-executor] late tool outcome record failed", lateErr);
-        }
-      });
-      return interrupted;
+      try {
+        return await failTerminal("execution_interrupted", false);
+      } finally {
+        // Also when that could not be written: the call may still end, and its row then says how.
+        void settled.then(async (outcome) => {
+          try {
+            await (outcome.ok
+              ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
+              : record("failed", thrown()));
+          } catch (lateErr) {
+            console.error("[pending-call-executor] late tool outcome record failed", lateErr);
+          }
+        });
+      }
     }
     if (!raced.ok) return await failTerminal(thrown().failureCode, false);
     answered = true;

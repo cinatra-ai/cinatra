@@ -705,6 +705,11 @@ describe("agent creation: built in a private folder, published under `proposed`,
     registry.failPublishOf.clear();
     await decide(state.rows.get(id)!, "reject", admin);
     const published = await editTo(id, "0.3.0");
+    // A refused edit answers with words only, so the proposal itself is read first.
+    expect(published.structuredContent?.request?.publishResult).toMatchObject({
+      packageName: "@fixture-ns/lantern-notes-agent",
+      packageVersion: "0.3.0",
+    });
     expect(published.structuredContent?.buildError).toBeUndefined();
     expect(published.isError).toBeUndefined();
   });

@@ -38,7 +38,7 @@ import {
   type ConnectorInstancePendingCallRecord,
   type PendingCallStoreQuery,
 } from "@/lib/connector-instance-pending-call-store";
-import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { buildResultSummary, decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
 
 // cinatra#6324 step 2 — the chat's pending-call record holds a plain tool call
 // (a tool whose registration declares an outward effect), not only a
@@ -256,7 +256,7 @@ describe("decidePendingCall on a parked tool call", () => {
     const recordOutcome = vi.fn(async () => { throw new Error("db down"); });
     const { deps } = makeDeps({ invokeTool: startedThen(() => ({ sent: true })), recordOutcome });
     expect(await decide("confirm", deps)).not.toMatchObject({ status: "failed" });
-    expect(recordOutcome).toHaveBeenCalledTimes(1);
+    expect(recordOutcome).toHaveBeenCalledTimes(2);
   });
 
   it("reads the row back when a started tool throws and its end cannot be written", async () => {
@@ -272,10 +272,30 @@ describe("decidePendingCall on a parked tool call", () => {
 
   it("records a refusal before the start once more when its first record fails", async () => {
     const { deps, invokeTool } = makeDeps({ readToolIdentity: vi.fn(async () => null) });
-    vi.mocked(deps.recordOutcome!).mockRejectedValueOnce(new Error("db down"));
+    vi.mocked(deps.recordOutcome!).mockRejectedValueOnce(new Error("db down")).mockRejectedValueOnce(new Error("db down"));
     expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "error" });
-    expect(deps.recordOutcome).toHaveBeenCalledTimes(2);
+    expect(deps.recordOutcome).toHaveBeenCalledTimes(3);
     expect(invokeTool).not.toHaveBeenCalled();
+  });
+
+  it("writes the end of a tool call once more when its first write fails, so the result is kept", async () => {
+    const { deps } = makeDeps();
+    vi.mocked(deps.recordOutcome!).mockRejectedValueOnce(new Error("db down"));
+    expect(await decide("confirm", deps)).toMatchObject({ outcome: "decided", status: "executed" });
+    expect(deps.recordOutcome).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(deps.recordOutcome!).mock.calls[1]![1]).toMatchObject({ resultSummary: buildResultSummary({ sent: true }) });
+  });
+
+  it("records the outcome as unknown when a started tool throws after the time limit", async () => {
+    let fail: (error: unknown) => void = () => {};
+    const { deps } = makeDeps({
+      executeTimeoutMs: 5,
+      invokeTool: startedThen(() => new Promise((_resolve, reject) => { fail = reject; })),
+    });
+    expect(await decide("confirm", deps)).toMatchObject({ failureCode: "execution_interrupted" });
+    fail(new Error("smtp down"));
+    await vi.waitFor(() => expect(deps.recordOutcome).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(deps.recordOutcome!).mock.calls[1]![1]).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
   });
 
   it("never runs a denied or cancelled call", async () => {
@@ -303,6 +323,24 @@ describe("decidePendingCall on a parked tool call", () => {
     });
     expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "args_missing" });
     expect(invokeTool).not.toHaveBeenCalled();
+  });
+
+  it("stores the result that comes after the time limit also when the time-out could not be written", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const recordOutcome = vi.fn<NonNullable<PendingCallExecutorDeps["recordOutcome"]>>(async (_id, input) => ({
+      record: toolRow({ status: input.status, args: null }),
+      lateUpgrade: false,
+    })).mockRejectedValueOnce(new Error("db down")).mockRejectedValueOnce(new Error("db down"));
+    const { deps } = makeDeps({
+      executeTimeoutMs: 5,
+      invokeTool: vi.fn(() => new Promise((resolve) => { finish = resolve; })),
+      recordOutcome,
+      readPendingCall: vi.fn(async () => toolRow({ status: "executing" })).mockResolvedValueOnce(toolRow()),
+    });
+    expect(await decide("confirm", deps)).toMatchObject({ outcome: "decided", status: "executing" });
+    finish({ sent: true });
+    await vi.waitFor(() => expect(recordOutcome).toHaveBeenCalledTimes(3));
+    expect(recordOutcome.mock.calls[2]![1]).toMatchObject({ status: "executed", resultSummary: buildResultSummary({ sent: true }) });
   });
 
   it("records an indeterminate outcome at the deadline and the real one when the run ends", async () => {
