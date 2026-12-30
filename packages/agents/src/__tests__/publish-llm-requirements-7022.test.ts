@@ -155,73 +155,54 @@ describe("the need that a flow states (cinatra#7022)", () => {
   const SETTINGS = '"cinatra_llm": {"preferredProvider": "openai"}';
   const read = (data: unknown) => llmRequirementsFromFlow(flow({ ask: model(data) }));
 
-  // A text that is JSON as it stands, with placeholders in its values at most: the settings are written down.
+  // A text without a sign of a template that is JSON: the settings are written down.
   it.each([
     ["nothing", '"n": 1'],
-    ["a placeholder in a text", '"prompt": "{{ prompt }} and {{ b }}"'],
-    ["a placeholder with the name of the settings", '"prompt": "{{ cinatra_llm }}, {{ cinatra_llm_description }}"'],
-    ["an object and closing signs in a placeholder", `"n": "{{ x | default({'a': {'b': '}} %} #}'}}) }}"`],
-    ["a quotation mark and a backslash in a placeholder", `"n": "{{ x | default('it\\\\'s }}') }}"`],
-    ["a placeholder over several lines", '"n": "{{\\n  x\\n}}"'],
-    ["white space control", '"n": "{{- x -}}"'],
-    ["a placeholder deeper in it", '"vars": {"a": [{"b": "{{ b }}"}]}'],
-    ["braces and signs in its own text", '"rate": "100% of #1 {x} { { } }} %} #}"'],
-    ["a prompt that speaks of the settings", '"prompt": "Write \\"cinatra_llm\\": {} and {{ b }}"'],
+    ["single braces and closing signs", '"rate": "100% of #1 {x} { { } }} %} #}"'],
+    ["backslashes and quotation marks", '"path": "C:\\\\x\\\\", "said": "\\"a\\""'],
+    ["a prompt that speaks of the settings", '"prompt": "Write \\"cinatra_llm\\": {}"'],
     ["the name of the settings deeper in it", '"example": {"cinatra_llm": {"preferredProvider": "gemini"}}'],
-    ["a brace at the end of a text", '"n": "{"'],
   ])("settings in a text beside %s are read", (_, rest) => {
     for (const text of [`{${SETTINGS}, ${rest}}`, `{${rest}, ${SETTINGS}}`]) expect(read(text), text).toEqual([OPENAI]);
   });
 
-  it("settings in a text are read when their name has an escaped sign", () => {
+  it("settings in a text are read as the run parses it: with an escaped sign in the name, and the last of two", () => {
     expect(read('{"cinatra\\u005fllm": {"preferredProvider": "openai"}}')).toEqual([OPENAI]);
+    expect(read(`{"cinatra_llm": {"preferredProvider": "gemini"}, ${SETTINGS}}`)).toEqual([OPENAI]);
   });
 
   it.each([
-    ["a provider that a placeholder fills in", '{"preferredProvider": "{{ provider }}"}'],
-    ["a provider that a placeholder ends", '{"preferredProvider": "gemini{{ suffix }}"}'],
-    ["a model that a placeholder fills in", '{"preferredProvider": "gemini", "preferredModel": "{{ model }}"}'],
-    ["a placeholder deeper in them", '{"preferredProvider": "gemini", "more": [{"a": "{{ a }}"}]}'],
     ["an unknown capability", '{"capabilityRequired": "other"}'],
+    ["a provider without the form of one", '{"preferredProvider": "Bad Provider"}'],
     ["a text for them", '"openai"'],
   ])("settings in a text with %s are refused", (_, settings) => {
-    expect(() => read(`{"cinatra_llm": ${settings}, "x": "{{ x }}"}`)).toThrow("$.$referenced_components.ask.data.cinatra_llm");
+    expect(() => read(`{"cinatra_llm": ${settings}}`)).toThrow("$.$referenced_components.ask.data.cinatra_llm");
   });
 
-  // Every other text is built only at the run. Nothing is recorded, and nothing is refused.
+  // A text with a sign of a template is built only at the run. Nothing is recorded, and nothing is refused.
   it.each([
+    ["a placeholder in a value", `{${SETTINGS}, "prompt": "{{ prompt }}"}`],
     ["a placeholder for a value", `{${SETTINGS}, "items": {{ items | tojson }}}`],
-    ["a placeholder for the settings", '{"cinatra_llm": {{ settings }}}'],
-    ["a placeholder for the whole text", '{{ {"cinatra_llm": {"preferredProvider": "openai"}} | tojson }}'],
-    ["a placeholder that writes a member behind a value", `{"x": {{ '1, "cinatra_llm": {"preferredProvider":"openai"}' }}}`],
+    ["a placeholder in the settings", '{"cinatra_llm": {"preferredProvider": "{{ provider }}"}}'],
     ["a placeholder in a name", `{"{{ name }}": 1, ${SETTINGS}}`],
-    ["a placeholder in a name deeper in it", `{"vars": {"{{ name }}": {}}, ${SETTINGS}}`],
-    ["a nested name and a condition for a value", '{"prompt":"Explain cinatra_llm","vars":{"{{ name }}":{}},"flag":{% if a %}true{% else %}false{% endif %}}'],
+    ["a placeholder that writes a member behind a value", `{"x": {{ '1, "cinatra_llm": {"preferredProvider":"openai"}' }}}`],
     ["a condition around a member", `{${SETTINGS}{% if items %}, "items": 1{% endif %}}`],
-    ["a condition in a value", `{"prompt": "{% if a %}x{% endif %}", ${SETTINGS}}`],
-    ["a provider that a condition picks", '{"cinatra_llm": {"preferredProvider": "{% if a %}openai{% else %}gemini{% endif %}"}}'],
-    ["a comment between the members", `{# note #}{${SETTINGS}}`],
-    ["a comment from one value to another", `{"a": "{#", ${SETTINGS}, "b": "#}"}`],
-    ["a placeholder from one value to another", `{"a": "{{ '", ${SETTINGS}, "b": "' }}"}`],
-    ["a placeholder with a closing sign in a text that goes on in another value", `{"a": "{{ '}}", ${SETTINGS}, "b": "' }}"}`],
-    ["a raw block around it", `{% raw %}{${SETTINGS}}{% endraw %}`],
-    ["a placeholder that does not end", `{${SETTINGS}, "n": "{{ a"}`],
-    ["no JSON", `{${SETTINGS}, "items": }`],
-    ["a list", `[{${SETTINGS}}]`],
+    ["a comment over two members of one name", `{"a": "{#", ${SETTINGS}, "a": "#}"}`],
+    ["a comment that does not end", `{${SETTINGS}, "n": "{#"}`],
+    ["backslashes in a placeholder", `{${SETTINGS}, "n": "{{ x | default('\\\\') }}"}`],
   ])("a text with %s states none", (_, text) => {
     expect(read(text)).toEqual([]);
   });
 
-  it("the settings of another step are read beside such a text", () => {
-    expect(llmRequirementsFromFlow(flow({ a: model(`{${SETTINGS}, "n": {{ n }}}`), b: model({ cinatra_llm: NEED }) }))).toEqual([NEED]);
+  it.each([
+    ["no JSON", `{${SETTINGS}, "items": }`],
+    ["a list", `[{${SETTINGS}}]`],
+  ])("a text that is %s states none", (_, text) => {
+    expect(read(text)).toEqual([]);
   });
 
-  it("a long text is answered at once", () => {
-    const started = performance.now();
-    for (const open of ["{{ ", "{{ '", "{{ {", "{# ", "{% "]) expect(read(JSON.stringify({ cinatra_llm: OPENAI, n: open.repeat(50_000) })), open).toEqual([]);
-    expect(read(JSON.stringify({ cinatra_llm: OPENAI, n: "{{ a }}".repeat(50_000) }))).toEqual([OPENAI]);
-    expect(read(`{"n": ${"[".repeat(50_000)}${"]".repeat(50_000)}, ${SETTINGS}}`)).toEqual([OPENAI]);
-    expect(performance.now() - started).toBeLessThan(2000);
+  it("the settings of another step are read beside a text with a template", () => {
+    expect(llmRequirementsFromFlow(flow({ a: model(`{${SETTINGS}, "n": {{ n }}}`), b: model({ cinatra_llm: NEED }) }))).toEqual([NEED]);
   });
 
   it("a name that a template fills in is refused in an object beside settings or above an object", () => {

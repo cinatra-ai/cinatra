@@ -49,12 +49,9 @@ the flow says. A stated need that cannot be read stops the packaging step, which
 names its place; so does any sign of a template in the settings, since the need is
 not certain before the run then. In step data that is an object, a member name that a
 template fills in can be the one of the settings: it stops the step beside settings and
-above an object. Step data that is written as a text is read only when the need is
-written down in it: the text is JSON as it stands, no name in it has a template, and its
-values have placeholders (`{{ … }}`) at most, each within one value. Any other text is
-built only at the run: it adds nothing to the entry and stops nothing, also when it
-names `cinatra_llm`. What a placeholder writes is not judged. Write such data as an
-object, and its need is in the entry. The entry
+above an object. Step data that is written as a text is read only when it is JSON and has
+no sign of a template (`{{`, `{%`, `{#`) at all; any other text adds nothing to the entry
+and stops nothing. Write such data as an object, and its need is in the entry. The entry
 states a need: nothing in the product picks a model from it, and it is no
 dependency on a connector.
 

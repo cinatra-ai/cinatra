@@ -20,21 +20,19 @@ export class UnreadableNeed extends Error {}
 
 const TEMPLATE = /\{[{%#]/;
 
-/** Each text in a value, with whether it is the name of a member. */
-function* textsOf(/** @type {unknown} */ value) {
-  const open = [value];
+/** Whether a sign of a template stands anywhere in the settings, in a name or in a text. */
+function hasTemplate(/** @type {unknown} */ settings) {
+  const open = [settings];
   while (open.length > 0) {
-    const held = open.pop();
-    if (typeof held === "string") yield { text: held, isName: false };
-    else if (held !== null && typeof held === "object") for (const [name, below] of Object.entries(held)) {
-      if (!Array.isArray(held)) yield { text: name, isName: true };
-      open.push(below);
+    const value = open.pop();
+    if (typeof value === "string" && TEMPLATE.test(value)) return true;
+    if (value !== null && typeof value === "object") for (const [name, held] of Object.entries(value)) {
+      if (TEMPLATE.test(name)) return true;
+      open.push(held);
     }
   }
+  return false;
 }
-
-/** Whether a sign of a template stands anywhere in the settings. */
-const hasTemplate = (/** @type {unknown} */ settings) => [...textsOf(settings)].some(({ text }) => TEMPLATE.test(text));
 
 /** The need that one block of model settings states. One rule for every form it is written in: a template anywhere in it stops it. */
 function needOf(/** @type {unknown} */ block, /** @type {string} */ place) {
@@ -46,61 +44,29 @@ function needOf(/** @type {unknown} */ block, /** @type {string} */ place) {
   return Object.fromEntries(stated.map((key) => [key, block[key]]));
 }
 
-/** Whether the only templates in a text are placeholders (`{{ … }}`) that also end in it: at the closing sign outside of quotes and brackets. */
-function hasOnlyPlaceholders(/** @type {string} */ text) {
-  let depth = 0;
-  let quote = "";
-  let isInside = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const sign = text[i];
-    if (!isInside) {
-      if (sign !== "{" || !"{%#".includes(text[i + 1] ?? " ")) continue;
-      if (text[i + 1] !== "{") return false;
-      isInside = true;
-      i += 1;
-    } else if (quote) {
-      if (sign === "\\") i += 1;
-      else if (sign === quote) quote = "";
-    } else if (depth === 0 && text.startsWith("}}", i)) {
-      isInside = false;
-      i += 1;
-    } else if (sign === '"' || sign === "'") quote = sign;
-    else if ("([{".includes(sign)) depth += 1;
-    else if (")]}".includes(sign)) depth -= 1;
-  }
-  return !isInside;
-}
-
 /**
- * The data of a step that is written as a text, when it is written down there: the text is JSON
- * as it stands, no name in it has a sign of a template, and each value has placeholders at most.
- * Any other text is built only at the run. What it states is not judged here.
- */
-function writtenDown(/** @type {string} */ text) {
-  let value;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  for (const { text: held, isName } of textsOf(value)) if (isName ? TEMPLATE.test(held) : !hasOnlyPlaceholders(held)) return undefined;
-  return value;
-}
-
-/**
- * The model settings in the data of a step. In data that is an object the run fills in names,
- * too: a name with a template can be the one of the settings, so it is refused beside settings
- * and above an object.
+ * The model settings in the data of a step. Data that is written as a text is read only when it
+ * has no sign of a template and is JSON: any other text is built only at the run, and what it
+ * states is not judged here. In data that is an object the run fills in names, too: a name with a
+ * template can be the one of the settings, so it is refused beside settings and above an object.
  */
 function settingsIn(/** @type {unknown} */ data, /** @type {string} */ place) {
-  const members = typeof data === "string" ? writtenDown(data) : data;
-  if (!isPlainObject(members)) return undefined;
-  for (const [name, value] of Object.entries(members)) {
-    if (TEMPLATE.test(name) && (members.cinatra_llm !== undefined || isPlainObject(value))) {
+  if (typeof data === "string") {
+    if (TEMPLATE.test(data)) return undefined;
+    try {
+      const written = JSON.parse(data);
+      return isPlainObject(written) ? written.cinatra_llm : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (!isPlainObject(data)) return undefined;
+  for (const [name, value] of Object.entries(data)) {
+    if (TEMPLATE.test(name) && (data.cinatra_llm !== undefined || isPlainObject(value))) {
       throw new UnreadableNeed(`a template fills in the name of a member of ${place}, so the model settings are not certain before the run. Write the name out`);
     }
   }
-  return members.cinatra_llm;
+  return data.cinatra_llm;
 }
 
 /**
