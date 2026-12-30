@@ -122,36 +122,52 @@ function readNames(repoRoot) {
  */
 function readExports(repoRoot) {
   const names = new Set();
-  const refused = [];
+  const refused = new Set();
   const { exports } = JSON.parse(readFileSync(join(repoRoot, MANIFEST_REL), "utf8"));
   const entries = Object.entries(exports !== null && typeof exports === "object" ? exports : {});
   if (!entries.length || !entries.every(([, file]) => isText(file))) return { names, refused: [`${MANIFEST_REL} needs "exports" that name one file for each entry`] };
 
   const options = { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.Latest, jsx: ts.JsxEmit.ReactJSX, allowJs: true, noLib: true, types: [] };
   const host = ts.createCompilerHost(options);
-  host.resolveModuleNameLiterals = (specs, from) => specs.map(({ text }) => (text.startsWith(".") ? ts.resolveModuleName(text, from, options, ts.sys) : { resolvedModule: undefined }));
   const pathOf = (file) => join(repoRoot, CLIENT_DIR, file);
+  // A relative path can lead into a neighbour package, which is another package as well.
+  const isOfPackage = (file) => !relative(pathOf(""), file).startsWith(`..${sep}`);
+  host.resolveModuleNameLiterals = (specs, from) =>
+    specs.map(({ text }) => {
+      const { resolvedModule } = text.startsWith(".") ? ts.resolveModuleName(text, from, options, ts.sys) : {};
+      return { resolvedModule: resolvedModule && isOfPackage(resolvedModule.resolvedFileName) ? resolvedModule : undefined };
+    });
   const program = ts.createProgram(entries.map(([, file]) => pathOf(file)), options, host);
   const checker = program.getTypeChecker();
 
-  // Such an export gives on names that nobody could read here.
-  for (const sf of program.getSourceFiles()) {
-    for (const s of sf.statements) {
-      if (!ts.isExportDeclaration(s) || s.isTypeOnly || s.exportClause || checker.getSymbolAtLocation(s.moduleSpecifier)) continue;
-      refused.push(`${relative(repoRoot, sf.fileName).split(sep).join("/")}:${sf.getLineAndCharacterOfPosition(s.getStart()).line + 1} gives on all of ${s.moduleSpecifier.getText()}, which is no file of the package (name each export)`);
-    }
-  }
+  /** Refuses an `export * from` that gives on names nobody could read here. */
+  const refuseStar = (s) => {
+    const sf = s.getSourceFile();
+    refused.add(`${relative(repoRoot, sf.fileName).split(sep).join("/")}:${sf.getLineAndCharacterOfPosition(s.getStart()).line + 1} gives on all of ${s.moduleSpecifier.getText()}, which is no file of the package (name each export)`);
+  };
   /** Whether a name is a value by its own declaration, also when a type from elsewhere shares it. */
   const isOwnValue = (symbol) => Boolean(symbol.flags & ts.SymbolFlags.Value);
   /** Whether a name is exported with `type`, or was imported with it and is given on. */
   const isTypeOnly = (symbol) =>
     symbol !== undefined && !isOwnValue(symbol) && Boolean(symbol.declarations?.some((d) => ts.isTypeOnlyImportOrExportDeclaration(d) || (ts.isExportSpecifier(d) && !d.parent.parent.moduleSpecifier && isTypeOnly(checker.getExportSpecifierLocalTargetSymbol(d)))));
-  /** The names a file exports otherwise than by `export type * from`, whose names TypeScript lists with the others. */
+  /**
+   * The names a file exports otherwise than by `export type * from`, whose names TypeScript lists
+   * with the others. Each `export * from` on this way is judged; one in a file that is only used
+   * inside the package, or of which single names are given on, gives core no unread name.
+   */
   const givenBy = (symbol, seen = new Set()) => {
-    if (!symbol || seen.has(symbol)) return [];
+    if (seen.has(symbol)) return [];
     seen.add(symbol);
     const stars = (symbol.declarations ?? []).flatMap((d) => (ts.isSourceFile(d) ? d.statements.filter((s) => ts.isExportDeclaration(s) && !s.isTypeOnly && !s.exportClause) : []));
-    return [...(symbol.exports?.keys() ?? []), ...stars.flatMap((s) => givenBy(checker.getSymbolAtLocation(s.moduleSpecifier), seen))];
+    return [
+      ...(symbol.exports?.keys() ?? []),
+      ...stars.flatMap((s) => {
+        const target = checker.getSymbolAtLocation(s.moduleSpecifier);
+        if (target) return givenBy(target, seen);
+        refuseStar(s);
+        return [];
+      }),
+    ];
   };
   const isValue = (symbol) => {
     if (isOwnValue(symbol) || !(symbol.flags & ts.SymbolFlags.Alias)) return isOwnValue(symbol);
@@ -161,12 +177,12 @@ function readExports(repoRoot) {
   };
   for (const [entry, file] of entries) {
     const sf = program.getSourceFile(pathOf(file));
-    if (!sf) refused.push(`${MANIFEST_REL} names ${file} for ${entry}, and ${relative(repoRoot, pathOf(file)).split(sep).join("/")} is not there`);
+    if (!sf) refused.add(`${MANIFEST_REL} names ${file} for ${entry}, and ${relative(repoRoot, pathOf(file)).split(sep).join("/")} is not there`);
     const symbol = sf && checker.getSymbolAtLocation(sf);
-    const given = new Set(givenBy(symbol));
+    const given = new Set(symbol ? givenBy(symbol) : []);
     for (const e of symbol ? checker.getExportsOfModule(symbol) : []) if (given.has(e.escapedName) && isValue(e)) names.add(exportLine(e.name, entry));
   }
-  return { names, refused };
+  return { names, refused: [...refused] };
 }
 const exportLine = (name, entry) => `export ${name} of ${entry}`;
 const recordedExports = (list) => new Set(list.flatMap((e) => Object.keys(e.names).map((name) => exportLine(name, e.entry))));

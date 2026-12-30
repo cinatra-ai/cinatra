@@ -99,7 +99,7 @@ And it reads what the client package gives core:
    package. A function, a constant, a class, an enum, a default and a namespace count. An
    interface, a type and a name imported or exported with `type`, also by `export type * from`,
    do not. A name that comes from another
-   package counts, whatever it is.
+   package counts, whatever it is, also when a relative path leads there.
 
 `exports` lists them: each entry with its names, and for each name the reason core needs it. A
 name that is not recorded fails, and so does a recorded one that is gone.
@@ -127,7 +127,9 @@ name that is not recorded fails, and so does a recorded one that is gone.
 
 - `exports` of the package that do not name one file for each entry, or name a file that is not
   there.
-- `export * from` another package or from a file that is not there: its names cannot be read.
+- `export * from` another package, also by a relative path, or from a file that is not there: its
+  names cannot be read. This is judged in the file of an entry and in each file that it gives on
+  whole. A file that the package only uses inside, or gives on by single names, is not judged.
 
 The input fields are compared with the record when every name can be read. Until
 then the check fails, and names only what it cannot read and the functions and

@@ -462,6 +462,10 @@ describe("the input fields of the functions", () => {
 describe("what the client package gives core", () => {
   const PRICE = "packages/marketplace-mcp-client/src/price.ts";
   const price = { [PRICE]: "export const setPrice = () => {};\nexport interface Price { amount: number }\n" };
+  /** A neighbour package, and a file of the client that gives on all of another package. */
+  const neighbour = { "packages/prices/src/index.ts": "export const setPrice = () => {};\n" };
+  const NEIGHBOUR = "../../prices/src/index";
+  const givesOn = (from) => ({ [PRICE]: `export * from "${from}";\n` });
   const inHttp = (line) => ({ [HTTP]: `${http()}${line}\n` });
   const inIndex = (line, more = price) => ({ [INDEX]: index(line), ...more });
 
@@ -484,6 +488,9 @@ describe("what the client package gives core", () => {
     ["a constant with the name of an imported type, given on in a list", inIndex('import type { Price } from "./price";\nconst Price = 1;\nexport { Price };'), "Price of ."],
     ["two files that give each other on", inIndex('export * from "./price";', { [PRICE]: 'export * from "./index";\nexport const setPrice = 1;\n' }), "setPrice of ."],
     ["a function of another package", inIndex('export { setPrice } from "prices";', {}), "setPrice of ."],
+    ["a function of a neighbour package", inIndex(`export { setPrice } from "${NEIGHBOUR}";`, neighbour), "setPrice of ."],
+    ["one name of a file that gives on all of another package", inIndex('export { setPrice } from "./price";', givesOn("prices")), "setPrice of ."],
+    ["one name of a file that gives on all of a neighbour package", inIndex('export { setPrice } from "./price";', { ...neighbour, ...givesOn(NEIGHBOUR) }), "setPrice of ."],
     ["one more entry of the package", { [MANIFEST]: manifest({ ".": "./src/index.ts", "./http-client": "./src/http-client.ts", "./price": "./src/price.ts" }), ...price }, "setPrice of ./price"],
   ])("%s that is not recorded fails", async (_, files, line) => {
     const r = await run({ files });
@@ -500,10 +507,14 @@ describe("what the client package gives core", () => {
     ["all of a file as types, behind another file", inIndex('export * from "./more";', { ...price, "packages/marketplace-mcp-client/src/more.ts": 'export type * from "./price";\n' })],
     ["all of a file as types, under one name", inIndex('export type * as prices from "./price";')],
     ["all of another package as types", inIndex('export type * from "prices";', {})],
+    ["all of a neighbour package as types", inIndex(`export type * from "${NEIGHBOUR}";`, neighbour)],
+    ["all of a file as types that gives on all of another package", inIndex('export type * from "./price";', givesOn("prices"))],
     ["a function imported as a type and given on", inIndex('import type { setPrice } from "./price";\nexport { setPrice };')],
     ["a function imported as a type among others and given on", inIndex('import { type setPrice as set } from "./price";\nexport { set as setPrice };')],
     ["a function that stays in its file", inHttp("function setPrice() {}")],
     ["a file that no entry gives on", { [HTTP]: `import { setPrice } from "./price";\n${http("  price: setPrice,")}`, ...price }],
+    ["a file used inside that gives on all of another package", { [HTTP]: `import { setPrice } from "./price";\n${http("  price: setPrice,")}`, ...givesOn("prices") }],
+    ["a file used inside that gives on all of a neighbour package", { [HTTP]: `import { setPrice } from "./price";\n${http("  price: setPrice,")}`, ...neighbour, ...givesOn(NEIGHBOUR) }],
   ])("%s passes", async (_, files) => {
     expect(await run({ files })).toMatchObject({ ok: true, findings: [] });
     // So it is not: the same file with a function that is given on.
@@ -524,6 +535,10 @@ describe("what the client package gives core", () => {
     ["an entry by condition", { [MANIFEST]: manifest({ ".": { import: "./src/index.ts" }, "./http-client": "./src/http-client.ts" }) }, 'needs "exports"'],
     ["an entry whose file is not there", { [MANIFEST]: manifest({ ".": "./src/index.ts", "./http-client": "./src/http-client.ts", "./price": "./src/price.ts" }) }, "src/price.ts is not there"],
     ["all of another package given on", inIndex('export * from "prices";', {}), 'gives on all of "prices"'],
+    ["all of another package behind a file given on whole", inIndex('export * from "./price";', givesOn("prices")), 'src/price.ts:1 gives on all of "prices"'],
+    ["all of another package behind a file that both entries give on", { ...inIndex('export * from "./price";', givesOn("prices")), ...inHttp('export * from "./price";') }, 'src/price.ts:1 gives on all of "prices"'],
+    ["all of a neighbour package given on", inIndex(`export * from "${NEIGHBOUR}";`, neighbour), `gives on all of "${NEIGHBOUR}"`],
+    ["all of a neighbour package behind a file given on whole", inIndex('export * from "./price";', { ...neighbour, ...givesOn(NEIGHBOUR) }), `src/price.ts:1 gives on all of "${NEIGHBOUR}"`],
     ["all of a file that is not there", inIndex('export * from "./price";', {}), 'gives on all of "./price"'],
   ])("%s cannot be read and is no pass", async (_, files, why) => {
     const r = await run({ files });
