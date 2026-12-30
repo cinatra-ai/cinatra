@@ -19,6 +19,7 @@ import itertools
 import hashlib
 import json
 import re
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -1327,22 +1328,28 @@ def test_a_line_that_one_agent_fits_names_it(calls):
 
 
 def test_no_scope_copies_the_tables_of_a_flow_above(monkeypatch):
-    """Counted: the scopes made depend on the tables, not on the edges, and each holds its own table only."""
+    """Counted: the scopes made depend on the tables, not on the edges. Each scope is its component's own table in
+    front of the very tables around it, none of them copied."""
     made = []
     within = context_subflow_injection._within
 
     def counting(around, component):
         scope = within(around, component)
         if scope is not around:
-            made.append((scope.maps[0], component["$referenced_components"]))
+            assert len(scope.maps) == len(around.maps) + 1
+            assert all(layer is above for layer, above in zip(scope.maps[1:], around.maps))
+            assert scope.maps[0] is component["$referenced_components"]
+            made.append(scope)
         return scope
 
     monkeypatch.setattr(context_subflow_injection, "_within", counting)
 
     def scopes_made(edges):
         made.clear()
+        deepest = {"deepest": {"component_type": "ApiNode", "id": "deepest"}}
+        inner = {"inner": {"component_type": "ApiNode", "id": "inner", "$referenced_components": deepest}}
         table = {f"n{i}": {"component_type": "ApiNode", "id": f"n{i}"} for i in range(50)}
-        table["n2"]["$referenced_components"] = {"inner": {"component_type": "ApiNode", "id": "inner"}}
+        table["n2"]["$referenced_components"] = inner
         ends = {"from_node": {"$component_ref": "n0"}, "to_node": {"$component_ref": "n1"}}
         _FlowIndex({
             "component_type": "Flow",
@@ -1351,10 +1358,13 @@ def test_no_scope_copies_the_tables_of_a_flow_above(monkeypatch):
             "control_flow_connections": [{"component_type": "ControlFlowEdge", "id": f"e{i}", **ends} for i in range(edges)],
             "$referenced_components": table,
         })
-        assert all(layer is own for layer, own in made)
+        # The tables in front of the empty one, nearest first, are these very objects.
+        chains = sorted((scope.maps[:-1] for scope in made), key=len)
+        for chain, expected in zip(chains, [[table], [inner, table], [deepest, inner, table]]):
+            assert len(chain) == len(expected) and all(a is b for a, b in zip(chain, expected))
         return len(made)
 
-    assert scopes_made(10) == scopes_made(1000) == 2
+    assert scopes_made(10) == scopes_made(1000) == 3
 
 
 def test_a_sibling_that_shadows_a_name_changes_nothing_in_any_order():
@@ -2472,6 +2482,119 @@ def test_a_call_that_is_not_written_by_name_is_not_read(written):
         table["first-call"]["subflow"] = table.pop("child")
     with pytest.raises(ContextInjectionError, match="resolves no node running that agent"):
         inject_context_subflows(doc, "made-up")
+
+
+def _run_of_an_asking_agent() -> Dict[str, Any]:
+    """An agent without a slot that runs one embedded agent, which declares a slot and asks for it itself."""
+    child = _slim_spec([_slot(_PLACED_SLOT)], package_name="@example/made-up-child-agent")
+    text = json.dumps(child)
+    names = {name: f"child-{name}" for name in child["$referenced_components"]}
+    for name, renamed in names.items():
+        text = text.replace(f'"$component_ref": "{name}"', f'"$component_ref": "{renamed}"')
+    child = json.loads(text)
+    child["id"] = child["name"] = "child"
+    child["$referenced_components"] = {
+        names[name]: {**component, "id": names[name]} for name, component in child["$referenced_components"].items()
+    }
+    for edge in child["control_flow_connections"] + child["data_flow_connections"]:
+        edge["name"] = "child_" + edge["name"]
+
+    doc = _slim_spec([], package_name="@example/made-up-agent")
+    del doc["metadata"]["cinatra"]["contextSlots"]
+    given = [{"title": t, "type": "string"} for t in ("brief", "cinatra_run_id", "projectId")]
+    refs = doc["$referenced_components"]
+    del refs["work"]
+    refs["start"]["inputs"] = given
+    doc["inputs"] = copy.deepcopy(given)
+    refs["child"] = child
+    refs["call"] = {"component_type": "FlowNode", "id": "call", "name": "call", "subflow": {"$component_ref": "child"}}
+    doc["nodes"] = [_ref("start"), _ref("call"), _ref("end")]
+    doc["control_flow_connections"] = [_control("start", "call"), _control("call", "end")]
+    refs["end"]["outputs"] = copy.deepcopy(child["outputs"])
+    doc["data_flow_connections"] = [
+        *[_data("start", t["title"], "call", t["title"]) for t in given],
+        _data("call", "result", "end", "result"),
+    ]
+    return doc
+
+
+@pytest.mark.parametrize("mode", ["interactive", "autonomous"])
+def test_each_closing_step_of_an_embedded_agent_sends_its_record_signed(mode, application, monkeypatch, tmp_path):
+    """The run is real up to the answers of the application: the step is signed where the loader signs it."""
+    pytest.importorskip("wayflowcore")
+    import agent_loader as al
+    from wayflowcore.agentserver.server import A2AServer  # type: ignore
+    from wayflowcore.agentspec import AgentSpecLoader  # type: ignore
+    from wayflowcore.executors.executionstatus import (  # type: ignore
+        FinishedStatus,
+        UserMessageRequestStatus,
+    )
+    from wayflowcore.steps import ApiCallStep  # type: ignore
+
+    answers = _answer
+
+    def answering(path, body):
+        given = answers(path, body)
+        return {**given, "selectionMode": mode} if path == "/api/context-resolve" else given
+
+    monkeypatch.setattr(sys.modules[__name__], "_answer", answering)
+    heard: List[Any] = []
+    base_url, calls = application
+    pristine = ApiCallStep._execute_request
+    while getattr(pristine, "__cinatra_patched__", False):
+        pristine = pristine.__wrapped__
+
+    async def overhearing(step, request):
+        # Called by the loader's wrapper, so the request carries what the loader put on it.
+        heard.append((str(request.get("url", "")), dict(request["headers"])))
+        return await pristine(step, request)
+
+    monkeypatch.setattr(ApiCallStep, "_execute_request", overhearing)
+    monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
+    monkeypatch.setenv("CINATRA_CONTEXT_ATTEST_KEY", _RECORDS["key"])
+    al._patch_api_call_step_bridge_token()
+    monkeypatch.setattr(
+        A2AServer, "serve_agent", getattr(A2AServer.serve_agent, "__wrapped__", A2AServer.serve_agent)
+    )
+    al._patch_serve_agent_flow_validation()
+    raw = json.dumps(_run_of_an_asking_agent()).encode("utf-8")
+    oas = tmp_path / "oas.json"
+    oas.write_bytes(raw)
+    mounted = al._mount_one_sync(
+        AgentSpecLoader(), "vendor", "asking", oas, hashlib.sha256(raw).hexdigest(), base_url
+    )
+    agent = mounted.server.agent
+    context_token = al._WAYFLOW_CONTEXT_ID.set(_RECORDS["contextId"])
+    records_token = al._set_context_records_for(agent)
+    try:
+        conversation = agent.start_conversation(inputs={"brief": "b", "cinatra_run_id": "run-1", "projectId": ""})
+        status = conversation.execute()
+        if mode == "interactive":
+            assert isinstance(status, UserMessageRequestStatus)
+            conversation.append_user_message(
+                json.dumps({"slotId": _PLACED_SLOT, "resolutionMode": "accumulate", "selectedRefs": [_PICKED]})
+            )
+            status = conversation.execute()
+        assert isinstance(status, FinishedStatus)
+    finally:
+        al._WAYFLOW_CONTEXT_RECORDS.reset(records_token)
+        al._WAYFLOW_CONTEXT_ID.reset(context_token)
+
+    records = agent._cinatra_context_records
+    sent = [(path, body) for path, body in calls if path.startswith("/api/context-")]
+    signed = [headers for url, headers in heard if "/api/context-" in url]
+    assert [path for path, _ in sent] == ["/api/context-resolve", "/api/context-finalize"]
+    closing = f"ctx-{_PLACED_SLOT}-finalize_{mode}"
+    assert [h["X-Cinatra-Context-Node"] for h in signed] == [f"ctx-{_PLACED_SLOT}-resolve_context", closing]
+    for (_, body), headers in zip(sent, signed):
+        node_id = headers["X-Cinatra-Context-Node"]
+        record = al.encode_context_record(records[node_id])
+        assert body["contextRecord"] == record
+        version, expiry, _ = headers["X-Cinatra-Context-Attestation"].split(":")
+        assert version == "v3"
+        assert headers["X-Cinatra-Context-Attestation"] == al.sign_context_attestation(
+            _RECORDS["key"], _RECORDS["contextId"], node_id, int(expiry), record
+        )
 
 
 def test_one_agent_run_by_two_nodes_gets_the_pick_at_both(application, monkeypatch, tmp_path):
