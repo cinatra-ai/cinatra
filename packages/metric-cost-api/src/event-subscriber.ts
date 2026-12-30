@@ -36,7 +36,7 @@ export function startUsageEventSubscriber(): void {
     try {
       if (event.source === "llm") {
         // cinatra#2641. An image call's dominant charge is PER IMAGE, so it is
-        // priced off the PER-IMAGE card. The per-TOKEN completion card is never
+        // priced off the PER-IMAGE rate. The per-TOKEN completion card is never
         // run over it: an image row carries no completion tokens, that card
         // would answer 0, and a stored "0.00000000" reads as "this image was
         // free".

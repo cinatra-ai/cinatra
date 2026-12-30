@@ -439,6 +439,7 @@
       ]
     },
     "tools": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "assigned-skills",
