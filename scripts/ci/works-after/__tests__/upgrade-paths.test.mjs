@@ -46,6 +46,30 @@ function runBash(args, env = {}) {
   return spawnSync("bash", args, { encoding: "utf8", env: { ...process.env, ...env } });
 }
 
+// Runs a path for a hop that the matrix refuses. Exit code 3 alone proves little: a
+// path that ignores the refusal and goes on ends with 3 too, over the missing verdict
+// or the missing volume. So the refusal has to be the END of the path: the verdict as
+// the resolver prints it for this hop, then the line that names the hop, and nothing
+// behind them. A docker of the test's own records each call; the path makes none.
+function assertPathEndsWithRefusal(script, [service, from, to], env = {}) {
+  const why = `${service} ${from}->${to}`;
+  const dir = mkdtempSync(join(tmpdir(), "uf-refuse-"));
+  const ledger = join(dir, "ledger.json");
+  const calls = join(dir, "docker-calls");
+  writeFileSync(join(dir, "docker"), `#!/bin/sh\necho "$*" >> '${calls}'\n`, { mode: 0o755 });
+  const r = runBash(
+    ["-c", 'exec bash "$@" 2>&1', "path", script, "--service", service, "--volume", "v", "--from", from, "--to", to, "--backup-dir", dir],
+    { ...env, UPGRADE_LEDGER_FILE: ledger, PATH: `${dir}:${process.env.PATH}` },
+  );
+  assert.equal(r.status, 3, `${why} must refuse: ${r.stdout}`);
+  const verdict = runNode([RESOLVE, service, from, to]).stdout;
+  assert.notEqual(verdict, "", `${why}: the resolver prints a verdict`);
+  const refusal = `ERROR: matrix refuses ${service}: ${from} -> ${to} (fail-closed; see verdict above). No mutation was performed.\n`;
+  assert.equal(r.stdout.slice(-(verdict + refusal).length), verdict + refusal, `${why}: the refusal must be the last thing the path says`);
+  assert.ok(!existsSync(calls), `${why}: a refused path must not call docker`);
+  assert.ok(!existsSync(ledger), `${why}: a refusal must never touch the ledger`);
+}
+
 // ── fixture candidate defaults ───────────────────────────────────────────────
 // An arm declares each candidate image as an OVERRIDABLE default:
 //   VAR="${VAR:-<default expression>}"
@@ -220,19 +244,8 @@ test("path scripts: bad invocations exit the documented usage code 2", () => {
 });
 
 test("path scripts: an unsupported tuple refuses fail-closed (3) BEFORE any mutation — ledger never created", () => {
-  const dir = mkdtempSync(join(tmpdir(), "uf-refuse-"));
-  const ledger = join(dir, "never.json");
-  const mdb = runBash(
-    [MARIADB_PATH, "--service", "wordpress-mariadb", "--volume", "v", "--from", "11.4", "--to", "12.0", "--backup-dir", dir],
-    { UPGRADE_MARIADB_ROOT_PASSWORD: "x", UPGRADE_LEDGER_FILE: ledger },
-  );
-  assert.equal(mdb.status, 3, `mariadb 11.4->12.0 must refuse: ${mdb.stderr}`);
-  const rds = runBash(
-    [REDIS_PATH, "--service", "platform-redis", "--volume", "v", "--from", "8", "--to", "7", "--backup-dir", dir],
-    { UPGRADE_LEDGER_FILE: ledger },
-  );
-  assert.equal(rds.status, 3, `redis 8->7 downgrade must refuse: ${rds.stderr}`);
-  assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
+  assertPathEndsWithRefusal(MARIADB_PATH, ["wordpress-mariadb", "11.4", "12.0"], { UPGRADE_MARIADB_ROOT_PASSWORD: "x" });
+  assertPathEndsWithRefusal(REDIS_PATH, ["platform-redis", "8", "7"]);
 });
 
 test("path scripts run with errtrace so the transaction ERR trap reaches function-internal failures", () => {
@@ -302,14 +315,7 @@ test("postgres path script: bad invocations exit usage code 2; an unsupported tu
   assert.equal(rBind.status, 2, "a --from-tag off the resolved series must refuse");
   assert.match(rBind.stderr, /does not run the matrix version/);
   // An unsupported tuple refuses fail-closed BEFORE any mutation — ledger never created.
-  const dir = mkdtempSync(join(tmpdir(), "uf-pg-refuse-"));
-  const ledger = join(dir, "never.json");
-  const down = runBash(
-    [PG_PATH, "--service", "platform-postgres", "--volume", "v", "--from", "18", "--to", "17", "--backup-dir", dir],
-    { UPGRADE_LEDGER_FILE: ledger },
-  );
-  assert.equal(down.status, 3, `postgres 18->17 downgrade must refuse: ${down.stderr}`);
-  assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
+  assertPathEndsWithRefusal(PG_PATH, ["platform-postgres", "18", "17"]);
 });
 
 test("postgres path script runs with errtrace + the subshell trap guard", () => {
@@ -546,14 +552,7 @@ test("neo4j path script: bad invocations exit usage code 2; the neo4j password i
 });
 
 test("neo4j path script: an unsupported tuple refuses fail-closed (3) BEFORE any mutation — ledger never created", () => {
-  const dir = mkdtempSync(join(tmpdir(), "uf-neo-refuse-"));
-  const ledger = join(dir, "never.json");
-  const down = runBash(
-    [NEO4J_PATH, "--service", "neo4j", "--volume", "v", "--from", "2026.05", "--to", "5.26", "--backup-dir", dir],
-    { UPGRADE_NEO4J_PASSWORD: "longenough8", UPGRADE_LEDGER_FILE: ledger },
-  );
-  assert.equal(down.status, 3, `neo4j 2026.05->5.26 downgrade must refuse: ${down.stderr}`);
-  assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
+  assertPathEndsWithRefusal(NEO4J_PATH, ["neo4j", "2026.05", "5.26"], { UPGRADE_NEO4J_PASSWORD: "longenough8" });
 });
 
 test("neo4j path script runs with errtrace + the subshell trap guard", () => {

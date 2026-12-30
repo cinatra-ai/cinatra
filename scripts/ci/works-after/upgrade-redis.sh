@@ -8,8 +8,9 @@ set -euo pipefail
 #
 #   0. NEGATIVES (matrix, no containers): the downgrade (platform-redis
 #      8 -> 7) and the unlisted hop (twenty-redis 7 -> 8) FAIL CLOSED at
-#      resolve time; the supported hop resolves. The path itself exits 3 for
-#      the unlisted hop and writes no ledger.
+#      resolve time; the supported hop resolves. For an unlisted hop
+#      (platform-redis 8 -> 99) the path itself exits 3, says nothing after
+#      the matrix's refusal and writes no ledger.
 #   1. FIXTURE: a redis:${REDIS_FROM_TAG} volume seeded with real keys of
 #      MULTIPLE types (strings, hash, list, set, zset, a volatile-TTL key,
 #      and a second database) under AOF (--appendonly yes — the arm
@@ -172,12 +173,19 @@ rc=0; node "$RESOLVE" twenty-redis 7 8 >/dev/null 2>&1 || rc=$?
 node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >/dev/null \
   || fail "platform-redis ${FROM_MAJOR} -> ${TO_MAJOR} should be a supported matrix transition."
 
-# The path itself refuses an unlisted hop, before any mutation.
+# The path itself refuses an unlisted hop, before any mutation. Exit code 3 alone
+# proves little: a path that ignores the refusal ends with 3 too, over the missing
+# verdict or the missing volume. So its output has to END with the refusal: the
+# resolver's verdict for this hop, then the line that names the hop.
+node "$RESOLVE" platform-redis 8 99 >"${WORK}/refusal.expected" || true
+echo "ERROR: matrix refuses platform-redis: 8 -> 99 (fail-closed; see verdict above). No mutation was performed." >>"${WORK}/refusal.expected"
 rc=0
 UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
-  --service twenty-redis --volume "does-not-exist-${RUN_ID}" \
-  --from 7 --to 8 --backup-dir "$BACKUPS" >/dev/null 2>&1 || rc=$?
-[ "$rc" -eq 3 ] || fail "unlisted hop through the path exited ${rc}, expected fail-closed 3."
+  --service platform-redis --volume "does-not-exist-${RUN_ID}" \
+  --from 8 --to 99 --backup-dir "$BACKUPS" >"${WORK}/refusal.out" 2>&1 || rc=$?
+[ "$rc" -eq 3 ] || { cat "${WORK}/refusal.out" >&2; fail "unlisted hop through the path exited ${rc}, expected fail-closed 3 (output above)."; }
+tail -n "$(wc -l <"${WORK}/refusal.expected")" "${WORK}/refusal.out" | cmp -s - "${WORK}/refusal.expected" \
+  || { cat "${WORK}/refusal.out" >&2; fail "the matrix's refusal must be the last thing the path says (output above)."; }
 [ ! -f "${WORK}/never-written.json" ] || fail "a refused hop must not touch the ledger."
 
 # ── 1. fixture ───────────────────────────────────────────────────────────────
