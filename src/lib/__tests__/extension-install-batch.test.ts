@@ -37,6 +37,17 @@ import {
 import type { Actor } from "@cinatra-ai/extension-types";
 import { agentRuntimeNotLoaded } from "../../../packages/agents/src/wayflow-preflight";
 
+// What another server did until this start gets the lock, and whether the lock is held now.
+const turn = vi.hoisted(() => ({ held: false, onTaken: () => {} }));
+vi.mock("@cinatra-ai/agents/materialize-agent-package", async (original) => ({
+  ...await original<typeof import("@cinatra-ai/agents/materialize-agent-package")>(),
+  withGlobalExtensionLifecycleLock: async (run: () => Promise<unknown>) => {
+    turn.onTaken();
+    turn.held = true;
+    try { return await run(); } finally { turn.held = false; }
+  },
+}));
+
 const actor: Actor = { actorType: "human", source: "ui", userId: "u1", orgId: null };
 const ROOT = "@cinatra-ai/root";
 const EMPTY_RELOAD_REPORT = {
@@ -1997,6 +2008,48 @@ describe("installExtensionWithDependencies — #1040 S3 side-by-side members", (
       `uninstall-side-by-side:${SHARED}@2.0.0@scope=(platform)`,
     ]);
   });
+});
+
+it.each([
+  { found: "ended", undone: 0 },
+  { found: "still open", undone: 1 },
+])("sweepStaleInstallBatches undoes $undone batches when the batch is $found once the start has the lock", async ({ undone }) => {
+  const batch = {
+    batchId: "b-stale", rootPackage: ROOT, orgId: null, phase: "installing", createdAt: "now", updatedAt: "now",
+    members: [{
+      packageName: ROOT, version: "1.0.0", typeId: "connector", status: "installed", action: "install",
+      preState: { present: false }, preRowIds: [], createdRowIds: ["iext_root"],
+    }],
+  } as InstallBatch;
+  let open = [batch];
+  turn.onTaken = () => { open = undone ? [batch] : []; };
+  const heldAtRead: boolean[] = [];
+  const listStale = async () => { heldAtRead.push(turn.held); return open; };
+  const heldAtUndo: boolean[] = [];
+  const uninstallMemberRowScoped = vi.fn(async () => { heldAtUndo.push(turn.held); });
+  const setPhase = vi.fn(async () => { heldAtUndo.push(turn.held); return batch; });
+  const { swept } = await sweepStaleInstallBatches(
+    { olderThanMs: 0 },
+    { listStale, setPhase, updateMember: async () => batch, uninstallMemberRowScoped },
+  );
+  turn.onTaken = () => {};
+  expect({ swept, removed: uninstallMemberRowScoped.mock.calls.length }).toEqual({ swept: undone, removed: undone });
+  expect(setPhase.mock.calls).toEqual(undone ? [["b-stale", "compensated"]] : []);
+  expect(heldAtUndo).toEqual(undone ? [true, true] : []);
+  expect(heldAtRead).toEqual([false, true]);
+});
+
+it("leaves an unfinished batch open for the next start when it gets no turn", async () => {
+  const refused = new Error("no turn");
+  turn.onTaken = () => { throw refused; };
+  const listStale = async () => [{ batchId: "b-stale", members: [] } as unknown as InstallBatch];
+  const setPhase = vi.fn();
+  const updateMember = vi.fn();
+  const uninstallMemberRowScoped = vi.fn();
+  await expect(sweepStaleInstallBatches({ olderThanMs: 0 }, { listStale, setPhase, updateMember, uninstallMemberRowScoped }))
+    .rejects.toBe(refused);
+  turn.onTaken = () => {};
+  for (const write of [setPhase, updateMember, uninstallMemberRowScoped]) expect(write).not.toHaveBeenCalled();
 });
 
 describe("sweepStaleInstallBatches — #1040 S3 side-by-side members", () => {

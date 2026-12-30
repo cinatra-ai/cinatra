@@ -22,6 +22,7 @@ import "server-only";
 //      lets installAgentFromPackage own the materialize↔DB transaction
 //      atomicity and rollback chain.
 
+import { beforeDeadline, withDatabaseLock } from "./extension-lifecycle-database-lock";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -44,6 +45,11 @@ import { moveDirExdevSafe } from "./exdev-safe-move";
 // flow while install-from-package's nested acquire is a no-op.
 // ---------------------------------------------------------------------------
 
+/** One turn, which ends when no call in it is open any more. */
+type LifecycleTurn = { openCalls: number; ended: PromiseWithResolvers<void> };
+/** One call of the global lock. It is open exactly as long as its own function runs. */
+type LifecycleCall = { open: boolean; turn: LifecycleTurn };
+
 // Next.js compilations share the queues and their re-entry context.
 const lockKey = Symbol.for("@cinatra-ai/agents:extension-lifecycle-lock/v1");
 function createLockState() {
@@ -51,7 +57,7 @@ function createLockState() {
     installLocks: new Map<string, Promise<void>>(),
     heldLocks: new AsyncLocalStorage<Set<string>>(),
     globalChain: Promise.resolve(),
-    globalHeld: new AsyncLocalStorage<boolean>(),
+    globalHeld: new AsyncLocalStorage<LifecycleCall>(),
   };
 }
 const shared = globalThis as typeof globalThis & { [lockKey]?: ReturnType<typeof createLockState> };
@@ -129,22 +135,56 @@ async function _withInstallLockInner<T>(
 // state as a normal "missing dependency" — never a half-done dependent).
 // Re-entrant via ALS so nested calls (install → materialize → withInstallLock,
 // purge → dbPurge) do not self-deadlock.
+const BOOT_EXTENSION_WAIT_MS = 10 * 60_000;
+// Set by src/lib/boot/boot-phase.ts while a start step runs.
+const inBootPhase = () =>
+  (globalThis as { __cinatraBootPhase?: AsyncLocalStorage<{ active: boolean }> })
+    .__cinatraBootPhase?.getStore()?.active === true;
+
+/** Runs `fn` as one more open call of the turn. */
+async function runInTurn<T>(turn: LifecycleTurn, fn: () => Promise<T>): Promise<T> {
+  const call: LifecycleCall = { open: true, turn };
+  turn.openCalls += 1;
+  try {
+    return await locks.globalHeld.run(call, fn);
+  } finally {
+    // In one step, so that no call can join a turn that has ended.
+    call.open = false;
+    turn.openCalls -= 1;
+    if (turn.openCalls === 0) turn.ended.resolve();
+  }
+}
 
 export async function withGlobalExtensionLifecycleLock<T>(
   fn: () => Promise<T>,
+  waitMs = inBootPhase() ? BOOT_EXTENSION_WAIT_MS : 60_000,
 ): Promise<T> {
-  if (locks.globalHeld.getStore()) {
-    return fn(); // already holding it in this async context — re-entrant
-  }
-  let release!: () => void;
-  const ourDone = new Promise<void>((res) => {
-    release = res;
+  // Only a call made while its caller still runs shares the caller's turn. Work that a
+  // call left behind, for example a timer, waits for a turn of its own, also while
+  // another call of the old turn is still running.
+  const caller = locks.globalHeld.getStore();
+  if (caller?.open) return runInTurn(caller.turn, fn);
+  const deadline = Date.now() + waitMs;
+  const timeout = Object.assign(new Error("Another installation is running. Try again in a moment."), {
+    code: "EXTENSION_CHANGE_IN_PROGRESS",
   });
   const prev = locks.globalChain;
-  locks.globalChain = ourDone;
-  await prev.catch(() => undefined);
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => { release = resolve; });
+  // A cancelled waiter must still pass on its predecessor's turn.
+  locks.globalChain = prev.then(() => done);
   try {
-    return await locks.globalHeld.run(true, fn);
+    await beforeDeadline(prev, deadline, timeout);
+    return await withDatabaseLock(deadline, timeout, async () => {
+      const turn: LifecycleTurn = { openCalls: 0, ended: Promise.withResolvers<void>() };
+      try {
+        return await runInTurn(turn, fn);
+      } finally {
+        // A call made inside this one can still run, when nobody waited for it. The lock is
+        // given back when all of them have ended; each reports its own error.
+        await turn.ended.promise;
+      }
+    });
   } finally {
     release();
   }

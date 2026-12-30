@@ -251,6 +251,7 @@ export default defineConfig({
     },
   },
   test: {
+    setupFiles: [path.resolve(__dirname, "../../tests/mock-extension-database-lock.ts")],
     // The wholesale package suite runs on the same constrained self-hosted
     // runner as the root suite and hits the same starvation under load —
     // imports and hooks alone can cross vitest's 5s/10s defaults. Give

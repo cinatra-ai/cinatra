@@ -668,12 +668,8 @@ export type SkillPackageTeardownResult = {
  * The sweep THROWS on a failed scan or a failed delete, before `uninstall` is
  * called — see the fatality note at the top of this section.
  *
- * RESIDUAL, recorded rather than papered over: the lifecycle lock is
- * process-local (it is what every install/uninstall/purge path in the platform
- * serializes on), so a sibling worker's assign is ordered by neither this lock
- * nor S1's. S1 documents the same residual and compensates with a post-commit
- * revalidation under its own lock; widening the serialization to a cross-process
- * lease would change every lifecycle path, not this one.
+ * The lock covers every server on the database, so an assign that takes it is
+ * ordered with an uninstall on another server too.
  */
 export async function withSkillAssignmentTeardown<T>(
   packageId: string,
