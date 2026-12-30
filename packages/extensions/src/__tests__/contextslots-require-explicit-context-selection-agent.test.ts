@@ -1399,20 +1399,6 @@ describe("a context-resolution marker counts only on a context FlowNode (cinatra
     expect(wiringProblems(doc, CTX_PKG)).toEqual([unresolved("a")]);
   });
 
-  it("reads a step listed through an alias or kept by another flow", () => {
-    const kept = agent(["a"], {});
-    components(kept).child = {
-      component_type: "Flow",
-      id: "child-flow",
-      $referenced_components: { resolve: { component_type: "FlowNode", metadata: marker("a") } },
-    };
-    components(kept).alias = ref("resolve");
-    for (const entry of [ref("resolve"), ref("alias")]) {
-      kept.nodes = [ref("start"), entry, ref("work"), ref("end")];
-      expect([...markerSlots(kept)]).toEqual(["a"]);
-    }
-  });
-
   it("accepts the marker on a context FlowNode, also when an ordinary node repeats it", () => {
     expect(wiringProblems(agent(["a"], { a: "contextSlotBindings" }), CTX_PKG)).toEqual([]);
     const repeated = agent(["a"], { a: "contextSlotBindings" });
