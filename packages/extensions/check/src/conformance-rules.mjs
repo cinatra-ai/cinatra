@@ -42,6 +42,8 @@ import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slo
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
+import { builtInRules } from "./constants.mjs";
+import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds } from "./llm-requirements.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -356,8 +358,15 @@ export const RULE_DAYS = Object.freeze({
     "manifest.kind-retired",
   ],
   "2026-12-30": [
+    "manifest.agent-llm-requirements-differs",
+    "manifest.agent-llm-requirements-missing",
     "flow.model-step-not-read",
     "flow.review-targets-not-supplied",
+    "manifest.agent-dependencies-invalid",
+    "manifest.connector-access-config-invalid",
+    "manifest.dependency-git-reference",
+    "manifest.migrations-retired",
+    "manifest.package-identity",
   ],
 });
 
@@ -1187,6 +1196,15 @@ export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 /** A name that differs from an expected one only in capitals; the rule stands in ./file-name-case.mjs. */
 export const FILE_NAME_RULES = Object.freeze({ fileNameCase: "manifest.file-name-case" });
 
+/** The rules of ./manifest-values.mjs; their names stand here, beside their day. */
+export const MANIFEST_VALUE_RULES = Object.freeze({
+  identity: "manifest.package-identity",
+  agentDependencies: "manifest.agent-dependencies-invalid",
+  gitReference: "manifest.dependency-git-reference",
+  accessConfig: "manifest.connector-access-config-invalid",
+  migrationsRetired: "manifest.migrations-retired",
+});
+
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
 export function holdsPath(entries, p) {
   return entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
@@ -1775,8 +1793,9 @@ export const AGENT_FLOW_RULES = Object.freeze({
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
+ * @param {any} [rules] the values the rules compare with; the written ones by default
  */
-export function agentFlowFindings(pkg, files, readText) {
+export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) {
   if (kindOf(pkg) !== "agent") return [];
   return AGENT_DEFINITION_PATHS.filter((rel) => files.includes(rel)).flatMap((rel) => {
     const text = readText(rel);
@@ -1790,7 +1809,7 @@ export function agentFlowFindings(pkg, files, readText) {
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    return [
+    const refused = [
       ...visibleInputFindings(document, String(pkg.name)),
       ...reviewTargetFindings(document),
       ...modelStepPlaceFindings(document),
@@ -1800,7 +1819,39 @@ export function agentFlowFindings(pkg, files, readText) {
       ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
+    return [...refused, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
+}
+
+/** The rules that compare `cinatra.llmRequirements` with the flow (cinatra#7022). */
+export const LLM_NEED_RULES = Object.freeze({
+  missing: "manifest.agent-llm-requirements-missing",
+  differs: "manifest.agent-llm-requirements-differs",
+});
+
+/**
+ * The written entry beside what the flow states, as warnings. The flow is the
+ * source of truth. A badly formed entry has its own rule (`checkWrittenLlmRequirements`)
+ * and is not compared; neither is a flow with a need that cannot be read.
+ * @param {unknown} written
+ * @param {unknown} flow
+ * @param {any} rules
+ */
+function needFindings(written, flow, rules) {
+  if (written !== undefined && llmRequirementsProblem(written, rules) !== undefined) return [];
+  let needs;
+  try {
+    needs = llmRequirementsFromFlow(flow, rules);
+  } catch (err) {
+    if (err instanceof UnreadableNeed) return [];
+    throw err;
+  }
+  if (written === undefined ? needs.length === 0 : sameNeeds(written, needs)) return [];
+  const list = JSON.stringify(needs);
+  const write = `Write into "cinatra" of package.json: "llmRequirements": ${list.length > 400 ? `a list of the ${needs.length} different needs of the flow (longer than the 400 signs that are shown here)` : list}.`;
+  const advice = (rule, detail) => [{ ...finding(rule, "package.json", detail), severity: "advisory" }];
+  if (written === undefined) return advice(LLM_NEED_RULES.missing, `The flow states a need for a model that cinatra.llmRequirements does not. ${write}`);
+  return advice(LLM_NEED_RULES.differs, `cinatra.llmRequirements does not state what the flow states. ${needs.length === 0 ? "The flow states no need. Take cinatra.llmRequirements out." : write}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -4210,7 +4261,8 @@ const LLM_PROVIDER_ALLOWED_KEYS = new Set([
 const LLM_PROVIDER_NATIVE_MCP_ALLOWED_KEYS = new Set(["status", "transports", "approval"]);
 const LLM_PROVIDER_MODELS_ALLOWED_KEYS = new Set(["default", "allowed"]);
 
-function isUiEntryContained(entry) {
+/** Whether a display entry of the manifest is a path below the package folder, written from "./" on. */
+export function isUiEntryContained(entry) {
   if (typeof entry !== "string" || entry.length === 0) return false;
   if (!entry.startsWith("./")) return false;
   if (entry.includes("\\")) return false;
@@ -4560,7 +4612,7 @@ function publishesDisplayAtGeneratorKey(tree, exportedSubpaths, entry, resolvedR
  * the generator adds (a name with a dot, `detail.v2`), and then the name without
  * its last part with a source extension. Null when nothing resolves.
  */
-function resolveDisplayEntry(tree, rel) {
+export function resolveDisplayEntry(tree, rel) {
   if (tree.isFile(rel)) return rel;
   if (tree.exists(rel)) return candidateFile(tree, rel);
   const whole = [`${rel}.ts`, `${rel}.tsx`].find((candidate) => tree.isFile(candidate));

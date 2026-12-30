@@ -37,7 +37,7 @@ function makeRow(agentId: string, skillId: string): SkillMatchRow {
 describe("vendored @anthropics/skills — workspace-default resolution", () => {
   it("resolves @anthropics/skills:skill-creator for a workspace member actor at level:workspace", () => {
     const rows: SkillMatchRow[] = [
-      makeRow("@cinatra-ai/author-agent", "@anthropics/skills:skill-creator"),
+      makeRow("@example/flow-author-agent", "@anthropics/skills:skill-creator"),
     ];
 
     // Workspace member — has userId + orgId set. Maps to the actor shape
@@ -72,7 +72,7 @@ describe("vendored @anthropics/skills — workspace-default resolution", () => {
     // The vendored bundle has no special carve-out and inherits the same
     // workspace-filter behavior as first-party @cinatra-ai skills.
     const rows: SkillMatchRow[] = [
-      makeRow("@cinatra-ai/author-agent", "@anthropics/skills:skill-creator"),
+      makeRow("@example/flow-author-agent", "@anthropics/skills:skill-creator"),
     ];
     const actor: VisibilityActor = {
       teamIds: [],

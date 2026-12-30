@@ -113,9 +113,10 @@ describe("a file whose path differs from an expected one only in capitals", () =
     ["an old agent definition in another kind of package", "skill", {}, ["Agent.json", "cinatra/Agent.json"]],
     ["a folder that bears the name of a file", "skill", {}, ["Readme.md/a.md", "cinatra/OAS.json/a.md"]],
     ["a setup page folder of a connector", "connector", {}, ["src/Setup-page.tsx/index.tsx"]],
-    ["the entry of an artifact renderer", "artifact", display("./ui/detail.tsx"), ["ui/Detail.tsx"]],
-    ["the entry of a registry item", "artifact", item("./ui/card.tsx"), ["ui/Card.tsx"]],
-    ["the entry of a chat view", "connector", view("./src/view"), ["src/View.tsx"]],
+    ["the renderer and the registry item of a package that is no artifact", "connector", { artifact: { ui: { renderers: { detail: { entry: "./ui/detail.tsx" } }, registryItems: [{ entry: "./ui/card.tsx" }] } } }, ["ui/Detail.tsx", "ui/Card.tsx"]],
+    ["a display entry outside the package", "connector", view("../ui/view.tsx"), ["ui/View.tsx"]],
+    ["a display entry not written from ./ on", "connector", view("ui/view.tsx"), ["ui/View.tsx"]],
+    ["a file that no ending of a display entry names", "connector", view("./src/view"), ["src/View.css", "src/View.test.tsx", "src/View/notes.md", "View.tsx"]],
     ["the capital of a letter outside A to Z", "skill", { logo: "./assets/\u00e9t\u00e9.svg" }, ["assets/\u00c9t\u00e9.svg"]],
     ["a logo that is no svg file", "skill", { logo: "./assets/logo.png" }, ["assets/Logo.png"]],
     ["a folder below node_modules of an agent", "agent", {}, ["node_modules/helper/Cinatra/flow.json"]],
@@ -133,8 +134,8 @@ describe("a file whose path differs from an expected one only in capitals", () =
   it("passes a file that an import or an export of the package names in other capitals", () => {
     const files = packageOf("artifact", {
       cinatra: display("./ui/detail"),
-      manifest: { exports: { "./ui/detail": "./ui/detail.tsx" } },
-      files: { "ui/Detail.tsx": code, "src/a.ts": 'import "./helper";\n', "src/Helper.ts": code },
+      manifest: { exports: { "./ui/detail": "./lib/detail.tsx" } },
+      files: { "ui/detail.tsx": code, "lib/Detail.tsx": code, "src/a.ts": 'import "./helper";\n', "src/Helper.ts": code },
     });
     expect(named(inList(files))).toEqual([]);
     expect(named(inList({ ...files, "cinatra/OAS.json": "{}" }))).toEqual([["cinatra/OAS.json", "cinatra/oas.json"]]);
@@ -181,6 +182,72 @@ describe("a file whose path differs from an expected one only in capitals", () =
     for (const kind of ["agent", "connector", "artifact", "skill", "workflow"]) {
       expect(named(inList(packageOf(kind, { cinatra, files: { [spelled]: "{}" } }))), kind).toEqual([[spelled, exact]]);
     }
+  });
+});
+
+describe("the file of a display entry", () => {
+  const KINDS = ["agent", "connector", "artifact", "skill", "workflow"];
+  // [the entry, the file as spelled, the exact name]
+  const ENTRIES = [
+    ["./ui/detail.tsx", "ui/Detail.tsx", "ui/detail.tsx"],
+    ["./ui/detail.tsx", "UI/detail.tsx", "ui/detail.tsx"],
+    ["./ui/Detail.tsx", "ui/detail.tsx", "ui/Detail.tsx"],
+    ["./ui/detail", "ui/Detail.tsx", "ui/detail.tsx"],
+    ["./ui/detail", "ui/detail.TS", "ui/detail.ts"],
+    ["./ui/detail.v2", "ui/Detail.v2.tsx", "ui/detail.v2.tsx"],
+    ["./ui/detail.js", "ui/Detail.ts", "ui/detail.ts"],
+    ["./ui/detail", "ui/Detail/index.tsx", "ui/detail/index.tsx"],
+    ["./ui/detail", "ui/detail/Index.ts", "ui/detail/index.ts"],
+  ];
+  it.each(ENTRIES)("%s is reported as %s, for a renderer, a registry item and a chat view", (entry, spelled, exact) => {
+    for (const [kind, cinatra] of [["artifact", display(entry)], ["artifact", item(entry)], ...KINDS.map((each) => [each, view(entry)])]) {
+      const files = (paths) => packageOf(kind, { cinatra, files: { "README.md": null, "cinatra/config.json": null, ...Object.fromEntries(paths.map((path) => [path, code])) } });
+      const findings = inList(files([spelled]));
+      expect(named(findings), kind).toEqual([[spelled, exact]]);
+      // Beside the finding that the entry has no file.
+      expect(findings.filter((f) => f.rule.endsWith("entry-unresolved")), kind).toHaveLength(1);
+      expect(named(inList(files([exact]))), kind).toEqual([]);
+      expect(named(inList(files([exact, spelled]))), kind).toEqual([]);
+    }
+  });
+
+  it("is reported once for each spelling, and only the first that the check would take", () => {
+    const files = { "ui/Detail.tsx": code, "ui/DETAIL.tsx": code, "ui/Detail.jsx": code, "ui/Detail/index.ts": code };
+    // The folder counts first, and beside it a file with an ending comes before its index file.
+    expect(named(inList(packageOf("artifact", { cinatra: display("./ui/detail"), files })))).toEqual([["ui/DETAIL.tsx", "ui/detail.tsx"], ["ui/Detail.tsx", "ui/detail.tsx"]]);
+  });
+
+  it("is no finding beside an entry that has a file under another ending", () => {
+    expect(named(inList(packageOf("connector", { cinatra: view("./src/view"), files: { "src/view/index.tsx": code, "src/View.tsx": code } })))).toEqual([]);
+    expect(named(inList(packageOf("connector", { cinatra: view("./src/view"), files: { "src/View.tsx": code } })))).toEqual([["src/View.tsx", "src/view.tsx"]]);
+  });
+
+  it("is judged for each of several entries, and says what it is", () => {
+    const both = { ...display("./ui/detail"), ...view("./src/view") };
+    both.artifact.ui.registryItems = item("./ui/card").artifact.ui.registryItems;
+    const findings = inList(packageOf("artifact", { cinatra: both, files: { "ui/Detail.tsx": code, "ui/Card.tsx": code, "src/View.tsx": code } })).filter((f) => f.rule === RULE);
+    expect(findings.map((f) => f.detail.match(/"[^"]+" \(([^)]+)\)/)[1])).toEqual(["the entry of an artifact renderer", "the entry of a registry item", "the entry of a chat view"]);
+  });
+
+  it("passes a manifest whose display entries have another form", () => {
+    for (const cinatra of [{ views: null }, { views: "a" }, { views: { entries: "a" } }, { views: { entries: [null, "a", {}, { entry: 1 }] } }, { artifact: { ui: null } }, { artifact: { ui: { renderers: null, registryItems: { a: null } } } }]) {
+      expect(named(inList(packageOf("artifact", { cinatra, files: { "a.tsx": code } }))), JSON.stringify(cinatra)).toEqual([]);
+    }
+  });
+
+  it("is reported on disk, published or not", () => {
+    for (const published of [["ui"], ["docs"]]) {
+      const of = (path) => named(inFolder(packageOf("artifact", { cinatra: display("./ui/detail"), manifest: { files: published }, files: { [path]: code } })));
+      expect(of("ui/Detail.tsx")).toEqual([["ui/Detail.tsx", "ui/detail.tsx"]]);
+      expect(of("ui/detail.tsx")).toEqual([]);
+    }
+  }, 60_000);
+
+  it("is reported where only the other spelling is published", () => {
+    const all = ["package.json", "src/view.tsx", "src/View.tsx"];
+    const of = (published) => named(fileNameCaseFindings({ cinatra: { kind: "connector", ...view("./src/view") } }, all, { published }));
+    expect(of(["package.json", "src/View.tsx"])).toEqual([["src/View.tsx", "src/view.tsx"]]);
+    expect(of([...all])).toEqual([]);
   });
 });
 

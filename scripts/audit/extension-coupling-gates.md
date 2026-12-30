@@ -566,7 +566,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      root flow; `flow.review-targets-not-supplied` (OAS-RUNTIME-013, its review
      step part) reads the steps marked for artifact review. The install roads call
      the same functions (`packages/extensions/check/src/agent-flow.mjs`,
-     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse.
+     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse. The same
+     reading compares `cinatra.llmRequirements` with the flow (cinatra#7022), as
+     warnings too: `manifest.agent-llm-requirements-missing` and
+     `manifest.agent-llm-requirements-differs`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1696,7 +1699,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
-| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals | `manifest.file-name-case` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals; the file of a display entry (artifact renderer, registry item, chat view) that is there only in other capitals, with the endings the check tries | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -1722,6 +1725,27 @@ same crossings (`checkBaselineAgainstBase`).
 An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRange`)
 gets a warning that says what to write and refuses nothing
 (`manifest.sdk-abi-range-missing`, cinatra#7023).
+
+**What the manifest says alone** (cinatra#7704,
+`packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with
+functions of its own; the check says it before. The kind rules of the installation do not
+call this file. The form of a name is narrower here than at every installation: an
+installation from a registry refuses a name without a scope. The full form is the one that
+the handlers of a connector and an artifact state; the loader of the extensions folder
+refuses another one for a connector.
+
+| What is refused | Rule |
+|---|---|
+| no `name` or no `version`; a connector or an artifact whose name is not `@<vendor>/<name>` | `manifest.package-identity` |
+| a `cinatra.agentDependencies` that is no map of names to ranges, names the package itself, or names a package that `cinatra.dependencies` does not have as needed | `manifest.agent-dependencies-invalid` |
+| a needed package in `cinatra.dependencies`, no peer, at a Git reference | `manifest.dependency-git-reference` |
+| in `cinatra/config.json` of a connector: an unknown key at the top, in `access` or in `access.scope`; an unknown scope; a `protected` that is not true or false | `manifest.connector-access-config-invalid` |
+| the retired field `cinatra.migrations` | `manifest.migrations-retired` |
+
+Not read yet: the folder that `cinatra.migrationsDir` names, a connector without a start
+file, a connector with `cinatra.visibility`, and that a connector with a fixed scope
+declares that one. The form of a version and of a range is not judged, and neither is the
+form of the name of an agent or a skill.
 
 **Stated limits.**
 
