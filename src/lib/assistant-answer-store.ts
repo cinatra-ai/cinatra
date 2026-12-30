@@ -17,10 +17,15 @@ import "server-only";
  * An answer without a slot takes no place: in a conversation with several
  * assistants, each gives its own at the same time.
  *
- * AN ANSWER WHOSE PAGE WENT AWAY gives up its place and goes on to its end. Its row
- * says `left` from then on, also after its end. So the next question starts at
+ * AN ANSWER WHOSE PAGE CANNOT READ IT ANY MORE gives up its place and goes on to its end.
+ * Its row says `left` from then on, also after its end. So the next question starts at
  * once. The same message asked again still finds this answer: two of them would do
  * everything twice.
+ *
+ * AN ANSWER WHOSE PAGE WENT AWAY is told to stop, and ends with its text so far. Its row
+ * says `lost`, as for an answer whose server went away: it does not stand for its message
+ * any more. So a page that only lost its connection asks again and gets a whole answer, but
+ * never while this one still runs.
  *
  * ANOTHER REQUEST CAN READ THE ANSWER, on any server: a page repeats a request that
  * failed, before or after the server knows that it failed. Each such reader has a name
@@ -332,14 +337,15 @@ export type AnswerOrder =
  * that was told to stop is not renewed: whatever happens to its run, its
  * conversation is free again when the lease is over.
  *
- * With `left`, the page that started it is gone, and the renewal also gives up the place
- * unless another request reads the answer. Every renewal of such an answer says it, so it
- * is no loss when one of them fails. A renewal from before the page went that comes late
+ * With `left`, the page that started it cannot read it any more, and the renewal also gives
+ * up the place. With `gone` that page went away, and the renewal tells the answer to stop.
+ * Neither happens while another request reads the answer. Every renewal of such an answer
+ * says it, so it is no loss when one of them fails. A renewal from before that comes late
  * leaves the lease as it is.
  */
 export async function checkAnswer(
   runId: string,
-  options: { renew: boolean; left?: boolean; leaseMs?: number },
+  options: { renew: boolean; left?: boolean; gone?: boolean; leaseMs?: number },
 ): Promise<AnswerOrder> {
   const read = {
     text: `SELECT status, stop_requested_at IS NOT NULL AS stopping FROM ${TURNS} WHERE run_id = $1`,
@@ -350,8 +356,9 @@ export async function checkAnswer(
     ? `lease_expires_at = CASE WHEN ${IS_READ} THEN ${inMs("$2")} ELSE ${inMs("$3")} END,
        answer_slot = CASE WHEN ${IS_READ} THEN answer_slot END, end_reason = CASE WHEN ${IS_READ} THEN end_reason ELSE 'left' END`
     : `lease_expires_at = CASE WHEN end_reason = 'left' THEN lease_expires_at ELSE ${inMs("$2")} END`;
+  const stop = options.gone ? `, stop_requested_at = CASE WHEN NOT ${IS_READ} THEN clock_timestamp() END` : "";
   const renew = {
-    text: `UPDATE ${TURNS} SET ${set} WHERE run_id = $1 AND status = 'running' AND stop_requested_at IS NULL`,
+    text: `UPDATE ${TURNS} SET ${set}${stop} WHERE run_id = $1 AND status = 'running' AND stop_requested_at IS NULL`,
     values: [runId, lease, ...(options.left ? [options.leaseMs ?? LEFT_LEASE_MS] : [])],
   };
   const results = await runPostgresQueriesAsync({
@@ -422,8 +429,8 @@ export async function readAgain(runId: string, reader: string): Promise<{ lease:
 }
 
 /** This reader went away. When it was the last one, and the first page is gone too, the
- *  next renewal gives up the place. `asked`: its questions ({@link readAgain}) that can still
- *  be open, because a late one would count it again. */
+ *  next renewal stops the answer, or gives up its place. `asked`: its questions
+ *  ({@link readAgain}) that can still be open, because a late one would count it again. */
 export async function stopReading(runId: string, reader: string, asked?: Promise<unknown>): Promise<void> {
   await asked?.catch(() => {});
   await runPostgresQueriesAsync({
@@ -450,7 +457,8 @@ const storable = (_key: string, value: unknown) => {
   }));
 };
 
-/** How a run ends its answer. `lost` is not here: a claim writes it. */
+/** How a run ends its answer. `lost` is not here: a claim writes it, and {@link endAnswer}
+ *  for a page that went away. */
 export type EndReason = "done" | "stopped" | "error";
 /** The end `$3` as the row has it: "done" is "stopped" when somebody pressed "Stop" before.
  *  Only the row knows it for sure: the run looks once a second, and an end that has to be
@@ -465,9 +473,12 @@ const ENDED = "CASE WHEN $3::text = 'done' AND stop_requested_at IS NOT NULL THE
 export async function endAnswer(input: {
   runId: string;
   reason: EndReason;
-  /** The page that started it went away before the end. When nobody else reads it, the row
+  /** The page that started it could not read it to the end. When nobody else reads it, the row
    *  keeps `left`; the state still says how it ended. It is still the answer of its message. */
   left?: boolean;
+  /** That page went away. When this stopped the answer, the row says `lost`: the message can
+   *  be asked again. */
+  gone?: boolean;
   content: Record<string, unknown> | null;
 }): Promise<EndReason | null> {
   const [closed] = await runPostgresQueriesAsync({
@@ -476,7 +487,8 @@ export async function endAnswer(input: {
       {
         text: `UPDATE ${TURNS}
                   SET status = $2, content = COALESCE($4::jsonb, content), lease_expires_at = NULL, updated_at = now(),
-                      end_reason = CASE WHEN $5 AND NOT ${IS_READ} THEN 'left' ELSE ${ENDED} END
+                      end_reason = CASE WHEN $6 AND stop_requested_at IS NOT NULL THEN 'lost'
+                                        WHEN $5 AND NOT ${IS_READ} THEN 'left' ELSE ${ENDED} END
                 WHERE run_id = $1 AND status = 'running'
             RETURNING ${ENDED} AS ended`,
         values: [
@@ -485,6 +497,7 @@ export async function endAnswer(input: {
           input.reason,
           input.content === null ? null : JSON.stringify(input.content, storable),
           input.left === true,
+          input.gone === true,
         ],
       },
     ],

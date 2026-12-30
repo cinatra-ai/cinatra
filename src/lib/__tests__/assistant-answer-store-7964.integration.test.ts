@@ -436,6 +436,33 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost" });
   });
 
+  // Every state that a page can leave its answer in: does another request read it, had this
+  // page lost its reading before, and how does the answer end after that (cinatra#7964).
+  it.each([false, true].flatMap((read) => [false, true].flatMap((left) => (["done", "error"] as const).map((reason) => [read, left, reason] as const))))(
+    "stops the answer of a page that went away, only when nobody else reads it, and makes room for its message: read %s, left before %s, ends with %s",
+    async (read, left, reason) => {
+      const threadId = await conversation();
+      const { runId } = await start(threadId, { messageId: "m-1" });
+      if (left) await store.checkAnswer(runId, { renew: true, left: true });
+      if (read) await store.readAgain(runId, "reader-1");
+      // A look that renews nothing writes nothing.
+      expect(await store.checkAnswer(runId, { renew: false, left, gone: true })).toBe("go-on");
+      const order = read ? "go-on" : "stop";
+      expect(await store.checkAnswer(runId, { renew: true, left, gone: true })).toBe(order);
+      expect(await store.checkAnswer(runId, { renew: true })).toBe(order);
+      // Until its end the message has this answer, and no other one.
+      expect((await db.query(`SELECT status, end_reason FROM ${TURNS} WHERE run_id = $1`, [runId])).rows)
+        .toEqual([{ status: "running", end_reason: left && !read ? "left" : null }]);
+      const ended = reason === "done" && !read ? "stopped" : reason;
+      expect(await store.endAnswer({ runId, reason, left, gone: true, content: { content: "Half" } })).toBe(ended);
+      expect(await row(runId)).toMatchObject({
+        status: reason === "done" ? "completed" : "error", end_reason: read ? reason : "lost", content: { content: "Half" }, message_id: "m-1",
+      });
+      const again = await claim(threadId, { messageId: "m-1" });
+      expect(again).toMatchObject(read ? { kind: "joined", runId } : { kind: "started" });
+      expect("runId" in again && again.runId === runId).toBe(read);
+    });
+
   describe("an answer that is read again after its page went away", () => {
     const place = async (runId: string) =>
       (await db.query(

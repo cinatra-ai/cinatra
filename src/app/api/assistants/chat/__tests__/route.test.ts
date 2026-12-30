@@ -481,8 +481,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     xaddRunEvent.mockResolvedValueOnce("1-0").mockRejectedValue(new Error("redis down"));
     let sawAbort = false;
     runChatTurn.mockImplementation(
-      async (args: { send: (e: string, d: unknown) => void; signal?: AbortSignal }) => {
-        args.signal?.addEventListener("abort", () => {
+      async (args: { send: (e: string, d: unknown) => void; stopSignal?: AbortSignal }) => {
+        args.stopSignal?.addEventListener("abort", () => {
           sawAbort = true;
         });
         args.send("text", { content: "never lands" });
@@ -664,6 +664,37 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     expect(runChatTurn).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "wordpress"].flatMap((assistant) => ["its request breaks", "it closes its stream"].map((how) => [assistant, how] as const)))(
+    "stops the runtime when the page goes away, and starts no further tool: chosen assistant %s, %s", async (assistant, how) => {
+      checkAnswer.mockImplementation(async (_run: string, { gone }: { gone?: boolean }) => (gone ? "stop" : "go-on"));
+      const tools: string[] = [];
+      let work = Promise.resolve();
+      type Turn = { send: (e: string, d: unknown) => void; stopSignal: AbortSignal; beforeTool: () => Promise<void> };
+      const turn = ({ send, stopSignal, beforeTool }: Turn) => (work = (async () => {
+        const tool = (name: string) => beforeTool().then(() => tools.push(name), () => {});
+        send("text", { content: "Half an answer" });
+        await tool("the first tool");
+        await new Promise((resolve) => stopSignal.addEventListener("abort", resolve, { once: true }));
+        send("text", { content: " and more" });
+        await tool("a further tool");
+      })());
+      runChatTurn.mockImplementation(turn);
+      runAssistantTurn.mockImplementation((_cfg: unknown, args: Turn) => turn(args));
+      const page = new AbortController();
+      const res = await POST(new Request(chatReq({ ...question, answer, ...(assistant ? { assistant } : {}) }), { signal: page.signal }));
+      await vi.waitFor(() => expect(tools).toEqual(["the first tool"]));
+      if (how === "its request breaks") page.abort();
+      else await res.body!.cancel();
+      await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());
+      await work;
+      expect(tools).toEqual(["the first tool"]);
+      expect([runChatTurn.mock.calls.length, runAssistantTurn.mock.calls.length]).toEqual(assistant ? [0, 1] : [1, 0]);
+      expect(endAnswer.mock.calls).toEqual([[{
+        runId: "run-1", reason: "error", gone: true,
+        content: { format: "assistant-turn-v1", role: "assistant", content: "Half an answer", parts: [{ type: "text", text: "Half an answer" }] },
+      }]]);
+    });
+
   it("refuses names that are not strings of a sensible length", async () => {
     for (const messageId of ["", "x".repeat(201), 7]) {
       expect((await POST(chatReq({ ...question, answer: { messageId } }))).status).toBe(400);
@@ -706,6 +737,8 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     await readSse(res);
     expect(runChatTurn).toHaveBeenCalledTimes(1);
     expect(runChatTurn.mock.calls[0][0].sessionId).toBe("th-durable");
+    // With `signal` alone the provider goes on after "Stop" (cinatra#7836).
+    expect(runChatTurn.mock.calls[0][0].stopSignal).toBeInstanceOf(AbortSignal);
     expect(said).toEqual(ASKED);
   });
 
@@ -723,6 +756,7 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     await readSse(res);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     expect(runAssistantTurn.mock.calls[0][1].sessionId).toBe("th-durable");
+    expect(runAssistantTurn.mock.calls[0][1].stopSignal).toBeInstanceOf(AbortSignal);
     expect(said).toEqual(ASKED);
   });
 

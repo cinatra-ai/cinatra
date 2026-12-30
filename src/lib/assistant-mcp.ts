@@ -472,13 +472,14 @@ export async function authorizeAssistantMcpTurn(
 
 // ── durable per-turn event trail ─────────────────────────────────────────────
 //
-// The structured store persists turn METADATA + the run pointer only (P2.3
-// contract — no double persistence); the text rides the durable per-run
-// Redis-Streams log the stream contract owns (cinatra:a2a:events:{runId}).
+// The structured store persists turn metadata, the run pointer and, since
+// cinatra#7964, the text of an answer (`inRow`); the user's message rides only the
+// durable per-run Redis-Streams log the stream contract owns
+// (cinatra:a2a:events:{runId}).
 // assistant_send XADDs the user message and the terminal frame under the
 // minted runId so a poller (assistant_thread_get) and a future AG-UI
 // subscriber read one trail. Recovery is BEST-EFFORT: streams are trimmed +
-// TTL'd after terminal, so old turns legitimately return text: null.
+// TTL'd after terminal. Then the row gives the text, and a turn from before has none.
 
 const EVENT_CHANNEL = "assistant-mcp";
 
@@ -729,7 +730,7 @@ async function driveTurn(args: {
   // An order does not wait for the assistant (cinatra#7964). After "Stop" the text so
   // far counts. An answer that somebody closed ends as a failure.
   const ordered = new Promise<void>((resolve) => { addAbortListener(signal, () => resolve()); });
-  let text = "";
+  let own = "";
   let runtimeError: string | null = null;
   const toolResults: Array<{ name: string; resultLabel: string }> = [];
   try {
@@ -760,7 +761,7 @@ async function driveTurn(args: {
         if (order()) return;
         const d = (data ?? {}) as Record<string, unknown>;
         if (event === "text") {
-          if (typeof d.content === "string" && d.content) text += d.content;
+          if (typeof d.content === "string" && d.content) own += d.content;
         } else if (event === "tool_result") {
           toolResults.push({
             name: String(d.name ?? ""),
@@ -772,11 +773,6 @@ async function driveTurn(args: {
       },
     });
     await Promise.race([answering, ordered]);
-    if (!text && toolResults.length > 0) {
-      text =
-        "The assistant completed the following actions:\n" +
-        toolResults.map((r) => `- ${r.name}: ${r.resultLabel}`).join("\n");
-    }
   } catch (err) {
     // What fails after an order does not count: see below.
     if (!order()) {
@@ -793,13 +789,13 @@ async function driveTurn(args: {
     return { ok: false, code: "TURN_FAILED", message };
   }
   const stopped = given === "stop";
-  const noText = { ok: false, code: "ANSWER_STOPPED", message: "the answer was stopped before it had any text" } as const;
-  if (stopped && !text) {
+  const noText = { ok: false, code: "ANSWER_STOPPED", message: NO_TEXT } as const;
+  if (stopped && !own) {
     await finalizeTurn(runId, keeping, { error: noText.message }, "stopped");
     return noText;
   }
   if (runtimeError) {
-    if (!text) {
+    if (!own) {
       // Runtime 'error' events can carry upstream provider/SDK text (the LLM
       // stream error path forwards err.message) — treat them as server-side
       // detail like every other raw fault: log verbatim, surface + persist ONLY
@@ -816,36 +812,56 @@ async function driveTurn(args: {
     sanitize(`runtime error(${runId}) after partial text`, runtimeError, "");
   }
 
+  const did = toolResults.map((r) => `- ${r.name}: ${r.resultLabel}`).join("\n");
+  const said: Said = own || !did
+    ? { text: own, own: true }
+    : { text: `The assistant completed the following actions:\n${did}`, own: false };
   // Only the row knows of a "Stop" that came just before the end.
-  const ended = await finalizeTurn(runId, keeping, { text }, stopped ? "stopped" : "done");
-  if (ended === null) return { ok: false, code: "TURN_FAILED", message: NOT_COMPLETE };
+  const ended = await finalizeTurn(runId, keeping, said, stopped ? "stopped" : "done");
+  if (!endedWell(ended)) return { ok: false, code: "TURN_FAILED", message: NOT_COMPLETE };
+  const text = textOf(said, ended === "stopped");
   return ended === "stopped" && !text ? noText : { ok: true, text, stopped: ended === "stopped" };
 }
 
 /** What a caller reads when the assistant came to its end, and that end is not the end of
  *  the answer: somebody closed it before, or it could not be stored. */
 const NOT_COMPLETE = "the assistant turn ended before its answer was complete";
+const NO_TEXT = "the answer was stopped before it had any text";
+const endedWell = (ended: EndReason | null): boolean => ended === "done" || ended === "stopped";
 
-/** Terminal persistence for one turn: the end of its answer (`closeAnswer` tries
- *  again; assistant_thread_get repairs what it could not write from the frame),
+/** What an answer gives its caller. `own`: the assistant said it. Else it is a list of the
+ *  tools that ran, for an answer that came to its end without a word. */
+type Said = { text: string; own: boolean };
+/** Somebody stopped it: then that list would look like an answer, and it has no text. */
+const textOf = ({ text, own }: Said, stopped: boolean): string => (stopped && !own ? "" : text);
+
+/** The text in the row of an answer to `assistant_send`. The log keeps it for one hour, and
+ *  can lose it. No page shows this format. */
+const SAID_FORMAT = "assistant-send-v1";
+const inRow = (said: Said) => (said.text ? { format: SAID_FORMAT, ...said } : null);
+const fromRow = ({ status, stopped, content }: AssistantTurn): string =>
+  status === "completed" && content?.format === SAID_FORMAT ? textOf(content as unknown as Said, stopped === true) : "";
+
+/** Terminal persistence for one turn: the end of its answer with its text (`closeAnswer`
+ *  tries again; assistant_thread_get repairs what it could not write from the frame),
  *  the terminal event frame, and the stream TTL. Gives the end that the answer has now. Null:
  *  not the one of this run, so neither the caller nor a reader of the frame hears of a success. */
 async function finalizeTurn(
   runId: string,
   keeping: ReturnType<typeof keepAnswer>,
-  terminal: { text: string } | { error: string },
+  terminal: Said | { error: string },
   reason: EndReason = "error",
 ): Promise<EndReason | null> {
   const isError = "error" in terminal;
-  const closed = await closeAnswer({ runId, reason, content: null });
+  const closed = await closeAnswer({ runId, reason, content: isError ? null : inRow(terminal) });
   keeping.stop();
   const stopped = closed === "stopped" ? { stopped: true } : {};
   try {
     await fromLog(xaddRunEvent(
       runId,
-      isError || !closed
+      isError || !endedWell(closed)
         ? { channel: EVENT_CHANNEL, type: "turn_error", message: isError ? terminal.error : NOT_COMPLETE, ...stopped }
-        : { channel: EVENT_CHANNEL, type: "final_message", content: terminal.text, ...stopped },
+        : { channel: EVENT_CHANNEL, type: "final_message", content: textOf(terminal, closed === "stopped"), ...stopped },
     ));
   } catch (err) {
     sanitize(`finalizeTurn(${runId}) stream`, err, "");
@@ -947,14 +963,19 @@ async function handleThreadGet(input: unknown) {
   for (const t of turns) {
     if (!recoverable.has(t.id)) continue;
     const terminal = await recoverTurnTerminal(t.runId as string);
-    if (!terminal) continue;
+    if (!terminal) {
+      const text = fromRow(t);
+      if (text) texts.set(t.id, text);
+      continue;
+    }
     if (terminal.kind === "final") texts.set(t.id, terminal.text);
     if (terminal.stopped) stopped.add(t.id);
     if (t.status === "running") {
       const reason: EndReason = terminal.stopped ? "stopped" : terminal.kind === "final" ? "done" : "error";
       reconciledStatus.set(t.id, reason === "error" ? "error" : "completed");
       // Only while the answer still runs, which its row knows (cinatra#7964).
-      void closeAnswer({ runId: t.runId as string, reason, content: null });
+      const content = terminal.kind === "final" ? inRow({ text: terminal.text, own: true }) : null;
+      void closeAnswer({ runId: t.runId as string, reason, content });
     }
   }
 

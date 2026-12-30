@@ -7,14 +7,19 @@ import "server-only";
  * writes the end: text, state and reason. Whoever wants to read reads the log.
  * The response to the page is one such reader, and nothing here depends on it.
  *
- * A PAGE THAT GOES AWAY (`leave`): the answer gives up its place, so that it holds up
- * nobody, and goes on without it. Its assistant is not told: a page that is only loaded
- * again looks the same, and its answer must not be cut. The text and the cards are stored
- * at the end. When another request reads the answer (`readFromElsewhere`), it keeps its
- * place.
+ * A PAGE THAT GOES AWAY (`pageGone`) ENDS ITS ANSWER, with the text and the cards so far.
+ * "Stop" only closes the connection of the page, so this is how a person stops an answer.
+ * Its assistant is told, and no further tool starts.
  *
- * AN ANSWER THAT WAS CLOSED, OR WHOSE LOG BROKE, ends at once. Nobody waits for its
- * assistant, and what that still says is ignored.
+ * A PAGE THAT IS THERE AND CANNOT READ ANY MORE (`leave`), because its reading broke: the
+ * answer gives up its place, so that it holds up nobody, and goes on without it. Its
+ * assistant is not told. The text and the cards are stored at the end.
+ *
+ * When another request reads the answer (`readFromElsewhere`), it goes on in both cases and
+ * keeps its place.
+ *
+ * AN ANSWER THAT WAS CLOSED, OR WHOSE LOG BROKE OR SAYS NOTHING, ends at once. Nobody waits
+ * for its assistant, and what that still says is ignored.
  *
  * NOBODY HEARS OF A GOOD END BEFORE IT IS STORED (`closeAnswer`). A process that stood
  * still can come to the end of an answer that somebody closed meanwhile. It learns that
@@ -52,7 +57,7 @@ const LOOK_MS = 5_000;
  *  connection until it is given up, and all answers share them. */
 const LOOKS = 2;
 /** How long an answer waits for its log: each time anew, so that a slow step does not take
- *  the time of the next one. */
+ *  the time of the next one. A log that needs longer for one event counts as broken. */
 const LOG_MS = 10_000;
 /** How long a run tries to write its end. After that the answer ends with its lease. */
 const CLOSE_MS = 20_000;
@@ -62,6 +67,8 @@ const CLOSE_TRY_MS = 6_000;
 const CLOSE_AGAIN_MS = 1_000;
 
 /** Lets the assistant answer. `identity` names the row and the log of the answer.
+ *  `signal` says that the answer has to end, whatever the reason. The runtime takes it as
+ *  its `stopSignal`: with its `signal` a provider that does not listen would go on.
  *  `beforeTool` is asked before a tool starts, and `beforeModel` directly before the model
  *  is asked (see `keepAnswer`). */
 export type AnswerProducer = (
@@ -79,8 +86,10 @@ export type RunningAnswer = {
   /** Settles when the answer is closed, and never rejects. `logComplete` is false
    *  when the log broke: its readers wait for an end that will not come. */
   ended: Promise<{ logComplete: boolean }>;
-  /** The page that asked for the answer went away. It does nothing after the last word. */
+  /** The page that asked for the answer cannot read it any more. It does nothing after the
+   *  last word, and neither does `pageGone`: that page went away. */
   leave: () => void;
+  pageGone: () => void;
 };
 
 /**
@@ -88,8 +97,9 @@ export type RunningAnswer = {
  * for it, or the answer was closed.
  *
  * The renewals begin with this call, so it stands directly behind the claim. `stop` ends
- * them. `leave` gives up the place now, and the renewals go on. `beforeTool` renews at once,
- * and rejects when the run has to end or when it cannot know. A process that stood still
+ * them. `leave` gives up the place now, and the renewals go on. `pageGone` tells the answer
+ * now to stop, and each renewal says it again. `beforeTool` renews at once, and
+ * rejects when the run has to end or when it cannot know. A process that stood still
  * needs this: it can wake up in front of a tool, and another answer can have the place. If
  * none has it, none gets it while the tool starts. The provider reads why a tool did not
  * start, so that text says nothing about the database.
@@ -108,9 +118,10 @@ export type RunningAnswer = {
 export function keepAnswer(
   runId: string,
   onOrder: (order: Exclude<AnswerOrder, "go-on">) => void,
-): { stop: () => void; leave: () => void; beforeTool: () => Promise<void>; beforeModel: () => Promise<void> } {
+): { stop: () => void; leave: () => void; pageGone: () => void; beforeTool: () => Promise<void>; beforeModel: () => Promise<void> } {
   let on = true;
   let left = false;
+  let gone = false;
   const end = (order: Exclude<AnswerOrder, "go-on">): void => {
     if (!on) return;
     on = false;
@@ -122,7 +133,7 @@ export function keepAnswer(
   const ask = async (renew: boolean): Promise<AnswerOrder> => {
     const until = Date.now() + LOOK_MS;
     while (open.size >= LOOKS) await within(until - Date.now(), Promise.race(open), "the database");
-    const asked = checkAnswer(runId, { renew, left });
+    const asked = checkAnswer(runId, { renew, left, ...(gone ? { gone } : {}) });
     const settled: Promise<void> = asked.then(() => {}, () => {}).then(() => void open.delete(settled));
     open.add(settled);
     return within(until - Date.now(), asked, "the database");
@@ -155,6 +166,10 @@ export function keepAnswer(
       left = true;
       void look(true);
     },
+    pageGone: () => {
+      gone = true;
+      void look(true);
+    },
     beforeTool: async () => {
       const order = await ask(true).catch((err) => {
         failed(err);
@@ -182,22 +197,26 @@ export const missingEnd = (threadId: string, runId: string): AgUiEvent => ({
 });
 
 /**
- * Read an answer that another request started, here or on another server: it keeps its
- * place as long as this goes on. Settles after `signal`, or some seconds after the answer
- * is closed or its server is gone. A reader of its log that has no end by then waits for
- * one that will not come. A server that only stood still can renew, so it looks twice. The
- * end of a closed answer can take as long to come as the log has for it.
+ * Read an answer that another request started, here or on another server: it goes on and
+ * keeps its place as long as this does. Settles after `signal`, or some seconds after the
+ * answer is closed or its server is gone. A reader of its log that has no end by then waits
+ * for one that will not come. A server that only stood still can renew, so it looks twice.
+ * The end of a closed answer can take as long to come as the log has for it.
  */
 export async function readFromElsewhere(runId: string, signal: AbortSignal, reader: string = randomUUID()): Promise<void> {
   let asked: Promise<unknown> = Promise.resolve();
-  for (let silent = 0; silent < 2; ) {
-    const look = readAgain(runId, reader);
-    asked = Promise.allSettled([asked, look]);
-    const found = await within(LOOK_MS, look, "the database").catch(() => ({ alive: true })); // Not known.
-    await delay(found === null ? LOG_MS : ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
-    if (found === null) return;
-    if (signal.aborted) return stopReading(runId, reader, asked).catch(() => {}); // Its last word counts a few seconds.
-    silent = found.alive ? 0 : silent + 1;
+  try {
+    for (let silent = 0; silent < 2; ) {
+      const look = readAgain(runId, reader);
+      asked = Promise.allSettled([asked, look]);
+      const found = await within(LOOK_MS, look, "the database").catch(() => ({ alive: true })); // Not known.
+      await delay(found === null ? LOG_MS : ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
+      if (found === null || signal.aborted) return;
+      silent = found.alive ? 0 : silent + 1;
+    }
+  } finally {
+    // Nobody waits for it: a question that is still open can take long. Its last word counts a few seconds.
+    void stopReading(runId, reader, asked).catch(() => {});
   }
 }
 
@@ -260,6 +279,7 @@ export async function startAnswer(
 
   const abort = new AbortController();
   let left = false;
+  let gone = false;
   let logFailure: unknown = null;
   let cut = (): void => {};
   const wasCut = new Promise<void>((resolve) => { cut = resolve; });
@@ -279,7 +299,7 @@ export async function startAnswer(
     threadId: input.threadId,
     publish: async (event) => {
       if (event.type === "RUN_FINISHED") good = event;
-      else await publish(runId, event);
+      else await fromLog(publish(runId, event));
     },
     onPublishFailure: (err) => {
       // Do not burn work onto a dead wire.
@@ -290,9 +310,14 @@ export async function startAnswer(
 
   const keeping = keepAnswer(runId, (order) => end(new Error(`assistant answer ${order}`)));
   const leave = (): void => {
-    if (adapter.terminal) return; // It has said its end, and is about to be closed.
+    if (adapter.terminal || gone) return; // It has said its end, and is about to be closed.
     left = true;
     keeping.leave();
+  };
+  const pageGone = (): void => {
+    if (adapter.terminal) return;
+    gone = true;
+    keeping.pageGone();
   };
 
   const produced = (async () => {
@@ -323,6 +348,7 @@ export async function startAnswer(
       runId,
       reason: logFailure !== null || adapter.outcome === "error" ? "error" : "done",
       ...(left ? { left } : {}),
+      ...(gone ? { gone } : {}),
       content: adapter.durableContent(),
     });
     keeping.stop();
@@ -338,7 +364,7 @@ export async function startAnswer(
     return { logComplete: logFailure === null };
   })();
 
-  return { kind: "started", runId, turnId, ended, leave };
+  return { kind: "started", runId, turnId, ended, leave, pageGone };
 }
 
 /** What the readers hear when the assistant said all of its answer, and its end is not stored. */
