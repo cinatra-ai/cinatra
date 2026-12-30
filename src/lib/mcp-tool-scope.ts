@@ -65,5 +65,8 @@ export function resolveScope(): {
     // (binary shortcuts).
     projectGrants: a2a?.projectGrants,
   }) as unknown as ActorContext;
+  // An agent run keeps to its place, as in the object tools. The transport sets
+  // this limit for a run only; it narrows what the person who started it may do.
+  if (ctx?.oboCeiling) actor.oboCeiling = ctx.oboCeiling;
   return { orgId, userId, actor };
 }

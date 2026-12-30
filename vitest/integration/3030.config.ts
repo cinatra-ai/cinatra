@@ -55,6 +55,8 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       "src/lib/artifacts/__tests__/lifecycle-c-w6-run-folder-and-revision.integration.test.ts",
+      // cinatra#7659: the artifact tools and the memory tool keep to the place of the run, on the same schema.
+      "src/lib/artifacts/__tests__/artifact-tools-place-of-run.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

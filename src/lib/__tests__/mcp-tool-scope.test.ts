@@ -73,6 +73,19 @@ describe("A2A precedence", () => {
   });
 });
 
+describe("the place of a run", () => {
+  it("hands the place of an agent run on to the actor", () => {
+    const place = [{ tier: "team", id: "team-1" }, { tier: "organization", id: "org-1" }];
+    getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", runId: "run-1", oboCeiling: place });
+    expect(resolveScope().actor.oboCeiling).toEqual(place);
+  });
+
+  it("gives a call outside a run no such limit", () => {
+    getStore.mockReturnValue({ userId: "u-1", orgId: "org-1" });
+    expect(resolveScope().actor).not.toHaveProperty("oboCeiling");
+  });
+});
+
 describe("no relaxation exists", () => {
   it("the resolver reads NO environment variable — there is no dev bypass here", async () => {
     const { readFileSync } = await import("node:fs");
