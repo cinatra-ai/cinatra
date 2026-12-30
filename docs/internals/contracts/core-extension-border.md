@@ -2081,8 +2081,9 @@ A picture is one of these, written beside the name or behind a name there:
 
 - JSX, an inline `<svg>` included, and a text or a link too: the check cannot see what JSX draws
 - an image address: `data:image/…`, or a text that ends in an image file extension
-- SVG path data: `{ linkedin: "M22 12a10 …" }`, a text of nothing but path commands and numbers that starts
-  with a move to a point and draws from there
+- SVG path data: `{ linkedin: "M22 12a10 …" }`, read by the grammar of path data
+  (`scripts/ci/lib/svg-path-data.mjs`): a move first, the right count of numbers behind every command, at
+  least one line or curve, and nothing else
 - a name imported from an image file (`import mark from "./quill.svg"`)
 - a name imported from an icon package: `lucide-react`, `react-icons`, `@icons-pack/react-simple-icons`
 - a call that gives a picture: `createElement(…)` of React, a call of an icon package such as
@@ -2122,10 +2123,10 @@ What passes on purpose:
   connectors are read like all others.
 - The short and display names of agents, skills and artifacts, which are common words too (`planner`).
 - A logo read from a record at run time (`logo: connector.logo`): it holds no name.
-- The row `linkedin` in the table of `src/components/svg-icons/share-network-icons.tsx`
-  (`DESIGN_DRAWN_ROWS`): the approved design draws the marks of the share row of the extension detail
+- The row `linkedin` in the table `SHARE_NETWORK_PATHS` of
+  `src/components/svg-icons/share-network-icons.tsx` (`SHARE_ROW` in the check): the approved design draws the marks of the share row of the extension detail
   (`specs/app-extensions.html`), and there the mark stands for a link to share a page, not for the
-  connector. Another connector in that file, and `linkedin` in any other file, is refused.
+  connector. Another connector in that table, and `linkedin` in any other table or file, is refused.
 
 Each finding is keyed `<path>::<name> (<place>)`, with no line number. The rule landed with the 18 rows
 of `src/components/connector-brand-icons.tsx`, each recorded with cinatra#4517, which removes them. The

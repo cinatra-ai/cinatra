@@ -369,6 +369,7 @@ import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
 import { scanRoleNames } from "./lib/role-names.mjs";
+import { isPathData } from "./lib/svg-path-data.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -4611,15 +4612,17 @@ export function extensionPictureNames(packs, manifests) {
 
 const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
 
-/** Whether a text is the path data of an SVG drawing: a move to a point, at least one drawing command behind it,
- *  and nothing but the letters and the numbers of path data. */
-const isPathData = (text) =>
-  /^\s*m\s*[-+.]?\d/i.test(text) && /^[-+.,\s\demlhvcsqtaz]+$/i.test(text) && /\d[\s,]*[lhvcsqtaz]/i.test(text) && text.match(/\d+/g).length > 2;
+/** The one table whose row may bear a connector's name: the approved design draws the share row of the extension
+ *  detail (specs/app-extensions.html), where the mark stands for a link to share a page, not for the connector. */
+const SHARE_ROW = { file: "src/components/svg-icons/share-network-icons.tsx", table: "SHARE_NETWORK_PATHS", name: "linkedin" };
 
-/** The rows a picture belongs in although a connector bears the name, as `<path>::<detail>`: the approved design
- *  draws the share row of the extension detail (specs/app-extensions.html), where the mark stands for a link to
- *  share a page, not for the connector. */
-const DESIGN_DRAWN_ROWS = new Set(["src/components/svg-icons/share-network-icons.tsx::linkedin (object key)"]);
+/** Whether an object literal is the value of the constant `name` of its module. */
+function isModuleTable(object, name) {
+  let n = object;
+  while (unwrap(n.parent) === object) n = n.parent;
+  const d = n.parent;
+  return ts.isVariableDeclaration(d) && d.initializer === n && ts.isIdentifier(d.name) && d.name.text === name && ts.isSourceFile(d.parent.parent.parent);
+}
 
 /** The packages core takes icons from. Every value they export counts as a picture. */
 const ICON_PACKAGE_RE = /^(?:lucide-react|react-icons|@icons-pack\/react-simple-icons)(?:\/|$)/;
@@ -4896,7 +4899,6 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
   const out = [];
   const counts = new Map();
   const report = (node, name, position) =>
-    DESIGN_DRAWN_ROWS.has(`${file}::${name} (${position})`) ||
     out.push(
       finding(
         EXTENSION_PICTURE_TABLE_RULE,
@@ -4924,7 +4926,8 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {
       const key = memberKey(m);
-      if (key !== null && names.has(key) && holdsPicture(memberValue(m))) report(m, key, "object key");
+      const isShareRow = file === SHARE_ROW.file && key === SHARE_ROW.name && isModuleTable(n, SHARE_ROW.table);
+      if (key !== null && names.has(key) && !isShareRow && holdsPicture(memberValue(m))) report(m, key, "object key");
       const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
       if (value !== null && names.has(value) && n.properties.some((o) => o !== m && holdsPicture(memberValue(o)))) report(m, value, "record");
     }

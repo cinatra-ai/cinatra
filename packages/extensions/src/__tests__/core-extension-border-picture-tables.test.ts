@@ -16,6 +16,8 @@ type Names = Map<string, string[]>;
 type Gate = {
   KNOWN_RULES: Set<string>;
   FLOOR_FILE: string;
+  PRODUCT_ROOTS: string[];
+  walkProductFiles: (dir: string, acc: string[], repoRoot: string) => string[];
   extensionPictureNames: (packs: Iterable<string>, manifests: Map<string, unknown>) => Names;
   scanExtensionPictureTables: (input: { file: string; text: string; names: Names }) => Finding[];
   scanRepository: (input: Record<string, unknown>) => { findings: Finding[] };
@@ -95,6 +97,13 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["SVG path data of a few points", "", '"m3 3 18 0v18z"', true],
     ["SVG path data in a nested object", "", '{ label: "Site", d: "M1 1h22v22H1z" }', true],
     ["SVG path data in a constant", 'const QUILL = "M1,1 L22.5,-3e1 Z";', "QUILL", true],
+    ["SVG path data with lines behind a move, without a letter and without gaps", "", '"m8.5 12.5 2.5 2.5 4.5-5"', true],
+    ["SVG path data with arc flags without a gap", "", '"M1 1a.5.5 0 011-1"', true],
+    ["a version with a word", "", '"M1.2.3 LTS"', false],
+    ["a move alone", "", '"M12 12"', false],
+    ["two moves", "", '"M1 1M2 2z"', false],
+    ["a command with too few numbers", "", '"M1 1c1 2 3 4"', false],
+    ["path data that something follows", "", '"M1 1h2 px"', false],
     ["a text that starts with M", "", '"Move 3 files to the folder"', false],
     ["the name of a model", "", '"M4 Max"', false],
     ["a size", "", '"m 12"', false],
@@ -339,6 +348,14 @@ describe("core/extension border — a table that gives an extension a picture", 
     ]);
   });
 
+  it("reads every path that core draws as path data", () => {
+    const paths = gate.PRODUCT_ROOTS.flatMap((root) => gate.walkProductFiles(path.join(REPO_ROOT, root), [], REPO_ROOT)).flatMap((file) =>
+      [...readFileSync(file, "utf8").matchAll(/\bd(?:=|: )"([^"]+)"/g)].map((m) => m[1]!),
+    );
+    expect(paths.length).toBeGreaterThan(50);
+    expect(paths.filter((d) => scan(`const T = { quillpress: ${JSON.stringify(d)} };`).length !== 1)).toEqual([]);
+  });
+
   it("leaves out linkedin in the share row of the approved design, and nothing else there or elsewhere", () => {
     const share = "src/components/svg-icons/share-network-icons.tsx";
     const names = new Map([["linkedin", ["@example-org/linkedin-connector"]], ["quillpress", ["@example-org/quillpress-connector"]]]);
@@ -347,6 +364,9 @@ describe("core/extension border — a table that gives an extension a picture", 
     expect(read(row, share)).toEqual([]);
     expect(read(row, "src/components/svg-icons/more-icons.tsx")).toEqual(["linkedin (object key)"]);
     expect(read(`${row}\nconst MORE = { quillpress: "M1 1h22v22H1z" };\nconst PAIR = ["linkedin", <svg />];`, share)).toEqual(["quillpress (object key)", "linkedin (pair)"]);
+    expect(read(`${row}\nconst MORE = { linkedin: <svg /> };`, share)).toEqual(["linkedin (object key)"]);
+    expect(read(`${row}\nfunction f() { const SHARE_NETWORK_PATHS = { linkedin: <svg /> }; }`, share)).toEqual(["linkedin (object key)"]);
+    expect(read(`${row}\nconst MORE = { SHARE_NETWORK_PATHS: { linkedin: <svg /> } };`, share)).toEqual(["linkedin (object key)"]);
   });
 
   it("does not read declaration files and test helper modules", () => {
