@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { loadUpgradeMatrix } from "../../../lib/upgrade-matrix.mjs";
+import { checkVerdict } from "./read-verdict.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..", "..", "..");
@@ -54,26 +55,12 @@ function assertRefused(r, code, reason, why) {
   assert.match(r.stderr, reason, why);
 }
 
-// A verdict is held to the hop it is about, not to its outcome alone: a lost or
-// swapped version is refused with the same reason as the hop that was asked for.
-// "refused" stands for both kinds of refusal of a known service, so a row of the
-// real matrix may change from unlisted to listed as unsupported.
-function assertVerdict(text, [service, from, to], outcome) {
-  const why = `${service} ${from}->${to}`;
-  assert.match(text, /\{[^]*\}/, `${why}: no verdict in: ${text}`);
-  const v = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
-  const refused = v.reason === "unsupported" || v.reason === "explicitly-unsupported";
-  const got = v.supported ? "supported" : outcome === "refused" && refused ? "refused" : v.reason;
-  assert.deepEqual([v.serviceId, v.from, v.to, got], [service, from, to, outcome], why);
-  return v;
-}
-
 // A path that the matrix refuses: its error names the hop and carries the verdict.
 function assertPathRefused(r, [service, from, to]) {
   const why = `${service} ${from}->${to} must refuse`;
   assert.equal(r.status, 3, `${why}: exit ${r.status} (stderr=${r.stderr})`);
   assert.ok(r.stderr.includes(`matrix refuses ${service}: ${from} -> ${to} `), `${why}: ${r.stderr}`);
-  assertVerdict(r.stderr, [service, from, to], "refused");
+  checkVerdict(r.stderr, [service, from, to], "refused", { mixed: true });
 }
 
 // A copy of the matrix with a row of the test's own, for a case that needs an
@@ -121,6 +108,38 @@ function resolveDefault(fileRel, v) {
 
 // ── resolve-transition.mjs (fail-closed eligibility) ─────────────────────────
 
+test("a verdict is read strictly: its form, its hop, its outcome and a known reason", () => {
+  const hop = ["platform-redis", "8", "7"];
+  const refusal = { serviceId: "platform-redis", from: "8", to: "7", supported: false, reason: "unsupported" };
+  const say = (more) => JSON.stringify({ ...refusal, ...more });
+  // The two forms that are right: the whole text, and the verdict among a path's lines.
+  checkVerdict(`${say({})}\n`, hop, "refused");
+  checkVerdict(`==> redis\n${say({})}\nERROR: refused\n`, hop, "refused", { mixed: true });
+  for (const [why, text, outcome = "refused"] of [
+    ["supported as a text", say({ supported: "false" })],
+    ["supported as a number", say({ supported: 0 })],
+    ["no supported at all", say({ supported: undefined })],
+    ["supported while it was to be refused", say({ supported: true })],
+    ["a supported hop that carries a reason", say({ supported: true }), "supported"],
+    ["the text true for a supported hop", say({ supported: "true", reason: undefined }), "supported"],
+    ["a reason that no code gives", say({ reason: "refused" })],
+    ["no reason", say({ reason: undefined })],
+    ["an unknown service where a known one was asked for", say({ reason: "unknown-service:platform-redis" })],
+    ["another unknown service", say({ reason: "unknown-service:other" }), "unknown-service"],
+    ["the other kind of refusal", say({}), "explicitly-unsupported"],
+    ["another service", say({ serviceId: "twenty-redis" })],
+    ["another source", say({ from: "7" })],
+    ["another target", say({ to: "9" })],
+    ["a version as a number", say({ to: 7 })],
+    ["a line before the verdict", `note\n${say({})}`],
+    ["a line behind the verdict", `${say({})}\nnote`],
+    ["no JSON", "refused"],
+    ["no object", "null"],
+  ]) {
+    assert.throws(() => checkVerdict(text, hop, outcome), { code: "ERR_ASSERTION" }, why);
+  }
+});
+
 test("supported tuples exit 0 with family + imageRepo in the verdict", () => {
   for (const [svc, from, to, family, repo] of [
     ["wordpress-mariadb", "11.4", "11.8", "mariadb", "mariadb"],
@@ -129,7 +148,7 @@ test("supported tuples exit 0 with family + imageRepo in the verdict", () => {
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 0, `${svc} ${from}->${to} should be supported: ${r.stderr}`);
-    const v = assertVerdict(r.stdout, [svc, from, to], "supported");
+    const v = checkVerdict(r.stdout, [svc, from, to], "supported");
     assert.equal(v.service.family, family);
     assert.equal(v.service.imageRepo, repo);
   }
@@ -141,11 +160,11 @@ test("unsupported hops, downgrades, and unknown services exit fail-closed 3", ()
     ["wordpress-mariadb", "11.8", "11.4", "downgrade", "refused"],
     ["platform-redis", "8", "7", "downgrade", "refused"],
     ["platform-redis", "8", "99", "a version that no release has", "refused"],
-    ["no-such-service", "1", "2", "unknown service", "unknown-service:no-such-service"],
+    ["no-such-service", "1", "2", "unknown service", "unknown-service"],
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 3, `${svc} ${from}->${to} (${why}) must exit 3, got ${r.status}`);
-    assertVerdict(r.stdout, [svc, from, to], outcome);
+    checkVerdict(r.stdout, [svc, from, to], outcome);
   }
 });
 
@@ -163,7 +182,7 @@ test("the verdict tells an unlisted hop and a hop listed as unsupported apart", 
   ]) {
     const r = runNode([RESOLVE, "platform-redis", from, to, "--matrix", p]);
     assert.equal(r.status, code, `platform-redis ${from}->${to}: ${r.stderr}`);
-    assertVerdict(r.stdout, ["platform-redis", from, to], outcome);
+    checkVerdict(r.stdout, ["platform-redis", from, to], outcome);
   }
 });
 
@@ -333,7 +352,7 @@ test("postgres: supported transitions resolve (platform 17→18 baseline, nango 
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 0, `${svc} ${from}->${to} should be supported: ${r.stderr}`);
-    const v = assertVerdict(r.stdout, [svc, from, to], "supported");
+    const v = checkVerdict(r.stdout, [svc, from, to], "supported");
     assert.equal(v.service.family, "postgres");
     assert.equal(v.mechanism, "logical-dump-restore");
   }
@@ -347,7 +366,7 @@ test("postgres: a downgrade, an unvalidated hop and an unlisted hop fail closed 
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 3, `${svc} ${from}->${to} (${why}) must exit 3, got ${r.status}`);
-    assertVerdict(r.stdout, [svc, from, to], "refused");
+    checkVerdict(r.stdout, [svc, from, to], "refused");
   }
 });
 
@@ -573,7 +592,7 @@ const NEO4J_PATH = resolve(REPO_ROOT, "scripts/upgrade/neo4j-upgrade-major.sh");
 test("neo4j: the supported store-format hop resolves; a downgrade and unlisted hops fail closed", () => {
   const ok = runNode([RESOLVE, "neo4j", "5.26", "2026.05"]);
   assert.equal(ok.status, 0, `neo4j 5.26->2026.05 should be supported: ${ok.stderr}`);
-  const v = assertVerdict(ok.stdout, ["neo4j", "5.26", "2026.05"], "supported");
+  const v = checkVerdict(ok.stdout, ["neo4j", "5.26", "2026.05"], "supported");
   assert.equal(v.service.family, "neo4j");
   assert.equal(v.mechanism, "in-place-store-format");
   for (const [from, to, why] of [
@@ -583,7 +602,7 @@ test("neo4j: the supported store-format hop resolves; a downgrade and unlisted h
   ]) {
     const r = runNode([RESOLVE, "neo4j", from, to]);
     assert.equal(r.status, 3, `neo4j ${from}->${to} (${why}) must fail closed`);
-    assertVerdict(r.stdout, ["neo4j", from, to], "refused");
+    checkVerdict(r.stdout, ["neo4j", from, to], "refused");
   }
 });
 

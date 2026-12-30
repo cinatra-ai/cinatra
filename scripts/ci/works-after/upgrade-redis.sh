@@ -7,7 +7,7 @@ set -euo pipefail
 # coordinated pair of that path. It proves, in order:
 #
 #   0. NEGATIVES (matrix, no containers): the downgrade (platform-redis
-#      8 -> 7) and the unlisted hop (platform-redis 8 -> 9) FAIL CLOSED at
+#      8 -> 7) and the unlisted hop (platform-redis 8 -> 99) FAIL CLOSED at
 #      resolve time; the supported hop resolves. The path itself exits 3 for
 #      the unlisted hop and writes no ledger. Every refusal is held to its
 #      REASON as well as to its exit code.
@@ -106,13 +106,15 @@ expect_refusal() {
 }
 
 expect_verdict() {
-  # expect_verdict <file> <service> <from> <to> <supported|refused> <case> — the
-  # matrix's verdict in an output, read as JSON whatever its spacing; the path prints
-  # its own error line behind it. It has to be about this hop: a lost or swapped
-  # version is refused with the same reason. "refused" is a refusal of a known service.
-  local got
-  got="$(node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");const v=JSON.parse(t.slice(t.indexOf("{"),t.lastIndexOf("}")+1));const known=["unsupported","explicitly-unsupported"].includes(v.reason);process.stdout.write([v.serviceId,v.from,v.to,v.supported?"supported":known?"refused":v.reason].join(" "));' "$1")" || got="no verdict"
-  [ "$got" = "$2 $3 $4 $5" ] || { cat "$1" >&2; fail "$6: the verdict is '${got}', expected '$2 $3 $4 $5' (output above)."; }
+  # expect_verdict <file> <stdout|stderr> <service> <from> <to> <supported|refused> <case>
+  # — the matrix's verdict, read by the same strict helper as in the path tests. The
+  # resolver's stdout is the verdict and nothing else; a path's stderr has other lines too.
+  node --input-type=module -e '
+    const [helper, file, stream, service, from, to, outcome] = process.argv.slice(1);
+    const { checkVerdict } = await import(helper);
+    checkVerdict((await import("node:fs")).readFileSync(file, "utf8"), [service, from, to], outcome, { mixed: stream === "stderr" });
+  ' "${WORKS_AFTER_LIB_DIR}/__tests__/read-verdict.mjs" "${@:1:6}" \
+    || { cat "$1" >&2; fail "$7: the verdict is not '$3 $4 $5 $6' (output above)."; }
 }
 
 same_services() {
@@ -193,13 +195,13 @@ wa_log "works-after upgrade-redis: guarded path ${REDIS_FROM_TAG} -> ${REDIS_TO_
 wa_info "negatives: downgrade + unlisted hops must FAIL CLOSED at resolve time"
 rc=0; node "$RESOLVE" platform-redis 8 7 >"${WORK}/downgrade.out" || rc=$?
 [ "$rc" -eq 3 ] || { cat "${WORK}/downgrade.out" >&2; fail "platform-redis 8 -> 7 (downgrade) resolved rc=${rc}, expected fail-closed 3."; }
-expect_verdict "${WORK}/downgrade.out" platform-redis 8 7 refused "the downgrade"
+expect_verdict "${WORK}/downgrade.out" stdout platform-redis 8 7 refused "the downgrade"
 rc=0; node "$RESOLVE" platform-redis 8 99 >"${WORK}/unlisted.out" || rc=$?
 [ "$rc" -eq 3 ] || { cat "${WORK}/unlisted.out" >&2; fail "platform-redis 8 -> 99 (unlisted) resolved rc=${rc}, expected fail-closed 3."; }
-expect_verdict "${WORK}/unlisted.out" platform-redis 8 99 refused "the unlisted hop"
+expect_verdict "${WORK}/unlisted.out" stdout platform-redis 8 99 refused "the unlisted hop"
 node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >"${WORK}/supported.out" \
   || fail "platform-redis ${FROM_MAJOR} -> ${TO_MAJOR} should be a supported matrix transition."
-expect_verdict "${WORK}/supported.out" platform-redis "$FROM_MAJOR" "$TO_MAJOR" supported "the hop of this run"
+expect_verdict "${WORK}/supported.out" stdout platform-redis "$FROM_MAJOR" "$TO_MAJOR" supported "the hop of this run"
 
 # The path itself refuses an unlisted hop, before any mutation. The volume does
 # not exist, so an accepted hop would exit 3 as well: the matrix has to be the
@@ -209,7 +211,7 @@ UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
   --service platform-redis --volume "does-not-exist-${RUN_ID}" \
   --from 8 --to 99 --backup-dir "$BACKUPS" >/dev/null 2>"${WORK}/path-unlisted.err" || rc=$?
 expect_refusal "$rc" 3 "${WORK}/path-unlisted.err" "matrix refuses platform-redis: 8 -> 99 " "the unlisted hop through the path"
-expect_verdict "${WORK}/path-unlisted.err" platform-redis 8 99 refused "the unlisted hop through the path"
+expect_verdict "${WORK}/path-unlisted.err" stderr platform-redis 8 99 refused "the unlisted hop through the path"
 [ ! -f "${WORK}/never-written.json" ] || fail "a refused hop must not touch the ledger."
 
 # ── 1. fixture ───────────────────────────────────────────────────────────────
