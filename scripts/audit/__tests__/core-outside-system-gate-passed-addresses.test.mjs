@@ -19,6 +19,9 @@ function check(files, paths = [], endpoints = {}) {
     },
     "src/app/api/flight/route.ts": "",
     "src/app/api/data/v1/[...path]/route.ts": "",
+    // The files that the cases with an imported name import. A check that follows imports finds their text.
+    "src/view.ts": 'export const VIEW = "/kites/view";',
+    "src/shown.ts": 'export const SHOWN = "/kites/view";',
     ...files,
   };
   const fixture = makeFloorRepo({ base: tree, head: tree });
