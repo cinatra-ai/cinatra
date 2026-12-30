@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, asc, desc, eq, not, or, type SQL } from "drizzle-orm";
 import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import { db } from "../db";
 import { modelPricing } from "../schema";
@@ -22,14 +22,20 @@ export type StatedModelPrice = ReturnType<
 const isRate = (value: unknown): boolean =>
   value === undefined || (typeof value === "number" && Number.isFinite(value) && value >= 0);
 
+/** True for a day that exists, written as `2026-12-23`. `Date` alone reads `2026-02-30` as a day in March. */
+function isDay(value: unknown): boolean {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const day = new Date(value);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === value;
+}
+
 /** The shape check: a connector's answer is `unknown` until every field reads. */
 function isStatedModelPrice(value: unknown): value is StatedModelPrice {
   if (typeof value !== "object" || value === null) return false;
   const price = value as Record<string, unknown>;
   return (
     typeof price.model === "string" &&
-    typeof price.asOf === "string" &&
-    !Number.isNaN(Date.parse(price.asOf)) &&
+    isDay(price.asOf) &&
     isRate(price.inputPerMillion) &&
     isRate(price.outputPerMillion) &&
     isRate(price.cachedInputPerMillion) &&
@@ -40,22 +46,22 @@ function isStatedModelPrice(value: unknown): value is StatedModelPrice {
 }
 
 /**
- * What the provider's own connector states for one model, or `null` when it
- * states nothing usable: no connector, no `readPricing`, no entry, an entry of
- * the wrong shape, or two entries for the model. The caller then reads its next
- * source, so a broken statement never becomes a wrong price.
+ * What the provider's own connector states for one model. `null` when it states
+ * nothing about it: no connector, no `readPricing`, no entry. `"refused"` when
+ * what it states cannot be used: an answer or an entry of the wrong shape, two
+ * entries for the model, or a reader that fails.
  */
-export function readStatedModelPrice(
+function readStatement(
   provider: string | null | undefined,
   model: string | null | undefined,
-): StatedModelPrice | null {
+): StatedModelPrice | "refused" | null {
   if (!provider || !model) return null;
   try {
     const stated: unknown = getLlmProviderSurface(provider)?.readPricing?.();
     if (stated === undefined) return null;
     if (!Array.isArray(stated)) {
       console.warn(`[metric-cost-api] provider "${provider}" states its prices in a wrong shape; not used`);
-      return null;
+      return "refused";
     }
     const entries = stated.filter(
       (entry: unknown) => (entry as { model?: unknown } | null | undefined)?.model === model,
@@ -63,13 +69,26 @@ export function readStatedModelPrice(
     if (entries.length === 0) return null;
     if (entries.length > 1 || !isStatedModelPrice(entries[0])) {
       console.warn(`[metric-cost-api] provider "${provider}" states no single valid price for "${model}"; not used`);
-      return null;
+      return "refused";
     }
     return entries[0];
   } catch (err) {
     console.warn(`[metric-cost-api] reading the prices of provider "${provider}" failed; not used:`, err);
-    return null;
+    return "refused";
   }
+}
+
+/**
+ * What the provider's own connector states for one model, or `null` when it
+ * states nothing usable. The caller then reads its next source, so a broken
+ * statement never becomes a wrong price.
+ */
+export function readStatedModelPrice(
+  provider: string | null | undefined,
+  model: string | null | undefined,
+): StatedModelPrice | null {
+  const statement = readStatement(provider, model);
+  return statement === "refused" ? null : statement;
 }
 
 // Core counts this free catalog read as a usage event.
@@ -142,36 +161,37 @@ export function computeImageCostUsd(params: {
 /**
  * The stored price of a model.
  *
- * Model names repeat across providers. Without `stated`, the row is found by
- * name alone. With it (the provider's connector states something about this
- * model), a price a person entered counts only for that provider, so a stated
- * price or batch rate never meets another provider's entered price. Price list
- * rows count only when the connector states no text price; the provider's own
- * row comes first, then the name alone, because the list spells some providers
- * differently from core.
+ * Model names repeat across providers, so the row of the call's `provider` comes
+ * first (there is at most one). When it has none, or without `provider`, the row
+ * is found by name alone, because the list spells some providers differently from
+ * core: a price a person entered first, then the rest by provider name.
+ *
+ * With `stated` (the provider's connector states something about this model, or
+ * its statement was refused), a price a person entered counts only for that
+ * provider, so a stated price or batch rate never meets another provider's
+ * entered price, and a refused statement is not replaced by one. Price list rows
+ * count only when the connector states no text price.
  */
 async function lookupModelPricingFromDb(
   model: string,
-  stated?: { provider: string; hasTextPrice: boolean },
+  provider: string | undefined,
+  stated?: { hasTextPrice: boolean },
 ): Promise<{
   inputPerMillion: number;
   outputPerMillion: number;
   cacheReadPerMillion: number | undefined;
 } | null> {
   try {
-    const rows = await db
+    const own = provider ? eq(modelPricing.provider, provider) : undefined;
+    const entered = eq(modelPricing.source, "manual");
+    let usable: SQL | undefined;
+    if (stated) usable = stated.hasTextPrice ? and(own, entered) : or(own, not(entered));
+    const [row] = await db
       .select()
       .from(modelPricing)
-      .where(eq(modelPricing.modelName, model))
-      .limit(stated ? 1000 : 1);
-    let row: (typeof rows)[number] | undefined = rows[0];
-    if (stated) {
-      const listed = stated.hasTextPrice ? [] : rows.filter((r) => r.source !== "manual");
-      row =
-        rows.find((r) => r.source === "manual" && r.provider === stated.provider) ??
-        listed.find((r) => r.provider === stated.provider) ??
-        listed[0];
-    }
+      .where(and(eq(modelPricing.modelName, model), usable))
+      .orderBy(...(own ? [desc(own)] : []), desc(entered), asc(modelPricing.provider))
+      .limit(1);
     if (!row) return null;
     return {
       inputPerMillion:     parseFloat(row.inputCostPerMillion as string),
@@ -223,7 +243,7 @@ export function batchRateMultiplier(provider: string): number {
  * provider's model, the price the provider's own connector states, the stored
  * price list row, then the free catalog read. A statement without both an input
  * and an output rate is not a text price and is skipped. Without `provider` no
- * connector is asked.
+ * connector is asked and the stored price is found by the model name alone.
  *
  * `rateMultiplier` (cinatra#2578) scales the whole computation for a surface
  * billed off the synchronous card — today only asynchronous batch. Absent ⇒ 1,
@@ -243,7 +263,8 @@ export async function computeLlmCostUsd(params: {
   rateMultiplier?: number;
   batch?: boolean;
 }): Promise<number | null> {
-  const stated = readStatedModelPrice(params.provider, params.model);
+  const statement = readStatement(params.provider, params.model);
+  const stated = statement === "refused" ? null : statement;
   const statedText: ModelPricing | undefined =
     stated?.inputPerMillion !== undefined && stated.outputPerMillion !== undefined
       ? {
@@ -254,9 +275,8 @@ export async function computeLlmCostUsd(params: {
       : undefined;
   const dbPricing = await lookupModelPricingFromDb(
     params.model,
-    stated && params.provider
-      ? { provider: params.provider, hasTextPrice: statedText !== undefined }
-      : undefined,
+    params.provider,
+    statement ? { hasTextPrice: statedText !== undefined } : undefined,
   );
   const pricing: ModelPricing | undefined = dbPricing
     ? {

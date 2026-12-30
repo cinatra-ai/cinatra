@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getNangoSystem } from "@/lib/nango-system";
+import { gatewayRefusal, getNangoSystem } from "@/lib/nango-system";
 import type { NangoConnectionSavedHook } from "@cinatra-ai/sdk-extensions";
 import { NANGO_CONNECTION_SAVED_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
@@ -94,6 +94,9 @@ export async function POST(request: Request) {
     userId: session.user.id,
   });
 
+  const refusal = gatewayRefusal(result, result.body.success === true, "Unable to save the connection.");
+  if (refusal) return refusal;
+
   // Identity-seam insert (cinatra#952 W2, step A2): a successfully saved
   // connection gets its `nango_connection` identity row (owner = the
   // VALIDATED session user; org = the session's active organization) plus the
@@ -104,15 +107,14 @@ export async function POST(request: Request) {
   // The connection id comes from the response echo when present, else from
   // the request body (codex diff-round finding 2: the RouteResult does not
   // CONTRACT the echo — a successful save must never be born identity-less).
-  if (result.body.success === true && body?.connectorKey && session.user.id) {
-    const savedConnection = (result.body as { connection?: { connectionId?: unknown } })
-      .connection;
-    const savedConnectionId =
-      typeof savedConnection?.connectionId === "string"
-        ? savedConnection.connectionId
-        : typeof body.connectionId === "string" && body.connectionId
-          ? body.connectionId
-          : null;
+  const savedConnection = (result.body as { connection?: { connectionId?: unknown } }).connection;
+  const savedConnectionId =
+    typeof savedConnection?.connectionId === "string"
+      ? savedConnection.connectionId
+      : typeof body?.connectionId === "string" && body.connectionId
+        ? body.connectionId
+        : undefined;
+  if (body?.connectorKey && session.user.id) {
     if (savedConnectionId) {
       try {
         await registerSavedConnectionIdentity({
@@ -139,7 +141,7 @@ export async function POST(request: Request) {
   // registers a `nango-connection-saved` capability provider from its
   // serverEntry. Hooks run best-effort — the connection save itself already
   // succeeded; a failed hook can be retried from the connector's tools UI.
-  if (result.body.success === true && body?.connectorKey && session?.user.id) {
+  if (body?.connectorKey && session?.user.id) {
     const hooks = resolveCapabilityProviders(NANGO_CONNECTION_SAVED_CAPABILITY)
       .map((p) => p.impl)
       .filter(isConnectionSavedHook)
@@ -157,5 +159,5 @@ export async function POST(request: Request) {
     }
   }
 
-  return NextResponse.json(result.body, result.status ? { status: result.status } : undefined);
+  return NextResponse.json({ success: true, connectionId: savedConnectionId });
 }

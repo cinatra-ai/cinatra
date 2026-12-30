@@ -114,6 +114,25 @@ describe("the check in an agent's own repository", () => {
     expect(found({ "cinatra/a.json": one, [FILE]: SOUND, "cinatra/z.json": two })).toEqual([[first, "cinatra/a.json", item], [second, "cinatra/z.json", step]]);
   }, TIMEOUT);
 
+  it.each([["publish", publish(ITEM)], ["review", review]])("refuses a %s step in the flow of a context provider", (_kind, step) => {
+    const asking = (held) => {
+      const extended = { ...flow({ write: { component_type: "OutputMessageNode" } }), component_type: "ExtendedFlow", context_providers: [{ component_type: "PluginFlowContextProvider", id: "day", flow: flow({ step: held }) }] };
+      return { [FILE]: flow({ hold: { component_type: "FlowNode", subflow: extended } }) };
+    };
+    expect(found(asking(step))).toEqual([["flow.step-reached-again", FILE, "returns[hold/[context_providers][0][flow]/step]"]]);
+    expect(found(asking({ component_type: "ApiNode" }))).toEqual([]);
+  }, TIMEOUT);
+
+  it("refuses a name with two definitions, also where the recorded file is missing, because it cannot be recorded", () => {
+    const brings = (shared) => ({ component_type: "OutputMessageNode", $referenced_components: { shared } });
+    const doc = (other) => flow({ one: brings(flow({ review })), two: brings(other), hold: { component_type: "FlowNode", subflow: { $component_ref: "shared" } } });
+    for (const ask of [(run) => run(), (run) => withRecorded(failure("ENOENT"), run)]) {
+      const named = (other) => ask(() => checked({ [FILE]: doc(other) })).blocking.filter((f) => f.rule === "flow.name-defined-twice").map((f) => [f.file, f.item, f.detail]);
+      expect(named({ ...flow({ review }), id: "other" })).toEqual([[FILE, "name[shared]", expect.stringContaining("shared is defined twice; give each its own name")]]);
+      expect(named(flow({ review }))).toEqual([]);
+    }
+  }, TIMEOUT);
+
   // red-first-pin: accepts one review, then one publish step that shows the item
   it("accepts one review, then one publish step that shows the item", () => {
     expect(found({ [FILE]: SOUND })).toEqual([]);
@@ -158,6 +177,9 @@ describe("a recorded file that is not well formed", () => {
     ["holds a pair without a reason", list({ pairs: [without(pairs, "reason")] }), "pairs[0] needs a reason"],
     ["holds a step without an issue", list({ withoutItem: [without(withoutItem, "issue")] }), "withoutItem[0] names no issue (cinatra#<n>)"],
     ...[undefined, 0, -1, 1.5, "1"].map((count) => [`holds list rows with the count ${JSON.stringify(count)}`, list({ flows: [{ ...flows, count }] }), "flows[0] needs a count of 1 or more"]),
+    ...[false, "true", null].map((ahead) => [`holds a step with the mark ${JSON.stringify(ahead)}`, list({ returns: [{ ...returns, ahead }] }), "returns[0] has an \"ahead\" that is not true"]),
+    ["holds list rows ahead", list({ flows: [{ ...flows, ahead: true }] }), "flows[0] cannot be ahead"],
+    ["holds a pair ahead and a second time", list({ pairs: [pairs, { ...pairs, ahead: true }] }), `pairs[1] records ${place} :: one, then two a second time`],
     ["holds list rows a second time", list({ flows: [flows, flows] }), `flows[1] records ${place} a second time`],
     ["holds a way back a second time", list({ returns: [returns, returns] }), `returns[1] records ${place} :: review a second time`],
   ])("is an error of the shared check and of core's own when it %s", (_name, content, problem) => {
@@ -187,6 +209,10 @@ describe("what a recorded entry covers", () => {
     expect(left(doc, {})).toEqual(all);
     expect(under({})).toEqual(all.slice(1));
     for (const change of [...other, ...Object.keys(entry).map((key) => ({ [key]: "gone" }))]) expect(under(change)).toEqual(all);
+  });
+
+  it.each(STEPS)("an entry under %s that is recorded ahead covers its step too", (part, entry, rule, doc, items) => {
+    expect(left(doc, { [part]: [{ ...at, reason, ...entry, ahead: true }] })).toEqual(items.slice(1).map((item) => [rule, item]));
   });
 
   it("an entry under flows covers its number of list rows in its package and file, and no more", () => {

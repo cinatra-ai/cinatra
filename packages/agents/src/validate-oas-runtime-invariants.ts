@@ -150,7 +150,6 @@ import {
   CATCH_NODE_KINDS,
   environmentPlaceholderFindings,
   forEachRunStep,
-  gateLabel,
   isModelBridgeApiNode,
   modelStepPlaceFindings,
   OPTIONAL_RESERVED_PREFIX,
@@ -158,7 +157,6 @@ import {
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
 import {
-  PLATFORM_SUPPLIED_FLOW_INPUTS,
   isExemptFromUnsatisfiableInputCheck,
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore — dependency-free .mjs data module (allowJs)
@@ -179,7 +177,7 @@ import {
 } from "../../extensions/check/src/agent-flow-model-steps.mjs";
 import type { StepToolDeclaration } from "../../extensions/check/src/agent-flow-model-steps.mjs";
 import type { FlowComponent } from "../../extensions/check/src/agent-flow-graph.mjs";
-import { resolveComponentRef, visibleInputFindings } from "../../extensions/check/src/agent-flow-inputs.mjs";
+import { resolveComponentRef, unsatisfiableHiddenInputFindings, visibleInputFindings } from "../../extensions/check/src/agent-flow-inputs.mjs";
 import { reviewTargetFindings } from "../../extensions/check/src/agent-flow-review.mjs";
 import {
   scanAgentRunIdPropagation,
@@ -187,7 +185,10 @@ import {
   scanEndNodeOutputSources,
   scanForFloatPropertyIntegerDefault,
   scanForJsTernaryPlaceholders,
+  inputGateMountFindings,
 } from "../../extensions/check/src/agent-flow-runtime.mjs";
+import { walkComponentObjects } from "../../extensions/check/src/agent-flow-graph.mjs";
+import { OPTIONAL_FAILURE_KINDS, OPTIONAL_REASON_MAX, readOptionalStepShape } from "../../extensions/check/src/agent-flow-optional.mjs";
 
 export { CATCH_NODE_KINDS, forEachRunStep, isModelBridgeApiNode, OPTIONAL_RESERVED_PREFIX, readStepToolDeclaration };
 export type { StepToolDeclaration };
@@ -207,7 +208,7 @@ export function scanOasForRuntimeInvariantFindings(
   findings.push(...scanForToolboxIdsInSource(parsed));
   findings.push(...scanForStepToolDeclarations(parsed));
   findings.push(...scanForInternalA2aAgentMisuse(parsed));
-  findings.push(...scanInputMessageGateMountability(parsed));
+  findings.push(...inputGateMountFindings(parsed));
   findings.push(...reviewTargetFindings(parsed));
   findings.push(...modelStepPlaceFindings(parsed));
   findings.push(...environmentPlaceholderFindings(parsed, describeAgentForFindings(parsed)));
@@ -228,11 +229,10 @@ export function scanOasForRuntimeInvariantFindings(
   if (parsed.component_type === "Flow") {
     const rootFlow = extractFlow(parsed);
     if (rootFlow) {
+      const packageName = resolvePackageName(parsed);
       findings.push(
-        ...scanUnsatisfiableFlowInputs(
-          rootFlow,
-          describeAgentForFindings(parsed),
-          resolvePackageName(parsed),
+        ...unsatisfiableHiddenInputFindings(rootFlow, describeAgentForFindings(parsed), (title) =>
+          isExemptFromUnsatisfiableInputCheck(packageName, title),
         ),
       );
     }
@@ -522,227 +522,6 @@ function scanForInternalA2aAgentMisuse(
 }
 
 // ---------------------------------------------------------------------------
-// Invariant 13 — HITL gate mountability on the pinned runtime (OAS-RUNTIME-013).
-//
-// This mirrors, on the HOST side, exactly what the WayFlow loader shim
-// `_reconcile_input_message_gates` (docker/wayflow/agent_loader.py, cinatra#1830)
-// can and cannot repair, so an OAS that the container refuses to mount is
-// rejected at authoring/CI time instead of at boot.
-//
-// Every rule below is grounded in an observed pyagentspec==26.1.2 outcome
-// (see docker/wayflow/tests/test_gate_mount_both_paths.py, which asserts the
-// same cases against the real runtime):
-//
-//   declared `inputs`, plain unique identifier titles   → shim repairs, MOUNTS
-//   declared `inputs` + non-identifier title            → shim declines, REJECTED
-//   declared `inputs` + duplicate titles                → shim declines, REJECTED
-//   declared `inputs` + a TRUTHY message_template       → shim skips, REJECTED
-//   declared `inputs` + a FALSY message_template
-//     (null / false / 0 / "" / [] / {})                 → shim OVERWRITES it, MOUNTS
-//   declared `inputs` + a `message` (with or without a
-//     matching placeholder)                             → shim repairs, MOUNTS
-//   more than one declared output                       → REJECTED with or
-//     without declared inputs (the one-string-output rule); the shim cannot help
-//   an EMPTY declared `outputs` array                   → REJECTED ("expected a
-//     property titled `user_provided_input`"). An ABSENT `outputs` field is a
-//     different case: the runtime defaults it and MOUNTS, and the host compiler
-//     already rejects it (MISSING_INPUT_MESSAGE_OUTPUT), so it is not repeated here.
-//   a single output whose declared `type` is not
-//     "string"                                          → REJECTED ("Expected an
-//     output of type string, given `<type>` instead")
-//   `PluginInputMessageNode` authored directly          → the RUNTIME accepts it.
-//     This one rule is a HOST-contract rule rather than a mount rule: the host
-//     compiler pins the `InputMessageNode` literal, so an authored
-//     PluginInputMessageNode gate is invisible to it (no approval step, no
-//     renderer binding) — a silently ungated side effect.
-// ---------------------------------------------------------------------------
-
-/** Jinja identifier the loader shim is willing to fold into a synthesized
- *  `message_template` — byte-identical to `_GATE_INPUT_TITLE_RE` in
- *  `docker/wayflow/agent_loader.py`. */
-const GATE_INPUT_TITLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** Python truthiness for a JSON value, because the loader shim's
- *  "already templated?" test is `bool(obj.get("message_template"))`. A falsy
- *  value there is OVERWRITTEN by the synthesized template (so the gate mounts);
- *  only a truthy one makes the shim skip the node. Mirroring JS truthiness
- *  instead would red `[]` / `{}`, which Python treats as falsy. */
-function isPythonTruthy(value: unknown): boolean {
-  if (value === undefined || value === null || value === false) return false;
-  if (value === 0 || value === "") return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (isPlainObject(value)) return Object.keys(value).length > 0;
-  return Boolean(value);
-}
-
-const HITL_GATE_DOC =
-  "See docs/internals/workflows/agent-run-hitl-prompt-primitives.md " +
-  '("Pinned-runtime contract for the gate node", cinatra#1830/#2140).';
-
-function scanInputMessageGateMountability(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  walkComponentObjects(parsed, (node, path) => {
-    const componentType = node["component_type"];
-
-    if (componentType === "PluginInputMessageNode") {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `Gate "${gateLabel(node)}" is authored as "PluginInputMessageNode". ` +
-          `Do not author the reconciled form directly: the host compiler ` +
-          `(packages/agents/src/oas-compiler.ts) pins ` +
-          `component_type === "InputMessageNode" to detect a HITL gate, so a ` +
-          `PluginInputMessageNode is invisible to it — the run gets no approval ` +
-          `step and no renderer binding even though the WayFlow runtime mounts ` +
-          `it happily (a SILENTLY ungated side effect). Author ` +
-          `"InputMessageNode" with declared inputs[] fed by a DataFlowEdge and ` +
-          `let the loader shim reconcile it at mount. ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-      return;
-    }
-
-    if (componentType !== "InputMessageNode") return;
-
-    // --- one-string-output rule -------------------------------------------
-    // Only an EXPLICIT `outputs` array is judged here. An absent field is
-    // defaulted by the runtime (it mounts) and is already rejected by the host
-    // compiler, so flagging it again would be a rule this scan cannot back with
-    // an observed mount failure.
-    const outputs = node["outputs"];
-    if (Array.isArray(outputs) && outputs.length > 1) {
-      const titles = outputs.map((o) =>
-        isPlainObject(o) && typeof o["title"] === "string" ? o["title"] : "<unnamed>",
-      );
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares ${outputs.length} ` +
-          `outputs [${titles.map((t) => `"${t}"`).join(", ")}]. A gate returns ` +
-          `EXACTLY ONE string output — the resume payload. pyagentspec rejects a ` +
-          `multi-output gate at mount ("received a property titled ` +
-          `\`${titles[1]}\`, but expected only properties with the titles: ` +
-          `['${titles[0]}']") and the loader shim cannot repair it. Extract the ` +
-          `extra fields from the single resume payload in a post-resume node. ` +
-          `${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-    } else if (Array.isArray(outputs) && outputs.length === 0) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares an EMPTY outputs[]. ` +
-          `A gate must declare exactly one string output (the resume payload); ` +
-          `pyagentspec rejects an output-less gate at mount ("expected a property ` +
-          `titled \`user_provided_input\`, but none of the passed properties have ` +
-          `this title: []"). ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-    } else if (Array.isArray(outputs) && outputs.length === 1) {
-      const only = outputs[0];
-      const declaredType = isPlainObject(only) ? only["type"] : undefined;
-      if (typeof declaredType === "string" && declaredType !== "string") {
-        findings.push({
-          code: "OAS-RUNTIME-013",
-          severity: "blocker",
-          message:
-            `InputMessageNode gate "${gateLabel(node)}" declares its single output ` +
-            `as "type":"${declaredType}". A gate output is the JSON-encoded resume ` +
-            `payload and must be a string; pyagentspec rejects any other type at ` +
-            `mount ("Expected an output of type string, given \`${declaredType}\` ` +
-            `instead"). Parse the payload in a post-resume node. ${HITL_GATE_DOC}`,
-          location: path,
-          source: "deterministic",
-        });
-      }
-    }
-
-    // --- declared-inputs reconcilability ----------------------------------
-    const inputs = node["inputs"];
-    if (!Array.isArray(inputs) || inputs.length === 0) return;
-
-    // An author-supplied `message_template` makes the shim treat the node as
-    // already reconciled and skip it — the declared `inputs` then survive into
-    // the runtime and the mount is rejected. Python truthiness, not JS: the shim
-    // OVERWRITES a falsy message_template (null/false/0/""/[]/{}) and the gate
-    // still mounts, so those must NOT be flagged.
-    if (isPythonTruthy(node["message_template"])) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares inputs[] AND an ` +
-          `author-supplied "message_template". The WayFlow loader shim skips a ` +
-          `gate that already carries a message_template, so the declared inputs ` +
-          `reach pyagentspec unreconciled and the mount is rejected ("received a ` +
-          `property titled \`<name>\`, but did not expect any properties"). Drop ` +
-          `the message_template and let the shim synthesize it. ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-      return;
-    }
-
-    const titles = inputs.map((i) =>
-      isPlainObject(i) && typeof i["title"] === "string" ? i["title"] : null,
-    );
-    const badTitles = titles.filter(
-      (t): t is string | null => t === null || !GATE_INPUT_TITLE_RE.test(t),
-    );
-    if (badTitles.length > 0) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares input title(s) ` +
-          `[${badTitles.map((t) => (t === null ? "<missing>" : `"${t}"`)).join(", ")}] ` +
-          `that are not plain Jinja identifiers (/${GATE_INPUT_TITLE_RE.source}/). ` +
-          `The WayFlow loader shim folds declared gate inputs into a synthesized ` +
-          `message_template and refuses to do so for a title it cannot safely ` +
-          `emit, so the gate stays an unreconciled InputMessageNode and ` +
-          `pyagentspec rejects it at mount ("received a property titled ` +
-          `\`<name>\`, but did not expect any properties"). Rename the input to a ` +
-          `plain identifier. ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-      return;
-    }
-
-    const seen = new Set<string>();
-    const duplicates = new Set<string>();
-    for (const t of titles as string[]) {
-      if (seen.has(t)) duplicates.add(t);
-      seen.add(t);
-    }
-    if (duplicates.size > 0) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares duplicate input ` +
-          `title(s) [${[...duplicates].map((t) => `"${t}"`).join(", ")}]. The ` +
-          `WayFlow loader shim declines to fold duplicate titles, and pyagentspec ` +
-          `rejects the gate at mount ("Found multiple instances of properties ` +
-          `(inputs or outputs) with the same title in a InputMessageNode"). ` +
-          `${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-  });
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
 // Invariant 14 — a declared Flow input the run can never carry
 // (OAS-RUNTIME-014, cinatra#3003).
 // ---------------------------------------------------------------------------
@@ -771,72 +550,6 @@ function describeAgentForFindings(parsed: Record<string, unknown>): string {
       ? `@${cinatra.packageVersion}`
       : "";
   return `${name}${version}`;
-}
-
-/**
- * A HIDDEN input is satisfiable at dispatch through exactly three doors:
- *   (a) it declares a `default` — the runtime accepts a start message without
- *       it and substitutes the default;
- *   (b) the PLATFORM writes it unprompted — the shared set in
- *       `scripts/extensions/platform-supplied-flow-inputs.mjs`, which is the
- *       same constant `buildWayflowInitialMessagePayload` keys its writes off;
- *   (c) a KNOWN CALLER always pre-supplies it, recorded as a bounded
- *       per-(package, input) exemption in that same module.
- *
- * `metadata.cinatra.required` is deliberately NOT a door. Naming a hidden input
- * required does not get it collected — `execution.ts`'s `pendingFields` drops
- * every `x-hidden` field before it checks presence, and neither the `agent_run`
- * tool nor the published agent tools enforce a template's required list — so
- * honouring it here would silence the check without making the run satisfiable.
- *
- * A hidden input through none of these is dead on arrival: the package installs,
- * arms a schedule, the tick fires, a child run is created, and the runtime
- * refuses the conversation naming an input nobody was ever shown. Catch it
- * here, where the message can name the agent and the field.
- *
- * The FLOW's own `inputs` is the authoritative descriptor: pyagentspec starts
- * the conversation from it, so a default there — not on the StartNode copy the
- * host compiler reads — is what makes the runtime accept an omission.
- */
-function scanUnsatisfiableFlowInputs(
-  flow: FlowComponent,
-  agentLabel: string,
-  packageName: string,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  for (const title of flow.startHidden) {
-    if (!flow.flowInputTitles.includes(title)) continue;
-    if (flow.flowInputDefaults.has(title)) continue;
-    if (PLATFORM_SUPPLIED_FLOW_INPUTS.includes(title)) continue;
-    if (isExemptFromUnsatisfiableInputCheck(packageName, title)) continue;
-    findings.push({
-      code: "OAS-RUNTIME-014",
-      severity: "blocker",
-      message:
-        `${agentLabel}: hidden Flow input "${title}" can never be supplied ` +
-        `at run time. It is in the StartNode's metadata.cinatra.hidden (so no ` +
-        `operator is ever shown it), the Flow declares it with no "default" ` +
-        `(so the runtime demands it in the start message anyway), and it is ` +
-        `not one of the inputs the platform writes unprompted ` +
-        `(${PLATFORM_SUPPLIED_FLOW_INPUTS.join(", ")}). A run of this agent ` +
-        `arms, fires, reaches the runtime and is refused there with ` +
-        `\`Cannot start conversation because of missing inputs ` +
-        `"${title}"\`, before any model call. Fix with ONE of: (a) give the ` +
-        `Flow input a "default" — \`"default": ""\` is the shape every other ` +
-        `bundled runtime agent uses for its hidden inputs (mirror it onto the ` +
-        `StartNode descriptor, whose inputs and outputs pyagentspec requires to ` +
-        `stay equal); (b) drop it from the Flow inputs[] if nothing consumes ` +
-        `it; (c) if one specific caller always pre-supplies it on the run, ` +
-        `record that as a bounded exemption in ` +
-        `scripts/extensions/platform-supplied-flow-inputs.mjs. Naming it in ` +
-        `metadata.cinatra.required does NOT work: the setup loop drops every ` +
-        `hidden field whether or not it is required. See ` +
-        `docs/developing-agents.md.`,
-      location: `inputs[] "${title}" (Flow "${flow.flowId}")`,
-      source: "deterministic",
-    });
-  }
-  return findings;
 }
 
 /** The bare package name, for the per-(package, input) exemption lookup. */
@@ -1109,30 +822,6 @@ function scanLegacyPersistenceProse(
   return findings;
 }
 
-/**
- * Visit every plain-object node in the tree (component-shaped or not), with its
- * `$`-rooted path. Used by the riskClass scan, which must find riskClass on a
- * node at any depth. Cycle-safe via a visited set (`$component_ref` graphs can
- * in principle revisit an object).
- */
-function walkComponentObjects(
-  root: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, path: string) => void,
-): void {
-  const seen = new Set<object>();
-  function go(value: unknown, path: string): void {
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) go(value[i], `${path}[${i}]`);
-      return;
-    }
-    if (!isPlainObject(value)) return;
-    if (seen.has(value)) return;
-    seen.add(value);
-    visit(value, path);
-    for (const [k, v] of Object.entries(value)) go(v, `${path}.${k}`);
-  }
-  go(root, "$");
-}
 
 /**
  * Visit every string-valued property with its immediate KEY and `$`-rooted path.
@@ -1364,15 +1053,11 @@ export function scanOasForInstallFindings(
  *   OPTIONAL_NOT_READ_ONLY - fail closed, what cannot be proven to only read: the
  *                            node does not declare riskClass "read_only"; a node
  *                            inside it declares another risk class; an agent or a
- *                            tool step (its work is not in this flow); a model step
- *                            without a valid tool list, or listing a tool that
- *                            reads as a write or is not classified as a read by
- *                            core's inventory (the built-in web search counts as a
- *                            read: BUILTIN_READ_TOOLS); a passthrough step whose tool
- *                            cannot be read, reads as a write or is not classified as
- *                            a read by the passthrough route; either step with a tool
- *                            whose registration states that it acts outward, whatever
- *                            its classification says; any other call that is not a GET;
+ *                            tool step (its work is not in this flow); a
+ *                            passthrough tool that cannot be read, reads as a
+ *                            write, lacks a read classification or declares an
+ *                            outward action; a non-GET call outside these routes
+ *                            and the exact model bridge route.
  *   OPTIONAL_WAITS         - a node inside it asks a person (an input message; an
  *                            AgentNode whose values, as the compile merges them,
  *                            ask for approval or hand its questions to a child; a
@@ -1382,12 +1067,14 @@ export function scanOasForInstallFindings(
  *                            edge in its flow;
  *   OPTIONAL_DEFAULTS      - an output a data edge reads has no default, a default
  *                            names an output the step does not have, or a default
- *                            does not validate against its output's schema.
+ *                            does not validate against its output's schema;
+ *   OPTIONAL_STEP_ID       - a call has an id that is optional in one place and
+ *                            ordinary in another. A run knows a step by its id
+ *                            alone. The loader refuses the same pair.
  */
 
-export const OPTIONAL_FAILURE_KINDS = ["could_not_run", "reported_failure"] as const;
 export type OptionalFailureKind = (typeof OPTIONAL_FAILURE_KINDS)[number];
-export const OPTIONAL_REASON_MAX = 200;
+export { OPTIONAL_FAILURE_KINDS, OPTIONAL_REASON_MAX };
 
 /** The declaration as the compiled step carries it. */
 export type CompiledOptionalStep = {
@@ -1440,19 +1127,12 @@ export function declaresOptionalStep(document: unknown): boolean {
 }
 
 /**
- * What the optional-step rules read about the tools a step names: the action
- * core's authorization inventory classifies each tool with
- * (src/lib/authz/inventory-augment.ts): a model step's tool by its MCP
- * classification, a passthrough step's tool by the passthrough route's
- * classification. A tool without a classification has no action. And the names of
- * the tools whose own registration states that they act outward (cinatra#6473,
- * `readOutwardToolNames` in src/lib/extension-self-mcp.ts): such a tool is refused
- * whatever its classification says. `null` when the registrations could not be
- * read: then no named tool is proven to only read, and each is refused.
+ * Passthrough tools need a read classification from the route and no
+ * outward declaration at registration (cinatra#6473). A null outward set
+ * means registrations could not be read, so no passthrough tool qualifies.
  */
 export type OptionalStepToolReadings = {
   outwardToolNames: ReadonlySet<string> | null;
-  modelToolAction: (tool: string) => string | undefined;
   passthroughToolAction: (tool: string) => string | undefined;
 };
 
@@ -1467,7 +1147,7 @@ export type OptionalStepToolReadings = {
  */
 export async function readOptionalStepToolReadingsFor(document: unknown): Promise<OptionalStepToolReadings | undefined> {
   if (!declaresOptionalStep(document)) return undefined;
-  const { lookupPrimitiveClassification, PASSTHROUGH_TOOL_CLASSIFICATIONS } = await import("@/lib/authz/inventory-augment");
+  const { PASSTHROUGH_TOOL_CLASSIFICATIONS } = await import("@/lib/authz/inventory-augment");
   const outwardToolNames = await import("@/lib/extension-self-mcp").then((m) => m.readOutwardToolNames()).catch(() => null);
   const declaredReads = new Set<string>();
   const unclassified = [...passthroughToolsOf(document)].filter((tool) =>
@@ -1480,7 +1160,6 @@ export async function readOptionalStepToolReadingsFor(document: unknown): Promis
   }
   return {
     outwardToolNames,
-    modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action ?? (BUILTIN_READ_TOOLS.has(tool) ? "read" : undefined),
     passthroughToolAction: (tool) =>
       Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool)
         ? PASSTHROUGH_TOOL_CLASSIFICATIONS[tool]?.action
@@ -1509,21 +1188,10 @@ function passthroughToolsOf(document: unknown): Set<string> {
 
 /** The actions of a tool that only reads. */
 const READ_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
-/**
- * The built-in tool kinds a model step may name (STEP_BUILTIN_TOOL_TYPES, packages/llm/src/index.ts) that only read.
- * Core's inventory classifies primitives of the tool server, not these (cinatra#6415): the provider's web search reads
- * pages and writes nothing, so it is read as a read, after the inventory. The others (shell, container_skills and
- * sandbox_execution) run code or touch files and stay unclassified, so an optional step cannot name them.
- */
-const BUILTIN_READ_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
-/**
- * Why a tool that is classified as a read is refused for what its registration states, or null (cinatra#6473). Only a
- * model step can name a built-in kind (`builtin`), which needs no registration; a tool registered under that name is
- * judged by its registration on either step.
- */
-function outwardRefusal(tool: string, readings: OptionalStepToolReadings, builtin = false): string | null {
+
+/** Why the tool's outward status rules it out of an optional step, or null if it does not. */
+function outwardRefusal(tool: string, readings: OptionalStepToolReadings): string | null {
   if (readings.outwardToolNames === null) {
-    if (builtin) return null;
     return "names a tool, and what the tools' registrations state could not be read, so it cannot be proven to only read";
   }
   return readings.outwardToolNames.has(tool)
@@ -1547,37 +1215,6 @@ export const OPTIONAL_STEP_INNER_KINDS: ReadonlySet<string> = new Set([
 const LLM_BRIDGE_WRITTEN_URL = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 
 /** The exact shape, or the reason it is not. */
-function readShape(value: unknown): { ok: true; value: CompiledOptionalStep } | { ok: false; reason: string } {
-  if (!isObj(value)) return { ok: false, reason: "is not an object" };
-  for (const key of Object.keys(value)) {
-    if (key !== "tolerates" && key !== "defaults" && key !== "reason") return { ok: false, reason: "holds a key other than tolerates, defaults and reason" };
-  }
-  const tolerates = value.tolerates;
-  if (!Array.isArray(tolerates) || tolerates.length === 0) return { ok: false, reason: "has no list tolerates" };
-  const kinds: OptionalFailureKind[] = [];
-  for (const kind of tolerates) {
-    if (!(OPTIONAL_FAILURE_KINDS as readonly unknown[]).includes(kind)) return { ok: false, reason: "lists in tolerates a value other than could_not_run and reported_failure" };
-    if (kinds.includes(kind as OptionalFailureKind)) return { ok: false, reason: "lists a kind in tolerates twice" };
-    kinds.push(kind as OptionalFailureKind);
-  }
-  if (!kinds.includes("could_not_run")) return { ok: false, reason: "does not list could_not_run in tolerates" };
-  if (!isObj(value.defaults)) return { ok: false, reason: "has no object defaults" };
-  if (hasOwnKey(value, "reason")) {
-    const reason = value.reason;
-    if (typeof reason !== "string" || reason.trim() === "" || reason.length > OPTIONAL_REASON_MAX) {
-      return { ok: false, reason: `has a reason that is not a text of 1 to ${OPTIONAL_REASON_MAX} characters` };
-    }
-  }
-  return {
-    ok: true,
-    value: {
-      tolerates: OPTIONAL_FAILURE_KINDS.filter((k) => kinds.includes(k)),
-      defaults: { ...(value.defaults as Obj) },
-      ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
-    },
-  };
-}
-
 type Placement = { flow: Obj; key: string; scopes: readonly Obj[]; root: boolean };
 
 /** The flows a node holds: a `subflow` (FlowNode, MapNode), a ParallelFlowNode's `subflows`, a catch node's `flow`. */
@@ -1641,9 +1278,10 @@ export function readStepDataEdges(document: unknown): StepDataEdge[] {
 /**
  * The node and every component inside it (through the nesting keys; a reference,
  * `{ "$component_ref": id }` or a bare id, resolved in the scopes), each with the
- * scopes its own references resolve in.
+ * scopes its own references resolve in. A component of `without` is left out
+ * with everything only it holds.
  */
-function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: boolean }): Array<{ comp: Obj; scopes: readonly Obj[] }> {
+function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: boolean }, without?: ReadonlySet<Obj>): Array<{ comp: Obj; scopes: readonly Obj[] }> {
   const out: Array<{ comp: Obj; scopes: readonly Obj[] }> = [];
   const seen = new Set<Obj>();
   const visit = (value: unknown, inScopes: readonly Obj[]): void => {
@@ -1660,7 +1298,7 @@ function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: bool
       else if (unresolved) unresolved.found = true;
       return;
     }
-    if (!isObj(value) || seen.has(value)) return;
+    if (!isObj(value) || seen.has(value) || without?.has(value)) return;
     seen.add(value);
     const own = value.$referenced_components;
     const inner = isObj(own) ? [own, ...inScopes] : inScopes;
@@ -1762,25 +1400,10 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
       return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a component of a kind an optional step cannot hold`;
     }
     if (kind !== "ApiNode") continue;
+    // Only the exact bridge route enforces read-only application tools at run time.
+    if (comp.url === LLM_BRIDGE_WRITTEN_URL) continue;
     if (readings === undefined) {
       return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a call, and core's tool readings were not given to this check`;
-    }
-    // A model step is the bridge route in its one exact form; a url that merely ends with the bridge path is any
-    // other call, which only reads when it is a GET.
-    if (comp.url === LLM_BRIDGE_WRITTEN_URL) {
-      const reading = readStepToolDeclaration(comp);
-      if (reading.kind !== "declared") {
-        return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a model step that declares no valid tool list (metadata.cinatra.tools); without one it gets the whole toolbox, so an optional model step lists its tools (an empty list is fine)`;
-      }
-      for (const tool of reading.tools) {
-        const action = readings.modelToolAction(tool);
-        if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
-          return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that core does not classify as a read; an optional step only reads`;
-        }
-        const outward = outwardRefusal(tool, readings, BUILTIN_READ_TOOLS.has(tool));
-        if (outward !== null) return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} ${outward}`;
-      }
-      continue;
     }
     if (isHostPassthroughUrl(comp.url)) {
       const data = isObj(comp.data) ? comp.data : null;
@@ -1842,36 +1465,31 @@ function collectOptionalDeclarations(document: Obj): Array<{ node: Obj; label: s
   return declared;
 }
 
-/**
- * cinatra#6459: the tool list the run keeps enforcing for a model step that lies
- * inside a step declaring `metadata.cinatra.optional` (that step itself
- * included), found the way checkOptionalSteps reads it. That check admits such a
- * model step only on its tool list (an empty list included) and only when every
- * name on it reads, so the run offers and admits the step only the listed tools.
- * Every other model step's list is not read: `undeclared`, the default offer.
- * Fail closed: a model step with this id inside an optional step that has no
- * valid list counts as the empty list, and several such steps give the names
- * common to all of them.
- */
-export function findOptionalStepToolLimit(document: unknown, stepId: string): StepToolDeclaration {
-  if (!isObj(document) || typeof stepId !== "string" || stepId === "" || !declaresOptionalStep(document)) {
-    return { kind: "undeclared" };
+/** The calls the flow uses outside every optional step: each step id with the flow that lists it. */
+function ordinaryCalls(document: Obj, optional: ReadonlySet<Obj>, placed: Map<Obj, Placement[]>): Map<string, string> {
+  const used = subtreeOf(document, [], undefined, optional).map(({ comp }) => comp);
+  const flows = new Set(used);
+  const calls = new Map<string, string>();
+  for (const comp of used) {
+    if (comp.component_type !== "ApiNode" || typeof comp.id !== "string" || calls.has(comp.id)) continue;
+    calls.set(comp.id, quoteId(placed.get(comp)?.find((at) => flows.has(at.flow))?.flow.id));
   }
-  const lists: string[][] = [];
+  return calls;
+}
+
+/** Whether a model step is an optional step or inside one. The compile gives an id one answer (OPTIONAL_STEP_ID). */
+export function isModelStepInsideOptionalStep(document: unknown, stepId: string): boolean {
+  if (!isObj(document) || typeof stepId !== "string" || !stepId || !declaresOptionalStep(document)) return false;
   const placed = placeNodes(document);
   for (const { node } of collectOptionalDeclarations(document)) {
     const places = placed.get(node) ?? [];
     for (const scopes of places.length > 0 ? places.map((at) => at.scopes) : [[]]) {
       for (const { comp } of subtreeOf(node, scopes)) {
-        if (comp.id !== stepId || !isModelBridgeApiNode(comp)) continue;
-        const reading = readStepToolDeclaration(comp);
-        lists.push(reading.kind === "declared" ? reading.tools : []);
+        if (comp.id === stepId && isModelBridgeApiNode(comp)) return true;
       }
     }
   }
-  if (lists.length === 0) return { kind: "undeclared" };
-  const [first, ...rest] = lists;
-  return { kind: "declared", tools: first!.filter((name) => rest.every((list) => list.includes(name))) };
+  return false;
 }
 
 /**
@@ -1891,9 +1509,11 @@ export function checkOptionalSteps(
     return { ok: false, error: "OPTIONAL_MISPLACED: the flow root declares metadata.cinatra.optional; declare it on the step that may fail" };
   }
   const placed = placeNodes(document);
-  for (const { node, label } of collectOptionalDeclarations(document)) {
+  const declarations = collectOptionalDeclarations(document);
+  const ordinary = ordinaryCalls(document, new Set(declarations.map(({ node }) => node)), placed);
+  for (const { node, label } of declarations) {
     const who = `node ${quoteId(typeof node.id === "string" ? node.id : label)}`;
-    const shape = readShape(cinatraOf(node)!.optional);
+    const shape = readOptionalStepShape(cinatraOf(node)!.optional);
     if (!shape.ok) return { ok: false, error: `OPTIONAL_MALFORMED: ${who} declares metadata.cinatra.optional that ${shape.reason}` };
     const places = placed.get(node) ?? [];
     if (places.length === 0) {
@@ -1905,6 +1525,12 @@ export function checkOptionalSteps(
     for (const at of places) {
       const error = judge(node, at, readings, shape.value.defaults);
       if (error) return { ok: false, error };
+      for (const { comp } of subtreeOf(node, at.scopes)) {
+        const other = comp.component_type === "ApiNode" && typeof comp.id === "string" ? ordinary.get(comp.id) : undefined;
+        if (other === undefined) continue;
+        const place = comp === node ? `flow ${quoteId(at.flow.id)}` : `node ${quoteId(at.key)}`;
+        return { ok: false, error: `OPTIONAL_STEP_ID: step ${quoteId(comp.id)} is optional in ${place} and ordinary in flow ${other}; a run knows a step by its id alone, so give each of the two its own id` };
+      }
       if (at.root) steps.set(at.key, shape.value);
     }
   }
@@ -1977,7 +1603,7 @@ function innermostOptionalStepOfFailure(
         .map((entry) => ({ key: componentRefId(entry), node: resolveHeldComponent(entry, flowScopes) }))
         .filter((e) => e.node && e.node.component_type !== "StartNode" && e.node.component_type !== "EndNode");
       const only = wrapped.length === 1 ? wrapped[0]! : null;
-      const declared = only?.node ? readShape(cinatraOf(only.node)?.optional) : null;
+      const declared = only?.node ? readOptionalStepShape(cinatraOf(only.node)?.optional) : null;
       if (only && only.key !== null && declared?.ok && declared.value.tolerates.includes(kind)) {
         const held = subtreeOf(flow, inner);
         if (held.some(({ comp }) => comp.component_type === "ApiNode" && comp.id === stepId)) {
