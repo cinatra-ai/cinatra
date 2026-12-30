@@ -441,7 +441,9 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // row IS the package's platform lifecycle state. Adopt it as the anchor
       // (provenance switch only; STATUS PRESERVED — an archived platform row
       // stays archived, so adoption can never resurrect a retired package).
-      const platformRow = rows.find((r) => r.ownerLevel === "platform");
+      // A version installed beside the default one keeps its version, so it is
+      // never adopted (cinatra#7308).
+      const platformRow = rows.find((r) => r.ownerLevel === "platform" && r.isDefault !== false);
       if (platformRow) {
         await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,

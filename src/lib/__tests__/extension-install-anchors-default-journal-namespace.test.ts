@@ -168,6 +168,25 @@ describe("stock-install reboot survival — plural boot resolver reads the DEFAU
     expect(readInstallOp).not.toHaveBeenCalled();
   });
 
+  it("the installed copy keeps its record when the image bundles the same version (cinatra#7308)", async () => {
+    canonicalRows = [
+      stockDefaultRow({ id: "iext_bundled", source: { type: "bundled", version: "0.1.6" } }),
+      stockDefaultRow(),
+    ];
+    opsByVersion = { "0.0.0": { phase: "finalized", digest: DIGEST_016 } };
+
+    const anchors = await (await makeDefaultInstallAnchorsResolver())(PKG);
+
+    expect(anchors.map((a) => a.digest)).toEqual([DIGEST_016]);
+  });
+
+  it("two installed copies of one version are still refused", async () => {
+    canonicalRows = [stockDefaultRow({ id: "iext_one" }), stockDefaultRow({ id: "iext_two" })];
+    opsByVersion = { "0.0.0": { phase: "finalized", digest: DIGEST_016 } };
+
+    expect(await (await makeDefaultInstallAnchorsResolver())(PKG)).toEqual([]);
+  });
+
   it("the SINGULAR hot-activate resolver already resolved the same stock row (the gap was BOOT-only)", async () => {
     canonicalRows = [stockDefaultRow()];
     opsByVersion = { "0.0.0": { phase: "finalized", digest: DIGEST_016 } };

@@ -198,6 +198,24 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(result.seededLive).toEqual([]);
   });
 
+  it("a version installed beside the default one is never adopted, whichever row is read first (cinatra#7308)", async () => {
+    const beside = { ...platformNonAnchorRow("active"), id: "iext_beside", version: "9.9.9", isDefault: false };
+    readInstalledExtensionsByPackageName.mockResolvedValue([beside, { ...platformNonAnchorRow("active"), id: "iext_default", isDefault: true }]);
+    await runSeeder();
+    expect(sourceSwitchExtension.mock.calls.map(([id]) => id)).toEqual(["iext_default"]);
+    expect(installExtensionManifest).not.toHaveBeenCalled();
+
+    // Beside a workspace installation: the platform gets a default row of its own.
+    sourceSwitchExtension.mockClear();
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      beside,
+      row({ id: "iext_workspace", ownerLevel: "workspace", ownerId: "__platform__", organizationId: null, status: "active" }),
+    ]);
+    await runSeeder();
+    expect(sourceSwitchExtension).not.toHaveBeenCalled();
+    expect(installExtensionManifest).toHaveBeenCalledTimes(1);
+  });
+
   it("LEGACY stringly `static-bundle:` platform anchor row → idempotently REWRITTEN to the typed source (cinatra#792 cutover)", async () => {
     // Clean cutover, no legacy-row reader shims: the retired encoding no longer
     // matches isStaticBundleAnchorSource, so the platform-row ADOPTION branch

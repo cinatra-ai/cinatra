@@ -670,11 +670,13 @@ export async function makeDefaultInstallAnchorsResolver(
       else byVersion.set(v, [r]);
     }
     const anchors: InstallTrustAnchor[] = [];
-    for (const [version, verRows] of byVersion) {
+    for (const [version, sameVersion] of byVersion) {
+      // An installed copy comes before the bundled one, also when both hold one version.
+      const verRows = applyInstallRowPrecedence(sameVersion);
       if (verRows.length !== 1) {
         console.warn(
           `[extension-install-anchor] refusing ambiguous version ${packageName}@${version}: ` +
-            `${verRows.length} live owner rows in org ${derivedOrgId ?? "(null)"} — skipping (fail-closed)`,
+            `${sameVersion.length} live owner rows in org ${derivedOrgId ?? "(null)"} — skipping (fail-closed)`,
         );
         continue;
       }
