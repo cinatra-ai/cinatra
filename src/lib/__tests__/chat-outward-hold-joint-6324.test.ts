@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 // cinatra#6324: the whole road of a held chat call, in one process —
 // a chat request calls a tool that declares an outward effect through the
@@ -386,6 +387,16 @@ describe("a held chat call, end to end in one process", () => {
     expect(hoisted.runs).toBe(1);
     // The confirmed tool is handed what was parked, not what the other handler passed.
     expect(hoisted.received).toEqual([{}]);
+  });
+
+  // The confirmed call runs what was parked: a call that passes no arguments to a tool with a schema has nothing to
+  // ask the person about, and an empty object in its place would run something the call never said.
+  it("parks and runs nothing when a call passes no arguments to a tool that has an input schema", async () => {
+    hoisted.replayed = { inputSchema: z.object({ requestId: z.string() }) };
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", undefined))).rejects.toThrow(
+      /could not be prepared \(arguments_unreadable\)/,
+    );
+    expect(hoisted.parks).toHaveLength(0);
   });
 
   it.each([

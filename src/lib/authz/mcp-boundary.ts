@@ -37,7 +37,6 @@ import type { ActorContext } from "./actor-context";
 import type { OboCeilingChain, OboCeilingTier } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { PENDING_CONFIRMATION_MESSAGE_PREFIX } from "@/lib/connector-instance-mcp-transport";
 import {
-  PENDING_CALL_EXPIRY_MS,
   parkPendingToolCall,
   takeOutwardHoldRelease,
   markOutwardHoldReleaseRefused,
@@ -447,12 +446,10 @@ export const OUTWARD_CHAT_HOLD_UNAVAILABLE_REASON = "outward_hold_unavailable";
  * changed after the park or the resume's identity check. */
 export const OUTWARD_HOLD_RELEASE_CHANGED_REASON = "outward_hold_registration_changed";
 
+/** A call's arguments when they are an object. A call that passed none is not one: for a tool that takes no
+ * arguments both roads hand `{}`, and a tool with an input schema must not be given `{}` that nobody passed. */
 function argumentsRecord(args: unknown): Record<string, unknown> | null {
-  return args === undefined
-    ? {}
-    : args !== null && typeof args === "object" && !Array.isArray(args)
-      ? (args as Record<string, unknown>)
-      : null;
+  return args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
 }
 
 /** The release in scope for this call, checked against the registration the
@@ -549,7 +546,8 @@ async function holdOutwardChatCall(req: McpBoundaryRequest): Promise<McpBoundary
       mode: "enforced", boundary: "delegated_chat_token", reason: OUTWARD_CHAT_CALL_HELD_REASON,
       pendingCallId: parked.id, reused: parked.reused,
     });
-    const minutes = Math.round(PENDING_CALL_EXPIRY_MS / 60_000);
+    // A reused confirmation has only the time it has left.
+    const minutes = Math.max(1, Math.ceil((Date.parse(parked.expiresAt) - Date.now()) / 60_000));
     return {
       allowed: false,
       reason: OUTWARD_CHAT_CALL_HELD_REASON,

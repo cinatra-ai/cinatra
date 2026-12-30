@@ -143,6 +143,17 @@ describe("the chat hold of an outward tool call", () => {
     );
   });
 
+  // A call that reuses a pending confirmation has only the time that confirmation has left.
+  it("states the time that is left of the pending confirmation, not a new full term", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-19T12:11:00.000Z"), toFake: ["Date"] });
+    try {
+      park.fn.mockResolvedValue({ outcome: "parked", id: PARKED_ID, expiresAt: "2026-12-19T12:15:00.000Z", reused: true });
+      expect(((await call()) as { message?: string }).message).toContain("(expires in 4 minutes)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets exactly the released call through once, and holds a changed or repeated call again", async () => {
     await runWithOutwardHoldRelease(release(), async () => {
       expect(await call({ toolArguments: { ...ARGS, body: "changed" } })).toMatchObject({ reason: "pending_confirmation" });
