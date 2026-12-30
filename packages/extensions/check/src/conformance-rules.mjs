@@ -40,6 +40,7 @@ import {
 } from "./assistant-declaration.mjs";
 import { contextSlotProblemsInFlow } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
+import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -337,6 +338,7 @@ export const RULE_DAYS = Object.freeze({
     "flow.catch-node-or-reserved-name",
     "manifest.sdk-abi-range-missing",
     "flow.environment-placeholder",
+    "flow.visible-input-not-asked",
     "manifest.dependency-kind-retired",
     "manifest.kind-retired",
   ],
@@ -1750,8 +1752,9 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs). */
+/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs). */
 export const AGENT_FLOW_RULES = Object.freeze({
+  "visible_input_setup_omission": "flow.visible-input-not-asked",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
@@ -1780,7 +1783,11 @@ export function agentFlowFindings(pkg, files, readText) {
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    return [...environmentPlaceholderFindings([text, document], String(pkg.name)), ...authoredCatchFindings(document)].map((f) => ({
+    return [
+      ...visibleInputFindings(document, String(pkg.name)),
+      ...environmentPlaceholderFindings([text, document], String(pkg.name)),
+      ...authoredCatchFindings(document),
+    ].map((f) => ({
       ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
