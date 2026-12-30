@@ -44,7 +44,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isAlias, isCollection, isMap, isPair, isSeq, parseDocument } from "yaml";
+import { isAlias, isCollection, isMap, isPair, isSeq, parse, parseDocument } from "yaml";
 
 import {
   GRAPHITI_ALL_KEY_NAMES,
@@ -132,15 +132,6 @@ const BUILT = {
   "kg:up:prod": ["production", ["docker", "compose", "-f", "docker-compose.yml", "-f", "-", "up", "-d", "graphiti"]],
 };
 
-/** The entries of the graphiti service that no arm of the generator touches. */
-const STATIC_NAMES = [
-  "DATABASE__PROVIDER",
-  "DATABASE__PROVIDERS__NEO4J__URI",
-  "DATABASE__PROVIDERS__NEO4J__USERNAME",
-  "DATABASE__PROVIDERS__NEO4J__PASSWORD",
-  "SEMAPHORE_LIMIT",
-];
-
 /** The text of a compose file of the checkout. */
 const composeText = (file) => readFileSync(path.join(CHECKOUT_ROOT, file), "utf8");
 
@@ -210,6 +201,23 @@ function environmentOf(service) {
   return Object.entries(written).map(([name, value]) => [name, typeof value === "bigint" ? String(value) : value]);
 }
 
+/** Nested settings use double underscores between path segments. */
+function settingNames(section) {
+  return Object.entries(section).flatMap(([key, value]) => {
+    const name = key.toUpperCase();
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      ? settingNames(value).map((child) => `${name}__${child}`)
+      : [name];
+  });
+}
+
+const { llm, embedder } = parse(composeText("docker/graphiti/config.yaml"), { merge: true });
+const generated = readCompose(composeOverrideText()).file.services.graphiti;
+const PROVIDER_NAMES = new Set([
+  ...environmentOf(generated).map(([name]) => name),
+  ...settingNames({ llm, embedder }),
+]);
+
 /** A volume in its short or long form. */
 function mountOf(volume) {
   if (typeof volume !== "string") {
@@ -227,7 +235,7 @@ function graphiti(...texts) {
     expect(problems).toEqual([]);
     return file.services?.graphiti ?? {};
   });
-  const settings = services.flatMap(environmentOf).filter(([name]) => !STATIC_NAMES.includes(name));
+  const settings = services.flatMap(environmentOf).filter(([name]) => PROVIDER_NAMES.has(name));
   const mounts = services.flatMap((service) => (service.volumes ?? []).map(mountOf));
   return {
     settings: Object.fromEntries(settings),
@@ -235,6 +243,37 @@ function graphiti(...texts) {
     command: services.reduce((command, service) => service.command ?? command, undefined),
     environment: Object.fromEntries(services.flatMap(environmentOf)),
   };
+}
+
+function commandWords(command) {
+  if (Array.isArray(command)) return command;
+  const words = [];
+  let word = "";
+  let quote = "";
+  let started = false;
+  for (let i = 0; i < command.length; i++) {
+    const char = command[i];
+    if (!quote && /\s/.test(char)) {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+      continue;
+    }
+    started = true;
+    if (char === quote) {
+      quote = "";
+    } else if (!quote && (char === "'" || char === '"')) {
+      quote = char;
+    } else if (char === "\\" && quote !== "'") {
+      if (++i === command.length) throw new Error("Missing escaped character");
+      word += command[i];
+    } else {
+      word += char;
+    }
+  }
+  if (quote) throw new Error("Unclosed quote");
+  if (started) words.push(word);
+  return words;
 }
 
 /** The words of a volume, a command or an entrypoint, in any of their forms. */
@@ -270,7 +309,7 @@ function providerFaults(text) {
     }
   }
   for (const [name, value] of environmentOf(service)) {
-    if (STATIC_NAMES.includes(name)) continue;
+    if (!PROVIDER_NAMES.has(name)) continue;
     if (value === null) faults.push(`${name} is taken from the shell`);
     else if (wordsOf([name, value]).some((word) => VARIABLE.test(word))) faults.push(`${name} reads a variable`);
   }
@@ -1049,6 +1088,45 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   );
 
   const service = (...lines) => ["services:", "  graphiti:", ...lines].join("\n");
+
+  it("builds setting names from nested fields", () => {
+    expect(settingNames({ section: { option: 1, providers: { local: { max_retries: 3 } } } })).toEqual([
+      "SECTION__OPTION",
+      "SECTION__PROVIDERS__LOCAL__MAX_RETRIES",
+    ]);
+  });
+
+  const expectedNames = new Set([...GRAPHITI_GENERATED_NAMES, ...settingNames({ llm, embedder })]);
+  it.each([...expectedNames])("checks the provider setting %s", (name) => {
+    const text = service("    environment:", `      - ${name}`);
+    expect(graphiti(text).settings).toEqual({ [name]: null });
+    expect(providerFaults(text)).toEqual([`${name} is taken from the shell`]);
+  });
+
+  it("keeps ordinary entries out of provider settings", () => {
+    const text = service("    environment:", "      LOG_LEVEL: info");
+    expect(graphiti(text).environment).toEqual({ LOG_LEVEL: "info" });
+    expect(graphiti(text).settings).toEqual({});
+  });
+
+  it("allows ordinary entries from the environment", () => {
+    expect(providerFaults(service("    environment: [LOG_LEVEL]"))).toEqual([]);
+    expect(providerFaults(service("    environment:", "      LOG_LEVEL: ${LEVEL:-info}"))).toEqual([]);
+  });
+
+  it.each([
+    ["--config /a", "/a"],
+    ['--config "/a"', "/a"],
+    ["--config '/a'", "/a"],
+    ['--config "/a b"', "/a b"],
+    ["--config /a\\ b", "/a b"],
+    ["--config '/a\\b'", "/a\\b"],
+    ['--config "/a\\"b"', '/a"b'],
+    [["--config", "/a b"], "/a b"],
+  ])("reads the path in %j", (command, target) => {
+    expect(commandWords(command)).toEqual(["--config", target]);
+  });
+
   const merged = (entry) => ["x-env: &env", `  ${entry}`, service("    environment:", "      <<: *env")].join("\n");
   it.each([
     ["an entry without a value", service("    environment:", "      OPENAI_API_KEY:")],
@@ -1203,7 +1281,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     const files = indexerStartCommand(start).flatMap((word, i, words) => (words[i - 1] === "-f" ? [word] : []));
     const texts = files.map((file) => (file === GENERATOR_FILE ? composeOverrideText() : composeText(file)));
     const { command, mounts, environment } = graphiti(...texts);
-    const words = typeof command === "string" ? command.trim().split(/\s+/) : command;
+    const words = commandWords(command);
     // The server takes the last `--config`; words after its path are its own.
     const at = words.lastIndexOf("--config");
     expect(at).toBeGreaterThan(-1);
