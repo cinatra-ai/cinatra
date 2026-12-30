@@ -470,10 +470,15 @@ const textOf = (value: unknown): string | null => (typeof value === "string" && 
 export const reportsError = (value: unknown): boolean =>
   Boolean(value) && (typeof value !== "object" || value instanceof Error || Object.keys(value as object).length > 0);
 
-/** The words with the masking of a preview: what follows a secret-ish name and `:` or `=` is masked. */
+/** The names a preview masks, also as a sentence writes them ("API key"), and further names of the same things. */
+const SECRET_IN_WORDS = /(pass(?:word)?|pwd|secret|token|(?:api|access|private)[\s_\-\u2010-\u2015\u2212]*key|credential|authorization|bearer)[\s\S]*/iu;
+
+/**
+ * The words of a failure with the masking: from the first such name on, everything goes, quoted or not, over all
+ * lines. Harmless words are lost with it; no value after such a name is shown.
+ */
 export function maskAnswerWords(words: string): string {
-  const named = `((?:${SECRET_KEY_PATTERN.source})[\\w-]*["']?\\s*[:=]\\s*(?:(?:Bearer|Basic)\\s+)?["']?)[^\\s"',;}]+`;
-  return words.replace(new RegExp(named, "gi"), "$1[redacted]");
+  return words.replace(SECRET_IN_WORDS, "$1 [redacted]");
 }
 
 /** The object or list that a text is written as, else null. */

@@ -58,8 +58,12 @@ function outcomeLineFor(record: ConnectorInstancePendingCallRecord): string {
       if (record.callKind === "tool" && record.failureCode === "execution_interrupted") {
         return `[confirmed, outcome unknown] ${target} → outcome unknown; do not send it again on your own; ask the user to check`;
       }
-      return record.failureCode === "execution_interrupted"
-        ? `[confirmed, outcome unknown] ${target} → interrupted; verify on the site before retrying`
+      if (record.failureCode === "execution_interrupted") {
+        return `[confirmed, outcome unknown] ${target} → interrupted; verify on the site before retrying`;
+      }
+      // A tool that answered with a failure ran: the record cannot say that it did nothing.
+      return refusalOf(record) !== null
+        ? `[confirmed, the tool reported a failure] ${target} → failed (${record.failureCode ?? "error"})`
         : `[confirmed but not executed] ${target} → failed (${record.failureCode ?? "error"})`;
     case "denied":
       return `[user denied] ${target} → not executed`;

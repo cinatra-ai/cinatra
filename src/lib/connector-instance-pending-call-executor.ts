@@ -252,7 +252,7 @@ export const REFUSAL_TEXT_MAX_BYTES = 1024;
 export const SAVED_NOT_PUBLISHED_CODE = "saved_not_published";
 
 /** What `result_summary` keeps of a confirmed tool call that did not succeed. */
-export type RefusalSummary = { ok: false; refusal?: string; resultPreview?: string };
+export type RefusalSummary = { ok: false; refusal?: string };
 
 type ToolCallOutcome = {
   status: "executed" | "failed";
@@ -299,14 +299,13 @@ function refusalCode(code: unknown): string {
  * answer that carries `buildError` saved the work and did not publish it: the call
  * ran, so it is recorded as executed, with a code that says so and its words.
  * Some handlers return a whole tool result as their answer, so its
- * `structuredContent` is read as well.
+ * `structuredContent` is read as well. Of a call that failed, or did not publish,
+ * the record keeps the masked words and no preview of the answer.
  */
 export function readToolAnswer(answer: unknown, told?: AnswerFailure): ToolCallOutcome {
-  const resultSummary = buildResultSummary(answer);
   const summary = (text: string | null): RefusalSummary => ({
     ok: false,
     ...(text ? { refusal: boundedRefusal(maskAnswerWords(text)) } : {}),
-    resultPreview: resultSummary.resultPreview,
   });
   const failure = told ?? readAnswerFailure(answer);
   if (failure) {
@@ -322,7 +321,7 @@ export function readToolAnswer(answer: unknown, told?: AnswerFailure): ToolCallO
       resultSummary: summary(wordsOf(layer.buildError) ?? wordsOf(error?.error) ?? wordsOf(error?.message)),
     };
   }
-  return { status: "executed", resultSummary };
+  return { status: "executed", resultSummary: buildResultSummary(answer) };
 }
 
 /** An answer that the door read as a failure, carried from the default run to its record. */

@@ -595,7 +595,7 @@ describe("decidePendingCall on a parked tool call", () => {
     ["a code that has a meaning of its own here", { code: "execution_interrupted", error: "no" }, "tool_refused", "no"],
     ["the code of work that was saved", { code: "saved_not_published", error: "no" }, "tool_refused", "no"],
     ["a failure with no words", { success: false, apiKey: "k-1" }, "tool_refused", NO_WORDS_TEXT],
-    ["words that are data with no words", { success: false, message: '{"apiKey":"k-1"}' }, "tool_refused", '{"apiKey":"[redacted]"}'],
+    ["words that are data with no words", { success: false, message: '{"apiKey":"k-1"}' }, "tool_refused", '{"apiKey [redacted]'],
   ])("records %s as failed and keeps the tool's own words", async (_label, answer, failureCode, refusal) => {
     const { deps } = makeDeps({ invokeTool: vi.fn(async () => answer) });
     expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode });
@@ -622,11 +622,26 @@ describe("decidePendingCall on a parked tool call", () => {
     );
   });
 
+  // From a secret-ish name on everything goes, quoted or not: a value of several words leaves none behind.
   it.each([
-    ["Rejected: api_key=k-1", "Rejected: api_key=[redacted]"],
-    ["The Authorization: Bearer k-1 was refused", "The Authorization: Bearer [redacted] was refused"],
-  ])("masks the words of a failure as a preview is masked: %s", (message, refusal) => {
-    expect(readToolAnswer({ success: false, message }).resultSummary).toMatchObject({ refusal });
+    ["Rejected: api_key=k-1", "Rejected: api_key [redacted]"],
+    ["The Authorization: Bearer k-1 was refused", "The Authorization [redacted]"],
+    ['Login failed. password: "correct horse battery staple"', "Login failed. password [redacted]"],
+    ["token = first, second; third", "token [redacted]"],
+    ["The secret is\nk-1 k-2", "The secret [redacted]"],
+    ["Incorrect API key provided: sk-live-abc123. Check it.", "Incorrect API key [redacted]"],
+    ["The access key is k-1", "The access key [redacted]"],
+    ["A private\u2011key k-1 was rejected", "A private\u2011key [redacted]"],
+    ["Bearer k-1 was refused", "Bearer [redacted]"],
+  ])("masks the words of a failure to their end: %s", (message, refusal) => {
+    expect(readToolAnswer({ success: false, message }).resultSummary).toStrictEqual({ ok: false, refusal });
+  });
+
+  it.each([
+    ["a failure", { success: false, message: "not installed", apiKey: "k-1", content: [{ type: "text", text: "password: k-2" }] }, "not installed"],
+    ["work that was not published", { id: "acr_1", apiKey: "k-1", buildError: { error: "no license" } }, "no license"],
+  ])("keeps no preview of the answer of %s", (_label, answer, refusal) => {
+    expect(readToolAnswer(answer).resultSummary).toStrictEqual({ ok: false, refusal });
   });
 
   it.each([

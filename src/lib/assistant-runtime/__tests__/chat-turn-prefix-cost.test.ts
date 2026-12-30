@@ -103,6 +103,8 @@ vi.mock("@/lib/artifacts/attachment-resolver-ports", () => ({
 vi.mock("@/lib/agent-run-skills-used", () => ({
   recordTurnSkillDelivery: vi.fn(async () => 0),
 }));
+// What the skill delivery adds to the stable head; empty unless a case sets it.
+const skillDelivery = vi.hoisted(() => ({ context: "" }));
 // A GENUINELY MUTATING volatile source (convergence round 1, finding 4). The
 // pending-confirmation section is a one-hour sliding window over live rows, so
 // it really does change between two turns of one conversation. Driving it from
@@ -174,7 +176,7 @@ vi.mock("@cinatra-ai/llm", () => ({
     provider: "openai",
     deliver: vi.fn(async () => ({
       tools: [{ type: "function", name: "shell" }],
-      systemContext: "",
+      systemContext: skillDelivery.context,
       exposure: [],
     })),
   })),
@@ -317,6 +319,7 @@ beforeEach(() => {
   volatileState.pending = "";
   userSections.sections = [];
   instanceIdentity.value = null;
+  skillDelivery.context = "";
 });
 
 /** The longest common prefix of two strings, in bytes. */
@@ -486,8 +489,14 @@ describe("lever 2: the cacheable prefix is byte-identical across turns", () => {
   });
 
   it("puts the volatile user context AFTER the stable head", async () => {
+    skillDelivery.context = "SKILL_CONTEXT";
+    instanceIdentity.value = { instanceNamespace: "acme", firstPublishedAt: null };
     const system = (await runTurn(["hi"])).system as string;
-    expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(system.indexOf("User context:"));
+    // Every fixed part of the head, in its order, and the user context behind them.
+    const at = [SYSTEM_BODY, "SKILL_CONTEXT", 'Instance vendor namespace: "acme"', "User context:"]
+      .map((part) => system.indexOf(part));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
     // cinatra#6324: the confirm-before-build policy is gone from the head.
     expect(system).not.toContain("Extension implementation confirmation policy");
   });
