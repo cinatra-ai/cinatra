@@ -164,10 +164,10 @@ Each row is one test with the same number.
 | 35 | core declares a type for the tasks of a project tool, also when a list names it | fails |
 | 36 | each written form of such a type | fails |
 | 37 | other types; a type whose title, name or planning field is only a method, a function, `static`, never there or not known; a test, the SDK | passes |
-| 38 | a type that takes in a part from an outside package / the same one with a part of core in its place | passes / fails |
+| 38 | a type that takes in a part from an outside package / the same one with a part of core, or with a generic type of TypeScript's own, in its place | passes / fails |
 | 39 | a type that takes in the type of a value / the same one written down as a type | passes / fails |
 | 40 | a type with type parameters, or that takes in such a type of core / the same one without them | passes / fails |
-| 41 | a member taken out with one computed key after another, out of a `Record` with a written and then a computed one, or out of a class with a computed one / the same one with a written key last | passes / fails |
+| 41 | a member taken out with one computed key after another, out of a `Record` or a mapped type with a computed one last, or out of a class with a computed one / the same one with a written key last | passes / fails |
 
 ## Next stage
 
@@ -199,10 +199,11 @@ Each row is one test with the same number.
   (`Partial<Props>["row"]`). Of a method the parameters and the result count together. An element (`Rows[number]`,
   `Rows[0]`) and what a `Record` holds (`Rows[string]`) count as a whole, with all that the list or the `Record` is
   written with. A mapped type is followed with the key that is taken out: `{ [K in keyof Props]: Props[K] }["row"]` is
-  read as `Props["row"]`. When it renames its keys (`as`), each member counts. With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
+  read as `Props["row"]`. When it renames its keys (`as`), each member counts, and so it does for
+  a member below that key (`{ [K in keyof Props]: { value: Props[K] } }["row"]["value"]`). With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
   counts, not what it holds; a class with such a key, and one such key after another,
-  are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a written key and
-  then a computed one (`Rows["row"][keyof Row]`).
+  are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a computed key
+  last (`Rows["row"][keyof Row]`).
 - When this was built, 579 of the 6776 declarations in core were not read for one of these reasons, 94 of them only
   because of type parameters.
 - A type without a name of its own is not read as one for tasks: one written at a parameter, a variable or a

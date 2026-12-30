@@ -447,7 +447,7 @@ export function scan(repoRoot = REPO_ROOT) {
     return each.includes(undefined) ? undefined : each.flat();
   };
   const isSignature = (n) => ts.isCallSignatureDeclaration(n) || ts.isConstructSignatureDeclaration(n);
-  /** `keys`: the written keys that take a member out of what is read, the next one first; null for any member of a `Record` or a mapped type. `names`: what the key of a mapped type stands for then. */
+  /** `keys`: the written keys that take a member out of what is read, the next one first. `names`: what the key of a mapped type stands for then. */
   const unseen = (keys = [], names = new Map()) => ({ before: new Map(), keys, names });
   /** True when this was read before with the same keys: a type that holds itself. */
   const wasSeen = ({ before, keys }, open, what) => {
@@ -455,22 +455,24 @@ export function scan(repoRoot = REPO_ROOT) {
     const set = before.get(at) ?? before.set(at, new Set()).get(at);
     return set.has(what) || !set.add(what);
   };
-  /** True for a list and for a `Record`: what a key gives is a part of how the type is written, not a member in it. */
-  const givesWhole = (type, kind) => {
-    const at = checker.getIndexInfoOfType(type, kind);
-    return at !== undefined && (!at.declaration || isTypeScripts(at.declaration));
-  };
+  /** True for a list: an element is a part of how the type is written, not a member in it. */
+  const isList = (type) => waysOf(type).every((way) => {
+    const at = checker.getIndexInfoOfType(way, ts.IndexKind.Number)?.declaration;
+    return at !== undefined && isTypeScripts(at);
+  });
   /** `hasUnread` for the member that a written key takes out of a type. */
   const memberUnread = (object, key, seen, open) => {
     const from = checker.getTypeFromTypeNode(object);
     const member = checker.getPropertyOfType(from, key);
-    if (!member) return hasUnread(object, seen, !givesWhole(from, ts.IndexKind.String));
+    if (!member) return open || hasUnread(object, seen, true);
     const written = (member.declarations ?? []).filter((d) => !ts.isSetAccessor(d));
     const types = written.flatMap((d) => [d.type, ...(d.parameters ?? []).map((p) => p.type)]);
     if (open && !written.length) return true; // a member of a member that no source writes
     // What an interface or a class writes itself does not depend on its bases: only a value or a generic type on the way there counts.
     const isOwn = written.length > 0 && written.every((d) => from.symbol?.declarations?.includes(ts.isParameter(d) ? d.parent.parent : d.parent));
     const keys = [key, ...seen.keys];
+    // What a mapped type gives is written in it, not in the type it maps over.
+    if (from.symbol?.declarations?.some((d) => ts.isMappedTypeNode(d) && !isTypeScripts(d))) return open || hasUnread(object, { ...seen, keys });
     if (hasUnread(object, isOwn && !seen.onTheWay ? { ...unseen(keys, seen.names), onTheWay: true } : { ...seen, keys })) return true;
     return types.some((type) => !type || (!wasSeen(seen, open, type) && hasUnread(type, seen, open)));
   };
@@ -493,20 +495,17 @@ export function scan(repoRoot = REPO_ROOT) {
       const keys = key === undefined ? namesOfKey(node.indexType) : [key];
       if (keys) return keys.some((key) => memberUnread(node.objectType, key, seen, open));
       // An element of a list is taken as a whole.
-      const index = checker.getTypeFromTypeNode(node.indexType);
-      const kind = waysOf(index).every((t) => t.flags & ts.TypeFlags.NumberLike) ? ts.IndexKind.Number : ts.IndexKind.String;
-      const isElement = (kind === ts.IndexKind.Number || index.flags & ts.TypeFlags.String) && givesWhole(checker.getTypeFromTypeNode(node.objectType), kind);
+      const isNumber = waysOf(checker.getTypeFromTypeNode(node.indexType)).every((t) => t.flags & ts.TypeFlags.NumberLike);
+      const isElement = isNumber && isList(checker.getTypeFromTypeNode(node.objectType));
       if (open && !isElement) return true; // a member of a member
-      // The index signature of a list is written in TypeScript's own files, that of a `Record` or a mapped type nowhere.
-      const isOfRecord = isElement && !checker.getIndexInfoOfType(checker.getTypeFromTypeNode(node.objectType), kind).declaration;
-      return hasUnread(node.objectType, isOfRecord ? { ...seen, keys: [null, ...seen.keys] } : seen, open || !isElement) || hasUnread(node.indexType, { ...seen, keys: [] });
+      return hasUnread(node.objectType, seen, open || !isElement) || hasUnread(node.indexType, { ...seen, keys: [] });
     }
     if (ts.isMappedTypeNode(node) && !open) {
       if (hasUnread(node.typeParameter, { ...seen, keys: [] })) return true;
       if (!seen.keys.length) return false; // what its members hold
       const [taken, ...keys] = seen.keys;
       const names = new Map(seen.names);
-      if (taken !== null && !node.nameType) names.set(checker.getSymbolAtLocation(node.typeParameter.name), taken);
+      if (!node.nameType) names.set(checker.getSymbolAtLocation(node.typeParameter.name), taken);
       return hasUnread(node.type, { ...seen, keys, names });
     }
     const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : ts.isImportTypeNode(node) ? node.qualifier : undefined;
@@ -515,7 +514,7 @@ export function scan(repoRoot = REPO_ROOT) {
     // Below a member only the member itself counts: also one of a mapped type or of a `Record`.
     const isRecord = symbol?.name === "Record" && symbol.declarations.every(isTypeScripts);
     const holdsMembers = ts.isTypeElement(node) || ts.isMappedTypeNode(node) || isRecord;
-    const within = isRecord ? { ...seen, keys: seen.keys.slice(1) } : seen;
+    const within = isRecord && !open ? { ...seen, keys: seen.keys.slice(1) } : seen;
     return Boolean(ts.forEachChild(node, (child) => hasUnread(child, within, open && !holdsMembers)));
   };
   const takesUnread = (symbol, seen = unseen(), open = false) => {
