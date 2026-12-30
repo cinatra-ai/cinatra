@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { objectTypeRegistry } from "./registry";
+import type { ObjectTypeDefinition } from "./types";
 
 /**
  * Layered identity resolution:
@@ -18,7 +19,12 @@ import { objectTypeRegistry } from "./registry";
  * The resulting hash is used as an attribute filter against Graphiti
  * `/retrieve/search` to locate an existing entity before insert (dedup).
  */
-export function resolveIdentity(type: string, data: unknown): string | null {
+export function resolveIdentity(
+  type: string,
+  data: unknown,
+  // A save that read the definition once hands it in.
+  definition?: ObjectTypeDefinition<unknown>,
+): string | null {
   // Layer 1: explicit external_id wins over everything
   const dataObj = data as Record<string, unknown> | null;
   if (dataObj && typeof dataObj === "object") {
@@ -37,7 +43,7 @@ export function resolveIdentity(type: string, data: unknown): string | null {
   }
 
   // Layer 2: canonical key extraction via type's identityKey function
-  const def = objectTypeRegistry.resolve(type);
+  const def = definition ?? objectTypeRegistry.resolve(type);
   if (!def || !def.identityKey) return null;
   let raw: string | null;
   try {

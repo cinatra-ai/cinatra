@@ -78,7 +78,8 @@ export async function storeToolResultRecords(
         continue;
       }
       try {
-        await client.save({ typeHint: declaration.typeId, rawData: record });
+        // The claim says who owns the type, the registry who defines it here: both.
+        await client.save({ typeHint: declaration.typeId, rawData: record, definedBy: admission.admittedPackages });
       } catch (err) {
         report(err instanceof Error ? err.message : String(err));
       }

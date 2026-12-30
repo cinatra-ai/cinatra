@@ -74,6 +74,7 @@ import "@/lib/register-connection-ownership-readers";
 // the loader's own fail-open path and the post-boot required-set activation
 // assertion of the registration cutover are the backstops.
 
+import { isDeepStrictEqual } from "node:util";
 import { isInstallBlockingEdge } from "@cinatra-ai/extensions/dependency-closure";
 import type { NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
@@ -400,6 +401,20 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // (drift-gated write — see ensureDeclarationCached).
         await ensureDeclarationCached(rec, anchored.id, anchored.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
+        // A declaration can change with the image (cinatra#4859): the anchor keeps the image's edges.
+        if (!isDeepStrictEqual(anchored.dependencies, rec.dependencies ?? [])) {
+          try {
+            const { recordExtensionDependencies } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+            await recordExtensionDependencies(anchored.id, rec.dependencies ?? [], actorOpts);
+          } catch (err) {
+            result.refreshFailed.push(rec.packageName);
+            console.error(
+              `[static-bundle-lifecycle] could not record the declared dependencies of ${rec.packageName} — ` +
+                `the install record keeps its previous ones:`,
+              err instanceof Error ? err.message : err,
+            );
+          }
+        }
         const versionDrift = src.version !== version;
         const digestDrift = digest !== undefined && src.digest !== digest;
         if (!versionDrift && !digestDrift) continue;

@@ -84,7 +84,7 @@ describe("the records a tool's result states", () => {
     const result = { ok: true, record: RECORD };
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
-    expect(saved).toEqual([{ typeHint: RECORDS.typeId, rawData: RECORD }]);
+    expect(saved).toEqual([{ typeHint: RECORDS.typeId, rawData: RECORD, definedBy: ["@example/records"] }]);
     expect(actors[0]).toMatchObject({ principalId: "user-1", organizationId: "org-1" });
   });
 
