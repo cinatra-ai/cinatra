@@ -305,7 +305,7 @@ describe("SetupPage Connect and Disconnect", () => {
     ["Connect outside the columns", (status: Status) => pageWith(
       roleButton("connect", "a", "Connect"),
       { component: "columns", children: [roleButton("disconnect", "a", "Disconnect"), cardOf(status, "probe")] },
-    ), ["Save", "Disconnect"]],
+    ), ["Disconnect", "Save"]],
     ["Disconnect outside the columns", (status: Status) => pageWith(
       { component: "columns", children: [roleButton("connect", "a", "Connect"), cardOf(status, "probe")] },
       roleButton("disconnect", "a", "Disconnect"),
@@ -315,6 +315,27 @@ describe("SetupPage Connect and Disconnect", () => {
     expect(actions()).toEqual(connected);
     rerender(<SetupPage page={of("disconnected")} pageKey="a" onRunAction={ok()} />);
     expect(actions()).toEqual(["Connect"]);
+  });
+
+  // Catches: a row at the place of its first action, above a field or a text that is declared later.
+  it.each([
+    ["disconnected", ["Connect"]],
+    ["connected", ["Disconnect", "Save"]],
+  ] as Array<[Status, string[]]>)("draws the row below every field and text, whatever the declared order, on a %s card", (status, names) => {
+    const mixed = [
+      roleButton("connect", "a", "Connect"),
+      { component: "secret-field", props: { name: "apiKey", label: "API key" } },
+      roleButton("disconnect", "a", "Disconnect"),
+      { component: "field", props: { kind: "text", name: "region", label: "Region" } },
+      { component: "text", props: { text: "Declared last." } },
+      cardOf(status, "probe"),
+    ];
+    render(<SetupPage page={pageWith({ component: "columns", children: mixed })} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(names);
+    const row = button(names[0]).parentElement!;
+    const above = [input("API key"), input("Region"), screen.getByText("Declared last.")];
+    expect(above.every((node) => node.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(row.parentElement!.lastElementChild).toBe(row);
   });
 
   // Catches: two buttons named Save that run different actions, also when they stand apart.
@@ -957,7 +978,7 @@ describe("SetupPage keeps a run with its card over a newly supplied page", () =>
           cardWith("y", y),
         ),
       ],
-      ["Connect x", "Check"],
+      ["Check", "Connect x"],
     ],
     ["removes the card", [pageOf(cardWith("y", y))], []],
     [

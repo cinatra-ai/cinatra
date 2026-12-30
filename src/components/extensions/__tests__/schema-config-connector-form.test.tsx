@@ -612,6 +612,22 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     expect(names).toEqual(buttons.map(([name]) => name));
   });
 
+  // Catches: a row at the place of its first action, above a field that is declared later.
+  it.each([
+    [false, NOT_CONNECTED],
+    [true, CONNECTED],
+  ])("draws the row below every field, whatever the declared order (connected: %s)", async (connected, buttons) => {
+    const [apiKey, connect, disconnect, banner] = CONN_SURFACE.fields;
+    const text = { kind: "text", key: "region", label: "Region" };
+    await mount(connected, { fields: [connect, apiKey, disconnect, banner, text] });
+    expect(drawn()).toEqual(buttons);
+    const inputs = [...container.querySelectorAll("input")];
+    expect(inputs.map((field) => field.name)).toEqual(["apiKey", "region"]);
+    const follows = (field: Element) => field.compareDocumentPosition(rowOfButtons()) & Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(inputs.every(follows)).toBe(true);
+    expect(rowOfButtons().parentElement!.lastElementChild).toBe(rowOfButtons());
+  });
+
   // Catches: a state that stays, a Save that runs another action than Connect, or one that sends the earlier values.
   it("after a connect it draws Disconnect and Save, and Save sends the changed values", async () => {
     const sent: unknown[] = [];

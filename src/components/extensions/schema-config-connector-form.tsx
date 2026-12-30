@@ -418,30 +418,18 @@ export function SchemaConfigConnectorForm({
   // Canonical connection actions (design §II items 7/8/15/16): any `named-action`
   // carrying a `role` ("connect"/"disconnect") is LIFTED out of the normal
   // one-row-per-field flow and rendered together as ONE right-aligned
-  // `ConnectionActionsRow`, at the slot of the FIRST role action. Role-less named
-  // actions (e.g. the openai "Save skills administration") render unchanged.
+  // `ConnectionActionsRow` below everything else of its group, whatever the
+  // declared order. Role-less named actions (e.g. the openai "Save skills
+  // administration") render unchanged.
   const renderGroup = (fields: SchemaConfigField[]) => {
     const shown = omit ? fields.filter((f) => !omit.has(f.kind)) : fields;
     const roleActions = shown.filter(
       (f): f is NamedActionField => f.kind === "named-action" && !!f.role,
     );
-    const firstRoleIdx = shown.findIndex((f) => f.kind === "named-action" && !!f.role);
     return (
       <FieldGroup>
         {shown.map((field, i) => {
-          if (field.kind === "named-action" && field.role) {
-            // Render the whole connection-actions row ONCE, at the first role slot.
-            return i === firstRoleIdx ? (
-              <ConnectionActionsRow
-                key="__connection-actions"
-                actions={roleActions}
-                installId={installId}
-                connected={connected}
-                setConnected={setConnected}
-                onActionResult={onActionResult}
-              />
-            ) : null;
-          }
+          if (field.kind === "named-action" && field.role) return null;
           return (
             <SchemaConfigFieldRow
               key={fieldKey(field, i)}
@@ -455,6 +443,15 @@ export function SchemaConfigConnectorForm({
             />
           );
         })}
+        {roleActions.length > 0 ? (
+          <ConnectionActionsRow
+            actions={roleActions}
+            installId={installId}
+            connected={connected}
+            setConnected={setConnected}
+            onActionResult={onActionResult}
+          />
+        ) : null}
       </FieldGroup>
     );
   };

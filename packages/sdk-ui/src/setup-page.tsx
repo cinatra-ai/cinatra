@@ -604,9 +604,10 @@ function TabSet({ node, draw, check }: { node: SetupPageTabsNode; draw: Draw; ch
 
 /**
  * One list of children. The buttons of the list that carry a role stand in one
- * row at the right end, where the first of them stands, and only those that work
- * now: Connect while nothing is connected, then Disconnect and Save. A card
- * without a disconnect button keeps its Connect: there it adds a connection.
+ * row at the right end, below all else in the list whatever the order of the page,
+ * and only those that work now: Connect while nothing is connected, then Disconnect
+ * and Save. A card without a disconnect button keeps its Connect: there it adds a
+ * connection.
  */
 function NodeList({
   nodes,
@@ -643,19 +644,9 @@ function NodeList({
             // Keyed by kind too: a control never passes from one kind of field to another.
             return <InputField key={`input:${kindOf(node)}:${node.props.name}`} node={node} draw={draw} />;
           case "action-button":
-            if (!node.props.role) {
-              return <ActionButton key={nth(`action:${node.props.actionId}`)} node={node} draw={draw} />;
-            }
-            return node === roles[0] && disconnects.length + connects.length > 0 ? (
-              <div key="connection-actions" className="flex flex-wrap justify-end gap-2 pt-2">
-                {disconnects.map((button, i) => (
-                  <DisconnectButton key={`disconnect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
-                ))}
-                {connects.map((button, i) => (
-                  <ConnectButton key={`connect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
-                ))}
-              </div>
-            ) : null;
+            return node.props.role ? null : (
+              <ActionButton key={nth(`action:${node.props.actionId}`)} node={node} draw={draw} />
+            );
           case "columns":
             return <Columns key={nth("columns")} node={node} draw={draw} check={check} />;
           case "tabs":
@@ -664,6 +655,16 @@ function NodeList({
             return null;
         }
       })}
+      {disconnects.length + connects.length > 0 ? (
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          {disconnects.map((button, i) => (
+            <DisconnectButton key={`disconnect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
+          ))}
+          {connects.map((button, i) => (
+            <ConnectButton key={`connect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
+          ))}
+        </div>
+      ) : null}
     </FieldGroup>
   );
 }
