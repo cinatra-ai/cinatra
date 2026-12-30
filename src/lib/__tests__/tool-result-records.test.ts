@@ -268,6 +268,7 @@ describe("the records a tool's result states", () => {
     ["another version of the package declares the dependency", [row({ dependencies: [] }), row({ id: "iext-2", version: "2.0.0", source: { type: "verdaccio", version: "2.0.0" } })], LOADED],
     ["the registering record is archived", [row({ status: "archived" })], LOADED],
     ["the registering record moved to another version", [row({ source: { type: "verdaccio", version: "2.0.0" } })], LOADED],
+    ["an install without a version was replaced by one with a version", [row()], { resolvedVersion: null, installId: "iext-1" }],
     ["the named record is another package's", [row({ packageName: "@example/another" })], LOADED],
     ["the named record is gone", [anchor()], LOADED],
     ["neither a record is named nor is the code the image's", [anchor()], { resolvedVersion: null }],
