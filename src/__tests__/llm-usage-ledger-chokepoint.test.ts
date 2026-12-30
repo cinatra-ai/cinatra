@@ -507,14 +507,14 @@ describe("known-open paths are recorded, not hidden", () => {
     );
     expect(subscriberSource!.text).toMatch(/event\.imagePromptTokensReported\s*\n?\s*\? event\.inputTokens/);
 
-    const pricing = SOURCE_FILES.find(
+    const card = SOURCE_FILES.find(
       (file) => file.rel === "packages/metric-cost-api/src/pricing/index.ts",
     );
-    expect(pricing).toBeDefined();
-    expect(pricing!.text).toMatch(/export function computeImageCostUsd\(/);
+    expect(card).toBeDefined();
+    expect(card!.text).toMatch(/export function computeImageCostUsd\(/);
     // And the provider is part of the rate identity — a model NAME alone would
     // let any connector borrow another provider's rate by naming its model.
-    expect(pricing!.text).toMatch(/provider: string \| null \| undefined/);
+    expect(card!.text).toMatch(/provider: string \| null \| undefined/);
   });
 
   it("the image row's counted-but-unpriced entry RETIRED when the pin advanced", () => {
