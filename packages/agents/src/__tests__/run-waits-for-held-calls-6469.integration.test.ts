@@ -214,6 +214,8 @@ const IN_MOVE: Record<string, Place> = { none: "kept", pending_approval: "stop",
 
 /** The ends as failed that the log of a run was told. A run that ended without one shows as running on every later load. */
 const failedEndsOf = (run: Seeded) => vi.mocked(log.publishAgUiEvent).mock.calls.filter(([id, event]) => id === run.runId && event.type === "RUN_ERROR").length;
+/** Every end that the log of a run was told, as finished or as failed. */
+const endsOf = (run: Seeded) => vi.mocked(log.publishAgUiEvent).mock.calls.filter(([id, event]) => id === run.runId && ["RUN_FINISHED", "RUN_ERROR"].includes(event.type)).map(([, event]) => event.type);
 /** The jobs that were queued for the run, a recovery of its end among them. */
 const jobsOf = (run: Seeded) => vi.mocked(jobs.enqueueBackgroundJob).mock.calls.filter(([, data]) => (data as { runId?: string } | undefined)?.runId === run.runId);
 beforeEach(() => {
@@ -444,7 +446,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       const run = await seedRun();
       await before(run);
       await setRun(run, "execution_leg_ended_at = NULL");
-      const all = async () => [await one(`SELECT * FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]), await decisionsOf(run), await storedRowsOf(run), await stopOf(run), failedEndsOf(run)];
+      const all = async () => [await one(`SELECT * FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]), await decisionsOf(run), await storedRowsOf(run), await stopOf(run), endsOf(run)];
       const stood = await all();
       vi.mocked(decisions.reportComesAfterStop).mockRejectedValueOnce(new Error("the database does not answer"));
       await expect(stopAtWaitingStep(run, { ...over, made: "changed", task: "another-task", context: "another-context" })).rejects.toBeInstanceOf(heldCalls.StopReportNotEndedError);
@@ -482,7 +484,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
   it("without a stop these reports are applied: outputs, message and end of a flow that is done, the decision of a publishing step", async () => {
     const [done, publishes] = [await publishing(), await publishing()];
     await stopAtWaitingStep(done, { ...DONE, ...other(done), made: "both" });
-    expect([(await runRow(done))?.status, (await outputsOf(done)).length, (await messagesOf(done)).length]).toEqual(["completed", 2, 1]);
+    expect([(await runRow(done))?.status, (await outputsOf(done)).length, (await messagesOf(done)).length, endsOf(done)]).toEqual(["completed", 2, 1, ["RUN_FINISHED"]]);
     await stopAtWaitingStep(publishes, { ...SIGNED_PUBLISH_STEP, task: `publish-${publishes.runId}` });
     expect([(await runRow(publishes))?.status, (await decisionsOf(publishes)).map((decision) => decision.node_id)]).toEqual(["pending_approval", ["made_up"]]);
   });
@@ -507,7 +509,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       await put(holder, stood!);
       await holder.query(`INSERT INTO ${table} SELECT (jsonb_populate_record(NULL::${table}, $1::jsonb)).*`, [JSON.stringify(row)]);
     });
-    expect([await wholeRun(run), await stopOf(run), await decisionsOf(run), await storedRowsOf(run), await messagesOf(run), failedEndsOf(run)]).toEqual([stood, stoodStop, decided, [], [], 0]);
+    expect([await wholeRun(run), await stopOf(run), await decisionsOf(run), await storedRowsOf(run), await messagesOf(run), endsOf(run)]).toEqual([stood, stoodStop, decided, [], [], []]);
     expect((await callRow(id))?.status).toBe(runsOn ? "executing" : "pending");
   });
 
@@ -542,7 +544,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       const others = (await decisionsOf(run)).filter((decision) => !(decision.node_id as string).startsWith(WAIT));
       expect(others.filter((decision) => when === "has bound its answer" || decision.status !== "run_ended")).toEqual([]);
       if (!runsOn) expect((await decisions.readOpenDecisionForRun(run.runId))?.gateTaskId).toBe(taskOf(run));
-      expect([await parkOf(run), await messagesOf(run), failedEndsOf(run), jobsOf(run)]).toEqual([null, [], 0, []]);
+      expect([await parkOf(run), await messagesOf(run), endsOf(run), jobsOf(run)]).toEqual([null, [], [], []]);
     });
 
   it.each(([["done", DONE, false], ["failed", FAILED, false], ["done, and it owes a review", DONE, true], ["failed, and it owes a review", FAILED, true]] as Array<[string, Stop, boolean]>)
@@ -555,7 +557,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       vi.mocked(decisions.reportComesAfterStop)[owes ? "mockRejectedValue" : "mockRejectedValueOnce"](new Error("the database does not answer"));
       await expect(stopAtWaitingStep(run, { ...over, ...other(run), text: undefined })).rejects.toBeInstanceOf(heldCalls.StopReportNotEndedError);
       expect((await gateTaskOf(run))[0]).toBe(looks === 1 ? null : other(run).task);
-      expect([await runRow(run), await parkOf(run), await legEndOf(run), failedEndsOf(run), jobsOf(run)]).toEqual([{ status: "running", error: null }, null, null, 0, []]);
+      expect([await runRow(run), await parkOf(run), await legEndOf(run), endsOf(run), jobsOf(run)]).toEqual([{ status: "running", error: null }, null, null, [], []]);
       expect(await decisionsOf(run)).toEqual([]);
     });
 
@@ -585,6 +587,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       await execution.recoverProducedReviewHold({ runId: run.runId, run: { orgId: ORG, status: status as "running" }, recovery: job.producedReviewHold, authority: AUTHORITY, park: 1, chain: "chain-1" });
       if (stands) expect(await all()).toEqual(stood);
       else expect([(await runRow(run))?.status, (await parkOf(run)) !== null]).toEqual(owes ? ["pending_approval", true] : ["completed", false]);
+      expect(endsOf(run)).toEqual(stands || owes ? [] : ["RUN_FINISHED"]);
       expect(jobsOf(run)).toHaveLength(1);
     });
 
@@ -681,7 +684,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     const run = await seedRun();
     await before(run);
     await setRun(run, "execution_leg_ended_at = NULL");
-    const all = async () => [await one(`SELECT * FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]), await decisionsOf(run), await storedRowsOf(run), await stopOf(run), failedEndsOf(run),
+    const all = async () => [await one(`SELECT * FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]), await decisionsOf(run), await storedRowsOf(run), await stopOf(run), endsOf(run),
       (await admin.query(`SELECT * FROM ${T("connector_instance_pending_call")} WHERE run_id = $1 ORDER BY id`, [run.runId])).rows];
     const stood = await all();
     await stopAtWaitingStep(run, { ...over, task: "another-task", context: "another-context" });
