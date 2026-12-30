@@ -159,10 +159,11 @@ export async function POST(request: Request): Promise<Response> {
   // readChatThreadForClassifier; unknown, cross-user, or wrong-org threads are
   // silently omitted. An id longer than the signal holds gives no signal; it is
   // never shortened, because a shorter id can name another chat.
-  // The id is sent encoded, because a header cannot carry every id as it is.
+  // The id is sent encoded, in a header of its own, because a header cannot carry
+  // every id as it is.
   let chatThreadId: string | undefined;
   try {
-    chatThreadId = decodeURIComponent(request.headers.get("x-artifact-chat-thread-id") ?? "") || undefined;
+    chatThreadId = decodeURIComponent(request.headers.get("x-artifact-encoded-chat-id") ?? "") || undefined;
   } catch {
     return Response.json({ ok: false, error: "Invalid upload scope" }, { status: 400 });
   }

@@ -1132,7 +1132,7 @@ export type UploadChatAttachmentsResult = {
 };
 
 export type UploadChatAttachmentsOptions = {
-  /** The active chat thread id — sent encoded as `X-Artifact-Chat-Thread-Id` so the
+  /** The active chat thread id — sent encoded as `X-Artifact-Encoded-Chat-Id` so the
    *  server's classifier-signals composer captures the conversation context.
    *  Omitted (or absent thread) means no thread context is captured; the upload
    *  still succeeds. */
@@ -1154,7 +1154,7 @@ export type UploadChatAttachmentsOptions = {
 
 /** Upload picked files to /api/artifacts/upload.
  *
- *  Sends `X-Artifact-Chat-Thread-Id` when a thread id is supplied so the
+ *  Sends `X-Artifact-Encoded-Chat-Id` when a thread id is supplied so the
  *  server captures chat context into the upload's classifier signals
  *  (cinatra#1890). Returns BOTH the enriched refs AND per-file refusals — a
  *  refused upload is no longer swallowed silently; the caller surfaces it with
@@ -1179,7 +1179,7 @@ export async function uploadChatAttachments(
           "X-Artifact-Filename": file.name,
           "X-Artifact-Title": file.name,
           // Opt-in chat-context signal — only when a thread id is known.
-          ...(threadId ? { "X-Artifact-Chat-Thread-Id": encodeURIComponent(threadId) } : {}),
+          ...(threadId ? { "X-Artifact-Encoded-Chat-Id": encodeURIComponent(threadId) } : {}),
           // Built at call time, never held — see the options doc.
           ...(options.authHeaders?.() ?? {}),
         },

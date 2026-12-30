@@ -65,7 +65,7 @@ async function POST(
   if (opts?.filename) headers.set("x-artifact-filename", opts.filename);
   if (opts?.contentLength) headers.set("content-length", opts.contentLength);
   if (opts?.chatThreadId)
-    headers.set("x-artifact-chat-thread-id", encodeURIComponent(opts.chatThreadId));
+    headers.set("x-artifact-encoded-chat-id", encodeURIComponent(opts.chatThreadId));
   if (body != null) headers.set("content-type", "text/plain");
   const req = new Request("http://localhost:3000/api/artifacts/upload", {
     method: "POST",
@@ -165,7 +165,7 @@ describe("POST /api/artifacts/upload", () => {
     expect(res.status).toBe(403);
   });
 
-  it("x-artifact-chat-thread-id header forwards as chatContextSource handle", async () => {
+  it("x-artifact-encoded-chat-id header forwards as chatContextSource handle", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },

@@ -45,7 +45,7 @@ describe("uploadChatAttachments — thread header", () => {
     return (init?.headers ?? {}) as Record<string, string>;
   }
 
-  it("sends X-Artifact-Chat-Thread-Id when a threadId is supplied", async () => {
+  it("sends X-Artifact-Encoded-Chat-Id when a threadId is supplied", async () => {
     const fetchMock = vi.fn(
       async (_url: string, _init?: RequestInit) => jsonResponse(okRef(), 201),
     );
@@ -56,7 +56,7 @@ describe("uploadChatAttachments — thread header", () => {
     );
     expect(refusals).toHaveLength(0);
     expect(refs).toHaveLength(1);
-    expect(sentHeaders(fetchMock)["X-Artifact-Chat-Thread-Id"]).toBe("thread-xyz");
+    expect(sentHeaders(fetchMock)["X-Artifact-Encoded-Chat-Id"]).toBe("thread-xyz");
     // The uploaded ref is enriched with the original File metadata.
     expect(refs[0].filename).toBe("a.txt");
   });
@@ -65,7 +65,7 @@ describe("uploadChatAttachments — thread header", () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(okRef(), 201));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     await uploadChatAttachments([file("a.txt", "text/plain")], { threadId: "отчёт 1 " });
-    const sent = new Headers(sentHeaders(fetchMock)).get("X-Artifact-Chat-Thread-Id");
+    const sent = new Headers(sentHeaders(fetchMock)).get("X-Artifact-Encoded-Chat-Id");
     expect(decodeURIComponent(sent ?? "")).toBe("отчёт 1 ");
   });
 
@@ -75,7 +75,7 @@ describe("uploadChatAttachments — thread header", () => {
     );
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     await uploadChatAttachments([file("a.txt", "text/plain")]);
-    expect(sentHeaders(fetchMock)["X-Artifact-Chat-Thread-Id"]).toBeUndefined();
+    expect(sentHeaders(fetchMock)["X-Artifact-Encoded-Chat-Id"]).toBeUndefined();
   });
 
   it("omits the header for an empty-string threadId", async () => {
@@ -84,7 +84,7 @@ describe("uploadChatAttachments — thread header", () => {
     );
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     await uploadChatAttachments([file("a.txt", "text/plain")], { threadId: "" });
-    expect(sentHeaders(fetchMock)["X-Artifact-Chat-Thread-Id"]).toBeUndefined();
+    expect(sentHeaders(fetchMock)["X-Artifact-Encoded-Chat-Id"]).toBeUndefined();
   });
 });
 

@@ -162,11 +162,11 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
 
   const upload = (threadId: string) => send(encodeURIComponent(threadId), randomUUID());
 
-  async function send(chatHeader: string, body: BodyInit) {
+  async function send(chatId: string, body: BodyInit, header = "x-artifact-encoded-chat-id") {
     const { POST } = await import("@/app/api/artifacts/upload/route");
     const response = await POST(new Request("http://localhost:3000/api/artifacts/upload", {
       method: "POST",
-      headers: { "content-type": "text/plain", "x-artifact-filename": "a.txt", "x-artifact-chat-thread-id": chatHeader },
+      headers: { "content-type": "text/plain", "x-artifact-filename": "a.txt", [header]: chatId },
       body,
       duplex: "half",
     } as RequestInit));
@@ -288,6 +288,14 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
   it("takes a chat id with letters that a header cannot carry", async () => {
     await db.query("INSERT INTO cinatra.assistant_threads (id, team_id) VALUES ('отчёт', 'team')");
     expect(await upload("отчёт")).toMatchObject({ status: 201, files: [inTeam("team")] });
+  });
+
+  it("reads the id of the chat from its own header only: without it the file is private to the person", async () => {
+    expect(await send("team", randomUUID(), "x-artifact-chat-thread-id")).toMatchObject({
+      status: 201, files: [ofPerson("ada")],
+    });
+    expect(await chatOfFile()).toBeUndefined();
+    expect(placeAsked).not.toHaveBeenCalled();
   });
 
   it("refuses a chat id that cannot be decoded and stores nothing", async () => {
