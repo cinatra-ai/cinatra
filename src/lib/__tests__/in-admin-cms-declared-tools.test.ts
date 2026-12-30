@@ -27,6 +27,9 @@ const FORMER_PINNED_TOOLS = [
   "wordpress_site_tool_write",
   "wordpress_site_tools_list",
   "drupal_node_get",
+  // Declared by the Drupal agent since its pin of 2026-12-30: it reads the page
+  // it is about to change.
+  "drupal_node_read_for_edit",
   "drupal_node_create_draft_revision",
   "drupal_node_update",
   "drupal_node_publish",

@@ -61,9 +61,9 @@
     {
       "packageName": "@cinatra-ai/code-reviewer-agent",
       "repo": "cinatra-ai/code-reviewer-agent",
-      "resolvedSha": "7e2cba3cc95924c25fecb2fbd6ddcab0f13ee653",
+      "resolvedSha": "3c6140074036bf5b0460aa52dc282a1755bfe15a",
       "packageVersion": "0.1.3",
-      "treeSha256": "49c473f33570070f0b91a01049c6b13ff7d9a247a6cc6086c22a28b1f7a957ab"
+      "treeSha256": "c22f8b1ec08177c2252b6f0970954099496c0a2170124006a2b48e5f9bc6c61b"
     },
     {
       "packageName": "@cinatra-ai/company-research-skill",
@@ -166,9 +166,9 @@
     {
       "packageName": "@cinatra-ai/planner-agent",
       "repo": "cinatra-ai/planner-agent",
-      "resolvedSha": "2e64cbc3b7ee2cb21145b7ea508c20dbe825f822",
+      "resolvedSha": "f8782d9f9e34db48daede9153ee87413c0c25649",
       "packageVersion": "0.1.3",
-      "treeSha256": "766215a8cdecaed5f8998da8dba3c2316beb086a03bc673497b17beb6b8e85f9"
+      "treeSha256": "c6689b4ed2bab4b322cefa556178a0d40f05789a87f2255d5f1d75c3fc0fc9e7"
     },
     {
       "packageName": "@cinatra-ai/resend-connector",
@@ -180,9 +180,9 @@
     {
       "packageName": "@cinatra-ai/security-reviewer-agent",
       "repo": "cinatra-ai/security-reviewer-agent",
-      "resolvedSha": "aa0dd633f8971cd1496957a0c70277af8f092ec0",
+      "resolvedSha": "adbdad97b90183eea41c8cefbfe5ee5ee55a41e3",
       "packageVersion": "0.1.4",
-      "treeSha256": "a4cd74d863e7004da251cb2613f8ecbaa35b32cb670ee3ad1609a8d5bd1c9a3e"
+      "treeSha256": "dc8fdcdfb875999726d496011db0d68b2da2b228646abb05e9d6c82a793ec1f2"
     },
     {
       "packageName": "@cinatra-ai/text-artifact",

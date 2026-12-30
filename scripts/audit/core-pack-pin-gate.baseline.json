@@ -220,8 +220,8 @@
       "@cinatra-ai/code-reviewer-agent": 1
     },
     "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts": {
-      "@cinatra-ai/drupal-agent": 2,
-      "@cinatra-ai/wordpress-agent": 2
+      "@cinatra-ai/drupal-agent": 1,
+      "@cinatra-ai/wordpress-agent": 1
     },
     "packages/agents/src/__tests__/reserved-workspace-slugs.test.ts": {
       "@cinatra-ai/author-agent": 1,
