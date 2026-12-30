@@ -8,13 +8,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
+import { extractFrozenObjectConst, loadLiveRules } from "../lib/conformance-rules.mjs";
 import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { resolveSuppliedPackageTree } from "../../../packages/extension-types/src/index";
 import { createArtifactExtensionHandler } from "../../../packages/extensions/src/artifact-handler";
 import { checkConnectorRealpathMatch, createConnectorExtensionHandler } from "../../../packages/extensions/src/connector-handler";
 import { parseManifestDependencyEdges } from "../../../packages/extensions/src/manifest-dependencies";
 import { isAutoInstallableEdge } from "../../../packages/extensions/src/dependency-closure";
-import { CONNECTOR_ACCESS_SCOPES, parseConnectorAccessConfig } from "../../../packages/sdk-extensions/src/access-config";
+import { CONNECTOR_ACCESS_SCOPES, connectorAccessSlugFromPackageName, parseConnectorAccessConfig, PROTECTED_CONNECTOR_SLUGS } from "../../../packages/sdk-extensions/src/access-config";
 import { planDependencyInstall } from "../../../src/lib/extension-dependency-plan";
 import { preflightExtensionMigrationsFromStore } from "../../../src/lib/extension-migration-host";
 import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
@@ -31,9 +32,11 @@ const GIT = "manifest.dependency-git-reference";
 const ACCESS = "manifest.connector-access-config-invalid";
 const RETIRED = "manifest.migrations-retired";
 const FOLDER = "manifest.migrations-folder-invalid";
+const FIXED = "manifest.connector-fixed-scope";
 const START = "manifest.connector-start-file-missing";
 const VISIBILITY = "manifest.connector-visibility";
-const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED, FOLDER, START, VISIBILITY];
+const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED, FOLDER, FIXED, START, VISIBILITY];
+const [FIXED_SLUG] = Object.keys(PROTECTED_CONNECTOR_SLUGS);
 const TIMEOUT = 60_000;
 const sdkRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const NAME = "@example-org/sample";
@@ -62,7 +65,9 @@ function onDisk(files) {
 }
 
 const bytesOf = (files) => Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }));
-const listed = (files, options) => checkExtensionFiles(bytesOf(files), options).findings;
+/** With the list that the SDK hands over: the check package itself names no connector. */
+const RULES = { ...builtInRules(), protectedConnectorSlugs: PROTECTED_CONNECTOR_SLUGS };
+const listed = (files, options) => checkExtensionFiles(bytesOf(files), { rules: RULES, ...options }).findings;
 function gate(files) {
   const result = runConformanceGate({ packageDir: onDisk(files), sdkRoot, baseline: {} });
   expect(result.infra, result.message).toBe(false);
@@ -81,6 +86,7 @@ describe.each([["file list", listed], ["repository check", gate]])("%s: each rul
     ["an unknown scope", { config: { formatVersion: 1, access: { scope: { only: "planet" } } } }, one(ACCESS, "cinatra/config.json"), 'access.scope.only is "planet"'],
     ["the retired field for migrations", { cinatra: { migrations: [] } }, one(RETIRED), "Take it out"],
     ["a folder for migrations that is not there", { cinatra: { migrationsDir: "cinatra/migrations" } }, one(FOLDER), "no file of the package lies in"],
+    ["another scope than the fixed one", { pkg: { name: `@example-org/${FIXED_SLUG}-connector` } }, one(FIXED, "cinatra/config.json"), 'must be {"only":"admin"}, and it is {"default":"user"}'],
     ["a connector without a start file", { cinatra: { serverEntry: undefined } }, one(START), "the connector names no start file"],
     ["a connector with a scope in package.json", { cinatra: { visibility: "admin" } }, one(VISIBILITY), 'cinatra.visibility is "admin"'],
     ["nothing wrong", {}, []],
@@ -308,6 +314,76 @@ describe("the access declaration of a connector", () => {
 
   it("the scopes are the ones of the SDK", () => {
     expect(builtInRules().connectorAccessScopes).toEqual([...CONNECTOR_ACCESS_SCOPES]);
+  });
+});
+
+describe("the fixed scope of a connector", () => {
+  const withScope = (name, scope, kind = "connector") => packageOf({ kind, pkg: { name }, config: { formatVersion: 1, access: { scope } } });
+  const sdkAccepts = (name, scope) => {
+    try {
+      parseConnectorAccessConfig({ formatVersion: 1, access: { scope } }, { packageName: name });
+      return true;
+    } catch (err) {
+      expect(err.message).toContain("protected slug");
+      return false;
+    }
+  };
+  const SCOPES = CONNECTOR_ACCESS_SCOPES.flatMap((scope) => [{ default: scope }, { only: scope }]);
+  const slugs = Object.keys(PROTECTED_CONNECTOR_SLUGS);
+
+  it("the repository check reads the list of the SDK; the package names none, and without the list the rule does not run", () => {
+    expect(loadLiveRules(sdkRoot).protectedConnectorSlugs).toEqual(PROTECTED_CONNECTOR_SLUGS);
+    expect(builtInRules()).not.toHaveProperty("protectedConnectorSlugs");
+    const files = withScope(`@example-org/${FIXED_SLUG}-connector`, { default: "user" });
+    expect(ofNew(checkExtensionFiles(bytesOf(files)).findings)).toEqual([]);
+    expect(ofNew(listed(files))).toEqual(one(FIXED, "cinatra/config.json"));
+  });
+
+  it.each(slugs)("of %s: each declaration passes or fails as the SDK decides, and exactly one passes", (slug) => {
+    const name = `@example-org/${slug}-connector`;
+    const passing = SCOPES.filter((scope) => ofNew(listed(withScope(name, scope))).length === 0);
+    expect(passing).toEqual(SCOPES.filter((scope) => sdkAccepts(name, scope)));
+    const { mode, scope } = PROTECTED_CONNECTOR_SLUGS[slug];
+    expect(passing).toEqual([{ [mode]: scope }]);
+  });
+
+  it.each([
+    ["the full name", (slug) => `@example-org/${slug}-connector`, true],
+    ["a name without the ending", (slug) => `@example-org/${slug}`, true],
+    ["the ending twice", (slug) => `@example-org/${slug}-connector-connector`, false],
+    ["a longer name", (slug) => `@example-org/${slug}-two-connector`, false],
+    ["the name as the scope", (slug) => `@${slug}/sample-connector`, false],
+  ])("is asked by the name as the SDK reads it: %s", (_, of, asked) => {
+    const name = of(FIXED_SLUG);
+    expect(Object.hasOwn(PROTECTED_CONNECTOR_SLUGS, connectorAccessSlugFromPackageName(name))).toBe(asked);
+    expect(sdkAccepts(name, { default: "user" })).toBe(!asked);
+    expect(ofNew(listed(withScope(name, { default: "user" })))).toEqual(asked ? one(FIXED, "cinatra/config.json") : []);
+  });
+
+  it.each([
+    ["no scope", {}],
+    ["both", { default: "user", only: "admin" }],
+    ["an unknown scope", { only: "planet" }],
+  ])("a declaration with %s has the finding it had already, and not this one", (_, scope) => {
+    const found = listed(withScope(`@example-org/${FIXED_SLUG}-connector`, scope)).filter((f) => f.file === "cinatra/config.json");
+    expect(found).toHaveLength(1);
+    expect(found[0].rule).not.toBe(FIXED);
+  });
+
+  it("is asked of a connector only", () => {
+    expect(ofNew(listed(withScope(`@example-org/${FIXED_SLUG}`, { default: "user" }, "skill")))).toEqual([]);
+  });
+});
+
+describe("the list of fixed scopes in the source of the SDK", () => {
+  const read = (body) => extractFrozenObjectConst(`export const LIST: Readonly<Record<string, X>> = Object.freeze(${body});`, "LIST");
+
+  it("is read with names in quotes and without", () => {
+    expect(read('{\n  one: { mode: "only", scope: "admin" },\n  "two-three": { mode: "only", scope: "team" },\n}')).toEqual({ one: { mode: "only", scope: "admin" }, "two-three": { mode: "only", scope: "team" } });
+  });
+
+  it.each([["a call", "{ one: made() }"], ["a spread", "{ ...others }"], ["a list by name", "OTHERS"]])("is not read, instead of read in part, with %s", (_, body) => {
+    expect(read(body)).toBeNull();
   });
 });
 
