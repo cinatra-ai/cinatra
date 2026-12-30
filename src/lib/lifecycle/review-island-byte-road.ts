@@ -23,77 +23,50 @@ import "server-only";
 // snapshot. `assertNoInlineBytesInRendererProps` on the props contract is the
 // machine-checked half of that sentence; this module's shape is the other half.
 //
-// THE SIX KINDS ARE A CLOSED SET, and they are the six the plan enumerates:
-// "`audio-artifact`, `video-artifact`, `image-artifact`, `pdf-artifact`,
-// `document-artifact`, `zip-artifact`". They are exactly the forms the content
-// channel has NO class for — "a `file` revision whose mime is not a projected
-// text form — an image, a pdf, an archive — has NO content class: its bytes
-// reach the display through the byte capability of enabler 0.6, not through this
-// channel". The two roads therefore partition the fleet's forms rather than
-// overlapping, and a form that gained a text projection must lose the byte road
-// in the same edit.
-//
-// THE SET IS SPELLED OUT HERE rather than derived from the channel's predicate
-// on purpose: this module is reached from the island's own route graph, whose
-// module budget the route-graph ratchet locks, and the channel's builder pulls
-// the object-backed contract behind it. A lockstep test pins the partition.
+// WHICH FORMS TRAVEL HERE is read from what the display packages declare
+// (cinatra#4847): core names no form. `isByteRoadForm` states the rule. The
+// content channel carries the text forms, so the two roads divide the forms
+// between them and no form is on both.
 // ---------------------------------------------------------------------------
 
+import {
+  isScriptCapableForm,
+  representationMatchSpecificity,
+} from "@cinatra-ai/objects/artifact-renderer-registry";
+
+import {
+  baseMime,
+  isJsonDocumentMime,
+  resolveArtifactContentClass,
+} from "@/lib/artifacts/artifact-content-channel";
+import { GENERATED_ARTIFACT_RENDERERS } from "@/lib/generated/artifact-renderers";
 import {
   mintReviewIslandByteCapability,
   reviewIslandByteUrl,
   type IslandByteDisposition,
 } from "@/lib/lifecycle/review-island-byte-capability";
 
-/**
- * The six media kinds of wave 3, by the forms their displays declare.
- *
- * A trailing `/` entry is a family prefix (the form the display registered for
- * is `image/*`); every other entry is an exact form.
- */
-export const MEDIA_BYTE_ROAD_KINDS = Object.freeze({
-  /** `image-artifact` — and the screenshot display's picture. */
-  image: Object.freeze(["image/"]),
-  /** `video-artifact`, whose declared forms this wave brings to its accepts. */
-  video: Object.freeze(["video/"]),
-  /** `audio-artifact`. */
-  audio: Object.freeze(["audio/"]),
-  /** `pdf-artifact` — and the slide deck's one accepted form. */
-  pdf: Object.freeze(["application/pdf"]),
-  /** `document-artifact` — the office forms, the presentation among them. */
-  document: Object.freeze([
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.oasis.opendocument.text",
-  ]),
-  /** `zip-artifact`. */
-  archive: Object.freeze(["application/zip", "application/x-zip-compressed"]),
-} as const);
-
-/** One of the six kinds the byte road serves. */
-export type MediaByteRoadKind = keyof typeof MEDIA_BYTE_ROAD_KINDS;
+/** The standard's name for content of unknown type (RFC 2046, section 4.5.1). */
+const UNKNOWN_CONTENT_FORM = "application/octet-stream";
 
 /**
- * Which of the six media kinds a form belongs to, or `null` for a form that is
- * NOT on the byte road — the three browser fetchers' text forms among them,
- * which travel the content channel instead.
- *
- * Parameters are stripped and the form is lower-cased before matching, because
- * a stored mime may carry a charset and a display's declared form never does.
+ * Whether a file of this form gets the two sealed addresses:
+ *   - its form says what it is;
+ *   - it cannot run script;
+ *   - the content channel does not carry it: neither a text form nor a JSON
+ *     document, whether or not an installed type declares that document;
+ *   - a renderer that is built into this image declares it, as a form or as a
+ *     family (`<type>/*`).
  */
-export function mediaByteRoadKindFor(mime: string | null | undefined): MediaByteRoadKind | null {
-  if (typeof mime !== "string") return null;
-  const form = mime.toLowerCase().split(";")[0].trim();
-  if (!form) return null;
-  for (const [kind, forms] of Object.entries(MEDIA_BYTE_ROAD_KINDS)) {
-    for (const candidate of forms) {
-      if (candidate.endsWith("/") ? form.startsWith(candidate) : form === candidate) {
-        return kind as MediaByteRoadKind;
-      }
-    }
-  }
-  return null;
+export function isByteRoadForm(mime: string | null | undefined): boolean {
+  if (typeof mime !== "string") return false;
+  const form = baseMime(mime);
+  if (form === UNKNOWN_CONTENT_FORM) return false;
+  if (isScriptCapableForm(form)) return false;
+  if (isJsonDocumentMime(form) || resolveArtifactContentClass({ form: "file", mime: form }) !== null) return false;
+  return Object.values(GENERATED_ARTIFACT_RENDERERS).some(({ representations }) =>
+    representations.some((declared) => representationMatchSpecificity(declared, form) >= 0),
+  );
 }
 
 /** The verified island reader a byte capability is minted for. */
@@ -126,9 +99,8 @@ export interface IslandArtifactByteUrls {
 export type ArtifactByteUrlMinter = (input: {
   artifactId: string;
   representationRevisionId: string;
-  /** The pinned revision's stored form. The road serves the six media kinds
-   *  and only those, so the minter has to be told which form it is looking at
-   *  rather than assuming every file belongs to it. */
+  /** The pinned revision's stored form. Not every form is on the road
+   *  (`isByteRoadForm`), so the minter has to be told which one it looks at. */
   mime: string | null;
 }) => IslandArtifactByteUrls | null;
 
@@ -181,14 +153,14 @@ export function buildIslandArtifactByteMinter(params: {
   };
   return ({ artifactId, representationRevisionId, mime }) => {
     // THE PARTITION IS ENFORCED HERE, not merely described above. The plan puts
-    // the byte capability behind "the six media displays and the CMS picture
-    // pair", and the three browser fetchers' forms travel the content channel
+    // the byte capability behind the displays that need the bytes, and the
+    // three browser fetchers' forms travel the content channel
     // under its cap instead. Minting for every file-backed revision would hand
     // a json, csv or cms-fields display a sealed capability to the FULL raw
     // revision beside its capped projection — a wider grant than the wave
     // authorizes, arrived at by omission. A form off the road gets no island
     // address and falls back to the session one, which is exactly what it had.
-    if (mediaByteRoadKindFor(mime) === null) return null;
+    if (!isByteRoadForm(mime)) return null;
     return {
       // TWO SEALED ADDRESSES, never one address with a switch. The disposition
       // is part of the seal precisely so a preview cannot be edited into a

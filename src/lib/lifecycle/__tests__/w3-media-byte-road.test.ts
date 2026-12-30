@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 // The sealing key the capability codec derives from. Set BEFORE the module
 // under test is imported, exactly as enabler 0.6's own suite does.
@@ -17,15 +17,15 @@ process.env.BETTER_AUTH_SECRET ??= "x3091-placeholder-not-a-credential";
 // and to anything assembled from what crosses to a display, is a REFERENCE —
 // two identifiers sealed into one address — and never a byte of the work.
 
+import { GENERATED_ARTIFACT_RENDERERS } from "@/lib/generated/artifact-renderers";
 import {
   REVIEW_ISLAND_BYTE_CAPABILITY_QUERY_PARAM,
   REVIEW_ISLAND_BYTE_ROUTE,
   verifyReviewIslandByteCapability,
 } from "@/lib/lifecycle/review-island-byte-capability";
 import {
-  MEDIA_BYTE_ROAD_KINDS,
   buildIslandArtifactByteMinter,
-  mediaByteRoadKindFor,
+  isByteRoadForm,
   type IslandBytePrincipal,
 } from "@/lib/lifecycle/review-island-byte-road";
 
@@ -68,27 +68,58 @@ const NINE_KINDS: ReadonlyArray<{
 ];
 
 describe("wave 3 — the six media kinds take the byte road, the three fetchers do not", () => {
-  it("names a media kind for each of the six and nothing for the three fetchers", () => {
-    for (const kind of NINE_KINDS) {
-      const resolved = mediaByteRoadKindFor(kind.mime);
-      if (kind.road === "byte") {
-        expect(resolved, `${kind.extension} must take the byte road`).not.toBeNull();
-      } else {
-        expect(resolved, `${kind.extension} draws from the content channel`).toBeNull();
-      }
-    }
+  it.each(NINE_KINDS)("$extension, $mime: the $road road", ({ mime, road }) => {
+    expect(isByteRoadForm(mime)).toBe(road === "byte");
   });
 
-  it("covers the two new displays' forms too — the screenshot's picture and the deck's pdf", () => {
-    expect(mediaByteRoadKindFor("image/png")).toBe("image");
-    expect(mediaByteRoadKindFor("image/webp")).toBe("image");
-    expect(mediaByteRoadKindFor("application/pdf")).toBe("pdf");
+  it("reads the form without its parameters, its case and the space around it", () => {
+    expect(isByteRoadForm(" Application/PDF ; version=1.7")).toBe(true);
+    expect(isByteRoadForm(" Text/HTML ; charset=utf-8")).toBe(false);
+  });
+});
+
+// red-first-expect: isByteRoadForm) is not a function
+describe("which forms the byte road takes (cinatra#4847)", () => {
+  const MADE_UP = "@one/made-up-artifact::detail";
+  const maps = GENERATED_ARTIFACT_RENDERERS as Record<string, unknown>;
+  /** A renderer in the image that declares these forms. */
+  const declare = (...representations: string[]) => {
+    maps[MADE_UP] = { resolution: "required", packageName: "@one/made-up-artifact", slot: "detail", representations, propsApiVersion: 2 };
+  };
+  afterEach(() => {
+    delete maps[MADE_UP];
   });
 
-  it("declares the six kinds and no more", () => {
-    expect(Object.keys(MEDIA_BYTE_ROAD_KINDS).sort()).toEqual(
-      ["archive", "audio", "document", "image", "pdf", "video"],
-    );
+  it("takes a form only when a renderer in the image declares it", () => {
+    expect(isByteRoadForm("application/x-made-up")).toBe(false);
+    declare("application/x-made-up");
+    expect(isByteRoadForm("application/x-made-up")).toBe(true);
+    expect(isByteRoadForm("application/x-made-up-too")).toBe(false);
+  });
+
+  it("takes every form of a declared family, and no other family", () => {
+    declare("model/*");
+    expect(isByteRoadForm("model/x-made-up")).toBe(true);
+    expect(isByteRoadForm("font/x-made-up")).toBe(false);
+  });
+
+  it.each(["text/plain", "text/csv", "text/markdown", "application/json", "application/vnd.made-up+json"])(
+    "leaves %s to the content channel, also when a renderer declares it",
+    (form) => {
+      declare(form);
+      expect(isByteRoadForm(form)).toBe(false);
+    },
+  );
+
+  it.each(["text/html", "application/xhtml+xml"])("refuses %s, which can run script, also when a renderer declares it", (form) => {
+    declare(form);
+    expect(isByteRoadForm(form)).toBe(false);
+  });
+
+  it("refuses the form that says nothing about its content, also when a renderer declares it", () => {
+    declare("application/octet-stream", "application/*");
+    expect(isByteRoadForm("application/octet-stream")).toBe(false);
+    expect(isByteRoadForm("application/x-made-up")).toBe(true);
   });
 });
 

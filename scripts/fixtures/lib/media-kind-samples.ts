@@ -1,5 +1,5 @@
-// Deterministic sample bytes for the six media kinds the review island's byte
-// road serves (`MEDIA_BYTE_ROAD_KINDS` in src/lib/lifecycle/review-island-byte-road.ts):
+// Deterministic sample bytes for six media kinds that the review island's byte
+// road serves (`isByteRoadForm` in src/lib/lifecycle/review-island-byte-road.ts):
 // image, video, audio, pdf, document and archive.
 //
 // Development fixture data only. Every sample is a small, well-formed file of
@@ -9,7 +9,7 @@
 
 /** One media kind's sample: the form it is filed under and its bytes. */
 export interface MediaKindSample {
-  /** The byte road's kind name (a key of `MEDIA_BYTE_ROAD_KINDS`). */
+  /** The sample's name in this fixture. */
   kind: "image" | "video" | "audio" | "pdf" | "document" | "archive";
   /** The form the sample is uploaded as, and the form the store detects. */
   mime: string;
