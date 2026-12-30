@@ -508,15 +508,18 @@ function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown
  * One save handler for each connection key (cinatra#7378). A save asks every
  * registered handler and takes each yes, so a handler is asked only for a key
  * that its own package alone declares. A second handler of a key takes no part
- * in the save, and neither does one of core's own: core declares no key.
+ * in the save, and neither does one of core's own: core declares no key. The
+ * caller never gets the object itself: what it has under `materialize` is read
+ * once, after the key's owner is known. Without a function there it takes no part.
  */
-function saveHandlerOfOwnKeys(packageName: string | undefined, impl: unknown): unknown {
-  const handler = impl as Partial<NangoConnectionMaterializer> | null | undefined;
-  if (typeof handler?.materialize !== "function") return impl;
-  const guarded: NangoConnectionMaterializer = {
+function saveHandlerOfOwnKeys(packageName: string | undefined, impl: unknown): NangoConnectionMaterializer {
+  return {
     async materialize(input) {
       const [owner, ...others] = await readConnectionKeyDeclarers(input.connectorKey);
-      if (owner !== undefined && owner === packageName && others.length === 0) return handler.materialize!(input);
+      if (owner !== undefined && owner === packageName && others.length === 0) {
+        const materialize = (impl as Partial<NangoConnectionMaterializer> | null | undefined)?.materialize;
+        return typeof materialize === "function" ? materialize.call(impl, input) : { handled: false };
+      }
       console.info(
         "[connection-save] the save handler of %s was not asked for the connection key %s: %s.",
         packageName,
@@ -526,7 +529,6 @@ function saveHandlerOfOwnKeys(packageName: string | undefined, impl: unknown): u
       return { handled: false };
     },
   };
-  return guarded;
 }
 
 /**

@@ -40,7 +40,8 @@ async function ask(connectorKey: string) {
   const answers: unknown[] = [];
   for (const { packageName, impl } of providersForCaller(
     NANGO_CONNECTION_MATERIALIZER_CAPABILITY, resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY), "@made-up/saving-connector")) {
-    answers.push([packageName, (await (impl as NangoConnectionMaterializer).materialize(input(connectorKey))).handled]);
+    const handler = impl as NangoConnectionMaterializer;
+    answers.push([packageName, typeof handler.materialize === "function" && (await handler.materialize(input(connectorKey))).handled]);
   }
   return answers;
 }
@@ -71,6 +72,25 @@ it.each([["ink", INK], ["blot", INK], ["paper", PAPER]])("only the owner's handl
   expect(await ask(key)).toEqual([[PAPER, owner === PAPER], [CORE, false], [INK, owner === INK]]);
   expect(called).toEqual([[owner, input(key)]]);
   expect(logged()).toEqual(packages.filter((name) => name !== owner).map((name) => notAsked(name, key, `it is declared by ${owner}`)));
+});
+
+it("a handler that has its function only at a later look is not asked for a foreign key, and its function is read once for its own", async () => {
+  let looks = 0;
+  const impl = {
+    get materialize() {
+      looks += 1;
+      return looks % 2 === 0 ? new Handler(PAPER).materialize.bind(new Handler(PAPER)) : undefined;
+    },
+  };
+  registerCapabilityProvider(NANGO_CONNECTION_MATERIALIZER_CAPABILITY, { packageName: PAPER, impl });
+  expect(await ask("ink")).toEqual([[PAPER, false], [CORE, false], [INK, true]]);
+  expect([looks, called]).toEqual([0, [[INK, input("ink")]]]);
+  called = [];
+  // The first look finds nothing, the second one the function.
+  expect(await ask("paper")).toEqual([[PAPER, false], [CORE, false], [INK, false]]);
+  expect([looks, called]).toEqual([1, []]);
+  expect(await ask("paper")).toEqual([[PAPER, true], [CORE, false], [INK, false]]);
+  expect([looks, called]).toEqual([2, [[PAPER, input("paper")]]]);
 });
 
 it("a handler registered earlier under a connector's name gives way to the connector's own", async () => {
