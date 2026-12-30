@@ -1352,7 +1352,7 @@ function makeObjects(
       const { runCeiling, inProjectOfRun } = await import("@/lib/extension-objects-run-scope");
       const ceiling = runCeiling();
       const client = await requireClient(ceiling);
-      const saved = await inProjectOfRun(ceiling, () =>
+      const saved = await inProjectOfRun(ceiling, typeId, () =>
         client.save({ rawData: value as Record<string, unknown>, typeHint: typeId }),
       );
       return { id: saved.objectId };

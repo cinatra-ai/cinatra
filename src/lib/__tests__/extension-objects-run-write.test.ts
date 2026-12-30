@@ -9,12 +9,16 @@ const store = new Map<string, Row>();
 
 vi.mock("@/lib/objects-store", async () => {
   // The rule of the read's row filter, on the row as it was stored.
-  const { evaluateOwnershipVisibility, vantageFromActor } = await import("@/lib/derived-store-ownership");
+  const { actorMaySeeRow } = await import("@/lib/derived-store-ownership");
+  const { resolveProjectInheritanceForType } = await import("@/lib/project-inheritance");
   return {
-    upsertObjectAndEnqueue: ({ upsertInput }: { upsertInput: Record<string, unknown> & { id: string } }) => {
+    upsertObjectAndEnqueue: ({ upsertInput }: { upsertInput: Record<string, unknown> & { id: string; type: string } }) => {
       const before = store.get(upsertInput.id);
       // As the real writer does: the row takes the project of the frame.
-      const projectId = mcpRequestContextStorage.getStore()?.projectContext?.projectId ?? null;
+      const projectId = resolveProjectInheritanceForType(
+        mcpRequestContextStorage.getStore()?.projectContext?.projectId,
+        upsertInput.type,
+      );
       const row = { ...upsertInput, projectId, version: (before?.version ?? 0) + 1, deletedAt: null } as Row;
       store.set(upsertInput.id, row);
       return { ...row, changeSetId: "cs-1" };
@@ -22,7 +26,7 @@ vi.mock("@/lib/objects-store", async () => {
     getObjectById: (id: string, _scope: unknown, actor?: unknown) => {
       const row = store.get(id);
       if (!row || !actor) return row ?? null;
-      return evaluateOwnershipVisibility(vantageFromActor(actor as never), row as never) ? row : null;
+      return actorMaySeeRow(actor as never, row as never) ? row : null;
     },
     listObjectsByFilter: () => [],
     softDeleteObject: () => {},
@@ -136,5 +140,34 @@ describe("a record an extension writes inside an agent run", () => {
       return port().read(TYPE, saved.id);
     });
     expect(found).toBeTruthy();
+  });
+
+  it("is refused in a project run where its type carries no project", async () => {
+    const contact = "@cinatra-ai/entity-contacts:contact";
+    objectTypeRegistry.register(
+      { type: contact, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: (data: unknown) => ({ success: true, data }) } } as never,
+      "@example/records",
+    );
+    const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
+    await expect(inFrame(run("project", "project-1"), () => port().write(contact, { key: "k-1" }))).rejects.toThrow("carries no project");
+    expect(rows()).toEqual([]);
+    await inFrame(run("team", "team-1"), () => port().write(contact, { key: "k-1" }));
+    expect(rows()).toEqual([["team", "team-1", "team"]]);
+  });
+
+  it.each([
+    ["of another team of the same person", { ownerLevel: "team", ownerId: "team-2", visibility: "team" }],
+    ["private to the run's person", { ownerLevel: "user", ownerId: "user-1", visibility: "private" }],
+  ])("is not read back by a team run when it is %s", async (_name, scope) => {
+    const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
+    const saved = await inFrame(run("team", "team-1"), () => port().write(TYPE, { key: "k-1" }));
+    Object.assign(store.get(saved.id)!, scope);
+    expect(await inFrame(run("team", "team-1"), () => port().read(TYPE, saved.id))).toBeNull();
+  });
+
+  it("is not written onto a record of the same key in another team", async () => {
+    await inFrame(run("team", "team-1"), () => write());
+    await expect(inFrame(run("team", "team-2"), () => write())).rejects.toThrow();
+    expect(rows()).toEqual([["team", "team-1", "team"]]);
   });
 });
