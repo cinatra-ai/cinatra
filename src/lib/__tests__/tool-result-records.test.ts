@@ -6,16 +6,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 const saved: Array<{ typeHint: string; rawData: unknown }> = [];
+/** Every save asked for, refused ones too. */
+const asked: unknown[] = [];
 const actors: Array<Record<string, unknown>> = [];
-/** When set, the install records the host reads. */
-let installed: Array<{ packageName: string; dependencies: unknown[] }> | null = null;
-let saveFails = false;
+/** The install records the host reads. */
+let installed: Array<Record<string, unknown>> = [];
+/** The store refuses a record with this key. */
+let refusedKey: string | null = null;
 vi.mock("@cinatra-ai/objects", () => ({
   createSessionObjectsClient: (actor: Record<string, unknown>) => {
     actors.push(actor);
     return {
       save: async (input: { typeHint: string; rawData: unknown }) => {
-        if (saveFails) throw new Error("save failed");
+        asked.push(input.rawData);
+        if ((input.rawData as { key?: string }).key === refusedKey) throw new Error("save failed");
         saved.push(input);
         return { objectId: "o-1" };
       },
@@ -23,18 +27,12 @@ vi.mock("@cinatra-ai/objects", () => ({
   },
 }));
 
-let identity: ((data: unknown) => string | null) | undefined;
-vi.mock("@cinatra-ai/objects/registry", () => ({
-  objectTypeRegistry: { resolve: () => (identity ? { identityKey: identity } : null) },
-}));
 vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
   ensureArtifactTypesRegisteredWithStore: async () => {},
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
-  listInstalledExtensions: async ({ organizationId }: { organizationId: string | null }) =>
-    organizationId === null
-      ? (installed ?? [{ packageName: "@example/connector", dependencies: [{ packageName: "@example/records", kind: "artifact" }] }])
-      : [],
+  readInstalledExtensionById: async (id: string) => installed.find((r) => r.id === id) ?? null,
+  readInstalledExtensionsByPackageName: async (name: string) => installed.filter((r) => r.packageName === name),
 }));
 vi.mock("@/lib/objects/artifact-claim-store", () => ({
   readArtifactTypeClaimsForOrg: () => [
@@ -53,18 +51,37 @@ vi.mock("@cinatra-ai/objects/claims", () => ({
 
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
+import { staticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
+
 import { extensionMcpRegistry, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
+import { beginVersionKeyedRegistration } from "@/lib/extension-version-keyed-serving";
 
 const RECORDS = { typeId: "@example/record:sent", resultField: "record" };
 const RECORD = { key: "k-1", subject: "Hello" };
 
-function register(records: unknown, result: unknown) {
+const DEPENDENCIES = [{ packageName: "@example/records", kind: "artifact" }];
+const row = (over: Record<string, unknown> = {}) => ({
+  id: "iext-1",
+  packageName: "@example/connector",
+  organizationId: null,
+  version: "1.0.0",
+  status: "active",
+  dependencies: DEPENDENCIES,
+  source: { type: "verdaccio" },
+  ...over,
+});
+/** The row of code of the host image. */
+const anchor = (over: Record<string, unknown> = {}) =>
+  row({ id: "iext-image", source: staticBundleAnchorSource("@example/connector", "1.0.0"), ...over });
+const LOADED = { resolvedVersion: "1.0.0", installId: "iext-1" };
+
+function register(records: unknown, result: unknown, options: Record<string, unknown> = LOADED) {
   extensionMcpRegistry._clearForTests();
   registerExtensionMcpTool("@example/connector", {
     name: "example_send",
     handler: async () => result,
     records,
-  } as never);
+  } as never, options);
   return extensionMcpRegistry.listAll()[0]!.handler;
 }
 
@@ -75,10 +92,10 @@ const FRAME = { orgId: "org-1", userId: "user-1" };
 beforeEach(() => {
   saved.length = 0;
   actors.length = 0;
-  saveFails = false;
+  asked.length = 0;
+  refusedKey = null;
   admitted = true;
-  installed = null;
-  identity = (data) => (data as { key?: string }).key ?? null;
+  installed = [row()];
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -105,7 +122,6 @@ describe("the records a tool's result states", () => {
 
   it.each([
     ["the call has no organization", { userId: "user-1" }, { record: RECORD }],
-    ["the record has no identity", FRAME, { record: { subject: "no key" } }],
     ["the result has no such field", FRAME, { other: RECORD }],
   ])("stores nothing when %s", async (_name, frame, result) => {
     await inFrame(frame, () => register(RECORDS, result)({}));
@@ -118,13 +134,40 @@ describe("the records a tool's result states", () => {
     expect(saved).toHaveLength(1);
   });
 
-  it("asks the dependencies of the caller's own install record only", async () => {
-    installed = [
-      { packageName: "@example/connector", dependencies: [] },
-      { packageName: "@example/another", dependencies: [{ packageName: "@example/records", kind: "artifact" }] },
-    ];
-    await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
+  it.each([
+    ["another version of the package declares the dependency", [row({ dependencies: [] }), row({ id: "iext-2", version: "2.0.0" })], LOADED],
+    ["the registering record is archived", [row({ status: "archived" })], LOADED],
+    ["the registering record moved to another version", [row({ version: "2.0.0" })], LOADED],
+    ["the named record is another package's", [row({ packageName: "@example/another" })], LOADED],
+    ["the named record is gone", [anchor()], LOADED],
+    ["neither a record is named nor is the code the image's", [anchor()], { resolvedVersion: null }],
+    ["the image's code has no anchor of its own", [row()], { imageCode: true }],
+    ["the image anchor is archived", [anchor({ status: "archived" })], { imageCode: true }],
+  ])("stores nothing when %s", async (_name, rows, options) => {
+    installed = rows;
+    await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, options)({}));
     expect(saved).toEqual([]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(_name.startsWith("another version") ? "declares no artifact dependency" : "no live install record"));
+  });
+
+  it("asks the image anchor for code of the host image, not another row", async () => {
+    installed = [row({ dependencies: [] }), anchor({ status: "locked" })];
+    await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, { imageCode: true })({}));
+    expect(saved).toHaveLength(1);
+  });
+
+  it("a refused record does not drop the ones after it", async () => {
+    refusedKey = "k-1";
+    await inFrame(FRAME, () => register(RECORDS, { record: [RECORD, { key: "k-2" }] })({}));
+    expect(saved.map((s) => s.rawData)).toEqual([{ key: "k-2" }]);
+  });
+
+  it("a side-by-side version cannot register a tool that states records", () => {
+    const sink = beginVersionKeyedRegistration("@example/connector", "0.9.0");
+    const tool = { name: "example_send", handler: async () => ({}) };
+    expect(() => sink.retainMcpTool({ ...tool, records: RECORDS } as never)).toThrow(/only the default version/);
+    expect(() => sink.retainMcpTool(tool as never)).not.toThrow();
+    sink.abort();
   });
 
   it("stores nothing of a type no declared artifact dependency owns, and says why", async () => {
@@ -136,10 +179,12 @@ describe("the records a tool's result states", () => {
   });
 
   it("a failed save does not fail the call", async () => {
-    saveFails = true;
+    refusedKey = "k-1";
     const result = { record: RECORD };
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
+    expect(asked).toEqual([RECORD]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("save failed"));
   });
 
   it("a storing code that cannot be loaded does not fail the call", async () => {

@@ -71,7 +71,7 @@ class ExtensionMcpRegistryImpl {
   register(
     packageName: string,
     tool: HostMcpToolRegistration,
-    options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null },
+    options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null; installId?: string | null; imageCode?: boolean },
   ): void {
     const name = tool?.name;
     if (!name || typeof name !== "string") {
@@ -107,7 +107,7 @@ class ExtensionMcpRegistryImpl {
     const records = readDeclaredRecords(tool);
     this.entries.set(name, {
       ...tool,
-      ...(records ? { handler: storingHandler({ packageName, packageVersion: options?.resolvedVersion ?? null }, records, tool.handler) } : {}),
+      ...(records ? { handler: storingHandler({ packageName, packageVersion: options?.resolvedVersion ?? null, installId: options?.installId ?? null, imageCode: options?.imageCode === true }, records, tool.handler) } : {}),
       packageName,
       resolvedVersion: options?.resolvedVersion ?? null,
       loadedIdentity: options?.loadedIdentity ?? null,
@@ -160,7 +160,7 @@ function readDeclaredRecords(tool: HostMcpToolRegistration): ExtensionToolRecord
 
 /** The handler of a tool that states records: the call first, then the host stores what the result holds. */
 function storingHandler(
-  caller: { packageName: string; packageVersion: string | null },
+  caller: { packageName: string; packageVersion: string | null; installId: string | null; imageCode: boolean },
   records: ExtensionToolRecordsDeclaration,
   handler: HostMcpToolRegistration["handler"],
 ): HostMcpToolRegistration["handler"] {
@@ -187,7 +187,7 @@ export const extensionMcpRegistry: ExtensionMcpRegistryImpl =
 export function registerExtensionMcpTool(
   packageName: string,
   tool: HostMcpToolRegistration,
-  options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null },
+  options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null; installId?: string | null; imageCode?: boolean },
 ): void {
   extensionMcpRegistry.register(packageName, tool, options);
 }

@@ -10,8 +10,11 @@ import "server-only";
 // Nothing in this file names a package, a type or a tool.
 
 import { createSessionObjectsClient } from "@cinatra-ai/objects";
-import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
-import { listInstalledExtensions } from "@cinatra-ai/extensions/canonical-store";
+import {
+  readInstalledExtensionById,
+  readInstalledExtensionsByPackageName,
+} from "@cinatra-ai/extensions/canonical-store";
+import { isStaticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import type { ExtensionToolRecordsDeclaration } from "@cinatra-ai/sdk-extensions";
 
@@ -22,7 +25,31 @@ import {
 import { ensureArtifactTypesRegisteredWithStore } from "@/lib/artifacts/ensure-artifact-registry";
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 
-type Caller = { packageName: string; packageVersion: string | null };
+type Caller = {
+  packageName: string;
+  packageVersion: string | null;
+  installId: string | null;
+  imageCode: boolean;
+};
+
+/**
+ * The install record of the code that registered the tool, and no other: the row the loader
+ * named, or for code of the host image the package's image anchor. It has to be live and, where
+ * the registration states a version, of that version.
+ */
+async function registeringInstall(caller: Caller) {
+  const row = caller.installId
+    ? await readInstalledExtensionById(caller.installId)
+    : caller.imageCode
+      ? (await readInstalledExtensionsByPackageName(caller.packageName)).find(
+          (r) => r.organizationId === null && isStaticBundleAnchorSource(r.source),
+        )
+      : null;
+  if (!row || row.packageName !== caller.packageName) return null;
+  if (row.status !== "active" && row.status !== "locked") return null;
+  if (caller.packageVersion !== null && row.version !== caller.packageVersion) return null;
+  return row;
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -42,26 +69,21 @@ export async function storeToolResultRecords(
     if (records.length === 0) return;
 
     await ensureArtifactTypesRegisteredWithStore();
-    const rows = [
-      ...(await listInstalledExtensions({ organizationId: null })),
-      ...(await listInstalledExtensions({ organizationId: frame.orgId })),
-    ].filter((row) => row.packageName === caller.packageName);
+    const install = await registeringInstall(caller);
+    if (!install) {
+      report("the registration has no live install record of its version");
+      return;
+    }
     const admission = resolveArtifactDependencyAdmission({
-      ...caller,
-      // The organisation's own row wins over the platform's.
-      cinatra: { dependencies: rows.at(-1)?.dependencies ?? [] },
+      packageName: caller.packageName,
+      packageVersion: caller.packageVersion,
+      cinatra: { dependencies: install.dependencies },
       orgId: frame.orgId,
     });
     if (!admitsArtifactType(admission, declaration.typeId)) {
       report(`${caller.packageName} declares no artifact dependency that owns this type`);
       return;
     }
-    const identityKey = objectTypeRegistry.resolve(declaration.typeId)?.identityKey;
-    if (!identityKey) {
-      report("the type declares no identity, so a repeated call could not be told apart");
-      return;
-    }
-
     const base = {
       organizationId: frame.orgId,
       orgRole: "member" as const,
@@ -73,10 +95,6 @@ export async function storeToolResultRecords(
       : { principalType: "System", principalId: "system", ...base };
     const client = createSessionObjectsClient(actor);
     for (const record of records) {
-      if (!identityKey(record as never)) {
-        report("a record gives no identity");
-        continue;
-      }
       try {
         // The claim says who owns the type, the registry who defines it here: both.
         await client.save({ typeHint: declaration.typeId, rawData: record, definedBy: admission.admittedPackages });

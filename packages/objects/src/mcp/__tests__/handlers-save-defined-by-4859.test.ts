@@ -206,6 +206,12 @@ describe("objects_save definedBy (cinatra#4859)", () => {
     expect(store.size).toBe(0);
   });
 
+  it("writes nothing when no identity comes out, so that a repeat cannot add a record", async () => {
+    register(OWNER);
+    await expect(save({ key: "  " }, { definedBy: [OWNER] })).rejects.toThrow("gives this record no identity");
+    expect(store.size).toBe(0);
+  });
+
   it("without definedBy a save asks no definer", async () => {
     register("@fixture-scope/other");
     expect(await save({ key: "a" })).toMatchObject({ type: TYPE, isNew: true });

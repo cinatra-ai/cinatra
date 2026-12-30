@@ -2511,10 +2511,13 @@ export function createObjectsPrimitiveHandlers() {
       // knowledge-graph-mcp 1.0.x rejects custom UUIDs for new episodes;
       // Graphiti assigns its own and we locate episodes by _cinatra.objectId.
       const identityHash = resolveIdentity(persistedType, persistedData, pinned);
-      if (ifAbsent && !identityHash) {
+      // A save by `definedBy` is the host's own: without an identity a repeat would add a record.
+      if ((ifAbsent || input.definedBy) && !identityHash) {
         throw new PrimitiveInvocationError({
           code: OBJECTS_IF_ABSENT_NO_IDENTITY,
-          message: `"${persistedType}" gives this record no identity, so a save only if it is absent has nothing to be absent by`,
+          message: ifAbsent
+            ? `"${persistedType}" gives this record no identity, so a save only if it is absent has nothing to be absent by`
+            : `"${persistedType}" gives this record no identity, so a repeated save could not be told apart`,
           retryable: false,
           details: { attemptedType: persistedType },
         });
