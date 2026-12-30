@@ -488,6 +488,7 @@ describe("what the client package gives core", () => {
     ["a name of another file that is a type in this one", inIndex('interface Price { amount: number }\nexport { Price } from "./price";'), "Price of ."],
     ["a constant with the name of a type", inIndex("interface Price { amount: number }\nconst Price = 1;\nexport { Price };"), "Price of ."],
     ["a constant with the name of an imported type", inIndex('import type { Price } from "./price";\nconst Price = 1;\nexport { Price };'), "Price of ."],
+    ["an import with the name of a type", inIndex('interface Price { amount: number }\nimport { Price } from "./price";\nexport { Price };'), "Price of ."],
     ["a function of one more entry", entry("price.ts", "export function setPrice() {}\n"), "setPrice of ./price"],
     ["a page of one more entry", entry("price.tsx", "export function PricePage() { return <p>1</p>; }\n"), "PricePage of ./price"],
     ["a function of a script with a declaration file beside it", entry("price.mjs", "export function setPrice() {}\n", { [`${FOLDER}/price.d.mts`]: "export {};\n" }), "setPrice of ./price"],
@@ -550,7 +551,13 @@ describe("what the client package gives core", () => {
     ["no list of what it gives", { [MANIFEST]: JSON.stringify({ main: "./src/index.ts" }) }, 'needs "exports"'],
     ["one file for all", { [MANIFEST]: manifest("./src/index.ts") }, 'needs "exports"'],
     ["an entry by condition", { [MANIFEST]: manifest({ ".": { import: "./src/index.ts" }, "./http-client": "./src/http-client.ts" }) }, 'needs "exports"'],
-    ["an entry whose file is not there", { [MANIFEST]: manifest({ ".": "./src/index.ts", "./http-client": "./src/http-client.ts", "./price": "./src/price.ts" }) }, "src/price.ts is not there"],
+    ["an entry whose file is not there", { [MANIFEST]: manifest({ ".": "./src/index.ts", "./http-client": "./src/http-client.ts", "./price": "./src/price.ts" }) }, "names ./src/price.ts for ./price, which is no file"],
+    ["an entry that names a folder", entry("price.ts", "export {};\n", { [MANIFEST]: manifest({ ".": "./src/index.ts", "./http-client": "./src/http-client.ts", "./price": "./src" }) }), "names ./src for ./price, which is no file"],
+    ["an entry that names a folder with the ending of a file", { [`${FOLDER}/price.ts/index.ts`]: "export {};\n", [MANIFEST]: manifest({ ".": "./src/index.ts", "./http-client": "./src/http-client.ts", "./price": "./src/price.ts" }) }, "names ./src/price.ts for ./price, which is no file"],
+    ["an entry that names a file of data", entry("price.json", "{}\n"), "names ./src/price.json for ./price, which has an ending"],
+    ["an entry that names a style sheet", entry("price.css", "p {}\n"), "names ./src/price.css for ./price, which has an ending"],
+    ["an entry that names a CommonJS script", entry("price.cjs", "module.exports = { setPrice() {} };\n"), "names ./src/price.cjs for ./price, which has an ending"],
+    ["an entry whose file has a fault in its syntax", entry("price.ts", "export const = 1;\n"), "src/price.ts:1 cannot be parsed"],
   ])("%s cannot be read and is no pass", async (_, files, why) => {
     const r = await run({ files });
     expect(r.ok).toBe(false);

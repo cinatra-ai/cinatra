@@ -8,7 +8,7 @@
  * (scripts/audit/__tests__/marketplace-service-names-gate.test.mjs) and on its
  * own: `node scripts/audit/marketplace-service-names-gate.mjs`.
  */
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -122,18 +122,21 @@ const valueNames = (s) => {
   const isValue = ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) || ts.isEnumDeclaration(s) || ts.isModuleDeclaration(s) || (ts.isImportEqualsDeclaration(s) && !s.isTypeOnly);
   return isValue && s.name ? [s.name.text] : [];
 };
+/** The endings of a file whose exports are written as `export`: not those of CommonJS. */
+const ES_MODULE = /\.(?:m?[jt]s|[jt]sx)$/;
 /** The names that a file declares or imports only as a type. */
 function typeNames(sf) {
-  const types = sf.statements.flatMap((s) => {
-    if (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || (ts.isImportEqualsDeclaration(s) && s.isTypeOnly)) return [s.name.text];
-    const clause = ts.isImportDeclaration(s) ? s.importClause : undefined;
-    if (!clause) return [];
-    const { name, namedBindings: named } = clause;
-    const listed = named && ts.isNamedImports(named) ? named.elements.filter((e) => clause.isTypeOnly || e.isTypeOnly) : [];
-    return [...listed, ...(clause.isTypeOnly ? [name && clause, named && ts.isNamespaceImport(named) && named] : [])].filter(Boolean).map((n) => n.name.text);
-  });
+  const types = new Set();
   const values = new Set(sf.statements.flatMap(valueNames));
-  return new Set(types.filter((name) => !values.has(name)));
+  for (const s of sf.statements) {
+    if (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || (ts.isImportEqualsDeclaration(s) && s.isTypeOnly)) types.add(s.name.text);
+    const clause = ts.isImportDeclaration(s) ? s.importClause : undefined;
+    if (!clause) continue;
+    const named = clause.namedBindings;
+    const imported = [clause.name && clause, ...(named && ts.isNamedImports(named) ? named.elements : [named])].filter(Boolean);
+    for (const n of imported) (clause.isTypeOnly || n.isTypeOnly ? types : values).add(n.name.text);
+  }
+  return new Set([...types].filter((name) => !values.has(name)));
 }
 
 /**
@@ -150,12 +153,17 @@ function readExports(repoRoot) {
 
   for (const [entry, file] of entries) {
     const rel = join(CLIENT_DIR, file).split(sep).join("/");
-    if (!existsSync(join(repoRoot, rel))) {
-      refused.add(`${MANIFEST_REL} names ${file} for ${entry}, and ${rel} is not there`);
+    const unread = !statSync(join(repoRoot, rel), { throwIfNoEntry: false })?.isFile() ? "is no file" : !ES_MODULE.test(rel) ? "has an ending that is not read here (name an ES module in TypeScript or JavaScript)" : undefined;
+    if (unread) {
+      refused.add(`${MANIFEST_REL} names ${file} for ${entry}, which ${unread}`);
       continue;
     }
-    if (!/\.[cm]?[jt]sx?$/.test(rel)) continue;
     const sf = ts.createSourceFile(rel, readFileSync(join(repoRoot, rel), "utf8"), ts.ScriptTarget.Latest, true);
+    const [fault] = sf.parseDiagnostics;
+    if (fault) {
+      refused.add(`${rel}:${sf.getLineAndCharacterOfPosition(fault.start).line + 1} cannot be parsed`);
+      continue;
+    }
     const types = typeNames(sf);
     const give = (name) => names.add(exportLine(name, entry));
     for (const s of sf.statements) {

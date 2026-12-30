@@ -125,8 +125,10 @@ name that is not recorded fails, and so does a recorded one that is gone.
 - An input interface that a function names and that extends another type or has a
   field without a written name, and such a field written in place.
 
-- `exports` of the package that do not name one file for each entry, or name a file that is not
-  there.
+- `exports` of the package that do not name one file for each entry.
+- An entry that names no file, a folder for example, a file with another ending than those of an
+  ES module in TypeScript or JavaScript (so also `.json`, `.css`, `.cjs`, `.cts`), or a file that
+  cannot be parsed.
 - Every `export * from` and `export * as X from` in the file of an entry, whatever it points to:
   its names stand in another file. Name the exports one by one. `export type * from` gives no
   name at run time and passes.
@@ -201,8 +203,6 @@ for themselves.
 - What the methods of an exported class or the members of an exported object do.
 - A file of the package that core imports by its path instead of by the name of the package,
   and one that only `paths` of `tsconfig.json` names.
-- An entry of the package that names a file other than code, such as a `.json` or `.css` file, and
-  what a file gives by `module.exports`.
 - A direct `callTool` in the client package.
 - Another interface with functions of the client, and one that is declared inside a
   module augmentation.
