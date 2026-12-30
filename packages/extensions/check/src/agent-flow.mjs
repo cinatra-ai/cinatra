@@ -73,6 +73,129 @@ export function forEachNestedObject(document, visit) {
   collect(document, "$", "$");
 }
 
+/**
+ * A component the run reads as a step: where it sits, its holder and its identity.
+ * `holder` is the path of the holder the step sits in ($referenced_components, subflow, subflows), "$" for
+ * the root. `id` is the step's identity at run time; steps that share an id are one step to the run.
+ * @typedef {{ node: Record<string, unknown>, path: string, holder: string, id: string | null }} RunStep
+ */
+
+/**
+ * cinatra#4897: the one traversal of the steps the run reads. The run decides
+ * whether a step exists (hasApiNodeStep) and what tools it declares
+ * (findStepToolDeclaration) over these components only, by their id; a model
+ * step anywhere else is unknown to the run (step_tool_step_unknown).
+ * @param {unknown} document
+ * @param {(step: RunStep) => void} visit
+ * @returns {void}
+ */
+export function forEachRunStep(document, visit) {
+  if (!isPlainObject(document)) return;
+  walkFlowComponents(document, (node, path, holder) =>
+    visit({ node, path, holder, id: typeof node.id === "string" && node.id !== "" ? node.id : null }),
+  );
+}
+
+/**
+ * Every flow component of a flow document (an object with a string
+ * `component_type`), nested subflows included. The walk follows only the
+ * component links ($referenced_components, subflow, a ParallelFlowNode's
+ * subflows), never a node's payload (data, metadata, inputs, outputs).
+ * @param {Record<string, unknown>} parsed
+ * @param {(node: Record<string, unknown>, path: string, holder: string) => void} visit
+ * @returns {void}
+ */
+export function walkFlowComponents(parsed, visit) {
+  /** @type {(node: unknown, path: string, holder: string) => void} */
+  function go(node, path, holder) {
+    if (!isPlainObject(node)) return;
+    const o = node;
+    if (typeof o.component_type === "string") {
+      visit(o, path, holder);
+    }
+    const refs = o.$referenced_components;
+    if (isPlainObject(refs)) {
+      for (const [k, v] of Object.entries(refs)) {
+        go(v, `${path}.$referenced_components.${k}`, `${path}.$referenced_components`);
+      }
+    }
+    // Subflow on a FlowNode
+    const subflow = o.subflow;
+    if (isPlainObject(subflow)) {
+      go(subflow, `${path}.subflow`, `${path}.subflow`);
+    }
+    // Supported parallel flows may inline Flow objects instead of referencing
+    // them from $referenced_components. Keep their indexed paths in findings.
+    if (o.component_type === "ParallelFlowNode" && Array.isArray(o.subflows)) {
+      o.subflows.forEach((inlineFlow, index) => {
+        go(inlineFlow, `${path}.subflows[${index}]`, `${path}.subflows`);
+      });
+    }
+    // cinatra#6415: the runtime library's catch node holds the step it wraps under
+    // `flow` (the loader's wrapping of an optional step); the loader's own key list
+    // (_NESTING_KEYS) and NESTING_KEYS include it.
+    if (o.component_type === "PluginCatchExceptionNode" && isPlainObject(o.flow)) {
+      go(o.flow, `${path}.flow`, `${path}.flow`);
+    }
+  }
+  go(parsed, "$", "$");
+}
+
+/**
+ * A url that ends at the app's bridge to the model.
+ * @param {unknown} url
+ * @returns {boolean}
+ */
+export function isLlmBridgeUrl(url) {
+  return typeof url === "string" && url.endsWith("/api/llm-bridge");
+}
+
+// A model step is an ApiNode whose url PATH ends at the bridge route: the
+// predicate above, which the app's llm-bridge wiring scan reads too, on the url
+// without its query, fragment and trailing slash (WayFlow signs a step's call by
+// the url it requests, and the bridge answers it whatever follows the path).
+// `/api/llm-bridge?x=1`, `/api/llm-bridge#a` and `/api/llm-bridge/` are model
+// steps; an ordinary ApiNode such as `/api/llm-bridge/status` is not one.
+/**
+ * @param {Record<string, unknown>} node
+ * @returns {boolean}
+ */
+export function isModelBridgeApiNode(node) {
+  return (
+    node.component_type === "ApiNode" &&
+    typeof node.url === "string" &&
+    isLlmBridgeUrl(urlPathOf(node.url))
+  );
+}
+
+/**
+ * The url up to its first `?` or `#`, without trailing slashes. Plain index work, no pattern.
+ * @param {string} url
+ * @returns {string}
+ */
+function urlPathOf(url) {
+  const query = url.indexOf("?");
+  const fragment = url.indexOf("#");
+  let end = url.length;
+  if (query !== -1) end = query;
+  if (fragment !== -1 && fragment < end) end = fragment;
+  while (end > 0 && url.charCodeAt(end - 1) === 47 /* "/" */) end -= 1;
+  return url.slice(0, end);
+}
+
+/**
+ * How a finding names a component: its id, else its name.
+ * @param {Record<string, unknown>} node
+ * @returns {string}
+ */
+export function gateLabel(node) {
+  const id = node["id"];
+  if (typeof id === "string" && id.length > 0) return id;
+  const name = node["name"];
+  if (typeof name === "string" && name.length > 0) return name;
+  return "<unnamed>";
+}
+
 // ---------------------------------------------------------------------------
 // cinatra#5062: the one environment placeholder a flow may carry.
 //
@@ -152,6 +275,102 @@ export const CATCH_NODE_KINDS = new Set(["PluginCatchExceptionNode", "CatchExcep
  * @typedef {{ code: string, severity: "blocker", message: string, location: string, source: "deterministic" }} FlowFinding
  */
 
+// ---------------------------------------------------------------------------
+// A model step in a holder the run does not read steps from
+// (OAS-RUNTIME-016, cinatra#4897). The run knows a step only through
+// forEachRunStep; a model-bridge ApiNode written anywhere else (an inline
+// `nodes` entry, an agent's tools, a tool's flow) has its calls refused at run
+// time with step_tool_step_unknown, or, when a read step carries the same id,
+// answered with that step's declaration. The search follows ONLY the keys
+// through which the specification nests components; a node's request payload
+// (data, body, config, headers, metadata, ...) is never entered, so an object
+// that merely looks like a step inside it is not one. It reports only a step the
+// graph can reach: from the root, through those keys and through `$component_ref`
+// into `$referenced_components` (every level of which is one registry). An entry
+// nothing reachable refers to is never instantiated, so it is not a step of any
+// run. Bounded work: one walk of the run's traversal, one walk of the nesting
+// keys and one walk of the references, each component once.
+// ---------------------------------------------------------------------------
+
+/**
+ * @param {unknown} document
+ * @returns {FlowFinding[]}
+ */
+export function modelStepPlaceFindings(document) {
+  /** @type {Set<object>} */
+  const read = new Set();
+  /** @type {Map<string, string>} */
+  const readIds = new Map();
+  forEachRunStep(document, ({ node, path, id }) => {
+    read.add(node);
+    if (id !== null && isModelBridgeApiNode(node) && !readIds.has(id)) readIds.set(id, path);
+  });
+
+  // One walk of the nesting keys: the registry (every `$referenced_components`
+  // entry of every level, by its name) and each model step the run does not read,
+  // with where it is written.
+  /** @type {Map<string, Record<string, unknown>[]>} */
+  const registry = new Map();
+  /** @type {Array<{ node: Record<string, unknown>, path: string, holder: string }>} */
+  const unread = [];
+  forEachNestedObject(document, (value, path, holder, refName) => {
+    // A map of components: each entry sits in the map.
+    if (refName !== undefined) registry.set(refName, [...(registry.get(refName) ?? []), value]);
+    if (isModelBridgeApiNode(value) && !read.has(value)) unread.push({ node: value, path, holder });
+  });
+  if (unread.length === 0) return [];
+
+  // One walk of the references: from the root, through the nesting keys, and
+  // through a `$component_ref` into the registry. `$referenced_components` itself
+  // is not entered (an entry is reached only by a reference to it), and a payload
+  // key is never followed, so a reference written there reaches nothing. A
+  // component is visited once, which also ends a reference cycle.
+  /** @type {Set<object>} */
+  const reached = new Set();
+  /** @type {(value: unknown) => void} */
+  function reach(value) {
+    if (Array.isArray(value)) {
+      value.forEach(reach);
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    const ref = value.$component_ref;
+    if (typeof ref === "string") {
+      for (const target of registry.get(ref) ?? []) reach(target);
+      return;
+    }
+    if (reached.has(value)) return;
+    reached.add(value);
+    for (const key of NESTING_KEYS) {
+      if (key !== "$referenced_components" && Object.prototype.hasOwnProperty.call(value, key)) reach(value[key]);
+    }
+  }
+  reach(document);
+
+  /** @type {FlowFinding[]} */
+  const findings = [];
+  for (const { node, path, holder } of unread) {
+    if (!reached.has(node)) continue;
+    const id = typeof node.id === "string" && node.id !== "" ? node.id : null;
+    const twin = id !== null ? readIds.get(id) : undefined;
+    findings.push({
+      code: "OAS-RUNTIME-016",
+      severity: "blocker",
+      message:
+        `Model step "${gateLabel(node)}" at ${path} sits in ${holder}, which the run ` +
+        `does not read steps from (the run reads steps only from $referenced_components, ` +
+        `a subflow and a ParallelFlowNode's subflows). ` +
+        (twin
+          ? `Its id is also carried by the step at ${twin}, so its calls would be answered with that step's declaration. `
+          : `Its calls are refused at run time (step_tool_step_unknown). `) +
+        `Move the step into $referenced_components and reference it with $component_ref.`,
+      location: path,
+      source: "deterministic",
+    });
+  }
+  return findings;
+}
+
 /**
  * OAS-RUNTIME-017 (cinatra#5062): an environment placeholder other than
  * `{{CINATRA_BASE_URL}}`, anywhere in the document (keys included). One finding
@@ -205,108 +424,4 @@ export function authoredCatchFindings(document) {
     });
   });
   return findings;
-}
-
-// The steps of a flow that the run reads, and which of them call a model. The one
-// reading of the product: validate-oas-runtime-invariants.ts gives it out again.
-
-/**
- * True for the bridge address itself and for every address that ends with it.
- *
- * @param {unknown} url
- * @returns {boolean}
- */
-export function isLlmBridgeUrl(url) {
-  return typeof url === "string" && url.endsWith("/api/llm-bridge");
-}
-
-/**
- * The url up to its first `?` or `#`, without trailing slashes. Plain index work, no pattern.
- *
- * @param {string} url
- * @returns {string}
- */
-function urlPathOf(url) {
-  const query = url.indexOf("?");
-  const fragment = url.indexOf("#");
-  let end = url.length;
-  if (query !== -1) end = query;
-  if (fragment !== -1 && fragment < end) end = fragment;
-  while (end > 0 && url.charCodeAt(end - 1) === 47 /* "/" */) end -= 1;
-  return url.slice(0, end);
-}
-
-/**
- * A model step is an ApiNode whose url PATH ends at the bridge route: the
- * predicate of the llm-bridge wiring scan in validate-agent-json, read on the url
- * without its query, fragment and trailing slash (WayFlow signs a step's call by
- * the url it requests, and the bridge answers it whatever follows the path).
- * `/api/llm-bridge?x=1`, `/api/llm-bridge#a` and `/api/llm-bridge/` are model
- * steps; an ordinary ApiNode such as `/api/llm-bridge/status` is not one.
- *
- * @param {Record<string, unknown>} node
- * @returns {boolean}
- */
-export function isModelBridgeApiNode(node) {
-  return node.component_type === "ApiNode" && typeof node.url === "string" && isLlmBridgeUrl(urlPathOf(node.url));
-}
-
-/**
- * Every flow component of a flow document (an object with a string
- * `component_type`), nested subflows included. The walk follows only the
- * component links ($referenced_components, subflow, a ParallelFlowNode's
- * subflows), never a node's payload (data, metadata, inputs, outputs).
- *
- * @param {Record<string, unknown>} parsed
- * @param {(node: Record<string, unknown>, path: string, holder: string) => void} visit
- * @returns {void}
- */
-export function walkFlowComponents(parsed, visit) {
-  /** @param {unknown} node @param {string} path @param {string} holder */
-  function go(node, path, holder) {
-    if (!isPlainObject(node)) return;
-    if (typeof node.component_type === "string") visit(node, path, holder);
-    const refs = node.$referenced_components;
-    if (isPlainObject(refs)) {
-      for (const [k, v] of Object.entries(refs)) go(v, `${path}.$referenced_components.${k}`, `${path}.$referenced_components`);
-    }
-    // Subflow on a FlowNode
-    if (isPlainObject(node.subflow)) go(node.subflow, `${path}.subflow`, `${path}.subflow`);
-    // Supported parallel flows may inline Flow objects instead of referencing
-    // them from $referenced_components. Keep their indexed paths in findings.
-    if (node.component_type === "ParallelFlowNode" && Array.isArray(node.subflows)) {
-      node.subflows.forEach((inlineFlow, index) => go(inlineFlow, `${path}.subflows[${index}]`, `${path}.subflows`));
-    }
-    // cinatra#6415: the runtime library's catch node holds the step it wraps under
-    // `flow` (the loader's wrapping of an optional step); the loader's own key list
-    // (_NESTING_KEYS) and NESTING_KEYS include it.
-    if (node.component_type === "PluginCatchExceptionNode" && isPlainObject(node.flow)) go(node.flow, `${path}.flow`, `${path}.flow`);
-  }
-  go(parsed, "$", "$");
-}
-
-/**
- * A component the run reads as a step: where it sits (`path`), the path of the
- * holder it sits in ($referenced_components, subflow, subflows; "$" for the
- * root) and its identity at run time, its `id`. Steps that share an id are one
- * step to the run.
- *
- * @typedef {{ node: Record<string, unknown>, path: string, holder: string, id: string | null }} RunStep
- */
-
-/**
- * cinatra#4897: the one traversal of the steps the run reads. The run decides
- * whether a step exists (hasApiNodeStep) and what tools it declares
- * (findStepToolDeclaration) over these components only, by their id; a model
- * step anywhere else is unknown to the run (step_tool_step_unknown).
- *
- * @param {unknown} document
- * @param {(step: RunStep) => void} visit
- * @returns {void}
- */
-export function forEachRunStep(document, visit) {
-  if (!isPlainObject(document)) return;
-  walkFlowComponents(document, (node, path, holder) =>
-    visit({ node, path, holder, id: typeof node.id === "string" && node.id !== "" ? node.id : null }),
-  );
 }

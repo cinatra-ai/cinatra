@@ -19,7 +19,6 @@
  */
 import { z } from "zod";
 
-import { isLlmBridgeUrl } from "../../extensions/check/src/agent-flow.mjs";
 import {
   OasCinatraLlmSchema,
   allowedModelIdsFor,
@@ -34,6 +33,7 @@ import {
   scanOasForArtifactParityFindings,
   type OptionalStepToolReadings,
 } from "./validate-oas-runtime-invariants";
+import { isLlmBridgeUrl } from "../../extensions/check/src/agent-flow.mjs";
 
 const LEGACY_FIELDS = ["componentType"] as const;
 const LEGACY_CINATRA_FIELDS = [
@@ -437,8 +437,6 @@ export function scanOasForUntrustedUrls(parsed: Record<string, unknown>): Review
 // ---------------------------------------------------------------------------
 // llm-bridge wiring scan
 // ---------------------------------------------------------------------------
-
-export { isLlmBridgeUrl };
 
 function hasAgentIdField(container: unknown): boolean {
   if (!container || typeof container !== "object") return false;
