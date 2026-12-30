@@ -69,7 +69,7 @@ describe("google-oauth-connection barrel stays server-only", () => {
 
 // ---------------------------------------------------------------------------
 // (B) Server modules that ONLY need actor-context must import the subpath, not
-// the bare barrel. The eight identified consumers are gated below.
+// the bare barrel. The identified consumers are gated below.
 // ---------------------------------------------------------------------------
 describe("actor-context consumers use the leaf subpath, not the bare barrel", () => {
   // Each (file, symbols) pair: the file imports ONLY actor-context symbols from
@@ -78,7 +78,8 @@ describe("actor-context consumers use the leaf subpath, not the bare barrel", ()
   const CONSUMERS = [
     { file: "src/lib/background-jobs.ts", symbol: "getActorContext|withActorContext" },
     { file: "src/lib/objects-store.ts", symbol: "getActorContext" },
-    { file: "src/lib/connectors-scope-guard.ts", symbol: "getActorContextOrThrow" },
+    // red-first-expect: to import (getActorContext) from
+    { file: "src/lib/external-mcp-registry.ts", symbol: "getActorContext" },
     { file: "src/lib/blog/store.ts", symbol: "getActorContext" },
     { file: "src/app/api/a2a/route.ts", symbol: "withActorContext" },
     { file: "src/app/api/agents/passthrough/route.ts", symbol: "withActorContext" },

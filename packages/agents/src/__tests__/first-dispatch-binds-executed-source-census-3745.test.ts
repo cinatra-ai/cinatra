@@ -28,7 +28,7 @@ const REPO_ROOT = join(__dirname, "..", "..", "..", "..");
 const SITE = /\.sendTask\s*(?:\?\.)?\s*\(|[{,]\s*sendTask\s*[,}:]/g;
 
 /** First-task sends: each one must bind before it sends. */
-const FIRST_TASK_SENDS = ["packages/agents/src/execution.ts", "src/lib/host-content-editor-dispatch.ts"];
+const FIRST_TASK_SENDS = ["packages/agents/src/execution.ts"];
 /** Resumes of a dispatched run: not first tasks. */
 const RESUME_SENDS = [
   "packages/agents/src/artifact-review-resume-delivery.ts",

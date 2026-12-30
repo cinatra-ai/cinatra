@@ -86,7 +86,7 @@ const TEST_SCHEMA = "cinatra_test_lifecycle_seed_2683";
 const ORG = "org-seed-2683";
 const ACTOR = "u-reader-2683";
 const RUN = "run-seed-2683";
-const OBJECT_TYPE = "@cinatra-ai/document-artifact:document";
+const OBJECT_TYPE = "@example/office-file-artifact:document";
 
 // The fixture's object type is PINNED in the driver, resolved through the upload
 // route's MIME map — which reads the in-memory installed-extension registry. This

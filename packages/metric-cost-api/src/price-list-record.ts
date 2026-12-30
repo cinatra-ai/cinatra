@@ -2,9 +2,7 @@ import "server-only";
 import { readMetadataValueFromDatabase, writeMetadataValueToDatabase } from "@/lib/database";
 
 /**
- * The record that a price list was stored (cinatra#5066). It is kept on its own,
- * because a price row does not tell it: boot inserts rows of its own, and the
- * list updates them without changing their ids.
+ * Track list storage separately because a person can enter a price row too.
  */
 const STORED_PRICE_LIST_KEY = "model_price_list_stored";
 

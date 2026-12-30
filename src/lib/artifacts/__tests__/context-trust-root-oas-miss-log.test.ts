@@ -39,7 +39,7 @@ vi.mock("@cinatra-ai/agents/installed-oas-path", async (original) => {
   return { ...real, probeInstalledOasPathForRead: probe };
 });
 
-const run = { id: "run", runBy: "user", orgId: "org", templateId: "template" };
+const run = { id: "run", runBy: "user", orgId: "org", templateId: "template", oboCeiling: [{ tier: "organization", id: "org" }] };
 vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunByTokenHash: async () => run,
   readAgentRunById: async () => run,
@@ -60,10 +60,6 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
 }));
-vi.mock("@cinatra-ai/mcp-server/obo-ceiling", () => ({
-  deriveOboCeilingChain: () => null,
-  oboCeilingContains: () => false,
-}));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   buildActorContextFromPrimitive: () => ({ sub: "user-1", organizationId: "org-1" }),
 }));
@@ -82,6 +78,14 @@ beforeAll(() => {
   const dir = join(MOUNT_ROOT, "cinatra-ai", "corrupt-agent", "cinatra");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "oas.json"), "{ this is not json");
+  // One good slot and one with an entry that is no text (cinatra#7743).
+  const wrong = join(MOUNT_ROOT, "cinatra-ai", "wrong-slot-agent", "cinatra");
+  mkdirSync(wrong, { recursive: true });
+  const slot = (slotId: string, entry: unknown) => ({
+    slotId, acceptedArtifactExtensions: [entry], selectionMode: "interactive", resolutionMode: "override",
+  });
+  const contextSlots = [slot("voice", "@example/voice-artifact"), slot("ideas", {})];
+  writeFileSync(join(wrong, "oas.json"), JSON.stringify({ metadata: { cinatra: { contextSlots } } }));
 });
 
 afterAll(() => {
@@ -173,6 +177,16 @@ describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC
     expect(line).toContain(
       `path=${JSON.stringify(join(MOUNT_ROOT, "cinatra-ai", "corrupt-agent", "cinatra", "oas.json"))}`,
     );
+  });
+
+  // red-first-expect: to match object { status: 422
+  it("refuses a package whose slot list is wrong, and names the slot (cinatra#7743)", async () => {
+    await expect(loadTrustedSlot("@cinatra-ai/wrong-slot-agent", "voice")).rejects.toMatchObject({
+      status: 422,
+      code: "slots_invalid",
+      message:
+        "parent package '@cinatra-ai/wrong-slot-agent': context slot \"ideas\": acceptedArtifactExtensions[0] must be a package name such as @vendor/name",
+    });
   });
 
   it("keeps filesystem paths OUT of the error the route returns to callers", async () => {
