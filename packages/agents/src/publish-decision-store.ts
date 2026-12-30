@@ -201,8 +201,11 @@ function plainJson(value: unknown, depth: number, open: Set<object>): unknown {
   return copy;
 }
 
+const isText = (value: unknown, max: number): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= max;
+
 function requireText(value: unknown, name: string, max = PUBLISH_DECISION_MAX_ID_LENGTH): string {
-  if (typeof value !== "string" || value.trim().length === 0 || value.length > max) {
+  if (!isText(value, max)) {
     throw new PublishDecisionError("invalid-input", `${name} must be a non-empty string of at most ${max} characters`);
   }
   return value;
@@ -239,7 +242,11 @@ export interface InsertParkedDecisionResult {
   decision: PublishDecisionRow;
 }
 
-export async function insertParkedDecision(input: InsertParkedDecisionInput): Promise<InsertParkedDecisionResult> {
+/** `executor`: a transaction to write in (the move of the run, cinatra#6469); the write then runs in a savepoint of it. */
+export async function insertParkedDecision(
+  input: InsertParkedDecisionInput,
+  executor: Pick<typeof db, "insert" | "select" | "transaction"> = db,
+): Promise<InsertParkedDecisionResult> {
   const runId = requireText(input.runId, "runId");
   const nodeId = requireText(input.nodeId, "nodeId");
   const gateTaskId = requireText(input.gateTaskId, "gateTaskId");
@@ -267,7 +274,7 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
   if (attempt !== undefined && !(Number.isSafeInteger(attempt) && attempt >= 0)) {
     throw new PublishDecisionError("invalid-input", "attemptGeneration must be a safe integer >= 0");
   }
-  const insertVia = (executor: Pick<typeof db, "insert">) => executor
+  const insertVia = (via: Pick<typeof db, "insert">) => via
     .insert(agentRunPublishDecisions)
     .values({
       id: randomUUID(), orgId, runId, nodeId, gateTaskId, a2aContextId, status: "parked", surfacedValues: surfaced,
@@ -290,7 +297,7 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
     })
     .returning();
   const fence = input.sendFence;
-  const [row] = attempt === undefined && fence === undefined ? await insertVia(db) : await db.transaction(async (tx) => {
+  const [row] = attempt === undefined && fence === undefined ? await insertVia(executor) : await executor.transaction(async (tx) => {
     // cinatra#4762: the generation check and the insert share this transaction; the share lock holds off the reset's
     // compare-and-set (an UPDATE of this row) until the insert commits, so a callback of an ended attempt writes no row.
     // cinatra#5983: the same lock holds off a stop or a sweep while the run still holds the sender's token.
@@ -318,7 +325,7 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
   });
   if (row) return { inserted: true, current: row.runGeneration !== null && row.runGeneration >= 0, decision: deserialize(row) };
 
-  const [existing] = await db
+  const [existing] = await executor
     .select({ ...getTableColumns(agentRunPublishDecisions), current: CURRENT_ATTEMPT })
     .from(agentRunPublishDecisions)
     .where(and(eq(agentRunPublishDecisions.runId, runId), eq(agentRunPublishDecisions.nodeId, nodeId),
@@ -560,6 +567,30 @@ export async function readDecisionOfRun(runId: string, decisionId: string): Prom
         eq(agentRunPublishDecisions.runId, requireText(runId, "runId")),
         eq(agentRunPublishDecisions.id, requireText(decisionId, "decisionId")),
         CURRENT_ATTEMPT,
+      ),
+    )
+    .limit(1);
+  return row ? deserialize(row) : null;
+}
+
+/** The decision of exactly this stop (the key insertParkedDecision writes), whatever its status and its attempt. The ids
+ *  come from an answer of the flow runtime: one that no row can hold (empty, too long, with a zero byte) names no decision.
+ *  `executor`: a transaction to read in. */
+export async function readDecisionOfStop(
+  runId: string,
+  nodeId: string,
+  gateTaskId: string,
+  executor: Pick<typeof db, "select"> = db,
+): Promise<PublishDecisionRow | null> {
+  if (![runId, nodeId, gateTaskId].every((id) => isText(id, PUBLISH_DECISION_MAX_ID_LENGTH) && !id.includes("\0"))) return null;
+  const [row] = await executor
+    .select()
+    .from(agentRunPublishDecisions)
+    .where(
+      and(
+        eq(agentRunPublishDecisions.runId, runId),
+        eq(agentRunPublishDecisions.nodeId, nodeId),
+        eq(agentRunPublishDecisions.gateTaskId, gateTaskId),
       ),
     )
     .limit(1);

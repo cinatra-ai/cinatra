@@ -2442,11 +2442,6 @@
     ],
     [
       "exports",
-      "src/lib/connector-instance-pending-call-store.ts",
-      "takeOutwardHoldRelease"
-    ],
-    [
-      "exports",
       "src/lib/connector-instance-server-enrollment.ts",
       "__resetServerHealthRefreshDebounceForTests"
     ],
@@ -3664,6 +3659,11 @@
       "types",
       "packages/agents/src/artifact-binding.ts",
       "ArtifactOutputFanOut"
+    ],
+    [
+      "types",
+      "packages/agents/src/regenerate-segment.ts",
+      "RegenerateEntry"
     ],
     [
       "types",

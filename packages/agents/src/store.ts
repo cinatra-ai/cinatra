@@ -2196,9 +2196,11 @@ export async function updateAgentRunA2ATaskId(
 export async function updateAgentRunA2AContextId(
   runId: string,
   contextId: string,
+  /** cinatra#6469: the transaction the write belongs to, when it has one. */
+  executor: Pick<typeof db, "update"> = db,
 ): Promise<void> {
   if (!runId || !contextId) return;
-  await db
+  await executor
     .update(agentRuns)
     .set({ a2aContextId: contextId })
     .where(eq(agentRuns.id, runId));
