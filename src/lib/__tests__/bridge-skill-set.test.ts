@@ -343,15 +343,15 @@ describe("a made-up agent", () => {
       expect(await setOf(flow, modelSteps(flow)[0]!)).toStrictEqual([personalFor(MADE_UP), ...members(older(rowsOf(MADE_UP)))]);
     });
 
-    it("gets the skills they name beside those the newer table names", async () => {
-      const [project, user, team, organization, workspace] = rowsOf(MADE_UP);
-      bridge.assigned = new Map([[MADE_UP, [project!, organization!]]]);
-      bridge.older = older([user!, team!, workspace!]);
+    it("gets the skills they name beside those the newer table names, at one scope too", async () => {
+      const [project, user, team, , workspace] = rowsOf(MADE_UP);
+      bridge.assigned = new Map([[MADE_UP, [project!]]]);
+      bridge.older = older([project!, user!, team!, workspace!]);
       const flow = flowOf([modelNode("write", "made-up-agent")]);
-      // Which table comes first in the set is not judged.
+      // The order of the set is not judged here.
       const byId = (a: Member, b: Member) => (a[0] < b[0] ? -1 : 1);
       expect((await setOf(flow, modelSteps(flow)[0]!)).toSorted(byId))
-        .toStrictEqual([personalFor(MADE_UP), ...members([project!, organization!, ...bridge.older])].toSorted(byId));
+        .toStrictEqual([personalFor(MADE_UP), ...members([project!, ...bridge.older])].toSorted(byId));
     });
   });
 
