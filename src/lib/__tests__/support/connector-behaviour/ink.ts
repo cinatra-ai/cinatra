@@ -1,6 +1,7 @@
 import { once } from "node:events"
 import { Agent, get, request } from "node:http"
 import { createConnection } from "node:net"
+import { requireExtensionAction } from "@cinatra-ai/sdk-extensions"
 import type { ExtensionHostContext, HostConnectorConfigService, NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions"
 import { credentials as keys } from "./made-up-keys"
 import { headers as requestHeaders } from "./headers"
@@ -26,7 +27,12 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
   ui.registerAction({ id: "storeInk", async handler(input) {
     const credentials = { apiKey: (input as { token: string }).token }
     const providerConfigKey = "ink"
-    const connectionId = "ink-main"
+    // The kept modes also save the connection in core: for the workspace, as a personal one, and at the second save
+    // under a new id beside the first connection (`multiple`; without it core puts the new one in its place in the list).
+    const kept = ["kept", "kept personal", "kept anew"].includes(mode!)
+    if (kept) await requireExtensionAction(name, "manage")
+    const again = kept && config.read("ink", null) !== null
+    const connectionId = mode === "kept anew" && again ? "ink-again" : "ink-main"
     await service.ensureNangoIntegration({ providerConfigKey, provider: "ink", displayName: changed ? "Paper" : "Ink" })
     if (mode === "same" || changed) {
       if (!changed) config.read("ink", null)
@@ -40,6 +46,10 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
     } else {
       await service.importNangoConnection({ providerConfigKey, connectionId, credentials })
     }
+    if (kept) {
+      const scope = mode === "kept personal" ? "user" as const : "app" as const
+      await service.saveNangoConnectionRecord("ink" as never, { providerConfigKey, connectionId }, { scope, userId: "administrator", multiple: mode === "kept anew" })
+    }
     const at = new Date().toISOString()
     config.write("ink", {
       color: "blue", at: changed ? at.replace("Z", "000Z") : at,
@@ -47,7 +57,7 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
       ...(mode === "key as ciphertext" && { apiKey: { __enc: 1, ciphertext: credentials.apiKey, iv: "x" } }),
     })
     await connect(freshDatabase(), client =>
-      client.query("INSERT INTO cinatra.notifications (id, created_at, metadata) VALUES ('ink', NULL, $1::jsonb)", [changed ? "null" : null]))
+      client.query("INSERT INTO cinatra.notifications (id, created_at, metadata) VALUES ($1, NULL, $2::jsonb)", [again ? "ink-again" : "ink", changed ? "null" : null]))
     // The process closes this channel only after it has sent the route's answer.
     if (changed) process.once("disconnect", () => {
       void fetch(url + "/integrations", { headers })
