@@ -265,9 +265,9 @@ export function readPausedStepDrawingHintFrom(steps: unknown, stepNumber: number
 // WHAT IS CHECKED IS WHAT THE FLOW RECEIVES. A road resumes the paused flow with
 // one text and nothing else, so the picks are read from that very text, after
 // the road has made it. The surface's answer has one form: the text is the JSON
-// of `{ selected: [{ id, title }, ...] }`, alone or as the `text` of the
-// attachment envelope (`{ text, attachments }`); the values carry the same
-// picks as `selected`. A text with no picks is no pick, whatever the values
+// of `{ selected: [{ id, title }, ...] }`; the values carry the same picks as
+// `selected`. Any other text has no picks, also one that holds picks inside
+// another text (cinatra#7570). A text with no picks is no pick, whatever the values
 // say: on a step whose minimum is one or more it is refused, unless it is the
 // step's own declared answer that asks for the list again
 // (CHOICE_RETRY_ANSWER_KEY). Picks on the values that the text does not carry,
@@ -345,14 +345,7 @@ function readAnswerJson(parsed: unknown): TextPicks {
 function picksInResumeText(resumeText: string): TextPicks {
   const parsed = parsedJson(resumeText);
   if (!isPlainObject(parsed)) return { kind: "none" };
-  const direct = readAnswerJson(parsed);
-  if (direct.kind !== "none") return direct;
-  // The attachment envelope: its `text` is the answer, beside the attachments only.
-  if (typeof parsed.text !== "string" || !Object.keys(parsed).every((k) => k === "text" || k === "attachments")) {
-    return { kind: "none" };
-  }
-  const inner = parsedJson(parsed.text);
-  return isPlainObject(inner) ? readAnswerJson(inner) : { kind: "none" };
+  return readAnswerJson(parsed);
 }
 
 /** The same picks, in the same order: each the same id and title. */

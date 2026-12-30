@@ -1015,16 +1015,6 @@ END $$` },
 END $$` },
     // Index must come after the migration block so model_name exists on old-schema tables
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS model_pricing_provider_model_idx ON "${schemaName.replaceAll('"', '""')}"."model_pricing" (provider, model_name)` },
-    // Seed model_pricing with initial values (idempotent — ON CONFLICT DO NOTHING)
-    // TODO: ALL pricing values are LOW confidence — verify against current provider pricing pages
-    { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."model_pricing" (id, provider, model_name, input_cost_per_million, output_cost_per_million, cache_read_per_million, source, updated_at)
-    VALUES
-      ('seed-openai-gpt5', 'openai', 'gpt-5', 2.50000000, 10.00000000, 1.25000000, 'litellm', now()),
-      ('seed-openai-gpt4o', 'openai', 'gpt-4o', 2.50000000, 10.00000000, 1.25000000, 'litellm', now()),
-      ('seed-openai-gpt4o-mini', 'openai', 'gpt-4o-mini', 0.15000000, 0.60000000, 0.07500000, 'litellm', now()),
-      ('seed-anthropic-sonnet', 'anthropic', 'claude-sonnet-4-5-20250929', 3.00000000, 15.00000000, 0.30000000, 'litellm', now()),
-      ('seed-anthropic-opus', 'anthropic', 'claude-opus-4', 15.00000000, 75.00000000, 1.50000000, 'litellm', now())
-    ON CONFLICT DO NOTHING` },
     // legacy_costs table for @cinatra-ai/metric-cost-api
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."legacy_costs" (
       id text PRIMARY KEY,

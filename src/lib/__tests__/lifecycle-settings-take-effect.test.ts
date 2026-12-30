@@ -214,6 +214,7 @@
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
  * its fleet cases fail by design.
  */
+import type { AgentContextSlot, AgentContextSlotEntry } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, promises as fsp } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -287,7 +288,9 @@ vi.mock("@cinatra-ai/skills/mcp-client", () => ({
 }));
 
 // --- the context side: the installed manifest, the resolver, the store -----
-type World = Array<{ id: string; extension: string; sourceScope: Scope; projectId: string | null }>;
+/** An artifact a slot takes: its package, and the MIME type of its file where the slot's entry names a file form. */
+type Kind = { extension: string; form?: string };
+type World = Array<Kind & { id: string; sourceScope: Scope; projectId: string | null }>;
 type StoredContextRow = { agentPackageName: string; slotId: string; artifactId: string; scopeKind: string; scopeId: string; position: number };
 const contextState: { manifests: Map<string, unknown>; world: World; stored: StoredContextRow[] } = {
   manifests: new Map(),
@@ -297,17 +300,25 @@ const contextState: { manifests: Map<string, unknown>; world: World; stored: Sto
 type Scope = "project" | "user" | "team" | "organization" | "workspace";
 const SCOPE_WEIGHT: Record<Scope, number> = { project: 0, user: 1, team: 2, organization: 3, workspace: 4 };
 
+/** The package and file form of an entry, as the production search reads them (slotAcceptsItemSql); no item here is marked as sensitive. */
+const entryTakes = (entry: AgentContextSlotEntry, a: Kind): boolean =>
+  typeof entry === "string"
+    ? entry === a.extension
+    : (entry.artifact === undefined || entry.artifact === a.extension) &&
+      a.form !== undefined &&
+      (entry.mimeTypes.includes(a.form) || entry.mimeTypes.includes(`${a.form.split("/")[0]}/*`));
+
 vi.mock("@/lib/artifacts/context-route-io", () => ({
   readInstalledOasForPackage: async (packageName: string) => contextState.manifests.get(packageName) ?? null,
   // The production resolver's project rule (with a project, that project's
   // artifacts; without, the artifacts bound to no project), its kind filter
   // and its override cut (the narrowest scope only).
   resolveCandidates: async (input: {
-    slot: { acceptedArtifactExtensions: string[]; resolutionMode: string };
+    slot: Pick<AgentContextSlot, "acceptedArtifactExtensions" | "resolutionMode">;
     projectId: string | undefined;
   }) => {
     const visible = contextState.world
-      .filter((a) => input.slot.acceptedArtifactExtensions.includes(a.extension))
+      .filter((a) => input.slot.acceptedArtifactExtensions.some((e) => entryTakes(e, a)))
       .filter((a) => (input.projectId !== undefined ? a.projectId === input.projectId : a.projectId === null))
       .sort((a, b) => SCOPE_WEIGHT[a.sourceScope] - SCOPE_WEIGHT[b.sourceScope] || a.id.localeCompare(b.id));
     const cut =
@@ -393,7 +404,7 @@ import { __clearContextAllocationGateCache, planAllocationForGate } from "@/lib/
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { declaredDependencies, declaredPrefixes, judgeTool, readCoreMcpTools } from "../../../scripts/audit/step-tools-provided-gate.mjs";
-import { artifactFitsScopeProject } from "@/lib/scope-assignment/scope-assignment-reads.server";
+import { acceptedExtensionsForSlot, artifactFitsScopeProject, type ScopeAssignmentReadDeps } from "@/lib/scope-assignment/scope-assignment-reads.server";
 import { deriveSelectionFromOfferedSet, type OfferedSkill } from "@cinatra-ai/skills/recommendation";
 import { POST as contextResolvePost } from "@/app/api/context-resolve/route";
 import { POST as contextFinalizePost } from "@/app/api/context-finalize/route";
@@ -760,25 +771,39 @@ const scopeProject = (scope: Scope) => (scope === "project" ? PROJECT : null);
 /** The production resolver's tier (deriveSourceScope, src/lib/artifacts/context-resolver.ts): a
  *  project-bound artifact is a project artifact; an unbound one is its owner's, here the workspace's. */
 const sourceScopeOf = (projectId: string | null): Scope => (projectId ? "project" : "workspace");
-/** The type a slot is read with in run `t` (a slot with fewer types repeats its types, its findings are read once). */
-const typeOfRun = (slot: { acceptedArtifactExtensions: string[] }, t: number) =>
-  slot.acceptedArtifactExtensions[t % slot.acceptedArtifactExtensions.length]!;
-/** How many runs cover every type of every slot: the most types any one slot accepts. */
-const typeRunsOf = (slots: Array<{ acceptedArtifactExtensions: string[] }>) =>
-  Math.max(1, ...slots.map((s) => s.acceptedArtifactExtensions.length));
-/** Findings of (b) for one agent: each offered slot, accepted type and scope whose run allocation lacks the assigned artifact. */
-async function contextFindings(name: string, flow: unknown): Promise<{ findings: string[]; slots: number; cases: number }> {
+/** The kinds of artifact an entry takes: the package it names, or one kind for each of its file forms. */
+const kindsOfEntry = (entry: AgentContextSlotEntry): Kind[] =>
+  typeof entry === "string"
+    ? [{ extension: entry }]
+    : entry.mimeTypes.map((form) => ({ extension: entry.artifact ?? "@example/made-up-file-artifact", form: form.replace("/*", "/made-up") }));
+const kindsOf = (slot: AgentContextSlot): Kind[] => slot.acceptedArtifactExtensions.flatMap(kindsOfEntry);
+/** The kinds a person can assign for a scope today: the scope page lists by package, so it offers nothing
+ *  for an entry with a file form yet (cinatra#7743). Asked of the page's own function. */
+const assignableKindsOf = async (slot: AgentContextSlot): Promise<Kind[]> =>
+  (await acceptedExtensionsForSlot(slot, { expandAcceptedExtensions: async (named: string[]) => named } as unknown as ScopeAssignmentReadDeps))
+    .map((extension) => ({ extension }));
+const kindText = (kind: Kind) => (kind.form ? `${kind.extension} as ${kind.form}` : kind.extension);
+/** The kind a slot is read with in run `t` (a slot with fewer kinds repeats its kinds, its findings are read once). */
+const kindOfRun = (kinds: Kind[], t: number) => kinds[t % kinds.length]!;
+/** How many runs cover every kind of every slot: the most kinds any one slot takes. */
+const kindRunsOf = (kinds: Kind[][]) => Math.max(1, ...kinds.map((k) => k.length));
+/** Findings of (b) for one agent: each offered slot, assignable kind and scope whose run allocation lacks the assigned artifact.
+ *  `notAssignable` counts the kinds the slots take and the scope page does not offer yet; (d) reads those of a slot that asks a person. */
+async function contextFindings(name: string, flow: unknown): Promise<{ findings: string[]; slots: number; cases: number; notAssignable: number }> {
   const findings: string[] = [];
   let cases = 0;
   contextState.manifests.set(name, flow);
   const offered = await readTrustedContextSlots(name, { readInstalledOas: async () => flow as Record<string, unknown> });
-  if (!offered.ok) return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0, cases: 0 };
-  for (let t = 0; t < typeRunsOf(offered.slots); t++) for (const scope of SCOPES) for (const placement of PLACEMENTS) {
+  if (!offered.ok) return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0, cases: 0, notAssignable: 0 };
+  const all = await Promise.all(offered.slots.map(async (slot) => ({ slot, kinds: await assignableKindsOf(slot) })));
+  const notAssignable = all.reduce((n, { slot, kinds }) => n + kindsOf(slot).length - kinds.length, 0);
+  const assignable = all.filter(({ kinds }) => kinds.length > 0);
+  for (let t = 0; t < kindRunsOf(assignable.map(({ kinds }) => kinds)); t++) for (const scope of SCOPES) for (const placement of PLACEMENTS) {
     const artifactProject = placement === "bound to the run's project" ? PROJECT : null;
     // The screen and the write path refuse a project's artifact at a broader scope.
     if (!artifactFitsScopeProject(artifactProject, scopeProject(scope))) continue;
     const assignedId = (slotId: string) => `assigned-${slotId}-at-${scope}`;
-    contextState.stored = offered.slots.map((slot) => ({
+    contextState.stored = assignable.map(({ slot }) => ({
       agentPackageName: name,
       slotId: slot.slotId,
       artifactId: assignedId(slot.slotId),
@@ -789,15 +814,15 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
     // The assigned artifact is bound to no project (owned at the workspace)
     // or to the run's own project; the resolver also discovers an artifact of
     // the same kind in the run's project, so only the assigned layer puts the
-    // assignment first. Run `t` uses the `t`-th accepted type of each slot.
-    contextState.world = offered.slots.flatMap((slot) => [
+    // assignment first. Run `t` uses the `t`-th assignable kind of each slot.
+    contextState.world = assignable.flatMap(({ slot, kinds }) => [
       {
         id: assignedId(slot.slotId),
-        extension: typeOfRun(slot, t),
+        ...kindOfRun(kinds, t),
         sourceScope: sourceScopeOf(artifactProject),
         projectId: artifactProject,
       },
-      { id: `discovered-${slot.slotId}`, extension: typeOfRun(slot, t), sourceScope: "project" as const, projectId: PROJECT },
+      { id: `discovered-${slot.slotId}`, ...kindOfRun(kinds, t), sourceScope: "project" as const, projectId: PROJECT },
     ]);
     __clearContextAllocationGateCache();
     const { allocation } = await planAllocationForGate(
@@ -810,17 +835,17 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
       },
       { fresh: true },
     );
-    for (const slot of offered.slots) {
-      if (t >= slot.acceptedArtifactExtensions.length) continue;
+    for (const { slot, kinds } of assignable) {
+      if (t >= kinds.length) continue;
       cases += 1;
       const refs = allocation.slots.find((s) => s.slotId === slot.slotId)?.refs ?? [];
       if (!refs.some((r) => r.artifactId === assignedId(slot.slotId))) {
-        findings.push(`${name}: slot ${slot.slotId}: a ${typeOfRun(slot, t)} context (${placement}) assigned at the ${scope} scope does not reach the run's slot`);
+        findings.push(`${name}: slot ${slot.slotId}: a ${kindText(kindOfRun(kinds, t))} context (${placement}) assigned at the ${scope} scope does not reach the run's slot`);
       }
     }
   }
   contextState.manifests.delete(name);
-  return { findings, slots: offered.slots.length, cases };
+  return { findings, slots: offered.slots.length, cases, notAssignable };
 }
 
 // --- (d) the context a person selects for a run reaches the run ------------
@@ -830,14 +855,14 @@ const RUN_ID = "run-selects";
 const post = (body: unknown) =>
   new Request("https://made-up.example.invalid/api/context", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
-/** The artifacts in a person's reach for a slot: enough of each type in play to fill the slot's maximum and one over. */
+/** The artifacts in a person's reach for a slot: enough of each kind in play to fill the slot's maximum and one over. */
 const reachFor = (slot: { maxItems?: unknown; resolutionMode: string }) =>
   slot.resolutionMode === "override" ? 2 : typeof slot.maxItems === "number" ? slot.maxItems + 1 : 4;
 
 /**
  * Findings of (d) for one agent: each choice a person can make on a slot's screen that does not reach the run as made.
- * The check runs for each type each slot accepts (that type alone in reach) and, for a slot that accepts several
- * types, once with all its types in reach.
+ * The check runs for each kind each slot takes, a package or a file form (that kind alone in reach) and, for a slot
+ * that takes several kinds, once with all its kinds in reach.
  */
 async function selectionFindings(
   name: string,
@@ -854,24 +879,24 @@ async function selectionFindings(
     contextState.manifests.delete(name);
     return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0, choices: 0 };
   }
-  const typeRuns = typeRunsOf(offered.slots);
-  // Run `t` < typeRuns: the t-th accepted type of each slot alone; the last run (only when a slot accepts several types): all types.
-  const runs = typeRuns + (typeRuns > 1 ? 1 : 0);
+  const kindRuns = kindRunsOf(offered.slots.map(kindsOf));
+  // Run `t` < kindRuns: the t-th kind of each slot alone; the last run (only when a slot takes several kinds): all kinds.
+  const runs = kindRuns + (kindRuns > 1 ? 1 : 0);
   for (let t = 0; t < runs; t++) {
-    const all = t === typeRuns;
-    const inReach = (slot: { acceptedArtifactExtensions: string[] }) => (all ? slot.acceptedArtifactExtensions : [typeOfRun(slot, t)]);
-    // Nothing assigned; in the run's project, for each slot, artifacts of the types in play for the person to choose from.
+    const all = t === kindRuns;
+    const inReach = (slot: AgentContextSlot) => (all ? kindsOf(slot) : [kindOfRun(kindsOf(slot), t)]);
+    // Nothing assigned; in the run's project, for each slot, artifacts of the kinds in play for the person to choose from.
     contextState.stored = [];
     const reach = Math.max(1, ...offered.slots.map(reachFor));
-    contextState.world = [...new Set(offered.slots.flatMap((slot) => inReach(slot)))].flatMap((extension) =>
-      Array.from({ length: reach }, (_, i) => ({ id: `in-project-${extension}-${i + 1}`, extension, sourceScope: "project" as const, projectId: PROJECT })),
+    contextState.world = [...new Map(offered.slots.flatMap(inReach).map((kind) => [kindText(kind), kind]))].flatMap(([text, kind]) =>
+      Array.from({ length: reach }, (_, i) => ({ id: `in-project-${text}-${i + 1}`, ...kind, sourceScope: "project" as const, projectId: PROJECT })),
     );
     for (const slot of offered.slots) {
       if (slot.selectionMode !== "interactive") continue;
-      // The all-types run is for a slot with several types; a slot with fewer types than run `t` was read in its own runs.
-      if (all ? slot.acceptedArtifactExtensions.length < 2 : t >= slot.acceptedArtifactExtensions.length) continue;
+      // The all-kinds run is for a slot with several kinds; a slot with fewer kinds than run `t` was read in its own runs.
+      if (all ? kindsOf(slot).length < 2 : t >= kindsOf(slot).length) continue;
       askedSlots.add(slot.slotId);
-      const kind = inReach(slot).join(" + ");
+      const kind = inReach(slot).map(kindText).join(" + ");
       __clearContextAllocationGateCache();
       const resolved = await contextResolvePost(post({ parentRunId: RUN_ID, parentPackageName: name, slotId: slot.slotId, projectId: PROJECT }));
       const shown = (await resolved.json()) as {
@@ -1328,6 +1353,26 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       ]);
     }
   }, 60_000);
+
+  it("(b) a wrong slot list is a finding, not an agent without slots (cinatra#7743)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await contextFindings(MADE_UP, flowOf([], [slotOf("voice", [], "override")]));
+    log.mockRestore();
+    expect(r).toEqual({ findings: [`${MADE_UP}: the screen cannot read the agent's slots (manifest-unreadable)`], slots: 0, cases: 0, notAssignable: 0 });
+  });
+
+  it("(b) (d) a slot for file forms: an item of every form that the search offers can be chosen for a run, and a person can assign only the kinds the scope page offers (cinatra#7743)", async () => {
+    const VOICE = "@example/made-up-voice-artifact";
+    const entries = [VOICE, { mimeTypes: ["application/pdf", "image/*"] }, { artifact: "@example/made-up-notes-artifact", mimeTypes: ["text/markdown"] }];
+    const pool = { ...slotOf("pool", [], "accumulate", 1), acceptedArtifactExtensions: entries, selectionMode: "interactive" };
+    const pdfs = { ...slotOf("pdfs", [], "override", 1), acceptedArtifactExtensions: [{ mimeTypes: ["application/pdf"] }], selectionMode: "interactive" };
+    // Only the package named whole is assignable, at the six (scope, placement) pairs the screen allows.
+    expect(await contextFindings(MADE_UP, flowOf([], [pool]))).toEqual({ findings: [], slots: 1, cases: 6, notAssignable: 3 });
+    expect(await contextFindings(MADE_UP, flowOf([], [pdfs]))).toEqual({ findings: [], slots: 1, cases: 0, notAssignable: 1 });
+    // Four kinds alone and once together, each with the empty choice and one ref; the PDF slot, its one form alone.
+    expect(await selectionFindings(MADE_UP, flowOf([], [pool]))).toEqual({ findings: [], slots: 1, choices: 5 * 2 });
+    expect(await selectionFindings(MADE_UP, flowOf([], [pdfs]))).toEqual({ findings: [], slots: 1, choices: 2 });
+  });
 
   it("an assigned context reaches an override slot of one item and an accumulating slot at every scope", async () => {
     const flow = flowOf([], [
@@ -1863,12 +1908,17 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
   it("(b) a context assigned for a slot at any scope reaches that slot of every pinned agent's runs", async () => {
     const findings: string[] = [];
     let slots = 0;
+    let notAssignable = 0;
     for (const { name, flow } of fleet.agents) {
       const r = await contextFindings(name, flow);
       findings.push(...r.findings);
       slots += r.slots;
+      notAssignable += r.notAssignable;
     }
-    console.info(`[lifecycle-settings] (b) ${slots} offered slots, ${SCOPES.length} scopes, ${PLACEMENTS.length} placements each`);
+    console.info(
+      `[lifecycle-settings] (b) ${slots} offered slots, ${SCOPES.length} scopes, ${PLACEMENTS.length} placements each; ` +
+        `${notAssignable} file forms the scope page does not offer yet`,
+    );
     // Refuse to pass vacuously: with every pinned pack read, the fleet declares slots.
     if (fleet.notRead.length === 0) expect(slots).toBeGreaterThan(0);
     expect(findings).toEqual([]);

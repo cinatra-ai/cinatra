@@ -109,8 +109,8 @@ export async function readInstalledOasForPackage(
 }
 
 /** Load + validate the trusted slot from the parent package's installed OAS.
- *  Throws ContextRouteError(404) when missing/duplicate. NEVER trusts a
- *  caller-supplied OAS body. */
+ *  Throws ContextRouteError(404) when missing, (422) when the package's slot
+ *  list is wrong, a double id included. NEVER trusts a caller-supplied OAS body. */
 export async function loadTrustedSlot(
   parentPackageName: string,
   slotId: string,
@@ -123,23 +123,25 @@ export async function loadTrustedSlot(
       `no installed OAS for parent package '${parentPackageName}'`,
     );
   }
-  const slots = readAgentContextSlotsFromOas(oas);
-  const matches = slots.filter((s) => s.slotId === slotId);
-  if (matches.length === 0) {
+  let slots: AgentContextSlot[];
+  try {
+    slots = readAgentContextSlotsFromOas(oas);
+  } catch (err) {
+    throw new ContextRouteError(
+      422,
+      "slots_invalid",
+      `parent package '${parentPackageName}': ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  const slot = slots.find((s) => s.slotId === slotId);
+  if (!slot) {
     throw new ContextRouteError(
       404,
       "slot_missing",
       `no contextSlot '${slotId}' on parent package '${parentPackageName}'`,
     );
   }
-  if (matches.length > 1) {
-    throw new ContextRouteError(
-      404,
-      "slot_ambiguous",
-      `duplicate contextSlot '${slotId}' on '${parentPackageName}'`,
-    );
-  }
-  return matches[0];
+  return slot;
 }
 
 export type DerivedContext = {

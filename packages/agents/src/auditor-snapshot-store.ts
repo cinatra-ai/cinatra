@@ -21,9 +21,7 @@ import "server-only";
 //
 // cinatra#2570 (epic #2564 S6a) — the WRITER is retired too, and for the same
 // reason one step later: `/api/auditor/apply` was this store's only reader, so
-// once it went the per-run snapshot was being written for nobody. Suggestions
-// are now minted GATE-BOUND against the exact pinned revision
-// (`gate_suggestion_snapshots`, written by `lifecycle-suggestion-producer-lane`).
+// once it went the per-run snapshot was being written for nobody.
 // `auditor_proposal_snapshots` joins `auditor_approval_receipts` as an INERT
 // table: no writer, dropping it needs an owner-gated migration.
 //
@@ -125,12 +123,6 @@ function rowToSnapshot(row: typeof auditorProposalSnapshots.$inferSelect): Propo
  * leaving a store with a writer, no reader, and a fail-closed conflict branch
  * that could 409 an audit run over rows nobody would ever look at.
  *
- * Suggestions are now produced GATE-BOUND — frozen against the exact pinned
- * `{artifactId, representationRevisionId}` a review gate froze, hash-bound and
- * immutable, in `gate_suggestion_snapshots`
- * (`lifecycle-suggestion-producer-lane`). That is the snapshot S6b's decision
- * partition validates `accepted ⊆ surfaced` against.
- *
  * IT REFUSES RATHER THAN DISAPPEARING, on purpose. Deleting the symbol would
  * make a resurrected caller a compile error today and an easy re-implementation
  * tomorrow; a throwing writer is the RUNTIME assert that "zero writes to
@@ -140,7 +132,7 @@ function rowToSnapshot(row: typeof auditorProposalSnapshots.$inferSelect): Propo
  * The TABLE stays in place and inert — dropping it is a migration, and
  * migrations are owner-gated.
  *
- * @deprecated Retired writer. Use the gate-bound producer lane.
+ * @deprecated Retired writer.
  */
 export async function writeProposalSnapshot(
   // The argument shape is kept so a resurrected caller still type-checks and

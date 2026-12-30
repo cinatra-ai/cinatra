@@ -207,7 +207,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── blog (artifact + connector_instance + agent_run) ─────
   blog_connector_list:                       { resourceType: "connector_instance", action: "list",    status: "enforced" },
-  blog_post_update:                          { resourceType: "artifact",           action: "update",  status: "enforced" },
 
   // ───── chat ─────
   // cinatra#1037 P5.6 PR2 CUTOVER final teardown (owner ruling 2026-07-21): the
@@ -289,7 +288,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   crm_list_search:           { resourceType: "connector_instance", action: "list",    status: "enforced" },
 
   // ───── drupal (connector_instance) ─────
-  drupal_content_editor_run:          { resourceType: "connector_instance", action: "execute", status: "enforced" },
   drupal_instances_list:              { resourceType: "connector_instance", action: "list",    status: "enforced" },
   drupal_node_create_draft_revision:  { resourceType: "connector_instance", action: "execute", status: "enforced" },
   drupal_node_get:                    { resourceType: "connector_instance", action: "execute", status: "enforced" },

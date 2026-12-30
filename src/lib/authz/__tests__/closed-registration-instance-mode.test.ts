@@ -11,21 +11,33 @@
  * up accepting strangers because a setting could not be read.
  *
  * `@/lib/database` is replaced with an in-memory connector_config store so the
- * helpers' read-modify-write (`readConnectorConfigFromDatabase` /
- * `writeConnectorConfigToDatabase`) is exercised without a real Postgres.
+ * helpers are exercised without a real Postgres. The test with a real Postgres
+ * is src/lib/__tests__/settings-save-keeps-others.integration.test.ts.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const store = new Map<string, unknown>();
+/** What this process read earlier. */
+const oldCopy = new Map<string, unknown>();
 let throwOnRead = false;
 
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: <T,>(connectorId: string, fallback: T): T => {
     if (throwOnRead) throw new Error("db unavailable");
-    return (store.has(connectorId) ? (store.get(connectorId) as T) : fallback);
+    const from = oldCopy.has(connectorId) ? oldCopy : store;
+    return (from.has(connectorId) ? (from.get(connectorId) as T) : fallback);
   },
   writeConnectorConfigToDatabase: (connectorId: string, value: unknown) => {
     store.set(connectorId, value);
+  },
+}));
+
+vi.mock("@/lib/connector-config-update", () => ({
+  updateConnectorConfigInDatabase: (
+    connectorId: string,
+    change: (stored: Record<string, unknown>) => Record<string, unknown>,
+  ) => {
+    store.set(connectorId, change((store.get(connectorId) ?? {}) as Record<string, unknown>));
   },
 }));
 
@@ -38,6 +50,7 @@ import {
 
 beforeEach(() => {
   store.clear();
+  oldCopy.clear();
   throwOnRead = false;
 });
 
@@ -92,6 +105,16 @@ describe("closed-registration instance-mode", () => {
     await setRegistrationClosed(false);
     await setSingleOrgMode(true);
     expect(await isRegistrationClosed()).toBe(false);
+  });
+
+  it.each([
+    { saved: "singleOrg", other: "closedRegistration", save: () => setSingleOrgMode(true) },
+    { saved: "closedRegistration", other: "singleOrg", save: () => setRegistrationClosed(true) },
+  ])("saving one of these settings keeps the other as it is stored", async ({ saved, other, save }) => {
+    oldCopy.set("instance_identity", { [other]: false });
+    store.set("instance_identity", { [other]: true });
+    await save();
+    expect(store.get("instance_identity")).toEqual({ [saved]: true, [other]: true });
   });
 
   it("config-read failure -> FAIL CLOSED (returns true, never throws)", async () => {

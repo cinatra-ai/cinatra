@@ -468,6 +468,85 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
     expect(out.structuredContent?.agentTemplateId).toBe(publishedTemplateIdBySlug.get(slug));
   });
 
+  // cinatra#6427
+  const storedAccess = (requestId: string) =>
+    pg<{ value: string }>(`SELECT value FROM cinatra.metadata WHERE key = $1`, [
+      `agent_creation_approved_access:${JSON.stringify([ORG_ID, requestId])}`,
+    ]);
+  const decideFor = async (requestId: string, snapshotHash: string, accessTarget: { level: string; id: string }) => {
+    const { handleAgentCreationRequestDecide } = await import("../mcp/agent-creation-request-handlers");
+    return (await handleAgentCreationRequestDecide({
+      primitiveName: "agent_creation_request_decide",
+      input: { id: requestId, decision: "approve", expectedSnapshotHash: snapshotHash, accessTarget },
+      actor: { actorType: "human", source: "ui", userId: ADMIN_ID, organizationId: ORG_ID, platformRole: "platform_admin" },
+      mode: "deterministic",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)) as { error?: string };
+  };
+
+  it("a second approval of a decided request leaves the access of the first one as it is", async () => {
+    const { out, requestId } = await proposeThenApprove(PROPOSED_SCOPE);
+    expect(out.error).toBeUndefined();
+    const stored = await storedAccess(requestId);
+    expect(stored.map((r) => JSON.parse(r.value))).toEqual([{ level: "team", id: TEAM_ID }]);
+
+    const { readAgentCreationRequestById } = await import("@/lib/agent-creation-requests-store");
+    const hash = readAgentCreationRequestById(requestId, ORG_ID)!.snapshotHash;
+    expect((await decideFor(requestId, hash, { level: "organization", id: ORG_ID })).error).toBeDefined();
+    expect(await storedAccess(requestId)).toEqual(stored);
+  });
+
+  it("an approval of a rejected request stores no access", async () => {
+    const { createAgentCreationRequest, decideAgentCreationRequestCas } = await import("@/lib/agent-creation-requests-store");
+    const slug = `uat2597-${randomUUID().slice(0, 8)}`;
+    const row = createAgentCreationRequest({
+      orgId: ORG_ID, authorId: AUTHOR_ID, packageSlug: slug, packageName: `${PROPOSED_SCOPE}/${slug}`, packageVersion: "0.1.0",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      proposalSnapshot: { oas: smallestAgent(slug), packageJson: { name: `${PROPOSED_SCOPE}/${slug}`, version: "0.1.0" }, skillMd: null } as any,
+      reviewReport: CLEAN_REVIEW_REPORT,
+    });
+    decideAgentCreationRequestCas({
+      id: row.id, orgId: ORG_ID, decidedBy: ADMIN_ID, decision: "reject", reason: "needs work", expectedSnapshotHash: row.snapshotHash,
+    });
+    expect((await decideFor(row.id, row.snapshotHash, { level: "team", id: TEAM_ID })).error).toMatch(/rejected/);
+    expect(await storedAccess(row.id)).toEqual([]);
+  });
+
+  it("a rejection that lands while an approval is written stays, and no access is stored", async () => {
+    const { createAgentCreationRequest, decideAgentCreationRequestCas, readAgentCreationRequestById, StaleProposalError } =
+      await import("@/lib/agent-creation-requests-store");
+    const slug = `uat2597-${randomUUID().slice(0, 8)}`;
+    const row = createAgentCreationRequest({
+      orgId: ORG_ID, authorId: AUTHOR_ID, packageSlug: slug, packageName: `${PROPOSED_SCOPE}/${slug}`, packageVersion: "0.1.0",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      proposalSnapshot: { oas: smallestAgent(slug), packageJson: { name: `${PROPOSED_SCOPE}/${slug}`, version: "0.1.0" }, skillMd: null } as any,
+      reviewReport: CLEAN_REVIEW_REPORT,
+    });
+    // The rejection holds the row and commits on the server two seconds later: the store's own query stops this
+    // process while it waits for the row.
+    const other = new Client({ connectionString: dbUrl });
+    await other.connect();
+    const { pid } = (await other.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0];
+    const rejecting = other.query(
+      `BEGIN; UPDATE cinatra.agent_creation_request SET status = 'rejected' WHERE id = '${row.id}'; SELECT pg_sleep(2); COMMIT;`,
+    );
+    await vi.waitFor(async () => {
+      const [backend] = await pg<{ wait_event: string | null }>("SELECT wait_event FROM pg_stat_activity WHERE pid = $1", [pid]);
+      expect(backend?.wait_event).toBe("PgSleep");
+    });
+    expect(readAgentCreationRequestById(row.id, ORG_ID)!.status).toBe("proposed");
+    expect(() =>
+      decideAgentCreationRequestCas({
+        id: row.id, orgId: ORG_ID, decidedBy: ADMIN_ID, decision: "approve", expectedSnapshotHash: row.snapshotHash,
+        metadata: { key: `agent_creation_approved_access:${JSON.stringify([ORG_ID, row.id])}`, value: { level: "team", id: TEAM_ID } },
+      }),
+    ).toThrow(StaleProposalError);
+    await rejecting;
+    await other.end();
+    expect(readAgentCreationRequestById(row.id, ORG_ID)!.status).toBe("rejected");
+    expect(await storedAccess(row.id)).toEqual([]);
+  });
+
   it("REFUSES to publish when the canonical name is already owned by another org", async () => {
     // `agent_templates.package_name` carries a UNIQUE index, so a foreign row
     // under the canonical name would be ADOPTED by publish (upsert by package

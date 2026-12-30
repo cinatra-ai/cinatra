@@ -102,6 +102,15 @@ vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
   verifyRunExecutedSource: async (_run: string, _org: string, proof: unknown) => proof,
   readCurrentRunStepToolPolicy: async () => ({ source: FLOW }),
 }));
+// No recorded entry names the made-up agent, so its offer is not limited (cinatra#8217).
+vi.mock("@/lib/widget-stream-agents.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/widget-stream-agents.server")>();
+  const deps = { metadataGrantDeps: { query: async () => [] } } as unknown as Parameters<typeof actual.contentEditorToolOffer>[1];
+  return {
+    ...actual,
+    contentEditorToolOffer: (run: Parameters<typeof actual.contentEditorToolOffer>[0]) => actual.contentEditorToolOffer(run, deps),
+  };
+});
 // The made-up agent has no package on disk to read an execution environment from.
 vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
   resolveRunEnvironmentSources: vi.fn(async () => ({})),
@@ -185,4 +194,16 @@ describe.each(PROVIDERS)("the Cinatra tool of a call (%s)", (provider) => {
   it("stays as it is for a call of no run", async () => {
     expect(await offered({})).toEqual(["Bearer machine-token"]);
   });
+});
+
+// red-first-pin: an ordinary run is offered the Cinatra tool without a limit
+it("an ordinary run is offered the Cinatra tool without a limit", async () => {
+  mocks.runByTokenHash.mockResolvedValue({ id: RUN.id, orgId: RUN.orgId, runBy: RUN.runBy });
+  for (const provider of PROVIDERS) {
+    mocks.runtime.mockResolvedValue({ provider });
+    mocks.generate.mockClear();
+    await offered({ "x-cinatra-run-token": RUN_TOKEN, "x-cinatra-a2a-context-id": "ctx-1", ...proofOfStep() });
+    const tools: Array<ModelTool & { allowedTools?: string[] | null }> = mocks.generate.mock.calls[0]![0].tools ?? [];
+    expect(tools.filter((tool) => tool.type === "mcp").map((tool) => tool.allowedTools), provider).toEqual([null]);
+  }
 });

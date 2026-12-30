@@ -1075,18 +1075,6 @@ export async function approveReviewTaskInternal(
     // userResponse wins over approvalNote when both are present — once a renderer
     // opts into structured round-trip, the JSON payload is the canonical message
     // and any free-text note must be embedded INSIDE the JSON.
-    //
-    // The WayFlow user envelope is the canonical wire format for a
-    // structured-form submission that ALSO carries artifact attachments:
-    //   userResponse = JSON.stringify({ text: string, attachments?: LlmAttachmentRef[] })
-    // The sendTask.parts payload below STAYS text-only by A2A design; the
-    // envelope rides as the text content. WayFlow's agent_loader.py is
-    // expected to forward this body verbatim to /api/llm-bridge with
-    // body.user_envelope=true so the bridge opt-in parser extracts the
-    // embedded attachments and the LLM sees only `text`. Without that
-    // downstream flag the bridge passes the JSON
-    // string through VERBATIM — that is the byte-identical legacy
-    // invariant, NOT a bug.
     const valuesObj =
       values && typeof values === "object" && !Array.isArray(values)
         ? (values as { userResponse?: unknown; approvalNote?: unknown })

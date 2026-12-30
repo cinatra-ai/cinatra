@@ -423,183 +423,8 @@
     },
     {
       "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/a2a-server-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/apify-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/apollo-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/blog-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/drupal-assistant-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/email-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/github-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/google-oauth-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/linkedin-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/mcp-client-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/media-feeds-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/resend-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/social-media-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/tailscale-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/twenty-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/wordpress-assistant-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/youtube-connector",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: a2a-server-connector (@cinatra-ai/a2a-server-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: apify-connector (@cinatra-ai/apify-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: apollo-connector (@cinatra-ai/apollo-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: blog-connector (@cinatra-ai/blog-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: drupal-assistant-connector (@cinatra-ai/drupal-assistant-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: email-connector (@cinatra-ai/email-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: github-connector (@cinatra-ai/github-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: google-oauth-connector (@cinatra-ai/google-oauth-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: linkedin-connector (@cinatra-ai/linkedin-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: mcp-client-connector (@cinatra-ai/mcp-client-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: media-feeds-connector (@cinatra-ai/media-feeds-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: resend-connector (@cinatra-ai/resend-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: social-media-connector (@cinatra-ai/social-media-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: tailscale-connector (@cinatra-ai/tailscale-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: twenty-connector (@cinatra-ai/twenty-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: wordpress-assistant-connector (@cinatra-ai/wordpress-assistant-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: youtube-connector (@cinatra-ai/youtube-connector)",
-      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
       "key": "migrations/core/core__0062_email-correlation-data-indexes.mjs::pack-type-id-in-core: @cinatra-ai/email:sent-email",
       "reason": "The backfill of this migration selects the email pack's sent-mail rows by their type id. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#4523 removes it, as for the same type id in src/lib/email-correlation-queries.ts."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
-      "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
-      "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
     },
     {
       "rule": "pack-named-value-in-core",
@@ -618,26 +443,6 @@
     },
     {
       "rule": "pack-named-value-in-core",
-      "key": "src/lib/authz/inventory-augment.ts::blog_post_update",
-      "reason": "A row for one tool in core's access table. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/blog/mcp/client/deterministic-client.ts::blog_post_update",
-      "reason": "Core's own blog tool, called by its client in core. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update",
-      "reason": "Core's own blog tool, a key of its handler map. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update_mixed_input",
-      "reason": "An error code of core's own blog tool. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
       "key": "src/lib/dashboards/ref-swap-primitives.ts::blog_post_update",
       "reason": "The alias under which a stored dashboard tile saves a blog post. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
     },
@@ -646,21 +451,13 @@
       "key": "src/lib/blog",
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
-        "src/lib/blog/application/use-cases.ts": 163,
-        "src/lib/blog/generation.ts": 233,
-        "src/lib/blog/index.ts": 11,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
-        "src/lib/blog/integration/blog-content-adapters.ts": 115,
-        "src/lib/blog/integration/module.ts": 19,
+        "src/lib/blog/integration/module.ts": 11,
         "src/lib/blog/integration/register-object-types.ts": 200,
-        "src/lib/blog/mcp/client/deterministic-client.ts": 46,
-        "src/lib/blog/mcp/handlers.ts": 37,
-        "src/lib/blog/mcp/registry.ts": 58,
-        "src/lib/blog/mcp/schemas.ts": 47,
-        "src/lib/blog/ports/blog-content.ts": 118,
-        "src/lib/blog/store.ts": 1287,
-        "src/lib/blog/wordpress.ts": 458
+        "src/lib/blog/mcp/handlers.ts": 5,
+        "src/lib/blog/mcp/registry.ts": 5,
+        "src/lib/blog/store.ts": 929
       }
     },
     {
@@ -1664,11 +1461,6 @@
       "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
     },
     {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::author-agent (@cinatra-ai/author-agent) at /cinatra/vendoredSkillBundles/0/skills/skill-creator/matchWhen/agent_id",
-      "reason": "The vendored skill-creator bundle is bound to one agent pack by its package name (matchWhen.agent_id), so core names the pack that may use a vendored skill. It stood in core when this rule landed. cinatra#5320 removes it."
-    },
-    {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
@@ -1725,11 +1517,6 @@
     },
     {
       "rule": "role-named-after-pack",
-      "key": "src/lib/blog-post-artifact-materializer.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
-      "reason": "Core finds the package that stores a blog post by this role. cinatra#4865 removes the uses in core and with them the role."
-    },
-    {
-      "rule": "role-named-after-pack",
       "key": "src/lib/extension-roles.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
       "reason": "The list of optional roles holds the role of a blog post. cinatra#4865 removes the uses in core and with them the role."
     },
@@ -1767,11 +1554,6 @@
       "rule": "unbounded-host-service-object-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::BlogSystemProvider: buildDraftPayload ( input : BlogDraftBuildInput , opts ? : { connectorId ? : string ; instanceBlogConnectorId ? : string } , ) : Promise < BlogDraftPayload >",
       "reason": "The blog system provider builds a draft from one input object that holds a free post title and an untyped latest post. It stood in the SDK when cinatra#7627 started to read object parameters."
-    },
-    {
-      "rule": "unbounded-host-service-object-member",
-      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostContentEditorDispatchService: dispatch ( input : { agentUrl : string ; payload : unknown ; timeoutMs : number ; packageName ? : string ; actorOverride ? : WidgetActorOverride ; preCreateAuthorize ? : ( ) => Promise < boolean > ; } ) : Promise < string >",
-      "reason": "The content editor dispatch takes one input object that holds a free agent address and an untyped payload. It stood in the SDK when cinatra#7627 started to read object parameters."
     },
     {
       "rule": "unbounded-host-service-object-member",
@@ -2200,43 +1982,13 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export deleteWordPressDraft carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export refreshWordPressDraftStatus carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/store.ts::export BlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export deleteWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/store.ts::export getDefaultBlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export updateWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/wordpress.ts::export publishBlogPostDraftToWordPress carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/wordpress.ts::file wordpress carries wordpress [vendor-short-name-in-core-name]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
@@ -2271,11 +2023,6 @@
     {
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/connector-client-providers.ts::export requireDrupalInstanceAdmin carries drupal [vendor-short-name-in-core-export]",
-      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/connector-client-providers.ts::export requireWordPressContentClient carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
     {
@@ -2785,11 +2532,6 @@
     },
     {
       "rule": "vendor-name-in-host-service-id",
-      "key": "src/lib/connector-client-providers.ts::host service id wordpress-content carries wordpress",
-      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-host-service-id",
       "key": "src/lib/connector-client-providers.ts::host service id wordpress-mcp carries wordpress",
       "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
@@ -3270,11 +3012,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "packages/llm/src/batch-v2.ts::value of constant V1_CANONICAL_BATCH_PROVIDER carries openai",
-      "reason": "The one LLM provider the first batch contract is written for. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "packages/llm/src/errors.ts::constant ANTHROPIC_SKILL_DELIVERY_ERROR_CODES carries anthropic",
       "reason": "A constant of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
     },
@@ -3590,16 +3327,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/blog/wordpress.ts::constant WORDPRESS_INVOKER_CONNECTOR_KEY carries wordpress",
-      "reason": "A constant of the publishing to one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/blog/wordpress.ts::value of constant WORDPRESS_INVOKER_CONNECTOR_KEY carries wordpress",
-      "reason": "A constant of the publishing to one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "src/lib/boot/phases/provider-connection-bootstrap.ts::value of constant BOOTSTRAP_PROVIDER carries openai",
       "reason": "A constant for the connection of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
     },
@@ -3665,11 +3392,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/connector-client-providers.ts::constant WORDPRESS_CONTENT_CAPABILITY carries wordpress",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "src/lib/connector-client-providers.ts::constant WORDPRESS_MCP_CAPABILITY carries wordpress",
       "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
@@ -3696,11 +3418,6 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/connector-client-providers.ts::constant isLinkedInConnectionClient carries linkedin",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/connector-client-providers.ts::constant isWordPressContentClient carries wordpress",
       "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
@@ -3741,11 +3458,6 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/connector-client-providers.ts::value of constant WORDPRESS_CONNECTOR_SLUG carries wordpress",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/connector-client-providers.ts::value of constant WORDPRESS_CONTENT_CAPABILITY carries wordpress",
       "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
@@ -4082,21 +3794,6 @@
       "rule": "vendor-name-in-local-function",
       "key": "src/lib/background-jobs-registry.ts::function resolveAnthropicSkillReconcileRunner carries anthropic",
       "reason": "A function of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/blog/wordpress.ts::function buildWordPressAdminEditUrl carries wordpress",
-      "reason": "A function of the blog publishing for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/blog/wordpress.ts::function invokeWordPressSiteAbility carries wordpress",
-      "reason": "A function of the blog publishing for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/blog/wordpress.ts::function readLatestPublishedWordPressPostViaInvoker carries wordpress",
-      "reason": "A function of the blog publishing for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-name-in-local-function",
@@ -4577,16 +4274,6 @@
       "rule": "vendor-name-in-call-argument",
       "key": "packages/llm/src/tools/anthropic-skill-sync-map.ts::argument @cinatra-ai/llm:anthropic-skill-sync-map/v1 of for carries anthropic",
       "reason": "A call of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
-      "key": "packages/metric-cost-api/src/actions.ts::argument apifyMonthlyUsd of get carries apify",
-      "reason": "A form field for the price of one outside service. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
-      "key": "packages/metric-cost-api/src/actions.ts::argument apolloMonthlyUsd of get carries apollo",
-      "reason": "A form field for the price of one outside service. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
     },
     {
       "rule": "vendor-name-in-call-argument",
@@ -5357,11 +5044,6 @@
       "rule": "vendor-provider-name-in-core",
       "key": "packages/llm/src/index.ts::gemini vs params.provider (comparison) [vendor-short-name-decision-in-core]",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-provider-name-in-core",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::gemini vs IMAGE_PRICING (object key) [vendor-short-name-key-in-core]",
-      "reason": "Core keeps a price table keyed by one provider's short name. cinatra#5066 removes it."
     },
     {
       "rule": "vendor-short-name-decision-in-core",
@@ -6745,32 +6427,12 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export startLinkedInDraftCreation carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export stopLinkedInDraftGeneration carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/store.ts::export BlogPostLinkedInDraftState carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/store.ts::export getDefaultBlogPostLinkedInDraftState carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/store.ts::export updateBlogPostLinkedInDraftGenerationState carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/store.ts::export updateLinkedInDraftReference carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {
