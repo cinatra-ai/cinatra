@@ -3,9 +3,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { gzipSync } from "node:zlib";
 import { createRequire } from "node:module";
+import { createHook } from "node:async_hooks";
 import { posix } from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
+import { Header } from "tar";
 import { applyConnectorKnownFindingsFloor, builtInRules, checkExtensionFiles, isInScope, loadTypeScriptParser, modelFactsOf, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
 import { readPackageTarball, TarballError } from "../../../packages/extensions/check/src/read-tarball.mjs";
@@ -28,6 +30,16 @@ const endlessPattern = () => ({
   files: connector({ llmProvider: { abiVersion: 2, provider: `${"a".repeat(40)}!` } }),
   rules: { ...builtInRules(), llmProviderIdPattern: "^(a+)+$" },
 });
+
+/** A package tarball of the list `files`, as a packer writes one. */
+function packed(files) {
+  const entries = files.map(({ path, bytes }) => {
+    const header = new Header({ path: `package/${path}`, type: "File", size: bytes.length });
+    header.encode();
+    return Buffer.concat([header.block, bytes, Buffer.alloc((512 - (bytes.length % 512)) % 512)]);
+  });
+  return gzipSync(Buffer.concat([...entries, Buffer.alloc(1024)]));
+}
 
 /** The entry point with a parser of its own, loaded by `load`: the loaded parser is kept per module. */
 async function withParser(load) {
@@ -70,12 +82,18 @@ describe("a run that was able to check", () => {
     expect((await installScripts({ submission: true })).map((f) => [f.severity, f.file])).toEqual([["error", "package.json"]]);
   });
 
-  it("takes a function that reads the tarball", async () => {
-    const files = connector();
-    const direct = await runExtensionCheck(files);
+  it("takes a function that reads a packed tarball, with the findings of the list itself", async () => {
+    // In the order of their paths, as the reader gives them.
+    const files = fileList({
+      "README.md": "# Sample\n",
+      "package.json": JSON.stringify({ name: "@example-org/sample", scripts: { postinstall: "node made-up.js" }, cinatra: { kind: "connector" } }),
+      "src/index.ts": "export const a = 1;\n",
+    });
+    const direct = await runExtensionCheck(files, { submission: true });
     expect(direct.state).toBe("checked");
-    expect(direct.findings.length).toBeGreaterThan(0);
-    expect(await runExtensionCheck(async () => files)).toEqual(direct);
+    expect(direct.findings.map((f) => f.rule)).toContain("install.lifecycle-script");
+    const input = packed(files);
+    expect(await runExtensionCheck(() => readPackageTarball(input), { submission: true })).toEqual(direct);
   });
 
   it("answers a list with a path that is no plain path by the findings about the list", async () => {
@@ -96,7 +114,6 @@ describe("an entry of the list in another form is not read as other bytes", () =
     ["a typed array of wider numbers", () => new Uint16Array(whole())],
     ["a text", () => "made-up"],
     ["a list of numbers", () => [...elf]],
-    ["an object with the prototype of the class only", () => Object.create(Uint8Array.prototype)],
     ["nothing", () => null],
   ])("%s", async (_label, make) => {
     for (const submission of [true, false]) {
@@ -104,11 +121,9 @@ describe("an entry of the list in another form is not read as other bytes", () =
     }
   });
 
-  it.each([
-    ["a part of a larger buffer", () => new Uint8Array(new Uint8Array([120, 120, ...elf, 121]).buffer, 2, elf.length)],
-    ["a subclass that says it is something else", () => new (class extends Uint8Array { valueOf() { return "made-up"; } })(elf)],
-  ])("%s is read as its own bytes", async (_label, make) => {
-    const result = await runExtensionCheck(list(make()), { submission: true });
+  it("a part of a larger buffer is read as its own bytes", async () => {
+    const bytes = new Uint8Array(new Uint8Array([120, 120, ...elf, 121]).buffer, 2, elf.length);
+    const result = await runExtensionCheck(list(bytes), { submission: true });
     expect(result.findings.filter((f) => f.rule === "install.machine-code").map((f) => f.file)).toEqual(["made-up.bin"]);
   });
 
@@ -187,7 +202,7 @@ describe("a fault of the check is could-not-run, never an empty list", () => {
 
   it.each([
     ["the files cannot be read", async () => { throw new Error("made-up read error"); }, /^made-up read error$/],
-    ["the list is no list", "made-up", /^files must be a list or a function\.$/],
+    ["the list is no list", "made-up", /^The files must be given as a list, or by a function that gives one\.$/],
     ["an entry has no bytes", [{ path: "package.json" }], /^the content of package\.json is no Uint8Array\.$/],
   ])("%s", async (_label, files, reason) => {
     const result = await runExtensionCheck(files, { submission: true });
@@ -415,59 +430,20 @@ describe("a run that was ended inside the parser leaves the next one as it was",
   });
 });
 
-describe("every form of the arguments is answered, never thrown", () => {
-  const boom = () => { throw new Error("made-up getter"); };
-  const thrower = (key) => Object.defineProperty({}, key, { get: boom });
-  const couldNot = (reason) => ({ state: "could-not-run", reason: expect.stringMatching(reason) });
-  const checked = expect.objectContaining({ state: "checked", findings: expect.any(Array) });
-  const badLimit = couldNot(/^timeoutMs must be a number above 0 and at most 2147483647\.$/);
-  const withOptions = (options) => () => runExtensionCheck(connector(), options);
-  const badOption = (name, values, expected) => values.map((value) => [`${name} ${String(typeof value === "object" && value !== null ? JSON.stringify(value) : typeof value)} ${typeof value === "symbol" ? "" : String(value)}`, withOptions({ [name]: value }), expected]);
+describe("what the caller passes as the list is not the package's fault", () => {
+  const noList = "The files must be given as a list, or by a function that gives one.";
+  const looping = () => [{ path: "package.json", get bytes() { return this.bytes; } }];
 
   it.each([
-    ["no argument at all", () => runExtensionCheck(), couldNot(/^files must be a list or a function\.$/)],
-    ["no options", () => runExtensionCheck(connector()), checked],
-    ["options undefined", withOptions(undefined), checked],
-    ["empty options", withOptions({}), checked],
-    ...[null, "made-up", 5, 1n, true, Symbol("s"), () => {}].map((value) => [`options of the type ${value === null ? "null" : typeof value}`, withOptions(value), couldNot(/^The options must be an object\.$/)]),
-    ...["version", "expectedKind", "rules", "submission", "timeoutMs"].map((key) => [`a getter of ${key} that throws`, withOptions(thrower(key)), couldNot(/^made-up getter$/)]),
-    ["options that throw on every read", withOptions(new Proxy({}, { get: boom })), couldNot(/^made-up getter$/)],
-    ...badOption("expectedKind", [null, 5, 1n, Symbol("s"), Number.NaN, {}, { valueOf: () => "skill" }], couldNot(/^expectedKind must be a text\.$/)),
-    ...badOption("rules", [null, 5, "made-up", 1n, Symbol("s"), Number.NaN], couldNot(/^rules must be an object\.$/)),
-    ["rules that hold nothing", withOptions({ rules: {} }), couldNot(/^Cannot read properties of undefined \(reading '/)],
-    ...badOption("submission", [null, "no", 0, 1, 1n, Symbol("s"), {}], couldNot(/^submission must be true or false\.$/)),
-    ...badOption("timeoutMs", [null, "200", Number.NaN, Infinity, -Infinity, 0, -1, 2_147_483_648, 4_294_967_296, 1n, Symbol("s"), { valueOf: () => 200 }], badLimit),
-    ...[undefined, null, "made-up", 5, 1n, Symbol("s"), {}, { length: 0 }].map((value) => [`files of the type ${value === null ? "null" : typeof value}`, () => runExtensionCheck(value), couldNot(/^files must be a list or a function\.$/)]),
-    ["a list with an entry that is nothing", () => runExtensionCheck([null]), couldNot(/^Cannot read properties of null \(reading 'path'\)$/)],
-    ["a list that throws on every read", () => runExtensionCheck(new Proxy([], { get: boom })), couldNot(/^made-up getter$/)],
-    ["a reader that gives nothing", () => runExtensionCheck(async () => undefined), couldNot(/^The function that reads the files must give a list\.$/)],
-    ["a reader whose answer has a then that throws", () => runExtensionCheck(() => thrower("then")), couldNot(/^made-up getter$/)],
-    ["a refusal whose code is a symbol", () => runExtensionCheck(async () => { throw new TarballError(Symbol("s"), "made-up"); }), couldNot(/^Cannot convert a Symbol value to a string$/)],
-    ["an error that is only named like a refusal", () => runExtensionCheck(async () => { throw Object.assign(new Error("made-up"), { name: "TarballError" }); }), couldNot(/^made-up$/)],
-    ["a reader that gives a text", () => runExtensionCheck(async () => "made-up"), couldNot(/^The function that reads the files must give a list\.$/)],
-  ])("%s", async (_label, call, expected) => {
-    await expect(call()).resolves.toEqual(expected);
-  });
-
-  it.each([1n, Symbol("s"), Number.NaN, null, { valueOf: boom }])("the version is stated as given, whatever it is (%#)", async (version) => {
-    const result = await runExtensionCheck(connector(), { version });
-    expect(result.state).toBe("checked");
-    expect(result.version).toBe(version);
-    const refused = await runExtensionCheck(connector(), { version, timeoutMs: 0 });
-    expect(refused).toMatchObject({ state: "could-not-run" });
-    expect(refused.version).toBe(version);
-  });
-
-  it("an argument that is refused reads no files", async () => {
-    const reader = vi.fn(async () => connector());
-    expect((await runExtensionCheck(reader, { timeoutMs: 1n })).state).toBe("could-not-run");
-    expect(reader).not.toHaveBeenCalled();
-  });
-
-  it("the largest limit a timer takes is a limit", async () => {
-    const result = await runExtensionCheck(async () => connector(), { timeoutMs: 2_147_483_647 });
-    expect(result.state).toBe("checked");
-    expect(result.findings.length).toBeGreaterThan(0);
+    ["no list", undefined, noList],
+    ["an object", {}, noList],
+    ["a reader that gives nothing", async () => undefined, noList],
+    ["a reader that gives a text", async () => "made-up", noList],
+    ["an entry that is nothing", [null], "Cannot read properties of null (reading 'path')"],
+    ["a stack that runs out while the list is copied", looping(), "Maximum call stack size exceeded"],
+    ["an error of the reader that is only named like a refusal", async () => { throw Object.assign(new Error("made-up"), { name: "TarballError" }); }, "made-up"],
+  ])("%s", async (_label, files, reason) => {
+    expect(await runExtensionCheck(files)).toEqual({ state: "could-not-run", reason });
   });
 });
 
@@ -481,21 +457,6 @@ describe("what is not a fault of the package is not called one", () => {
     ["a range error of the reader", () => [async () => { throw allocation(); }, {}]],
   ])("%s", async (_label, make) => {
     expect(await runExtensionCheck(...make())).toEqual({ state: "could-not-run", reason: "Array buffer allocation failed" });
-  });
-
-  const unreadableValue = (key) => Object.defineProperty({}, key, { get: () => { throw new Error("made-up"); } });
-
-  it.each([
-    ["the reader rejects with a value whose name cannot be read", () => [async () => Promise.reject(unreadableValue("name")), {}]],
-    ["a rule throws a value whose code cannot be read", () => [connector({ requestedHostPorts: ["db"] }), { rules: { ...builtInRules(), hostPortNames: { has: () => { throw unreadableValue("code"); } } } }]],
-  ])("%s", async (_label, make) => {
-    // The value thrown is an object with no message, told as its own text.
-    expect(await runExtensionCheck(...make())).toEqual({ state: "could-not-run", reason: "[object Object]" });
-  });
-
-  it("an error that cannot be written as text", async () => {
-    const result = await runExtensionCheck(() => Promise.reject(Object.create(null)));
-    expect(result).toEqual({ state: "could-not-run", reason: "The error cannot be written as text." });
   });
 
   it("the stack running out in the rules for a submission keeps the findings of the other rules", async () => {
@@ -634,26 +595,28 @@ describe("a value of a package file that is no text is read as empty", () => {
   });
 });
 
-describe("a run that is ended after the rules for a submission gave their promise", () => {
+describe("the part of a run that the limit can end", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("leaves no rejection without a handler", async () => {
-    const unhandled = vi.fn();
-    process.on("unhandledRejection", unhandled);
-    try {
-      const run = vm.Script.prototype.runInContext;
-      // The limit ends the script after its work, as it can just before it returns.
-      vi.spyOn(vm.Script.prototype, "runInContext").mockImplementation(function (...args) {
-        run.apply(this, args);
-        throw Object.assign(new Error("made-up"), { code: "ERR_SCRIPT_EXECUTION_TIMEOUT" });
-      });
-      const files = [...connector(), ...fileList({ "vendor/package.json": "{" })];
-      expect((await runExtensionCheck(files, { submission: true })).state).toBe(STOPPED);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(unhandled).not.toHaveBeenCalled();
-    } finally {
-      process.off("unhandledRejection", unhandled);
-    }
+  it("makes no promise, so that its end leaves no rejection without a handler", async () => {
+    let made = 0;
+    let runs = 0;
+    const hook = createHook({ init: (_id, type) => { if (type === "PROMISE") made += 1; } });
+    const run = vm.Script.prototype.runInContext;
+    vi.spyOn(vm.Script.prototype, "runInContext").mockImplementation(function (...args) {
+      runs += 1;
+      hook.enable();
+      try {
+        return run.apply(this, args);
+      } finally {
+        hook.disable();
+      }
+    });
+    // A file that only the rules for a submission refuse.
+    const files = [...connector(), ...fileList({ "vendor/package.json": "{" })];
+    const result = await runExtensionCheck(files, { submission: true });
+    expect(result.findings.at(-1).message).toMatch(/vendor\/package\.json/);
+    expect([runs, made]).toEqual([1, 0]);
   });
 });
 

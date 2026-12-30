@@ -53,8 +53,8 @@ export function entryFault(path, bytes) {
 /** The bytes of an entry of that form, as a copy of their own. */
 export const copyOfBytes = (bytes) => Buffer.from(new Uint8Array(bytes).buffer);
 
-/** The findings for a submitted package, in the order of its paths. */
-export async function checkSubmissionFiles(files) {
+/** As `checkSubmissionFiles`, at once: for a caller that ends the check by a time limit. */
+export function submissionFindings(files) {
   if (!Array.isArray(files)) throw new ScannerError("the file list is no list; the check fails closed.");
   const findings = [];
   for (const { path, bytes: given } of files) {
@@ -80,4 +80,9 @@ export async function checkSubmissionFiles(files) {
   }
   findings.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
   return { findings };
+}
+
+/** The findings for a submitted package, in the order of its paths. */
+export async function checkSubmissionFiles(files) {
+  return submissionFindings(files);
 }
