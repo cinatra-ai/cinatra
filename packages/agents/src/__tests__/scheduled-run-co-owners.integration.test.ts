@@ -10,13 +10,17 @@ const orgId = `${tag}-org`;
 const owner = `${tag}-owner`;
 const grantor = `${tag}-grantor`;
 const member = `${tag}-member`;
+const billingOwner = `${tag}-billing-owner`;
+const billingAdmin = `${tag}-billing-admin`;
 const spacedMember = `${tag}-spaced-member`;
 const retained = `${tag}-retained`;
 const unknownRole = `${tag}-unknown-role`;
 const outsider = `${tag}-outsider`;
-const people = [owner, grantor, member, spacedMember, retained, unknownRole, outsider];
+const people = [owner, grantor, member, billingOwner, billingAdmin, spacedMember, retained, unknownRole, outsider];
 const ROLES: Record<string, string> = {
   [member]: "billing, member",
+  [billingOwner]: "billing, owner",
+  [billingAdmin]: "billing,admin",
   [spacedMember]: "billing,\u00a0member",
   [unknownRole]: "guest,nonmember",
 };
@@ -102,6 +106,8 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     const runId = await seedRun();
     await grant(scheduleRunId, grantor, owner);
     await grant(scheduleRunId, member, grantor, owner);
+    await grant(scheduleRunId, billingOwner, grantor);
+    await grant(scheduleRunId, billingAdmin, grantor);
     const expected = await lists(scheduleRunId);
     const warn = vi.spyOn(console, "warn");
     try {
