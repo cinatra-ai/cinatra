@@ -38,7 +38,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
-import { contextSlotProblemsInFlow } from "./context-slots.mjs";
+import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 
@@ -367,10 +367,6 @@ export const SUBMISSION_RULES = Object.freeze({
 
 /** The fields, in the order they are read and reported. */
 export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner", "signInMethods"]);
-
-// The scoped shape the connector handler requires of a connector's own package
-// name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
-const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
 /**
  * The fields of one `cinatra` block that are present, values as written, or
@@ -3019,7 +3015,10 @@ export function artifactDescriptorProblems(a) {
     }
     if (a.accepts.dashboard !== undefined && a.accepts.dashboard !== true) problems.push("accepts.dashboard must be true");
   }
-  for (const key of ["satisfies", "agentDependencies"]) if (a[key] !== undefined && !isStringList(a[key])) problems.push(`${key} must be a list of non-empty strings`);
+  if (a.agentDependencies !== undefined && !isStringList(a.agentDependencies)) problems.push("agentDependencies must be a list of non-empty strings");
+  if (a.satisfies !== undefined && !(isStringList(a.satisfies) && a.satisfies.every((name) => SCOPED_PACKAGE_NAME_RE.test(name)))) {
+    problems.push("satisfies must be a list of package names such as @vendor/name");
+  }
   if (a.templates !== undefined && !Array.isArray(a.templates)) problems.push("templates must be a list");
   for (const [i, t] of (Array.isArray(a.templates) ? a.templates : []).entries()) {
     const at = `templates[${i}]`;
