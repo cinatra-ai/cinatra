@@ -74,7 +74,6 @@ import "@/lib/register-connection-ownership-readers";
 // the loader's own fail-open path and the post-boot required-set activation
 // assertion of the registration cutover are the backstops.
 
-import { isDeepStrictEqual } from "node:util";
 import { isInstallBlockingEdge } from "@cinatra-ai/extensions/dependency-closure";
 import type { NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
@@ -184,12 +183,6 @@ export type StaticBundleLifecycleResult = {
    */
   agentTemplateFailed: string[];
 };
-
-/** What an install record keeps of an edge: a field it drops is no difference. */
-function declaredEdges(edges: InstalledExtension["dependencies"] | undefined) {
-  return (edges ?? []).map(({ packageName, kind, role, edgeType, versionConstraint, requirement }) =>
-    ({ packageName, kind: kind ?? null, role: role ?? null, edgeType, versionConstraint, requirement }));
-}
 
 /**
  * Ensure every bundled serverEntry package AND every bundled required-in-prod
@@ -384,27 +377,6 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     reason: "static-bundle anchor seed (bundled serverEntry or required-in-prod package)",
   };
 
-  const recordImageEdges = async (
-    rec: (typeof records)[number],
-    id: string,
-    stored: InstalledExtension["dependencies"],
-  ): Promise<boolean> => {
-    if (isDeepStrictEqual(declaredEdges(stored), declaredEdges(rec.dependencies))) return true;
-    try {
-      const { recordExtensionDependencies } = await import("@cinatra-ai/extensions/lifecycle-primitive");
-      await recordExtensionDependencies(id, rec.dependencies ?? [], actorOpts);
-      return true;
-    } catch (err) {
-      result.refreshFailed.push(rec.packageName);
-      console.error(
-        `[static-bundle-lifecycle] could not record the declared dependencies of ${rec.packageName} — ` +
-          `the install record stays as it is:`,
-        err instanceof Error ? err.message : err,
-      );
-      return false;
-    }
-  };
-
   for (const rec of records) {
     try {
       const rows = await readInstalledExtensionsByPackageName(rec.packageName);
@@ -428,9 +400,6 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // (drift-gated write — see ensureDeclarationCached).
         await ensureDeclarationCached(rec, anchored.id, anchored.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
-        // A declaration can change with the image (cinatra#4859): the anchor keeps the image's
-        // edges. Where they cannot be written, it keeps its old version with its old edges.
-        if (!(await recordImageEdges(rec, anchored.id, anchored.dependencies))) continue;
         const versionDrift = src.version !== version;
         const digestDrift = digest !== undefined && src.digest !== digest;
         if (!versionDrift && !digestDrift) continue;
@@ -474,11 +443,6 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       // stays archived, so adoption can never resurrect a retired package).
       const platformRow = rows.find((r) => r.ownerLevel === "platform");
       if (platformRow) {
-        // The edges first: a row is not named after the image while it holds other edges.
-        if (!(await recordImageEdges(rec, platformRow.id, platformRow.dependencies))) {
-          if (platformRow.status === "active" || platformRow.status === "locked") liveAnchored.add(rec.packageName);
-          continue;
-        }
         await sourceSwitchExtension(platformRow.id, anchorSource, {
           ...actorOpts,
           reason: "static-bundle anchor adoption (existing platform row)",

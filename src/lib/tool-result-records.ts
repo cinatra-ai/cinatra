@@ -65,11 +65,6 @@ const isLive = (row: { status: string }) => row.status === "active" || row.statu
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-async function membershipRole(orgId: string, userId: string) {
-  const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
-  return resolveOrgRoleForUser(orgId, userId);
-}
-
 export async function storeToolResultRecords(
   caller: Caller,
   declaration: ExtensionToolRecordsDeclaration,
@@ -113,7 +108,11 @@ export async function storeToolResultRecords(
       report("the call names no person whose record it would be");
       return;
     }
-    const orgRole = (person.orgRole as ActorContext["orgRole"]) ?? (await membershipRole(orgId, userId));
+    // The person's own roles, as a page of theirs has them: a team administrator keeps a
+    // team's record current.
+    const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+    const grants = await resolveActorGrantsForUserInOrg(userId, orgId);
+    const orgRole = (person.orgRole as ActorContext["orgRole"]) ?? grants.orgRole;
     if (!orgRole) {
       report("the caller is no member of the organisation");
       return;
@@ -122,22 +121,37 @@ export async function storeToolResultRecords(
     const oboCeiling =
       (await resolveExtensionActorContext())?.oboCeiling ??
       (frame?.a2aActorContext ? undefined : frame?.oboCeiling);
-    // No project of the frame may open the record to that project's members: only a run
-    // whose ceiling names a project keeps it.
-    const projectBinding = oboCeiling?.some((c) => c.tier === "project") ? {} : { projectId: null };
+    // A run whose ceiling names a project stores in that project. Otherwise no project, and
+    // never one of the frame alone: it would open the record to the project's members.
+    const projectId = oboCeiling?.find((c) => c.tier === "project")?.id;
     const client = createSessionObjectsClient({
       principalType: "HumanUser",
       principalId: userId,
       organizationId: orgId,
       orgRole,
+      teamIds: grants.teamIds,
+      ...(grants.teamRoles ? { teamRoles: grants.teamRoles } : {}),
+      projectGrants: grants.projectGrants,
       authSource: "worker",
       policyVersion: POLICY_VERSION,
       ...(oboCeiling ? { oboCeiling } : {}),
     });
+    const save = (record: Record<string, unknown>) =>
+      client.save({
+        // The claim says who owns the type, the registry who defines it here: both.
+        typeHint: declaration.typeId,
+        rawData: record,
+        definedBy: admission.admittedPackages,
+        ...(projectId ? {} : { projectId: null }),
+      });
+    // The store reads the project of a row from the frame.
+    const inRunProject = (record: Record<string, unknown>) =>
+      projectId
+        ? mcpRequestContextStorage.run({ ...frame, projectContext: { projectId } }, () => save(record))
+        : save(record);
     for (const record of records) {
       try {
-        // The claim says who owns the type, the registry who defines it here: both.
-        await client.save({ typeHint: declaration.typeId, rawData: record, definedBy: admission.admittedPackages, ...projectBinding });
+        await inRunProject(record);
       } catch (err) {
         report(err instanceof Error ? err.message : String(err));
       }

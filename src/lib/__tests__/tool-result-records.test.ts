@@ -36,7 +36,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 /** The membership roles the host reads where the call carries none. */
 let membership: string | undefined = "member";
 vi.mock("@/lib/auth-session", () => ({
-  resolveOrgRoleForUser: async () => membership,
+  resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [], orgRole: membership }),
   getActorContext: async () => undefined,
 }));
 vi.mock("@/lib/generated/extensions.server", () => ({
@@ -129,9 +129,19 @@ describe("the records a tool's result states", () => {
   it("binds the record to no project unless the run's ceiling names one", async () => {
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
     expect(saved.at(-1)).toMatchObject({ projectId: null });
+    // A project the frame alone names opens nothing to that project.
+    await inFrame({ ...FRAME, projectContext: { projectId: "project-9" } }, () => register(RECORDS, { record: RECORD })({}));
+    expect(saved.at(-1)).toMatchObject({ projectId: null });
     const oboCeiling = [{ tier: "project", id: "project-1" }];
     await inFrame({ ...FRAME, oboCeiling }, () => register(RECORDS, { record: RECORD })({}));
     expect(saved.at(-1)).not.toHaveProperty("projectId");
+  });
+
+  it("refuses at registration a tool that states records and is marked read-only", () => {
+    extensionMcpRegistry._clearForTests();
+    const marked = { name: "example_send", handler: async () => ({}), records: RECORDS, annotations: { readOnlyHint: true } };
+    expect(() => registerExtensionMcpTool("@example/connector", marked as never, LOADED)).toThrow('tool "example_send"');
+    expect(extensionMcpRegistry.listAll()).toEqual([]);
   });
 
   it("keeps an agent run's ceiling on the save", async () => {

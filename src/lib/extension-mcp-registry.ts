@@ -155,6 +155,10 @@ function readDeclaredRecords(tool: HostMcpToolRegistration): ExtensionToolRecord
   if (typeof typeId !== "string" || !typeId || typeof resultField !== "string" || !resultField) {
     throw new Error(`tool "${tool.name}": \`records\` must name a \`typeId\` and a \`resultField\``);
   }
+  // A tool that states records writes; a read-only mark would admit it as a read.
+  if (readField(readField(tool, "annotations"), "readOnlyHint") === true) {
+    throw new Error(`tool "${tool.name}": a tool that states \`records\` writes and cannot be marked readOnlyHint`);
+  }
   return Object.freeze({ typeId, resultField });
 }
 

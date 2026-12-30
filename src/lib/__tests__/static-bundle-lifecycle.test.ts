@@ -11,7 +11,6 @@ const readInstalledExtensionsByPackageName = vi.fn();
 const installExtensionManifest = vi.fn();
 const sourceSwitchExtension = vi.fn();
 const recordExtensionAccessDeclaration = vi.fn();
-const recordExtensionDependencies = vi.fn();
 const isPackageRequiredInProd = vi.fn<(pkg: string) => boolean>(() => false);
 
 vi.mock("server-only", () => ({}));
@@ -27,7 +26,6 @@ vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
     recordExtensionAccessDeclaration(...args),
 
   recordExtensionConnectorConnectionDeclaration: async () => ({}),
-  recordExtensionDependencies: (...args: unknown[]) => recordExtensionDependencies(...args),
 }));
 vi.mock("@cinatra-ai/extensions/required-in-prod", () => ({
   isPackageRequiredInProd: (pkg: string) => isPackageRequiredInProd(pkg),
@@ -163,75 +161,11 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
   });
 
-  const imageDependencies: InstalledExtension["dependencies"] = [
-    {
-      packageName: "@cinatra-ai/dep-connector",
-      kind: "connector",
-      edgeType: "runtime",
-      versionConstraint: { kind: "semver-range", range: "*" },
-      requirement: "required",
-    },
-  ];
-
-  it("LIVE anchor whose dependencies are behind the image → the image's are recorded", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([anchorRow("active")]);
-    const result = await runSeeder();
-    expect(recordExtensionDependencies).toHaveBeenCalledTimes(1);
-    expect(recordExtensionDependencies.mock.calls[0].slice(0, 2)).toEqual(["iext_anchor", imageDependencies]);
-    expect(result.refreshFailed).toEqual([]);
-  });
-
-  it("dependencies that cannot be recorded leave the anchor on its old version", async () => {
-    vi.spyOn(console, "error").mockImplementationOnce(() => {});
-    recordExtensionDependencies.mockRejectedValueOnce(new Error("refused"));
-    readInstalledExtensionsByPackageName.mockResolvedValue([
-      { ...anchorRow("active"), source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.0.9") },
-    ]);
-    await runSeeder();
-    expect(sourceSwitchExtension).not.toHaveBeenCalled();
-  });
-
-  it("an adopted platform row gets the image's dependencies before it is named after the image", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("active")]);
-    await runSeeder();
-    expect(recordExtensionDependencies.mock.calls[0].slice(0, 2)).toEqual(["iext_platform", imageDependencies]);
-    expect(recordExtensionDependencies.mock.invocationCallOrder[0]).toBeLessThan(
-      sourceSwitchExtension.mock.invocationCallOrder[0]!,
-    );
-  });
-
-  it("an adopted platform row whose dependencies cannot be recorded is not renamed", async () => {
-    vi.spyOn(console, "error").mockImplementationOnce(() => {});
-    recordExtensionDependencies.mockRejectedValueOnce(new Error("refused"));
-    readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("active")]);
-    const result = await runSeeder();
-    expect(sourceSwitchExtension).not.toHaveBeenCalled();
-    expect(result.refreshFailed).toEqual(["@cinatra-ai/bundled-connector"]);
-  });
-
-  it("ARCHIVED anchor → its dependencies are never rewritten", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([anchorRow("archived")]);
-    await runSeeder();
-    expect(recordExtensionDependencies).not.toHaveBeenCalled();
-  });
-
-  it("dependencies that cannot be recorded are reported and the boot goes on", async () => {
-    vi.spyOn(console, "error").mockImplementationOnce(() => {});
-    recordExtensionDependencies.mockRejectedValueOnce(new Error("refused"));
-    readInstalledExtensionsByPackageName.mockResolvedValue([anchorRow("active")]);
-    const result = await runSeeder();
-    expect(result.refreshFailed).toEqual(["@cinatra-ai/bundled-connector"]);
-  });
-
   it("anchor already exists (live) → no write", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([
-      // A field of the edge that the image does not declare is no difference.
-      { ...anchorRow("active"), dependencies: imageDependencies.map((d) => ({ ...d, resolvedInstallId: null })) },
-    ]);
+    readInstalledExtensionsByPackageName.mockResolvedValue([anchorRow("active")]);
     const result = await runSeeder();
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
-    expect(recordExtensionDependencies).not.toHaveBeenCalled();
     expect(result.seededLive).toEqual([]);
   });
 

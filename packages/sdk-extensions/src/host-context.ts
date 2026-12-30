@@ -329,7 +329,11 @@ export type HostAuthSessionPort = {
  * visibility, as for every record of that run. A call without such a person or
  * organisation, and one of a service account, stores nothing.
  * A save that fails never fails the call. Only the default version of a package
- * may state records: a side-by-side version that does is refused at registration.
+ * may state records: a side-by-side version that does is refused at registration,
+ * and so is a tool marked `readOnlyHint`. A run whose scope names a project
+ * stores in that project. Such a record takes its owner into its id, so a read
+ * by identity does not find it. A later call refreshes a record only where the
+ * person may update it: a team's record, for one, by a team administrator.
  *
  * What is refused when: a declaration the host cannot read refuses the
  * registration. A type that no artifact dependency of the registrant owns is
