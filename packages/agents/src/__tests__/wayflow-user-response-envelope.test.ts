@@ -110,6 +110,16 @@ describe("wrapUserResponseWithAttachments", () => {
     ]);
   });
 
+  it("gives back the object it writes, and none when there is no file to send", () => {
+    const envelope = { text: "x", attachments: [REF_A] };
+    const wrapped = wrapUserResponseWithAttachments("x", [REF_A]);
+    expect(wrapped).toEqual({ wrapped: true, userResponse: expect.any(String), envelope });
+    expect(JSON.parse(wrapped.userResponse)).toEqual(envelope);
+    for (const none of [undefined, null, [], [{ artifactId: "a" }], {}, "file"]) {
+      expect(wrapUserResponseWithAttachments("x", none as never)).toEqual({ wrapped: false, userResponse: "x" });
+    }
+  });
+
   it("caps at 20 refs (mirroring the bridge parser's max)", () => {
     const many: LlmAttachmentRef[] = Array.from({ length: 25 }, (_, i) => ({
       ...REF_A,

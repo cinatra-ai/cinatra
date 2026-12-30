@@ -18,6 +18,7 @@
 // gates at RUNTIME by payload shape; this excludes phantom gateSteps at COMPILE
 // time by the same "only real runtime pauses consume a slot" invariant.
 import { z } from "zod";
+import type { AnswerAttachments } from "./wayflow-user-response-envelope";
 
 export interface RendererGateStepShape {
   xRenderer?: string;
@@ -340,12 +341,12 @@ function readAnswerJson(parsed: unknown): TextPicks {
   return Object.keys(parsed as Record<string, unknown>).length === 1 ? { kind: "picks", picks } : { kind: "other-form" };
 }
 
-/** The picks of the text the flow receives, in the surface's one form. */
-function picksInResumeText(resumeText: string): TextPicks {
+/** The picks of the text the flow receives, in the surface's one form; an envelope is read only where no files are handed over beside the text. */
+function picksInResumeText(resumeText: string, attachments?: AnswerAttachments): TextPicks {
   const parsed = parsedJson(resumeText);
   if (!isPlainObject(parsed)) return { kind: "none" };
   const direct = readAnswerJson(parsed);
-  if (direct.kind !== "none") return direct;
+  if (direct.kind !== "none" || attachments !== undefined) return direct;
   // The attachment envelope: its `text` is the answer, beside the attachments only.
   if (typeof parsed.text !== "string" || !Object.keys(parsed).every((k) => k === "text" || k === "attachments")) {
     return { kind: "none" };
@@ -390,10 +391,10 @@ function samePicks(a: unknown, b: unknown): boolean {
  */
 export function choiceAnswerRefusal(
   declaration: Pick<CompiledChoiceDeclaration, "selection" | "minSelected"> & { retryValue?: unknown },
-  answer: { resumeText: string; values?: unknown },
+  answer: { resumeText: string; attachments?: AnswerAttachments; values?: unknown },
   rows?: unknown,
 ): string | null {
-  const text = picksInResumeText(answer.resumeText);
+  const text = picksInResumeText(answer.resumeText, answer.attachments);
   const valuePicks = picksIn(answer.values);
   if (text.kind === "other-form") return "the text the step receives holds its picks beside other keys";
   if (text.kind === "none") {

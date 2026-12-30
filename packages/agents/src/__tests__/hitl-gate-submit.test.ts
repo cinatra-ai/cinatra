@@ -13,7 +13,6 @@ import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 import * as gateSubmit from "../hitl-gate-submit";
 import {
-  applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
   createGateValidityStore,
   hitlRendererFieldName,
@@ -437,28 +436,27 @@ describe("buildChatGateSubmitPayload", () => {
   });
 });
 
-describe("applyAttachmentEnvelopeUserResponseOnly", () => {
-  it("no attachments → identical payload reference", () => {
-    const payload = { approved: true };
-    expect(applyAttachmentEnvelopeUserResponseOnly(payload, [])).toBe(payload);
+describe("requireGivenAnswer with the files beside the answer (cinatra#7570)", () => {
+  const schema = { type: "object", properties: { topic: { type: "string" } }, required: ["topic"] };
+  const typed = { approved: true, userResponse: JSON.stringify({ text: "" }) };
+  const outcome = (values: unknown, files?: LlmAttachmentRef[]) => {
+    try {
+      return gateSubmit.requireGivenAnswer(schema, values, undefined, files);
+    } catch (error) {
+      return (error as Error).name;
+    }
+  };
+
+  it("takes the words as they were typed, with a file and with none", () => {
+    expect(outcome(typed, [ATTACHMENT])).toBe(typed);
+    expect(outcome(typed, [])).toBe(typed);
   });
 
-  it("wraps a renderer-authored userResponse", () => {
-    const out = applyAttachmentEnvelopeUserResponseOnly(
-      { userResponse: '{"campaignId":"c1"}' },
-      [ATTACHMENT],
-    );
-    const envelope = JSON.parse(out.userResponse as string) as { text: string };
-    expect(envelope.text).toBe('{"campaignId":"c1"}');
-  });
-
-  it("falls back to the server default text when none was buffered — and does NOT consult approvalNote (pre-existing divergence from the orchestrator's pickLegacyResumeText)", () => {
-    const out = applyAttachmentEnvelopeUserResponseOnly(
-      { approvalNote: "should not be used" },
-      [ATTACHMENT],
-    );
-    const envelope = JSON.parse(out.userResponse as string) as { text: string };
-    expect(envelope.text).toBe("[Approved by operator]");
+  it("still refuses no words, and reads the envelope of a road that hands no files over", () => {
+    const refused = outcome({ approved: true });
+    expect(outcome({ approved: true }, [ATTACHMENT])).toBe(refused);
+    expect(refused).not.toEqual({ approved: true });
+    expect(outcome(typed)).toBe(refused);
   });
 });
 

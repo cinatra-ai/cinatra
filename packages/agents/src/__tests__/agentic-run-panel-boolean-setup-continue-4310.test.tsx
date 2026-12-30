@@ -325,11 +325,14 @@ describe("AgenticRunPanel — a boolean asked on a mid-run gate (cinatra#4310)",
     await waitFor(() => expect(continues()).toHaveLength(1));
     fireEvent.click(continues()[0]!);
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
-    // The panel's own approval of the gate, under no field name, and nothing else.
+    // The panel's own approval of the gate, under no field name, with no file, and
+    // nothing else.
     expect(hitlActions.approveReviewTask).toHaveBeenLastCalledWith(
       MID_RUN_TASK_ID,
       expect.objectContaining({ approved: true }),
       undefined,
+      undefined,
+      [],
     );
     const payload = (hitlActions.approveReviewTask.mock.calls[0] as unknown[])[1] as Record<string, unknown>;
     expect(Object.keys(payload).sort()).toEqual(["approved", "approvedAt"]);

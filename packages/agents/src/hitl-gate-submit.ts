@@ -28,7 +28,7 @@ import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS, GATE_OF_REVIEW_STEP } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
-import { tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
+import { type AnswerAttachments, tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 
 // ---------------------------------------------------------------------------
 // Gate classification
@@ -594,33 +594,6 @@ export function choiceGateAnswerFromAction(action: { context: Record<string, unk
     picked.push({ id, title });
   }
   return { selected: picked };
-}
-
-/**
- * AgenticRunPanel's visible-Continue attachment wrap. Only enters the wrap
- * when attachments are pending; PRESERVES a renderer-authored string
- * `userResponse`, else falls back to the server default text
- * ("[Approved by operator]" — mirrors review-task-actions).
- *
- * DELIBERATELY narrower than `applyAttachmentEnvelope`
- * (attachment-envelope-payload.ts), which the orchestrator panel uses and
- * which also consults `approvalNote` (pickLegacyResumeText precedence).
- * The two panels' precedence divergence is pre-existing behavior; unifying
- * it would change the WayFlow resume text for AgenticRunPanel gates whose
- * renderer buffered an approvalNote without a userResponse. Keep them
- * distinct until that alignment is decided deliberately.
- */
-export function applyAttachmentEnvelopeUserResponseOnly(
-  payload: Record<string, unknown>,
-  attachments: ReadonlyArray<LlmAttachmentRef>,
-): Record<string, unknown> {
-  if (attachments.length === 0) return payload;
-  const existing =
-    typeof payload.userResponse === "string"
-      ? (payload.userResponse as string)
-      : "[Approved by operator]";
-  const wrapped = wrapUserResponseWithAttachments(existing, attachments);
-  return { ...payload, userResponse: wrapped.userResponse };
 }
 
 // ---------------------------------------------------------------------------
@@ -1494,8 +1467,9 @@ export const DECISION_STOP_RESUME_REFUSAL =
  * schema; `resumeText` is the text the flow receives.
  *
  * It reads, in the schema, each field that declares answers
- * (`readDeclaredAnswers`), whatever screen draws the step. The text is
- * unwrapped from its attachment envelope (`attachmentEnvelopeText`) and read
+ * (`readDeclaredAnswers`), whatever screen draws the step. The text is taken as
+ * it is when its files are handed over beside it (`attachments`), else unwrapped
+ * from its attachment envelope (`attachmentEnvelopeText`), and read
  * as the JSON object of the answered fields, or as the one field's text when
  * the gate has one field. Any
  * other text (the approval marker, a plain note) answers nothing. Then a
@@ -1512,14 +1486,19 @@ export const DECISION_STOP_RESUME_REFUSAL =
  * reason. It adds no other rule about the other fields: what an answer means
  * for the flow is the agent's business.
  */
-export function declaredDecisionRefusal(schema: unknown, resumeText: string | null, gateValues?: unknown): string | null {
+export function declaredDecisionRefusal(
+  schema: unknown,
+  resumeText: string | null,
+  gateValues?: unknown,
+  attachments?: AnswerAttachments,
+): string | null {
   const fault = decisionDeclarationFault(schema);
   if (fault !== null) return `the step's decision cannot be read: ${fault}`;
   const declared = declaredDecisions(schema);
   if (declared === null) return null;
   const { reading, decisions } = declared;
   let text = typeof resumeText === "string" && resumeText.trim() !== "" ? resumeText : null;
-  if (text !== null) text = attachmentEnvelopeText(text, reading.properties) ?? text;
+  if (text !== null && attachments === undefined) text = attachmentEnvelopeText(text, reading.properties) ?? text;
   let answer: Record<string, unknown> = {};
   if (text !== null) {
     let parsed: unknown = undefined;
@@ -1630,27 +1609,23 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  *    the fields the question declares (`buildSchemaFieldGatePayload`).
  *  - Nothing answered: the payload as it is.
  *
- * `attachments` join an answer that is put into words here. A payload that
- * cannot be put into words (a number that is not finite) is returned as it is,
- * and the server refuses it.
+ * A payload that cannot be put into words (a number that is not finite) is
+ * returned as it is, and the server refuses it.
  */
 export function carryGateAnswer(args: {
   reviewTaskId: string;
   schema: unknown;
   payload: unknown;
-  attachments?: ReadonlyArray<LlmAttachmentRef>;
   now?: string;
 }): unknown {
-  const { reviewTaskId, schema, payload, attachments = [] } = args;
+  const { reviewTaskId, schema, payload } = args;
   if (isSetupGateTaskId(reviewTaskId)) return payload;
   const given = isPlainSchemaObject(payload) ? payload : {};
   if (isText(given.userResponse) || isText(given.approvalNote)) return payload;
-  const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
-    attachments.length === 0 ? sent : { ...sent, userResponse: wrapUserResponseWithAttachments(words, attachments).userResponse };
   if (asksForOneValue(schema) || declaresNoField(schema)) {
     if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return payload;
     const words = typeof payload === "string" ? payload : JSON.stringify(payload);
-    return attach({ approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words }, words);
+    return { approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words };
   }
   const { userResponse: _blank, ...answer } = given;
   void _blank;
@@ -1661,7 +1636,7 @@ export function carryGateAnswer(args: {
     return payload;
   }
   // What the payload already holds is kept, a declared `approved` included.
-  return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : payload;
+  return isText(built.userResponse) ? { ...built, ...answer } : payload;
 }
 
 /**
@@ -1687,10 +1662,13 @@ export function carryGateAnswer(args: {
  *  - A declared decision (a field that declares its answers, cinatra#6390) is
  *    not counted among the fields a press must answer: a press without its
  *    answer is refused where the decision is checked, with that check's reason.
+ *
+ * With the files beside the answer (`attachments`) the words are read as they
+ * are; without, an envelope a road made itself is read for them.
  */
-export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?: unknown): unknown {
+export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?: unknown, attachments?: AnswerAttachments): unknown {
   const given = isPlainSchemaObject(values) ? values : {};
-  const envelope = typeof given.userResponse === "string" ? tryParseWrappedUserResponse(given.userResponse) : null;
+  const envelope = attachments === undefined && typeof given.userResponse === "string" ? tryParseWrappedUserResponse(given.userResponse) : null;
   const words = envelope === null ? given.userResponse : envelope.text;
   if (isAnswerText(words)) return values;
   if (!isText(words) && isAnswerText(given.approvalNote)) return values;

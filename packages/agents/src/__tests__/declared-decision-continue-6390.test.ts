@@ -63,9 +63,11 @@ vi.mock("../wayflow-url", () => ({
   WAYFLOW_A2A_TIMEOUT_MS: 60_000,
   createWayflowFetch: () => globalThis.fetch,
 }));
+const refreshGate = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@cinatra-ai/a2a", () => ({
+  resolveLatestWayflowGateTaskId: async () => null,
   createExternalA2AClient: vi.fn(async () => ({ sendTask: sendTaskMock })),
-  rememberLatestWayflowGateTask: vi.fn(async () => {}),
+  rememberLatestWayflowGateTask: refreshGate,
   rememberAnsweredGateSubmission: vi.fn(async () => {}),
 }));
 vi.mock("../execution", () => ({
@@ -119,6 +121,7 @@ function sentText(): string | undefined {
 describe("a declared decision at the continue road (cinatra#6390)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    refreshGate.mockReset();
     storeMock.readAgentRunByTaskId.mockResolvedValue({ id: "run-6390", templateId: "tpl-6390", status: "pending_approval", a2aContextId: "ctx-6390" });
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tpl-6390",
@@ -134,6 +137,52 @@ describe("a declared decision at the continue road (cinatra#6390)", () => {
       values: { summary: "Three made-up rows" },
       materializedAt: "2026-12-19T00:00:00.000Z",
     });
+  });
+
+  const FILE = { artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload" } as const;
+  /** The answer as a road sends it that hands its files over beside the text; `undefined`: one that hands none over. */
+  const answer = (userResponse: string | undefined, files: ReadonlyArray<typeof FILE> | undefined) =>
+    approveReviewTaskInternal(TASK, "actor-1", { approved: true, ...(userResponse === undefined ? {} : { userResponse }) }, undefined, undefined, undefined, undefined, files).then(
+      () => "sent",
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+  const DECISION = JSON.stringify({ decision: "approve" });
+
+  describe.each([["one file", [FILE]], ["no file", []]] as const)("the files beside the answer, %s (cinatra#7570)", (_name, files) => {
+    it("a decision inside another object is no decision: nothing is claimed and nothing is sent", async () => {
+      expect(await answer(JSON.stringify({ text: DECISION }), files)).toMatch(/"text" is not a declared property of this step/);
+      expect(await answer(JSON.stringify({ text: DECISION, attachments: files }), files)).toMatch(/is not a declared property of this step/);
+      expect(claimPause).not.toHaveBeenCalled();
+      expect(sendTaskMock).not.toHaveBeenCalled();
+    });
+
+    it("the decision itself is sent word for word, and recorded as it was sent", async () => {
+      expect(await answer(DECISION, files)).toBe("sent");
+      const message = files.length === 0 ? DECISION : JSON.stringify({ text: DECISION, attachments: files });
+      expect(sentText()).toBe(message);
+      expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: JSON.parse(message) }));
+    });
+
+    it("a decision that is not declared is refused", async () => {
+      expect(await answer(JSON.stringify({ decision: "maybe" }), files)).toMatch(/not one of its declared answers/);
+      expect(sendTaskMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("a road that hands over no files field is read as before: the envelope it made itself is unwrapped", async () => {
+    const envelope = JSON.stringify({ text: DECISION, attachments: [FILE] });
+    expect(await answer(envelope, undefined)).toBe("sent");
+    expect(sentText()).toBe(envelope);
+  });
+
+  it("an answer with files refreshes its gate before it is sent, and an approval without words or files does not", async () => {
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue({ reviewTaskId: TASK, inputSchema: {}, values: {} });
+    expect(await answer(undefined, [])).toBe("sent");
+    expect(refreshGate).not.toHaveBeenCalled();
+    sendTaskMock.mockClear();
+    expect(await answer(undefined, [FILE])).toBe("sent");
+    expect(refreshGate).toHaveBeenCalledWith("run-6390", "task-6390");
+    expect(refreshGate).toHaveBeenCalledBefore(sendTaskMock);
   });
 
   it("refuses a decision of spaces only, even a declared one: nothing is claimed and nothing reaches the flow", async () => {

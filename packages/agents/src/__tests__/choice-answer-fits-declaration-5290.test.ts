@@ -340,6 +340,23 @@ describe("what the flow receives is what is checked: the picks must be in the te
   });
 });
 
+describe("a pick with its files beside it (cinatra#7570)", () => {
+  const FILE = { artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload" } as const;
+  const picks = [{ id: "q1", title: "Quill one" }];
+  const pick = JSON.stringify({ selected: picks });
+  const send = (userResponse: string, files: ReadonlyArray<typeof FILE>) =>
+    approveReviewTaskInternal("wayflow-task-5290", "reader-a", { approved: true, selected: picks, userResponse }, undefined, undefined, undefined, undefined, files);
+
+  it.each([["one file", [FILE]], ["no file", []]] as const)("%s: a pick inside another object is no pick, the pick itself is sent", async (_name, files) => {
+    useStep({ selection: "one", minSelected: 1 });
+    const outcome = await send(JSON.stringify({ text: pick, attachments: files }), files).then(() => "sent", (error: Error) => error.message);
+    expect(outcome).toMatch(/not in the text the step receives/);
+    expect(sendTask).not.toHaveBeenCalled();
+    await send(pick, files);
+    expect(sendTask.mock.calls[0]![0].message.parts[0].text).toBe(files.length === 0 ? pick : JSON.stringify({ text: pick, attachments: files }));
+  });
+});
+
 describe("the widget's submit reaches the same check", () => {
   const submit = (values: unknown) =>
     submitAgentHitlScreenForActor({

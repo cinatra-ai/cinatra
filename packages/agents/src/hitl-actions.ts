@@ -10,6 +10,7 @@
 
 import { approveReviewTask as _approveReviewTask, rejectReviewTask as _rejectReviewTask } from "./actions";
 import { classifyGateRejection, GateAnswerMissingError, type GateApproveOutcome, type GateSubmitOutcome } from "./hitl-gate-submit";
+import type { AnswerAttachments } from "./wayflow-user-response-envelope";
 
 /**
  * Optional 3rd arg `fieldName` is forwarded when a real UUID task needs to
@@ -22,6 +23,7 @@ export async function approveReviewTask(
   values?: unknown,
   fieldName?: string,
   schemaSnapshot?: Record<string, unknown> | null,
+  attachments?: AnswerAttachments,
 ): Promise<GateApproveOutcome> {
   // cinatra#3219 — THE STALE-GATE REFUSAL LEAVES HERE AS DATA.
   //
@@ -39,7 +41,7 @@ export async function approveReviewTask(
   //
   // Every other failure still throws, so nothing real is swallowed.
   try {
-    await _approveReviewTask(taskId, values, fieldName, schemaSnapshot);
+    await _approveReviewTask(taskId, values, fieldName, schemaSnapshot, attachments);
     return { ok: true };
   } catch (err) {
     if (err instanceof GateAnswerMissingError) return { ok: false, answerMissing: true };

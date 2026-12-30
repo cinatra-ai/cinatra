@@ -27,11 +27,20 @@ import type { LlmAttachmentRef } from "@cinatra-ai/llm";
  *  on the next gate). */
 const MAX_ATTACHMENTS = 20;
 
+/**
+ * The files of a person's answer, handed over beside its text (cinatra#7570).
+ * Given, also empty: the text is the answer, word for word. Every check takes
+ * it as it is, and the one envelope is made from both at the send. Not given:
+ * the road puts its files into the text itself, and the checks still look for
+ * an envelope there.
+ */
+export type AnswerAttachments = ReadonlyArray<LlmAttachmentRef>;
+
 export type WrappedUserResponse =
   // No attachments → byte-identical legacy `payloadText`.
   | { wrapped: false; userResponse: string }
   // With attachments → JSON-stringified `{text, attachments}` envelope.
-  | { wrapped: true; userResponse: string };
+  | { wrapped: true; userResponse: string; envelope: { text: string; attachments: LlmAttachmentRef[] } };
 
 /**
  * Wrap (or pass through) a HITL renderer's `userResponse` text with the
@@ -59,7 +68,7 @@ export function wrapUserResponseWithAttachments(
   payloadText: string,
   attachments?: ReadonlyArray<LlmAttachmentRef> | null,
 ): WrappedUserResponse {
-  if (!attachments || attachments.length === 0) {
+  if (!Array.isArray(attachments) || attachments.length === 0) {
     // Back-compat invariant: NO attachments ⇒ the exact `payloadText` is
     // returned VERBATIM. Tests pin this.
     return { wrapped: false, userResponse: payloadText };
@@ -88,10 +97,8 @@ export function wrapUserResponseWithAttachments(
   if (valid.length === 0) {
     return { wrapped: false, userResponse: payloadText };
   }
-  return {
-    wrapped: true,
-    userResponse: JSON.stringify({ text: payloadText, attachments: valid }),
-  };
+  const envelope = { text: payloadText, attachments: valid };
+  return { wrapped: true, userResponse: JSON.stringify(envelope), envelope };
 }
 
 const ORIGIN_KINDS = new Set<LlmAttachmentRef["originKind"]>([

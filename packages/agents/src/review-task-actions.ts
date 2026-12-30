@@ -47,6 +47,7 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
 import { readWayflowSubmittedValues, requireGivenAnswer } from "./hitl-gate-submit";
+import { type AnswerAttachments, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -141,7 +142,7 @@ export function assertSetupValuesMatchDeclaredObjectTypes(
  * interrupt when that names this gate. A gate
  * neither of them holds cannot be read as a question and keeps its values.
  */
-export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
+export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T, attachments?: AnswerAttachments): Promise<T> {
   let gate: { schema: unknown; xRenderer: string } | null = null;
   try {
     const stored = await readDurableHitlGateForContinue(runId, reviewTaskId);
@@ -158,7 +159,7 @@ export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: 
       // Neither can be read: the gate cannot be read as a question.
     }
   }
-  return gate ? (requireGivenAnswer(gate.schema, values, gate.xRenderer) as T) : values;
+  return gate ? (requireGivenAnswer(gate.schema, values, gate.xRenderer, attachments) as T) : values;
 }
 
 /**
@@ -276,6 +277,7 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
+  attachments?: AnswerAttachments,
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
   // caller-class-only authenticated entry point (the A2A resume route), so it
@@ -1006,7 +1008,7 @@ export async function approveReviewTaskInternal(
     // A question that has fields is never resumed as an approval without its
     // answer (cinatra#5649): refused here, before the gate is claimed, nothing
     // is recorded or sent and the question stays open.
-    values = await requireAnswerToPausedGate(run.id, reviewTaskId, values);
+    values = await requireAnswerToPausedGate(run.id, reviewTaskId, values, attachments);
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
@@ -1098,10 +1100,12 @@ export async function approveReviewTaskInternal(
     // A DECLARED DECISION TAKES EXACTLY ONE OF ITS ANSWERS (cinatra#6390): the
     // text the flow will receive is checked before the pause is claimed, so a
     // refused answer leaves the step asking and nothing is sent.
-    const decisionRefused = await decisionAnswerRefusalForPause({ run, taskId, resumeText, templateSteps: template.approvalPolicy?.steps });
+    const decisionRefused = await decisionAnswerRefusalForPause({ run, taskId, resumeText, attachments, templateSteps: template.approvalPolicy?.steps });
     if (decisionRefused !== null) {
       throw new Error(decisionRefusalMessage(decisionRefused));
     }
+    // The one place the text and its files become the message the flow receives.
+    const message = wrapUserResponseWithAttachments(resumeText, attachments);
     const claim = await claimPause(
       { runId: run.id, orgId: run.orgId, generation: run.pauseGeneration as number },
       resumeAuthority,
@@ -1117,7 +1121,9 @@ export async function approveReviewTaskInternal(
     // Extract structured submission payload: a named single text answer under
     // its field (cinatra#4244), else parsed userResponse JSON, else values minus
     // userResponse, else null. The resume text above is unchanged by this.
-    const submittedValues = readWayflowSubmittedValues(values);
+    // An answer with files is recorded as it is sent: its text and its files.
+    let submittedValues = readWayflowSubmittedValues(values);
+    if (message.wrapped) submittedValues = message.envelope;
 
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
@@ -1149,8 +1155,8 @@ export async function approveReviewTaskInternal(
       // cinatra#5290: an answer of a step that declares a choice fits that
       // choice, whichever screen or caller sent it. Read before the fence, so a
       // refusal sends nothing and gives the claim back.
-      // The very text sent below (`resumeText`) is what is checked.
-      const choiceRefusal = await choiceAnswerRefusalForPause({ run, taskId, resumeText, values, templateSteps: template.approvalPolicy?.steps });
+      // The very text and files sent below are what is checked.
+      const choiceRefusal = await choiceAnswerRefusalForPause({ run, taskId, resumeText, attachments, values, templateSteps: template.approvalPolicy?.steps });
       if (choiceRefusal !== null) throw new Error(choiceRefusal);
       // The shared WayFlow resume (cinatra#4150) is prepared before the fence and
       // sent after it (cinatra#4245): the client with its 24h ceiling and the
@@ -1215,9 +1221,9 @@ export async function approveReviewTaskInternal(
       // identity (the passthrough's `verifiedSubmissionId`). It is IDEMPOTENT: a
       // WayFlow run is suspended at exactly ONE gate at a time and `taskId` IS that
       // gate, and the next gate's interrupt advances the key afterwards. Only the
-      // STRUCTURED userResponse path writes it. AWAITED and fail-closed: a Redis
-      // failure THROWS and the resume is NOT dispatched.
-      if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
+      // STRUCTURED userResponse path and an answer with files write it. AWAITED and
+      // fail-closed: a Redis failure THROWS and the resume is NOT dispatched.
+      if (message.wrapped || typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
         try {
           const { rememberLatestWayflowGateTask } = await import("@cinatra-ai/a2a");
           await rememberLatestWayflowGateTask(run.id, taskId);
@@ -1291,7 +1297,7 @@ export async function approveReviewTaskInternal(
       const task = await sendWayflowResume({
         run,
         contextId: run.a2aContextId,
-        text: resumeText,
+        text: message.userResponse,
         authority: resumeAuthority,
         prepared,
         pauseClaimToken: claim.token,

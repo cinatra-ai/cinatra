@@ -6,6 +6,7 @@ import { db } from "./db";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import type { AnswerAttachments } from "./wayflow-user-response-envelope";
 import {
   requireAuthSession,
   requireAdminSession,
@@ -265,6 +266,7 @@ export async function approveReviewTask(
   values?: unknown,
   fieldName?: string,
   schemaSnapshot?: Record<string, unknown> | null,
+  attachments?: AnswerAttachments,
 ): Promise<void> {
   "use server";
   // Core logic lives in approveReviewTaskInternal so the external
@@ -314,6 +316,7 @@ export async function approveReviewTask(
     schemaSnapshot,
     actor.actorContext,
     actor.roleHints,
+    attachments,
   );
 }
 

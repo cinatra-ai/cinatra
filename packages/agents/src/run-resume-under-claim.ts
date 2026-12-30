@@ -34,6 +34,7 @@ import { claimPause, keepSenderAlive, PauseClaimReleaseError, releasePauseClaim,
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
 import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
+import type { AnswerAttachments } from "./wayflow-user-response-envelope";
 import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
 import {
   CHOICE_STOP_RESUME_REFUSAL,
@@ -84,6 +85,8 @@ export async function choiceAnswerRefusalForPause(input: {
   taskId: string;
   /** The text the road sends into the flow. */
   resumeText: string;
+  /** Its files, on a road that hands them over beside the text. */
+  attachments?: AnswerAttachments;
   /** The submitted values, on a road that has them. */
   values?: unknown;
   /** The template's steps, when the caller has read the template; read here otherwise. */
@@ -120,7 +123,7 @@ export async function choiceAnswerRefusalForPause(input: {
     node !== null && node === choice.gateNode && gateValues && Object.prototype.hasOwnProperty.call(gateValues, rowsFrom)
       ? (gateValues[rowsFrom] ?? [])
       : undefined;
-  const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
+  const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, attachments: input.attachments, values }, rows);
   if (refusal === null) return null;
   return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;
 }
@@ -158,6 +161,8 @@ export async function decisionAnswerRefusalForPause(input: {
   taskId: string;
   /** The text the road sends into the flow. */
   resumeText: string;
+  /** Its files, on a road that hands them over beside the text. */
+  attachments?: AnswerAttachments;
   /** The template's steps, when the caller has read the template; read here otherwise. */
   templateSteps?: unknown;
   /** The resume of a stopped run (see above). */
@@ -181,7 +186,7 @@ export async function decisionAnswerRefusalForPause(input: {
   }
   if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
   if (gate === null) return "the paused step has no record, so its decision cannot be checked; stop the run and start it again";
-  const refusal = declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
+  const refusal = declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values, input.attachments);
   return input.afterStop && refusal !== null && decisionDeclarationFault(gate.inputSchema) === null
     ? DECISION_STOP_RESUME_REFUSAL
     : refusal;

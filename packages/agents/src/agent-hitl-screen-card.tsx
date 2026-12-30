@@ -154,7 +154,6 @@ import {
 } from "./a2ui-surface-renderer";
 import { ReviewGateBlocked } from "./review-gate-states";
 import {
-  applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
   carryGateAnswer,
   GATE_ANSWER_MISSING_TEXT,
@@ -1051,12 +1050,9 @@ export function AgentHitlScreenContinue({
           approved: true,
           approvedAt: new Date().toISOString(),
         };
-        if (!isSetupGateTaskId(gate.reviewTaskId)) {
-          payload = applyAttachmentEnvelopeUserResponseOnly(payload, []);
-        }
         payload = withContextSelectorEnvelope(gate.xRenderer, gate.currentValues, payload);
         // cinatra#3380 — a key the gate declares and the renderer wrote is sent as
-        // the renderer wrote it, over approved, approvedAt and the wraps above.
+        // the renderer wrote it, over approved and approvedAt above.
         if (presentationHintOf(gate) === null) {
           payload = withDeclaredRendererValues(gate.inputSchema, buffered, payload);
         }
