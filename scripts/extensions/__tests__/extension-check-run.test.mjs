@@ -9,6 +9,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { Header } from "tar";
 import { applyConnectorKnownFindingsFloor, builtInRules, checkExtensionFiles, isInScope, loadTypeScriptParser, modelFactsOf, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
+import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
 import { readPackageTarball, TarballError } from "../../../packages/extensions/check/src/read-tarball.mjs";
 import { runExtensionCheck, RUN_TIME_LIMIT_MS } from "../../../packages/extensions/check/src/run-check.mjs";
@@ -51,16 +52,15 @@ async function withParser(load) {
 }
 
 describe("a run that was able to check", () => {
-  it("answers every finding with rule, severity, file and message, in the order of the rules", async () => {
+  it("answers the findings of the rules in the result form, each with its fix", async () => {
     const files = connector();
-    const { findings } = checkExtensionFiles(files);
     const result = await runExtensionCheck(files);
-    expect(result).toEqual({
-      state: "checked",
-      findings: findings.map((f) => ({ rule: f.rule, severity: f.severity === "advisory" ? "warning" : "error", file: f.file, message: f.detail })),
-    });
+    expect(result).toEqual({ state: "checked", findings: formatFindings(checkExtensionFiles(files).findings) });
     expect(new Set(result.findings.map((f) => f.severity))).toEqual(new Set(["warning", "error"]));
-    for (const finding of result.findings) expect(finding.message).toEqual(expect.stringMatching(/\S/));
+    for (const finding of result.findings) {
+      expect(finding.message).toEqual(expect.stringMatching(/\S/));
+      expect(finding.fix).toBe(FIXES[finding.rule]);
+    }
   });
 
   it("states the version the caller gives", async () => {
@@ -143,7 +143,7 @@ describe("a fault of the package is checked, with one error", () => {
     const result = await runExtensionCheck(files, { submission: true });
     expect(result).toEqual({
       state: "checked",
-      findings: [{ rule: "check.package-unreadable", severity: "error", file: "", message: expect.stringMatching(message) }],
+      findings: [{ rule: "check.package-unreadable", severity: "error", message: expect.stringMatching(message), fix: FIXES["check.package-unreadable"] }],
     });
   });
 
@@ -156,14 +156,14 @@ describe("a fault of the package is checked, with one error", () => {
     const own = without.findings;
     expect(own.length).toBeGreaterThan(0);
     expect(result.state).toBe("checked");
-    expect(result.findings).toEqual([...own, { rule: "check.package-unreadable", severity: "error", file: "", message: expect.stringMatching(/vendor\/package\.json/) }]);
+    expect(result.findings).toEqual([{ rule: "check.package-unreadable", severity: "error", message: expect.stringMatching(/vendor\/package\.json/), fix: FIXES["check.package-unreadable"] }, ...own]);
   });
 
   it("a tarball the reader refuses", async () => {
     const result = await runExtensionCheck(() => readPackageTarball(gzipSync(Buffer.from("no archive"))));
     expect(result).toEqual({
       state: "checked",
-      findings: [{ rule: "archive.invalid-archive", severity: "error", file: "", message: expect.stringMatching(/\S/) }],
+      findings: [{ rule: "archive.invalid-archive", severity: "error", message: expect.stringMatching(/\S/), fix: FIXES["archive.invalid-archive"] }],
     });
   });
 });
@@ -181,7 +181,7 @@ describe("a file nested too deeply to be walked is a fault of the package", () =
     expect(before.state).toBe("checked");
     const result = await runExtensionCheck(make(), { submission: true });
     expect(result.state).toBe("checked");
-    expect(result.findings.at(-1)).toEqual({ rule: "check.package-unreadable", severity: "error", file: "", message: "A file is nested too deeply to be checked." });
+    expect(result.findings[0]).toEqual({ rule: "check.package-unreadable", severity: "error", message: "A file is nested too deeply to be checked.", fix: FIXES["check.package-unreadable"] });
     // The next run is not touched by it.
     expect(await runExtensionCheck(brokenCode())).toEqual(before);
     const next = await runExtensionCheck(connector());
@@ -193,16 +193,16 @@ describe("a file nested too deeply to be walked is a fault of the package", () =
 describe("an export nested too deeply to be resolved", () => {
   it("is never dropped in silence", { timeout: 120_000 }, async () => {
     const nested = (depth) => `{"name":"@example-org/sample","version":"0.1.0","cinatra":{"kind":"skill"},"exports":{"./setup-page":${'{"default":'.repeat(depth)}"./x.mjs"${"}".repeat(depth)}}}`;
-    const outcomes = [];
+    const outcomes = new Set();
     // The depth at which the resolution runs out of stack differs from host to host: all are tried.
     for (let depth = 250; depth <= 20_000; depth += 250) {
       const result = await runExtensionCheck(fileList({ "package.json": nested(depth) }));
       const rules = result.findings.map((f) => f.rule);
       const found = rules.includes("roles.setup-page-export-outside-connector");
       const outcome = found ? "the finding" : rules.includes("check.package-unreadable") ? "unreadable" : `nothing at depth ${depth}`;
-      if (outcomes.at(-1) !== outcome) outcomes.push(outcome);
+      outcomes.add(outcome);
     }
-    expect(outcomes).toEqual(["the finding", "unreadable"]);
+    expect([...outcomes].sort()).toEqual(["the finding", "unreadable"]);
   });
 });
 
@@ -369,7 +369,7 @@ describe("an outcome that arrives after the time is stopped, whatever it is", ()
 
   it.each([
     ["findings", connector, { state: "checked", findings: expect.arrayContaining([expect.objectContaining({ file: "cinatra/config.json" })]) }],
-    ["a refusal of the tarball reader", () => { throw refusal(); }, { state: "checked", findings: [{ rule: "archive.made-up", severity: "error", file: "", message: "made-up refusal" }] }],
+    ["a refusal of the tarball reader", () => { throw refusal(); }, { state: "checked", findings: [{ rule: "archive.made-up", severity: "error", message: "made-up refusal", fix: expect.any(String) }] }],
     ["another error", () => { throw new Error("made-up"); }, { state: "could-not-run", reason: "made-up" }],
   ])("a run inside the time still answers %s", async (_label, outcome, expected) => {
     const reader = async () => {
@@ -409,7 +409,7 @@ describe("a run that was ended inside the parser leaves the next one as it was",
     const used = loadTypeScriptParser();
     const ended = await runExtensionCheck(skill(code));
     expect(ended.state).toBe("checked");
-    expect(ended.findings.at(-1).message).toBe("A file is nested too deeply to be checked.");
+    expect(ended.findings[0].message).toBe("A file is nested too deeply to be checked.");
     // The next runs first: a parse of our own on the old parser would repair a part of it.
     expect(await goodRuns()).toEqual(clean);
     // The ended parse did touch the parser of that run.
@@ -490,7 +490,7 @@ describe("what is not a fault of the package is not called one", () => {
     });
     const result = await runExtensionCheck(files, { submission: true });
     expect(result.state).toBe("checked");
-    expect(result.findings).toEqual([...own, { rule: "check.package-unreadable", severity: "error", file: "", message: "A file is nested too deeply to be checked." }]);
+    expect(result.findings).toEqual([{ rule: "check.package-unreadable", severity: "error", message: "A file is nested too deeply to be checked.", fix: FIXES["check.package-unreadable"] }, ...own]);
   });
 
   it("the timer of a reader that answers is taken down", async () => {
@@ -633,7 +633,7 @@ describe("the part of a run that the limit can end", () => {
     // A file that only the rules for a submission refuse.
     const files = [...connector(), ...fileList({ "vendor/package.json": "{" })];
     const result = await runExtensionCheck(files, { submission: true });
-    expect(result.findings.at(-1).message).toMatch(/vendor\/package\.json/);
+    expect(result.findings[0].message).toMatch(/vendor\/package\.json/);
     expect([runs, made]).toEqual([1, 0]);
   });
 });

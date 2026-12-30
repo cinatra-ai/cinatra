@@ -1,12 +1,13 @@
 // One run of the extension check, with its run states (cinatra#7011).
 //
 // The answer is one of:
-//   { state: "checked", version, findings: [{ rule, severity, file, message }] }
+//   { state: "checked", version, findings: [{ rule, severity, file, line, message, fix }] }
 //   { state: "could-not-run", version, reason }
 //   { state: "stopped-after-20-seconds", version, reason }
 // The last two hold no `findings` key, so neither reads as a package without one.
 // `version` is what the caller gave, and is left out when it gave none.
-// `severity` is "warning" for what a rule marks as advisory, else "error".
+// The findings are in the form and order of `formatFindings` (result.mjs); `file`
+// and `line` are there where a finding has them.
 //
 // A fault of the package (no package.json, a code file that does not parse, a
 // file nested too deeply to be walked, a tarball that is refused) is "checked" with
@@ -46,6 +47,7 @@ import { createRequire } from "node:module";
 import { createContext, Script } from "node:vm";
 import { forgetTypeScriptParser, loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
 import { checkExtensionFiles } from "./index.mjs";
+import { formatFindings } from "./result.mjs";
 import { copyOfBytes, entryFault, submissionFindings } from "./submission-rules.mjs";
 import { TarballError } from "./tarball-error.mjs";
 
@@ -85,13 +87,6 @@ async function within(end, work) {
   }
 }
 
-const answered = ({ rule, severity, file, detail }) => ({
-  rule,
-  severity: severity === "advisory" ? "warning" : "error",
-  file,
-  message: detail,
-});
-
 /** A copy of the list, so that both sets of rules judge the same bytes. Throws on another form. */
 function copyOfList(list) {
   if (!Array.isArray(list)) throw new TypeError("The files must be given as a list, or by a function that gives one.");
@@ -122,7 +117,8 @@ export async function runExtensionCheck(files, { expectedKind, rules, version, s
   const failed = (error) => answer("could-not-run", { reason: String(error?.message ?? error) });
   const end = performance.now() + timeoutMs;
   const stopped = () => answer(STOPPED, { reason: `The check did not finish within ${timeoutMs / 1000} seconds.` });
-  const oneError = (rule, message) => ({ rule, severity: "error", file: "", message });
+  const oneError = (rule, detail) => ({ rule, severity: "error", detail });
+  const checked = (findings) => answer("checked", { findings: formatFindings(findings) });
 
   const run = async () => {
     let list = files;
@@ -132,7 +128,7 @@ export async function runExtensionCheck(files, { expectedKind, rules, version, s
       } catch (error) {
         // The tarball reader's refusal. Every other error is a failure of the reader.
         if (!(error instanceof TarballError)) throw error;
-        return answer("checked", { findings: [oneError(`archive.${error.code}`, error.message)] });
+        return checked([oneError(`archive.${error.code}`, error.message)]);
       }
       if (list === LATE) return stopped();
     }
@@ -165,12 +161,12 @@ export async function runExtensionCheck(files, { expectedKind, rules, version, s
       if (ended) return stopped();
       // The list is copied and the parser is loaded, so these two are about the
       // package: an error of the check, and a walk that runs out of stack.
-      const unreadable = (message) => answer("checked", { findings: [...own.map(answered), oneError("check.package-unreadable", message)] });
+      const unreadable = (message) => checked([...own, oneError("check.package-unreadable", message)]);
       if (overflow) return unreadable("A file is nested too deeply to be checked.");
       if (error instanceof ScannerError) return unreadable(error.message);
       throw error;
     }
-    return answer("checked", { findings: [...own, ...also].map(answered) });
+    return checked([...own, ...also]);
   };
   // Every answer of a step leaves here: past the deadline it is the stopped one.
   const result = await run().catch(failed);
