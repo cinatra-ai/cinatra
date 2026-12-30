@@ -11,20 +11,28 @@
 //   test file a token that is marked as an example is not reported. A README is any file
 //   named readme; a test file is a code file named `*.test.*` or `*.spec.*`, or any file
 //   under `__tests__`;
+// - private keys: the opening words of a private key, and in the same text behind them the
+//   closing words of the same type, before another private key opens. The type is any words
+//   that end in "PRIVATE KEY". Between the two stand 40 or more signs of the base64 alphabet,
+//   letters and digits among them. Only lines that hold nothing but that alphabet and `=`
+//   count, and `=` itself does not; a line can stand in quotes of its own or behind one of the
+//   comment marks `#`, `//` and `*`. What stands beside the opening or the closing words counts
+//   as a line. Every other line between the two is skipped. A key is reported in a README and
+//   a test file as well, also when it is marked as an example;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
 //   program by the first bytes of the file, whatever it is called.
-// Nothing beyond these forms is found. Known and not read: a private key block, a password
-// in an address (`scheme://user:password@host`), and native build files other than
-// `binding.gyp`.
+// Nothing beyond these forms is found. Known and not read: a PGP private key block, a key
+// in one text with written line ends (`\n`), a key without its closing words, a password in
+// an address (`scheme://user:password@host`), and native build files other than `binding.gyp`.
 //
 // A file is read in parts, so that no list of all its lines is held. A part ends at the
 // first line end behind 65,536 characters, and is read with at least 4,096 of what follows.
 // Two forms go over line ends. The npm line needs only the first sign of the next line. A
 // name of a cloud service and its value can have blanks between them: they can be missed
-// when the two are further apart than that. After 1,000 tokens that count in all files of
-// the list together, no more are searched.
+// when the two are further apart than that. No more than 1,000 tokens and keys are
+// reported for all files of the list together.
 //
 // NO TEXT OF A FILE LEAVES THIS MODULE. A finding holds the rule, the path, the line
 // and a fixed sentence. The path comes from the list; when the search finds a token in the
@@ -60,7 +68,8 @@ function isProgram(bytes) {
 }
 
 // The recommended rules without the filter that lets a comment switch a rule off, without the two
-// for private keys and without the two for passwords in addresses.
+// for private keys, which miss short and encrypted ones (`privateKeyLines` finds them), and without the
+// two for passwords in addresses.
 const NOT_USED = new Set(["filter-comments", "privatekey", "gcp", "basicauth", "database-connection-string"]);
 const DETECTORS = recommendedRules.filter((rule) => !NOT_USED.has(rule.meta.id.replace(/^@secretlint\/secretlint-rule-/, "")));
 const CONFIG = { rules: DETECTORS.map((rule) => ({ id: rule.meta.id, rule })) };
@@ -70,13 +79,40 @@ const AHEAD = 4 * 1024;
 const MOST = 1000;
 const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
+const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)* )?PRIVATE KEY)-{5}/g;
+// A line that holds nothing but the base64 alphabet and `=`, without a comment mark and quotes around it.
+const KEY_TEXT = /^(?:(?:#|\/\/|\*)\s+)?["'`]?([a-z0-9+/=]+)(?:(?:\\[rn])*["'`][\s,;+]*)?$/i;
+const SHORTEST_KEY = 40;
+
 /** The place behind the first line end at or behind `from`, else the end of the text. */
 function behindLineEnd(text, from) {
   LINE_END.lastIndex = from;
   return LINE_END.exec(text) ? LINE_END.lastIndex : text.length;
 }
 
-/** The lines of the first `most` tokens in a text, without those that `skip` leaves out. No text of a match is given out. */
+/** Whether the text between the opening and the closing words is that of a key. */
+function holdsKey(text) {
+  const signs = text.split(LINE_END).map((line) => KEY_TEXT.exec(line.trim())?.[1].replaceAll("=", "") ?? "").join("");
+  return signs.length >= SHORTEST_KEY && /[a-z]/i.test(signs) && /[0-9]/.test(signs);
+}
+
+/** The lines on which the private keys of a text open. */
+function privateKeyLines(text) {
+  const lines = [];
+  const opens = [...text.matchAll(KEY_OPENS)];
+  let line = 1;
+  let at = 0;
+  for (const [n, { 0: words, 1: type, index }] of opens.entries()) {
+    line += text.slice(at, index).split(LINE_END).length - 1;
+    at = index;
+    const key = text.slice(index + words.length, opens[n + 1]?.index);
+    const closes = key.indexOf(`-----END ${type}-----`);
+    if (closes !== -1 && holdsKey(key.slice(0, closes))) lines.push(line);
+  }
+  return lines;
+}
+
+/** The lines of the first `most` tokens and keys in a text, without the tokens that `skip` leaves out. No text of a match is given out. */
 async function search(path, text, most, skip = () => false) {
   const lines = [];
   let line = 1;
@@ -97,7 +133,7 @@ async function search(path, text, most, skip = () => false) {
     before = seen;
     for (let at = start; (at = behindLineEnd(text, at)) <= end; line += 1) if (at === text.length) break;
   }
-  return lines.slice(0, most);
+  return [...lines, ...privateKeyLines(text)].slice(0, most);
 }
 
 function decode(bytes) {
@@ -150,12 +186,12 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
       file = (await search(".npmrc", path, 1)).length ? `(${entry})` : path;
     } catch {
       // The reason can quote the text, so it is left out.
-      throw new ScannerError(`the search for tokens failed in ${entry}; the check fails closed.`);
+      throw new ScannerError(`the search for tokens and keys failed in ${entry}; the check fails closed.`);
     }
     const finding = (rule, detail, line) => (line === undefined ? { rule, file, severity, detail } : { rule, file, line, severity, detail });
     const say = (told) => found.push({ path, finding: told });
     left -= lines.length;
-    for (const line of lines) say(finding(SUBMISSION_RULES.secret, "Remove the token from the package and make it invalid where it was issued.", line));
+    for (const line of lines) say(finding(SUBMISSION_RULES.secret, "Remove the token or key from the package and make it invalid where it was issued.", line));
     const name = posix.basename(path);
     if (name === "binding.gyp" || name.endsWith(".node") || isProgram(bytes)) {
       say(finding(SUBMISSION_RULES.machineCode, "Remove native build files and compiled programs from the package."));
