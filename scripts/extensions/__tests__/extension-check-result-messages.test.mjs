@@ -16,7 +16,7 @@ function check(name, sections) {
   const settings = kind === "artifact" ? { artifact: { accepts: { dashboard: true } } } : { sdkAbiRange: "^2" };
   const cinatra = { kind: kind === "assistant" ? "agent" : kind, ...settings };
   const files = {
-    "package.json": { name: "example", license: "MIT", cinatra, ...sections },
+    "package.json": { name: "@example-org/sample", version: "0.1.0", license: "MIT", cinatra, ...sections },
     "README.md": "# Example\n\n" + "A description of the extension. ".repeat(8) + "\n\n## Capabilities\n\n- Read\n- Write",
     ...required[kind],
     ...(name.endsWith(" with oas") ? { "cinatra/oas.json": {} } : {}),

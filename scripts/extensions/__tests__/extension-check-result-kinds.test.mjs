@@ -27,7 +27,7 @@ const bases = {
 
 function make(kind, cinatra = {}, files = {}, pkg = {}) {
   const [fields, shipped] = bases[kind];
-  const manifest = { name: "example", license: "MIT", cinatra: { ...fields, ...cinatra }, ...pkg };
+  const manifest = { name: "@example-org/sample", version: "0.1.0", license: "MIT", cinatra: { ...fields, ...cinatra }, ...pkg };
   return { "package.json": manifest, "README.md": readme + capabilities, ...shipped, ...files };
 }
 
@@ -67,10 +67,14 @@ for (const [advice, wrong] of [["kind-missing-or-unknown", "unknown"], ["kind-re
   });
 }
 
+same("package-identity", (v) => make("skill", {}, {}, { version: v }), "", /such as (\d[\d.]*\d)\./);
+
 const accepts = (v) => make("artifact", { artifact: { accepts: JSON.parse(v) } });
 same("artifact-descriptor-invalid", accepts, "{}", /such as (\{.*?\}) or \{/);
 same("artifact-descriptor-invalid", accepts, "{}", / or (\{[^.]*\})\. Remove/);
-same("agent-llm-requirements-malformed", (v) => make("agent", { llmRequirements: [{ preferredProvider: v }] }),
+// The flow states the same need, so that the entry does not differ from it.
+same("agent-llm-requirements-malformed", (v) => make("agent", { llmRequirements: [{ preferredProvider: v }] },
+  { [oas]: { metadata: { cinatra: { llm: { preferredProvider: v } } } } }),
   "Example AI", /a lowercase id like ([^)]+)\)/);
 
 // An agent with no flow definition: only the file under test can make it one.
