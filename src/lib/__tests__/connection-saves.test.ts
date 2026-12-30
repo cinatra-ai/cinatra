@@ -4,7 +4,8 @@
 // is refused and stores nothing.
 // A key of the connect flow is one with `usesConnectUI` in the connection service's own definitions; the save
 // request refuses every other one, whatever a screen says. One of them that the request answers as it does a key
-// that does not exist is left out: its connector saves in a way of its own.
+// that does not exist is left out: its connector saves in a way of its own. No key that the flow saves today
+// may be lost by either rule. What a save stored is read by core's own reader of the saved connections.
 // Everything outside is stood in by what the real one answers: the metadata table, the connection service, and
 // the services that a save asks about the account. An address that none of them has gets their 404.
 // In the run with only the required extensions on disk, the keys of the connectors that are there are judged;
@@ -16,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
+import { readStoredConnectionRecords } from "@/lib/connection-use-gate";
 import type { requireNangoSystem as RequireSystem } from "@/lib/nango-system";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
@@ -78,7 +80,15 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
 }));
 vi.mock("@/lib/db/pooled", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  runPostgresQueriesAsync: async () => refuseStatements(),
+  runPostgresQueriesAsync: async ({ queries: [query, ...more] }: { queries: Array<{ text: string; values?: unknown[] }> }) => {
+    // Core's own reader of a stored record asks for one row of the metadata table.
+    const { buildReadMetadataQuery } = await import("@/lib/drizzle-store");
+    const { postgresSchema } = await import("@/lib/postgres-config");
+    const key = String(query?.values?.[0]);
+    if (more.length > 0 || query?.text !== buildReadMetadataQuery(postgresSchema, key).text) return refuseStatements();
+    const value = table.rows.get(key);
+    return [{ rows: value === undefined ? [] : [{ value }] }];
+  },
 }));
 // The framework refuses to refresh a page outside a request of its own.
 vi.mock("next/cache", async (importOriginal) => ({
@@ -122,6 +132,8 @@ const screens = {
   siteCard: { scope: "app", body: (made: Connected) => ({ ...made, siteUrl }) },
 } as const;
 type Screen = keyof typeof screens;
+/** The keys that the connect flow saves today. That one of them stops is not for the connection service to say, whose definitions and answers pick the keys here. */
+const savedToday = ["apollo", "claude", "github", "gmail", "googleCalendar", "googleOAuth", "linkedin", "openai", "wordpress", "youtube"];
 const screensOf = (key: string): Screen[] => (key === "wordpress" ? ["siteCard"] : ["card", "button"]);
 const root = join(__dirname, "../../..");
 const pinned: Array<{ name: string; sha: string }> = pinnedPacks(root);
@@ -182,6 +194,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
   let system: System;
   /** The keys of the connect flow that an installed connector owns. */
   const flowKeys: Array<{ key: string; providerConfigKey: string }> = [];
+  /** The keys of `savedToday` whose connector is there. */
+  const due: string[] = [];
   let logs = "";
 
   beforeAll(async () => {
@@ -237,6 +251,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
 
     const { requireNangoSystem } = await import("@/lib/nango-system");
     system = requireNangoSystem();
+    for (const key of savedToday) if (!requiredOnly || (await readConnectionKeyDeclarers(key)).length > 0) due.push(key);
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
       const owners = await readConnectionKeyDeclarers(key);
@@ -289,25 +304,24 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
         const { status = 200, body } = answer;
         answers.push(JSON.stringify(answer));
         if (status >= 200 && status < 300 && body.success === true) {
-          // Read what is stored, not what the cache of the save still has.
-          globalThis.__cinatraConnectorConfigCache?.clear();
-          return { screen, answers, saved: system.listSavedNangoConnections(key as Parameters<System["listSavedNangoConnections"]>[0]) };
+          // Core itself reads what is stored, past the cache. The service that saved is not asked.
+          return { screen, answers, saved: (await readStoredConnectionRecords())?.[key] };
         }
       }
-      return { screen, answers, saved: [] };
+      return { screen, answers, saved: undefined };
     };
     const attempts = async (key: string, providerConfigKey: string, from: Screen[]) => {
       const all: Array<Awaited<ReturnType<typeof attempt>>> = [];
       for (const screen of from) all.push(await attempt(screen, key, providerConfigKey));
       return all;
     };
-    let judged = 0;
+    const judged: string[] = [];
     for (const { key, providerConfigKey } of flowKeys) {
       const given = await attempts(key, providerConfigKey, screensOf(key));
       // Left out only when every answer, to each of its screens, is the one to the key that does not exist, as it would read for this one.
       const unknown = await attempts(noKey, noKey, screensOf(key));
       if (JSON.stringify(given) === JSON.stringify(unknown).replaceAll(noKey, key)) continue;
-      judged += 1;
+      judged.push(key);
       for (const { screen, answers, saved } of given) {
         const { scope } = screens[screen];
         const user = scope === "user" ? { userId: "probe" } : {};
@@ -315,8 +329,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
           [expect.objectContaining({ connectorKey: key, connectionId, providerConfigKey, scope, ...user })]);
       }
     }
-    // The required extensions alone may hold no connector with such a key.
-    expect(judged > 0 || requiredOnly).toBe(true);
+    expect(judged).toEqual(expect.arrayContaining(due));
   }, 120_000);
 
   const refusals = (["card", "button"] as const).flatMap((screen) => kinds.map((given) => [screen, given] as const));
