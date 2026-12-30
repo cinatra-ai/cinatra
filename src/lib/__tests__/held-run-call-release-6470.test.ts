@@ -600,10 +600,43 @@ describe("a released call that does not end well is used up", () => {
     stopTheClock();
     const start = performance.now();
     expect(await release({ buildRunFrame: async () => {
-      vi.spyOn(performance, "now").mockReturnValue(start + LIMIT_MS + 1);
+      vi.spyOn(performance, "now").mockReturnValue(start + 2 * LIMIT_MS);
       return frame();
     } })).toEqual({ outcome: "no_answer" });
     expect([row.status, calls]).toEqual(["pending", []]);
+  });
+
+  // No timer runs here: the clock passes the limit inside one step, and the preparation ends right after it.
+  it.each<[string, (busy: () => void) => Partial<PendingCallExecutorDeps>, object, string?]>([
+    ["the call is not found", (busy) => ({ readPendingCall: async () => { busy(); return null; } }), { status: "pending" }],
+    ["the call cannot be read", (busy) => ({ readPendingCall: async () => { busy(); throw new Error("database down"); } }), { status: "pending" }, "database down"],
+    ["it was decided before", (busy) => ({ readPendingCall: async () => { row.status = "executed"; busy(); return row; } }), { status: "executed" }],
+    ["its run is not running", (busy) => ({ buildRunFrame: async () => { busy(); return null; } }), { status: "pending" }],
+    ["somebody else decided it", (busy) => ({ consumePendingCall: async () => { row.status = "executed"; busy(); return null; } }), { status: "executed" }],
+    ["the release cannot be written to the audit log", (busy) => ({ audit: async (event) => {
+      if (event.operation === "pending_call_confirmed") { busy(); throw new Error("audit log down"); } } }), { status: "failed", failureCode: "error" }],
+    ["it has no arguments", (busy) => ({ consumePendingCall: async (...asked) => {
+      const taken = await store.consumePendingCall(...asked as Parameters<typeof store.consumePendingCall>); busy(); return taken && { ...taken, args: null }; } }),
+      { status: "failed", failureCode: "args_missing" }],
+    ["the call was taken", (busy) => ({ consumePendingCall: async (...asked) => {
+      const taken = await store.consumePendingCall(...asked as Parameters<typeof store.consumePendingCall>); busy(); return taken; } }),
+      { status: "failed", failureCode: "execution_not_started" }],
+  ])("a step of the preparation keeps the process busy past the limit, and %s: the caller hears no answer, and the tool never starts", async (_name, over, afterwards, logs) => {
+    const start = performance.now();
+    const busy = vi.fn(() => { vi.spyOn(performance, "now").mockReturnValue(start + 2 * LIMIT_MS); });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const buildRunFrame = vi.fn(async () => frame());
+    const call = vi.fn();
+    const recordOutcome = vi.fn(store.recordOutcome);
+    expect(await release({ buildRunFrame, callHeldRunPrimitive: call, recordOutcome, ...over(busy) })).toEqual({ outcome: "no_answer" });
+    expect(busy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(row).toMatchObject(afterwards));
+    // Neither the admission nor the second look at the run began: a stall there would have been the next answer.
+    expect(call).not.toHaveBeenCalled();
+    expect(buildRunFrame.mock.calls.length).toBeLessThanOrEqual(1);
+    await new Promise((resolve) => setTimeout(resolve, 20)); // whatever the release still does, it does it now
+    expect(recordOutcome).toHaveBeenCalledTimes((afterwards as { status: string }).status === "failed" ? 1 : 0);
+    expect(logged.mock.calls.map(([, err]) => (err as Error).message)).toEqual(logs ? [logs] : []);
   });
 
   // `stall` is where the release hangs, before or after the store or the audit log did its part. The last column: the call

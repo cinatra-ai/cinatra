@@ -904,13 +904,15 @@ async function releaseWithin(
     return { taken, args, frame, buildFrame, mcpRequestContextStorage, record, failed };
   };
   const preparing = prepare();
-  const ready = await Promise.race([preparing, limit]);
-  if (ready === null) {
-    // The preparation goes on where it stalled. A call that it took, or takes right then, ends as not started.
+  await Promise.race([preparing.catch(() => null), limit]);
+  // The clock decides, not the timer: a step that kept the process busy past the limit ends before the timer can run.
+  if (!inTime()) {
+    // A preparation that stalled goes on. A call that it took, or takes right then, ends as not started.
     void preparing.then(async (late) => { if (!("ends" in late)) await late.failed("execution_not_started", true); })
       .catch((err) => console.error("[pending-call-executor] a release that went past its time limit did not end cleanly", err));
     return { outcome: "no_answer" };
   }
+  const ready = await preparing;
   if ("ends" in ready) return ready.ends;
   const { taken, args, frame, buildFrame, mcpRequestContextStorage, record } = ready;
 
