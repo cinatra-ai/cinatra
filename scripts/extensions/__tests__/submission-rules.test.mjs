@@ -274,6 +274,10 @@ describe.each(WRITINGS)("private key blocks, %s", (_form, write) => {
     ["a key in the comments of a Basic program", keyBlock().map((line) => `Rem ${line}`).join("\n")],
     ["a key behind very many blank lines, signs and headers", [keyBlock()[0], "\n".repeat(300), "\u{1f511} ".repeat(300), ...Array(50).fill(`Made-Up: ${"\u{1f511}".repeat(300)}`), "", ...keyBlock().slice(1)].join("\n")],
     ["a body of 40 slashes and two letters, behind 200 spaces", [keyBlock()[0], `${" ".repeat(200)}${"/".repeat(40)}Ab`, keyBlock().at(-1)].join("\n")],
+    ...[["38 slashes", "/".repeat(38)], ["40 slashes", "/".repeat(40)], ["38 plus signs", "+".repeat(38)]].flatMap(([what, signs]) => ['"', "'", '# "', 'b"', '// "', 'REM "', '+ "'].map((start) =>
+      [`a quoted body of ${what} and two letters, behind ${start}`, [keyBlock()[0], `${start}${signs}Ab"`, keyBlock().at(-1)].join("\n")])),
+    ...["REM", "dnl"].map((word) => [`a body of 38 slashes and ${word}`, [keyBlock()[0], `// ${"/".repeat(38)}${word}`, keyBlock().at(-1)].join("\n")]),
+    ["a row of 38 slashes with a word behind it, which is no key (a stated limit)", [keyBlock()[0], `${"/".repeat(38)}made up`].join("\n")],
     ["a key of texts with a letter before the quote", keyBlock().map((line) => `    b"${line}\n"`).join("\n")],
     ["a block of a type with several words", keyBlock(`${"MADE".repeat(9)} UP `).join("\n")],
     // 28, 29 and 30 bytes are 40 characters, the shortest body that is read. The first two end in == and =.
@@ -299,6 +303,7 @@ describe.each(WRITINGS)("private key blocks, %s", (_form, write) => {
     ["a block with a word behind its first line", [`${first} and so on`, ...rest].join("\n")],
     ["a block with a line of text before its body", [first, "made up", ...rest].join("\n")],
     ["encoded text behind the last line of an empty block", [first, rest.at(-1), rest[0]].join("\n")],
+    ["a header whose name reads as a body", [first, `${"Ab1".repeat(14)}: made up`, rest.at(-1)].join("\n")],
     ["a header whose value reads as a body", [first, `Made-Up: ${rest[0]}`, rest.at(-1)].join("\n")],
     ["code that looks for the first line", `if (text.includes("${first}"))\n  readTheWholeFileOfTheMadeUpExample(text);`],
     ...["", "+", "/", "+/+"].map((start) => [`a body of 39 characters, starting with ${start || "a letter"}`, [first, start + keyBlock("", 30)[1].slice(start.length + 1), rest.at(-1)].join("\n")]),
@@ -426,6 +431,13 @@ describe("a path that holds a token or key itself", () => {
       secret("a.txt", 1), secret("(entry 2 of the file list)", 1), machine("(entry 3 of the file list)"),
       script("(entry 4 of the file list)", "install"),
     ]);
+  });
+  it.each(["package.json", "b.node", ".npmrc"])("is replaced when it holds an npm token line in front of %s", async (name) => {
+    const path = `src/${["_auth", "Token"].join("")}=made-up/${name}`;
+    if (name === "package.json") {
+      expect((await failure([file(path, "{")], "made-up")).message).toBe("(entry 1 of the file list) is no valid JSON; the check fails closed.");
+      expect(await scan(path, '{"scripts":{"install":"run"}}')).toEqual([script("(entry 1 of the file list)", "install")]);
+    } else expect(await scan(path, Buffer.from("7f454c46", "hex"))).toEqual([machine("(entry 1 of the file list)")]);
   });
   it("keeps its place in the order of the paths", async () => {
     const files = Array.from({ length: 11 }, (_, at) => file(`${folder}/${String.fromCharCode(97 + at)}.node`, "")).concat(file("z.node", ""), file("a.node", ""));

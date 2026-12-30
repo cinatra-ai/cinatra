@@ -24,7 +24,8 @@
 //   when 40 characters of encoded text stand at its start, one or two `=` at their end
 //   included, and otherwise there is none.
 //   The plus signs and slashes directly before the first letter or digit are counted as
-//   part of the body. The reading ends at the first line of the next block;
+//   part of the body, so a row of 38 or more slashes with letters directly behind it is
+//   reported as well. The reading ends at the first line of the next block;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
@@ -90,8 +91,8 @@ const plain = (text) => text.replace(WRITTEN, (_written, name, four, two, octal)
   name ? NAMED[name] ?? name : String.fromCharCode(octal ? parseInt(octal, 8) : parseInt(four ?? two, 16)));
 
 const LINE_END = /\r\n|[\r\n\u2028\u2029]/;
-/** The signs at the start of a line that are no part of its text. */
-const OWN_SIGNS = /^(?:(?:rem|dnl)(?=\s|$)|[a-z]{1,2}(?=\\*["'`])|[^a-z0-9]+)+/i;
+/** The signs at the start of a line that are no part of its text. Letters behind 38 plus signs or slashes end a body. */
+const OWN_SIGNS = /^(?:(?<![+/]{38})(?:(?:rem|dnl)(?=\s|$)|[a-z]{1,2}(?=\\*["'`]))|[^a-z0-9]+)+/i;
 
 /** Whether the body of a key stands behind a first line, as stated above. */
 function hasKeyBody(behind) {
@@ -174,7 +175,8 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
     let file;
     try {
       matches = await search(path, decode(bytes));
-      file = (await search("path", path)).length ? `(${entry})` : path;
+      // Under the name that the npm token line asks for. The other npm form holds `//`, as no plain path does.
+      file = (await search(".npmrc", path)).length ? `(${entry})` : path;
     } catch {
       // The reason can quote the text, so it is left out.
       throw new ScannerError(`the search for tokens and keys failed in ${entry}; the check fails closed.`);
