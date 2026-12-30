@@ -286,6 +286,47 @@ describe("callConnectorInstanceMcpTool — absent-stack typed errors (§1.3)", (
   });
 });
 
+// cinatra#6324: once the call was sent, what it did is unknown; before that nothing ran.
+describe("callConnectorInstanceMcpTool — a failure says whether the call was sent", () => {
+  it.each([
+    ["the call is rejected", { callError: new Error("socket hang up") }],
+    ["the answer is an error", { callResult: { isError: true, content: [{ type: "text", text: "no" }] } }],
+    ["the answer is no JSON", { callResult: { content: [{ type: "text", text: "done" }] } }],
+    ["the answer is empty", { callResult: { content: [] } }],
+    ["there is no answer at all", { callResult: null }],
+  ])("is marked as sent when %s", async (_label, behavior) => {
+    await expect(call(behavior)).rejects.toMatchObject({ name: "InvokerError", sent: true });
+  });
+
+  it("stays marked when the retry of a dropped session cannot connect", async () => {
+    let attempts = 0;
+    await expect(
+      callConnectorInstanceMcpTool({
+        endpoint: "https://site.example/mcp",
+        authHeader: "Basic x",
+        name: "t",
+        arguments: {},
+        clientFactory: () => ({
+          connect: async () => {
+            if (++attempts > 1) throw new Error("ECONNREFUSED");
+          },
+          callTool: async () => {
+            throw sdkHttp(404, '{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"Session not found"}}');
+          },
+          close: async () => {},
+        }),
+      }),
+    ).rejects.toMatchObject({ name: "InvokerError", sent: true });
+    expect(attempts).toBe(2);
+  });
+
+  it("is not marked when the connection fails", async () => {
+    const failure = await call({ connectError: new Error("ECONNREFUSED") }).then(() => null, (err: unknown) => err);
+    expect(failure).toMatchObject({ name: "InvokerError" });
+    expect((failure as { sent?: boolean }).sent).toBeUndefined();
+  });
+});
+
 describe("classifyTransportError", () => {
   it("maps the absent-stack classes", () => {
     expect(classifyTransportError(new Error("Mcp-Session-Id missing")).code).toBe("session_required");

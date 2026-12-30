@@ -289,8 +289,8 @@ describe("a held call of an extension's tool", () => {
   ])("that answers with an error %s has failed", async (_name, answer, message) => {
     registerExtensionTool(answer);
     await hold();
-    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "error", refused: false, error: { message } });
-    expect(row).toMatchObject({ status: "failed", failureCode: "error" });
+    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "outcome_unknown", refused: false, error: { message } });
+    expect(row).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
   });
 
   it("is refused when the extension's loaded files are not proven", async () => {
@@ -516,13 +516,13 @@ describe("the checks of every other call of a run hold for a released one", () =
 describe("a released call that does not end well is used up", () => {
   it("the tool throws", async () => {
     register(SEND, { handler: async () => { throw new Error("mail server down"); } });
-    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "error", refused: false, error: { message: "mail server down" } });
+    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "outcome_unknown", refused: false, error: { message: "mail server down" } });
     expect((await release()).outcome).toBe("already_decided");
   });
 
   it("the tool answers with an error", async () => {
     register(SEND, { handler: async () => ({ isError: true, content: [{ type: "text", text: "no such address" }] }) });
-    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "error", refused: false, error: { message: "no such address" } });
+    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "outcome_unknown", refused: false, error: { message: "no such address" } });
     expect(row.status).toBe("failed");
   });
 
@@ -594,7 +594,7 @@ describe("a released call that does not end well is used up", () => {
 
   it.each<[string, number, () => unknown, object, object]>([
     ["then answers", LIMIT_MS, () => ({ structuredContent: { sent: true } }), { outcome: "failed", failureCode: "execution_interrupted", refused: false }, { status: "executed", failureCode: null }],
-    ["then throws", LIMIT_MS, () => { throw new Error("mail server down"); }, { outcome: "failed", failureCode: "execution_interrupted", refused: false }, { status: "failed", failureCode: "error" }],
+    ["then throws", LIMIT_MS, () => { throw new Error("mail server down"); }, { outcome: "failed", failureCode: "execution_interrupted", refused: false }, { status: "failed", failureCode: "outcome_unknown" }],
     ["answers just before it", LIMIT_MS - 1, () => ({ structuredContent: { sent: true } }), { outcome: "executed", result: { sent: true } }, { status: "executed", failureCode: null }],
   ])("the tool keeps the process busy up to the time limit, so that no timer runs, and %s", async (_name, ms, end, outcome, written) => {
     stopTheClock();

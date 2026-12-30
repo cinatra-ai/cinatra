@@ -449,14 +449,33 @@ describe("decidePendingCall — TOCTOU spine at invoke + execution failures", ()
     expect(auditOps(h.audit)).toEqual(["pending_call_confirmed", "pending_call_toctou_denied"]);
   });
 
+  it("an unreadable answer of a sent call is told as outcome unknown, not as not executed (cinatra#6324)", async () => {
+    const h = makeDeps({
+      invoke: vi.fn<InvokeFn>(async () => {
+        throw Object.assign(new InvokerError("invalid_response", "not JSON"), { sent: true });
+      }),
+    });
+    expect(await DECIDE(h.deps)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+  });
+
+  it("does not call a sent call failed when its end cannot be written (cinatra#6324)", async () => {
+    const recordOutcome = vi.fn<RecordFn>(async () => {
+      throw new Error("db down");
+    });
+    const h = makeDeps({ recordOutcome });
+    const result = await DECIDE(h.deps);
+    expect(result).not.toMatchObject({ status: "failed" });
+    expect(recordOutcome).toHaveBeenCalledTimes(1);
+  });
+
   it("ordinary wire failure → pending_call_execution_failed (not toctou)", async () => {
     const h = makeDeps({
       invoke: vi.fn<InvokeFn>(async () => {
-        throw new InvokerError("tool_error", "site 500");
+        throw Object.assign(new InvokerError("tool_error", "site 500"), { sent: true });
       }),
     });
     const result = await DECIDE(h.deps);
-    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_error" });
+    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "outcome_unknown" });
     expect(auditOps(h.audit)).toEqual(["pending_call_confirmed", "pending_call_execution_failed"]);
   });
 

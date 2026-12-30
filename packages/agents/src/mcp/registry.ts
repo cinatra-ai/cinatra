@@ -232,10 +232,16 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
           };
         }
 
+        // A handler that answers with a result envelope of its own says that it failed with the protocol's error
+        // mark (cinatra#6324): the mark stays the mark of this answer.
+        const envelope = result as { content?: unknown; isError?: unknown } | null | undefined;
+        const failed = Array.isArray(envelope?.content) && envelope.isError === true;
+
         return {
           content: baseContent,
           structuredContent,
           ...(renderMeta ? { _meta: renderMeta } : {}),
+          ...(failed ? { isError: true } : {}),
         };
       }) as any,
     );

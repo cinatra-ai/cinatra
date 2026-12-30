@@ -177,6 +177,8 @@ export class InvokerError extends Error {
   readonly wpErrorCode?: string;
   readonly httpStatus?: number;
   readonly reviewHoldId?: string;
+  /** cinatra#6324: true once the tool call was sent. From then on nothing may say that it did not run. */
+  sent?: true;
   constructor(
     code: InvokerErrorCode,
     message?: string,
@@ -690,6 +692,7 @@ async function attemptConnectAndCallTool(
 ): Promise<unknown> {
   const client = factory({ endpoint: input.endpoint, authHeader: input.authHeader });
   let connected = false;
+  let sent = false;
   try {
     try {
       await client.connect();
@@ -699,6 +702,8 @@ async function attemptConnectAndCallTool(
     }
 
     let result: unknown;
+    // From here the call is sent: every failure of it carries that (cinatra#6324).
+    sent = true;
     try {
       result = await client.callTool({ name: input.name, arguments: input.arguments });
     } catch (err) {
@@ -740,6 +745,11 @@ async function attemptConnectAndCallTool(
       }
     }
     throw new InvokerError("empty_response", "connector instance tool returned an empty response");
+  } catch (err) {
+    if (!sent) throw err;
+    const failure = err instanceof InvokerError ? err : classifyTransportError(err, { peerAnswered: true });
+    failure.sent = true;
+    throw failure;
   } finally {
     if (connected) await client.close().catch(() => {});
   }
@@ -771,7 +781,11 @@ export async function callConnectorInstanceMcpTool(input: {
     return await attemptConnectAndCallTool(factory, input);
   } catch (err) {
     if (err instanceof InvokerError && err.code === "session_not_found") {
-      return await attemptConnectAndCallTool(factory, input);
+      // The first attempt was sent: a failure of the retry carries that too.
+      return await attemptConnectAndCallTool(factory, input).catch((again: unknown) => {
+        if (err.sent && again instanceof InvokerError) again.sent = true;
+        throw again;
+      });
     }
     throw err;
   }

@@ -63,6 +63,7 @@ import {
   type PendingCallStatus,
   type PendingCallStoreDeps,
   runWithOutwardHoldRelease,
+  wasOutwardHoldReleaseStarted,
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
@@ -426,6 +427,25 @@ async function recordAndAuditOutcome(
   return recorded.record;
 }
 
+/** cinatra#6324: how a failed call is told once it was sent, or once its tool was started: what it did is unknown.
+ * Every other failure code says that nothing ran. */
+const OUTCOME_UNKNOWN = "outcome_unknown";
+
+/** The failure code of a connector call that was thrown out of. */
+function connectorFailureCode(err: unknown): string {
+  if (!(err instanceof InvokerError)) return "error";
+  return err.sent ? OUTCOME_UNKNOWN : err.code;
+}
+
+/** What the row says of a call that may have run and whose end could not be written. */
+async function answerFromRow(
+  row: ConnectorInstancePendingCallRecord,
+  d: ResolvedExecutorDeps,
+): Promise<PendingCallDecisionResult> {
+  const now = await d.readRow(row.id, d.storeDeps).catch(() => null);
+  return now ? decidedFromRow(now, false) : { outcome: "refused" };
+}
+
 async function executeConfirmedCall(
   ctx: {
     row: ConnectorInstancePendingCallRecord;
@@ -455,6 +475,9 @@ async function executeConfirmedCall(
           resultSummary: null,
         } as const);
   };
+
+  // True once the call may have run: from then on an end that cannot be written is not told as a failure.
+  let mayHaveRun = false;
 
   // The consumed row must still carry its full args (DB CHECK couples
   // status='executing' ↔ args present). Defensive refusal, never a crash.
@@ -572,6 +595,8 @@ async function executeConfirmedCall(
     ]);
     if (timer) clearTimeout(timer);
 
+    mayHaveRun = raced === TIMED_OUT || raced.ok || (raced.err instanceof InvokerError && !!raced.err.sent);
+
     if (raced === TIMED_OUT) {
       // INDETERMINATE: the wire may still be running. Terminalize honestly and
       // let the settled promise late-upgrade to the truth (audited by the
@@ -586,12 +611,11 @@ async function executeConfirmedCall(
               durationMs: Date.now() - startedAt,
             });
           } else {
-            const code =
-              outcome.err instanceof InvokerError ? outcome.err.code : "error";
+            const code = connectorFailureCode(outcome.err);
             await recordAndAuditOutcome(d, row, session, {
               status: "failed",
               failureCode: code,
-              toctou: outcome.err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code),
+              toctou: TOCTOU_DENIAL_CODES.has(code),
               durationMs: Date.now() - startedAt,
             });
           }
@@ -618,15 +642,17 @@ async function executeConfirmedCall(
           })());
     }
 
-    const err = raced.err;
-    const code = err instanceof InvokerError ? err.code : "error";
-    return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
+    const code = connectorFailureCode(raced.err);
+    return failTerminal(code, TOCTOU_DENIAL_CODES.has(code));
   } catch (err) {
     // Any unexpected infrastructure failure (fingerprint list read, store
     // write, resolver crash) terminalizes fail-closed — the wire was never
-    // reached past the CAS except through the guarded race above.
-    const code = err instanceof InvokerError ? err.code : "error";
-    return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
+    // reached past the CAS except through the guarded race above. When it may
+    // have been, the answer is what the row says, and a row left executing
+    // ends as outcome unknown at its deadline (cinatra#6324).
+    if (mayHaveRun) return answerFromRow(row, d);
+    const code = connectorFailureCode(err);
+    return failTerminal(code, TOCTOU_DENIAL_CODES.has(code));
   }
 }
 
@@ -672,6 +698,11 @@ async function executeConfirmedToolCall(
   const invokeTool = d.invokeTool;
   if (!readToolIdentity || !invokeTool) return failTerminal("tool_executor_unavailable", true);
   const frame = { toolName: row.toolName, surface: row.surface, session, actor: ctx.actor };
+  const release = { pendingCallId: row.id, toolName: row.toolName, args };
+  let timedOut = false;
+  let answered = false;
+  // Past the start of the tool nothing may say that the call did not run (cinatra#6324).
+  const thrown = () => ({ failureCode: wasOutwardHoldReleaseStarted(release) ? OUTCOME_UNKNOWN : "error" });
 
   try {
     const current = await readToolIdentity(frame);
@@ -688,9 +719,7 @@ async function executeConfirmedToolCall(
       return failTerminal("tool_changed", true);
     }
 
-    const settled = runWithOutwardHoldRelease({ pendingCallId: row.id, toolName: row.toolName, args }, () =>
-      invokeTool({ ...frame, args }),
-    ).then(
+    const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
       (result) => ({ ok: true as const, result }),
       (err: unknown) => ({ ok: false as const, err }),
     );
@@ -705,24 +734,27 @@ async function executeConfirmedToolCall(
     if (timer) clearTimeout(timer);
 
     if (raced === TIMED_OUT) {
+      timedOut = true;
       const interrupted = await failTerminal("execution_interrupted", false);
       void settled.then(async (outcome) => {
         try {
           await (outcome.ok
             ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
-            : record("failed", { failureCode: "error" }));
+            : record("failed", thrown()));
         } catch (lateErr) {
           console.error("[pending-call-executor] late tool outcome record failed", lateErr);
         }
       });
       return interrupted;
     }
-    if (!raced.ok) return failTerminal("error", false);
+    if (!raced.ok) return failTerminal(thrown().failureCode, false);
+    answered = true;
     const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
     if (recorded) return decidedFromRow(recorded, false);
     const now = await d.readRow(row.id, d.storeDeps);
     return now ? decidedFromRow(now, true) : { outcome: "refused" };
   } catch {
+    if (timedOut || answered || wasOutwardHoldReleaseStarted(release)) return answerFromRow(row, d);
     return failTerminal("error", false);
   }
 }
@@ -804,7 +836,8 @@ async function invokeHeldToolCall(
 export type RunToolCallRelease =
   /** The tool ran once with the held arguments; this is its whole answer. */
   | { outcome: "executed"; result: unknown }
-  /** The call is used up. `refused`: the tool was not reached. Otherwise the tool failed, or no answer came in time. */
+  /** The call is used up. `refused`: the tool was not reached. Otherwise it was started: its outcome is unknown, or
+   * no answer came in time. */
   | { outcome: "failed"; failureCode: string; refused: boolean; error?: unknown }
   /** Somebody decided this call before; nothing ran now. */
   | { outcome: "already_decided"; status: PendingCallStatus; failureCode: string | null }
@@ -904,14 +937,15 @@ export async function releaseRunToolCall(
       await record("failed", { failureCode: "execution_interrupted" });
     } finally {
       // Also when that could not be written: the call may still end, and its row then says how.
-      void ended.then((late) => !late.ok ? record("failed", { failureCode: "error" })
+      void ended.then((late) => !late.ok ? record("failed", { failureCode: OUTCOME_UNKNOWN })
         : late.answer.outcome === "refused" ? record("failed", { failureCode: late.answer.code, toctou: true })
         : record("executed", { resultSummary: buildResultSummary(late.answer.result) }),
       ).catch((err) => console.error("[pending-call-executor] late outcome of a released run call was not recorded", err));
     }
     return { outcome: "failed", failureCode: "execution_interrupted", refused: false };
   }
-  if (!first.ok) return failed("error", false, first.err);
+  // The run's call throws only once the tool was started; before that it answers with a refusal.
+  if (!first.ok) return failed(OUTCOME_UNKNOWN, false, first.err);
   if (first.answer.outcome === "refused") return failed(first.answer.code, true);
   const { result } = first.answer;
   try {

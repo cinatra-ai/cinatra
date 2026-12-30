@@ -404,11 +404,15 @@ export async function handleAgentCreationRequestPropose(
   if (!accessTarget) {
     const built = await publishProposalPackage({ request: saved, actor: req.actor, orgId });
     if ("error" in built) {
-      return toEnvelope(saved, {
-        ...(collisionWarning ? { collisionWarning } : {}),
-        ...updateMeta,
-        buildError: refusalFor(built, isPlatformAdminActor(req.actor)),
-      });
+      // The request is saved, and what the call was to publish is not: the answer says that it failed.
+      return {
+        ...toEnvelope(saved, {
+          ...(collisionWarning ? { collisionWarning } : {}),
+          ...updateMeta,
+          buildError: refusalFor(built, isPlatformAdminActor(req.actor)),
+        }),
+        isError: true,
+      };
     }
     row = { ...saved, publishResult: built.proposalPackage };
   }
@@ -605,7 +609,9 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
     }));
     // cinatra#6332 — an edited proposal is published as a new version.
     const built = await publishProposalPackage({ request: row, actor: req.actor, orgId });
-    if ("error" in built) return toEnvelope(row, { buildError: refusalFor(built, isPlatformAdminActor(req.actor)) });
+    if ("error" in built) {
+      return { ...toEnvelope(row, { buildError: refusalFor(built, isPlatformAdminActor(req.actor)) }), isError: true };
+    }
     return toEnvelope({ ...row, publishResult: built.proposalPackage });
   } catch (err) {
     if (err instanceof InvalidStateTransitionError || err instanceof StaleProposalError) {
