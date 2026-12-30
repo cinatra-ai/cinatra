@@ -39,7 +39,7 @@ import {
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
 import { contextSlotProblemsInFlow } from "./context-slots.mjs";
-import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
+import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 
 /**
@@ -341,6 +341,9 @@ export const RULE_DAYS = Object.freeze({
     "flow.visible-input-not-asked",
     "manifest.dependency-kind-retired",
     "manifest.kind-retired",
+  ],
+  "2026-12-30": [
+    "flow.model-step-not-read",
   ],
 });
 
@@ -1755,6 +1758,7 @@ export function programFileInAgentFindings(pkg, shipped) {
 /** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs). */
 export const AGENT_FLOW_RULES = Object.freeze({
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
@@ -1785,6 +1789,7 @@ export function agentFlowFindings(pkg, files, readText) {
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
     return [
       ...visibleInputFindings(document, String(pkg.name)),
+      ...modelStepPlaceFindings(document),
       ...environmentPlaceholderFindings([text, document], String(pkg.name)),
       ...authoredCatchFindings(document),
     ].map((f) => ({
