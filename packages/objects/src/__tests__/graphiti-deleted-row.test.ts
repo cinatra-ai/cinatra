@@ -70,7 +70,9 @@ vi.mock("@/lib/postgres-sync", () => {
     const { jobs } = world;
     if (text.includes("recovered from stuck") || text.includes("row deleted during rebuild")) return done(0);
     if (text.includes("SKIP LOCKED")) {
-      const claimed = jobs.filter((j) => ["pending", "failed"].includes(j.status) && j.attempts < Number(values[0])).sort((a, b) => a.order - b.order).slice(0, Number(values[1]));
+      // Without an order in the statement the database promises none: the newest job comes first then.
+      const oldestFirst = /ORDER BY created_at\s+LIMIT/.test(text) ? 1 : -1;
+      const claimed = jobs.filter((j) => ["pending", "failed"].includes(j.status) && j.attempts < Number(values[0])).sort((a, b) => oldestFirst * (a.order - b.order)).slice(0, Number(values[1]));
       for (const job of claimed) Object.assign(job, { status: "processing", attempts: job.attempts + 1 });
       return { rows: claimed.map((job) => ({ ...job, payload_hash: null })) };
     }
@@ -106,7 +108,6 @@ vi.mock("@/lib/postgres-sync", () => {
       return { rows: [{ ...row, recently_deleted: wait && row.deleted_at !== null ? Number(row.deleted_at) > world.now - Number(wait[1]) : null }] };
     }
     if (!text.startsWith("UPDATE") || text.includes("o.deleted_at IS NULL")) return done(0);
-    if (text.includes("AND deleted_at IS NULL") && row.deleted_at !== null) return done(0);
     const version = / AND version = \$(\d)/.exec(text);
     if (version && values[Number(version[1]) - 1] !== row.version) return done(0);
     if (text.includes("graphiti_projected_version < $2") && Number(row.graphiti_projected_version ?? 0) >= Number(values[1])) return done(0);
@@ -223,7 +224,7 @@ describe("after a delete, the graph holds", () => {
     await work();
     world.jobs.length = 0;
     expect(world.row.projected_group_id).toBeNull();
-    graphWrites();
+    expect(standing()).toEqual([userLane]);
     pass(60);
     personDeletes();
     pass(15);
@@ -254,6 +255,18 @@ describe("after a delete, the graph holds", () => {
     expect(last().status).toBe("pending");
     graphWrites();
     pass(1);
+    await work();
+    removed();
+  });
+
+  it("no entry in the noted lane, when the row was made public and is deleted while it leaves that lane", async () => {
+    await work();
+    graphWrites();
+    change({ visibility: "public" });
+    world.meanwhile = { at: "remove", run: personDeletes };
+    await work();
+    expect(world.row).toMatchObject({ graphiti_sync_status: "pending", projected_group_id: userLane });
+    pass(15);
     await work();
     removed();
   });
@@ -316,6 +329,27 @@ describe("after a delete, the graph holds", () => {
       pass(15);
       await work();
       removed();
+    });
+
+    it("only the entry of the restored row, when the export of an older version ends after the restore", async () => {
+      let after: unknown;
+      handedOver = async () => {
+        handedOver = () => {};
+        graphWrites();
+        personDeletes();
+        pass(15);
+        await work();
+        removed();
+        personRestores();
+        after = { ...world.row };
+      };
+      await work();
+      expect(world.jobs[0]!.status).toBe("done");
+      expect(after).toMatchObject({ version: 3, graphiti_sync_status: "pending", graphiti_episode_uuid: null, graphiti_projected_version: null });
+      expect(world.row).toEqual(after);
+      await work();
+      expect(standing()).toEqual([organizationLane]);
+      expect(world.row).toMatchObject({ graphiti_sync_status: "synced", graphiti_projected_version: 3 });
     });
 
     it("no entry of an export that hands over after the delete is done", async () => {
@@ -485,10 +519,10 @@ describe("the delete job", () => {
     personDeletes();
     const waiting = last();
     world.jobs.push({ ...waiting, id: "job-of-another-row", object_id: "row-2", order: ++world.order });
-    await processProjectionOutbox({ batchSize: 1 });
-    expect(waiting.status).toBe("pending");
-    await processProjectionOutbox({ batchSize: 1 });
-    expect(last().status).toBe("done");
+    expect(await processProjectionOutbox({ batchSize: 1 })).toEqual({ processed: 0, failed: 0, waiting: 1 });
+    expect([waiting.status, last().status]).toEqual(["pending", "pending"]);
+    expect(await processProjectionOutbox({ batchSize: 1 })).toEqual({ processed: 1, failed: 0, waiting: 0 });
+    expect([waiting.status, last().status]).toEqual(["pending", "done"]);
   });
 
   it("fails after the waiting time while the lanes hold more entries than are read", async () => {

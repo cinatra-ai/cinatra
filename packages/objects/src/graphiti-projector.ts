@@ -589,7 +589,7 @@ function markProjected(input: {
                  graphiti_anchor_node_uuid = ${
                    input.laneChanged ? "$5" : "COALESCE($5, graphiti_anchor_node_uuid)"
                  }
-             WHERE id = $3 AND deleted_at IS NULL
+             WHERE id = $3 AND version = $2
                AND (graphiti_projected_version IS NULL OR graphiti_projected_version < $2)`,
         values: [
           input.episodeUuid,
@@ -602,8 +602,8 @@ function markProjected(input: {
       },
     ],
   });
-  // 0 rows affected ⇒ a newer version already won, or the row was deleted meanwhile and
-  // its removal owns the bookkeeping; benign.
+  // 0 rows affected ⇒ the row was changed, deleted or restored since its hand-over (each
+  // raises the version) and the job of that change owns the bookkeeping; benign.
 }
 
 /**
@@ -614,8 +614,9 @@ function markProjected(input: {
  * does not re-delete an already-gone episode (prior lane reads back as "none"),
  * and records that the row is no longer projected. graphiti_projected_version is
  * intentionally left untouched (a later scope change back to a real lane bumps
- * the version and re-projects fresh). */
-function markLaneRetracted(objectId: string): void {
+ * the version and re-projects fresh). Changes nothing when the row was changed since
+ * it was read: the job of that change owns the bookkeeping. */
+function markLaneRetracted(row: CanonicalRow): void {
   const schema = postgresSchema.replaceAll('"', '""');
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
@@ -636,8 +637,8 @@ function markLaneRetracted(objectId: string): void {
                  projected_group_id = NULL,
                  graphiti_projected_at = now(),
                  graphiti_projection_error = NULL
-             WHERE id = $1`,
-        values: [objectId],
+             WHERE id = $1 AND version = $2`,
+        values: [row.id, row.version],
       },
     ],
   });
@@ -669,7 +670,7 @@ async function retractPriorLaneEpisode(row: CanonicalRow, reason: string): Promi
       err,
     );
   }
-  markLaneRetracted(row.id);
+  markLaneRetracted(row);
   console.log(
     `[graphiti-projector] row ${row.id} (${row.type}): retracted prior-lane episode (${priorLane}) — ${reason}`,
   );
