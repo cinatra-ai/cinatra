@@ -127,6 +127,15 @@ describe("a fault of the package is checked, with one error", () => {
     expect(await runExtensionCheck({ files })).toEqual({ state: "checked", findings: formatFindings(own.findings) });
   });
 
+  it("a gzipped text in place of a tarball, without a word of it", async () => {
+    const text = Buffer.from("zqXv9QkJ7wPz4TnB".padEnd(600, " made-up words"));
+    const result = await runExtensionCheck({ bytes: gzipSync(text) });
+    expect(result).toEqual({
+      state: "checked",
+      findings: [{ rule: "archive.invalid-archive", severity: "error", message: "The gzip tar archive is damaged or incomplete.", fix: FIXES["archive.invalid-archive"] }],
+    });
+  });
+
   it("a tarball the reader refuses", async () => {
     const result = await runExtensionCheck({ bytes: gzipSync(Buffer.from("no archive")) });
     expect(result).toEqual({
@@ -143,8 +152,8 @@ describe("a fault of the caller or of the check is could-not-run, never an empty
   const entry = (bytes, path = "made-up.bin") => ({ files: [...connector(), { path, bytes }] });
 
   it.each([
-    ["no input", undefined, /^The check could not be started\. /],
-    ["a function in the input", { files: () => [] }, /^The check could not be started\. /],
+    ["no input", null, "The check could not be started. The input must be an object."],
+    ["a function in the input", { files: () => [] }, "The check could not be started. () => [] could not be cloned."],
     ["neither bytes nor files", {}, failed(both)],
     ["both", { bytes: Buffer.from("made-up"), files: [] }, failed(both)],
     ["another key", { files: connector(), timeoutMs: 1 }, "The check could not be started. Only bytes or files can be given."],
@@ -161,7 +170,7 @@ describe("a fault of the caller or of the check is could-not-run, never an empty
     ["a typed array of wider numbers as content", entry(new Uint16Array(4)), otherForm],
     ["a text as content", entry("made-up"), otherForm],
   ])("%s", async (_label, input, reason) => {
-    expect(await runExtensionCheck(input)).toEqual({ state: "could-not-run", reason: expect.stringMatching(reason) });
+    expect(await runExtensionCheck(input)).toEqual({ state: "could-not-run", reason });
   });
 });
 
