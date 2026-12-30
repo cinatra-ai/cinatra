@@ -4619,6 +4619,14 @@ const OUTSIDE_PICTURE = Symbol("picture");
 /** What such a file or package stands for as a whole (`import * as`), and what React does. */
 const PICTURE_MODULE = Symbol("picture module");
 const REACT_MODULE = Symbol("react");
+/** What `memo`, `forwardRef` and `useMemo` of React stand for: a call of one gives what its first argument gives. */
+const HANDS_ON = Symbol("hands on");
+/** What a value of React stands for. A component that `lazy` makes counts as a picture, like any that draws JSX. */
+const REACT_VALUES = new Map([
+  ...["createElement", "lazy"].map((name) => [name, OUTSIDE_PICTURE]),
+  ...["memo", "forwardRef", "useMemo"].map((name) => [name, HANDS_ON]),
+]);
+const ofReact = (name) => (REACT_VALUES.has(name) ? [REACT_VALUES.get(name)] : []);
 /** The properties of an imported image that are its address. */
 const IMAGE_ADDRESS_KEYS = new Set(["src", "blurDataURL"]);
 
@@ -4668,7 +4676,7 @@ function standsFor(node, modules, path = []) {
   return givenBy(n.expression, modules, path).flatMap((owner) => {
     if (owner === OUTSIDE_PICTURE) return IMAGE_ADDRESS_KEYS.has(key) ? [owner] : [];
     if (owner === PICTURE_MODULE) return [OUTSIDE_PICTURE];
-    if (owner === REACT_MODULE) return key === "createElement" ? [OUTSIDE_PICTURE] : [];
+    if (owner === REACT_MODULE) return ofReact(key);
     if (ts.isSourceFile(owner)) return exportedAs(owner, key, modules, path) ?? [];
     const member = ts.isObjectLiteralExpression(owner) ? owner.properties.find((m) => memberKey(m) === key) : null;
     return member && !path.includes(member) ? standsFor(memberValue(member), modules, [...path, member]) : [];
@@ -4706,7 +4714,9 @@ function returnedBy(body) {
 /** What the export `name` of the module `specifier` stands for; without a name, the module itself. */
 function importedAs(specifier, name, from, modules, path) {
   if (givesPictures(specifier)) return [name === null ? PICTURE_MODULE : OUTSIDE_PICTURE];
-  if (specifier === "react") return name === "createElement" ? [OUTSIDE_PICTURE] : name === null || name === "default" ? [REACT_MODULE] : [];
+  if (specifier === "react") return name === null || name === "default" ? [REACT_MODULE] : ofReact(name);
+  // `dynamic(…)` of Next.js makes a component, like `lazy(…)`.
+  if (specifier === "next/dynamic") return name === "default" ? [OUTSIDE_PICTURE] : [];
   const file = modules(specifier, from.fileName);
   if (!file) return [];
   return name === null ? [file] : (exportedAs(file, name, modules, path) ?? []);
@@ -4756,25 +4766,29 @@ function declaredAs(d, modules, path) {
 }
 
 /** Whether a value written in a row holds a picture: JSX, an image address, a function
- *  that returns one, an object, array or condition with one in it, or a name or a property that stands for
+ *  that returns one, an object, array or condition with one in it, what a list spreads (`...icons`), or a name or a property that stands for
  *  one of these (standsFor). Of `a ? b : c` the branches are read, of `a || b` and `a ?? b` both sides, and of
  *  `a && b` the right one: a picture on the left is only the condition. `seen` holds what the names
- *  read so far stand for, so a circle ends. Of a statement, what it returns is read. */
-function isPicture(node, seen, modules) {
+ *  read so far stand for, so a circle ends. Of a statement, what it returns is read. `unread` holds the functions
+ *  that are not read. */
+function isPicture(node, seen, modules, unread = new Set()) {
   const n = node && unwrap(node);
   if (!n) return false;
-  const holds = (x) => isPicture(x, seen, modules);
+  const holds = (x) => isPicture(x, seen, modules, unread);
+  // `...icons` in a list or in the arguments of a call.
+  if (ts.isSpreadElement(n)) return holds(n.expression);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
   // A call gives what its function returns; `createElement` and what an icon package exports give a picture.
+  if (ts.isCallExpression(n) && standsFor(n.expression, modules).includes(HANDS_ON)) return holds(n.arguments[0]);
   if (ts.isCallExpression(n) || ts.isAwaitExpression(n)) return holds(n.expression);
   if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
     return standsFor(n, modules).some((x) =>
-      typeof x === "symbol" ? x !== REACT_MODULE : x !== n && !seen.has(x) && seen.add(x) && holds(x));
+      typeof x === "symbol" ? x !== REACT_MODULE && x !== HANDS_ON : x !== n && !seen.has(x) && seen.add(x) && holds(x));
   }
   if (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
-    return holds(n.body);
+    return !unread.has(n) && holds(n.body);
   }
   if (ts.isBlock(n) || ts.isStatement(n)) return returnedBy(n).some(holds);
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
@@ -4808,6 +4822,30 @@ function conditionOf(n) {
   return [];
 }
 
+/** Whether the statement of an `if` puts a picture somewhere: the right side of an assignment (`icon = <Mark />`), and the
+ *  arguments of a call that is a statement of its own (`rows.push(<Mark />)`), but not of one of `console`. A
+ *  function written in the statement is not read, wherever it stands in what is put. No for an expression. */
+function putsPicture(body, modules) {
+  if (!ts.isStatement(body)) return false;
+  const out = [];
+  const written = new Set();
+  const visit = (x) => {
+    if (ts.isFunctionLike(x)) return void written.add(x);
+    if (ts.isBinaryExpression(x) && PUTS.has(x.operatorToken.kind)) out.push(x.right);
+    if (ts.isExpressionStatement(x)) {
+      let call = unwrap(x.expression);
+      while (ts.isAwaitExpression(call) || ts.isVoidExpression(call)) call = unwrap(call.expression);
+      const logs = ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && call.expression.expression.getText() === "console";
+      if (ts.isCallExpression(call) && !logs) out.push(...call.arguments);
+    }
+    ts.forEachChild(x, visit);
+  };
+  visit(body);
+  return out.some((value) => isPicture(value, new Set(), modules, written));
+}
+
+const PUTS = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken]);
+
 /** Whether what an expression gives is only asked, and not used: it is the condition of an `if`, a choice, `&&` or
  *  a loop, or stands under `!`, `typeof`, an equality or `Boolean(…)`. An expression that hands it on (a branch of
  *  a choice, a side of `||` or `??`, the right side of `&&`, `await`, parentheses, a type) is asked in its place. A
@@ -4838,7 +4876,8 @@ function comparedTexts(condition) {
  *  (`{ linkedin: <Mark /> }`), as the first member of a pair (`["linkedin", <Mark />]`, the row of a
  *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`). Read like a
  *  row: the properties of one JSX element, and a condition that asks for a name with a capital letter in it
- *  and gives a picture. The vendor short-name rules read the names without one there.
+ *  and gives a picture, or puts one somewhere (putsPicture). The vendor short-name rules read the names without
+ *  one there.
  *  `modules` reads the other files that a picture comes from (productModuleReader). */
 export function scanExtensionPictureTables({ file, text, names, modules = () => null }) {
   const sf = parseLiteralRuleFile(file, text);
@@ -4869,7 +4908,7 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
     }
     const [condition, then] = conditionOf(n);
     for (const name of new Set(condition ? comparedTexts(condition) : [])) {
-      if (names.has(name) && name !== name.toLowerCase() && holdsPicture(then) && !(ts.isExpression(n) && isOnlyAsked(n))) report(n, name, "condition");
+      if (names.has(name) && name !== name.toLowerCase() && (holdsPicture(then) || putsPicture(then, modules)) && !(ts.isExpression(n) && isOnlyAsked(n))) report(n, name, "condition");
     }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {

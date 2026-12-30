@@ -93,10 +93,38 @@ function isTypeOnly(node) {
   return !!named && (ts.isNamedImports(named) || ts.isNamedExports(named)) && named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly);
 }
 
+/** The names under which a file has `createElement` of React, and React itself, by its imports. */
+function reactNames(sf) {
+  const made = new Set();
+  const react = new Set();
+  for (const n of sf.statements) {
+    if (!ts.isImportDeclaration(n) || n.moduleSpecifier.text !== "react" || !n.importClause) continue;
+    const { name, namedBindings } = n.importClause;
+    if (name) react.add(name.text);
+    if (namedBindings && ts.isNamespaceImport(namedBindings)) react.add(namedBindings.name.text);
+    if (!namedBindings || !ts.isNamedImports(namedBindings)) continue;
+    for (const e of namedBindings.elements) {
+      const from = (e.propertyName ?? e.name).text;
+      if (from === "createElement") made.add(e.name.text);
+      if (from === "default") react.add(e.name.text);
+    }
+  }
+  return { made, react };
+}
+
 /** The refused places of one lifecycle file: one string per place. */
 export function placesIn(source, file) {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, /\.jsx?$/.test(file) ? ts.ScriptKind.JSX : file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out = [];
+  const { made, react } = reactNames(sf);
+  /** An element by its name: `Table`, and the member form `Ui.Table`. */
+  const drawn = (element) => {
+    const tag = ts.isPropertyAccessExpression(element) ? element.name : element;
+    if ((ts.isIdentifier(tag) || ts.isStringLiteralLike(tag)) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
+  };
+  /** Whether a call makes an element: `createElement(…)` or `React.createElement(…)`, not the one of `document`. */
+  const makesElement = ({ expression: e }) =>
+    ts.isIdentifier(e) ? made.has(e.text) : ts.isPropertyAccessExpression(e) && e.name.text === "createElement" && ts.isIdentifier(e.expression) && react.has(e.expression.text);
   const imported = (specifier) => {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
     const module = moduleOf(specifier.text, file);
@@ -105,11 +133,8 @@ export function placesIn(source, file) {
     if (RESULT_DRAWING_RE.test(module) && !file.startsWith("packages/agents/src/result-renderers/")) out.push("import of a run result drawing");
   };
   const walk = (n) => {
-    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
-      // `<Table>` and the member form `<Ui.Table>`.
-      const tag = ts.isPropertyAccessExpression(n.tagName) ? n.tagName.name : n.tagName;
-      if (ts.isIdentifier(tag) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
-    }
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) drawn(n.tagName);
+    if (ts.isCallExpression(n) && makesElement(n) && n.arguments.length > 0) drawn(ts.skipOuterExpressions(n.arguments[0]));
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && !isTypeOnly(n)) imported(n.moduleSpecifier);
     if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
       imported(n.arguments[0]);
@@ -158,8 +183,33 @@ function listRows(doc) {
   return count;
 }
 
-/** The node kinds that run their flow once for each part of a list. */
-const MAP_KINDS = new Set(["MapNode", "ParallelMapNode"]);
+/**
+ * The one key under which each kind of node holds its flow, or its list of flows; the runtime drops a
+ * flow under any other key. `again`: the node can run it more than once, for each part of a list or
+ * after a failure. `trials`: the key with the number of runs, when the node has one. Source: the fields of type `Flow` in the runtime's own component definitions
+ * (pyagentspec and wayflowcore 26.1.2, the versions that docker/wayflow/Dockerfile pins), of the kinds
+ * that its loader takes in a flow.
+ */
+const FLOW_PLACES = new Map([
+  ["FlowNode", { key: "subflow" }],
+  ["MapNode", { key: "subflow", again: true }],
+  ["ParallelMapNode", { key: "subflow", again: true }],
+  ["ParallelFlowNode", { key: "subflows", list: true }],
+  ["ExtendedMapNode", { key: "flow", again: true }],
+  ["ExtendedParallelMapNode", { key: "flow", again: true }],
+  ["ExtendedParallelFlowNode", { key: "flows", list: true }],
+  ["PluginCatchExceptionNode", { key: "flow" }],
+  ["PluginRetryNode", { key: "flow", again: true, trials: "max_num_trials" }],
+]);
+const FLOW_KINDS = new Set(["Flow", "ExtendedFlow"]);
+/** The places in which a node, an agent or a group of agents holds agents that a run calls. */
+const AGENT_PLACES = new Map([
+  ["AgentNode", ["agent"]],
+  ["ExtendedAgentNode", ["agent"]],
+  ["ExtendedAgent", ["agents"]],
+  ["ManagerWorkers", ["group_manager", "workers"]],
+  ["Swarm", ["first_agent", "relationships"]],
+]);
 /** What a step does with an item: "review", "publish", both or nothing. */
 function kindsOf(node) {
   const own = node.metadata?.cinatra;
@@ -188,8 +238,9 @@ function printed(name, component, index) {
 /**
  * `returns`: the review and publish steps of a parsed flow that one run can reach
  * more than once. The step, or a node whose flow holds it, stands on a loop of
- * control edges, or a map node runs its flow. Each step is named by the names of the
- * nodes that lead to it.
+ * control edges, or its flow is run more than once: by a node that repeats it, or by an
+ * agent, which calls its flows as often as it wants. Each step is named by the names of
+ * the nodes that lead to it.
  *
  * `pairs`: two steps of one kind (`first`, `second`) that one run can pass both. The
  * second, or the node whose flow holds it, can be reached from the first; or one node
@@ -238,6 +289,22 @@ export function readSteps(doc) {
   /** What makes two places of one flow one step: the `id` of the component. Without one, the component itself. */
   const stepOf = ({ component }) => (typeof component.id === "string" ? component.id : component);
   /**
+   * The flows of the agents that a component holds, with the place of each as it is printed.
+   * An agent that stands in several places is read at the first one.
+   */
+  const flowsOfAgents = ({ component, names }, path, seen) =>
+    (AGENT_PLACES.get(component.component_type) ?? []).flatMap((key) => {
+      const value = component[key];
+      const held = Array.isArray(value) ? value.flat().map((v, i) => [v, `${path}[${key}][${i}]`]) : [[value, `${path}[${key}]`]];
+      return held.flatMap(([v, at]) => {
+        const agent = componentAt(v, names);
+        if (!agent || seen.has(stepOf(agent))) return [];
+        seen.add(stepOf(agent));
+        const own = agent.component.component_type === "ExtendedAgent" && Array.isArray(agent.component.flows) ? agent.component.flows : [];
+        return [...own.map((flow, i) => [flow, `${at}[flows][${i}]`, agent.names, true]), ...flowsOfAgents(agent, at, seen)];
+      });
+    });
+  /**
    * Reads one flow; answers its review and publish steps, those of the flows it holds
    * included. `flows`: this flow and those that hold it. `names`: the lists of names here.
    */
@@ -280,12 +347,15 @@ export function readSteps(doc) {
       const repeated = again || later.has(id);
       const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${name}` }));
       if (repeated && steps.length) returns.add(steps[0].step);
-      const places = [[node.subflow, name], [node.flow, node.subflow === undefined ? name : `${name}[flow]`], ...listOf(node.subflows).map((f, i) => [f, `${name}[${i}]`])];
-      for (const [place, held] of places) {
-        const inner = componentAt(place, found.names);
+      const { key, list, again: canRepeat = false, trials } = FLOW_PLACES.get(node.component_type) ?? {};
+      const runsAgain = canRepeat && !(trials && node[trials] <= 1);
+      const own = list ? listOf(node[key]).map((f, i) => [f, `${name}[${i}]`]) : key ? [[node[key], name]] : [];
+      const places = [...own.map((place) => [...place, found.names, runsAgain]), ...flowsOfAgents(found, name, new Set())];
+      for (const [place, held, around, calledAgain] of places) {
+        const inner = componentAt(place, around);
         // A flow that holds itself ends here; the runtime refuses it.
-        if (inner?.component.component_type !== "Flow" || flows.includes(inner.component)) continue;
-        const inside = visit(inner.component, `${prefix}${held}/`, repeated || MAP_KINDS.has(node.component_type), [inner.component, ...flows], inner.names);
+        if (!FLOW_KINDS.has(inner?.component.component_type) || flows.includes(inner.component)) continue;
+        const inside = visit(inner.component, `${prefix}${held}/`, repeated || calledAgain, [inner.component, ...flows], inner.names);
         pair(steps, inside);
         steps.push(...inside);
       }

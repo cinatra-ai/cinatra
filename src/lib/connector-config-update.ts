@@ -31,10 +31,14 @@ export function updateConnectorConfigInDatabase(
   const key = `connector_config:${connectorId}`;
   try {
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
-      // Each attempt starts with a row, so a missing row costs none.
-      writeMetadataValueIfAbsentInternal(key, {});
       const raw = readRawMetadataStringInternal(key);
-      if (raw !== null && compareAndSwapMetadataValueInternal(key, JSON.stringify(change(parseSettings(raw))), raw)) return;
+      // The change runs before anything is written, so one that fails leaves the row as it was, also a missing one.
+      const next = change(parseSettings(raw ?? "{}"));
+      const saved =
+        raw === null
+          ? writeMetadataValueIfAbsentInternal(key, next)
+          : compareAndSwapMetadataValueInternal(key, JSON.stringify(next), raw);
+      if (saved) return;
     }
   } finally {
     // The next read takes the stored row, whether the save went through or not.
