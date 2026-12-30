@@ -901,8 +901,9 @@ export async function setRunTriggerForActor(
         if (args.triggerType === "immediate") {
           // A start is the person's own when they make it in the app or in a chat. Any other keeps a
           // time on the row, and the run is then read as one that its schedule started (cinatra#7169).
-          const kept = existing?.triggerType === "immediate" ? existing.scheduledAt : null;
-          next.scheduledAt = kept ?? (startsAsOwnPerson(actor, run.runBy) ? null : (existing?.scheduledAt ?? new Date()));
+          // The first start decides: a released immediate row keeps what it has.
+          if (existing?.triggerType === "immediate" && existing.releasedAt) next.scheduledAt = existing.scheduledAt;
+          else next.scheduledAt = startsAsOwnPerson(actor, run.runBy) ? null : (existing?.scheduledAt ?? new Date());
           return startNow(next, existing, runNow, actor, authority);
         }
         const installed = await installSchedule(next, existing, runNow, authority);
@@ -1379,6 +1380,10 @@ export async function deleteRunTriggerForActor(
       }
       // A one-off its time let go keeps its row while the run goes on: the row is what says
       // that nobody was there to start it (cinatra#7169). A run still armed is stopped first.
+      // An immediate row with a time on it says the same.
+      if (trigger.triggerType === "immediate" && trigger.releasedAt && trigger.scheduledAt) {
+        return { refusal: SAVE_SCHEDULE_REFUSALS.startedCannotRemove };
+      }
       if (trigger.triggerType === "scheduled" && trigger.releasedAt) {
         try {
           await transitionRunStatus(args.runId, "armed", "stopped", undefined, authority);

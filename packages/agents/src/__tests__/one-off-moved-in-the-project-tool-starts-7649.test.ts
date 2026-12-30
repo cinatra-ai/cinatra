@@ -232,4 +232,18 @@ describe("a run on a schedule that is started at once", () => {
     expect(result).toMatchObject({ ok: true });
     expect([state.trigger?.triggerType, state.trigger?.scheduledAt ?? null]).toEqual(["immediate", own ? null : new Date(OLD_TIME)]);
   });
+
+  const person = { userId: "user-1", source: "ui" };
+  const other = { userId: "admin-2", role: "admin", source: "ui" };
+  it.each([
+    ["queued", "somebody else, then the person", other, person, new Date(OLD_TIME)],
+    ["queued", "the person, then somebody else", person, other, null],
+    ["pending_input", "somebody else, then the person", other, person, new Date(OLD_TIME)],
+    ["pending_input", "the person, then somebody else", person, other, null],
+  ])("keeps what the first start said, the run %s: %s -7169", async (status, _name, first, second, time) => {
+    expect(await setRunTriggerForActor(first, { runId: RUN, triggerType: "immediate" })).toMatchObject({ ok: true });
+    state.run.status = status;
+    expect(await setRunTriggerForActor(second, { runId: RUN, triggerType: "immediate" })).toMatchObject({ ok: true });
+    expect(state.trigger?.scheduledAt ?? null).toEqual(time);
+  });
 });

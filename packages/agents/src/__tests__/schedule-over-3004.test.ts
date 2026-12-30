@@ -293,6 +293,7 @@ describe("deleteRunTriggerForActor on a schedule that is over", () => {
     triggerStore.readRunTriggerByRunId.mockResolvedValue({
       ...FIRED_ONE_OFF,
       triggerType: "immediate",
+      scheduledAt: null,
     });
 
     const result = await deleteRunTriggerForActor(owner, { runId: RUN_ID });
@@ -608,7 +609,7 @@ describe("deleteRunTriggerForActor decides on the run status the CLAIM hands it"
   });
 
   it("still removes the row of an immediate start whose run is going", async () => {
-    triggerStore.readRunTriggerByRunId.mockResolvedValue({ ...FIRED_ONE_OFF, triggerType: "immediate" });
+    triggerStore.readRunTriggerByRunId.mockResolvedValue({ ...FIRED_ONE_OFF, triggerType: "immediate", scheduledAt: null });
     store.readAgentRunById.mockReset();
     store.readAgentRunById.mockResolvedValue({ ...RUN, status: "running" });
 
@@ -616,6 +617,17 @@ describe("deleteRunTriggerForActor decides on the run status the CLAIM hands it"
 
     expect(result.ok).toBe(true);
     expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(RUN_ID);
+  });
+
+  it("keeps the row of an immediate start that has a time on it while the run is going", async () => {
+    triggerStore.readRunTriggerByRunId.mockResolvedValue({ ...FIRED_ONE_OFF, triggerType: "immediate", scheduledAt: new Date() });
+    store.readAgentRunById.mockReset();
+    store.readAgentRunById.mockResolvedValue({ ...RUN, status: "running" });
+
+    const result = await deleteRunTriggerForActor(owner, { runId: RUN_ID });
+
+    expect(result.ok).toBe(false);
+    expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
   });
 
   it("still removes a one-off whose run is still going when the claim is granted", async () => {
