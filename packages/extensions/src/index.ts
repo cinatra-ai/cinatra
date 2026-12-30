@@ -320,13 +320,9 @@ async function syncCanonicalRowTransition(
 //
 // TOCTOU (honest scope): archive/restore hold the per-package install lifecycle
 // lock (cinatra#1837 R4a) — the SAME lock every org install/update/archive takes,
-// re-entrant via AsyncLocalStorage — so WITHIN a process no org row can be created
-// between this enumeration and the platform commit; the read is consistent with
-// the transition it gates. That lock is PROCESS-LOCAL (a `Map` + ALS, not a DB
-// advisory lock), so cross-process serialization of a platform archive against a
-// concurrent org install on ANOTHER worker is bounded by the shipped R4a lock's
-// scope, NOT strengthened here (build-on, do-not-disturb). A distributed fence is
-// a separate follow-up if cross-worker platform-archive races become a concern;
+// re-entrant via AsyncLocalStorage — so no org row can be created between this
+// enumeration and the platform commit; the read is consistent with the transition
+// it gates. The lock covers every server on the database (an advisory lock);
 // the refusal stays fail-closed for the overwhelmingly-common single-writer admin
 // action, matching the guarantee the shipped org-scoped R3/R4 path already relies
 // on.
@@ -375,10 +371,9 @@ export function enumerateOrgScopedInstallsBlockingPlatformArchive(
 /**
  * Enumerate the org-scoped installs of the package (the REAL canonical store) and
  * REFUSE the platform-scope `operation` while any remain — the fail-closed owner
- * ruling. Runs inside the archive/restore install lock, so WITHIN THE PROCESS the
- * enumeration is consistent with the platform commit; the lock is process-local
- * (see the header note — cross-worker serialization is the shipped R4a boundary,
- * not strengthened here). Org names are enriched best-effort via the host
+ * ruling. Runs inside the archive/restore install lock, so the enumeration is
+ * consistent with the platform commit (see the header note). Org names are enriched
+ * best-effort via the host
  * resolver; an unresolved name falls back to id-only.
  */
 async function assertNoOrgScopedInstallsBlockPlatformArtifactLifecycle(
@@ -1228,6 +1223,35 @@ async function rollbackNonFinalizedCanonicalRow(
   }
 }
 
+/** What the files just installed on a row declare about the assistant they are. */
+type InstalledAssistant = NonNullable<import("./activate-hook").ExtensionActivateResult["assistant"]> & {
+  rowId: string;
+};
+
+async function recordInstalledAssistant(
+  packageName: string,
+  op: "install" | "update",
+  { rowId, ...installed }: InstalledAssistant,
+  actor: Actor,
+): Promise<void> {
+  try {
+    const { recordExtensionAssistantDeclaration } = await import("./lifecycle-primitive");
+    await recordExtensionAssistantDeclaration(rowId, installed, {
+      actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
+      reason: `last step of the ${op}`,
+    });
+  } catch (err) {
+    // It does not say what is left: the write is also refused when the record was archived,
+    // replaced or removed meanwhile, and a batch takes back what it added after this error.
+    throw new Error(
+      `The last step of the ${op} of ${packageName} failed: what the package declares about its assistant ` +
+        `could not be recorded on install record '${rowId}' (${err instanceof Error ? err.message : String(err)}). ` +
+        `If the package is still installed, update or reinstall it to record the declaration.`,
+      { cause: err },
+    );
+  }
+}
+
 /** Undo a supplied install's take-over of an archived row: archived again, with
  *  the source, version and dependencies it held. */
 async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
@@ -1653,7 +1677,7 @@ class ExtensionRegistryImpl {
     // Dynamic import: @cinatra-ai/agents → @cinatra-ai/extensions is a static cycle.
     const { withInstallLock } = await import("@cinatra-ai/agents");
     return withInstallLock(ref.packageName, async () => {
-      await this.runHostInstallLocked(typeId, ref, actor, op, options);
+      const declared = await this.runHostInstallLocked(typeId, ref, actor, op, options);
       // cinatra#2698 (S4, change 2) — SUPERSESSION ON INSTALL. A "Workspace:
       // All" / "Workspace: Admins only" install has now FINALIZED, so the
       // package's organization rows are redundant: archive them IN PLACE. It
@@ -1666,16 +1690,19 @@ class ExtensionRegistryImpl {
       //
       // `install` only: an UPDATE rewrites an existing row's version, it does
       // not widen anything's reach, so it has nothing to supersede.
-      if (op !== "install") return;
       const anchor = resolveInstallRowAnchor(actor.orgId ?? null, options?.rowOwnership);
-      if (!isWorkspaceRowAnchor(anchor)) return;
-      const { supersedeOrganizationRowsForWorkspaceInstall } = await import(
-        "./lifecycle-primitive"
-      );
-      await supersedeOrganizationRowsForWorkspaceInstall(ref.packageName, {
-        source: actor.source ?? "dispatcher",
-        userId: actor.userId,
-      });
+      if (op === "install" && isWorkspaceRowAnchor(anchor)) {
+        const { supersedeOrganizationRowsForWorkspaceInstall } = await import(
+          "./lifecycle-primitive"
+        );
+        await supersedeOrganizationRowsForWorkspaceInstall(ref.packageName, {
+          source: actor.source ?? "dispatcher",
+          userId: actor.userId,
+        });
+      }
+      // THE LAST STEP (cinatra#1927): what the installed files declare about the
+      // assistant. Nothing in the dispatcher can fail after it, so none of its undo code knows it.
+      if (declared) await recordInstalledAssistant(ref.packageName, op, declared, actor);
     });
   }
 
@@ -1691,7 +1718,7 @@ class ExtensionRegistryImpl {
       rowSelector?: LifecycleRowSelector | null;
       replaceInstalledRowId?: string;
     },
-  ): Promise<void> {
+  ): Promise<InstalledAssistant | undefined> {
     const handler = this.resolve(typeId);
 
     // 0. REQUIRED-PIN GATE (the host → extension half of the compatibility
@@ -1857,6 +1884,7 @@ class ExtensionRegistryImpl {
     //    — its handler is the requires-rebuild refusal gate, which must refuse
     //    BEFORE anything materializes.
     let pipelineFinalizedBeforeHandler = false;
+    let declared: InstalledAssistant | undefined;
     let capturedPriorVersion: string | null = null;
     if (ensure.needsPipeline && KINDS_WITH_STORE_PIPELINE_BEFORE_HANDLER.has(typeId)) {
       // Capture the HEALTHY prior install's version BEFORE the pipeline rewrites
@@ -1938,6 +1966,7 @@ class ExtensionRegistryImpl {
           );
         }
         pipelineFinalizedBeforeHandler = true;
+        if (result.assistant && ensure.rowId) declared = { ...result.assistant, rowId: ensure.rowId };
       }
     }
 
@@ -2039,7 +2068,7 @@ class ExtensionRegistryImpl {
     //    pipeline via the host activate hook and gate success on its `finalized`.
     //    Workflow/agent/skill/artifact do NOT use this path (workflow's saga
     //    already finalized in step 2; the others ship no runtime module).
-    if (!ensure.needsPipeline || !KINDS_USING_ACTIVATE_HOOK.has(typeId)) return;
+    if (!ensure.needsPipeline || !KINDS_USING_ACTIVATE_HOOK.has(typeId)) return declared;
 
     const { fireExtensionActivate } = await import("./activate-hook");
     // Pass `ref.version` as the REQUESTED install/target version. On an UPDATE the
