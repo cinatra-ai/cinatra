@@ -62,7 +62,7 @@ export async function placeOfChatFile(input: {
   }
   if (chat.ownerUserId) {
     // Only an administrator sees the personal chat of somebody else.
-    if (chat.ownerUserId !== userId && chat.orgId !== orgId) throw refused();
+    if (chat.ownerUserId !== userId && chat.orgId && chat.orgId !== orgId) throw refused();
     return { ...place("user", chat.ownerUserId), ...contextOf(threadId, chat.messages) };
   }
   if (chat.teamId) {

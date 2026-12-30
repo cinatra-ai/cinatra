@@ -98,7 +98,7 @@ const rows = `
     ('foreign team, in her project', NULL, NULL, 'in-third', 'granted'),
     ('bob', 'bob', 'org', NULL, NULL), ('bob, in her project', 'bob', 'org', NULL, 'granted'),
     ('personal, without an organization', 'ada', NULL, NULL, NULL), ('hers, of a team she is not in', 'ada', 'org', 'other', NULL),
-    ('bob, of her team', 'bob', 'org', 'team', NULL),
+    ('bob, of her team', 'bob', 'org', 'team', NULL), ('bob, without an organization', 'bob', NULL, NULL, NULL),
     ('bob, in a closed project', 'bob', 'org', NULL, 'closed'), ('bob, second organization', 'bob', 'second', NULL, NULL);
   INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, project_id)
     SELECT 'project ' || id, 'ada', 'org', id FROM cinatra.projects;
@@ -240,6 +240,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     "not stored",
     "bob",
     "bob, of her team",
+    "bob, without an organization",
     "bob, in her project",
     "bob, in a closed project",
     "team of a foreign organization",
@@ -369,6 +370,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
   it.each([
     "bob",
     "bob, of her team",
+    "bob, without an organization",
     "bob, in her project",
     "team she is not in",
     "team of her second organization",
@@ -401,6 +403,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     "without a place",
     "bob",
     "bob, of her team",
+    "bob, without an organization",
     "bob, in her project",
     "personal, second organization",
     "personal, without an organization",
@@ -523,6 +526,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
       ["bob, in a closed project", inProject("closed")],
       ["bob, in her project", inProject("granted")],
       ["bob", ofPerson("bob")],
+      ["bob, without an organization", ofPerson("bob")],
       ["project closed", inProject("closed")],
       ["team she is not in", inTeam("other")],
     ])("%s: the file belongs to the place of the chat, not to the administrator", async (threadId, place) => {
@@ -532,10 +536,23 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     it.each([
       ["bob", undefined],
       ["bob, of her team", undefined],
+      ["bob, without an organization", undefined],
       ["team", saidIn("team")],
     ])("%s: the personal chat of somebody else gives no messages, the chat of a team does", async (threadId, context) => {
       expect((await upload(threadId)).status).toBe(201);
       expect(await chatOfFile()).toEqual(context);
+    });
+
+    it("adds a file in the chat of a team they are not in, where an emoji stands at the length limit", async () => {
+      const said = "x".repeat(LAST_CHAT_MESSAGES.chars - 1);
+      await db.query(
+        `UPDATE cinatra.assistant_turns SET content = jsonb_set(content, '{content}', to_jsonb($1::text)) WHERE thread_id = $2`,
+        [said + "\u{1F600}", "team she is not in"],
+      );
+      const before = filesInStore();
+      expect(await upload("team she is not in")).toMatchObject({ status: 201, files: [inTeam("other")] });
+      expect(await chatOfFile()).toEqual({ threadId: "team she is not in", messages: [{ role: "user", content: said }] });
+      expect(filesInStore()).toHaveLength(before.length + 1);
     });
 
     it("who is not in the organization of the team gives the file the messages of its chat too", async () => {
