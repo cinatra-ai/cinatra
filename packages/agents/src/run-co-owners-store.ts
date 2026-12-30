@@ -16,10 +16,10 @@ import "server-only";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
-import { AgentAuthPolicySchema, templateAdmitsRunCoOwners } from "./auth-policy-types";
+import { isHumanUserType, parseStoredAccessPolicy, templateAdmitsRunCoOwners } from "./auth-policy-types";
 import { db } from "./db";
 import { holdsMembershipRoleSql } from "./membership-role-sql";
-import { agentRuns, runCoOwners } from "./schema";
+import { agentRuns, agentTemplates, runCoOwners } from "./schema";
 
 export type RunCoOwnerRecord = {
   runId: string;
@@ -96,9 +96,11 @@ export async function clearRunRunBy(runId: string): Promise<void> {
  * Carry grants held in both lists by current members of the run's organization. Each list
  * keeps its own grantor.
  *
- * THE RULE is the one of the run's page (templateAdmitsRunCoOwners), asked of the policy row of
- * the new run's agent. FOR SHARE holds that row until the copy commits, so a change of it
- * waits. With no row there is nothing to hold, and nobody is carried.
+ * WHAT THE RUN'S PAGE ASKS before it adds a co-owner is asked here: the person is human
+ * (isHumanUserType) and the policy row of the new run's agent, read as the page reads it,
+ * admits co-owners (templateAdmitsRunCoOwners). The agent itself must still exist: a policy row
+ * can outlive it. Both rows are held until the copy commits, the agent first, as its writer
+ * takes them. With no row there is nothing to hold, and nobody is carried.
  *
  * ONE STATEMENT reads the lists as they stood when it began and writes both copies. It holds
  * the membership rows until it commits and passes over one whose removal is under way, as the
@@ -118,15 +120,23 @@ export async function carryCoOwnersToScheduledRun({
     const namespace = sql.identifier(getTableConfig(runCoOwners).schema ?? "cinatra");
     const shared = sql`${namespace}.extension_co_owners`;
     await db.transaction(async (tx) => {
-      const found = await tx.execute<{ policy: unknown }>(sql`
-        SELECT parent.policy FROM ${agentRuns} new_run
-        JOIN ${namespace}.extension_access_policy parent
-          ON parent.resource_kind = 'agent_template' AND parent.resource_id = new_run.template_id
+      const agent = await tx.execute<{ id: string }>(sql`
+        SELECT agent.id FROM ${agentRuns} new_run
+        JOIN ${agentTemplates} agent ON agent.id = new_run.template_id
         WHERE new_run.id = ${runId}
-        FOR SHARE OF parent`);
-      // The product's parser: a row it refuses counts as none.
-      const parent = AgentAuthPolicySchema.safeParse(found.rows[0]?.policy);
-      if (!templateAdmitsRunCoOwners(parent.success ? parent.data : null)) return;
+        FOR KEY SHARE OF agent`);
+      if (!agent.rows[0]) return;
+      const parent = await tx.execute<{ policy: unknown }>(sql`
+        SELECT policy FROM ${namespace}.extension_access_policy
+        WHERE resource_kind = 'agent_template' AND resource_id = ${agent.rows[0].id}
+        FOR SHARE`);
+      if (!templateAdmitsRunCoOwners(parseStoredAccessPolicy(parent.rows[0]?.policy))) return;
+      const listed = await tx.execute<{ id: string; user_type: string | null }>(sql`
+        SELECT person.id, person."userType" AS user_type FROM ${runCoOwners} own
+        JOIN public."user" person ON person.id = own.user_id
+        WHERE own.run_id = ${scheduleRunId}`);
+      const humans = listed.rows.filter((row) => isHumanUserType(row.user_type)).map((row) => row.id);
+      if (humans.length === 0) return;
       await tx.execute(sql`
         WITH carried AS MATERIALIZED (
           SELECT own.user_id, own.granted_by AS own_by, shared.granted_by AS shared_by
@@ -137,7 +147,7 @@ export async function carryCoOwnersToScheduledRun({
           JOIN public."member" org_member
             ON org_member."organizationId" = ${orgId} AND org_member."userId" = own.user_id
             AND ${sql.raw(holdsMembershipRoleSql("org_member.role"))}
-          WHERE own.run_id = ${scheduleRunId}
+          WHERE own.run_id = ${scheduleRunId} AND own.user_id IN ${humans}
           FOR KEY SHARE OF org_member SKIP LOCKED
         ), own_copy AS (
           INSERT INTO ${runCoOwners} (run_id, user_id, granted_by)

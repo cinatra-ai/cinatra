@@ -66,7 +66,7 @@ it("carries the co-owners before the gate of the new run opens and before it sta
   expect(tick.carry).toHaveBeenCalledExactlyOnceWith({
     scheduleRunId: "schedule", runId: "copy", orgId: "org",
   });
-  // The rule is asked in the statement that copies, not here.
+  // The rule is asked in the transaction that copies, not here.
   expect(tick.template).not.toHaveBeenCalled();
   expect(tick.launch).toHaveBeenCalledBefore(tick.carry);
   expect(carriedAt).toEqual({ gateOpens: true, runStarts: true });
