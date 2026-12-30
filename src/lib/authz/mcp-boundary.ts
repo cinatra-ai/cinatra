@@ -35,6 +35,13 @@ import { logAuditEvent } from "./audit";
 import { can } from "./enforce";
 import type { ActorContext } from "./actor-context";
 import type { OboCeilingChain, OboCeilingTier } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { PENDING_CONFIRMATION_MESSAGE_PREFIX } from "@/lib/connector-instance-mcp-transport";
+import {
+  parkPendingToolCall,
+  takeBoundOutwardRelease,
+  markOutwardHoldReleaseRefused,
+  pendingToolCallOwner,
+} from "@/lib/connector-instance-pending-call-store";
 
 // ---------------------------------------------------------------------------
 // Agent OBO "cannot-express" surface classifier (epic #1049 / W4 #1053).
@@ -186,8 +193,23 @@ export function needsRecordedDecision(
 }
 
 export type McpBoundaryDecision =
-  | { allowed: true; reason?: never; shouldBlock?: never }
-  | { allowed: false; reason: string; shouldBlock: boolean };
+  | {
+      allowed: true;
+      reason?: never;
+      shouldBlock?: never;
+      /** cinatra#6324: set when this is the one confirmed call of a parked record. */
+      releasedPendingCallId?: string;
+    }
+  | {
+      allowed: false;
+      reason: string;
+      shouldBlock: boolean;
+      /** cinatra#6324: the text the caller answers a HELD call with (the tool
+       * did not run; a confirmation card is shown). Absent on every refusal. */
+      message?: string;
+      /** As above: a refusal that does not block leaves the confirmed call to run. */
+      releasedPendingCallId?: string;
+    };
 
 export type McpBoundaryRequest = {
   primitiveName: string;
@@ -206,6 +228,9 @@ export type McpBoundaryRequest = {
      */
     orgRole?: "org_owner" | "org_admin" | "member" | null;
     delegatedRestricted?: boolean;
+    /** The verified delegated actor the transport wrote (cinatra#6324 reads only
+     * its `delegation` discriminant, to know a chat request). */
+    delegatedActor?: { delegation?: string | null; assistant?: string } | null;
     /**
      * Agent run id from the signed delegated-actor token (when the
      * caller is an agent-run-OBO delegation) or the X-Cinatra-Run-Id
@@ -257,8 +282,29 @@ export type McpBoundaryRequest = {
    * classified one keeps its own row.
    */
   declaredPassthroughStep?: boolean;
-  /** cinatra#3745: the call's prepared arguments, read only for the subject fields. */
+  /** cinatra#3745: the call's prepared arguments, read only for the subject fields.
+   * cinatra#6324: also the arguments a held chat call is parked with. */
   toolArguments?: unknown;
+  /**
+   * cinatra#6324: the tool's planned outward declaration and its planned owner
+   * (the dispatch target, with the tool's own name), so a held chat call parks
+   * with exactly what the resume checks again. Read only by the chat hold.
+   */
+  outwardDeclaration?: unknown;
+  heldCallOwner?: Readonly<{
+    kind: string;
+    packageName: string;
+    version: string;
+    name?: string;
+    loadedIdentity?: unknown;
+    registration?: unknown;
+  }> | null;
+  /**
+   * cinatra#6324: the activation generation of the host primitive map the
+   * declaration, owner and handler of this call were read from. A confirmed
+   * call runs only on the registration its release is bound to.
+   */
+  registrationGeneration?: number;
   /**
    * cinatra#5365: where the call goes, as its planned entry resolved it (the
    * dispatch target: kind, owner package, exact version), or null when the
@@ -322,52 +368,219 @@ function synthActor(ctx: McpBoundaryRequest["ctx"], extraRoles?: string[]): Acto
  * refused.
  */
 export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
-  // cinatra#6459: a package job queued from an agent run runs later, on no run
-  // frame; its outward call is decided on the decision the job carries.
-  const jobRun = req.ctx?.runId ? undefined : packageJobAgentRun();
-  if (jobRun !== undefined) return decideJobCarriedDecision(req, jobRun);
-  if (req.outwardOwner === undefined || NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName) ||
-      !needsRecordedDecision(req.ctx, req.declaresOutward === true)) {
-    return decideMcpBoundary(req, false);
-  }
-  const perimeter = req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch";
-  let refusalCodeOf: (err: unknown) => string | null = () => null;
-  const refused = async (err: unknown): Promise<McpBoundaryDecision> => {
-    let code: string | null = null;
-    try { code = refusalCodeOf(err); } catch { code = null; }
-    const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code ?? "action_admission_unavailable"}`;
-    await audit(req, "agent_run", "denied", { mode: "enforced", boundary: perimeter, reason });
-    return { allowed: false, reason, shouldBlock: true };
-  };
-  try {
-    const host = await import("@/lib/extension-host-context");
-    refusalCodeOf = host.runActionRefusalClassCode;
-    // 1 + 2: the step proof from the frame, the owner's loaded identity.
-    const checked = host.checkOutwardRunAction({ frame: req.ctx, toolName: req.primitiveName, owner: req.outwardOwner,
-      subject: req.outwardSubject ?? null, args: req.toolArguments });
-    // The boundary's other rules; a call they refuse never uses the decision up.
-    const decision = await decideMcpBoundary(req, true);
-    if (!decision.allowed && decision.shouldBlock) return decision;
-    // cinatra#6470: a held call of this run that a person confirmed carries its own release, for exactly this tool
-    // and these arguments, once. It stands in the place of the recorded decision below.
-    const { takeOutwardHoldRelease } = await import("@/lib/connector-instance-pending-call-store");
-    const releasedCallId = takeOutwardHoldRelease(req.primitiveName, req.toolArguments, req.ctx?.runId ?? undefined);
-    if (releasedCallId !== null) {
+  const decideByRules = async (): Promise<McpBoundaryDecision> => {
+    // cinatra#6459: a package job queued from an agent run runs later, on no run
+    // frame; its outward call is decided on the decision the job carries.
+    const jobRun = req.ctx?.runId ? undefined : packageJobAgentRun();
+    if (jobRun !== undefined) return decideJobCarriedDecision(req, jobRun);
+    if (req.outwardOwner === undefined || NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName) ||
+        !needsRecordedDecision(req.ctx, req.declaresOutward === true)) {
+      return decideMcpBoundary(req, false);
+    }
+    const perimeter = req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch";
+    let refusalCodeOf: (err: unknown) => string | null = () => null;
+    const refused = async (err: unknown): Promise<McpBoundaryDecision> => {
+      let code: string | null = null;
+      try { code = refusalCodeOf(err); } catch { code = null; }
+      const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code ?? "action_admission_unavailable"}`;
+      await audit(req, "agent_run", "denied", { mode: "enforced", boundary: perimeter, reason });
+      return { allowed: false, reason, shouldBlock: true };
+    };
+    try {
+      const host = await import("@/lib/extension-host-context");
+      refusalCodeOf = host.runActionRefusalClassCode;
+      // 1 + 2: the step proof from the frame, the owner's loaded identity.
+      const checked = host.checkOutwardRunAction({ frame: req.ctx, toolName: req.primitiveName, owner: req.outwardOwner,
+        subject: req.outwardSubject ?? null, args: req.toolArguments });
+      // The boundary's other rules; a call they refuse never uses the decision up.
+      const decision = await decideMcpBoundary(req, true);
+      if (!decision.allowed && decision.shouldBlock) return decision;
+      // cinatra#6470: a held call of this run that a person confirmed carries its own release, for exactly this tool
+      // and these arguments, once. It stands in the place of the recorded decision below.
+      const { takeOutwardHoldRelease } = await import("@/lib/connector-instance-pending-call-store");
+      const releasedCallId = takeOutwardHoldRelease(req.primitiveName, req.toolArguments, req.ctx?.runId ?? undefined);
+      if (releasedCallId !== null) {
+        await audit(req, "agent_run", "allowed", {
+          mode: "enforced", boundary: perimeter, via: "held_call_release", pendingCallId: releasedCallId,
+        });
+        return decision;
+      }
+      // 3: the person's decision, consumed once before the effect.
+      const consumption = await host.consumeOutwardRunAction(checked);
+      // 4: this one call is admitted.
       await audit(req, "agent_run", "allowed", {
-        mode: "enforced", boundary: perimeter, via: "held_call_release", pendingCallId: releasedCallId,
+        mode: "enforced", boundary: perimeter, via: "recorded_decision",
+        consumptionKey: consumption.consumptionKey, stepId: consumption.stepId,
       });
       return decision;
+    } catch (err) {
+      return refused(err);
     }
-    // 3: the person's decision, consumed once before the effect.
-    const consumption = await host.consumeOutwardRunAction(checked);
-    // 4: this one call is admitted.
-    await audit(req, "agent_run", "allowed", {
-      mode: "enforced", boundary: perimeter, via: "recorded_decision",
-      consumptionKey: consumption.consumptionKey, stepId: consumption.stepId,
+  };
+  const decision = await decideByRules();
+  // A call the rules refuse is refused; only a call that would run is held.
+  if (!decision.allowed && decision.shouldBlock) return decision;
+  // The resume executor's one confirmed call, on the registration it was parked
+  // and checked against. Asked whether or not the call still declares an outward
+  // effect: a replacement that dropped the statement is refused here too.
+  const released = takeReleaseFor(req);
+  if (released.kind === "released") return { ...decision, releasedPendingCallId: released.pendingCallId };
+  if (released.kind === "registration_changed") return refuseChangedRegistration(req, released.pendingCallId);
+  if (!isHeldOutwardChatCall(req)) return decision;
+  return holdOutwardChatCall(req);
+}
+
+// ---------------------------------------------------------------------------
+// The chat hold of an outward tool call (cinatra#6324).
+//
+// A call in a delegated chat request (the transport's verified chat delegation,
+// never caller data) of a tool whose registration declares that it acts
+// outward is HELD: it is parked in the pending-call record and answered with
+// the pending-confirmation text, and the tool does not run. Only the person's
+// confirmation runs it, once, through the resume executor, which runs the
+// parked arguments inside a single-use release; that one call is let through
+// here. The confirmed call runs as the person's own call, so only a call the
+// default registration serves is held: one that rests on an extension's own
+// kept version cannot be run that way and gets no card (`isHeldOutwardChatCall`).
+// The rule reads the declaration only: it names no tool and no package.
+// A tool without the declaration, and every other surface, are decided by the
+// rules above exactly as before. Fail closed: a call that cannot be parked
+// does not run. The hold sits at this boundary because every road a delegated
+// chat request reaches a tool by passes it: the transport's tool wrapper
+// (`createMcpRuntimeServer`) and the in-process `callHostPrimitive` (a tool's
+// `ctx.mcp.callPrimitive` inside the same request).
+// ---------------------------------------------------------------------------
+
+/** The reason of a held chat call (its card is shown; the tool did not run). */
+export const OUTWARD_CHAT_CALL_HELD_REASON = "pending_confirmation";
+/** The reason of a held chat call that could not be parked (fail closed). */
+export const OUTWARD_CHAT_HOLD_UNAVAILABLE_REASON = "outward_hold_unavailable";
+/** The reason of a confirmed call refused because the tool's registration
+ * changed after the park or the resume's identity check. */
+export const OUTWARD_HOLD_RELEASE_CHANGED_REASON = "outward_hold_registration_changed";
+
+/** A call's arguments when they are an object. A call that passed none is not one: for a tool that takes no
+ * arguments both roads hand `{}`, and a tool with an input schema must not be given `{}` that nobody passed. */
+function argumentsRecord(args: unknown): Record<string, unknown> | null {
+  return args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
+}
+
+/** The release in scope for this call, checked against the registration the
+ * call is about to run (the request's planned owner, declaration and map
+ * generation). */
+function takeReleaseFor(req: McpBoundaryRequest) {
+  const owner = req.heldCallOwner;
+  return takeBoundOutwardRelease(req.primitiveName, argumentsRecord(req.toolArguments), {
+    owner: owner ? pendingToolCallOwner(owner, req.primitiveName) : null,
+    declaredOutward: req.declaresOutward === true ? req.outwardDeclaration ?? null : null,
+    generation: req.registrationGeneration ?? null,
+  });
+}
+
+/** The confirmed call was released, and an activation happened before its
+ * dispatch: what was checked is no longer what is registered, so nothing runs. */
+export async function refuseOvertakenRelease(req: McpBoundaryRequest, pendingCallId: string): Promise<McpBoundaryDecision> {
+  markOutwardHoldReleaseRefused();
+  return refuseChangedRegistration(req, pendingCallId);
+}
+
+async function refuseChangedRegistration(req: McpBoundaryRequest, pendingCallId: string): Promise<McpBoundaryDecision> {
+  await audit(req, "outward_tool_call", "denied", {
+    mode: "enforced", boundary: "delegated_chat_token", reason: OUTWARD_HOLD_RELEASE_CHANGED_REASON, pendingCallId,
+  }).catch(() => undefined);
+  return {
+    allowed: false,
+    reason: OUTWARD_HOLD_RELEASE_CHANGED_REASON,
+    shouldBlock: true,
+    message:
+      `the tool "${req.primitiveName}" was NOT executed: its registration changed after the user's ` +
+      `confirmation was asked for, so that confirmation does not cover it.`,
+  };
+}
+
+/** True for a call the chat hold applies to: a verified delegated chat request
+ * (no run frame) calling a tool whose registration declares an outward effect.
+ * A call served by a kept version of a pack is none: it rests on the calling
+ * extension's own dependency edges, which a confirmation does not carry, so a
+ * card for it could never run it. The rules above decide it alone. */
+export function isHeldOutwardChatCall(req: McpBoundaryRequest): boolean {
+  if (req.declaresOutward !== true || req.heldCallOwner?.kind === "extension-versioned") return false;
+  const ctx = req.ctx;
+  if (!ctx || ctx.runId !== undefined && ctx.runId !== null) return false;
+  return ctx.delegatedRestricted === true && ctx.delegatedActor?.delegation === "chat";
+}
+
+/**
+ * The arguments as JSON writes and reads them. A parked call is stored as JSON and run from what was stored, so
+ * this copy is what is parked: the person is asked about it, and it is what runs. Null when JSON cannot write
+ * the arguments as an object.
+ */
+function jsonCopy(args: unknown): Record<string, unknown> | null {
+  const record = argumentsRecord(args);
+  try {
+    return record && argumentsRecord(JSON.parse(JSON.stringify(record)));
+  } catch {
+    return null;
+  }
+}
+
+async function holdOutwardChatCall(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
+  const record = jsonCopy(req.toolArguments);
+
+  const refuse = async (detail: string): Promise<McpBoundaryDecision> => {
+    await audit(req, "outward_tool_call", "denied", {
+      mode: "enforced", boundary: "delegated_chat_token", reason: OUTWARD_CHAT_HOLD_UNAVAILABLE_REASON, detail,
+    }).catch(() => undefined);
+    return {
+      allowed: false,
+      reason: OUTWARD_CHAT_HOLD_UNAVAILABLE_REASON,
+      shouldBlock: true,
+      message:
+        `the tool "${req.primitiveName}" was NOT executed: it needs the user's confirmation and the ` +
+        `confirmation could not be prepared (${detail}). Tell the user the action needs their ` +
+        `confirmation and could not be offered right now.`,
+    };
+  };
+  const owner = req.heldCallOwner;
+  const userId = req.ctx?.userId;
+  const orgId = req.ctx?.orgId;
+  // The assistant of the turn: the confirmed call asks what it may start under this name.
+  const assistant = req.ctx?.delegatedActor?.assistant;
+  if (!record) return refuse("arguments_unreadable");
+  if (!owner || !userId || !orgId) return refuse("caller_or_owner_unresolved");
+  try {
+    const parked = await parkPendingToolCall({
+      toolName: req.primitiveName,
+      args: record,
+      owner: pendingToolCallOwner(owner, req.primitiveName),
+      declaredOutward: req.outwardDeclaration ?? null,
+      surface: "chat",
+      userId,
+      orgId,
+      ...(assistant ? { context: { assistant } } : {}),
     });
-    return decision;
-  } catch (err) {
-    return refused(err);
+    if (parked.outcome === "args_too_large") return refuse("arguments_too_large");
+    if (parked.outcome === "cap_exceeded") return refuse("too_many_pending_confirmations");
+    await audit(req, "outward_tool_call", "denied", {
+      mode: "enforced", boundary: "delegated_chat_token", reason: OUTWARD_CHAT_CALL_HELD_REASON,
+      pendingCallId: parked.id, reused: parked.reused,
+    });
+    // A reused confirmation has only the time it has left.
+    const minutes = Math.max(1, Math.ceil((Date.parse(parked.expiresAt) - Date.now()) / 60_000));
+    return {
+      allowed: false,
+      reason: OUTWARD_CHAT_CALL_HELD_REASON,
+      shouldBlock: true,
+      message:
+        `${PENDING_CONFIRMATION_MESSAGE_PREFIX} the tool "${req.primitiveName}" was NOT executed. It acts ` +
+        `on the user's behalf and requires the user's explicit confirmation; it has been parked as ` +
+        `pending call ${parked.id} (expires in ${minutes} minutes). A confirmation card is shown to ` +
+        `the user in their cinatra chat. Do NOT retry or re-issue this call — a retry returns this ` +
+        `same pending call. Tell the user briefly what the call will do and that they can confirm ` +
+        `or deny it on the card.`,
+    };
+  } catch {
+    return refuse("park_failed");
   }
 }
 

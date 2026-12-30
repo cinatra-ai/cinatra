@@ -655,7 +655,8 @@ export function wrapExtensionToolResult(raw: unknown): ExtensionToolEnvelope {
 
 export async function dispatchPlannedExtensionMcpTool(
   planned: {
-    /** Asked right before the handler runs, after the last wait: throws when it may not run any more (cinatra#6470). */
+    /** Asked right before the handler runs, after the last wait: throws when it may not run any more, also when what a
+     * confirmation covered is no longer what would run (cinatra#6470, cinatra#6324). */
     beforeHandler?: () => void;
   } & (
     | {
