@@ -134,6 +134,9 @@ describe("the run of an answer", () => {
   it.each([["tool", 3], ["model", 4]] as const)("starts no %s when its log breaks while the database is asked", async (_what, before) => {
     let says: (order: string) => void = () => {};
     store.checkAnswer.mockReturnValueOnce(new Promise((resolve) => { says = resolve; }));
+    // Until its end is stored, the run renews its answer. Only the process knows of the log.
+    let stored: (reason: string) => void = () => {};
+    store.endAnswer.mockReturnValueOnce(new Promise((resolve) => { stored = resolve; }));
     const starts = vi.fn();
     const answer = await run(async (...given) => {
       const asked = given[before]().then(starts);
@@ -141,11 +144,13 @@ describe("the run of an answer", () => {
       given[0]("text", { content: "Half an answer" });
       await asked;
     });
-    await expect(answer.ended).resolves.toEqual({ logComplete: false });
-    says("go-on");
-    await vi.advanceTimersByTimeAsync(100);
-    expect([starts.mock.calls, store.checkAnswer.mock.calls]).toEqual([[], [["r-1", { renew: true, left: false }]]]);
+    await vi.advanceTimersByTimeAsync(10);
     expect(texts()).toEqual([["error", "Half an answer"]]);
+    says("go-on");
+    await vi.advanceTimersByTimeAsync(10);
+    expect([starts.mock.calls, store.checkAnswer.mock.calls]).toEqual([[], [["r-1", { renew: true, left: false }]]]);
+    stored("error");
+    await expect(answer.ended).resolves.toEqual({ logComplete: false });
   });
 
   it("asks for its place once more, and only then its model", async () => {
