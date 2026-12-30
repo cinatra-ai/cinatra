@@ -614,17 +614,20 @@ describe("cinatra#5961: the execution leg and the record that it ended", () => {
 
   it("the end record lands only on the leg it names, and a write that fails answers false", async () => {
     const { recordExecutionLegEnded } = await import("../run-transition");
-    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, SESSION as never)).toBe(true);
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3, attemptGeneration: 5 }, SESSION as never)).toBe(true);
     const set = shared.setPayloads.at(-1)!;
     // The statement's own clock, not the start of the guarded transaction.
     expect(setValue(set, "executionLegEndedAt")).toBe("clock_timestamp()");
     const where = render(shared.whereConds.at(-1));
     expect(where.sql).toContain(`${RUNS}."execution_leg" = $`);
     expect(where.params).toContain(3);
+    // A retry sets the run back without a new leg.
+    expect(where.sql).toContain(`${RUNS}."reset_generation" = $`);
+    expect(where.params).toContain(5);
     // No row at that leg (a newer leg started): nothing is recorded.
     shared.returningRows = [[]];
-    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, SESSION as never)).toBe(false);
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3, attemptGeneration: 5 }, SESSION as never)).toBe(false);
     // No authority: refused before any write, answered, never thrown.
-    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, undefined)).toBe(false);
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3, attemptGeneration: 5 }, undefined)).toBe(false);
   });
 });

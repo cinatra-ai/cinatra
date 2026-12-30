@@ -41,6 +41,9 @@ import {
 import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { reviewTargetFindings } from "./agent-flow-review.mjs";
+import { builtInRules } from "./constants.mjs";
+import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds } from "./llm-requirements.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -101,6 +104,17 @@ export function isSdkAbiRangeAdmitted(hostAbi, range) {
  * ports — never flagged by the ctx-port-discipline check.
  */
 export const CTX_NON_PORT_KEYS = new Set(["abiVersion", "packageName"]);
+
+/** The rules over the text of a package's source files; their names stand here, beside their day. */
+export const SOURCE_RULES = Object.freeze({
+  coreInternal: "imports.core-internal",
+  deepDist: "imports.deep-dist",
+  undeclaredSdkSubpath: "imports.undeclared-sdk-subpath",
+  nonSdkFirstParty: "imports.non-sdk-first-party",
+  undocumentedPort: "ctx-ports.undocumented-access",
+  fileSystem: "fs-ban.direct-filesystem-access",
+  processEnv: "env-ban.direct-process-env-access",
+});
 
 /** The host capability that hands a connector the objects provider (cinatra#4529). */
 export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
@@ -344,7 +358,15 @@ export const RULE_DAYS = Object.freeze({
     "manifest.kind-retired",
   ],
   "2026-12-30": [
+    "manifest.agent-llm-requirements-differs",
+    "manifest.agent-llm-requirements-missing",
     "flow.model-step-not-read",
+    "flow.review-targets-not-supplied",
+    "manifest.agent-dependencies-invalid",
+    "manifest.connector-access-config-invalid",
+    "manifest.dependency-git-reference",
+    "manifest.migrations-retired",
+    "manifest.package-identity",
   ],
 });
 
@@ -1174,6 +1196,15 @@ export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 /** A name that differs from an expected one only in capitals; the rule stands in ./file-name-case.mjs. */
 export const FILE_NAME_RULES = Object.freeze({ fileNameCase: "manifest.file-name-case" });
 
+/** The rules of ./manifest-values.mjs; their names stand here, beside their day. */
+export const MANIFEST_VALUE_RULES = Object.freeze({
+  identity: "manifest.package-identity",
+  agentDependencies: "manifest.agent-dependencies-invalid",
+  gitReference: "manifest.dependency-git-reference",
+  accessConfig: "manifest.connector-access-config-invalid",
+  migrationsRetired: "manifest.migrations-retired",
+});
+
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
 export function holdsPath(entries, p) {
   return entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
@@ -1306,6 +1337,21 @@ function parseCodeFile(ts, rel, text, label) {
 const OBJECTS_PROVIDER_NAMES =
   /(?<![A-Za-z0-9_\-:/@])@cinatra-ai\/host:objects-integration(?![A-Za-z0-9_\-:/@])|\b(?:objectsIntegration|ObjectsProvider|getObjectsProvider|requireObjectsProvider|getObjectsProviderOrNull)\b/;
 
+/**
+ * Visits every node of a syntax tree, each before its children and these in the order they stand.
+ * It keeps a stack of its own: a long chain of operators or calls is deeper than the call stack.
+ */
+function walkTree(ts, root, visit) {
+  const open = [root];
+  while (open.length > 0) {
+    const node = open.pop();
+    visit(node);
+    const children = [];
+    ts.forEachChild(node, (child) => void children.push(child));
+    while (children.length > 0) open.push(children.pop());
+  }
+}
+
 /** Whether comment-stripped source text names the objects provider: the capability id, its SDK constant, or the SDK's own type and resolvers. */
 export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
@@ -1391,9 +1437,8 @@ export function objectWriteLines(rel, text, label = rel) {
       if (memberOf(node) === "typeHint" && isAssignmentTarget(node)) target = unwrap(node.expression);
       else if (ts.isCallExpression(node) && node.arguments.length > 1 && isObjectAssign(unwrap(node.expression))) target = unwrap(node.arguments[0]);
       if (target && ts.isIdentifier(target)) found.add(declarationOf(target));
-      ts.forEachChild(node, collect);
     };
-    collect(sf);
+    walkTree(ts, sf, collect);
     return found;
   };
   const carriesNoTypeHint = (arg) => {
@@ -1431,9 +1476,8 @@ export function objectWriteLines(rel, text, label = rel) {
     ) {
       add(node);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return lines;
 }
 
@@ -1454,9 +1498,8 @@ export function episodeWriteLines(rel, text, label = rel) {
       const own = value.kind === ts.SyntaxKind.ThisKeyword || value.kind === ts.SyntaxKind.SuperKeyword;
       if (!own) lines.push(sf.getLineAndCharacterOfPosition(name.getStart(sf)).line + 1);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return lines;
 }
 
@@ -1473,9 +1516,8 @@ export function uiImportSpecifiers(rel, text, label = rel) {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
       if (isUiSpecifier(node.moduleSpecifier.text)) found.add(node.moduleSpecifier.text);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return [...found].sort();
 }
 
@@ -1548,9 +1590,8 @@ function connectorWorkInFile(rel, text) {
       CHAT_ROUTES.includes(literal(unwrap(node.arguments[0]))) && isFetch(unwrap(node.expression))) {
       found.add(CONNECTOR_WORK_RULES.callsChatRoute);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return found;
 }
 
@@ -1681,9 +1722,8 @@ function stringsOfCode(rel, text) {
       out.push(`${node.head.text}*`);
       for (const span of node.templateSpans) out.push(span.literal.text);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(parseCodeFile(ts, rel, text, rel));
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return out;
 }
 
@@ -1735,9 +1775,10 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs). */
+/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs). */
 export const AGENT_FLOW_RULES = Object.freeze({
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
   "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
@@ -1752,8 +1793,9 @@ export const AGENT_FLOW_RULES = Object.freeze({
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
+ * @param {any} [rules] the values the rules compare with; the written ones by default
  */
-export function agentFlowFindings(pkg, files, readText) {
+export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) {
   if (kindOf(pkg) !== "agent") return [];
   return AGENT_DEFINITION_PATHS.filter((rel) => files.includes(rel)).flatMap((rel) => {
     const text = readText(rel);
@@ -1767,8 +1809,9 @@ export function agentFlowFindings(pkg, files, readText) {
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    return [
+    const refused = [
       ...visibleInputFindings(document, String(pkg.name)),
+      ...reviewTargetFindings(document),
       ...modelStepPlaceFindings(document),
       ...environmentPlaceholderFindings([text, document], String(pkg.name)),
       ...authoredCatchFindings(document),
@@ -1776,7 +1819,39 @@ export function agentFlowFindings(pkg, files, readText) {
       ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
+    return [...refused, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
+}
+
+/** The rules that compare `cinatra.llmRequirements` with the flow (cinatra#7022). */
+export const LLM_NEED_RULES = Object.freeze({
+  missing: "manifest.agent-llm-requirements-missing",
+  differs: "manifest.agent-llm-requirements-differs",
+});
+
+/**
+ * The written entry beside what the flow states, as warnings. The flow is the
+ * source of truth. A badly formed entry has its own rule (`checkWrittenLlmRequirements`)
+ * and is not compared; neither is a flow with a need that cannot be read.
+ * @param {unknown} written
+ * @param {unknown} flow
+ * @param {any} rules
+ */
+function needFindings(written, flow, rules) {
+  if (written !== undefined && llmRequirementsProblem(written, rules) !== undefined) return [];
+  let needs;
+  try {
+    needs = llmRequirementsFromFlow(flow, rules);
+  } catch (err) {
+    if (err instanceof UnreadableNeed) return [];
+    throw err;
+  }
+  if (written === undefined ? needs.length === 0 : sameNeeds(written, needs)) return [];
+  const list = JSON.stringify(needs);
+  const write = `Write into "cinatra" of package.json: "llmRequirements": ${list.length > 400 ? `a list of the ${needs.length} different needs of the flow (longer than the 400 signs that are shown here)` : list}.`;
+  const advice = (rule, detail) => [{ ...finding(rule, "package.json", detail), severity: "advisory" }];
+  if (written === undefined) return advice(LLM_NEED_RULES.missing, `The flow states a need for a model that cinatra.llmRequirements does not. ${write}`);
+  return advice(LLM_NEED_RULES.differs, `cinatra.llmRequirements does not state what the flow states. ${needs.length === 0 ? "The flow states no need. Take cinatra.llmRequirements out." : write}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -2640,9 +2715,8 @@ function refusedRegistrations(rel, text, readImported) {
         found.push({ id, line: sf.getLineAndCharacterOfPosition(callee.name.getStart(sf)).line + 1 });
       }
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   // A chain of calls is visited from its end.
   return found.sort((a, b) => a.line - b.line);
 }
@@ -2744,9 +2818,8 @@ export function moduleSpecifiers(rel, text, label = rel) {
     else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) take(node.moduleReference.expression);
     else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return [...found].sort();
 }
 
@@ -2790,9 +2863,8 @@ export function ruleNamesInCode(rel, text) {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       takeMap(ts.isPropertyAccessExpression(node.left) ? node.left.name : node.left, node.right);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(parseCodeFile(ts, rel, text, rel));
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return found;
 }
 
@@ -3074,7 +3146,7 @@ export const HOST_PEER_PACKAGES = Object.freeze([...SDK_PACKAGE_NAMES, "@cinatra
 const HOST_PEER_COPY_RE = new RegExp(`(?:^|/)node_modules/(?:${HOST_PEER_PACKAGES.join("|")})(?=/)`, "g");
 
 /** RULE: the package brings no copy of a package the application provides. `shipped` are the files that ship in it. */
-export function sdkCopyFindings(pkg, shipped) {
+export function sdkCopyFindings(pkg, shipped, roleFiles = shipped) {
   const found = (file, detail, item) => finding(MANIFEST_SHAPE_RULES.sdkCopy, file, detail, item);
   const declared = HOST_PEER_PACKAGES.filter((name) => isPlainObject(pkg.dependencies) && hasOwn(pkg.dependencies, name));
   // The first file of each copy, by its folder.
@@ -3086,7 +3158,12 @@ export function sdkCopyFindings(pkg, shipped) {
     }
   }
   return [
-    ...declared.map((name) => found("package.json", `dependencies names ${name}, which the application provides. Move it to "peerDependencies"; an install refuses it here.`, name)),
+    ...declared.map((name) => {
+      const canMove = SDK_PACKAGE_NAMES.includes(name) &&
+        !(UI_PACKAGES.includes(name) && isRolePack(kindOf(pkg), [...roleFiles].map((rel) => ({ rel }))));
+      const action = canMove ? 'Move it to "peerDependencies"' : "Remove it";
+      return found("package.json", `dependencies names ${name}, which the application provides. ${action}; an install refuses it here.`, name);
+    }),
     ...[...copies].map(([folder, rel]) => found(rel, `The package brings its own copy of a package that the application provides. Leave the folder ${folder} out of the package.`, folder)),
   ];
 }
@@ -3113,9 +3190,8 @@ export function runtimeModuleSpecifiers(rel, text) {
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       if (!node.isTypeOnly) take(node.moduleReference.expression);
     } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
-    ts.forEachChild(node, visit);
   };
-  visit(parseCodeFile(ts, rel, text, rel));
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return [...found].sort();
 }
 
@@ -3849,11 +3925,6 @@ export function candidateFile(tree, relNoExt) {
   return candidates.find((c) => tree.isFile(c)) ?? null;
 }
 
-/** True for a file; a folder of that name is none (reading it would end the whole check). */
-export function isFileAt(tree, rel) {
-  return tree.isFile(rel);
-}
-
 // The published-package scope: package.json's own `files` allowlist (npm's
 // authoritative "what ships" declaration), or a sane default when absent.
 // This is the boundary EVERY check below runs against — a repo's dev-only
@@ -4195,7 +4266,8 @@ const LLM_PROVIDER_ALLOWED_KEYS = new Set([
 const LLM_PROVIDER_NATIVE_MCP_ALLOWED_KEYS = new Set(["status", "transports", "approval"]);
 const LLM_PROVIDER_MODELS_ALLOWED_KEYS = new Set(["default", "allowed"]);
 
-function isUiEntryContained(entry) {
+/** Whether a display entry of the manifest is a path below the package folder, written from "./" on. */
+export function isUiEntryContained(entry) {
   if (typeof entry !== "string" || entry.length === 0) return false;
   if (!entry.startsWith("./")) return false;
   if (entry.includes("\\")) return false;
@@ -4545,7 +4617,7 @@ function publishesDisplayAtGeneratorKey(tree, exportedSubpaths, entry, resolvedR
  * the generator adds (a name with a dot, `detail.v2`), and then the name without
  * its last part with a source extension. Null when nothing resolves.
  */
-function resolveDisplayEntry(tree, rel) {
+export function resolveDisplayEntry(tree, rel) {
   if (tree.isFile(rel)) return rel;
   if (tree.exists(rel)) return candidateFile(tree, rel);
   const whole = [`${rel}.ts`, `${rel}.tsx`].find((candidate) => tree.isFile(candidate));
