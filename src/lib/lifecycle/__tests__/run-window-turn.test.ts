@@ -274,6 +274,7 @@ describe("the window's turn is answered by the conversation's assistant", () => 
       text: "the other person's message",
       replyToSequence: null,
       createdAt: new Date(),
+      attachments: null,
     });
     await mod.runWindowTurn({ runId: "run-1", surface: "run-page", prompt: "mine" });
     const msgs = (lastTurnArgs as { messages: Array<{ content: string }> }).messages;

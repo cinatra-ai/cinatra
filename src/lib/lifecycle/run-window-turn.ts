@@ -125,7 +125,7 @@ function fileReference(value: Record<string, unknown>): AssistantTurnFile | null
  */
 async function messageForAssistant(
   message: { role: "user" | "assistant"; text: string; attachments?: readonly Record<string, unknown>[] | null },
-  viewer: { orgId: string; actor: () => ReturnType<typeof buildActorContextFromPrimitive> },
+  viewer: { orgId: string | null; actor: () => ReturnType<typeof buildActorContextFromPrimitive> },
 ): Promise<AssistantTurnMessage> {
   const given = message.role === "user" ? (message.attachments ?? []) : [];
   if (given.length === 0) return { role: message.role, content: message.text };
