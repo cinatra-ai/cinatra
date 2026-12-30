@@ -3,8 +3,8 @@ import { CONNECTOR_DESCRIPTORS } from "../../../packages/connectors-catalog/src/
 /**
  * The catalog descriptors of the built-in connectors that have no hand entry.
  *
- * The short name of every built-in connector belongs to it alone, because setup
- * routes, page loaders and the needs of an agent are keyed by it. A connector
+ * The short name of every built-in connector belongs to it alone, because page
+ * loaders and readiness checks are keyed by it. A connector
  * with a setup surface (a setup page or a schema-config form) also owns its tool
  * prefixes. The hand entries claim both. A second claim stops the build and
  * names both packages.

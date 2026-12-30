@@ -44,6 +44,7 @@ const DESCRIPTORS: Record<string, { packageId: string; slug: string; displayName
 
 vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", () => ({
   getConnectorDescriptorBySlug: (slug: string) => DESCRIPTORS[slug],
+  getConnectorDescriptorByPackageId: (id: string) => Object.values(DESCRIPTORS).find((d) => d.packageId === id),
 }));
 
 // Hoisted so the spy is available both to the (hoisted) vi.mock factory and to
@@ -162,6 +163,30 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
   });
 });
 
+describe("resolveAgentConfigurationNeeds — another package with the short name of a connector", () => {
+  const needsOf = async (...dependencies: ExtensionDependency[]) =>
+    (await resolveAgentConfigurationNeeds(agent("@one/agent", dependencies), { userId: null })).needs.map((n) => n.packageName);
+
+  it.each([
+    ["a skill", { packageName: "@one/mystery-connector", kind: "skill" as const }],
+    ["a skill without a stored kind", { packageName: "@one/mystery-connector", kind: undefined }],
+    ["a connector of another vendor", { packageName: "@one/mystery-connector" }],
+    ["an edge that says skill for the connector's own name", { packageName: "@cinatra-ai/mystery-connector", kind: "skill" as const }],
+  ])("asks for no setup because of %s", async (_name, edge) => {
+    connectedPackageIds.clear();
+    expect(await needsOf(dep(edge))).toEqual([]);
+  });
+
+  it("asks for the setup of the connector itself, also beside such a skill or without a stored kind", async () => {
+    connectedPackageIds.clear();
+    expect(await needsOf(
+      dep({ packageName: "@one/mystery-connector", kind: "skill" }),
+      dep({ packageName: "@cinatra-ai/mystery-connector" }),
+    )).toEqual(["@cinatra-ai/mystery-connector"]);
+    expect(await needsOf(dep({ packageName: "@cinatra-ai/mystery-connector", kind: undefined }))).toEqual(["@cinatra-ai/mystery-connector"]);
+  });
+});
+
 describe("resolveAgentConfigurationNeeds — per-connector-authoritative (direct facades)", () => {
   it("evaluates each direct required connector by its OWN probe; a connected facade is not surfaced", async () => {
     // The agent requires two connector facades directly. One is connected (its
@@ -245,7 +270,6 @@ describe("resolveConfigurationNeedsForAgents — keyed map for the card grid", (
 // one pass must probe each distinct connector exactly once, concurrently.
 // ---------------------------------------------------------------------------
 describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#2539)", () => {
-  // red-first-expect: store is down
   it("a rejected check leaves the other connection missing -6981", async () => {
     resolveConnectorBadgeState
       .mockRejectedValueOnce(new Error("store is down"))

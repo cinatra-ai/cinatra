@@ -64,9 +64,14 @@ it("checks setup loaders for published connectors", async () => {
 // red-first-pin: has one loader per setup page
 it("has one loader per setup page", async () => {
   const { STATIC_EXTENSION_RECORDS } = await import("@/lib/generated/extensions.server");
-  const { listConnectorSetupPageSlugs } = await import("@/lib/connector-setup-pages");
+  const { GENERATED_CONNECTOR_SETUP_PAGES: loaders } = await import("@/lib/generated/connector-setup-pages");
   const pages = STATIC_EXTENSION_RECORDS
     .filter((r) => r.kind === "connector" && r.hasSetupPage)
-    .map((r) => r.packageName.slice(r.packageName.lastIndexOf("/") + 1));
-  expect(listConnectorSetupPageSlugs().sort()).toEqual(pages.sort());
+    .map((r) => [r.packageName.slice(r.packageName.lastIndexOf("/") + 1), `${r.packageName}/setup-page`]);
+  // A loader that the image always carries does not name its module.
+  const targets = Object.entries(loaders).map(([slug, entry]) => {
+    const specifier = (entry.load as { specifier?: string }).specifier;
+    return [slug, specifier ?? pages.find(([page]) => page === slug)?.[1]];
+  });
+  expect(targets.sort()).toEqual(pages.sort());
 });
