@@ -200,7 +200,7 @@ describe("the install gate reads every carrier, and reads a present declaration 
 
   it("a wrong slot list is a refusal that names the agent and the slot (cinatra#7743)", () => {
     const wrong = { acceptedArtifactExtensions: [{}] };
-    const says = "acceptedArtifactExtensions[0] must be a package name such as @vendor/name";
+    const says = "acceptedArtifactExtensions[0] names neither a package (artifact) nor a file form (mimeTypes)";
     expect(verdict({ lines: [], parentSlot: wrong })).toEqual({
       compatible: false,
       conflicts: [`${PARENT}: context slot "brandVoice": ${says}`],
@@ -272,6 +272,35 @@ describe("acceptance item 5 — an incompatible declaration is refused", () => {
     if (v.compatible) throw new Error("unreachable");
     expect(v.conflicts.join("\n")).toMatch(/@example\/style-guide-artifact/);
     expect(v.conflicts.join("\n")).toMatch(/hand down nothing for those/);
+  });
+
+  const IDEA = "@example/idea-artifact";
+  const VOICE = "@example/voice-artifact";
+  const form = (...mimeTypes: string[]) => ({ mimeTypes });
+  const between = (parent: unknown[], child: unknown[]) =>
+    verdict({ parentSlot: { acceptedArtifactExtensions: parent }, childSlot: { acceptedArtifactExtensions: child } });
+
+  it.each([
+    ["the same form", [form("application/pdf")], [form("application/pdf")]],
+    ["the same forms and packages in another order", [VOICE, form("image/*", "application/pdf")], [form("application/pdf", "image/*"), VOICE]],
+    ["a package as a name and as an object", [{ artifact: VOICE }], [VOICE]],
+    ["packages only, and more of them in this agent's slot", [VOICE, IDEA], [VOICE]],
+  ])("passes two slots with %s (cinatra#7743)", (_text, parent, child) => {
+    expect(between(parent, child)).toEqual({ compatible: true });
+  });
+
+  it.each([
+    ["another form", [form("application/pdf")], [form("image/png")]],
+    ["the family in this agent's slot and one form of it in the child's", [form("image/*")], [form("image/png")]],
+    ["one form in this agent's slot and its family in the child's", [form("image/png")], [form("image/*")]],
+    ["the package whole in this agent's slot and one form of it in the child's", [VOICE], [{ artifact: VOICE, ...form("text/plain") }]],
+    ["one form of the package in this agent's slot and the package whole in the child's", [{ artifact: VOICE, ...form("text/plain") }], [VOICE]],
+    ["a package more in this agent's slot", [VOICE, form("application/pdf")], [form("application/pdf")]],
+    ["a form more in this agent's slot", [VOICE, form("application/pdf")], [VOICE]],
+    ["a package more in the child's slot", [form("application/pdf")], [VOICE, form("application/pdf")]],
+  ])("refuses two slots with %s (cinatra#7743)", (_text, parent, child) => {
+    const v = between(parent, child);
+    expect(v).toEqual({ compatible: false, conflicts: [expect.stringMatching(/with a file form in one of them, both must name the same entries$/)] });
   });
 
   it("refuses a cardinality that does not fit the child's bounds", () => {

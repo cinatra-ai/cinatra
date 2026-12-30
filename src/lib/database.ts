@@ -46,6 +46,7 @@ import {
   // cinatra#2581: body-logging default for the `openai_connection` row.
   resolveOpenAIBodyLoggingDefault,
 } from "@/lib/connector-config-secret-fields";
+import { readsConnectorConfigFresh } from "@/lib/connector-config-fresh-scope";
 import {
   buildBumpSkillCatalogGenerationQuery,
   buildCatalogWriteLeaseGuardQuery,
@@ -757,6 +758,10 @@ const CONNECTOR_CONFIG_CACHE_TTL_MS = 10_000;
 
 export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback: T): T {
   const cacheKey = `connector_config:${connectorId}`;
+  if (readsConnectorConfigFresh()) {
+    const value = readMetadataValueInternal(cacheKey, fallback);
+    return unsealConnectorConfigForReturn(connectorId, clonePersistedValue(value));
+  }
   const cache = getConnectorConfigCache();
   const cached = cache.get(cacheKey);
 
@@ -839,7 +844,7 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
   return unsealed as T;
 }
 
-/** Unseal a cache-HIT clone for return without re-running the migration path. */
+/** Unseal a cloned value without writing to the store. */
 function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
   if (!hasSecretFields(connectorId)) return value;
   return unsealSecretFields(connectorId, value).value as T;

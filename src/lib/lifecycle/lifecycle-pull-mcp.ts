@@ -247,6 +247,9 @@ async function resolveLifecycleCaller(): Promise<ReviewActorContext | null> {
     source: a2a ? "a2a" : "agent",
     userId,
     ...(a2a?.tokenScopes ? { tokenScopes: a2a.tokenScopes } : {}),
+    // An agent run sees the reviews of its own place only; the run access check
+    // compares this with the place of the reviewed run.
+    ...(ctx.oboCeiling ? { oboCeiling: ctx.oboCeiling } : {}),
   } as PrimitiveActorContext;
   const roleHints: ActorRoleHints = {
     ...(platformRole ? { platformRole } : {}),

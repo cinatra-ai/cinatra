@@ -28,7 +28,7 @@ import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS, GATE_OF_REVIEW_STEP } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
-import { tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
+import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 
 // ---------------------------------------------------------------------------
 // Gate classification
@@ -1455,26 +1455,6 @@ export function pausedStepSchema(
   return step?.schema ?? step?.inputMessageSchema ?? null;
 }
 
-/**
- * The text inside an attachment envelope, or null when `text` is not one
- * (cinatra#6390). An envelope is `{ text, attachments? }`. When the step's
- * schema declares no field named `text`, an object of that shape can only be
- * an envelope. When it declares one, the form's own answer can have that shape
- * (`{"text":"approve"}`), so the object is an envelope only when it carries
- * attachments: the envelope is made only to carry them
- * (`wrapUserResponseWithAttachments` sends the text unchanged when there are
- * none). A schema that declares both `text` and `attachments` is answered by
- * such an object too, so it is read as the answer; a wrapped answer of such a
- * step then answers nothing and is refused.
- */
-function attachmentEnvelopeText(text: string, properties: Record<string, unknown>): string | null {
-  const envelope = tryParseWrappedUserResponse(text);
-  if (envelope === null) return null;
-  if (ownValue(properties, "text") === undefined) return envelope.text;
-  if (envelope.attachments.length === 0 || ownValue(properties, "attachments") !== undefined) return null;
-  return envelope.text;
-}
-
 /** Whether a step's schema declares a decision: a field whose `oneOf` declares answers (cinatra#6390). */
 export function schemaDeclaresDecision(schema: unknown): boolean {
   return declaredDecisions(schema) !== null || decisionDeclarationFault(schema) !== null;
@@ -1494,10 +1474,9 @@ export const DECISION_STOP_RESUME_REFUSAL =
  * schema; `resumeText` is the text the flow receives.
  *
  * It reads, in the schema, each field that declares answers
- * (`readDeclaredAnswers`), whatever screen draws the step. The text is
- * unwrapped from its attachment envelope (`attachmentEnvelopeText`) and read
- * as the JSON object of the answered fields, or as the one field's text when
- * the gate has one field. Any
+ * (`readDeclaredAnswers`), whatever screen draws the step. The text is read
+ * as it is: as the JSON object of the answered fields, or as the one field's
+ * text when the gate has one field. Any
  * other text (the approval marker, a plain note) answers nothing. Then a
  * declared decision takes exactly one of its declared answers: a value that is
  * not a text, is blank once trimmed (also when it is declared) or is not one
@@ -1518,8 +1497,7 @@ export function declaredDecisionRefusal(schema: unknown, resumeText: string | nu
   const declared = declaredDecisions(schema);
   if (declared === null) return null;
   const { reading, decisions } = declared;
-  let text = typeof resumeText === "string" && resumeText.trim() !== "" ? resumeText : null;
-  if (text !== null) text = attachmentEnvelopeText(text, reading.properties) ?? text;
+  const text = typeof resumeText === "string" && resumeText.trim() !== "" ? resumeText : null;
   let answer: Record<string, unknown> = {};
   if (text !== null) {
     let parsed: unknown = undefined;
@@ -1671,7 +1649,8 @@ export function carryGateAnswer(args: {
  * never the caller's copy.
  *
  *  - Words (`userResponse`, or an `approvalNote`) are an answer. The approval
- *    marker is not, in either field, alone or beside attachments.
+ *    marker is not, in either field. The words are read as they are: a text
+ *    that is JSON is a text (cinatra#7570).
  *  - Values that hold an answer to a declared field, without words, are refused
  *    on every gate: the answer would be lost and the marker sent in its place.
  *    So is a value that is not an object on a question without fields: it can
@@ -1690,10 +1669,8 @@ export function carryGateAnswer(args: {
  */
 export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?: unknown): unknown {
   const given = isPlainSchemaObject(values) ? values : {};
-  const envelope = typeof given.userResponse === "string" ? tryParseWrappedUserResponse(given.userResponse) : null;
-  const words = envelope === null ? given.userResponse : envelope.text;
-  if (isAnswerText(words)) return values;
-  if (!isText(words) && isAnswerText(given.approvalNote)) return values;
+  if (isAnswerText(given.userResponse)) return values;
+  if (!isText(given.userResponse) && isAnswerText(given.approvalNote)) return values;
   const { userResponse: _marker, ...answer } = given;
   void _marker;
   let carried: unknown;
@@ -1714,7 +1691,7 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
   const isAsked = (name: string) => !isFactProperty(reading.renderSchema.properties, name) && !isDecisionProperty(reading.renderSchema.properties, name);
   if (!reading.fields.some(isAsked)) return values;
   if ((reading.renderSchema.required as string[]).some(isAsked)) throw new GateAnswerMissingError();
-  return { ...given, userResponse: wrapUserResponseWithAttachments("{}", envelope?.attachments).userResponse };
+  return { ...given, userResponse: "{}" };
 }
 
 // ---------------------------------------------------------------------------

@@ -8,7 +8,6 @@
  * preparation and the real `enforceMcpBoundary`; the run store and the revision text read are doubles, and the audit
  * writer, the classification reader and the extension-registry reader are spies. A made-up tool.
  */
-// red-first-expect: expected undefined to deeply equal
 import "server-only";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,7 +25,7 @@ const store = vi.hoisted(() => {
   return { RunStepToolPolicyRefusal, consume: vi.fn(), readBound: vi.fn() };
 });
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   RunStepToolPolicyRefusal: store.RunStepToolPolicyRefusal,

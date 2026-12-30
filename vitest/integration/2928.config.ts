@@ -65,8 +65,12 @@ export default defineConfig({
       "src/lib/dashboards/__tests__/integration/organizations-membership.integration.test.ts",
       // cinatra#8305 — the skills shared with the organization of a limited run.
       "src/lib/__tests__/organization-skills-of-a-limited-run-8305.integration.test.ts",
+      // cinatra#8363: only its owner starts a turn in a personal chat.
+      "src/lib/__tests__/start-of-a-turn-8363.integration.test.ts",
       // cinatra#7009: a tool reads the caller's rights for the organization of the call.
       "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
+      // cinatra#7660 — a run that another run starts keeps the start place of that run.
+      "src/lib/__tests__/a-run-starts-a-run-over-the-tool-route-7660.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

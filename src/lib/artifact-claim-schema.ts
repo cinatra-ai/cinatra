@@ -631,6 +631,7 @@ export function artifactMaterializationLedgerSchemaQueries(
     // Added here rather than in the CREATE text, so a fresh install and an
     // upgraded one take the same statement (the core__0126 precedent).
     { text: `ALTER TABLE "${q}"."artifact_materializations" ADD COLUMN IF NOT EXISTS verified_step_id text` },
+    { text: `ALTER TABLE "${q}"."artifact_materializations" ADD COLUMN IF NOT EXISTS member_key text` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS artifact_materializations_identity_idx ON "${q}"."artifact_materializations" (run_id, output_id, extension, content_hash)` },
     // Advisory cross-path lookup (the WARN-phase LLM-emit dedupe): finalized
     // declarative rows of one run by extension + content hash.
