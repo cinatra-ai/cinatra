@@ -179,13 +179,23 @@ function withoutSigns(word: string): [from: number, to: number] {
   return [from, to];
 }
 
+/** A variable reference inside a word. A `$` before it takes that meaning away. */
+const REFERENCE_RE = /(?<!\$)\$[A-Z0-9_]+/;
+
 /** The ways to read a word that stands beside something that was taken out. A sign
  *  at its edge can belong to the word or to the text around it, so each edge is read
  *  without its signs, with the innermost one, and with all, in every combination. A
- *  variable reference is no word to read: `$NAME`, also with signs around it. */
+ *  variable reference in it, `$NAME`, is no word to read: what stands before and
+ *  behind it is read on its own too. */
 function readingsBesideTakenOut(word: string): string[] {
+  const parts = word.split(REFERENCE_RE);
+  if (parts.length === 1) return readingsOfEdges(word);
+  const beside = parts.filter((part) => /[A-Za-z0-9]/.test(part));
+  return beside.length === 0 ? [] : [...beside, word].flatMap(readingsOfEdges);
+}
+
+function readingsOfEdges(word: string): string[] {
   const [from, to] = withoutSigns(word);
-  if (/^[A-Z0-9_]+$/.test(word.slice(from, to)) && /(?:^|[^$])\$_*$/.test(word.slice(0, from))) return [];
   const starts = new Set([from, Math.max(0, from - 1), 0]);
   const ends = new Set([to, Math.min(word.length, to + 1), word.length]);
   return [...starts].flatMap((start) => [...ends].map((end) => word.slice(start, end)));
@@ -230,8 +240,9 @@ const ENTROPY_THRESHOLD = 4.5;
 
 // A line break or a tab as a JSON text writes it: `\n`, `\r`, `\t` or by its number.
 // Each separates words as the sign itself does. A JSON text inside another one writes
-// it with more backslashes.
-const WRITTEN_BREAK_RE = /(?<!\\)\\+(?:[nrt]|u000[9ad])/gi;
+// it with more backslashes. Capital letters write no break; in a number, the digits a
+// and d may be capital.
+const WRITTEN_BREAK_RE = /(?<!\\)\\+(?:[nrt]|u000[9aAdD])/g;
 
 // Token splitter — separates words, JSON punctuation, and brackets.
 const TOKEN_SPLIT_RE = /[\s,;:|()\[\]<>{}"'`]+/;
@@ -282,9 +293,10 @@ function isPlaceholderToken(token: string): boolean {
  */
 export function detectCredentialPattern(text: string): string | null {
   if (typeof text !== "string" || text.length === 0) return null;
+  // Whether the whole value is a placeholder is asked of the value as it is given.
+  if (isPlaceholderValue(text)) return null;
   const value = text.replace(WRITTEN_BREAK_RE, "\n");
   const marked = value.replace(PLACEHOLDER_IN_TEXT_RE, TAKEN_OUT);
-  if (isPlaceholderValue(marked.replaceAll(TAKEN_OUT, " "))) return null;
 
   const rest = withoutJwtSamples(marked);
   if (rest === null) return "jwt";
@@ -293,10 +305,11 @@ export function detectCredentialPattern(text: string): string | null {
   // Bearer-token handling: when the value starts with `Bearer `, extract the
   // suffix and re-evaluate against the same skip list / pattern set. A sample
   // excuses the suffix only when it is its only word.
-  const bearerMatch = /^\s*Bearer\s+(\S+)\s*$/i.exec(value);
+  const bearerMatch = /^\s*Bearer\s+(\S+)\s*$/i.exec(text);
   if (bearerMatch) {
     const inner = bearerMatch[1];
-    if (wordsOf(inner).length === 1 && isPlaceholderToken(inner)) return null;
+    const words = wordsOf(inner.replace(WRITTEN_BREAK_RE, "\n")).filter((word) => /[A-Za-z0-9]/.test(word));
+    if (words.length === 1 && isPlaceholderToken(inner)) return null;
     return detectCredentialPattern(inner);
   }
   return firstFinding(wordsOf(value));

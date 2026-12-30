@@ -460,7 +460,7 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     for (const between of ["\n", "\t", ...writtenBreaks]) {
       for (const [pattern, key] of [...keys, ["aws-access-key", awsExample]]) {
         for (const word of ["example", "sk-EXAMPLE", "this-is-a-placeholder", "lantern", "REDACTED", "$HOST"]) {
-          for (const text of [word + between + key, key + between + word, `{"a":"${word}${between}${key}"}`, `{"a":"${word}${between}${key}${between}${word}"}`]) {
+          for (const text of [word + between + key, key + between + word, `Bearer ${word}${between}${key}`, `Bearer ${key}${between}${word}`, `{"a":"${word}${between}${key}"}`, `{"a":"${word}${between}${key}${between}${word}"}`]) {
             if (detectCredentialPattern(text) !== pattern) wrong.push(`${pattern}: ${text}`);
           }
         }
@@ -470,6 +470,56 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
       if (detectCredentialPattern(halves) !== null) wrong.push(halves);
     }
     expect(wrong).toEqual([]);
+  });
+
+  it("excuses a long sample behind Bearer with signs around it, and not one with a key beside it", () => {
+    for (const sample of [["s", "k-"].join("") + "example-key-1234567890", awsExample]) {
+      expect(detectCredentialPattern(sample)).not.toBeNull();
+      for (const write of [(s: string) => `"${s}".`, (s: string) => `\`${s}\`.`, (s: string) => `(${s})!`, (s: string) => `"${s}"\\`, (s: string) => `'${s}'\\n`, (s: string) => `...(${s})`]) {
+        expect([write(sample), detectCredentialPattern(`Bearer ${write(sample)}`)]).toEqual([write(sample), null]);
+        for (const [pattern, key] of keys) expect(detectCredentialPattern(`Bearer ${write(sample)}"${key}"`)).not.toBeNull();
+      }
+    }
+  });
+
+  // Without its first letter the key is too short to be found.
+  it("takes a backslash before a capital letter for no line break or tab", () => {
+    for (const letter of ["N", "R", "T"]) {
+      const key = letter + tail.slice(0, 23);
+      expect(detectCredentialPattern(tail.slice(0, 23))).toBeNull();
+      for (const text of [`\\${key}`, `\${HOST} \\${key}`, `{"a":"\${HOST}\\${key}"}`]) expect([text, detectCredentialPattern(text)]).toEqual([text, "high-entropy-token"]);
+    }
+    expect(detectCredentialPattern(`\\U000a${tail.slice(0, 20)}`)).toBe("high-entropy-token");
+  });
+
+  it("takes braces for a placeholder only when they are the whole value as it is given", () => {
+    for (const [pattern, key] of keys) {
+      for (const braces of [`{{${key}}}`, `{{{${key}}}}`]) {
+        expect(detectCredentialPattern(braces)).toBeNull();
+        for (const other of ["${HOST}", "<API_URL>", ...writtenBreaks]) {
+          for (const text of [braces + other, other + braces, `${braces} ${other}`, `Bearer ${braces}${other}`, `Bearer ${other}${braces}`]) {
+            expect([text, detectCredentialPattern(text)]).toEqual([text, pattern]);
+          }
+        }
+      }
+    }
+  });
+
+  // Only its first letters show what this key is: its text repeats one letter.
+  it("finds a key of the least length before and behind a short variable reference", () => {
+    const key = ["s", "k-"].join("") + "a".repeat(16);
+    expect(detectCredentialPattern(key.slice(3))).toBeNull();
+    for (const placeholder of ["${PORT}", "<API_URL>"]) {
+      for (const sign of ["/", "=", ".", "/=", "@", ""]) {
+        for (const text of [`$A${sign}${key}`, `/$HOST${sign}${key}/`, `$A/$B_2${sign}${key}`, `${key}/$A`, `${key}$A`, `$A${sign}${key}/$B`]) {
+          for (const value of [`${placeholder} ${text}`, `${placeholder}/${text}`, `${text} ${placeholder}`, `Bearer ${text}/${placeholder}`]) {
+            expect([value, detectCredentialPattern(value)]).toEqual([value, "openai-sk"]);
+          }
+        }
+        // Two references with a sign between them, and one with a word, hold no key.
+        for (const text of [`$A${sign}$B`, `/$HOST${sign}lantern`, `lantern/$HOST${sign}`]) expect([text, detectCredentialPattern(`${placeholder} ${text}`)]).toEqual([text, null]);
+      }
+    }
   });
 
   // Only one of the readings of an edge finds each of these.
@@ -502,7 +552,7 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
 
   it("finds a key behind and before a long run of signs at a placeholder in a short time", () => {
     const started = performance.now();
-    for (const sign of ["/", "\\n", "$", " -", "${PORT}/"]) {
+    for (const sign of ["/", "\\n", "\\", "$", " -", "$A/", "${PORT}/"]) {
       for (const text of ["${HOST}" + sign.repeat(100_000) + keys[4]![1], keys[4]![1] + sign.repeat(100_000) + "${HOST}"]) {
         expect([sign, detectCredentialPattern(text)]).toEqual([sign, "aws-access-key"]);
       }
