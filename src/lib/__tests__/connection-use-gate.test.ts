@@ -540,6 +540,29 @@ describe("a connection without its saved record is no candidate", () => {
   });
 });
 
+describe("required preflight asks only for the chosen connection",()=>{
+  const own=row({id:"own",connectionId:"c-own",ownerUserId:ME});
+  const start=()=>hasRequiredConnectorConnectionForUse({packageId:own.connectorPackageId,actor}).catch((error:unknown)=>error);
+  beforeEach(()=>{
+    readExtensionAccessPolicy.mockResolvedValue(policy("workspace"));
+    getNangoSystem.mockReturnValue({providerConfigKeys:{github:"cinatra-github"}});
+    metadataList.mockReset().mockResolvedValue({state:"present",addresses:[{connectionId:"c-own",providerConfigKey:"cinatra-github"}]});
+  });
+  it("an own connection starts the run beside another one whose records cannot be read",async()=>{
+    listNangoConnectionsForScopeFilter.mockResolvedValue([own,row({id:"other",connectorKey:"githubToo",connectionId:"c-other",ownerUserId:ME})]);
+    configRead.mockResolvedValue({connections:{github:[{connectionId:"c-own",providerConfigKey:"cinatra-github"}],githubToo:"broken"}});
+    expect(await start()).toBe(true);
+    listNangoConnectionsForScopeFilter.mockResolvedValue([row({id:"other",connectorKey:"githubToo",connectionId:"c-other",ownerUserId:ME}),own]);
+    expect(await start()).toBeInstanceOf(ConnectionAvailabilityUnknownError);
+  });
+  it("the provider is asked for no other connection",async()=>{
+    listNangoConnectionsForScopeFilter.mockResolvedValue([own,row({id:"shared",connectionId:"c-shared",ownerUserId:OTHER_A})]);
+    configRead.mockResolvedValue({connections:{github:[{connectionId:"c-own",providerConfigKey:"cinatra-github"},{connectionId:"c-shared",providerConfigKey:"cinatra-github"}]}});
+    expect(await start()).toBe(true);
+    expect(metadataList.mock.calls).toEqual([[{providerConfigKeys:["cinatra-github"],connectionIds:["c-own"]}]]);
+  });
+});
+
 describe("required preflight keeps own primary before presence",()=>{
   it("does not switch from absent own primary to another present own address",async()=>{
     const first=row({id:"own-first",connectionId:"primary-first",ownerUserId:ME});

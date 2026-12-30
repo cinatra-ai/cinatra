@@ -26,8 +26,8 @@ const UNDECIDED: ConnectorReadiness = { connected: false, undecided: true };
 
 /**
  * Whether the connection that a start would use for this person is there. The
- * start check chooses it (`selectConnectionForStart`), so the two cannot differ
- * about which one it is; only the start asks the provider for it.
+ * start check takes the choice and the saved address from the same two functions
+ * (`selectConnectionForStart`, `savedAddressOf`); only the start asks the provider.
  *
  * Not connected: there is none, and saving one is possible.
  * Undecided: the acting person is not known here, several people share one with
@@ -39,7 +39,7 @@ export async function readStoredConnectionReadiness(
   { userId }: ConnectorReadinessContext,
 ): Promise<ConnectorReadiness> {
   try {
-    const { connectionSubjectUserId, readStoredConnectionRecords, savedAddressesOf, selectConnectionForStart } = await import(
+    const { connectionSubjectUserId, readStoredConnectionRecords, savedAddressOf, selectConnectionForStart } = await import(
       "@/lib/connection-use-gate"
     );
     const { resolveExtensionActorContext } = await import("@/lib/extension-host-actor");
@@ -48,9 +48,7 @@ export async function readStoredConnectionReadiness(
 
     const selection = await selectConnectionForStart(packageId, actor);
     if (selection.state === "ambiguous") return UNDECIDED;
-    if (selection.state === "selected" && selection.selected) {
-      if ((await savedAddressesOf([selection.selected], selection.records)).length > 0) return { connected: true };
-    }
+    if (selection.state === "selected" && (await savedAddressOf(selection.selected, selection.records))) return { connected: true };
 
     const keys = await statedKeys(packageId, actor);
     if (keys.length === 0) return UNDECIDED;

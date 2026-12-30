@@ -847,8 +847,7 @@ export async function selectConnectionForStart(packageId: string, actor: ActorCo
   | { state: "ambiguous"; candidateCount: number }
   | {
       state: "selected";
-      selected: NangoConnectionIdentity | undefined;
-      authorized: NangoConnectionIdentity[];
+      selected: NangoConnectionIdentity;
       /** The saved records; read only when a connection needs one. */
       records: Awaited<ReturnType<typeof readStoredConnectionRecords>>;
     }
@@ -880,24 +879,23 @@ export async function selectConnectionForStart(packageId: string, actor: ActorCo
       if (first) ownPrimary = authorizedOwn.find(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === first.connectionId) ?? ownPrimary;
     }
   }
-  return { state: "selected", selected: ownPrimary ?? authorizedShared[0], authorized, records };
+  const selected = ownPrimary ?? authorizedShared[0];
+  return selected ? { state: "selected", selected, records } : { state: "none" };
 }
 
-/** Where the provider keeps these connections, from their saved records. One without a record is left out. */
-export async function savedAddressesOf(
-  identities: readonly NangoConnectionIdentity[],
+/** Where the provider keeps this connection, from its saved record; nothing when there is no record of it. */
+export async function savedAddressOf(
+  identity: NangoConnectionIdentity,
   records: Awaited<ReturnType<typeof readStoredConnectionRecords>>,
-): Promise<{ identity: NangoConnectionIdentity; providerConfigKey: string; connectionId: string }[]> {
+): Promise<{ providerConfigKey: string; connectionId: string } | null> {
   const { getNangoSystem } = await import("@/lib/nango-system");
   const surface = getNangoSystem();
   if (!surface) throw new ConnectionAvailabilityUnknownError();
-  return identities.flatMap(identity => {
-    const entries = records?.[identity.connectorKey];
-    if (entries !== undefined && !Array.isArray(entries)) throw new ConnectionAvailabilityUnknownError();
-    const record = (entries as SavedNangoConnection[] | undefined)?.find(r => r.connectionId === identity.connectionId);
-    const providerConfigKey = record?.providerConfigKey || surface.providerConfigKeys[identity.connectorKey];
-    return record && providerConfigKey ? [{identity,providerConfigKey,connectionId:identity.connectionId}] : [];
-  });
+  const entries = records?.[identity.connectorKey];
+  if (entries !== undefined && !Array.isArray(entries)) throw new ConnectionAvailabilityUnknownError();
+  const record = (entries as SavedNangoConnection[] | undefined)?.find(r => r.connectionId === identity.connectionId);
+  const providerConfigKey = record?.providerConfigKey || surface.providerConfigKeys[identity.connectorKey];
+  return record && providerConfigKey ? { providerConfigKey, connectionId: identity.connectionId } : null;
 }
 
 /** Required start predicate, separate from token fetching. Caller has already
@@ -963,32 +961,26 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       await auditSentinelDeny({connectorKey:packageId,actor,subjectUserId,reason:"ambiguous_shared_candidates",candidateCount:selection.candidateCount});
       throw new AmbiguousSharedConnectionError({statusCode:403,reason:"forbidden",message:"More than one shared connection is available. Ask its owners to narrow the grants."});
     }
-    const { selected, authorized, records } = selection;
-    const existing: NangoConnectionIdentity[] = [];
-    const external = authorized.filter(row => row.connectorKey === "externalMcp");
-    if (external.length) {
+    // One usable connection is enough to start, and this is the one that counts.
+    // Another one decides nothing here, also when its record cannot be read.
+    const { selected, records } = selection;
+    let present = false;
+    if (selected.connectorKey === "externalMcp") {
       const { listExternalMcpServersForPreflight, externalMcpKeylessConnectionId } = await import("@/lib/external-mcp-registry");
-      const rows = await listExternalMcpServersForPreflight();
-      for (const identity of external) {
-        const row = rows.find(r => r.enabled && typeof r.serverUrl === "string" && r.serverUrl.trim() && (r.nangoConnectionId || externalMcpKeylessConnectionId(r.id)) === identity.connectionId);
-        if (!row || (row.orgId && row.orgId !== actor.organizationId) || (row.scope === "user" && row.userId !== subjectUserId)) continue;
-        // A keyless server has a real derived identity, not a fake vault entry.
-        // Keyed rows use their saved address; no account credential is fetched.
-        existing.push(identity);
-      }
-    }
-    const accountRows = authorized.filter(row => row.connectorKey !== "externalMcp");
-    if (accountRows.length) {
-      const addresses = await savedAddressesOf(accountRows, records);
-      if (addresses.length) {
+      // A keyless server has a real derived identity, not a fake vault entry.
+      // Keyed rows use their saved address; no account credential is fetched.
+      const row = (await listExternalMcpServersForPreflight()).find(r => r.enabled && typeof r.serverUrl === "string" && r.serverUrl.trim() && (r.nangoConnectionId || externalMcpKeylessConnectionId(r.id)) === selected.connectionId);
+      present = Boolean(row) && !(row?.orgId && row.orgId !== actor.organizationId) && !(row?.scope === "user" && row.userId !== subjectUserId);
+    } else {
+      const address = await savedAddressOf(selected, records);
+      if (address) {
         const { listNangoConnectionAddressesForPreflight } = await import("@/lib/nango-system");
-        const presence = await listNangoConnectionAddressesForPreflight({providerConfigKeys:[...new Set(addresses.map(r=>r.providerConfigKey))],connectionIds:[...new Set(addresses.map(r=>r.connectionId))]});
+        const presence = await listNangoConnectionAddressesForPreflight({providerConfigKeys:[address.providerConfigKey],connectionIds:[address.connectionId]});
         if (presence.state === "unknown") throw new ConnectionAvailabilityUnknownError();
-        for (const address of addresses) if (presence.addresses.some(r=>r.providerConfigKey===address.providerConfigKey && r.connectionId===address.connectionId)) existing.push(address.identity);
+        present = presence.addresses.some(r=>r.providerConfigKey===address.providerConfigKey && r.connectionId===address.connectionId);
       }
     }
-    if (selected && !existing.some(row => row.id === selected.id)) return await missing();
-    if (!selected) return await missing();
+    if (!present) return await missing();
     await enforceConnectionUse({identity:selected,actor,subjectUserId,source:"required-run-start"});
     return true;
   } catch (error) {

@@ -17,6 +17,8 @@ const world = vi.hoisted(() => ({
   /** Who else may use a connection, by its id. */
   shared: {} as Record<string, string[]>,
   actor: null as { principalId: string } | null,
+  /** What the model of the last chat turn was given. */
+  toolsOfTheTurn: undefined as { serverLabel?: string; allowedTools?: string[] | null }[] | undefined,
 }));
 vi.mock("@/lib/extension-host-actor", () => ({ resolveExtensionActorContext: async () => world.actor }));
 vi.mock("@/lib/database-metadata", async (importOriginal) => ({
@@ -63,6 +65,36 @@ vi.mock("@/lib/nango-system", async (importOriginal) => ({
     state: "present", addresses: connectionIds.map((connectionId) => ({ providerConfigKey: "p", connectionId })),
   }),
 }));
+// The chat turn is real. Around it stand no model, no real skills and no real address.
+vi.mock("@/lib/register-host-connector-services", () => ({}));
+vi.mock("@/app/api/chat/chat-user-context", () => ({ buildChatUserContextSections: async () => [] }));
+vi.mock("@/app/api/chat/extension-confirmation", () => ({ buildExtensionImplementationConfirmationPolicy: () => "" }));
+vi.mock("@cinatra-ai/skills/mcp-client", () => ({ createDeterministicSkillsClient: () => ({ installed: { get: async () => ({ body: "" }) } }) }));
+vi.mock("@cinatra-ai/skills", () => ({
+  ensureInstalledSkillsRegistered: async () => undefined, resolveInstalledSkillSourcePath: async () => null, retireSupersededChatSkillsOnce: async () => undefined,
+}));
+vi.mock("@/lib/wizard-staging-store", () => ({ getAllStagedByType: () => [] }));
+vi.mock("@/lib/wizard-manifest-registry", () => ({ getAllManifests: async () => [] }));
+vi.mock("@/lib/chat-mcp-actor-token", () => ({ issueChatMcpActorToken: () => "made-up" }));
+vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
+vi.mock("@/lib/artifacts/attachment-resolver-ports", () => ({ buildAttachmentResolverPorts: () => ({}) }));
+vi.mock("@/lib/agent-run-skills-used", () => ({ recordTurnSkillDelivery: async () => 0 }));
+vi.mock("@/lib/assistant-runtime/pending-confirmation-context", () => ({ buildPendingConfirmationContext: async () => "" }));
+vi.mock("@cinatra-ai/mcp-server/credentials", async (importOriginal) => ({
+  ...(await importOriginal<object>()), getPublicMcpServerUrl: () => "https://mcp.example.test/api/mcp",
+}));
+vi.mock("@cinatra-ai/llm", () => ({
+  hasConfiguredLlmRuntime: async () => true,
+  checkPublicMcpReachability: async () => ({ status: "reachable", url: "https://mcp.example.test/api/mcp" }),
+  resolveBoundDefaultAdapter: async () => ({ provider: "openai", defaultModel: "made-up" }),
+  BoundDefaultProviderUnavailableError: class extends Error {},
+  selectSkillDeliveryAdapter: () => ({ provider: "openai", deliver: async () => ({ tools: [{ type: "function", name: "shell" }], systemContext: "", exposure: [] }) }),
+  deliverInjectedSkillsInline: async () => ({ systemContext: "", exposure: [], dropped: [] }),
+  resolveChatExternalMcpTools: async () => [],
+  buildLlmMcpServerToolForChat: async (...of: Parameters<typeof import("@cinatra-ai/llm/mcp-access").buildLlmMcpServerToolForChat>) =>
+    (await import("@cinatra-ai/llm/mcp-access")).buildLlmMcpServerToolForChat(...of),
+  stream: async (input: { tools: { serverLabel?: string; allowedTools?: string[] | null }[] }) => { world.toolsOfTheTurn = input.tools; },
+}));
 // The registered tools; which connector a tool belongs to, the product's resolver says.
 vi.mock("@/lib/mcp-server", () => ({
   buildDelegatedChatCapabilityPlan: async ({ resolveCapabilityKey }: { resolveCapabilityKey: (name: string) => string | null }) => ({
@@ -71,18 +103,19 @@ vi.mock("@/lib/mcp-server", () => ({
 }));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: async () => undefined, logDeniedAuditEventStrictWithCooldown: async () => ({ id: "audit" }) }));
 vi.mock("@/lib/connector-access-resolver", () => ({
-  resolveConnectorCanonicalAccessSync: () => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: { formatVersion: 1, mode: "default", scope: "workspace", source: "declared" } } }),
+  resolveConnectorCanonicalAccessSync: () => world.installDown ? { status: "error" } : FOUND,
 }));
+const FOUND = vi.hoisted(() => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: { formatVersion: 1, mode: "default", scope: "workspace", source: "declared" } } }));
 
 import { ConnectorNotConfiguredError, runConnectorPreflight } from "@/lib/agent-run-enqueue";
 import { AmbiguousSharedConnectionError, ConnectionAvailabilityUnknownError } from "@/lib/connection-use-gate";
-import { readChatMcpCatalogState } from "@/lib/assistant-runtime/runtime";
+import { buildCinatraAssistantRuntimeConfig } from "@/lib/assistant-runtime/cinatra-assistant-config";
+import { runAssistantTurn } from "@/lib/assistant-runtime/runtime";
 import { evaluateAgentRunReadiness } from "@/lib/agent-run-readiness";
 import { resolveConfigurationNeedsForAgents } from "@/lib/configuration-needs.server";
 import { resolveConnectorBadgeState } from "@/lib/connectors-registry.server";
 import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS as built } from "@/lib/generated/extensions.server";
 import { __resetInstalledConnectorViewForTests } from "@/lib/static-bundle-lifecycle";
-import { resolveChatMcpAllowedTools } from "@cinatra-ai/llm/mcp-access";
 
 const PKG = "@one/mail";
 const TWO = "@two/mail-too";
@@ -134,8 +167,21 @@ const dependency = { kind: "connector" as const, edgeType: "runtime" as const, r
 function refusalOf(error: unknown): unknown {
   if (error instanceof AmbiguousSharedConnectionError) return "several are shared";
   if (error instanceof ConnectionAvailabilityUnknownError) return "not confirmed";
-  if (error instanceof ConnectorNotConfiguredError && error.reason === "no_usable_connection") return "refused";
+  if (error instanceof ConnectorNotConfiguredError) return error.reason === "no_usable_connection" ? "refused" : `refused: ${error.reason}`;
   return error;
+}
+
+/** Whether a chat turn of this person gives the model the tool. A turn without a list gives every one. */
+async function chatOffers(tool: string, userId: string | null) {
+  world.toolsOfTheTurn = undefined;
+  await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
+    messages: [{ role: "user", content: "hello" }], actorContext: world.actor as never, userId: userId ?? "", platformRole: "member",
+    sessionOrgId: (world.actor as { organizationId?: string } | null)?.organizationId ?? null, send: () => {}, turnIdentity: { turnId: "t", runId: "r" },
+  });
+  const own = world.toolsOfTheTurn!.find((entry) => entry.serverLabel === "cinatra")!;
+  // A tool of no connector is offered whatever is connected.
+  if (own.allowedTools !== null) expect(own.allowedTools).toContain("projects_list");
+  return own.allowedTools === null ? "every tool" : own.allowedTools!.includes(tool);
 }
 
 /** What the page shows, what the agent asks for, whether its start goes on, and whether the chat offers the tools. */
@@ -148,12 +194,7 @@ async function met(userId: string | null = "ada", packageName = PKG) {
   const start = await runConnectorPreflight({ [packageName]: "*" }, actor as never, "use").then(() => "goes on", refusalOf);
   // The page and the start choose the same connection, in every case below.
   expect(state.connected).toBe(start === "goes on");
-  const offered = await readChatMcpCatalogState({
-    actorContext: actor as never, userId: userId ?? "", sessionOrgId: (actor as { organizationId?: string } | null)?.organizationId ?? null,
-  }).then(resolveChatMcpAllowedTools, () => null);
-  // A tool of no connector is offered whatever is connected.
-  if (offered) expect(offered).toContain("projects_list");
-  const chat = offered ? offered.includes(TOOL[packageName]!) : "not decided";
+  const chat = await chatOffers(TOOL[packageName]!, userId);
   const refusal = evaluateAgentRunReadiness({ agentIdentifier: "@one/agent", summary });
   return { connected: state.connected, asksFor: summary.needs.map((need) => need.packageName), refusedAtOnce: refusal !== null, start, chat };
 }
@@ -186,7 +227,7 @@ describe("page, agent card, start and chat give one answer", () => {
     expect(await met("ben")).toEqual(CONNECTED);
   });
 
-  it("one of another organization, whatever its sharing says", async () => {
+  it("another person's of another organization, whatever its sharing says", async () => {
     save("b", "ben", { scope: "app", organizationId: "other", sharedWith: ["workspace"] });
     expect(await met()).toEqual(MISSING);
     world.actor = person("ada", "other");
@@ -275,6 +316,16 @@ describe("page, agent card, start and chat give one answer", () => {
     expect(await met()).toEqual(CONNECTED);
   });
 
+  it("two of their own, and the records of one key cannot be read: only the one that a start takes counts", async () => {
+    world.installs = [install(PKG, { connectionKeys: ["mail", "letters"] })];
+    save("a", "ada");
+    save("b", "ada", { connectorKey: "letters" });
+    world.records!.letters = "broken";
+    expect(await met()).toEqual(CONNECTED);
+    world.identities.reverse();
+    expect(await met()).toEqual({ ...UNDECIDED, start: "not confirmed", chat: true });
+  });
+
   it("one whose record does not say where the provider keeps it", async () => {
     save("a", "ada");
     world.records = { mail: [{ connectionId: "a", scope: "user", userId: "ada" }] };
@@ -307,12 +358,24 @@ describe("page, agent card, start and chat give one answer", () => {
 
   it.each([
     ["recordsDown", { start: "not confirmed", chat: true }],
-    ["identitiesDown", { start: "not confirmed", chat: "not decided" }],
-    ["installDown", { start: "not confirmed", chat: false }],
+    ["identitiesDown", { start: "not confirmed", chat: "every tool" }],
+    ["installDown", { start: "refused: access_read_error", chat: false }],
   ] as const)("a store that cannot be read: %s", async (down, more) => {
     save("a", "ada");
     world[down] = true;
     expect(await met()).toEqual({ ...UNDECIDED, ...more });
+  });
+
+  it("none registered, and the saved records cannot be read: not known", async () => {
+    world.recordsDown = true;
+    expect(await met()).toEqual(UNDECIDED);
+    Object.assign(world, { recordsDown: false, records: { mail: "broken" } });
+    expect(await met()).toEqual(UNDECIDED);
+  });
+
+  it("their own that they saved in another organization goes with them", async () => {
+    save("a", "ada", { organizationId: "other" });
+    expect(await met()).toEqual(CONNECTED);
   });
 
   it("reads every key that the connector states", async () => {

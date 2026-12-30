@@ -19,12 +19,8 @@ import {
 
 const NEEDED = ["test-failing-connector", "test-no-probe-connector", "test-missing-connector"];
 
-// None of them has an install record, so none states where it saves a connection.
-vi.mock("@/lib/static-bundle-lifecycle", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  readInstalledConnector: async () => [],
-}));
-// Three made-up connectors beside the real catalog.
+// Three made-up connectors beside the real catalog. Nobody is signed in here, so the
+// state of the one without a check in core is not known.
 vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
   return {
