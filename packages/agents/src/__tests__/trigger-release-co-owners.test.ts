@@ -48,10 +48,10 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-it("carries co-owners when runListVisibility is ['workspace'] and allowRunSharing is false", async () => {
+it.each([["workspace"], ["org:org-1"]])("carries co-owners when runListVisibility is ['%s'] and allowRunSharing is false", async (audience) => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
   tick.template.mockResolvedValue({
-    agentAuthPolicy: { ...DEFAULT_AGENT_AUTH_POLICY, runListVisibility: ["workspace"], allowRunSharing: false },
+    agentAuthPolicy: { ...DEFAULT_AGENT_AUTH_POLICY, runListVisibility: [audience] as AgentAuthPolicy["runListVisibility"], allowRunSharing: false },
   });
   let carried = false;
   tick.carry.mockImplementationOnce(async () => {
