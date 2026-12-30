@@ -1518,17 +1518,134 @@ def test_a_slot_handed_down_shares_its_id_with_a_placed_step(handed_down):
         inject_context_subflows(doc, "t")
 
 
+def _runnable(flow: Dict[str, Any]) -> Dict[str, Any]:
+    """A fixture flow, which describes the injection only, as a document the real library loads: every flow gets an end
+    and its control edges, a call step a url, and a map node a list to go through."""
+    doc = copy.deepcopy(flow)
+    brief = {"title": "brief", "type": "string"}
+
+    def complete(value):
+        if isinstance(value, list):
+            for item in value:
+                complete(item)
+        if not isinstance(value, dict):
+            return
+        for item in list(value.values()):
+            complete(item)
+        kind = value.get("component_type")
+        if kind:
+            value.setdefault("name", value.get("id", "edge"))
+        if kind == "Flow":
+            end = f"{value['id']}-end"
+            value["$referenced_components"][end] = {"component_type": "EndNode", "id": end, "name": end,
+                                                    "branch_name": "next"}
+            value["nodes"].append({"$component_ref": end})
+            value["control_flow_connections"] = [
+                {"component_type": "ControlFlowEdge", "name": f"then-{i}", "from_node": a, "to_node": b}
+                for i, (a, b) in enumerate(zip(value["nodes"], value["nodes"][1:]))
+            ]
+            value.update(inputs=[brief], data_flow_connections=[], outputs=[])
+        if kind == "StartNode":
+            value["inputs"] = [brief]
+        if kind == "ApiNode" and "url" not in value:
+            value.update(url="http://work.test/x", http_method="POST", outputs=[],
+                         data={p["title"]: "{{ %s }}" % p["title"] for p in value.get("inputs", [])})
+
+    complete(doc)
+    doc["agentspec_version"] = "26.1.0"
+    refs = doc["$referenced_components"]
+    for name, node in list(refs.items()):
+        if node.get("component_type") != "MapNode":
+            continue
+        # The map takes every input of its flow once more, as `iterated_<name>`; one list is enough to go through.
+        composed, _ = inject_context_subflows(doc, "t")
+        start = refs[doc["start_node"]["$component_ref"]]
+        start["inputs"] = start["inputs"] + [
+            {"title": f"iterated_{port['title']}", "type": "string", "default": ""}
+            for port in composed["$referenced_components"][node["subflow"]["$component_ref"]]["inputs"]
+        ] + [{"title": "rows", "type": "array", "items": {"type": "string"}}]
+        doc["inputs"] = start["inputs"]
+        doc["data_flow_connections"] = [{
+            "component_type": "DataFlowEdge", "name": "rows", "source_node": doc["start_node"], "source_output": "rows",
+            "destination_node": {"$component_ref": name}, "destination_input": "iterated_brief",
+        }]
+    return doc
+
+
 @pytest.mark.parametrize("row", _RECORDS["rows"], ids=lambda row: row["name"])
-def test_each_step_with_a_record_is_signed_where_it_stands(monkeypatch, tmp_path, row):
-    """Read from the mounted agent: the url map and the table its calls are judged by."""
+def test_each_context_step_is_signed_where_it_stands(monkeypatch, tmp_path, row):
+    """Each step of the shared table, as the mounted agent holds it at every place it stands, a nested flow and a mapped
+    one included: the loader's wrapper sends it, and what leaves carries the proof and the record of the table."""
+    pytest.importorskip("wayflowcore")
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+    from wayflowcore.agentspec import AgentSpecLoader
+    from wayflowcore.steps import ApiCallStep
+
     import agent_loader as al
 
-    _, _, mounted = _mount(monkeypatch, tmp_path, copy.deepcopy(row["flow"]))
+    pristine = ApiCallStep._execute_request
+    while getattr(pristine, "__cinatra_patched__", False):
+        pristine = pristine.__wrapped__
+    monkeypatch.setattr(ApiCallStep, "_execute_request", pristine)
+    monkeypatch.setenv("CINATRA_BASE_URL", "http://host.test")
+    monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
+    monkeypatch.setenv("CINATRA_CONTEXT_ATTEST_KEY", _RECORDS["key"])
+    al._patch_api_call_step_bridge_token()
+    _, _, mounted = _mount(monkeypatch, tmp_path, _runnable(row["flow"]), AgentSpecLoader())
     agent = mounted.server.agent
-    records = getattr(agent, "_cinatra_context_records", {})
-    assert set(records) == {s["nodeId"] for s in row["steps"] if s["record"] is not None}
-    for step_id in records:
-        assert al._HOST_ROUTE_WRITTEN_URLS[agent._cinatra_written_api_node_urls[step_id]] == "context"
+
+    def placed(flow, path=()):
+        for name, step in flow.steps.items():
+            if isinstance(step, ApiCallStep):
+                yield path, step
+            elif getattr(step, "flow", None) is not None:
+                yield from placed(step.flow, (*path, type(step).__name__))
+
+    class Sent(BaseException):
+        pass
+
+    calls = []
+
+    def capture(request):
+        calls.append(request)
+        raise Sent
+
+    real_client = httpx.AsyncClient
+
+    def client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(capture)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    now = _RECORDS["expiry"] - al._CONTEXT_ATTESTATION_TTL_SECONDS
+    monkeypatch.setattr(al, "time", SimpleNamespace(time=lambda: now))
+
+    expected = {s["nodeId"]: s for s in row["steps"]}
+    sent_from = {}
+    context_mark = al._WAYFLOW_CONTEXT_ID.set(_RECORDS["contextId"])
+    # What the task runner of the loader sets for the agent it runs.
+    records_mark = al._set_context_records_for(agent)
+    try:
+        for path, step in placed(agent):
+            if step.id not in expected:
+                continue
+            inputs = {d.name: "x" for d in step.input_descriptors}
+            with pytest.raises(Sent):
+                asyncio.run(step._invoke_step_async(inputs, None))
+            request = calls.pop()
+            assert request.headers.get("X-Cinatra-Context-Node") == step.id, path
+            assert request.headers.get("X-Cinatra-Context-Attestation") == expected[step.id]["attestation"], path
+            assert json.loads(request.content).get("contextRecord", "") == expected[step.id]["encoded"], path
+            sent_from.setdefault(step.id, set()).add(path)
+    finally:
+        al._WAYFLOW_CONTEXT_RECORDS.reset(records_mark)
+        al._WAYFLOW_CONTEXT_ID.reset(context_mark)
+    assert set(sent_from) == set(expected)
+    if row["name"] == "also mapped":
+        assert all(any("MapStep" in path for path in paths) for paths in sent_from.values())
 
 
 @pytest.mark.parametrize("field", ["flows", "context_providers"])
