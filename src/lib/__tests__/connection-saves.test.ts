@@ -397,18 +397,22 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     const taken: string[] = [];
     const takenTwice: string[] = [];
     for (const { key, providerConfigKey } of Object.values(system.connectorDefinitions)) {
-      for (const scope of ["app", "user"] as const) {
+      for (const [screen, { scope, body }] of Object.entries(screens)) {
         const takers: string[] = [];
         for (const { packageName, impl } of handlers) {
           empty();
           provider = providerConfigKey;
           kind = savedToday[key]?.kind ?? "API_KEY";
-          const asked = { connectorKey: key, providerConfigKey, connectionId, siteUrl, scope, userId: "probe" };
-          // A handler says when a key is not its own. One that fails has taken it.
-          const { handled } = await (impl as NangoConnectionMaterializer).materialize(asked).catch(() => ({ handled: true }));
+          // What the save request hands on: what the screen sent, the scope, and the person only for a personal connection.
+          const asked = { ...body({ connectorKey: key, providerConfigKey, connectionId }), scope, ...(scope === "user" ? { userId: "probe" } : {}) };
+          // A handler says when a key is not its own. One that fails, at once or later, has taken it.
+          let handled = true;
+          try {
+            handled = (await (impl as NangoConnectionMaterializer).materialize(asked)).handled;
+          } catch {}
           if (handled) takers.push(packageName);
         }
-        if (takers.length > 1) takenTwice.push(`${key} (${scope}): ${takers.join(" and ")}`);
+        if (takers.length > 1) takenTwice.push(`${key} (${screen}): ${takers.join(" and ")}`);
         taken.push(...takers);
       }
     }
