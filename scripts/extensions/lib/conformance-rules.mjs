@@ -10,7 +10,6 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, relative, resolve, sep } from "node:path";
 import {
-  candidateFile as candidateFileOfTree,
   checkConnectorManifestBorder as checkConnectorManifestBorderOfTree,
   checkDeclaredLogo as checkDeclaredLogoOfTree,
   checkManifest as checkManifestOfTree,
@@ -255,6 +254,7 @@ export function loadLiveRules(sdkRepoRoot) {
     accessConfigSrc,
     "CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION",
   );
+  const connectorAccessScopes = extractStringArrayConst(accessConfigSrc, "CONNECTOR_ACCESS_SCOPES");
   // artifact-ui (cinatra#1621): DERIVED from live source — the slot enum + the
   // `ui` ABI version from the leaf's artifact-contract.ts, and the canonical SDK
   // ABI from `packages/sdk-extensions/package.json`'s `cinatra.sdkAbiVersion`.
@@ -349,6 +349,9 @@ export function loadLiveRules(sdkRepoRoot) {
   if (connectorAccessConfigFormatVersion === null) {
     return { ok: false, missing: [], derivationFailed: "CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION" };
   }
+  if (!connectorAccessScopes || connectorAccessScopes.length === 0) {
+    return { ok: false, missing: [], derivationFailed: "CONNECTOR_ACCESS_SCOPES" };
+  }
   if (!artifactUiSlots || artifactUiSlots.length === 0) {
     return { ok: false, missing: [], derivationFailed: "ARTIFACT_UI_SLOTS" };
   }
@@ -414,6 +417,7 @@ export function loadLiveRules(sdkRepoRoot) {
     hostPortNames: new Set(hostPortNames),
     artifactAllowedCinatraKeys,
     connectorAccessConfigFormatVersion,
+    connectorAccessScopes,
     artifactUiSlots: new Set(artifactUiSlots),
     artifactUiReservedSlots: new Set(artifactUiReservedSlots),
     artifactUiAbiVersion,
@@ -605,13 +609,4 @@ export function checkDeclaredLogo(pkgDir, pkg, { packed, ...options } = {}) {
 
 export function checkConnectorManifestBorder(pkgDir, pkg, rules) {
   return checkConnectorManifestBorderOfTree(folderTree(pkgDir), pkg, rules);
-}
-
-export function candidateFile(pkgDir, relNoExt) {
-  return candidateFileOfTree(folderTree(pkgDir), relNoExt);
-}
-
-/** True for a file; a folder of that name is none (reading it would end the whole check). */
-export function isFileAt(pkgDir, rel) {
-  return folderTree(pkgDir).isFile(rel);
 }

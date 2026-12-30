@@ -8,11 +8,18 @@ import { builtInRules } from "./constants.mjs";
 /** The keys of a need, in the order in which an item holds them. */
 const KEYS = Object.freeze(/** @type {const} */ (["preferredProvider", "capabilityRequired"]));
 
+/** @typedef {{ llmProviderIdPattern: string, llmCapabilities: readonly string[] }} NeedForms */
+
 /** The form of each value, as the check of a written entry asks it. A name that a template fills in at run time has none. */
-function hasForm(/** @type {string} */ key, /** @type {unknown} */ value) {
-  const { llmProviderIdPattern, llmCapabilities } = builtInRules();
+function hasForm(/** @type {string} */ key, /** @type {unknown} */ value, /** @type {NeedForms} */ { llmProviderIdPattern, llmCapabilities }) {
   if (typeof value !== "string") return false;
   return key === "preferredProvider" ? new RegExp(llmProviderIdPattern).test(value) : llmCapabilities.includes(value);
+}
+
+/** Whether two lists state the same needs; the order, and an item that stands there twice, say nothing. */
+export function sameNeeds(/** @type {ReadonlyArray<Record<string, unknown>>} */ one, /** @type {ReadonlyArray<Record<string, unknown>>} */ other) {
+  const [a, b] = [one, other].map((list) => new Set(list.map((item) => JSON.stringify(KEYS.map((key) => item[key] ?? null)))));
+  return a.size === b.size && [...a].every((need) => b.has(need));
 }
 
 /** The flow states a need that cannot be read. It is never left out in silence. */
@@ -35,11 +42,11 @@ function hasTemplate(/** @type {unknown} */ settings) {
 }
 
 /** The need that one block of model settings states. One rule for every form it is written in: a template anywhere in it stops it. */
-function needOf(/** @type {unknown} */ block, /** @type {string} */ place) {
+function needOf(/** @type {unknown} */ block, /** @type {string} */ place, /** @type {NeedForms} */ forms) {
   if (block === undefined) return {};
   if (!isPlainObject(block)) throw new UnreadableNeed(`the model settings at ${place} are not an object`);
   const stated = KEYS.filter((key) => block[key] !== undefined);
-  for (const key of stated) if (!hasForm(key, block[key])) throw new UnreadableNeed(`${place}.${key} is none of the values it can have`);
+  for (const key of stated) if (!hasForm(key, block[key], forms)) throw new UnreadableNeed(`${place}.${key} is none of the values it can have`);
   if (hasTemplate(block)) throw new UnreadableNeed(`the model settings at ${place} are not certain before the run, because a template stands in them`);
   return Object.fromEntries(stated.map((key) => [key, block[key]]));
 }
@@ -76,15 +83,16 @@ function settingsIn(/** @type {unknown} */ data, /** @type {string} */ place) {
  * the flow states no need; the package then has no entry.
  *
  * @param {unknown} flow
+ * @param {NeedForms} [forms] the values a need can have; the written ones by default
  * @returns {Array<{ preferredProvider?: string, capabilityRequired?: "media_input" | "function_tools" | "native_mcp" }>}
  * @throws {UnreadableNeed}
  */
-export function llmRequirementsFromFlow(flow) {
+export function llmRequirementsFromFlow(flow, forms = builtInRules()) {
   if (!isPlainObject(flow)) return [];
   /** @type {Map<string, Record<string, unknown>>} */
   const found = new Map();
   const add = (/** @type {unknown} */ block, /** @type {string} */ place) => {
-    const need = needOf(block, place);
+    const need = needOf(block, place, forms);
     if (Object.keys(need).length > 0) found.set(JSON.stringify(need), need);
   };
   const cinatra = isPlainObject(flow.metadata) ? flow.metadata.cinatra : undefined;
