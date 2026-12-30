@@ -23,6 +23,7 @@
  * `listArtifactsPage` chain, and the content read resolves through the same
  * `resolveArtifactVersionForServe` + blob-store range read the serve route uses.
  */
+import { composeOboCeilingChain, type OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -886,8 +887,19 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       expect(listed.filter((id) => id.startsWith("place-")).sort()).toEqual(read);
       return read.map((id) => id.slice("place-".length));
     };
-    const run = (tier: string, id: string) =>
-      answered({ ...person, oboCeiling: tier === "organization" ? [{ tier, id }] : [{ tier, id }, { tier: "organization", id: ORG }] });
+    const place = (tier: "user" | "team" | "workspace" | "project" | "organization", id: string): OboCeilingChain =>
+      tier === "organization" ? [{ tier, id }] : [{ tier, id }, { tier: "organization", id: ORG }];
+    const run = (...at: Parameters<typeof place>) => answered({ ...person, oboCeiling: place(...at) });
+    // Each run is started by the one before it; its limit is composed as a start composes it.
+    const started = (...places: OboCeilingChain[]) => {
+      const [person1, team, workspace] = [place("user", PERSON)[0]!, place("team", "team-a")[0]!, place("workspace", "workspace-place")[0]!];
+      const narrower = [{ narrower: person1, wider: team }, { narrower: person1, wider: workspace }, { narrower: team, wider: workspace }];
+      return answered({ ...person, oboCeiling: places.reduce((parent, child) => {
+        const composed = composeOboCeilingChain(parent, child, narrower);
+        if (!composed.ok) throw new Error(composed.reason);
+        return composed.chain;
+      }) });
+    };
     const mayOpen = ["org", "own", "project-a", "project-b", "team-a", "team-b", "workspace"];
     expect({
       workspace: await run("workspace", "workspace-place"),
@@ -896,6 +908,15 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       project: await run("project", "project-place-a"),
       personal: await run("user", PERSON),
       "personal, of somebody else": await run("user", "usr-place-other"),
+      "personal, started by the team": await started(place("team", "team-a"), place("user", PERSON)),
+      "personal, started by the workspace": await started(place("workspace", "workspace-place"), place("user", PERSON)),
+      "personal, started by a personal run of the team":
+        await started(place("team", "team-a"), place("user", PERSON), place("user", PERSON)),
+      "personal, started by the team that the workspace started":
+        await started(place("workspace", "workspace-place"), place("team", "team-a"), place("user", PERSON)),
+      "team, started by the personal run": await started(place("user", PERSON), place("team", "team-a")),
+      "organization, started by a personal run of the team":
+        await started(place("team", "team-a"), place("user", PERSON), place("organization", ORG)),
       "no run": await answered(person),
     }).toEqual({
       workspace: ["workspace"],
@@ -904,6 +925,13 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       project: ["project-a"],
       personal: ["org", "own", "team-a", "team-b", "workspace"],
       "personal, of somebody else": ["org", "workspace"],
+      // A started run reads its own place, and beyond it only what the runs above it read.
+      "personal, started by the team": ["org", "own", "team-a", "workspace"],
+      "personal, started by the workspace": ["own", "workspace"],
+      "personal, started by a personal run of the team": ["org", "own", "team-a", "workspace"],
+      "personal, started by the team that the workspace started": ["own", "workspace"],
+      "team, started by the personal run": ["org", "own", "team-a", "workspace"],
+      "organization, started by a personal run of the team": ["org", "own", "team-a", "workspace"],
       "no run": mayOpen,
     });
   });

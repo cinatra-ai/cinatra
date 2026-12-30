@@ -125,6 +125,49 @@ function redactInaccessibleEvent(
   };
 }
 
+async function mayRead(
+  identity: ResourceForAccessCheck,
+  request: PrimitiveInvocationRequest<unknown>,
+): Promise<boolean> {
+  try {
+    await enforceResourceAccess(identity, request.actor, "object.read");
+    return true;
+  } catch (e) {
+    if (e instanceof AuthzError) return false;
+    throw e;
+  }
+}
+
+/** An agent run: its actor carries the place it is limited to. */
+const isRun = (request: PrimitiveInvocationRequest<unknown>): boolean =>
+  (request.actor as { oboCeiling?: unknown }).oboCeiling != null;
+
+/**
+ * The event without the state before it, when the run may not read that state: an
+ * event that opens an object also stores how the object was while it was closed
+ * (cinatra#7659). The owner and the share of that time stand in the snapshot.
+ */
+async function withoutClosedStateBefore(
+  event: ObjectChangeEvent,
+  request: PrimitiveInvocationRequest<unknown>,
+): Promise<ObjectChangeEvent> {
+  if (!isRun(request) || !event.beforeSnapshot) return event;
+  const before = event.beforeSnapshot.payload;
+  const text = (key: string) => (typeof before[key] === "string" ? (before[key] as string) : null);
+  const readable = await mayRead(
+    buildObjectResourceCheck({
+      id: event.objectId,
+      orgId: text("org_id"),
+      projectId: text("project_id"),
+      ownerLevel: text("owner_level"),
+      ownerId: text("owner_id"),
+      visibility: text("visibility"),
+    } as ObjectScopeSnapshot),
+    request,
+  );
+  return readable ? event : { ...event, beforeSnapshot: null };
+}
+
 // Explicit per-event read verdict. The attempts list must filter by the AUTHZ
 // verdict, not by snapshot survival (snapshot-survival is the redaction shape,
 // not the read decision, and can drift). filterEventsForReadAccess delegates
@@ -157,16 +200,11 @@ async function partitionEventsForReadAccess(
         identity = buildObjectResourceCheck(current);
       }
     }
-    try {
-      await enforceResourceAccess(identity, request.actor, "object.read");
-      out.push({ event, canRead: true });
-    } catch (e) {
-      if (e instanceof AuthzError) {
-        // Partial-visibility — surface a redacted shape.
-        out.push({ event: redactInaccessibleEvent(event), canRead: false });
-      } else {
-        throw e;
-      }
+    if (await mayRead(identity, request)) {
+      out.push({ event: await withoutClosedStateBefore(event, request), canRead: true });
+    } else {
+      // Partial-visibility — surface a redacted shape.
+      out.push({ event: redactInaccessibleEvent(event), canRead: false });
     }
   }
   return out;
@@ -372,7 +410,9 @@ export function createObjectHistoryPrimitiveHandlers() {
         limit: input.limit,
         orgId: target.orgId,
       });
-      return { ok: true as const, events };
+      // cinatra#7659: a run may read the object now and still not what was stored
+      // while it was closed, so each event is asked. A person's call is as it was.
+      return { ok: true as const, events: isRun(request) ? await filterEventsForReadAccess(events, request) : events };
     },
 
     "change_set_eligibility_get": async (

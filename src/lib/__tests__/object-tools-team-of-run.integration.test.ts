@@ -83,6 +83,7 @@ describe.skipIf(!hasDb)("the object tools and the team of a run (real DB)", () =
   it("a run of team A lists and reads the row that only team A may see and the one open to the organization, and not that of team B", async () => {
     expect(await listed(TEAM_A_RUN)).toEqual(["organization", "team A"]);
     expect(await call(TEAM_A_RUN, "objects_get", { objectId: "team A" })).toMatchObject({ object: { id: "team A" } });
+    expect(await call(TEAM_A_RUN, "objects_get", { objectId: "organization" })).toMatchObject({ object: { id: "organization" } });
     expect(await call(TEAM_A_RUN, "objects_get", { objectId: "team B" })).toEqual({ object: null });
   });
 

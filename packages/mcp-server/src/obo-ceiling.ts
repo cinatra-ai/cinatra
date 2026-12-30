@@ -33,7 +33,16 @@ export type OboCeilingTier =
   | "project";
 
 /** A single bound on one axis. */
-export type OboCeiling = { tier: OboCeilingTier; id: string };
+export type OboCeiling = {
+  tier: OboCeilingTier;
+  id: string;
+  /**
+   * The wider owners that a composition dropped for this narrower one: the places
+   * of the runs above a started run. They bound only what the READING rule opens
+   * beyond the element itself (`resourceReadableInCeiling`).
+   */
+  within?: OboCeiling[];
+};
 
 /** The carried set of ceilings. A resource must satisfy ALL applicable members. */
 export type OboCeilingChain = OboCeiling[];
@@ -49,12 +58,13 @@ const OBO_CEILING_TIERS: ReadonlySet<string> = new Set([
 /** Type guard for a single ceiling element (tier in the 5-set, non-empty id). */
 export function isOboCeiling(value: unknown): value is OboCeiling {
   if (typeof value !== "object" || value === null) return false;
-  const v = value as { tier?: unknown; id?: unknown };
+  const v = value as { tier?: unknown; id?: unknown; within?: unknown };
   return (
     typeof v.tier === "string" &&
     OBO_CEILING_TIERS.has(v.tier) &&
     typeof v.id === "string" &&
-    v.id.length > 0
+    v.id.length > 0 &&
+    (v.within === undefined || (Array.isArray(v.within) && v.within.every(isOboCeiling)))
   );
 }
 
@@ -428,6 +438,16 @@ function reduceOwnerAxis(
   return { ok: false, pair: [ownerEls[0], ownerEls[1]] };
 }
 
+/** The element, bounded for reading by these places and by all that bounded them. */
+function boundedBy(element: OboCeiling, places: OboCeiling[]): OboCeiling {
+  const within = [...(element.within ?? [])];
+  for (const place of places.flatMap((p) => [p, ...(p.within ?? [])])) {
+    if ([element, ...within].some((known) => ceilingKey(known) === ceilingKey(place))) continue;
+    within.push({ tier: place.tier, id: place.id });
+  }
+  return within.length > 0 ? { ...element, within } : element;
+}
+
 /**
  * Compose a child's own derived ceiling chain with its parent run's chain.
  *
@@ -445,7 +465,9 @@ function reduceOwnerAxis(
  *    row. Under the visibility lattice their intersection is the verified-narrower
  *    tier — collapse to it using `ownerContainments`. With no verified nesting →
  *    fail closed `unverified_owner_containment` (never a silently-unsatisfiable
- *    persisted chain). Single or zero owner-tier elements pass through untouched
+ *    persisted chain). The kept tier remembers the dropped ones (`within`), over
+ *    every level, so the child never reads through the reading rule what its
+ *    parent does not. Single or zero owner-tier elements pass through untouched
  *    (single-axis behavior is byte-stable).
  *  - INCOMPARABLE cross-axis pairs (owner vs project, owner vs org) are DIFFERENT
  *    resource facets → both carried, never collapsed, strict satisfy-all at
@@ -463,7 +485,9 @@ export function composeOboCeilingChain(
   // Union + dedup (child first so its freshly-derived anchor leads the chain).
   const merged: OboCeiling[] = [...child];
   for (const p of parent) {
-    if (!merged.some((m) => m.tier === p.tier && m.id === p.id)) merged.push(p);
+    const same = merged.findIndex((m) => m.tier === p.tier && m.id === p.id);
+    if (same === -1) merged.push(p);
+    else merged[same] = boundedBy(merged[same]!, p.within ?? []);
   }
 
   // Any single-valued facet carrying two distinct ids is unsatisfiable. This also
@@ -496,7 +520,8 @@ export function composeOboCeilingChain(
     const collapsed = merged.filter(
       (c) => !OWNER_AXIS_TIERS.has(c.tier) || c === kept,
     );
-    return { ok: true, chain: collapsed };
+    const bounded = boundedBy(kept, ownerEls.filter((c) => c !== kept));
+    return { ok: true, chain: collapsed.map((c) => (c === kept ? bounded : c)) };
   }
 
   return { ok: true, chain: merged };
@@ -574,6 +599,9 @@ export const ORGANIZATION_OPEN_VISIBILITIES = ["organization", "public"] as cons
  *     that is open to the whole organization of the chain;
  *   - a person as the owner element is also satisfied by a resource of a team
  *     of this same person;
+ *   - what these two open to a STARTED run must also be readable in each place
+ *     the element was narrowed from (`within`), so a started run never reads
+ *     beyond its own place what the runs above it do not;
  *   - a workspace, a project and the organization element stay strict, so a
  *     run of a project reads what carries this project, and a run of the
  *     workspace what the workspace owns.
@@ -591,17 +619,21 @@ export function resourceReadableInCeiling(
   const openToOrganization =
     (ORGANIZATION_OPEN_VISIBILITIES as readonly (string | null | undefined)[]).includes(resource.visibility) &&
     chain.some((c) => c.tier === "organization" && satisfiesCeiling(resource, c));
-  return chain.every((c) => {
-    if (satisfiesCeiling(resource, c)) return true;
-    if (c.tier === "team") return openToOrganization;
-    if (c.tier !== "user") return false;
+  const opened = (c: OboCeiling): boolean => {
+    if (c.tier !== "team" && c.tier !== "user") return false;
+    if (openToOrganization) return true;
     return (
-      openToOrganization ||
-      (reader.userId === c.id &&
-        resource.owner?.tier === "team" &&
-        (reader.teamIds ?? []).includes(resource.owner.id))
+      c.tier === "user" &&
+      reader.userId === c.id &&
+      resource.owner?.tier === "team" &&
+      (reader.teamIds ?? []).includes(resource.owner.id)
     );
-  });
+  };
+  return chain.every(
+    (c) =>
+      satisfiesCeiling(resource, c) ||
+      (opened(c) && (c.within ?? []).every((place) => satisfiesCeiling(resource, place) || opened(place))),
+  );
 }
 
 function satisfiesCeiling(r: CeilingResource, c: OboCeiling): boolean {

@@ -454,7 +454,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     const result = composeOboCeilingChain(parent, child, [
       { narrower: { tier: "user", id: "u1" }, wider: { tier: "team", id: "t1" } },
     ]);
-    expectChainMembers(result, [{ tier: "user", id: "u1" }, orgFloor]);
+    expectChainMembers(result, [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] }, orgFloor]);
     if (!result.ok) return;
     // A user-U row in the org is WITHIN the collapsed chain (previously denied).
     expect(
@@ -480,7 +480,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     const result = composeOboCeilingChain(parent, child, [
       { narrower: { tier: "user", id: "u1" }, wider: { tier: "team", id: "t1" } },
     ]);
-    expectChainMembers(result, [{ tier: "user", id: "u1" }, orgFloor]);
+    expectChainMembers(result, [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] }, orgFloor]);
   });
 
   it("MIXED workspace+team with a verified fact (team T ∈ workspace W) → collapse to team T", () => {
@@ -489,7 +489,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     const result = composeOboCeilingChain(parent, child, [
       { narrower: { tier: "team", id: "t1" }, wider: { tier: "workspace", id: "w1" } },
     ]);
-    expectChainMembers(result, [{ tier: "team", id: "t1" }, orgFloor]);
+    expectChainMembers(result, [{ tier: "team", id: "t1", within: [{ tier: "workspace", id: "w1" }] }, orgFloor]);
   });
 
   it("MIXED owner tiers keep the org floor + project when collapsing (parent project P, mixed owners)", () => {
@@ -504,7 +504,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
       { narrower: { tier: "user", id: "u1" }, wider: { tier: "team", id: "t1" } },
     ]);
     expectChainMembers(result, [
-      { tier: "user", id: "u1" },
+      { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
       { tier: "project", id: "p1" },
       orgFloor,
     ]);
@@ -592,7 +592,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     // Owner axis collapsed to user u1; team t1 dropped (subsumed under the fact).
     expect(grand.chain).toEqual(
       expect.arrayContaining([
-        { tier: "user", id: "u1" },
+        { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
         { tier: "project", id: "pj" },
         orgFloor,
       ]),
@@ -619,7 +619,18 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
         { narrower: { tier: "team", id: "t1" }, wider: { tier: "workspace", id: "w1" } },
       ],
     );
-    expectChainMembers(result, [{ tier: "user", id: "u1" }, orgFloor]);
+    expectChainMembers(result, [
+      { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }, { tier: "workspace", id: "w1" }] },
+      orgFloor,
+    ]);
+  });
+
+  it("the places above a run are kept when the next one has the same place, and a damaged one is no chain (cinatra#7659)", () => {
+    const parent: OboCeilingChain = [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] }, orgFloor];
+    const again = composeOboCeilingChain(parent, [{ tier: "user", id: "u1" }, orgFloor]);
+    expectChainMembers(again, parent);
+    expect(parseOboCeilingChain(JSON.stringify(parent))).toEqual(parent);
+    expect(parseOboCeilingChain(JSON.stringify([{ tier: "user", id: "u1", within: [{ tier: "team" }] }, orgFloor]))).toBeNull();
   });
 
   it("MIXED owner tiers, INCOMPLETE facts (no single global-narrowest) → fail closed", () => {

@@ -295,6 +295,8 @@ export function buildOwnershipFilter(actor: ActorContext): OwnershipFilterFragme
  *   - team         → `owner_level + owner_id`, or the row is open to the
  *                    organization of the chain
  *   - user         → as team, or a team of this same person owns the row
+ *   - what team and user open beyond the owner is AND-joined with the same
+ *     clause of each place the element was narrowed from (`within`)
  *
  * Elements are AND-joined (a row must satisfy every element). Returns null when
  * there is no ceiling so callers keep their exact pre-ceiling SQL. A write does
@@ -307,23 +309,25 @@ function buildCeilingClause(
   const chain = actor.oboCeiling;
   if (!chain || chain.length === 0) return null;
   const organization = chain.find((c) => c.tier === "organization");
-  const parts = chain.map((c) => {
+  const clause = (c: (typeof chain)[number]): string => {
     if (c.tier === "organization") return `org_id = ${ph(c.id)}`;
     if (c.tier === "project") return `project_id = ${ph(c.id)}`;
     const own = `(owner_level = ${ph(c.tier)} AND owner_id = ${ph(c.id)})`;
     if (c.tier === "workspace") return own;
-    const ways = [own];
+    const opened: string[] = [];
     if (organization) {
-      ways.push(
+      opened.push(
         `(visibility = ANY(${ph([...ORGANIZATION_OPEN_VISIBILITIES])}::text[]) AND org_id = ${ph(organization.id)})`,
       );
     }
     if (c.tier === "user" && actor.principalId === c.id) {
-      ways.push(`(owner_level = 'team' AND owner_id = ANY(${ph(actor.teamIds ?? [])}::text[]))`);
+      opened.push(`(owner_level = 'team' AND owner_id = ANY(${ph(actor.teamIds ?? [])}::text[]))`);
     }
-    return `(${ways.join(" OR ")})`;
-  });
-  return `(${parts.join(" AND ")})`;
+    if (opened.length === 0) return own;
+    const bounds = (c.within ?? []).map((place) => clause({ tier: place.tier, id: place.id }));
+    return `(${own} OR ${[`(${opened.join(" OR ")})`, ...bounds].join(" AND ")})`;
+  };
+  return `(${chain.map(clause).join(" AND ")})`;
 }
 
 /** A row's ownership columns as the facets the ceiling rules compare. */

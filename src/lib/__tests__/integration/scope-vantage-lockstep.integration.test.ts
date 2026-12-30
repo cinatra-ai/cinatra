@@ -150,11 +150,18 @@ describe("the reading rule of a run — SQL vs row predicate agree", () => {
     ...places.slice(0, 4).map((place) => [
       place, { tier: "organization" as const, id: ORG }, { tier: "project" as const, id: "proj-x" },
     ]),
+    // Started runs: the places above them bound what the rule opens.
+    ...[
+      { tier: "user" as const, id: "user-1", within: [{ tier: "team" as const, id: "team-a" }] },
+      { tier: "user" as const, id: "user-1", within: [{ tier: "workspace" as const, id: ORG }] },
+      { tier: "user" as const, id: "user-1", within: [{ tier: "team" as const, id: "team-a" }, { tier: "workspace" as const, id: ORG }] },
+      { tier: "team" as const, id: "team-a", within: [{ tier: "workspace" as const, id: ORG }] },
+    ].map((place) => [place, { tier: "organization" as const, id: ORG }]),
     // A platform admin sees open rows of every organization; the limit keeps to its own.
     [{ tier: "team", id: "team-a" }, { tier: "organization", id: ORG2 }],
     [{ tier: "team", id: "team-a" }],
   ];
-  it.each(chains.map((chain) => [chain.map((c) => `${c.tier} ${c.id}`).join(" + "), chain] as const))("%s", async (_name, oboCeiling) => {
+  it.each(chains.map((chain) => [chain.map((c) => [`${c.tier} ${c.id}`, ...(c.within ?? []).map((w) => `${w.tier} ${w.id}`)].join(" within ")).join(" + "), chain] as const))("%s", async (_name, oboCeiling) => {
     for (const platformRole of ["member", "platform_admin"] as const) {
       const actor = baseActor({ teamIds: ["team-a", "team-b"], projectIds: ["proj-x"], platformRole, oboCeiling });
       expect(predicateSet(vantageFromActor(actor), oboCeiling)).toEqual(await sqlSet(actor));
