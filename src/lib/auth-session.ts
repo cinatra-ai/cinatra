@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { mapMembershipRoleToOrgRole } from "@cinatra-ai/mcp-server/auth-plugins";
 import { auth, ensureGoogleAvatarSync, ensureInitialAdminBootstrap, ensureDefaultOrganizationMembership, ensureAssistantBootstrap } from "@/lib/auth";
-import { betterAuthDb, betterAuthMembers } from "@/lib/better-auth-db";
+import { betterAuthDb, betterAuthMembers, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { notifPerf, notifPerfNote, notifPerfNow } from "@cinatra-ai/notifications/perf-log";
 import { CURRENT_PATH_HEADER, buildSignInPath } from "@/lib/auth-redirect-target";
 
@@ -446,6 +446,59 @@ export async function resolveActorGrantsForUserInOrg(
     teamIds,
     ...(teamRoles ? { teamRoles } : {}),
     ...(orgRole ? { orgRole } : {}),
+  };
+}
+
+/**
+ * The same person with the rights of this moment, for work that opens one thing
+ * after another. Every axis is read from the database, none from the
+ * per-request cache. The person never gets more than `actor` carries, so an
+ * actor that is held narrow (a chat window on a website) stays narrow.
+ * `undefined` when `actor` is no person of an organization, or the person has
+ * left it and is no platform administrator.
+ */
+export async function actorAsOfNow(actor: ActorContext): Promise<ActorContext | undefined> {
+  const { platformRole, orgRole, teamRoles, projectGrants, projectIds: _derived, ...person } = actor;
+  void _derived;
+  if (actor.principalType !== "HumanUser" || !actor.organizationId) return undefined;
+  const now = await resolveActorGrantsForUserInOrg(actor.principalId, actor.organizationId, betterAuthDb);
+  const platformAdmin = platformRole === "platform_admin" && (await readUserIsPlatformAdmin(actor.principalId));
+  // Without a role of the organization to begin with, a membership found now is a new one.
+  if (!(orgRole && now.orgRole) && !platformAdmin) return undefined;
+  const teamIds = now.teamIds.filter((id) => actor.teamIds?.includes(id));
+  const grants = now.projectGrants.flatMap((grant) => {
+    const before = projectGrants?.find((g) => g.projectId === grant.projectId);
+    return before ? [before.effectiveRole === grant.effectiveRole ? grant : { ...grant, effectiveRole: "read" as const }] : [];
+  });
+  return {
+    ...person,
+    teamIds,
+    ...(platformRole ? { platformRole: platformAdmin ? "platform_admin" : "member" } : {}),
+    // A role that has changed counts as the lowest one, here and for a team or a project.
+    ...(orgRole && now.orgRole ? { orgRole: orgRole === now.orgRole ? orgRole : "member" } : {}),
+    ...(teamRoles
+      ? {
+          teamRoles: Object.fromEntries(
+            teamIds.map((id) => [id, teamRoles[id] === now.teamRoles?.[id] ? (teamRoles[id] ?? "member") : "member"]),
+          ),
+        }
+      : {}),
+    ...(projectGrants ? { projectGrants: grants, projectIds: grants.map((g) => g.projectId) } : {}),
+  };
+}
+
+/**
+ * The person of a turn, for work that opens one thing after another. The rights
+ * are read once here, when the turn starts, and again at each call: a right
+ * counts when the person has it at both times. The first reading is needed,
+ * because `actor` itself says `member` also for a person who is none.
+ */
+export function personOfTurn(actor: ActorContext): () => Promise<ActorContext | undefined> {
+  const atStart = actorAsOfNow(actor);
+  atStart.catch(() => {}); // A failed reading is told to each caller below.
+  return async () => {
+    const person = await atStart;
+    return person && actorAsOfNow(person);
   };
 }
 
