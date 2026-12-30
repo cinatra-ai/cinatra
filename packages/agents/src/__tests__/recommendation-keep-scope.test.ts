@@ -22,7 +22,7 @@ const snapshot = (over: Partial<AssignmentScopeSnapshot> = {}): AssignmentScopeS
  *
  * `offeredRecommendationScopes` now asks a predicate rather than searching
  * three id lists, because belonging to a scope is not authority over it (the
- * real predicate is `administersScope`, wired at the caller).
+ * real predicate is `resolveAssignmentWriteAuthority`, wired at the caller).
  * These lists stand for the scopes that predicate ADMITS, so every case below
  * still drives the same axes it always did.
  */

@@ -1,5 +1,6 @@
 // One function says who administers a scope (cinatra#7761). The table below is
 // its whole rule: one row per person, one column per scope.
+// red-first-expect: administersScope) is not a function
 import { describe, expect, it } from "vitest";
 
 import {
