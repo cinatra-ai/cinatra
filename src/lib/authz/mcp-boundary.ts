@@ -348,6 +348,16 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     // The boundary's other rules; a call they refuse never uses the decision up.
     const decision = await decideMcpBoundary(req, true);
     if (!decision.allowed && decision.shouldBlock) return decision;
+    // cinatra#6470: a held call of this run that a person confirmed carries its own release, for exactly this tool
+    // and these arguments, once. It stands in the place of the recorded decision below.
+    const { takeOutwardHoldRelease } = await import("@/lib/connector-instance-pending-call-store");
+    const releasedCallId = takeOutwardHoldRelease(req.primitiveName, req.toolArguments, req.ctx?.runId ?? undefined);
+    if (releasedCallId !== null) {
+      await audit(req, "agent_run", "allowed", {
+        mode: "enforced", boundary: perimeter, via: "held_call_release", pendingCallId: releasedCallId,
+      });
+      return decision;
+    }
     // 3: the person's decision, consumed once before the effect.
     const consumption = await host.consumeOutwardRunAction(checked);
     // 4: this one call is admitted.
@@ -443,6 +453,10 @@ function admittedToDelegatedChat(req: McpBoundaryRequest, packageName: string): 
   if (req.primitiveName !== req.primitiveName.toLowerCase()) return false;
   const registration = extensionToolRegistrationFor(req.primitiveName, packageName, target);
   if (!registration) return false;
+  // cinatra#6880: an admission is an install's. The image's copy of the package has no installed version, so the
+  // record an install of the same version wrote never covers it.
+  if (target.kind === "extension-default" &&
+      (registration as { resolvedVersion?: string | null }).resolvedVersion !== target.version) return false;
   const planned = {
     name: req.primitiveName,
     registeredName: req.primitiveName,

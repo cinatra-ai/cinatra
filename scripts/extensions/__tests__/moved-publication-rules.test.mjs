@@ -83,7 +83,8 @@ const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  // `mts` and `cts` are added to the reference (cinatra#7330): the rule reads every code file ending.
+  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },

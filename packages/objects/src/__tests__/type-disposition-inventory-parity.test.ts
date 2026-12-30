@@ -124,7 +124,9 @@ describe("type-driven disposition inventory parity (epic #1785 merge gate)", () 
       expect(objectTypeRegistry.definerOf("@cinatra-ai/email:recipient")).toBe(pkg.name);
       expect(def!.dispositions?.projection).toBe("none");
       expect(def!.dispositions?.sensitivity).toBe("sensitive");
-      expect(def!.identityKey?.({ runId: "run-1", contactKey: "contact:c1" })).toBe("run-1:contact:c1");
+      expect(def!.identityKey?.({ runId: "run-1", contactKey: "contact:c1" })).toBe(
+        JSON.stringify(["run-1", "contact:c1"]),
+      );
     } finally {
       objectTypeRegistry.removeByPackage(pkg.name);
       semanticRendererRegistry.removeByPackage(pkg.name);

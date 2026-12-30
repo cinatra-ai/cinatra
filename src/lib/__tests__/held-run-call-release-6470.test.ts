@@ -1,0 +1,676 @@
+// red-first-expect: readRunToolRegistration
+/**
+ * cinatra#6470: the release of one held call of an agent run.
+ *
+ * The real executor, the real door of the host's tools, the real `enforceMcpBoundary`, the real guarded outward run
+ * action and the real single-use release run. Doubles: the map of the registered tools, the audit writer, the
+ * classification reader, the run's bound policy, and the record of the held calls, which keeps one row and takes it
+ * with the same condition as the store's SQL (the SQL itself: `run-held-call-release-6470.integration.test.ts`).
+ */
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
+import * as auditModule from "@/lib/authz/audit";
+import * as augmentModule from "@/lib/authz/inventory-augment";
+import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
+import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
+import { recordLoadedExtensionIdentity, retireLoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
+import {
+  __resetVersionKeyedServingForTests, beginVersionKeyedRegistration, resolveVersionKeyedMcpTool,
+} from "@/lib/extension-version-keyed-serving";
+
+const SEND = "example_mail_send";
+const NEVER = "approvals_decide";
+
+const h = vi.hoisted(() => {
+  class RunStepToolPolicyRefusal extends Error {
+    constructor(readonly code: string) { super(code); this.name = "RunStepToolPolicyRefusal"; }
+  }
+  return {
+    RunStepToolPolicyRefusal,
+    tools: new Map<string, unknown>(),
+    sourceIsCurrent: true,
+    onSourceRead: null as null | (() => unknown),
+    onRunRead: null as null | (() => unknown),
+    onBoundary: null as null | (() => unknown),
+    /** The run is bound to one version of the extension. */
+    pinned: false,
+    onPinnedVersionRead: null as null | (() => unknown),
+    limit: { kind: "undeclared" } as { kind: string; tools?: string[] },
+    consumeDecision: vi.fn(),
+  };
+});
+vi.mock("@/lib/mcp-server", () => ({ buildHostSelfPrimitiveHandlers: async () => new Map(h.tools) }));
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readCurrentRunStepToolPolicy: async () => {
+    await h.onSourceRead?.();
+    if (!h.sourceIsCurrent) throw new h.RunStepToolPolicyRefusal("step_tool_run_source_inactive");
+    return { source: "bound-source-under-test" };
+  },
+  readTrustedOptionalStepToolLimit: () => h.limit,
+  RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
+  consumeRunActionDecision: (...args: unknown[]) => h.consumeDecision(...args),
+}));
+
+// The run is bound to no version of an extension, so the default one serves it, unless a test pins one.
+vi.mock("@cinatra-ai/agents", () => ({
+  readAgentRunById: async (id: string) => {
+    await h.onRunRead?.();
+    return { id, orgId: "org-1", templateId: "t-1", dependentInstallId: h.pinned ? "install-agent" : null };
+  },
+  readAgentTemplateById: async () => null,
+}));
+vi.mock("@cinatra-ai/extensions/canonical-store", async (original) => ({
+  ...(await original<object>()),
+  readInstalledExtensionById: async (id: string) => {
+    if (id === "install-agent") {
+      return { id, status: "active", dependencyEdges: [{ packageName: "@example-org/mail", resolvedInstallId: "install-pinned" }] };
+    }
+    await h.onPinnedVersionRead?.();
+    return { id, status: "active", isDefault: false, version: "1.0.0" };
+  },
+}));
+
+import { __resetHostSelfPrimitiveHandlers, callHeldRunPrimitive, callHostPrimitive, readRunToolRegistration } from "@/lib/extension-self-mcp";
+import { releaseRunToolCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import {
+  computeArgsDigest, computeOutwardTargetFingerprint, computeRunToolFingerprint, runWithOutwardHoldRelease,
+  takeOutwardHoldRelease, type ConnectorInstancePendingCallRecord,
+} from "@/lib/connector-instance-pending-call-store";
+
+const ARGS = { to: "a@example.com", body: "hi" };
+const source = { contextId: "ctx-1", stepId: "step-1", executionAttemptId: "attempt-1",
+  sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64) };
+const frame = (over: Partial<McpRequestContext> = {}): McpRequestContext =>
+  ({ orgId: "org-1", userId: "user-1", runId: "run-1", verifiedStepId: "step-1", verifiedExecutedSource: source,
+    orgWriteAuthority: { orgId: "org-1" }, ...over }) as McpRequestContext;
+
+type Registration = { handler: (input: unknown) => Promise<unknown>; schema: unknown; markings: unknown; outward: unknown; version: string; owner: string };
+const calls: Array<{ input: unknown; frame: McpRequestContext | undefined }> = [];
+const registration = (over: Partial<Registration> = {}): Registration => ({
+  handler: async (input) => {
+    calls.push({ input, frame: mcpRequestContextStorage.getStore() });
+    return { structuredContent: { sent: true, id: "m-1" } };
+  },
+  schema: z.object({ to: z.string(), body: z.string() }), markings: { destructiveHint: true }, outward: { subject: null },
+  version: "1.0.0", owner: "@cinatra-ai/host", ...over,
+});
+/** Register the tool as the server does now. A new registration is a new capture, as after an install. */
+function register(name: string, over: Partial<Registration> = {}) {
+  const r = registration(over);
+  h.tools.set(name, { handler: r.handler, inputSchema: r.schema, markings: r.markings,
+    planned: { name, registeredName: name, order: 0, declaredClass: undefined, declarationMalformed: false,
+      declaredOutward: r.outward, ownerPackage: r.owner, resolvedVersion: r.version, capabilityKey: null,
+      dispatchTarget: { kind: "host", packageName: r.owner, version: r.version, name },
+      identityFailure: null, reserved: false } });
+  __resetHostSelfPrimitiveHandlers();
+}
+
+/** Register the tool as an extension's: `handler` is the extension's own, which the authorized dispatch runs. */
+function registerExtensionTool(answer: unknown, loaded = true, outward: unknown = { subject: null }) {
+  const loadedIdentity = loaded
+    ? recordLoadedExtensionIdentity({ packageName: "@example-org/mail", version: "1.0.0", installId: "install-1", digest: "d-1" }) : null;
+  const tool = { name: SEND, packageName: "@example-org/mail", resolvedVersion: "1.0.0", loadedIdentity, handler: async (input: unknown) => {
+    calls.push({ input, frame: mcpRequestContextStorage.getStore() });
+    return answer;
+  } };
+  register(SEND, { outward });
+  const entry = h.tools.get(SEND) as { planned: Record<string, unknown> };
+  h.tools.set(SEND, { ...entry, planned: { ...entry.planned, ownerPackage: tool.packageName,
+    dispatchTarget: { kind: "extension-default", packageName: tool.packageName, version: "1.0.0", name: SEND, registration: tool, loadedIdentity } } });
+  __resetHostSelfPrimitiveHandlers();
+  const listed = [tool];
+  vi.spyOn(extensionRegistryModule, "listExtensionMcpTools").mockImplementation(() => listed as never);
+  return listed;
+}
+
+/** Register the tool as an extension's in the version the run is bound to. The default registration is not there. */
+function registerPinnedExtensionTool(answer: unknown) {
+  const listed = registerExtensionTool(answer);
+  const [tool] = listed.splice(0);
+  h.pinned = true;
+  const sink = beginVersionKeyedRegistration("@example-org/mail", "1.0.0");
+  sink.retainMcpTool(tool as never);
+  sink.commit();
+  const kept = resolveVersionKeyedMcpTool("@example-org/mail", "1.0.0", SEND);
+  if (kept.kind === "refuse") throw new Error(kept.message);
+  const entry = h.tools.get(SEND) as { planned: { dispatchTarget: object } };
+  h.tools.set(SEND, { ...entry, planned: { ...entry.planned,
+    dispatchTarget: { ...entry.planned.dispatchTarget, kind: "extension-versioned", registration: kept.value } } });
+  __resetHostSelfPrimitiveHandlers();
+}
+
+const delegatedFrame = async () => frame({ delegatedActor: { delegation: "agent_run", runId: "run-1" } as never });
+/** With `delegatedFrame`, the run is read once more after the boundary: at the last lookup of the version, right before
+ * the extension's handler. `then` runs at that lookup. */
+function atTheLastLookup(then: () => unknown) {
+  h.onBoundary = () => { h.onRunRead = then; };
+}
+/** Another extension is loaded, updated or removed. */
+const loadAnother = () => { bumpActivationGeneration("activate", "@example-org/other"); };
+
+let row: ConnectorInstancePendingCallRecord;
+/** Leave a call waiting, bound to the registration as it is now. */
+async function hold(name = SEND, over: Partial<ConnectorInstancePendingCallRecord> = {}) {
+  const now = (await mcpRequestContextStorage.run(frame(), () => readRunToolRegistration(name)))!;
+  const { kind, packageName, version } = now.owner;
+  row = { id: "cipc_1", callKind: "tool", connectorKey: packageName, instanceId: `tool:${version}`, serverId: "run:v",
+    toolName: name, args: { ...ARGS }, argsHash: computeArgsDigest(ARGS).hash, argsBytes: 10, argsPreview: "{}",
+    toolFingerprint: computeRunToolFingerprint({ name, ...now }),
+    targetFingerprint: computeOutwardTargetFingerprint({ kind, packageName, version, name }),
+    derivedClass: "outward", surface: "agent_run", userId: "user-1", orgId: "org-1", primitiveName: name, intent: null,
+    causation: null, context: null, status: "pending", failureCode: null, resultSummary: null, decidedBy: null,
+    decidedAt: null, consumedAt: null, executingDeadline: null, executedAt: null, expiresAt: null,
+    createdAt: "2026-12-29T10:00:00.000Z", updatedAt: "2026-12-29T10:00:00.000Z",
+    run: { orgId: "org-1", runId: "run-1", generation: 0, attemptId: "attempt-1", stepId: "step-1", stepCallId: "visit-1" },
+    ...over };
+}
+
+const audit = vi.fn<NonNullable<PendingCallExecutorDeps["audit"]>>(async () => {});
+const store = {
+  readPendingCall: async (id: string, _deps: unknown, of: { runId?: string } = {}) =>
+    row.id === id && row.run?.runId === of.runId ? { ...row } : null,
+  consumePendingCall: async (id: string, by: { decidedBy: string; runId?: string }) => {
+    if (row.id !== id || row.run?.runId !== by.runId || row.status !== "pending") return null;
+    row = { ...row, status: "executing", decidedBy: by.decidedBy };
+    return { ...row };
+  },
+  recordOutcome: async (_id: string, end: { status: "executed" | "failed"; failureCode?: string | null; resultSummary?: unknown }) => {
+    const late = row.status === "failed" && row.failureCode === "execution_interrupted";
+    if (row.status !== "executing" && !late) return null;
+    row = { ...row, status: end.status, failureCode: end.failureCode ?? null, resultSummary: end.resultSummary ?? null, args: null };
+    return { record: { ...row }, lateUpgrade: late };
+  },
+};
+const release = (over: Partial<PendingCallExecutorDeps> = {}, input: Partial<Parameters<typeof releaseRunToolCall>[0]> = {}) =>
+  releaseRunToolCall({ pendingCallId: "cipc_1", runId: "run-1", orgId: "org-1", decidedBy: "person-1", ...input },
+    { ...store, audit, callHeldRunPrimitive, buildRunFrame: async () => frame(), ...over } as PendingCallExecutorDeps);
+
+beforeEach(async () => {
+  calls.length = 0;
+  h.tools.clear();
+  h.sourceIsCurrent = true;
+  h.onSourceRead = null;
+  h.onRunRead = null;
+  h.onBoundary = null;
+  h.pinned = false;
+  h.onPinnedVersionRead = null;
+  __resetVersionKeyedServingForTests();
+  h.limit = { kind: "undeclared" };
+  audit.mockClear();
+  h.consumeDecision.mockReset().mockRejectedValue(new h.RunStepToolPolicyRefusal("action_person_decision_missing"));
+  const realLookup = augmentModule.lookupPrimitiveClassification;
+  vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+  vi.spyOn(augmentModule, "lookupPrimitiveClassification").mockImplementation((name: string) => {
+    h.onBoundary?.();
+    return name === SEND || name === NEVER ? { resourceType: "agent_run", action: "execute", status: "enforced" } : realLookup(name);
+  });
+  vi.spyOn(extensionRegistryModule, "getEffectiveExtensionMcpTool").mockReturnValue(undefined);
+  register(SEND);
+  await hold();
+});
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+const LIMIT_MS = 120_000;
+/** The clock stands still until the test moves it, up to the end of the test. */
+const stopTheClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+/** The time limit passes when the test says so: `reached` is the point the release has to be at by then. */
+async function whenTheLimitPasses<T>(start: () => Promise<T>, reached: Promise<void>): Promise<T> {
+  stopTheClock();
+  const outcome = start().then((value) => ({ value }), (err: unknown) => ({ err }));
+  await reached;
+  vi.advanceTimersByTime(LIMIT_MS);
+  const settled = await outcome;
+  if ("err" in settled) throw settled.err;
+  return settled.value;
+}
+afterAll(() => {
+  __resetHostSelfPrimitiveHandlers();
+  vi.doUnmock("@/lib/mcp-server");
+  vi.doUnmock("@cinatra-ai/agents/store");
+  vi.resetModules();
+});
+
+describe("a held call of a run that a person confirmed", () => {
+  it("reaches the tool once, with the held arguments and in the run's own frame, and its answer comes back", async () => {
+    expect(await release()).toEqual({ outcome: "executed", result: { sent: true, id: "m-1" } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.input).toEqual(ARGS);
+    expect(calls[0]!.frame).toMatchObject({ runId: "run-1", userId: "user-1", orgId: "org-1", verifiedStepId: "step-1" });
+    expect(row).toMatchObject({ status: "executed", decidedBy: "person-1", args: null });
+  });
+
+  it("uses up no recorded decision, and the boundary writes which held call it let through", async () => {
+    await release();
+    expect(h.consumeDecision).not.toHaveBeenCalled();
+    expect(vi.mocked(auditModule.logAuditEvent).mock.calls.map(([e]) => e.metadata)).toContainEqual(
+      expect.objectContaining({ via: "held_call_release", pendingCallId: "cipc_1" }));
+    expect(audit.mock.calls.map(([e]) => e.operation)).toEqual(["pending_call_confirmed", "pending_call_executed"]);
+  });
+
+  it("is not released a second time", async () => {
+    await release();
+    expect(await release()).toEqual({ outcome: "already_decided", status: "executed", failureCode: null });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("runs once when it is released twice at the same time", async () => {
+    const both = await Promise.all([release(), release()]);
+    expect(both.map((r) => r.outcome).sort()).toEqual(["already_decided", "executed"]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("lets no second call through, also not the same one made by the tool itself", async () => {
+    let second: unknown;
+    register(SEND, { handler: async (input) => {
+      calls.push({ input, frame: undefined });
+      if (calls.length === 1) second = await callHostPrimitive(SEND, input).catch((e: Error) => e.message);
+      return { structuredContent: { sent: true } };
+    } });
+    expect((await release()).outcome).toBe("executed");
+    expect(second).toContain("outward_effect_requires_recorded_decision");
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("a held call of an extension's tool", () => {
+  it("reaches the extension's handler once, and its answer comes back", async () => {
+    registerExtensionTool({ sent: true });
+    await hold();
+    expect(row.targetFingerprint).toBe(computeOutwardTargetFingerprint({ kind: "extension-default", packageName: "@example-org/mail", version: "1.0.0", name: SEND }));
+    expect(await release()).toEqual({ outcome: "executed", result: { sent: true } });
+    expect(calls).toMatchObject([{ input: ARGS, frame: { runId: "run-1" } }]);
+  });
+
+  it.each<[string, unknown, string]>([
+    ["with words", { isError: true, content: [{ type: "text", text: "no such address" }] }, "no such address"],
+    ["without words", { isError: true, content: [] }, '{"isError":true,"content":[]}'],
+    ["with values only", { isError: true, content: [], structuredContent: { reason: 7 } }, '{"isError":true,"content":[],"structuredContent":{"reason":7}}'],
+  ])("that answers with an error %s has failed", async (_name, answer, message) => {
+    registerExtensionTool(answer);
+    await hold();
+    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "error", refused: false, error: { message } });
+    expect(row).toMatchObject({ status: "failed", failureCode: "error" });
+  });
+
+  it("is refused when the extension's loaded files are not proven", async () => {
+    registerExtensionTool({ sent: true }, false);
+    await hold();
+    expect(await release()).toEqual({ outcome: "failed", failureCode: "action_loaded_identity_missing_or_stale", refused: true });
+    expect(calls).toEqual([]);
+  });
+
+  it.each<[string, boolean, object]>([
+    ["is refused without a", false, { outcome: "failed", failureCode: "action_loaded_identity_missing_or_stale", refused: true }],
+    ["runs with the", true, { outcome: "executed", result: { sent: true } }],
+  ])("that does not say it acts outward %s proof of its loaded files", async (_name, loaded, outcome) => {
+    registerExtensionTool({ sent: true }, loaded, null);
+    await hold();
+    expect(await release()).toEqual(outcome);
+    expect(calls).toHaveLength(loaded ? 1 : 0);
+  });
+
+  it("does not run when the extension is taken away during the last lookup before its handler", async () => {
+    const listed = registerExtensionTool({ sent: true });
+    await hold();
+    atTheLastLookup(() => { listed.length = 0; });
+    expect(await release({ buildRunFrame: delegatedFrame })).toEqual({ outcome: "failed", failureCode: "tool_not_found", refused: true });
+    expect(calls).toEqual([]);
+  });
+
+  it.each<[string, (retire: () => void) => void]>([
+    ["while the boundary decides", (retire) => { h.onBoundary = retire; }],
+    ["during the last lookup before its handler", atTheLastLookup],
+  ])("does not run when its loaded files are no longer the current ones, although it is still listed: %s", async (_name, when) => {
+    const listed = registerExtensionTool({ sent: true });
+    await hold();
+    const retired = vi.fn(() => retireLoadedExtensionIdentity("@example-org/mail", "1.0.0"));
+    when(retired);
+    expect(await release({ buildRunFrame: delegatedFrame })).toEqual({ outcome: "failed", failureCode: "action_loaded_identity_stale", refused: true });
+    expect(retired).toHaveBeenCalled();
+    expect(listed).toHaveLength(1);
+    expect(calls).toEqual([]);
+  });
+
+  it("reaches the handler of the version that the run is bound to", async () => {
+    registerPinnedExtensionTool({ sent: true });
+    await hold();
+    expect(row.targetFingerprint).toBe(computeOutwardTargetFingerprint({ kind: "extension-versioned", packageName: "@example-org/mail", version: "1.0.0", name: SEND }));
+    expect(await release({ buildRunFrame: delegatedFrame })).toEqual({ outcome: "executed", result: { sent: true } });
+    expect(calls).toMatchObject([{ input: ARGS, frame: { runId: "run-1" } }]);
+  });
+
+  it.each<[string, () => unknown, string]>([
+    ["its loaded files stop being the current ones", () => retireLoadedExtensionIdentity("@example-org/mail", "1.0.0"), "action_loaded_identity_stale"],
+    ["the time limit passes", () => { vi.spyOn(performance, "now").mockReturnValue(performance.now() + LIMIT_MS); }, "execution_not_started"],
+  ])("does not run in the version that the run is bound to, when %s during the last lookup before its handler", async (_name, change, failureCode) => {
+    registerPinnedExtensionTool({ sent: true });
+    await hold();
+    const changed = vi.fn(change);
+    // The first reading of the registration reads the version too; only what is read after the boundary is the last lookup.
+    h.onBoundary = () => { h.onPinnedVersionRead = changed; };
+    expect(await release({ buildRunFrame: delegatedFrame })).toEqual({ outcome: "failed", failureCode, refused: true });
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
+  });
+
+  it("does not run when the extension is taken away right before", async () => {
+    const listed = registerExtensionTool({ sent: true });
+    await hold();
+    h.onSourceRead = () => { listed.length = 0; };
+    expect(await release()).toMatchObject({ outcome: "failed", refused: true });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("a held call whose tool changed after the hold is refused", () => {
+  it.each<[string, Partial<Registration>, string]>([
+    ["another input schema", { schema: z.object({ to: z.string(), body: z.string(), cc: z.string().optional() }) }, "tool_changed"],
+    ["no input schema", { schema: undefined }, "tool_changed"],
+    ["other markings", { markings: { destructiveHint: false } }, "tool_changed"],
+    ["another outward statement", { outward: { subject: { artifactId: "to", representationRevisionId: "body" } } }, "tool_changed"],
+    ["no outward statement", { outward: null }, "tool_changed"],
+    ["another version", { version: "1.0.1" }, "target_changed"],
+    ["another owner", { owner: "@example-org/other" }, "target_changed"],
+  ])("%s", async (_name, changed, failureCode) => {
+    register(SEND, changed);
+    expect(await release()).toEqual({ outcome: "failed", failureCode, refused: true });
+    expect(calls).toEqual([]);
+    expect(row).toMatchObject({ status: "failed", failureCode });
+    register(SEND);
+    expect((await release()).outcome).toBe("already_decided");
+    expect(calls).toEqual([]);
+  });
+
+  it.each<[string, () => Partial<PendingCallExecutorDeps> | void]>([
+    ["at the other checks", () => { h.onSourceRead = loadAnother; }],
+    ["when the frame is read again", () => {
+      let read = 0;
+      return { buildRunFrame: async () => { if (++read === 2) loadAnother(); return frame(); } };
+    }],
+  ])("a tool of the host, when the loaded extensions change %s: its registration may be another one", async (_name, change) => {
+    const over = change() ?? {};
+    expect(await release(over)).toEqual({ outcome: "failed", failureCode: "tool_changed", refused: true });
+    expect(calls).toEqual([]);
+  });
+
+  it("not a tool of an extension that is still served, when another extension changes", async () => {
+    registerExtensionTool({ sent: true });
+    await hold();
+    h.onSourceRead = loadAnother;
+    expect((await release()).outcome).toBe("executed");
+  });
+
+  it("also when the tool is gone", async () => {
+    h.tools.clear();
+    __resetHostSelfPrimitiveHandlers();
+    expect(await release()).toEqual({ outcome: "failed", failureCode: "tool_not_found", refused: true });
+  });
+});
+
+const IN_PROJECT = (id: string): Partial<McpRequestContext> => ({ oboCeiling: [{ tier: "organization", id: "org-1" }, { tier: "project", id }] });
+
+describe("a call that may not be released now", () => {
+  it.each<[string, Partial<ConnectorInstancePendingCallRecord>, Partial<Parameters<typeof releaseRunToolCall>[0]>]>([
+    ["of another run", {}, { runId: "run-2" }],
+    ["of another organization", {}, { orgId: "org-2" }],
+    ["that is no call of a tool", { callKind: "connector_instance" }, {}],
+    ["of another surface", { surface: "chat" }, {}],
+  ])("stays as it is: one %s", async (_name, over, input) => {
+    await hold(SEND, over);
+    expect(await release({}, input)).toEqual({ outcome: "not_released", reason: "not_found" });
+    expect(row.status).toBe("pending");
+    expect(calls).toEqual([]);
+  });
+
+  it("goes on waiting while its run is not running, and can be released after it", async () => {
+    expect(await release({ buildRunFrame: async () => null })).toEqual({ outcome: "not_released", reason: "run_not_running" });
+    expect(row.status).toBe("pending");
+    expect((await release()).outcome).toBe("executed");
+  });
+
+  it.each<[string, McpRequestContext | null]>([
+    ["the run or the person's place in the organization ended", null],
+    ["the person has another role in the organization", frame({ orgRole: "member" })],
+    ["the person has another role on the instance", frame({ platformRole: "platform_admin" })],
+    ["the run has another project as its scope", frame(IN_PROJECT("p-2"))],
+    ["the run has a wider scope", frame({ ...IN_PROJECT("p-1"), oboCeiling: [{ tier: "organization", id: "org-1" }] })],
+  ])("is refused when %s before the tool starts", async (_name, second) => {
+    const first = frame(second?.oboCeiling ? IN_PROJECT("p-1") : {});
+    const buildRunFrame = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    expect(await release({ buildRunFrame })).toEqual({ outcome: "failed", failureCode: "run_frame_changed", refused: true });
+    expect(row).toMatchObject({ status: "failed", failureCode: "run_frame_changed" });
+    expect(calls).toEqual([]);
+  });
+
+  it("runs when the scope of the run is still the same", async () => {
+    expect((await release({ buildRunFrame: async () => frame(IN_PROJECT("p-1")) })).outcome).toBe("executed");
+  });
+
+  it("is refused when the run changes while the boundary decides", async () => {
+    let now: McpRequestContext | null = frame();
+    h.onBoundary = () => { now = null; };
+    expect(await release({ buildRunFrame: async () => now })).toEqual({ outcome: "failed", failureCode: "run_frame_changed", refused: true });
+    expect(calls).toEqual([]);
+  });
+
+  it("is refused when the frame cannot be read again", async () => {
+    const buildRunFrame = vi.fn().mockResolvedValueOnce(frame()).mockRejectedValueOnce(new Error("database down"));
+    expect(await release({ buildRunFrame })).toEqual({ outcome: "failed", failureCode: "action_admission_unavailable", refused: true });
+    expect(row.status).toBe("failed");
+    expect(calls).toEqual([]);
+  });
+
+  it("runs with the write authority made after the call was taken", async () => {
+    const [before, after] = [{ orgId: "org-1", made: 1 }, { orgId: "org-1", made: 2 }] as never[];
+    const buildRunFrame = vi.fn().mockResolvedValueOnce(frame({ orgWriteAuthority: before })).mockResolvedValueOnce(frame({ orgWriteAuthority: after }));
+    expect((await release({ buildRunFrame })).outcome).toBe("executed");
+    expect(calls[0]!.frame!.orgWriteAuthority).toBe(after);
+  });
+
+  it("goes on waiting when no door to the tools was passed in", async () => {
+    expect(await release({ callHeldRunPrimitive: undefined })).toEqual({ outcome: "not_released", reason: "tool_executor_unavailable" });
+    expect(row.status).toBe("pending");
+  });
+});
+
+describe("the checks of every other call of a run hold for a released one", () => {
+  const refused = async (code: string) => {
+    const got = await release();
+    expect(got).toMatchObject({ outcome: "failed", refused: true, failureCode: code });
+    expect(calls).toEqual([]);
+  };
+
+  it("the source of the call is no longer current", async () => {
+    h.sourceIsCurrent = false;
+    await refused("action_executed_source_missing_or_stale");
+  });
+
+  it("the step is limited to other tools", async () => {
+    h.limit = { kind: "declared", tools: ["example_other_tool"] };
+    await refused("step_tool_not_declared");
+  });
+
+  it("a tool that is never admitted on a run", async () => {
+    register(NEVER);
+    await hold(NEVER);
+    await refused("tool_not_authorized");
+  });
+
+  it("the run has no right to write", async () => {
+    expect(await release({ buildRunFrame: async () => frame({ orgWriteAuthority: undefined }) }))
+      .toMatchObject({ outcome: "failed", refused: true, failureCode: "action_write_authority_missing" });
+    expect(calls).toEqual([]);
+  });
+
+  // Whether the person is a member is read with the frame (`run-held-call-frame-6470.test.ts`).
+  it.each<[string, Partial<McpRequestContext>, string]>([
+    ["person", { userId: undefined }, "tool_not_authorized"],
+    ["organization", { orgId: undefined }, "action_executed_source_missing_or_stale"],
+  ])("the frame names no %s", async (_name, over, code) => {
+    expect(await release({ buildRunFrame: async () => frame(over) })).toMatchObject({ outcome: "failed", refused: true, failureCode: code });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("a released call that does not end well is used up", () => {
+  it("the tool throws", async () => {
+    register(SEND, { handler: async () => { throw new Error("mail server down"); } });
+    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "error", refused: false, error: { message: "mail server down" } });
+    expect((await release()).outcome).toBe("already_decided");
+  });
+
+  it("the tool answers with an error", async () => {
+    register(SEND, { handler: async () => ({ isError: true, content: [{ type: "text", text: "no such address" }] }) });
+    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "error", refused: false, error: { message: "no such address" } });
+    expect(row.status).toBe("failed");
+  });
+
+  it("the tool answers after the time limit: the late answer is written, and it is not run again", async () => {
+    let answer!: (value: unknown) => void;
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    register(SEND, { handler: (input) => {
+      calls.push({ input, frame: undefined });
+      started();
+      return new Promise((resolve) => { answer = resolve; });
+    } });
+    expect(await whenTheLimitPasses(() => release(), running)).toEqual({ outcome: "failed", failureCode: "execution_interrupted", refused: false });
+    expect(row).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });
+    answer({ structuredContent: { sent: true } });
+    await vi.waitFor(() => expect(row).toMatchObject({ status: "executed", failureCode: null }));
+    expect((await release()).outcome).toBe("already_decided");
+    expect(calls).toHaveLength(1);
+  });
+
+  const atItsChecks = (stalled: () => unknown) => { h.onSourceRead = stalled; };
+  it.each<[string, boolean, (stalled: () => Promise<void>) => Partial<PendingCallExecutorDeps> | void]>([
+    ["a tool of the host, held up at its checks", false, atItsChecks],
+    ["an extension's tool, held up at its checks", true, atItsChecks],
+    ["the frame, held up when it is read again", false, (stalled) => {
+      let read = 0;
+      return { buildRunFrame: async () => { if (++read === 2) await stalled(); return frame(); } };
+    }],
+    ["an extension's tool, held up at the last lookup before its handler", true, (stalled) => {
+      atTheLastLookup(stalled);
+      return { buildRunFrame: delegatedFrame };
+    }],
+  ])("the time limit passes before the tool started: it does not start afterwards (%s)", async (_name, ofExtension, holdUp) => {
+    if (ofExtension) { registerExtensionTool({ sent: true }); await hold(); }
+    let goOn!: () => void;
+    let heldUp!: () => void;
+    const waiting = new Promise<void>((resolve) => { heldUp = resolve; });
+    const stalled = vi.fn(() => new Promise<void>((resolve) => { goOn = resolve; heldUp(); }));
+    const over = holdUp(stalled) ?? {};
+    expect(await whenTheLimitPasses(() => release(over), waiting)).toEqual({ outcome: "failed", failureCode: "execution_interrupted", refused: false });
+    expect(stalled).toHaveBeenCalledTimes(1);
+    goOn();
+    await vi.waitFor(() => expect(row).toMatchObject({ status: "failed", failureCode: "execution_not_started" }));
+    expect(calls).toEqual([]);
+    expect((await release()).outcome).toBe("already_decided");
+  });
+
+  const slow = <A extends unknown[], R>(ms: number, then: (...asked: A) => R) => {
+    let first = true;
+    return (...asked: A) => {
+      if (first) vi.advanceTimersByTime(ms);
+      first = false;
+      return then(...asked);
+    };
+  };
+  it.each(([
+    ["reading the call", (ms) => ({ readPendingCall: slow(ms, store.readPendingCall) })],
+    ["reading its run", (ms) => ({ buildRunFrame: slow(ms, async () => frame()) })],
+    ["taking the call", (ms) => ({ consumePendingCall: slow(ms, store.consumePendingCall) })],
+  ] as Array<[string, (ms: number) => object]>).flatMap(([what, over]): Array<[string, (ms: number) => object, number, string | null]> => [
+    [`${what} took all of it: the tool does not start`, over, LIMIT_MS, "execution_not_started"],
+    [`${what} took not all of it: the tool runs`, over, LIMIT_MS - 1, null],
+  ]))("the time limit counts from the start of the release: %s", async (_name, over, ms, failureCode) => {
+    stopTheClock();
+    expect(await release(over(ms) as never)).toMatchObject(failureCode === null
+      ? { outcome: "executed" } : { outcome: "failed", failureCode, refused: true });
+    expect(calls).toHaveLength(failureCode === null ? 1 : 0);
+  });
+
+  it.each<[string, number, () => unknown, object, object]>([
+    ["then answers", LIMIT_MS, () => ({ structuredContent: { sent: true } }), { outcome: "failed", failureCode: "execution_interrupted", refused: false }, { status: "executed", failureCode: null }],
+    ["then throws", LIMIT_MS, () => { throw new Error("mail server down"); }, { outcome: "failed", failureCode: "execution_interrupted", refused: false }, { status: "failed", failureCode: "error" }],
+    ["answers just before it", LIMIT_MS - 1, () => ({ structuredContent: { sent: true } }), { outcome: "executed", result: { sent: true } }, { status: "executed", failureCode: null }],
+  ])("the tool keeps the process busy up to the time limit, so that no timer runs, and %s", async (_name, ms, end, outcome, written) => {
+    stopTheClock();
+    register(SEND, { handler: async () => {
+      vi.spyOn(performance, "now").mockReturnValue(performance.now() + ms);
+      return end();
+    } });
+    const recordOutcome = vi.fn(store.recordOutcome);
+    expect(await release({ recordOutcome })).toEqual(outcome);
+    await vi.waitFor(() => expect(row).toMatchObject(written));
+    expect(recordOutcome.mock.calls.map(([, { failureCode }]) => failureCode ?? null)[0]).toBe(ms === LIMIT_MS ? "execution_interrupted" : null);
+  });
+
+  it("the time limit cannot be written: a late answer still is", async () => {
+    let answer!: (value: unknown) => void;
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    register(SEND, { handler: () => new Promise((resolve) => { answer = resolve; started(); }) });
+    const recordOutcome = vi.fn(store.recordOutcome).mockRejectedValueOnce(new Error("database down"));
+    await expect(whenTheLimitPasses(() => release({ recordOutcome }), running)).rejects.toThrow("database down");
+    answer({ structuredContent: { sent: true } });
+    await vi.waitFor(() => expect(row).toMatchObject({ status: "executed" }));
+  });
+
+  it("the release cannot be written to the audit log: the tool is not reached", async () => {
+    audit.mockRejectedValueOnce(new Error("audit log down"));
+    expect(await release()).toMatchObject({ outcome: "failed", failureCode: "error", refused: true });
+    expect(calls).toEqual([]);
+  });
+
+  it("the outcome cannot be written: the answer still comes back", async () => {
+    const recordOutcome = vi.fn(async () => { throw new Error("database down"); });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await release({ recordOutcome })).toEqual({ outcome: "executed", result: { sent: true, id: "m-1" } });
+    expect((await release()).outcome).toBe("already_decided");
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("the single-use release names its run", () => {
+  const held = { pendingCallId: "cipc_1", toolName: SEND, args: ARGS };
+  it("serves the run it names, once, and nothing else", async () => {
+    await runWithOutwardHoldRelease({ ...held, runId: "run-1" }, async () => {
+      expect(takeOutwardHoldRelease(SEND, ARGS, "run-2")).toBeNull();
+      expect(takeOutwardHoldRelease(SEND, ARGS)).toBeNull();
+      expect(takeOutwardHoldRelease(SEND, ARGS, "run-1")).toBe("cipc_1");
+      expect(takeOutwardHoldRelease(SEND, ARGS, "run-1")).toBeNull();
+    });
+  });
+
+  it("of a chat serves no run", async () => {
+    await runWithOutwardHoldRelease(held, async () => {
+      expect(takeOutwardHoldRelease(SEND, ARGS, "run-1")).toBeNull();
+      expect(takeOutwardHoldRelease(SEND, ARGS)).toBe("cipc_1");
+    });
+  });
+});
+
+it("a registration whose schema converts to a list is no registration, as at the tool server", async () => {
+  register(SEND, { schema: { "~standard": { jsonSchema: { input: () => [] } } } });
+  expect(await mcpRequestContextStorage.run(frame(), () => readRunToolRegistration(SEND))).toBeNull();
+});
+
+describe("the markings of a registration", () => {
+  const captured = (config: object) => {
+    const tools = new Map<string, extensionRegistryModule.CapturedHostPrimitive>();
+    extensionRegistryModule.createSelfPrimitiveRecordingServer(tools).registerTool(SEND, config as never, (async () => ({ content: [] })) as never);
+    return tools.get(SEND)!.markings;
+  };
+
+  it("are captured as the registration wrote them, so a changed one is seen", () => {
+    expect(captured({ annotations: { destructiveHint: true } })).toEqual({ destructiveHint: true });
+    expect(captured({})).toBeUndefined();
+  });
+
+  it("are never read as none when they cannot be read", () => {
+    expect(captured({ get annotations() { throw new Error("no"); } })).toEqual({ unreadable: true });
+  });
+});

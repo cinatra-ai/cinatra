@@ -1,34 +1,63 @@
 {
-  "note": "The names through which core talks to the marketplace (cinatra#7998; scripts/audit/marketplace-service-names-gate.md). stays: each with the reason core needs it. leaving: what belongs on the marketplace, each with the issue that removes it; this list can only shrink.",
+  "note": "The names and the input fields through which core talks to the marketplace (cinatra#7998; scripts/audit/marketplace-service-names-gate.md). stays: each with the reason core needs it. leaving: what belongs on the marketplace, each with the issue that removes it; this list can only shrink. uses: the files of core that use a function from leaving, how often, each with the issue that removes it; this list can only shrink. importers: the files of core that import from one of those files, with the names they take from there, each with the issue that removes it; this list can only shrink.",
   "stays": [
     {
       "name": "extensionGet",
       "service": "extension_get",
-      "reason": "Looking up: reads the published version of one extension before a submission or an installation"
+      "reason": "Looking up: reads the published version of one extension before a submission or an installation",
+      "fields": {
+        "packageName": "which extension",
+        "versionRange": "which versions of it are acceptable"
+      }
     },
     {
       "name": "extensionList",
       "service": "extension_list",
-      "reason": "Looking up: reads the catalog of published extensions with the login of the instance; core has no caller of it today"
+      "reason": "Looking up: reads the catalog of published extensions with the login of the instance; core has no caller of it today",
+      "fields": {
+        "kind": "only this kind of extension",
+        "query": "the words to search for",
+        "limit": "how many entries",
+        "offset": "from which entry on"
+      }
     },
     {
       "name": "extensionInstallAuthorize",
       "service": "extension_install_authorize",
-      "reason": "Installing: asks for the permission to install one published version with everything it needs"
+      "reason": "Installing: asks for the permission to install one published version with everything it needs",
+      "fields": {
+        "package_name": "which extension to install",
+        "version": "which version of it"
+      }
     },
     {
       "name": "extensionInstallGrantRefresh",
       "service": "extension_install_grant_refresh",
-      "reason": "Installing: extends that permission while a longer installation is still running"
+      "reason": "Installing: extends that permission while a longer installation is still running",
+      "fields": {
+        "grant": "the permission to extend"
+      }
     },
     {
       "name": "vendorGet",
-      "reason": "Looking up: reads the entry of a vendor; core has no caller of it today and the marketplace does not serve it yet"
+      "reason": "Looking up: reads the entry of a vendor; core has no caller of it today and the marketplace does not serve it yet",
+      "fields": {
+        "vendorSlug": "which vendor"
+      }
     },
     {
       "name": "vendorRegisterSelf",
       "service": "vendor_register_self",
-      "reason": "Connection of the instance: registers the account under the scope of this instance"
+      "reason": "Connection of the instance: registers the account under the scope of this instance",
+      "fields": {
+        "namespace": "the scope of this instance",
+        "terms_version": "which version of the terms was accepted",
+        "terms_digest": "the checksum of the accepted terms",
+        "terms_url": "where the accepted terms stand",
+        "store_name": "the name of the account",
+        "display_name": "the name shown for the account",
+        "is_trader": "whether the holder of the account acts as a trader"
+      }
     },
     {
       "name": "vendorGetSelf",
@@ -43,17 +72,38 @@
     {
       "name": "extensionSubmitForReview",
       "service": "extension_submit_for_review",
-      "reason": "Submitting: sends the package of one version of an extension to the marketplace"
+      "reason": "Submitting: sends the package of one version of an extension to the marketplace",
+      "fields": {
+        "namespace": "the scope of the package",
+        "extension_name": "the name of the package",
+        "version": "the version that is submitted",
+        "artifact_digest_sha256": "the checksum of the package file",
+        "artifact_size_bytes": "the size of the package file",
+        "tarball_base64": "the package file itself",
+        "description": "the description from the package",
+        "deps": "the extensions the package needs",
+        "source_identity_token": "the proof of which source the package was built from; the marketplace may use it in its approval"
+      }
     },
     {
       "name": "extensionSubmissionListSelf",
       "service": "extension_submission_list_self",
-      "reason": "Showing the state: reads the submissions of this instance with status and date"
+      "reason": "Showing the state: reads the submissions of this instance with status and date",
+      "fields": {
+        "limit": "how many submissions",
+        "offset": "from which submission on"
+      }
     },
     {
       "name": "instanceAttachSelf",
       "service": "instance_attach_self",
-      "reason": "Connection of the instance: gets the login with which this instance reads and installs"
+      "reason": "Connection of the instance: gets the login with which this instance reads and installs",
+      "fields": {
+        "instance_id": "which instance",
+        "instance_attach_secret": "the secret that proves it is this instance",
+        "display_name": "the name shown for the instance",
+        "gatekept_install": "whether the instance installs with a permission of the marketplace"
+      }
     },
     {
       "name": "vendorApplicationStatus",
@@ -65,72 +115,337 @@
     {
       "name": "vendorApply",
       "service": "vendor_apply",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 6
     },
     {
       "name": "vendorProfileVisibilitySet",
       "service": "vendor_profile_visibility_set",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 1
     },
     {
       "name": "extensionSubmissionListAdmin",
       "service": "extension_submission_list_admin",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 3
     },
     {
       "name": "extensionSubmissionWithdraw",
       "service": "extension_submission_withdraw",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 1
     },
     {
       "name": "extensionSubmissionApprove",
       "service": "extension_submission_approve",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 1
     },
     {
       "name": "extensionSubmissionReject",
       "service": "extension_submission_reject",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 2
     },
     {
       "name": "extensionSubmissionPromotionRetry",
       "service": "extension_submission_promotion_retry",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 1
     },
     {
       "name": "vendorApplicationApply",
       "service": "vendor_application_apply",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 7
     },
     {
       "name": "vendorApplicationCancel",
       "service": "vendor_application_cancel",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 1
     },
     {
       "name": "vendorApplicationReset",
       "service": "vendor_application_reset",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 2
     },
     {
       "name": "vendorApplicationListAdmin",
       "service": "vendor_application_list_admin",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 3
     },
     {
       "name": "vendorApplicationApprove",
       "service": "vendor_application_approve",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 2
     },
     {
       "name": "vendorApplicationReject",
       "service": "vendor_application_reject",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 2
     },
     {
       "name": "vendorApplicationCompleteRecovery",
       "service": "vendor_application_complete_recovery",
-      "issue": "cinatra#7706"
+      "issue": "cinatra#7706",
+      "fields": 1
+    }
+  ],
+  "uses": [
+    {
+      "file": "packages/marketplace-application-reconcile/src/reconcile-worker.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationCompleteRecovery": 2
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/marketplace-publish-actions.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorProfileVisibilitySet": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/vendor-application-actions.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationApply": 1,
+        "vendorApplicationCancel": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/submissions/actions.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionApprove": 1,
+        "extensionSubmissionPromotionRetry": 1,
+        "extensionSubmissionReject": 1,
+        "extensionSubmissionWithdraw": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/submissions/admin/page.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionListAdmin": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/vendor-applications/actions.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationApprove": 1,
+        "vendorApplicationReject": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/vendor-applications/page.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationListAdmin": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/marketplace-decision-helpers.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionApprove": 1,
+        "extensionSubmissionReject": 1,
+        "extensionSubmissionWithdraw": 1,
+        "vendorApplicationApprove": 1,
+        "vendorApplicationReject": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-submission-moderation.contract.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionListAdmin": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-submission-moderation.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionListAdmin": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-vendor-app-moderation.contract.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationListAdmin": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-vendor-app-moderation.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationListAdmin": 1
+      }
+    }
+  ],
+  "importers": [
+    {
+      "file": "packages/extensions/src/screens/extension-settings-screen.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/app/configuration/environment/marketplace-publish-actions.ts": [
+          "readMarketplaceVendorStatus"
+        ]
+      }
+    },
+    {
+      "file": "packages/marketplace-application-reconcile/src/index.ts",
+      "issue": "cinatra#7706",
+      "imports": {
+        "packages/marketplace-application-reconcile/src/reconcile-worker.ts": [
+          "runVendorApplicationStateReconcile"
+        ]
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/become-a-vendor-card.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/app/configuration/environment/vendor-application-actions.ts": [
+          "applyVendorApplicationAction"
+        ]
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/marketplace-connection-card.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/app/configuration/environment/vendor-application-actions.ts": [
+          "refreshConsumerAttachmentAction",
+          "rotateConsumerTokenAction"
+        ]
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/marketplace-publish-card.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/app/configuration/environment/marketplace-publish-actions.ts": [
+          "readMarketplaceVendorStatus",
+          "rotateMarketplaceRegistryTokenAction",
+          "setMarketplaceProfileVisibilityAction"
+        ]
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/marketplace-register-form.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/app/configuration/environment/marketplace-publish-actions.ts": [
+          "requestMarketplacePublishAction"
+        ]
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/vendor-application-status-card.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/app/configuration/environment/vendor-application-actions.ts": [
+          "cancelVendorApplicationAction",
+          "refreshVendorApplicationStatusAction"
+        ]
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/submissions/admin/admin-action-buttons.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/app/configuration/marketplace/submissions/actions.ts": [
+          "approveSubmissionAction",
+          "rejectSubmissionAction",
+          "retryPromotionAction"
+        ]
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/submissions/withdraw-submission-button.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/app/configuration/marketplace/submissions/actions.ts": [
+          "withdrawSubmissionAction"
+        ]
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/vendor-applications/admin-action-buttons.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/app/configuration/marketplace/vendor-applications/actions.ts": [
+          "approveVendorApplicationAction",
+          "rejectVendorApplicationAction"
+        ]
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-my-submissions.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/lib/approvals/marketplace-decision-helpers.ts": [
+          "withdrawMarketplaceSubmission"
+        ]
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-submission-moderation.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/lib/approvals/marketplace-decision-helpers.ts": [
+          "decideMarketplaceSubmission"
+        ],
+        "src/lib/approvals/sources/marketplace-submission-moderation.contract.ts": [
+          "marketplaceSubmissionModerationContract"
+        ]
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-vendor-app-moderation.tsx",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/lib/approvals/marketplace-decision-helpers.ts": [
+          "decideMarketplaceVendorApplication"
+        ],
+        "src/lib/approvals/sources/marketplace-vendor-app-moderation.contract.ts": [
+          "marketplaceVendorAppModerationContract"
+        ]
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/nav-registry.ts",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/lib/approvals/sources/marketplace-submission-moderation.contract.ts": [
+          "marketplaceSubmissionModerationContract"
+        ],
+        "src/lib/approvals/sources/marketplace-vendor-app-moderation.contract.ts": [
+          "marketplaceVendorAppModerationContract"
+        ]
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/registry.ts",
+      "issue": "cinatra#7706",
+      "imports": {
+        "src/lib/approvals/sources/marketplace-submission-moderation.tsx": [
+          "marketplaceSubmissionModerationSource"
+        ],
+        "src/lib/approvals/sources/marketplace-vendor-app-moderation.tsx": [
+          "marketplaceVendorAppModerationSource"
+        ]
+      }
     }
   ]
 }

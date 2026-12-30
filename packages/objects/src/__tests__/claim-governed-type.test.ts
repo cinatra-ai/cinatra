@@ -19,6 +19,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { hashIdentity, resolveIdentity } from "../identity";
 import { objectTypeRegistry } from "../registry";
 import { registerParsedArtifactManifest } from "../integration/register-artifact-extensions";
 import type { ObjectTypeDefinition, SemanticArtifactManifest } from "../types";
@@ -129,7 +130,7 @@ describe("a pack's own claim governs a type nobody registers", () => {
     expect(def?.schema.safeParse({ runId: "r1", address: "a@example.org" }).success).toBe(true);
     expect(def?.schema.safeParse({ runId: "r1" }).success).toBe(false);
     expect(def?.schema.safeParse({ key: "k1" }).success).toBe(false);
-    expect(def?.identityKey?.({ runId: "r1", key: "k1" })).toBe("r1:k1");
+    expect(def?.identityKey?.({ runId: "r1", key: "k1" })).toBe(JSON.stringify(["r1", "k1"]));
     expect(def?.identityKey?.({ runId: "r1", key: " " })).toBeNull();
     expect(def?.identityKey?.({ runId: "r1", address: "a@example.org" })).toBeNull();
     expect(def?.dispositions).toEqual(DISPOSITIONS);
@@ -208,6 +209,101 @@ describe("a pack's own claim governs a type nobody registers", () => {
   ])("A7 a malformed declaration ($form) registers nothing and throws nothing", ({ schema }) => {
     expect(() => registerParsedArtifactManifest(manifest(RECORD, schema), CLAIMANT)).not.toThrow();
     expect(objectTypeRegistry.resolve(RECORD)).toBeNull();
+  });
+
+  describe("an identity field inside an object", () => {
+    const text = { type: "string" };
+    const nested = (identity: unknown, target: unknown = { type: "object", properties: { id: text, site: { type: "object", properties: { id: text } } } }) => ({
+      type: "object",
+      properties: { runId: text, target },
+      "x-cinatra-identity": identity,
+    });
+    const keyOf = (schema: Record<string, unknown>) => {
+      registerParsedArtifactManifest(manifest(RECORD, schema), CLAIMANT);
+      return objectTypeRegistry.resolve(RECORD)?.identityKey;
+    };
+
+    it("A10 is named by its path, at any depth", () => {
+      expect(keyOf(nested(["runId", "target.id"]))?.({ runId: "r1", target: { id: "t1" } })).toBe(JSON.stringify(["r1", "t1"]));
+      cleanUp();
+      expect(keyOf(nested(["target.site.id"]))?.({ target: { site: { id: "s1" } } })).toBe("s1");
+    });
+
+    it.each([
+      ["the object is absent", { runId: "r1" }],
+      ["the object is null", { runId: "r1", target: null }],
+      ["the object is a text", { runId: "r1", target: "t1" }],
+      ["the object is a list", { runId: "r1", target: [{ id: "t1" }] }],
+      ["the field is absent", { runId: "r1", target: {} }],
+      ["the field is empty", { runId: "r1", target: { id: " " } }],
+      ["the field is no text", { runId: "r1", target: { id: 7 } }],
+      ["the other field is absent", { target: { id: "t1" } }],
+    ])("A11 gives no key when %s", (_, data) => {
+      const key = keyOf(nested(["runId", "target.id"]));
+      expect(key?.({ runId: "r1", target: { id: "t1" } })).toBe(JSON.stringify(["r1", "t1"]));
+      expect(key?.(data)).toBeNull();
+    });
+
+    it.each([
+      ["the object does not declare the field", ["runId", "target.missing"], undefined],
+      ["the first part is no field of the schema", ["missing.id"], undefined],
+      ["the object declares no properties", ["target.id"], { type: "object" }],
+      ["the part before the dot is no object", ["runId.id"], undefined],
+      ["the path is repeated", ["target.id", "target.id"], undefined],
+      ["the path has an empty part", ["target..id"], undefined],
+      ["the path ends with a dot", ["target."], undefined],
+      ["a part is no plain key", ["target.id-1"], { type: "object", properties: { id: text, "id-1": text } }],
+    ])("A12 registers nothing when %s", (_, identity, target) => {
+      expect(keyOf(nested(["target.id"]))).toBeDefined();
+      cleanUp();
+      expect(keyOf(nested(identity, target))).toBeUndefined();
+      expect(objectTypeRegistry.resolve(RECORD)).toBeNull();
+    });
+  });
+
+  it("A13 two records whose parts differ have two ids, whatever the parts contain", () => {
+    registerParsedArtifactManifest(manifest(RECORD, recordSchema(["runId", "key"])), CLAIMANT);
+    const id = (runId: string, key: string) => {
+      const answer = resolveIdentity(RECORD, { runId, key });
+      expect(answer, "every record here has an id").toEqual(expect.any(String));
+      return answer;
+    };
+    expect(id("a:b", "c")).toBe(id("a:b", "c"));
+    expect(id("a:b", "c")).not.toBe(id("a", "b:c"));
+    expect(id('a","b', "c")).not.toBe(id("a", 'b","c'));
+    expect(id("a\\", "b")).not.toBe(id("a", "\\b"));
+    expect(id("r1", "AbC")).not.toBe(id("r1", "abc"));
+  });
+
+  it.each([
+    ["one field", ["target.id"]],
+    ["two fields", ["runId", "target.id"]],
+  ])("A15 two spellings of an id inside an object are two records (%s)", (_, fields) => {
+    const text = { type: "string" };
+    const schema = {
+      type: "object",
+      properties: { runId: text, target: { type: "object", properties: { id: text } } },
+      "x-cinatra-identity": fields,
+    };
+    registerParsedArtifactManifest(manifest(RECORD, schema), CLAIMANT);
+    const [upper, lower] = ["AbC", "abc"].map((id) => resolveIdentity(RECORD, { runId: "r1", target: { id } }));
+    expect(upper).toEqual(expect.any(String));
+    expect(lower).toEqual(expect.any(String));
+    expect(upper).not.toBe(lower);
+  });
+
+  // red-first-pin: A16 a type registered in code still takes two spellings of its key as one record
+  it("A16 a type registered in code still takes two spellings of its key as one record", () => {
+    objectTypeRegistry.register({ ...definition(RECORD), identityKey: (data: unknown) => (data as { key: string }).key });
+    const id = resolveIdentity(RECORD, { key: "abc" });
+    expect(id).toBe(hashIdentity(RECORD, "abc"));
+    expect(resolveIdentity(RECORD, { key: " AbC " })).toBe(id);
+  });
+
+  // red-first-pin: A14 an identity of one field is the value of the field
+  it("A14 an identity of one field is the value of the field", () => {
+    registerParsedArtifactManifest(manifest(RECORD, recordSchema(["runId"])), CLAIMANT);
+    expect(objectTypeRegistry.resolve(RECORD)?.identityKey?.({ runId: "a:b" })).toBe("a:b");
   });
 
   it("A8 the namespace's own package replaces a claim-governed type and keeps it after the claimant leaves", () => {

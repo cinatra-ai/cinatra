@@ -461,7 +461,6 @@ describe("core/extension border — the repository itself", () => {
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string }[];
     expect(doc.rules).toContain(RULE);
-    // red-first-expect: The scan finds the recorded places
     expect(found, "The scan finds the recorded places").toEqual(entries.map((x) => x.key).sort());
   });
 });
@@ -4003,7 +4002,7 @@ describe("core/extension border — pack-slug-in-core-root-json", () => {
       const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
-      expect(found.length).toBeGreaterThan(0);
+      expect(found).toEqual([]);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
     }, 120_000);
   });
@@ -7494,7 +7493,46 @@ describe("core/extension border — vendor-short-name-type-in-core", () => {
     expect(read(text, "src/lib/x.ts")).toEqual([]);
   });
 
-  it("passes the neighbours: port names, set members, tags, other generic types, comments and strings, closed sets", () => {
+  // cinatra#7325. Whatever takes the type argument, one string in it names one extension's entry.
+  it.each<[form: string, text: (name: string) => string, taker: string, file?: string]>([
+    ["a type", (n) => `export type A = ConnectionRow<"${n}">;`, "ConnectionRow"],
+    ["a type of a namespace", (n) => `export type A = rows.Row<"${n}">;`, "rows.Row"],
+    ["a table type", (n) => `export type A = Record<"${n}", string>;`, "Record"],
+    ["a later argument", (n) => `export type A = Row<string, "${n}">;`, "Row"],
+    ["a template", (n) => `export type A = Row<\`${n}\`>;`, "Row"],
+    ["parentheses", (n) => `export type A = Row<("${n}")>;`, "Row"],
+    ["an argument inside another one", (n) => `export type A = Promise<Row<"${n}">>;`, "Row"],
+    ["the first argument of a picking type", (n) => `export type A = Extract<"${n}", Names>;`, "Extract"],
+    ["a call", (n) => `connectionFor<"${n}">();`, "connectionFor"],
+    ["a call of a member", (n) => `rows.of<"${n}">(1);`, "rows.of"],
+    ["a new object", (n) => `new Row<"${n}">();`, "Row"],
+    ["a function that is not called", (n) => `const a = connectionFor<"${n}">;`, "connectionFor"],
+    ["a tagged template", (n) => `row<"${n}">\`x\`;`, "row"],
+    ["an extends clause", (n) => `class A extends Row<"${n}"> {}`, "Row"],
+    ["the type of a value", (n) => `type A = typeof connectionFor<"${n}">;`, "connectionFor"],
+    ["an imported type", (n) => `type A = import("./rows").Row<"${n}">;`, "Row"],
+    ["an element", (n) => `const a = <Row<"${n}">></Row>;`, "Row", "src/app/x/page.tsx"],
+    ["an element without a body", (n) => `const a = <Row<"${n}"> />;`, "Row", "src/app/x/page.tsx"],
+    ["a JavaScript file", (n) => `/** @type {Row<"${n}">} */\nexport const a = 1;`, "Row", "src/lib/x.mjs"],
+  ])("reads a short name that is one type argument: %s", (_form, text, taker, file = "src/lib/x.ts") => {
+    expect(read(text("quill"), file)).toEqual([`${RULE} 1 quill vs ${taker} (type argument)`]);
+    expect(read(text("local"), file)).toEqual([]);
+    // "relay" is a host port name here.
+    expect(read(text("relay"), file)).toEqual([]);
+  });
+
+  it("does not read a type argument that is more than one string", () => {
+    const text = [
+      'export type A = Row<"quill" | "local">;',
+      'export type B = Row<{ kind: "quill" }>;',
+      'export type C = Row<["quill"]>;',
+      'export type D<N = "quill"> = Row<N>;',
+      'export type E = Row<"quill-row">;',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("passes the neighbours: port names, set members, tags, comments and strings, closed sets", () => {
     const text = [
       "type Ctx = { quill: number; relay: number; local: number };",
       'export type A = Ctx["relay"];',
@@ -7502,8 +7540,6 @@ describe("core/extension border — vendor-short-name-type-in-core", () => {
       'export type C = Ctx["local"];',
       'export type S = "quill" | "zip";',
       'export type T = { source: "quill"; provider: "quill" | "local"; kind: "quill" };',
-      'export type U = Record<"quill", number>;',
-      'export type V = Set<"quill">;',
       'export const w = (x: unknown): x is "quill" => typeof x === "string";',
       '// export type X = Ctx["quill"];',
       "export const y = 'export type Y = Ctx[\"quill\"];';",
@@ -9544,7 +9580,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     const places = new Set<string>();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const { rule, key } of doc.entries as { rule: string; key: string }[]) {
-      const declared = rule === RULE || rule === PROVIDER;
+      const declared = rule === RULE || rule === PROVIDER || rule === "vendor-outside-system-name-in-core";
       const reading = declared ? key.match(/ \[([^\]]+)\]$/)?.[1] : rule;
       if (!reading || !readings.has(reading)) continue;
       const detail = key.replace(/ \[[^\]]+\]$/, "");
@@ -10722,5 +10758,17 @@ describe("vendor names in stack files", () => {
       expect(doc.entries.filter((e) => e.rule === id).map((e) => e.key).sort())
         .toEqual(findings.filter((f) => f.rule === id).map((f) => `${f.file}::${f.detail}`).sort());
     }
+  }, 120_000);
+});
+
+// cinatra#7560. The made-up cases stand in core-extension-border-outside-system.test.ts.
+describe("core/extension border — vendor-outside-system-name-in-core", () => {
+  it("the real tree: every finding is recorded with the issue that removes it, and nothing else is", () => {
+    const rule = "vendor-outside-system-name-in-core";
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc: { entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const recorded = doc.entries.filter((entry) => entry.rule === rule);
+    expect(recorded.map((entry) => entry.key).sort()).toEqual(findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort());
+    for (const entry of recorded) expect(entry.reason, entry.key).toMatch(/cinatra#\d+ removes it\.$/);
   }, 120_000);
 });

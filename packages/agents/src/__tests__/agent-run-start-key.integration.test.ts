@@ -231,6 +231,6 @@ describe.skipIf(!hasDb)("agent_run start key — the handler's answer about the 
     const token = (tokenScopes: string[]) => ({ actorType: "a2a", source: "a2a", tokenScopes });
     const first = await agentRun(templateId, key, token(["run.resume", "run.read"]));
     expect(first).toMatchObject({ status: "queued", runId: expect.any(String) });
-    expect(await agentRun(templateId, key, token(["run.resume"]))).toEqual({ error: "Run access denied." });
+    expect(await agentRun(templateId, key, token(["run.resume"]))).toEqual({ code: "AGENT_RUN_START_KEY_UNREADABLE", error: "Run access denied." });
   }, 120_000);
 });

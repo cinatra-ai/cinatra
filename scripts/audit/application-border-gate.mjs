@@ -353,21 +353,19 @@ export function countTopLevelValueNames(text, rel) {
   return names.size;
 }
 
-/** Is `rel` byte-identical in the worktree and at `ref`? */
+/** The text of `rel` at `ref`, or null when the base does not hold it. Throws when it is there and cannot be read. */
+function textAtRef(repoRoot, ref, rel) {
+  const read = readFileAtBase(repoRoot, ref, rel);
+  if (read.ok) return read.text;
+  if (isNotOnBase(read)) return null;
+  throw new Error(read.reason);
+}
+
+/** Is the text of `rel` the same in the worktree and at `ref`? Throws when the base holds `rel` and it cannot be read. */
 export function fileUnchangedAtRef(repoRoot, ref, rel) {
-  let atRef;
-  try {
-    atRef = execFileSync("git", ["show", `${ref}:${rel}`], {
-      cwd: repoRoot,
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  } catch {
-    return false;
-  }
+  const atRef = textAtRef(repoRoot, ref, rel);
   const path = join(repoRoot, rel);
-  if (!existsSync(path)) return false;
-  return Buffer.compare(atRef, readFileSync(path)) === 0;
+  return atRef !== null && existsSync(path) && atRef === readFileSync(path, "utf8");
 }
 
 /** Is `value` a claimed id, or the id shape under a claimed namespace? (Read by
@@ -696,25 +694,23 @@ export function workspacePackageManifests(repoRoot) {
   );
 }
 
-/** The workspace packages at the reference `ref` (Map<manifest path, name>), read with git. */
+/**
+ * The workspace packages at the reference `ref` (Map<manifest path, name>), read
+ * with git. A base without `packages/` or a package without a manifest is no
+ * error; one that is there and cannot be read throws.
+ */
 export function workspacePackageManifestsAtRef(repoRoot, ref) {
-  const git = (args) =>
-    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   return readWorkspacePackages(
     () => {
+      const args = ["ls-tree", "--full-tree", "--name-only", "-z", ref, "--", "packages/"];
       try {
-        return git(["ls-tree", "--name-only", `${ref}:packages`]).split("\n").filter(Boolean);
+        const out = execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+        return out.split("\0").filter(Boolean).map((path) => path.slice("packages/".length));
       } catch {
-        return [];
+        throw new Error(`packages/ cannot be read on the base "${ref}"`);
       }
     },
-    (path) => {
-      try {
-        return git(["show", `${ref}:${path}`]);
-      } catch {
-        return null;
-      }
-    },
+    (path) => textAtRef(repoRoot, ref, path),
   );
 }
 
@@ -741,7 +737,8 @@ export const PACKAGES_CHANGED_NOTE =
  * The admission against the base reference `ref`: a key's file must be
  * byte-identical at `ref` AND the workspace packages the classification reads
  * must be the same there; if they are not, nothing is admitted
- * (`packagesChanged`). Without a reference nothing is admitted.
+ * (`packagesChanged`). Without a reference nothing is admitted. Something the
+ * base holds and that cannot be read throws, here or in `isUnchangedAtBase`.
  */
 export function baseAdmission(repoRoot, ref) {
   if (!ref) return { packagesChanged: false, isUnchangedAtBase: () => false };
@@ -1598,15 +1595,20 @@ export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase = () => fa
  * `baseRefProblem`). A floor file this change does not touch is compared with
  * the merge base when the base moved (floorComparisonBase, cinatra#5743).
  * Returns `{ ref, grown, packagesChanged }`; a base without a floor (the
- * introducing change) imposes nothing. A floor that cannot be read on the base
- * is the answer's `problem`.
+ * introducing change) imposes nothing. A floor, a package or a key's file that
+ * cannot be read on the base is the answer's `problem`.
  */
 export function checkBaseFloor(repoRoot, baseRef, committed) {
   const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
   const read = readFileAtBase(repoRoot, ref, BASELINE_REL);
   if (!read.ok) return { ref, grown: [], packagesChanged: false, ...(isNotOnBase(read) ? {} : { problem: read.reason }) };
-  const { packagesChanged, isUnchangedAtBase } = baseAdmission(repoRoot, ref);
-  return { ref, grown: baseGrowth(JSON.parse(read.text), committed, { isUnchangedAtBase }), packagesChanged };
+  const base = JSON.parse(read.text);
+  try {
+    const { packagesChanged, isUnchangedAtBase } = baseAdmission(repoRoot, ref);
+    return { ref, grown: baseGrowth(base, committed, { isUnchangedAtBase }), packagesChanged };
+  } catch (err) {
+    return { ref, grown: [], packagesChanged: false, problem: err.message };
+  }
 }
 
 /** Why a base reference cannot be used (flag-like, unresolvable), or null. */
@@ -1711,10 +1713,12 @@ function main() {
   // nothing is admitted (a file committed with a new crossing is identical at HEAD);
   // nor when the workspace packages the classification reads changed against the base.
   if (args.includes("--write-baseline")) {
-    const { packagesChanged, isUnchangedAtBase } = baseAdmission(REPO_ROOT, baseRef);
     let doc;
+    let packagesChanged = false;
     try {
-      doc = writeBaselineDoc(committed, live, { isUnchangedAtBase });
+      const admission = baseAdmission(REPO_ROOT, baseRef);
+      packagesChanged = admission.packagesChanged;
+      doc = writeBaselineDoc(committed, live, { isUnchangedAtBase: admission.isUnchangedAtBase });
     } catch (err) {
       console.error(`${TAG} FAIL — ${err.message}`);
       if (packagesChanged && err.grown) console.error(`  (${PACKAGES_CHANGED_NOTE})`);

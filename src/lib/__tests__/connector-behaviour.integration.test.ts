@@ -41,6 +41,8 @@ let run: ReturnType<typeof harness>
 let metafile: Metafile
 type Sample = Awaited<ReturnType<typeof run.sample>>
 let samples: PromiseSettledResult<Sample>[]
+const saves = ["kept", "kept personal", "kept anew"] as const
+let kept: PromiseSettledResult<Awaited<ReturnType<typeof run.sampleSaves>>>[]
 let observed: PromiseSettledResult<Awaited<ReturnType<typeof run.observe>>>[]
 
 function checkConnectors(list: string[], connectionService: string) {
@@ -60,6 +62,7 @@ beforeAll(async () => {
     "silent connection", "key in the answer"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
   samples = await Promise.allSettled(modes.map(run.sample))
+  kept = await Promise.allSettled(saves.map(run.sampleSaves))
   observed = await real
 })
 afterAll(() => run?.close())
@@ -73,7 +76,7 @@ it("rejects an empty list and an unpinned connector in either role", () => {
 it("runs the code that this run bundled from this tree", () => {
   checkInputs(metafile, names, service)
   expect(() => checkInputs({ ...metafile, inputs: {} }, names, service)).toThrow("Missing bundle input")
-  expect(run.ids).toHaveLength(1 + samples.length + 6 * names.length)
+  expect(run.ids).toHaveLength(1 + samples.length + 2 * kept.length + 6 * names.length)
   run.ids.forEach(run.checkId)
   expect(() => run.checkId("wrong")).toThrow("ran another bundle")
   expect(() => run.checkId()).toThrow("ran another bundle")
@@ -170,6 +173,7 @@ it.each<[string, unknown, unknown]>([
   ["database: 1: change", "inserted", "updated"],
   ["database: 1: row: id: random id", 1, 2],
   ["database: 2: row", null, {}],
+  ["answer: status", 200, "200"],
 ])("reports a change of nothing but %s", (line, before, after) => {
   const changed = sample()
   const steps = line.split(": ").map(step => /^\d+$/.test(step) ? Number(step) - 1 : step)
@@ -431,6 +435,80 @@ it("names an unused entry of either list when the named value is never text", as
   } finally {
     await idle.close()
   }
+})
+
+const saved = { status: 200, body: { result: { flag: false } } }
+const second = "administrator: second save: database: "
+const [firstTime, secondTime] = ["2026-01-02T03:04:05.678Z", "2026-01-02T04:04:05.678Z"]
+const linesOf = (at: string, side: "before" | "after", row: Record<string, unknown>) => Object.entries(row)
+  .map(([column, written]) => ({ connector: name, line: at + column, before: absent, after: absent, [side]: written }))
+const connection = (connectionId: string, connectedAt: string, owner: Record<string, string>) =>
+  ({ connectedAt, ...owner, providerConfigKey: "ink", connectionId, connectorKey: "ink" })
+// The setting that lists the saved connections: no connection under the keys of the recorded file, then those of Ink.
+function savedList(...connections: Record<string, string>[]) {
+  const rows = (Object.values(recorded.connectors) as { administrator: { "first save": Sample } }[])
+    .flatMap(({ administrator }) => administrator["first save"].database)
+  const listed = JSON.parse(String(rows.find(({ row }) => row?.key === "connector_config:nango_connections")?.row?.value))
+  const empty = Object.fromEntries(Object.keys(listed.connections).map(key => [key, []]))
+  return JSON.stringify({ connections: { ...empty, ink: connections } })
+}
+const notification = {
+  id: "ink-again", body: null, href: null, kind: null, title: null, topic: null, payload: null, read_at: null, user_id: null,
+  metadata: null, created_at: null, dedupe_key: null, recipient_id: null, source_job_id: null, recipient_kind: null, source_job_name: null,
+}
+const setting = { key: "connector_config:ink", value: JSON.stringify({ color: "blue", at: secondTime }) }
+
+it("answers the first and the second save of each variant that also saves the connection in core", () => {
+  expect(kept.map(result => value(result).administrator).map(attempts => [attempts["first save"].answer, attempts["second save"].answer]))
+    .toStrictEqual([[saved, saved], [saved, saved], [saved, saved]])
+})
+
+it("reports a connection that is saved as a personal one: its owner in the list, and who may use it", () => {
+  const list = (save: string, time: string) => ({
+    connector: name, line: "administrator: " + save + ": database: 1: row: value",
+    before: savedList(connection("ink-main", time, { scope: "app" })),
+    after: savedList(connection("ink-main", time, { scope: "user", userId: "administrator" })),
+  })
+  const right = (field: string) =>
+    ({ connector: name, line: "administrator: first save: database: 3: row: policy: " + field + ": 1", before: "workspace", after: "owner" })
+  expect(compare({ [name]: value(kept[0]) }, { [name]: value(kept[1]) })).toStrictEqual([
+    list("first save", firstTime),
+    right("runDataVisibility"), right("runListVisibility"), right("runExecuteVisibility"),
+    list("second save", secondTime),
+  ])
+})
+
+it("reports a second save under a new connection id: the request, the longer list, and the two new rows before the other ones", () => {
+  const app = { scope: "app" }
+  const sent = (id: string) =>
+    JSON.stringify({ provider_config_key: "ink", connection_id: id, credentials: { apiKey: credentials["second key"] } })
+  const workspace = ["workspace"]
+  expect(compare({ [name]: value(kept[0]) }, { [name]: value(kept[2]) })).toStrictEqual([
+    { connector: name, line: "administrator: second save: requests: 3: body", before: sent("ink-main"), after: sent("ink-again") },
+    {
+      connector: name, line: second + "1: row: value", before: savedList(connection("ink-main", secondTime, app)),
+      after: savedList(connection("ink-main", firstTime, app), connection("ink-again", secondTime, app)),
+    },
+    { connector: name, line: second + "2: table", before: "metadata", after: "nango_connection" },
+    { connector: name, line: second + "2: change", before: "updated", after: "inserted" },
+    ...linesOf(second + "2: row: ", "before", setting),
+    ...linesOf(second + "2: row: ", "after", {
+      id: { "random id": 2 }, created_at: "not compared", deleted_at: null, connection_id: "ink-again", connector_key: "ink",
+      owner_user_id: "administrator", organization_id: "sample", connector_package_id: name,
+    }),
+    { connector: name, line: second + "3: table", before: "notifications", after: "extension_access_policy" },
+    ...linesOf(second + "3: row: ", "before", notification),
+    ...linesOf(second + "3: row: ", "after", {
+      policy: {
+        seededDefault: true, allowRunSharing: false, runDataVisibility: workspace, runListVisibility: workspace, runExecuteVisibility: workspace,
+      },
+      updated_at: "not compared", resource_id: { "random id": 2 }, resource_kind: "connection", installed_by_user_id: "administrator",
+    }),
+    ...linesOf(second, "after", {
+      4: { table: "metadata", change: "updated", row: setting },
+      5: { table: "notifications", change: "inserted", row: notification },
+    }),
+  ])
 })
 
 it("reports a missing connector", () => {

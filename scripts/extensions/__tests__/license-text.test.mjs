@@ -141,6 +141,20 @@ const quoted = (text) => {
   return [...pairs, ["''", "''"], ["``", "''"]].map(([open, close]) => text.replace(/"([^"]*)"/g, (_, words) => open + words + close));
 };
 const ONE_LINE = (text) => text.replace(/\s+/g, " ");
+/** `text` with each condition of BSD behind the sign that `sign` gives for its place, or behind none. */
+const signed = (text, sign) => {
+  let at = 0;
+  const lines = text.replace(/^\d\. /gm, () => sign(at++));
+  expect(at).toBeGreaterThan(1);
+  return lines;
+};
+// Bullets, and numbers and letters in the forms of a list. The last form leaves out a number, as a text does that dropped a condition.
+const LIST_SIGNS = [
+  ...["*", "-", "+", "\u2022", "\u00b7", "\u25e6", "\u25aa", "\u2013", "\u2014"].map((bullet) => () => `${bullet} `),
+  (at) => `${at + 1}) `, (at) => `(${at + 1}) `, (at) => `${"abc"[at]}. `, (at) => `${"abc"[at]}) `, (at) => `(${"abc"[at]}) `, (at) => `${"ABC"[at]}. `,
+  (at) => `  ${at + 1}.  `, () => " * ", () => "*\n",
+  (at) => `${[1, 2, 4][at]}. `,
+];
 
 // Each way in which a whole file is the standard text of a license.
 const STANDARD = {
@@ -182,6 +196,10 @@ const STANDARD = {
       ["with other quotation marks, in its title too", ...quoted(whole), ...titles.flatMap((title) => (title.includes('"') ? quoted(`${title}\n${body}`) : []))],
       ["in lines of any width", ...folded(`${titles[0]} ${body}`), ...folded(body).map((lines) => `${titles[0]}\n${COPYRIGHT}\n${lines}`)],
       ["with each character that ends a line", ...withEnds(whole)],
+      ...(name === "ISC" ? [] : [
+        ["with other signs before its conditions", ...LIST_SIGNS.map((sign) => signed(whole, sign)), ...withEnds(signed(whole, () => "* "))],
+        ["without a sign before its conditions", signed(whole, () => ""), signed(body, () => "")],
+      ]),
     ]];
   })),
 };
@@ -195,14 +213,18 @@ describe("a file that is as a whole a standard text", () => {
     }
   });
 
-  // red-first-expect: with other quotation marks
   it("is accepted under its own name", () => {
     for (const [name, how, texts] of ROWS) for (const text of texts) expect(brief(name, { LICENSE: text }), `${name} ${how}`).toEqual([]);
   });
 
-  it("is refused in each file name that is read, with how to correct it", () => {
-    for (const file of ["LICENSE", "LICENSE.md", "license.txt", "COPYING"]) expect(brief("Apache-2.0", { [file]: MIT }), file).toEqual(refused(file));
-    expect(found({ license: "Apache-2.0" }, { LICENSE: MIT })[0].detail).toContain("Put the text of Apache-2.0 in the file, or name MIT in package.json");
+  // red-first-expect: LICENCE
+  it("is refused in each file name of a license, with how to correct it", () => {
+    for (const file of ["LICENSE", "LICENSE.md", "license.txt", "COPYING", "LICENCE", "LICENCE.md", "licence.md", "LICENCE.txt", "Licence.txt"]) {
+      expect(brief("Apache-2.0", { [file]: MIT }), file).toEqual(refused(file));
+      expect(found({ license: "Apache-2.0" }, { [file]: MIT }).map((f) => f.detail), file).toEqual([
+        "package.json names the license Apache-2.0, but this file is the text of MIT. Put the text of Apache-2.0 in the file, or name MIT in package.json.",
+      ]);
+    }
   });
 
   it("is refused with the names of both licenses", () => {
@@ -270,9 +292,14 @@ const NOT_STANDARD = [
   ["ISC with the name of its owner in place of the author", ISC_BODY.replaceAll("THE AUTHOR", "ISC")],
   ["BSD-3-Clause without its third condition below its own title", `BSD 3-Clause License\n\n${COPYRIGHT}\n\n${BSD_2_BODY}`],
   ["BSD-3-Clause with the name of the holder in its third condition", changed(BSD_3_BODY, "the name of the copyright holder", "the name of Example Org")],
-  ["BSD-3-Clause with bullets", BSD_3_BODY.replace(/^\d\. /gm, "* ")],
+  // A sign counts only once, alone before a condition and at the beginning of its line.
+  ["BSD-3-Clause with a sign that is none of a list", ...["Not ", "No. ", "1 ", "100. ", "ab. ", "1.1. ", "# ", "> ", "x ", "*", "1.", "* * ", "* 1. ", "1. 1. "].map((sign) => signed(BSD_3_BODY, () => sign))],
+  ["BSD-3-Clause with a sign before another line", changed(BSD_3_BODY, "modification, are", "* modification, are"), changed(BSD_3_BODY, "THIS SOFTWARE IS PROVIDED", "* THIS SOFTWARE IS PROVIDED"), `* ${BSD_3_BODY}`],
+  ["BSD-3-Clause with other signs, or none, inside a line", ONE_LINE(signed(BSD_3_BODY, () => "* ")), ONE_LINE(signed(BSD_3_BODY, () => ""))],
+  ["BSD-3-Clause with bullets and one other word", changed(signed(BSD_3_BODY, () => "* "), "must retain", "need not retain")],
+  ["MIT with a bullet before its condition", changed(MIT, "The above copyright", "* The above copyright")],
   ["BSD-2-Clause with one other word", changed(BSD_2_BODY, "are permitted", "are not permitted")],
-  ["BSD-3-Clause with another third condition", changed(BSD_3_BODY, "specific prior written permission", "permission"), changed(BSD_3_BODY, "3. Neither", "4. Neither"), changed(BSD_3_BODY, "Neither the name", "The name")],
+  ["BSD-3-Clause with another third condition", changed(BSD_3_BODY, "specific prior written permission", "permission"), changed(BSD_3_BODY, "Neither the name", "The name")],
   ["BSD-3-Clause with its third condition twice", changed(BSD_3_BODY, THIRD_CONDITION, THIRD_CONDITION + THIRD_CONDITION)],
   ["BSD-3-Clause with a fourth condition", changed(BSD_3_BODY, THIRD_CONDITION, `${THIRD_CONDITION}4. ${SENTENCE}\n\n`)],
   ...Object.entries(TITLED).flatMap(([name, [titles, body]]) => {
@@ -335,13 +362,68 @@ describe("more than one license file", () => {
     expect(brief("MIT", { COPYING: APACHE, "LICENSE.md": TERMS })).toEqual(refused("COPYING"));
   });
 
-  it("the other text beside a file named like a license file gives the hint", () => {
-    for (const file of ["LICENSE-MIT", "LICENSE.mit", "LICENCE", "licence.txt", "COPYING.MIT", "MIT-LICENSE", "mit-license.txt"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(hinted());
+  it("the other text beside a file that is named like a license file and not read gives the hint", () => {
+    for (const file of ["LICENSE-MITX", "LICENSE-NOTES", "LICENSE-MIT.html", "COPYING.txt", "MIT-LICENSE", "mit-license.txt"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(hinted());
   });
 
   it("the other text beside a file with another name or in a folder is refused", () => {
     for (const file of ["MIT.txt", "src/LICENSE-MIT", "licenses/MIT.txt", "LICENSE-MIT/readme.txt"]) expect(brief("MIT", { LICENSE: APACHE, [file]: MIT }), file).toEqual(refused());
   });
+});
+
+/** The whole sentence of each finding, for a package that names MIT and a file with the text of Apache-2.0 or no standard text. */
+const SENTENCES = {
+  [REFUSED]: "package.json names the license MIT, but this file is the text of Apache-2.0. Put the text of MIT in the file, or name Apache-2.0 in package.json.",
+  [HINT]: "package.json names the license MIT. This file is not the standard text of MIT, so the check cannot confirm the license. It can when a file named LICENSE holds the unchanged text of MIT. This is a hint and refuses nothing.",
+};
+/** What the check reports for a package that names MIT: the text of LICENSE, or undefined for no such file, the text of `file`, and every finding, with its sentence. */
+const expectEach = (file, rows) => {
+  for (const [license, text, findings] of rows) {
+    const files = { ...(license === undefined ? {} : { LICENSE: license }), [file]: text };
+    const which = JSON.stringify(Object.entries(files).map(([path, all]) => [path, all.trim().slice(0, 20)]));
+    expect(brief("MIT", files), which).toEqual(findings);
+    expect(found({ license: "MIT" }, files).map((f) => f.detail), which).toEqual(findings.map(([rule]) => SENTENCES[rule]));
+  }
+};
+
+// Both files count the same. Of two, the finding names the one that is no standard text, or else the first by name.
+describe("a file with the other spelling of LICENSE", () => {
+  it.each(["LICENCE", "LICENCE.md", "LICENCE.txt"])("%s is read like LICENSE, alone and beside it", (file) =>
+    expectEach(file, [
+      [undefined, MIT, []],
+      [undefined, APACHE, refused(file)],
+      [undefined, "made up", hinted(file)],
+      [MIT, MIT, []],
+      [MIT, APACHE, []],
+      [MIT, "made up", []],
+      [APACHE, MIT, []],
+      [APACHE, APACHE, refused(file)],
+      [APACHE, "made up", hinted(file)],
+      ["made up", MIT, []],
+      ["made up", APACHE, hinted("LICENSE")],
+      ["made up", "made up", hinted(file)],
+    ]));
+});
+
+// The other names that are read. Such a file can hold the license of bundled code, so its text alone refuses nothing.
+const NAMED_AFTER_A_LICENSE = ["LICENSE-MIT", "LICENSE.mit", "LICENSE-MIT.txt", "licence-mit.md", "COPYING.MIT", "LICENSE-ISC", "LICENSE.BSD", "LICENSE-BSD-2-Clause", "LICENSE-BSD-3-Clause.txt", "LICENSE-APACHE", "LICENSE-Apache-2.0"];
+
+describe("a file named after a license", () => {
+  it.each(NAMED_AFTER_A_LICENSE)("%s is read, and its text counts and not its name", (file) =>
+    expectEach(file, [
+      [undefined, MIT, []],
+      [undefined, APACHE, hinted(file)],
+      [undefined, "made up", hinted(file)],
+      [MIT, MIT, []],
+      [MIT, APACHE, []],
+      [MIT, "made up", []],
+      [APACHE, MIT, []],
+      [APACHE, APACHE, hinted("LICENSE")],
+      [APACHE, "made up", hinted(file)],
+      ["made up", MIT, []],
+      ["made up", APACHE, hinted("LICENSE")],
+      ["made up", "made up", hinted("LICENSE")],
+    ]));
 });
 
 describe("not read", () => {

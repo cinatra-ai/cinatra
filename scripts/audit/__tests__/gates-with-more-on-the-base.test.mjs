@@ -16,9 +16,11 @@
 // red-first-pin: extension-readme-gate passes when the base holds the same files
 // red-first-pin: check-conformance-ratchet passes when the base holds the same files
 // red-first-pin: check-conformance-ratchet ends red when its list on the base is an empty file
+// red-first-pin: application-border-gate takes a new key of an unchanged file, and the base holds the same packages
+// red-first-pin: application-border-gate refuses a new key when a package was deleted
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -135,5 +137,55 @@ describe("the other files that host-display-floor-gate reads on the base", () =>
     const r = run(gate, base);
     expect(r.out).toContain(`${path} cannot be read on the base "${base}"`);
     expect(r.status).toBe(status);
+  }, 180_000);
+});
+
+describe("the packages and files that application-border-gate reads on the base", () => {
+  const gate = GATES[0];
+  const PACKAGE = "packages/llm/package.json";
+  const LIST = JSON.parse(readFileSync(join(REPO_ROOT, gate.file), "utf8"));
+  const NEW_KEY = Object.keys(LIST.setup)[0];
+  const FILE = NEW_KEY.split(" :: ")[0];
+  const blob = (text) => `100644 blob ${git(["hash-object", "-w", "--stdin"], text)}`;
+  /** A base whose list does not have NEW_KEY yet: the gate then compares the file of the key with the base. */
+  const beforeTheKey = () => {
+    const setup = Object.fromEntries(Object.entries(LIST.setup).filter(([key]) => key !== NEW_KEY));
+    return treeWith("HEAD^{tree}", gate.file.split("/"), blob(JSON.stringify({ ...LIST, setup })));
+  };
+  const commit = (tree) => git(["commit-tree", tree, "-m", "a made-up base"]);
+  /** A base with one more package, whose manifest is `manifest`. The change then deleted that package. */
+  const withPackage = (manifest) => {
+    const root = git(["ls-tree", "HEAD^{tree}"]).split("\n");
+    const at = root.findIndex((line) => line.endsWith("\tpackages"));
+    const extra = git(["mktree", "--missing"], `${manifest}\tpackage.json\n`);
+    const packages = git(["mktree"], `${git(["ls-tree", root[at].split(/\s/)[2]])}\n040000 tree ${extra}\tdeleted-later\n`);
+    root[at] = `040000 tree ${packages}\tpackages`;
+    return commit(git(["mktree"], `${root.join("\n")}\n`));
+  };
+
+  it.each([
+    ["a package", PACKAGE, () => baseWith(gate, PACKAGE, NO_FILE)],
+    ["a package that the change deleted", "packages/deleted-later/package.json", () => withPackage(NO_FILE)],
+    ["the folder of the packages", "packages/", () => baseWith(gate, "packages", NO_FOLDER)],
+    ["the file of a new key", FILE, () => commit(treeWith(beforeTheKey(), FILE.split("/"), NO_FILE))],
+  ])("ends red and names %s that is on the base and cannot be read", (_what, path, makeBase) => {
+    const base = makeBase();
+    const r = run(gate, base);
+    expect(r.out).toContain(`${path} cannot be read on the base "${base}"`);
+    expect(r.status).toBe(1);
+  }, 180_000);
+
+  it("application-border-gate takes a new key of an unchanged file, and the base holds the same packages", () => {
+    const r = run(gate, commit(beforeTheKey()));
+    expect(r.status, r.out).toBe(0);
+  }, 180_000);
+
+  it("application-border-gate refuses a new key when a package was deleted", () => {
+    const root = withPackage(blob('{"name":"@example-org/deleted-later"}'));
+    const setup = beforeTheKey();
+    const list = git(["ls-tree", setup, "--", gate.file]).split("\t")[0];
+    const r = run(gate, commit(treeWith(`${root}^{tree}`, gate.file.split("/"), list)));
+    expect(r.out).toContain("the workspace packages changed against the base");
+    expect(r.status).toBe(1);
   }, 180_000);
 });

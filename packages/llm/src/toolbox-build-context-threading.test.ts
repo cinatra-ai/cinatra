@@ -229,6 +229,22 @@ describe("toolbox build-context threading — orchestration entry points (cinatr
     expect(forwarded).toHaveBeenCalledWith("openai", context);
   });
 
+  // red-first-expect: to deeply equal [ [ 'row-1', …(1) ] ]
+  it("both agent-plane task entry points hand on for whom an outside server is used", async () => {
+    const { buildSingleExternalMcpTool } = await import("@/lib/external-mcp-registry");
+    const connectionCall = { userId: "person-1", organizationId: "org-1", runId: "run-1" };
+    const input = { provider: "openai" as const, system: "s", user: "u", declaredToolboxIds: ["row-1"], connectionCall };
+    const injectedSkills = await emptyInjectedSkillSet();
+    for (const run of [
+      () => runDeterministicLlmTask(input),
+      () => runSkillAwareDeterministicLlmTask({ ...input, injectedSkills }),
+    ]) {
+      vi.mocked(buildSingleExternalMcpTool).mockClear();
+      await runWithActor(run);
+      expect(vi.mocked(buildSingleExternalMcpTool).mock.calls).toEqual([["row-1", connectionCall]]);
+    }
+  });
+
   it("the ALWAYS-INJECT path (no declaredToolboxIds) carries the agent_run default into the buildExternalMcpServerTools options", async () => {
     const injectedSkills = await emptyInjectedSkillSet();
     await runWithActor(() =>
