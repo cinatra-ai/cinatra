@@ -255,14 +255,19 @@ describe("buildToolManifestReport", () => {
       tools: [shellWithSkills, containerWithSkills, sandboxWithSkills, sandboxTool, functionTool],
       key: KEY,
     });
-    expect(report.tools.map((t) => t.skillIds)).toEqual([
-      ["s3", "s1", "s2"],
-      ["cat-c", "cat-a", "cat-d"],
-      ["s5", "s6", "s4"],
-      undefined,
-      undefined,
-    ]);
-    expect(JSON.stringify(report)).not.toMatch(/Read PDF|Read CSV|skills\/pdf|skill_a/);
+    // Strict: a further field of an entry fails, also one that holds nothing.
+    const schemaHash = (tool: unknown) => hmac(canonicalizeJson(projectToolForManifest(tool as LlmTool)));
+    expect(report).toStrictEqual({
+      conversationOnly: false,
+      tools: [
+        { ref: { type: "shell" }, skillIds: ["s3", "s1", "s2"], schemaHash: schemaHash(shellWithSkills) },
+        { ref: { type: "container_skills" }, skillIds: ["cat-c", "cat-a", "cat-d"], schemaHash: schemaHash(containerWithSkills) },
+        { ref: { type: "sandbox_execution" }, skillIds: ["s5", "s6", "s4"], schemaHash: schemaHash(sandboxWithSkills) },
+        { ref: { type: "sandbox_execution" }, schemaHash: schemaHash(sandboxTool) },
+        { ref: { type: "function", name: "list_runs" }, schemaHash: schemaHash(functionTool) },
+      ],
+      manifestHash: expect.any(String),
+    });
   });
 
   it("gives equal hashes for equal tool lists and different ones for a changed schema", () => {
