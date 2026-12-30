@@ -169,7 +169,9 @@ The rule also follows these values in the same file.
 - Stage 7 also reads the arguments of a method and of a constructor of the same file.
   A method is one of a class or of an object literal, or a function in a field of a
   class or under a key of an object literal. It is called with a dot, and the compiler
-  finds the class or the object from the name in front of the dot. `new Kite(address)`
+  finds the class or the object from the name in front of the dot. An object literal in
+  a `const`, or under a key of one, is also found behind `satisfies`, `Object.freeze` and
+  a type that the file does not show. `new Kite(address)`
   reaches the constructor that `Kite` itself writes. An argument behind a spread is not read.
 - `this.base` counts if the class gives an address to that field: where the field is
   declared, with `this.base = address`, or as a parameter that declares it, such as
@@ -248,10 +250,14 @@ literal, written there or kept in a `const` of the file, also inside one another
 Forms of a table that these reads know: `key: value` with a name, a text or a number as
 the key, or `[key]`; the short form `{ view }`; and the values of another table of the
 file behind `...`. A key in brackets is read in the table and in the use alike: a text, a
-number, the name of a `const` that holds one, or a member of a table of the file. In the
-use, a key can have several values, such as the variable of a loop over a list of keys.
-It is known if the file shows each value that it can have. A key that is not known stands
-for each member.
+number, the name of a `const` that holds one, or a member of a table or a list of the
+file. In the table, a key with several values counts as not known. In the
+use, a key can have several values. A key is known when each value is one of these: a
+text or a number, a `const` that holds one, a member of a table or a list of the file, a
+choice `x ? "a" : "b"` between known ones, or the variable of a loop or of a list method
+over a list of known ones. A function given by its name counts here only if it is not
+exported and its name stands in list methods only. Any other key, such as another
+parameter or another `let`, is not known and stands for each member.
 Forms of a list: its elements, and those of another list of the file behind `...`.
 One rule says which value a read gets:
 
@@ -262,7 +268,8 @@ One rule says which value a read gets:
   the file does not show, such as `[Kind.View]` with an imported `Kind`; a value that comes
   through `...`; and an element behind a `...`. So `{ ...OLD }` read as `.view` gives each
   value of `OLD`.
-- A key that the file shows takes the place of the same key before it. In
+- A key that is shown in the table itself, not in a table behind `...`, takes the place of
+  the same key before it. In
   `{ ...OLD, view: "/boats" }` the `view` of `OLD` no longer counts, and `.view` gives
   `/boats` alone.
 
@@ -313,12 +320,14 @@ own base URL, as a guard against a connection to itself, makes that base count.
 Not read: a text without a leading `/`, and a comparison that a function of another file
 makes. Not read, next stage: a `Set` or a `Map` of paths; a function for a list method
 with an explicit `this` in front of its first parameter
-(`LIST.some(function (this: Kite, path) { … })`); the variable of a loop, declared before
-it, that stands in a computed key or in a default of an assignment that takes a value
-apart (`({ [path]: kept } = row)`), because it counts as written there; and of the members of a table or a list
+(`LIST.some(function (this: Kite, path) { … })`); the variable of a loop or of a list
+method that stands in a computed key or in a default of an assignment that takes a value
+apart (`({ [path]: kept } = row)`): it counts as written there, unless it is a `const`;
+and of the members of a table or a list
 a member as a part of a longer text, a member that is a regular expression, a name taken
-out of a member (`({ path }) => …`), a list that a call gives back
-(`Object.values(PAGES)`, `LIST.filter(…).some(…)`), a getter, a method given as the
+out of a member (`({ path }) => …`), a list or a member that a call gives back
+(`Object.values(PAGES)`, `LIST.filter(…).some(…)`, `RULES.find(…)?.path`), a choice
+between two members as the compared text, a getter, a method given as the
 function (`LIST.some(this.matches)`), a text that a call passes to a parameter
 (`matches(PAGES.view)`), and a member in a join (`siteUrl + PAGES.view`).
 Not read: what a regular expression can match. An expression with
@@ -403,13 +412,17 @@ Stated limits of the comparisons and of an address handed on, no stages:
 - A part that changes inside one segment. The path before it is still read.
 - An origin that is compared after steps in between, such as a chain of comparisons or
   `new URL(pasted.href).origin`. No place on main does this.
-- Of an address handed on: a method that an interface or an imported type declares, a
+- Of an address handed on: a method of a value whose type is an interface or an imported
+  type, unless the object literal is kept in a `const` as above, a
   method called in brackets, `super(address)`, a class that takes its constructor from
   another class, a field read other than with `this`, a key in brackets in the parameter
-  itself, and an object inside an object that is taken out in a parameter. Also a method
-  of an object behind `satisfies` with an imported type, behind `Object.freeze` or from a
-  promise, a method with overloads, and a function given by its name under a key, such as
-  `{ open }`.
+  itself, and an object inside an object that is taken out in a parameter. Also a
+  property of a parameter (`this.base = options.base`), the properties of a JSX element, a
+  method with overloads, an abstract method, and a function given by its name under a key,
+  such as `{ open }`. The name in front of the dot has to be one class or one object of the
+  file: a member of an array, a promise, a name with two classes, an object behind
+  `satisfies` or `Object.freeze` that a call gives back or that calls its own method with
+  `this`, and a type of the library around the class (`Readonly<Kite>`, `ReturnType<…>`) are not read.
 
 ### Not read, next stage
 

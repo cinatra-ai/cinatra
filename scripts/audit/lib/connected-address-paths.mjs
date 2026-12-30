@@ -344,7 +344,10 @@ function addressReader(sf, unwrap, keeping = joined) {
     }
     for (const name of names) calls.push(...(given.calls.get(symbolOf(name)) ?? []));
     for (const call of (method && given.methodCalls.get(keyText(method.name))) ?? []) {
-      if (symbolOf(unwrap(call.expression).name)?.valueDeclaration === method) calls.push(call);
+      const callee = unwrap(call.expression);
+      // The object literal itself is read too: behind `satisfies` or `Object.freeze` its type can be unknown.
+      if (symbolOf(callee.name)?.valueDeclaration === method || (ts.isObjectLiteralExpression(method.parent) &&
+          members(callee.expression).includes(method.parent))) calls.push(call);
     }
     const at = fn.parameters.filter((p) => p.name.getText() !== "this").indexOf(param);
     // Behind a spread the place of an argument is not known.
@@ -477,11 +480,14 @@ function addressReader(sf, unwrap, keeping = joined) {
   }
 
   /**
-   * The texts that a key can be: written there, in a `const`, or in members of a table or a list of this file.
-   * A number is its digits. If one of them is not shown, the key is not known: `undefined`.
+   * The texts that a key can be: written there, in a `const`, in members of a table or a list of this file, or in
+   * the two sides of `a ? b : c`. A number is its digits. If one is not shown, the key is not known: `undefined`.
    */
-  function keysOf(expr, held) {
-    const texts = members(expr, held).map((e) => (ts.isNumericLiteral(e) ? e.text : writtenText(e, unwrap, constantValue)));
+  function keysOf(expr, held = new Set()) {
+    const texts = members(expr, held).flatMap((e) => {
+      if (!ts.isConditionalExpression(e)) return [ts.isNumericLiteral(e) ? e.text : writtenText(e, unwrap, constantValue)];
+      return [e.whenTrue, e.whenFalse].flatMap((side) => keysOf(side, new Set(held).add(e)) ?? [undefined]);
+    });
     return texts.length > 0 && !texts.includes(undefined) ? [...new Set(texts)] : undefined;
   }
 
@@ -535,11 +541,22 @@ function addressReader(sf, unwrap, keeping = joined) {
     return elements.filter((_, i) => (i < first ? places.includes(i) : places.some((place) => place >= first)));
   }
 
+  /** Whether other code can call a function: it is exported, or its name stands anywhere but in a list method. */
+  function usedElsewhere(name) {
+    const symbol = symbolOf(name);
+    if (ts.getCombinedModifierFlags(name.parent) & ts.ModifierFlags.Export) return true;
+    let uses = 0;
+    walk(sf, (id) => {
+      if (ts.isIdentifier(id) && id !== name && id.text === name.text && (ts.isExportSpecifier(id.parent) || symbolOf(id) === symbol)) uses++;
+    });
+    return uses > (given.listCalls.get(symbol) ?? []).length;
+  }
+
   /**
    * The lists whose members a name stands for one by one: `for (const name of LIST)`, and the first parameter
    * of a function that a list method takes, written there or given by its name, as in `LIST.some(matches)`.
    * In `for (name of LIST)` the name is declared before the loop. It counts in the body of the loop, and only if
-   * nothing else in the file writes to it. `undefined` stands for what a name gets in another way.
+   * nothing else in the file writes to it. `undefined` stands for what a name gets in a way that is not read.
    */
   function listsOf(id) {
     if (!checker) collect();
@@ -547,7 +564,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     const decl = symbol?.valueDeclaration;
     if (!decl) return [];
     const [writer, ...others] = given.written.get(symbol) ?? [];
-    const unknown = writer ? [undefined] : [];
+    const unknown = writer && !(ts.isVariableDeclaration(decl) && isConst(decl)) ? [undefined] : [];
     if (writer && ts.isForOfStatement(writer) && others.length === 0 && ts.isIdentifier(unwrap(writer.initializer)) &&
         id.pos >= writer.statement.pos && id.end <= writer.statement.end) return [writer.expression];
     if (ts.isVariableDeclaration(decl)) {
@@ -557,7 +574,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     const fn = decl.parent;
     if (!ts.isParameter(decl) || decl.dotDotDotToken || fn.parameters[0] !== decl) return [];
     const lists = [...unknown, ...namesOf(fn).flatMap((name) => given.listCalls.get(symbolOf(name)) ?? [])];
-    if (namesOf(fn).some((name) => given.calls.has(symbolOf(name)))) lists.push(undefined);
+    if (namesOf(fn).some(usedElsewhere)) lists.push(undefined);
     const call = outerOf(fn);
     if (ts.isCallExpression(call) && call.arguments[0] && unwrap(call.arguments[0]) === fn) {
       const callee = unwrap(call.expression);

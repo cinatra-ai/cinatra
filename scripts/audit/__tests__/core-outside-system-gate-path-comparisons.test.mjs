@@ -515,6 +515,7 @@ const TABLES = { a: { view: "/kites" }, b: { view: "/boats" } }; const GROUPS = 
     ["a key, then three dots", '{ view: "/cars", ...OLD }', [C, K, B], [C, K, B]],
     ["three dots of one of two tables", "{ ...TABLES[other] }", [K, B], [K, B]],
     ["three dots of a parameter", '{ ...other, view: "/kites", list: "/boats" }', [K], [K, B]],
+    ["a choice as the key", '{ [other ? "more" : "view"]: "/kites", list: "/boats" }', [K], [K, B]],
     ["an imported key", '{ [Kind.View]: "/kites", list: "/boats" }', [K], [K, B]],
     ["an imported key, then a shown key", '{ [Kind.View]: "/kites", view: "/api/flight" }', [], [K]],
     ["a shown key, then an imported key", '{ view: "/api/flight", [Kind.View]: "/kites" }', [K], [K]],
@@ -553,14 +554,30 @@ const TABLES = { a: { view: "/kites" }, b: { view: "/boats" } }; const GROUPS = 
     ["a list method", `return KEYS.some((key) => ${at} === KEYED[key]);`, [K, B]],
     ["a list with a key that the table does not have", `for (const key of ["a", "none"]) if (${at} === KEYED[key]) return 1;`, [K]],
     ["a member of a list at a place that is not shown", `return ${at} === KEYED[KEYS[other]];`, [K, B]],
+    ["a choice between two texts", `return ${at} === KEYED[other ? "a" : "b"];`, [K, B]],
+    ["a const that holds a choice between two texts", `const key = other ? "a" : "b"; return ${at} === KEYED[key];`, [K, B]],
+    ["a choice between a text and a parameter", `return ${at} === KEYED[other ? "a" : other];`, [K, B, C]],
+    ["a loop that takes a value apart by the key", `let kept; for (const key of KEYS) { ({ [key]: kept } = other); if (${at} === KEYED[key]) return kept; }`, [K, B]],
+    ["a let", `let key = "a"; return ${at} === KEYED[key];`, [K, B, C]],
     ["a list with three dots of a parameter", `for (const key of ["a", ...other]) if (${at} === KEYED[key]) return 1;`, [K, B, C]],
     ["a list with a parameter in it", `for (const key of ["a", other]) if (${at} === KEYED[key]) return 1;`, [K, B, C]],
+    ["a table with three dots of a parameter", `const NAMES = { ...other, first: "a" }; return ${at} === KEYED[NAMES[other]];`, [K, B, C]],
+    ["a property of a table and of a parameter", `for (const names of [{ first: "a" }, other]) if (${at} === KEYED[names.first]) return 1;`, [K, B, C]],
     ["a loop that sets its variable again", `for (let key of KEYS) { key = other; if (${at} === KEYED[key]) return 1; }`, [K, B, C]],
     ["a function that is called with another value too", `const is = (key) => ${at} === KEYED[key]; return KEYS.some(is) || is(other);`, [K, B, C], "is"],
     ["a function that a second, unknown list gets too", `const is = (key) => ${at} === KEYED[key]; return KEYS.some(is) || other.some(is);`, [K, B, C], "is"],
   ])("a key from %s", (_, body, expected, name = "open") => {
     const lines = found(check(`${keyed}\nfunction open(siteUrl, other) {\n${body}\n}`));
     expect(lines.map((line) => line.split(` ${name} `)[1]).sort()).toEqual([...expected].sort());
+  });
+
+  it.each([
+    ["exported where it stands", "export const is = (key) => PATH === KEYED[key];"],
+    ["exported by its name", "const is = (key) => PATH === KEYED[key]; export { is };"],
+    ["handed to other code", "const is = (key) => PATH === KEYED[key]; keep(is);"],
+  ])("a key from a list method whose function is %s", (_, source) => {
+    const lines = found(check(`${keyed} ${source.replace("PATH", at)} KEYS.some(is);`));
+    expect(lines.map((line) => line.split(" is ")[1]).sort()).toEqual([K, B, C].sort());
   });
 
   it("several known places of a list", () => {
