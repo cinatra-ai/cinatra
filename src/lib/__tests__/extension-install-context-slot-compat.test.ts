@@ -510,6 +510,31 @@ it("refuses a line that two different embedded agents fit, in the loader's sente
   expect(judged(one as unknown as Node)).toEqual({ compatible: true });
 });
 
+it("counts an agent once when its calling node is written in full in the nodes and at every edge end", () => {
+  const { twoAgentsForOneLine: row } = JSON.parse(
+    readFileSync(new URL("../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
+  ) as { twoAgentsForOneLine: { document: Node; sentence: string } };
+  const doc = JSON.parse(JSON.stringify(row.document)) as Node & { $referenced_components: Record<string, Node> };
+  const table = doc.$referenced_components;
+  const call = { ...table["call-a"]!, id: "call-a", subflow: table["child-a"] };
+  delete table["call-a"];
+  delete table["call-b"];
+  delete table["child-a"];
+  delete table["child-b"];
+  const written = () => JSON.parse(JSON.stringify(call)) as Node;
+  Object.assign(doc, {
+    nodes: [written()],
+    start_node: written(),
+    control_flow_connections: [{ component_type: "ControlFlowEdge", id: "e", from_node: written(), to_node: written() }],
+    data_flow_connections: [{ component_type: "DataFlowEdge", id: "d", source_node: written(), destination_node: written() }],
+  });
+  const judged = () => checkParentSatisfiedContextSlots(readContextSlotComposition(doc));
+  expect(judged()).toEqual({ compatible: true });
+  // A node that only has the same id is another node, and its agent is another agent.
+  (doc.start_node as { subflow: Node }).subflow.description = "another";
+  expect(judged()).toEqual({ compatible: false, conflicts: [expect.stringContaining(row.sentence)] });
+});
+
 it("makes one scope per table over the whole reading, however many edges a flow has, with that table's entries only", () => {
   const made = (edges: number) => {
     const table: Record<string, Node> = Object.fromEntries(

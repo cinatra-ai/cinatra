@@ -2496,6 +2496,17 @@ def _agent_in_the_call():
     return doc
 
 
+def test_a_full_node_keeps_its_name_to_itself():
+    flow = _run_twice_flow()
+    doc = _written_in_full(copy.deepcopy(flow), "work")
+    doc["$referenced_components"]["work"] = {"component_type": "ApiNode", "id": "work"}
+    with pytest.raises(ContextInjectionError, match="keeps another component under that name"):
+        inject_context_subflows(doc, "made-up")
+    bare = {"component_type": "Flow", "id": "f", "$referenced_components": None,
+            "nodes": [{"component_type": "ApiNode", "id": "a"}]}
+    assert inject_context_subflows(bare, "made-up")[0] is bare
+
+
 _CALLERS = {
     "both calls in the table": (_run_twice_flow, 2),
     "both calls written in full": (lambda: _written_in_full(_run_twice_flow(), "first-call", "second-call"), 2),

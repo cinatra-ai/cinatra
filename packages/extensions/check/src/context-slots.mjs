@@ -89,6 +89,15 @@ export function markerOf(component) {
   return undefined;
 }
 
+/** Two parsed JSON values that hold the same, in whatever order their keys are written. */
+function sameData(a, b) {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  const keys = Object.keys(a);
+  return Array.isArray(a) === Array.isArray(b) && keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && sameData(a[key], b[key]));
+}
+
 const tableOf = (component) =>
   isObject(component["$referenced_components"]) ? component["$referenced_components"] : {};
 
@@ -155,6 +164,13 @@ export function flowIndex(doc) {
   if (!isObject(doc)) return { flows, components, placed, strays: [], unreadable: [], referrers };
   const { everywhere, home, inner } = survey(doc);
   const seen = new Set();
+  // The nodes the flow being read writes in full in `nodes`, by id. An equal copy at its start or at an end of its
+  // edges is that node, as the loader reads it, and not another one.
+  let written = new Map();
+  const isCopy = (component) => {
+    const node = written.get(component.id);
+    return node !== undefined && node !== component && sameData(node, component);
+  };
 
   const named = (value, scope) => {
     let entry = value;
@@ -198,7 +214,7 @@ export function flowIndex(doc) {
       return;
     }
     if (isReference(value) && isFlow(component)) refer(component, holder);
-    if (seen.has(component)) return;
+    if (seen.has(component) || isCopy(component)) return;
     if (isFlow(component)) {
       flow(component);
       return;
@@ -216,6 +232,9 @@ export function flowIndex(doc) {
     flows.push(definition);
     const here = enter(definition);
     const listed = Array.isArray(definition.nodes) ? definition.nodes : [];
+    const around = written;
+    written = new Map(listed.filter((node) => isObject(node) && !isReference(node) && typeof node.id === "string")
+      .map((node) => [node.id, node]));
     for (const entry of [...Object.values(tableOf(definition)), ...listed]) {
       const component = named(entry, here);
       if (!component) continue;
@@ -225,6 +244,7 @@ export function flowIndex(doc) {
       hold(component, here, definition);
     }
     children(definition, here);
+    written = around;
   };
   flow(doc);
 

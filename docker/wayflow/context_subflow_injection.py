@@ -641,7 +641,7 @@ def _in_table_form(doc: Dict[str, Any], label: str) -> Dict[str, Any]:
     for flow in _FlowIndex(doc).flows:
         if not other(flow):
             continue
-        table = flow.setdefault("$referenced_components", {})
+        table = flow["$referenced_components"] = _table(flow)
         nodes = _listed(flow)
         for position, node in enumerate(nodes):
             if not full(node):
