@@ -45,6 +45,7 @@ async function findingsOf(name, kind) {
 const namedKind = (name) => JSON.parse(readFileSync(join(PACKAGES, name, "package.json"), "utf8")).cinatra.kind;
 
 describe("the test packages beside the rules", () => {
+  // red-first-expect: ENOENT: no such file or directory
   it("are one good and one bad folder for each kind the check knows, and nothing else", () => {
     const entries = readdirSync(PACKAGES, { withFileTypes: true });
     expect(entries.filter((entry) => !entry.isDirectory())).toEqual([]);
