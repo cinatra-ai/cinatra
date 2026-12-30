@@ -505,11 +505,11 @@ async function stopForHeldCalls(args: {
 }
 
 /**
- * cinatra#6469: the ONE end of a report of a stop for held calls that failed, wherever it failed. The runtime can tell a
- * stop twice, so this report may be the second one, and the first one may have moved the run meanwhile. So the failure is
- * written only on a run that stands as the report found it: in the transaction of the move to `failed`, no decision of this
- * stop is recorded. Is there one, on whatever status, the report changed nothing and is told again. A run that left its
- * status without such a decision has ended or gone on by another act and is left alone. A fault in here is thrown.
+ * cinatra#6469: the end of a failed report of a stop for held calls. The runtime can tell a stop twice, so this report may
+ * be the second one, and the first one may have moved the run meanwhile. So the failure is written only on a run that
+ * stands as the report found it: in the transaction of the move to `failed`, no decision of this stop is recorded. Is there
+ * one, on whatever status, the report is told again and writes nothing. A run that left its status without such a decision
+ * has ended or gone on by another act and is left alone. Answers the error it wrote, else null. A fault in here is thrown.
  */
 export async function endFailedReportOfStop(args: {
   run: AgentRunRecord;
@@ -520,7 +520,7 @@ export async function endFailedReportOfStop(args: {
   attempt: { attemptGeneration: number; sendFence?: SendFence };
   authority: OrgWriteAuthority;
   onStopToldAgain?: () => void;
-}): Promise<void> {
+}): Promise<string | null> {
   const { run, claim: { node }, taskId, error: err } = args;
   const refused = err instanceof HeldCallsStopRefused ? err.code : null;
   if (refused === null && !isStale(err)) console.warn(`[publish-decision] a stop for held calls could not be recorded: ${nameOf(err)}`);
@@ -536,12 +536,13 @@ export async function endFailedReportOfStop(args: {
           if (await readDecisionOfStop(run.id, node, taskId, tx)) throw new HeldCallsStopRefused("already_recorded");
         },
       }, args.authority);
-      if (ended) return;
+      if (ended) return error;
     } catch (fault) {
       if (!(fault instanceof HeldCallsStopRefused)) throw fault;
     }
   }
   if (await readDecisionOfStop(run.id, node, taskId)) args.onStopToldAgain?.();
+  return null;
 }
 
 /** cinatra#6469: does this pause tell a stop for held calls again whose decision is recorded, answered or not? Then the

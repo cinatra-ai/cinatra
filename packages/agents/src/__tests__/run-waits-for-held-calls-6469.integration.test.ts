@@ -6,7 +6,7 @@
  *   CINATRA_TEST_DB_URL=postgres://postgres:postgres@localhost:5634/postgres \
  *     pnpm --filter @cinatra-ai/agents test:integration run-waits-for-held-calls-6469
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -68,6 +68,7 @@ let store: typeof import("../store");
 let a2a: typeof import("@cinatra-ai/a2a");
 let transition: typeof import("../run-transition");
 let gate: typeof import("../publish-decision-actions");
+let resume: typeof import("../review-task-actions");
 let execution: typeof import("../execution");
 let dbMod: typeof import("../db");
 let admin: Client;
@@ -112,15 +113,51 @@ function claimOf(run: Seeded, over: Stop = {}): { node: string; attestation: str
 /** The runtime stops at the waiting step and answers with that task: the handler of a first dispatch, with the claim the
  *  runtime signs. `attemptGeneration: null`: a handler that names no generation. */
 async function stopAtWaitingStep(run: Seeded, over: Stop = {}): Promise<void> {
-  const taskId = over.task ?? taskOf(run);
-  const claim = claimOf(run, over);
   await execution.handleFirstDispatchTaskState({
     runId: run.runId, authority: AUTHORITY, fromStatus: (over.fromStatus ?? "running") as never, leg: 1,
     attemptGeneration: over.attemptGeneration === null ? undefined : over.attemptGeneration ?? 0,
     run: { ...(await store.readAgentRunById(run.runId))!, resetGeneration: 0 },
-    task: { id: taskId, contextId: over.context ?? run.contextId, status: { state: "input-required", message: { parts: [] } }, metadata: {},
-      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: claim } }] } as never,
+    task: stopTaskOf(run, over),
   });
+}
+
+/** The answer of the runtime that stands at the waiting step. */
+const stopTaskOf = (run: Seeded, over: Stop = {}) => ({
+  id: over.task ?? taskOf(run), contextId: over.context ?? run.contextId, status: { state: "input-required", message: { parts: [] } }, metadata: {},
+  history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: claimOf(run, over) } }],
+}) as never;
+
+/** A first dispatch is answered with a review step that the organization's policy waives. The handler sends the waiver
+ *  itself, and the answer to that is the stop. Only the policy's answer and the send are doubles. */
+async function stopBehindAWaivedReview(run: Seeded): Promise<void> {
+  const row = (await store.readAgentRunById(run.runId))!;
+  await admin.query(
+    `INSERT INTO ${T("agent_templates")} (id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
+     VALUES ($1, $1, '', '[]', '{}', '{}', '@acme/made-up-' || $1)`, [row.templateId]);
+  const slot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+  slot.__cinatraArtifactReviewGateSeam = {
+    decideDeclaredReview: async () => ({ review: false, waived: true, why: "the policy waives it" }),
+    emit: async () => { throw new Error("no gate is opened"); }, emitFamily: async () => { throw new Error("no gate is opened"); },
+    readGate: async () => null, listGates: async () => [],
+  };
+  const doubles = [
+    vi.spyOn(store, "readRunPauseSteps").mockResolvedValue({ approvalPolicy: { steps: [{ stepNumber: 1, nodeType: "input_message", requiresApproval: true,
+      hitlOwnedBy: "self", xRenderer: "@acme/made-up-agent:output", artifactReviewTargetsInput: "reviewTargets" }] } } as never),
+    vi.spyOn(resume, "prepareWayflowResume").mockResolvedValue({} as never),
+    vi.spyOn(resume, "sendPreparedWayflowAnswer").mockResolvedValue(stopTaskOf(run)),
+  ];
+  try {
+    await execution.handleFirstDispatchTaskState({
+      runId: run.runId, authority: AUTHORITY, fromStatus: "running", leg: 1, attemptGeneration: 0,
+      reviewWaiver: { executionAttemptId: run.attemptId },
+      run: { ...row, resetGeneration: 0, inputParams: { reviewTargets: [{ artifactId: "art-1", representationRevisionId: "rev-1" }] } },
+      task: { id: `review-${run.runId}`, contextId: run.contextId, status: { state: "input-required", message: { parts: [] } }, metadata: {}, history: [] } as never,
+    });
+    expect(doubles[2]).toHaveBeenCalledTimes(1);
+  } finally {
+    for (const double of doubles) double.mockRestore();
+    delete slot.__cinatraArtifactReviewGateSeam;
+  }
 }
 
 /** The two places that name the gate task the run waits at: its row and the latest-task key. */
@@ -141,6 +178,7 @@ beforeAll(async () => {
   if (!HAS_DB) return;
   process.env.SUPABASE_SCHEMA = TEST_SCHEMA;
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+  vi.stubEnv("WAYFLOW_BASE_URL", "http://wayflow.test");
   admin = new Client({ connectionString: DB_URL });
   await admin.connect();
   await admin.query(`DROP SCHEMA IF EXISTS "${TEST_SCHEMA}" CASCADE`);
@@ -156,9 +194,13 @@ beforeAll(async () => {
   a2a = await import("@cinatra-ai/a2a");
   transition = await import("../run-transition");
   gate = await import("../publish-decision-actions");
+  resume = await import("../review-task-actions");
   execution = await import("../execution");
   dbMod = await import("../db");
 }, 120_000);
+
+// A double that a test did not use up is not left to the next one.
+afterEach(() => { vi.restoreAllMocks(); hold.afterTheQuestion = null; });
 
 afterAll(async () => {
   if (!HAS_DB) return;
@@ -349,29 +391,39 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     });
   };
   const atTheGeneration = (act: Act) => {
-    vi.spyOn(transition, "runIsAtGeneration").mockImplementationOnce(async () => { await act(); return true; });
+    // A first dispatch asks by the first one, an answer behind a waived review by the second one.
+    const spies = [vi.spyOn(transition, "runIsAtGeneration"), vi.spyOn(transition, "bindResumeLegToTask")];
+    for (const spy of spies) spy.mockImplementation(async () => { for (const each of spies) each.mockRestore(); await act(); return true; });
   };
   const meanwhile: Array<[string, null | ((run: Seeded) => Promise<unknown>), [string, ...string[]]]> = [
     ["no other report came", null, ["failed"]],
     ["another one stopped the run", stopAtWaitingStep, ["pending_approval", "parked"]],
     ["another one stopped the run, and it was allowed", async (run) => { await stopAtWaitingStep(run); await allowed(run); }, ["running", "released"]],
+    ["another one stopped the run, and it waits at a later stop", async (run) => {
+      await stopAtWaitingStep(run);
+      await allowed(run);
+      await leaveCall(run, { stepId: "other_step" });
+      await stopAtWaitingStep(run, { step: "other_step", task: `later-${run.runId}` });
+    }, ["pending_approval", "released", "parked"]],
   ];
+  const roads: Array<[string, (run: Seeded) => Promise<void>]> = [["a first dispatch", stopAtWaitingStep], ["a waived review", stopBehindAWaivedReview]];
   const places: Array<[string, (other: Act) => void]> = [
     ["the first look for the decision", (other) => asks(async () => { await other(); await down(); })],
-    ["the read of the generation", (other) => atTheGeneration(async () => { await other(); await down(); })],
+    ["the check that the answer still belongs to the run", (other) => atTheGeneration(async () => { await other(); await down(); })],
     ["the look in the move, and the other report came before the move", (other) => asks(other, down)],
     ["the look in the move, and the other report came after its rollback", (other) => { asks(null, down); atTheEnd(other); }],
     ["the move and the first try to end the run", (other) => { asks(null, down); atTheEnd(async () => { await other(); await down(); }); }],
     ["the first look and the look in the end", (other) => asks(async () => { await other(); await down(); }, down)],
   ];
-  it.each(places.flatMap(([place, arm]) => meanwhile.map(([what, other, [status, ...decisions]]) => ({ place, what, arm, other, status, decisions }))))(
-    "a report fails at $place; $what", async ({ place, arm, other, status, decisions }) => {
+  it.each(roads.flatMap(([road, report]) => places.flatMap(([place, arm]) => meanwhile.map(([what, other, [status, ...decisions]]) =>
+    [`${road}: ${place}; ${what}`, { report, place, arm, other, status, decisions }] as const))))(
+    "a report fails, %s", async (_name, { report: tell, place, arm, other, status, decisions }) => {
       const run = await seedRun();
       await leaveCall(run);
       let before: unknown;
       const state = async () => ({ status: (await runRow(run))?.status, gate: await gateTaskOf(run), legEnd: await legEndOf(run) });
       arm(async () => { await other?.(run); before = await state(); });
-      const report = stopAtWaitingStep(run);
+      const report = tell(run);
       if (place === "the first look and the look in the end") {
         // The end itself could not be written: the run stands as it is, and the worker is told so.
         await expect(report).rejects.toBeInstanceOf(execution.HeldCallsReportNotEndedError);

@@ -2423,26 +2423,12 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   let receiptNotStored = false;
   let fromBeforeRetry = false;
   let toldAgain = false;
-  const onStopToldAgain = () => { toldAgain = true; };
-  try {
-    await handleWayflowTaskState({
-      ...args,
-      onSegmentReceiptNotStored: () => { receiptNotStored = true; },
-      onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
-      onStopToldAgain,
-    });
-  } catch (err) {
-    // cinatra#6469: a fault before or behind the move of a stop for held calls. The worker's own catch ends the run
-    // without a look at the stop, so the report ends here. A sender with a claim settles its fault itself.
-    const claim = args.attemptGeneration === undefined ? null : heldCallsClaimOf(args.task);
-    if (!claim) throw err;
-    try {
-      await endFailedReportOfStop({ run: args.run, fromStatus: args.fromStatus, claim, taskId: args.task.id, error: err,
-        attempt: { attemptGeneration: args.attemptGeneration! }, authority: args.authority, onStopToldAgain });
-    } catch (fault) {
-      throw new HeldCallsReportNotEndedError(fault);
-    }
-  }
+  await handleWayflowTaskState({
+    ...args,
+    onSegmentReceiptNotStored: () => { receiptNotStored = true; },
+    onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
+    onStopToldAgain: () => { toldAgain = true; },
+  });
   // cinatra#6469: an answer from before a retry records nothing, the end of its leg included. A stop that is told again
   // records nothing either: the end of the leg is for the first report of it to record.
   if (fromBeforeRetry || toldAgain) return;
@@ -2512,7 +2498,30 @@ export class HeldCallsReportNotEndedError extends Error {
   }
 }
 
+/**
+ * cinatra#6469: handles one answer of the runtime. Is it the stop for held calls, told to a first dispatch (also behind a
+ * review that is waived), a fault before or behind the move of the stop ends here: the worker's own catch would end the
+ * run without a look at the stop. A sender with a claim token, and a resume that names no generation, settle a fault themselves.
+ */
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
+  try {
+    await handleTaskState(args);
+  } catch (err) {
+    const { runId, run, fromStatus, task, authority, attemptGeneration, onStopToldAgain } = args;
+    if (args.pauseClaimToken !== undefined || attemptGeneration === undefined) throw err;
+    const claim = heldCallsClaimOf(task);
+    if (!claim) throw err;
+    let error: string | null;
+    try {
+      error = await endFailedReportOfStop({ run, fromStatus, claim, taskId: task.id, error: err, attempt: { attemptGeneration }, authority, onStopToldAgain });
+    } catch (fault) {
+      throw new HeldCallsReportNotEndedError(fault);
+    }
+    if (error !== null) await announceFailedEnd({ runId, error, attemptGeneration });
+  }
+}
+
+async function handleTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
   const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate, attemptGeneration } = args;
   const taskState = task.status?.state;
 
@@ -2562,6 +2571,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       ...sendFenceArg,
     });
     if (!bound) {
+      // cinatra#6469: another report of this stop may have moved the run on. The end of the leg is then recorded already.
+      if (heldCallsStop && (await heldCallsStopIsRecorded(run, task, gateNodeClaim))) return stopToldAgain();
       console.warn(
         `[wayflow] run=${runId} task=${task.id} state=${taskState} is not applied: the run no longer ` +
           `holds the resume claim of gate ${claimedGate.a2aTaskId}`,
