@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find module
 import { promises as fs, type ReadStream } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
