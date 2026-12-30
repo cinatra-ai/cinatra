@@ -2134,7 +2134,7 @@ somewhere inside. A condition that gives a picture to a name or to a function is
 that name or function only asks for it: `const has = name === "LinkedIn" && mark.src`. So is one whose result
 is compared with `<` or `>`. In an `if` on a name, a text written as JSX
 is refused where it is assigned or handed over, as it is where it is returned, and so is a picture handed to a
-call that only loads or checks it: `preload(mark.src);`. A call of `console` under a name of the program is taken
+call that only loads, checks or logs it: `preload(mark.src);`, `logger.debug(mark.src);`. A call of `console` under a name of the program is taken
 for such a call: `console[level](mark.src)`, `console["debug"](mark.src)`. And `createElement`, `lazy` or `dynamic` beside a name counts as a
 picture also where it is not called: `{ name: "LinkedIn", load: lazy }`.
 
@@ -2146,7 +2146,7 @@ Stated limits. In product code no extension's name stands beside a picture in on
 syntax in all files this rule reads):
 
 - An image address in a JSON file, a picture from a `.cjs` module, or one from `require(…)`, `import(…)` (outside
-  `lazy(…)` and `dynamic(…)`) or `new URL(…)`. No product file takes an image in one of these ways today.
+  `lazy(…)` and `dynamic(…)`) or `new URL(…)`. No product code file takes an image in one of these ways today.
 - A picture that another library function hands on: `useCallback(…)`, `Object.freeze(…)`,
   `React.cloneElement(…)`, `Promise.all(…)`, `Promise.resolve(…)`, `.then(…)`, `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
 - Next stage: a property picked from an expression with a condition (a choice, `&&`, `||` or `??`):
@@ -2165,7 +2165,9 @@ syntax in all files this rule reads):
 - A property of what `useMemo(…)` gives, `useMemo(() => marks, []).site`.
 - In an `if` on a display name: a picture that a function written there gives (`setRows((all) => [...all, <Mark />])`),
   one that a call hands on whose result is used (`rows = add(rows, <Mark />)`), and one put somewhere after `&&`
-  (`name === "LinkedIn" && rows.push(<Mark />)`).
+  (`name === "LinkedIn" && rows.push(<Mark />)`) or in a choice (`name === "LinkedIn" ? setIcon(<Mark />) : clear()`).
+  Nor one handed to a call that is returned (`return setIcon(<Mark />)`) or has another call behind it
+  (`save(mark.src).catch(log)`), one inside `new …(…)`, and one assigned with `&&=` or as a default.
 - A getter of an object literal that has a setter of the same name before it.
 - A condition that asks for the name inside a call: `Boolean(name === "LinkedIn") && <Mark />`.
 - A condition with `!==`, `!` or a list (`["LinkedIn"].includes(name)`), and the picture in its other branch.
