@@ -368,6 +368,8 @@ async function storeToolResultRecords(
         });
         await client.save({
           typeHint: declaration.typeId,
+          // The type can be unloaded while the lookups above run.
+          exactType: true,
           rawData: record,
           // Stated on every save: a record that now has a wider scope is not written again.
           ownerLevel: "user",

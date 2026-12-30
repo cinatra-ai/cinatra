@@ -3,7 +3,9 @@
 import { expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+const loads = vi.hoisted(() => ({ tried: 0 }));
 vi.mock("@cinatra-ai/objects/registry", () => {
+  loads.tried += 1;
   throw new Error("cannot load");
 });
 
@@ -22,4 +24,6 @@ it("a part of the storing that cannot be loaded does not fail the call", async (
   const frame = { orgId: "org-1", userId: "user-1", personOfCall: { userId: "user-1", organizationId: "org-1" } };
   await expect(mcpRequestContextStorage.run(frame as never, async () => extensionMcpRegistry.listAll()[0]!.handler({}))).resolves.toBe(result);
   expect(warned).toHaveBeenCalledWith(expect.stringContaining("no record of"));
+  // Every refusal says that sentence: the failing load itself was reached.
+  expect(loads.tried).toBeGreaterThan(0);
 });

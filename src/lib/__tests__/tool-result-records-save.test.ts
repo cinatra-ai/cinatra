@@ -6,6 +6,8 @@ vi.mock("server-only", () => ({}));
 
 type Row = Record<string, unknown> & { id: string; version: number };
 const store = new Map<string, Row>();
+/** What each classification was asked to hold to. */
+const held = vi.hoisted(() => [] as unknown[]);
 /** The install records the host reads. */
 let installed: Array<Record<string, unknown>> = [];
 
@@ -29,10 +31,13 @@ vi.mock("@/lib/objects-store", async () => {
   };
 });
 vi.mock("../../../packages/objects/src/classifier", () => ({
-  classifyObject: async (rawData: Record<string, unknown>) => ({
-    type: "@example/record:sent", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
-    inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
-  }),
+  classifyObject: async (rawData: Record<string, unknown>, _typeHint?: string, options?: unknown) => {
+    held.push(options);
+    return {
+      type: "@example/record:sent", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
+      inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
+    };
+  },
 }));
 vi.mock("../../../packages/objects/src/graphiti-client", () => ({
   searchNodes: async () => ({ nodes: [] }),
@@ -137,6 +142,8 @@ describe("the records of a tool's result, saved", () => {
     await call("user-1");
     expect(console.warn).not.toHaveBeenCalled();
     expect(rows()).toEqual([["user", "user-1", "private", "first"]]);
+    // The handler holds the classification to the named type.
+    expect(held.at(-1)).toEqual({ exact: true });
   });
 
   it("lets its person read it and shows a second person of the organisation nothing", async () => {

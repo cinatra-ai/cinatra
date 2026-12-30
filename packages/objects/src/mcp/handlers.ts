@@ -2421,7 +2421,9 @@ export function createObjectsPrimitiveHandlers() {
       // unclassifiable save is rejected, never persisted under a catch-all.
       let classification: ClassifierOutput | null = null;
       try {
-        classification = await classifyObject(rawData, input.typeHint);
+        classification = input.exactType
+          ? await classifyObject(rawData, input.typeHint, { exact: true })
+          : await classifyObject(rawData, input.typeHint);
       } catch (err) {
         // Memory-concept saves MUST fail closed with their own envelope error
         // (cinatra#1376). A memory-declared save never actually reaches here —

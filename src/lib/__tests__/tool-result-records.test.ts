@@ -162,7 +162,7 @@ describe("the records a tool's result states", () => {
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
     expect(result).toEqual({ ok: true, record: { key: "k-1", subject: "Hello" } });
-    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, rawData: RECORD, projectId: null }]);
+    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, exactType: true, rawData: RECORD, projectId: null }]);
     // What the objects store is told: the person, so the record is theirs and private.
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1", roles: ["member"] });
   });
@@ -186,7 +186,7 @@ describe("the records a tool's result states", () => {
   it("stores the record of a chat turn as its person's", async () => {
     await inFrame(CHAT, () => register(RECORDS, { record: RECORD })({}));
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1" });
-    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, rawData: RECORD, projectId: null }]);
+    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, exactType: true, rawData: RECORD, projectId: null }]);
   });
 
   it("stores every item of a list", async () => {
@@ -383,9 +383,12 @@ describe("the records a tool's result states", () => {
   });
 
   it("stores nothing where one dependency holds the claim and another defines the type", async () => {
-    installed = [row({ dependencies: [...DEPENDENCIES, { packageName: "@example/other", kind: "artifact" }] })];
+    // Both sides declare both packages: only the split between claim and definition refuses.
+    const both = [...DEPENDENCIES, { packageName: "@example/other", kind: "artifact" }];
+    installed = [row({ dependencies: both })];
+    image.dependencies = both;
     defineType("@example/other");
-    await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
+    await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, { ...LOADED, declaredDependencies: both })({}));
     expect(asked).toEqual([]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("owns and defines"));
   });

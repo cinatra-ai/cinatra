@@ -58,6 +58,11 @@ describe("cinatra#2960 — the selected-idea typeHint classifies with no LLM con
     ).toEqual([]);
   });
 
+  it("refuses an unregistered type named exactly, without asking for a model", async () => {
+    await expect(classifyObject(RAW, TOMBSTONED_SELECTED_IDEA_TYPE, { exact: true })).rejects.toThrow(/is not registered/);
+    expect(resolveRuntime).not.toHaveBeenCalled();
+  });
+
   it("the tombstoned id still falls through to provider resolution and fails closed", async () => {
     // The refusal cinatra#2960 recorded, reproduced: an id that resolves
     // nowhere reaches the runtime resolver, which answers null on a
