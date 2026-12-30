@@ -24,6 +24,8 @@ that already carries the token is untouched.
 
 An EMBEDDED agent that declares slots leaves its context steps to the loader
 (cinatra#5944): one among its own nodes or components is refused at mount.
+A run stores one answer per slot id, so a step added for such an agent shares
+its slot id with no other context step of the flow.
 
 Fail posture (converged with Codex, 2026-07-10):
   - absent / null / empty ``contextSlots`` → no-op;
@@ -1259,6 +1261,41 @@ def _refuse_placed_steps(definition: Dict[str, Any]) -> None:
             )
 
 
+def _context_step_slots(node: Any) -> set:
+    """Slot ids of the context steps anywhere in ``node``."""
+    if isinstance(node, list):
+        return set().union(*(_context_step_slots(item) for item in node))
+    if not isinstance(node, dict):
+        return set()
+    slot_id = _marker_slot(node)
+    own = {slot_id} if slot_id is not None else set()
+    return own.union(*(_context_step_slots(value) for value in node.values()))
+
+
+def _refuse_shared_slots(
+    doc: Dict[str, Any],
+    validated: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]],
+    satisfied: Dict[int, set],
+    label: str,
+) -> None:
+    """A run stores one answer per slot id, whichever agent asked. So a step the
+    loader adds to an embedded agent shares its slot id with no other context
+    step. Two added steps of one slot id already collide by their component ids.
+    """
+    placed = _context_step_slots(doc)
+    for definition, slots in validated:
+        if definition is doc:
+            continue
+        for slot in slots:
+            slot_id = slot["slotId"]
+            if slot_id in placed and slot_id not in satisfied.get(id(definition), set()):
+                raise ContextInjectionError(
+                    f"{label}: definition {definition.get('id')!r} declares context slot "
+                    f"{slot_id!r}, and another context step of this flow asks for that slot "
+                    "id. The run would store both answers as one."
+                )
+
+
 def _slot_records(injected: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """API step id -> slot record, for the steps ``_inject_into_definition`` added
     to one embedded agent. All its records share the one ordered slot list.
@@ -1465,6 +1502,7 @@ def inject_context_subflows(
     for definition, _ in validated:
         if definition is not doc:
             _refuse_placed_steps(definition)
+    _refuse_shared_slots(doc, validated, satisfied_by_definition, label)
     declares_hand_down = any(
         _read_parent_satisfied_lines(definition, label) for definition, _ in carriers
     )

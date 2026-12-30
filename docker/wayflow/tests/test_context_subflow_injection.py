@@ -987,6 +987,21 @@ def test_where_an_embedded_agent_may_hold_a_placed_step(declared, own, nested, r
     assert not any("ctx-b-" in step for step in records)
 
 
+@pytest.mark.parametrize("holder", ["the flow above", "a sibling", "an agent inside"])
+def test_an_added_step_shares_its_slot_id_with_no_placed_step(holder):
+    doc, leaf, other = _agent("root"), _agent("leaf", ["c"]), _agent("other")
+    _place(doc if holder == "the flow above" else other, "c", _RESOLVE_URL)
+    if holder == "a sibling":
+        _embed(doc, other, "call-other")
+    elif holder == "an agent inside":
+        _embed(leaf, other, "call-other")
+    _embed(doc, leaf, "call-leaf")
+    records = {}
+    with pytest.raises(ContextInjectionError, match="'leaf' declares context slot 'c', and another"):
+        inject_context_subflows(doc, "t", records=records)
+    assert records == {}
+
+
 def test_a_placed_step_written_into_the_node_list_is_refused():
     doc, leaf = _agent("root"), _agent("leaf", ["c"])
     _place(leaf, "b", _RESOLVE_URL)
