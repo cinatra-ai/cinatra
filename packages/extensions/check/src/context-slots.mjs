@@ -105,25 +105,27 @@ function within(around, component) {
  * Every table entry by name, and the tables around the place where each component is written (`_survey`).
  * @param {any} doc
  */
-export function survey(doc) {
+function survey(doc) {
   const everywhere = new Map();
   const home = new Map();
+  const inner = new Map();
   const pending = [[doc, Object.create(null)]];
   while (pending.length > 0) {
     const [value, around] = pending.pop();
     if (Array.isArray(value)) for (const item of value) pending.push([item, around]);
     if (!isObject(value)) continue;
     home.set(value, around);
-    const inner = within(around, value);
+    const scope = within(around, value);
+    inner.set(value, scope);
     for (const [name, entry] of Object.entries(tableOf(value))) {
       everywhere.set(name, [...(everywhere.get(name) ?? []), entry]);
-      pending.push([entry, inner]);
+      pending.push([entry, scope]);
     }
     if (!isReference(value)) {
-      for (const key of HOLDING_KEYS) if (Object.hasOwn(value, key)) pending.push([value[key], inner]);
+      for (const key of HOLDING_KEYS) if (Object.hasOwn(value, key)) pending.push([value[key], scope]);
     }
   }
-  return { everywhere, home };
+  return { everywhere, home, inner };
 }
 
 /**
@@ -151,7 +153,7 @@ export function flowIndex(doc) {
   const unresolved = [];
   const referrers = new Map();
   if (!isObject(doc)) return { flows, components, placed, strays: [], unreadable: [], referrers };
-  const { everywhere, home } = survey(doc);
+  const { everywhere, home, inner } = survey(doc);
   const seen = new Set();
 
   const named = (value, scope) => {
@@ -176,7 +178,7 @@ export function flowIndex(doc) {
     }
     return isObject(entry) ? entry : undefined;
   };
-  const scopeIn = (component) => within(home.get(component), component);
+  const scopeIn = (component) => inner.get(component);
   const enter = (component) => {
     seen.add(component);
     components.push(component);

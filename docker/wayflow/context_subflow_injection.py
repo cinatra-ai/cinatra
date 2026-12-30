@@ -496,6 +496,8 @@ class _FlowIndex:
         self._everywhere: Dict[str, List[Any]] = {}
         #: id(component) -> the tables around the place where it is written
         self._home: Dict[int, ChainMap] = {}
+        #: id(component) -> the scope of the names written in it
+        self._inner: Dict[int, ChainMap] = {}
         self._survey(doc)
         self._seen: set = set()
         self._flow(doc, "<root>")
@@ -510,7 +512,7 @@ class _FlowIndex:
             if not isinstance(value, dict):
                 continue
             self._home[id(value)] = around
-            inner = _within(around, value)
+            inner = self._inner[id(value)] = _within(around, value)
             for name, entry in _table(value).items():
                 self._everywhere.setdefault(name, []).append(entry)
                 pending.append((entry, inner))
@@ -552,7 +554,7 @@ class _FlowIndex:
 
     def _scope_in(self, component: Dict[str, Any]) -> ChainMap:
         """The tables a name written in this component is looked up in."""
-        return _within(self._home[id(component)], component)
+        return self._inner[id(component)]
 
     def _enter(self, component: Dict[str, Any]) -> ChainMap:
         self._seen.add(id(component))
@@ -610,6 +612,63 @@ class _FlowIndex:
         for key in _HOLDING_KEYS:
             if component.get(key) is not None:
                 self._hold(component[key], scope, owner, component)
+
+
+def _in_table_form(doc: Dict[str, Any], label: str) -> Dict[str, Any]:
+    """``doc`` with every node that a flow writes in full in ``nodes`` kept in the
+    flow's table and named from there, and every edge it keeps in the table
+    written in its list. The runtime reads either form, and the wiring below
+    reads this one. ``doc`` itself when every flow is written so already.
+    """
+
+    def full(value: Any) -> bool:
+        return isinstance(value, dict) and not _is_reference(value) and isinstance(value.get("id"), str)
+
+    def other(flow: Dict[str, Any]) -> bool:
+        table = _table(flow)
+        edges = [
+            edge
+            for key in ("control_flow_connections", "data_flow_connections")
+            for edge in (flow.get(key) if isinstance(flow.get(key), list) else [])
+        ]
+        return any(full(node) for node in _listed(flow)) or any(
+            _is_reference(edge) and _component_ref(edge) in table for edge in edges
+        )
+
+    if not any(other(flow) for flow in _FlowIndex(doc).flows):
+        return doc
+    doc = copy.deepcopy(doc)
+    for flow in _FlowIndex(doc).flows:
+        if not other(flow):
+            continue
+        table = flow.setdefault("$referenced_components", {})
+        nodes = _listed(flow)
+        for position, node in enumerate(nodes):
+            if not full(node):
+                continue
+            if table.setdefault(node["id"], node) != node:
+                raise ContextInjectionError(
+                    f"{label}: flow {flow.get('id')!r} writes node {node['id']!r} in its nodes and "
+                    "keeps another component under that name"
+                )
+            nodes[position] = {"$component_ref": node["id"]}
+        start = flow.get("start_node")
+        if full(start) and table.get(start["id"]) == start:
+            flow["start_node"] = {"$component_ref": start["id"]}
+        for key in ("control_flow_connections", "data_flow_connections"):
+            edges = flow.get(key)
+            if not isinstance(edges, list):
+                continue
+            for position, edge in enumerate(edges):
+                if _is_reference(edge) and _component_ref(edge) in table:
+                    edge = edges[position] = table.pop(_component_ref(edge))
+                if not isinstance(edge, dict):
+                    continue
+                for end in ("from_node", "to_node", "source_node", "destination_node"):
+                    node = edge.get(end)
+                    if full(node) and table.get(node["id"]) == node:
+                        edge[end] = {"$component_ref": node["id"]}
+    return doc
 
 
 def _refuse_unresolved_names(index: _FlowIndex, label: str) -> None:
@@ -957,6 +1016,7 @@ def _satisfied_child_slots(
 
 
 def _hand_down_to_child(
+    index: _FlowIndex,
     definition: Dict[str, Any],
     child_definition: Dict[str, Any],
     line: Dict[str, Any],
@@ -974,7 +1034,6 @@ def _hand_down_to_child(
     it.
     """
     child_slot = line["childSlotId"]
-    child_id = child_definition.get("id")
     refs = definition.get("$referenced_components")
     nodes = definition.get("nodes")
     if not isinstance(refs, dict) or not isinstance(nodes, list):
@@ -982,16 +1041,18 @@ def _hand_down_to_child(
             f"{def_label}: unsupported definition shape (expected "
             "$referenced_components object + nodes array)"
         )
-    node_ids = {
-        r for r in (_component_ref(entry) for entry in nodes) if r is not None
-    }
-    holders = [
-        comp_id
-        for comp_id, comp in refs.items()
-        if comp_id in node_ids
-        and isinstance(comp, dict)
-        and _component_ref(comp.get("subflow")) == child_id
-    ]
+    # Each node of this flow that runs the agent, by name or with the agent written
+    # in it, and wherever the node is kept.
+    found: Dict[str, None] = {}
+    scope = index._scope_in(definition)
+    for entry in nodes:
+        node = index._named(entry, scope, "")
+        # A context step, injected or placed, runs no embedded agent.
+        if node is None or _marker_slot(node) is not None or node.get("subflow") is None:
+            continue
+        if index._named(node["subflow"], index._scope_in(node), "") is child_definition:
+            found[_component_ref(entry)] = None
+    holders = list(found)
     if not holders:
         raise ContextInjectionError(
             f"{def_label}: parent-satisfied line for {line['childPackage']} "
@@ -1288,7 +1349,7 @@ def _inject_into_definition(
     # THE PARENT HANDS ITS PICK DOWN (item 0.29). Drawn after the injection, so
     # the source node it names exists.
     for line, child_definition in hand_down or []:
-        dfc.extend(_hand_down_to_child(definition, child_definition, line, def_label))
+        dfc.extend(_hand_down_to_child(index, definition, child_definition, line, def_label))
         report.append(
             {
                 "slot": line["parentSlotId"],
@@ -1553,7 +1614,8 @@ def inject_context_subflows(
 
     # cinatra#3685 — fill the allocation token into marked subflows first;
     # the same object comes back when nothing was missing.
-    source = doc
+    given = doc
+    source = doc = _in_table_form(doc, label)
     index = _FlowIndex(source)
     doc, fill_report = _fill_allocation_token_plumbing(source, index)
     if doc is not source:
@@ -1575,7 +1637,7 @@ def inject_context_subflows(
         if slots:
             validated.append((definition, slots))
     if not validated:
-        return doc, fill_report
+        return (doc if fill_report else given), fill_report
 
     # THE SATISFACTION MAP (item 0.29), resolved on the ORIGINAL document and
     # validated there, so a malformed or unkeepable declaration fails the mount
@@ -1601,7 +1663,7 @@ def inject_context_subflows(
         for definition, slots in validated
     )
     if not needs_injection and not declares_hand_down:
-        return doc, fill_report
+        return (doc if fill_report else given), fill_report
 
     composed = copy.deepcopy(doc) if doc is source else doc
     composed_index = index if composed is doc else _FlowIndex(composed)

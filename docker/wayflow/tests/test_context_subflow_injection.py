@@ -1354,7 +1354,7 @@ def test_no_scope_copies_the_tables_of_a_flow_above(monkeypatch):
         assert all(layer is own for layer, own in made)
         return len(made)
 
-    assert scopes_made(10) == scopes_made(1000) == 4
+    assert scopes_made(10) == scopes_made(1000) == 2
 
 
 def test_a_sibling_that_shadows_a_name_changes_nothing_in_any_order():
@@ -2458,7 +2458,56 @@ def _run_twice_flow() -> Dict[str, Any]:
     return doc
 
 
-def test_one_agent_run_by_two_nodes_gets_the_pick_at_both(application, monkeypatch, tmp_path):
+def _written_in_full(flow, *names):
+    """``flow`` with the named nodes of its table written in full wherever it names them."""
+    nodes = {name: flow["$referenced_components"].pop(name) for name in names}
+
+    def walk(value):
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if set(value) == {"$component_ref"} and value["$component_ref"] in nodes:
+            return copy.deepcopy(nodes[value["$component_ref"]])
+        return {key: walk(item) for key, item in value.items()}
+
+    for key in ("start_node", "nodes", "control_flow_connections", "data_flow_connections"):
+        flow[key] = walk(flow[key])
+    return flow
+
+
+def _everything_in_full():
+    doc = _run_twice_flow()
+    child = doc["$referenced_components"]["child"]
+    _written_in_full(child, *list(child["$referenced_components"]))
+    return _written_in_full(doc, "start", "work", "end", "first-call", "second-call")
+
+
+def _agent_in_the_call():
+    doc = _run_twice_flow()
+    table = doc["$referenced_components"]
+    table["first-call"]["subflow"] = table.pop("child")
+    del table["second-call"]
+    doc["nodes"] = [n for n in doc["nodes"] if n["$component_ref"] != "second-call"]
+    doc["data_flow_connections"] = [
+        e for e in doc["data_flow_connections"] if e["destination_node"]["$component_ref"] != "second-call"
+    ]
+    doc["control_flow_connections"] = [_control("start", "work"), _control("work", "first-call"), _control("first-call", "end")]
+    return doc
+
+
+_CALLERS = {
+    "both calls in the table": (_run_twice_flow, 2),
+    "both calls written in full": (lambda: _written_in_full(_run_twice_flow(), "first-call", "second-call"), 2),
+    "the first in the table, the second in full": (lambda: _written_in_full(_run_twice_flow(), "second-call"), 2),
+    "the first in full, the second in the table": (lambda: _written_in_full(_run_twice_flow(), "first-call"), 2),
+    "every node of both flows written in full": (_everything_in_full, 2),
+    "the embedded agent written in its call": (_agent_in_the_call, 1),
+}
+
+
+@pytest.mark.parametrize("form", _CALLERS)
+def test_every_node_that_runs_the_embedded_agent_gets_the_pick(form, application, monkeypatch, tmp_path):
     pytest.importorskip("wayflowcore")
     import agent_loader as al
     from wayflowcore.agentserver.server import A2AServer  # type: ignore
@@ -2473,7 +2522,8 @@ def test_one_agent_run_by_two_nodes_gets_the_pick_at_both(application, monkeypat
     )
     al._patch_serve_agent_flow_validation()
     base_url, calls = application
-    raw = json.dumps(_run_twice_flow()).encode("utf-8")
+    build, calls_of_the_agent = _CALLERS[form]
+    raw = json.dumps(build()).encode("utf-8")
     oas = tmp_path / "oas.json"
     oas.write_bytes(raw)
     mounted = al._mount_one_sync(
@@ -2488,8 +2538,8 @@ def test_one_agent_run_by_two_nodes_gets_the_pick_at_both(application, monkeypat
     )
     assert isinstance(conversation.execute(), FinishedStatus)
 
-    # One look-up and one pick for the run; the agent's own step and both calls of the embedded one read it.
+    # One look-up and one pick for the run; the agent's own step and every call of the embedded one read it.
     assert [path for path, _ in calls].count("/api/context-resolve") == 1
     worked = [body["user"] for path, body in calls if path == "/api/llm-bridge"]
-    assert len(worked) == 3
+    assert len(worked) == 1 + calls_of_the_agent
     assert all(_PICKED["artifactId"] in user and _OTHER["artifactId"] not in user for user in worked)

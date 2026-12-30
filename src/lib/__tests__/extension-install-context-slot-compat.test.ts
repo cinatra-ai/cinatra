@@ -15,7 +15,7 @@
  * it behaves.
  */
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   checkParentSatisfiedContextSlots,
@@ -26,7 +26,7 @@ import {
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
-import { contextSlotProblemsInFlow, survey } from "../../../packages/extensions/check/src/context-slots.mjs";
+import { contextSlotProblemsInFlow, flowIndex } from "../../../packages/extensions/check/src/context-slots.mjs";
 
 const REGISTRY = "https://registry.cinatra.ai";
 const PARENT = "@cinatra-ai/pipeline-agent";
@@ -510,22 +510,27 @@ it("refuses a line that two different embedded agents fit, in the loader's sente
   expect(judged(one as unknown as Node)).toEqual({ compatible: true });
 });
 
-it("makes one scope per table, however many edges a flow has, and copies no entry of a table above", () => {
-  const sizes = (edges: number) => {
+it("makes one scope per table over the whole reading, however many edges a flow has, with that table's entries only", () => {
+  const made = (edges: number) => {
     const table: Record<string, Node> = Object.fromEntries(
       Array.from({ length: 50 }, (_, i) => [`n${i}`, { component_type: "ApiNode", id: `n${i}` }]),
     );
     table.n2!.$referenced_components = { inner: { component_type: "ApiNode", id: "inner" } };
     const ends = { from_node: { $component_ref: "n0" }, to_node: { $component_ref: "n1" } };
-    const { home } = survey({
+    const doc = {
       component_type: "Flow",
       id: "root",
+      nodes: Object.keys(table).map((name) => ({ $component_ref: name })),
       control_flow_connections: Array.from({ length: edges }, (_, i) => ({ component_type: "ControlFlowEdge", id: `e${i}`, ...ends })),
       $referenced_components: table,
-    });
-    // The distinct scopes, each by the entries it holds itself.
-    return [...new Set<object>(home.values())].map((scope) => Object.keys(scope).length).sort((a, b) => a - b);
+    };
+    const create = vi.spyOn(Object, "create");
+    flowIndex(doc);
+    // A scope with a table is made over the one around it: the number of entries each one made holds itself.
+    const sizes = create.mock.calls.filter((call) => call.length === 2).map((call) => Object.keys(call[1]!).length);
+    create.mockRestore();
+    return sizes.sort((a, b) => a - b);
   };
-  expect(sizes(10)).toEqual([0, 1, 50]);
-  expect(sizes(1000)).toEqual([0, 1, 50]);
+  expect(made(10)).toEqual([1, 50]);
+  expect(made(1000)).toEqual([1, 50]);
 });
