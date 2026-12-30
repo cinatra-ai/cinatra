@@ -5,14 +5,21 @@ import "server-only";
 // this person is saved. It is what a page and an agent's card show; the start of
 // a run decides on its own.
 
+import type { ActorContext } from "@/lib/authz/actor-context";
 import type { ConnectorReadiness, ConnectorReadinessContext } from "@/lib/connectors-registry.server";
 
-/** The keys under which the connector saves connections, as its live install records state them now. */
-async function statedKeys(packageId: string): Promise<string[]> {
+/**
+ * The keys under which the connector saves connections, as the installation that is
+ * active for this actor states them now. Another organization can have another
+ * version, which states other keys.
+ */
+async function statedKeys(packageId: string, actor: ActorContext): Promise<string[]> {
   const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+  const { buildActorScopeForPick, pickActiveInstall } = await import("@/lib/extension-install-resolution");
   const { declaredConnectionKeys, toInstalledConnectorEntry } = await import("@/lib/static-bundle-lifecycle");
-  const live = (await readInstalledExtensionsByPackageName(packageId)).flatMap((row) => toInstalledConnectorEntry(row) ?? []);
-  return [...new Set(live.flatMap(declaredConnectionKeys))];
+  const active = pickActiveInstall(await readInstalledExtensionsByPackageName(packageId), buildActorScopeForPick(actor));
+  const entry = active && toInstalledConnectorEntry(active);
+  return entry ? [...new Set(declaredConnectionKeys(entry))] : [];
 }
 
 const UNDECIDED: ConnectorReadiness = { connected: false, undecided: true };
@@ -45,7 +52,7 @@ export async function readStoredConnectionReadiness(
       if ((await savedAddressesOf([selection.selected], selection.records)).length > 0) return { connected: true };
     }
 
-    const keys = await statedKeys(packageId);
+    const keys = await statedKeys(packageId, actor);
     if (keys.length === 0) return UNDECIDED;
     const records = await readStoredConnectionRecords();
     const { readConnectionKeyOwner } = await import("@/lib/static-bundle-lifecycle");

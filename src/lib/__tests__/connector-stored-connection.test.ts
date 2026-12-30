@@ -63,6 +63,12 @@ vi.mock("@/lib/nango-system", async (importOriginal) => ({
     state: "present", addresses: connectionIds.map((connectionId) => ({ providerConfigKey: "p", connectionId })),
   }),
 }));
+// The registered tools; which connector a tool belongs to, the product's resolver says.
+vi.mock("@/lib/mcp-server", () => ({
+  buildDelegatedChatCapabilityPlan: async ({ resolveCapabilityKey }: { resolveCapabilityKey: (name: string) => string | null }) => ({
+    servable: ["mail_send", "post_send", "projects_list"].map((name) => ({ name, registeredName: name, declaredClass: "read", capabilityKey: resolveCapabilityKey(name), declaredChatStep: null })),
+  }),
+}));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: async () => undefined, logDeniedAuditEventStrictWithCooldown: async () => ({ id: "audit" }) }));
 vi.mock("@/lib/connector-access-resolver", () => ({
   resolveConnectorCanonicalAccessSync: () => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: { formatVersion: 1, mode: "default", scope: "workspace", source: "declared" } } }),
@@ -70,19 +76,27 @@ vi.mock("@/lib/connector-access-resolver", () => ({
 
 import { ConnectorNotConfiguredError, runConnectorPreflight } from "@/lib/agent-run-enqueue";
 import { AmbiguousSharedConnectionError, ConnectionAvailabilityUnknownError } from "@/lib/connection-use-gate";
+import { readChatMcpCatalogState } from "@/lib/assistant-runtime/runtime";
 import { evaluateAgentRunReadiness } from "@/lib/agent-run-readiness";
 import { resolveConfigurationNeedsForAgents } from "@/lib/configuration-needs.server";
-import { buildConnectorInventory, DEFAULT_CONNECTOR_INVENTORY_DEPS } from "@/lib/connector-inventory.server";
 import { resolveConnectorBadgeState } from "@/lib/connectors-registry.server";
 import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS as built } from "@/lib/generated/extensions.server";
 import { __resetInstalledConnectorViewForTests } from "@/lib/static-bundle-lifecycle";
+import { resolveChatMcpAllowedTools } from "@cinatra-ai/llm/mcp-access";
 
 const PKG = "@one/mail";
 const TWO = "@two/mail-too";
 const host = globalThis as Record<symbol, unknown>;
 const key = Symbol.for("cinatra.built-in-connector-descriptors");
 const published = host[key] as unknown[] | undefined;
-const descriptor = (packageId: string) => ({ packageId, slug: packageId.split("/")[1], displayName: "Mail", setupSubroute: "setup", mcpPrimitivePrefixes: [] });
+const TOOL: Record<string, string> = { [PKG]: "mail_send", [TWO]: "post_send" };
+/** The image holds both connectors, each with a setup page and a tool prefix; the build decides what it publishes. */
+async function publish(connectionKeys: string[]) {
+  // red-first-expect: Cannot find module '/scripts/extensions/lib/built-in-connectors.mjs'
+  const { servedConnectorDescriptors } = await import("../../../scripts/extensions/lib/built-in-connectors.mjs");
+  const record = (packageName: string, prefix: string) => ({ packageName, kind: "connector", displayName: "Mail", hasSetupPage: true, connectorConnectionDeclaration: { mcpPrimitivePrefixes: [prefix], connectionKeys } });
+  host[key] = [...(published ?? []), ...servedConnectorDescriptors([record(PKG, "mail_"), record(TWO, "post_")])];
+}
 
 /** A live install record of a connector. */
 const install = (packageName: string, declaration: unknown, more: object = {}) => ({
@@ -99,13 +113,13 @@ function save(connectionId: string, owner: string, { scope = "user", organizatio
   world.shared[`row-${connectionId}`] = sharedWith;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   __resetInstalledConnectorViewForTests();
   Object.assign(world, {
     installs: [install(PKG, { connectionKeys: ["mail"] })], installDown: false, records: undefined, recordsDown: false,
     identities: [], identitiesDown: false, shared: {}, actor: person("ada"),
   });
-  host[key] = [...(published ?? []), descriptor(PKG), descriptor(TWO)];
+  await publish(["mail"]);
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -134,11 +148,12 @@ async function met(userId: string | null = "ada", packageName = PKG) {
   const start = await runConnectorPreflight({ [packageName]: "*" }, actor as never, "use").then(() => "goes on", refusalOf);
   // The page and the start choose the same connection, in every case below.
   expect(state.connected).toBe(start === "goes on");
-  const chat = await buildConnectorInventory({
-    ...DEFAULT_CONNECTOR_INVENTORY_DEPS,
-    resolveActor: async () => ({ actor: actor as never, subjectUserId: userId, organizationId: (actor as { organizationId?: string } | null)?.organizationId ?? null }),
-    listCatalog: async () => [{ packageId: packageName, connectorKey: "mail", displayName: "Mail" }],
-  }).then(({ connectors }) => connectors.some((row) => row.hasAuthorizedConnection), () => "not decided");
+  const offered = await readChatMcpCatalogState({
+    actorContext: actor as never, userId: userId ?? "", sessionOrgId: (actor as { organizationId?: string } | null)?.organizationId ?? null,
+  }).then(resolveChatMcpAllowedTools, () => null);
+  // A tool of no connector is offered whatever is connected.
+  if (offered) expect(offered).toContain("projects_list");
+  const chat = offered ? offered.includes(TOOL[packageName]!) : "not decided";
   const refusal = evaluateAgentRunReadiness({ agentIdentifier: "@one/agent", summary });
   return { connected: state.connected, asksFor: summary.needs.map((need) => need.packageName), refusedAtOnce: refusal !== null, start, chat };
 }
@@ -266,8 +281,27 @@ describe("page, agent card, start and chat give one answer", () => {
     expect(await met()).toEqual({ ...MISSING, chat: true });
   });
 
-  it("the connector states no key: not known, and the start needs a connection as before", async () => {
+  it("the connector states no key: not known, the start needs a connection as before, and no tool is held back", async () => {
     world.installs = [install(PKG, { connectionKeys: [] })];
+    await publish([]);
+    expect(await met()).toEqual({ ...UNDECIDED, chat: true });
+  });
+
+  it("two organizations have two versions: each person gets the answer of their own", async () => {
+    const of = (organizationId: string, connectionKeys: string[]) =>
+      install(PKG, { connectionKeys }, { id: organizationId, ownerLevel: "organization", ownerId: organizationId, organizationId });
+    const both = [of("o", []), of("other", ["mail"])];
+    for (const installs of [both, [...both].reverse()]) {
+      world.installs = installs;
+      for (const more of [{}, { platformRole: "platform_admin" }]) {
+        world.actor = person("ada", "o", more);
+        expect(await met()).toEqual(UNDECIDED);
+        world.actor = person("ada", "other", more);
+        expect(await met()).toEqual(MISSING);
+      }
+    }
+    world.installs = [of("other", ["mail"])];
+    world.actor = person("ada");
     expect(await met()).toEqual(UNDECIDED);
   });
 
