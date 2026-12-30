@@ -1230,7 +1230,7 @@ export async function handleLentAction(
   const attachments = await readAttachments(bound.runId, claims.messageId).catch(
     () => null,
   );
-  const submitValues = await buildScreenSubmitValues({
+  const submit = await buildScreenSubmitValues({
     reviewTaskId: bound.screenRef,
     fieldName: bound.form.fieldName,
     // THE SCREEN'S OWN CURRENT VALUES FIRST, then every fill this message placed
@@ -1247,11 +1247,12 @@ export async function handleLentAction(
     await approve(
       bound.screenRef,
       actorCtx.actor.userId ?? frame.userId,
-      submitValues,
+      submit.values,
       bound.form.fieldName,
       null,
       actorCtx.actor,
       actorCtx.roleHints,
+      submit.attachments,
     );
     return say({
       ok: true,
@@ -1290,10 +1291,10 @@ async function loadBuildChatGateSubmitPayload(): Promise<BuildChatGateSubmitPayl
  * The resume payload for a screen submitted by asking.
  *
  * It is the SAME pure builder the browser's own Continue uses — the setup-loop
- * wrap, the grouped-setup merge and the WayFlow approve/userResponse envelope
- * with its attachment wrap all come from there, so a submit that was asked for
- * and a submit that was pressed produce the same shape. `undefined` when there
- * is nothing to say: the gate's own default then applies, byte-identically to
+ * wrap, the grouped-setup merge, the WayFlow approve/userResponse shape and the
+ * files that go beside the answer all come from there, so a submit that was asked
+ * for and a submit that was pressed produce the same. `values` is `undefined` when
+ * there is nothing to say: the gate's own default then applies, byte-identically to
  * the press this road replaces for a screen nobody filled and nobody attached
  * anything to.
  */
@@ -1306,23 +1307,23 @@ export async function buildScreenSubmitValues(input: {
   readonly fills: ReadonlyArray<Record<string, unknown>>;
   readonly attachments: readonly Record<string, unknown>[];
   readonly buildPayload?: BuildChatGateSubmitPayload;
-}): Promise<Record<string, unknown> | undefined> {
+}): Promise<{ values: Record<string, unknown> | undefined } & Pick<ReturnType<BuildChatGateSubmitPayload>, "attachments">> {
   // WHAT THE SCREEN SHOWS: its own values, with every fill applied over them in
   // the order they were placed.
   const shown: Record<string, unknown> = { ...input.current };
   for (const fill of input.fills) Object.assign(shown, fill);
   if (Object.keys(shown).length === 0 && input.attachments.length === 0) {
-    return undefined;
+    return { values: undefined, attachments: [] };
   }
   const build = input.buildPayload ?? (await loadBuildChatGateSubmitPayload());
-  const { payload } = build({
+  const { payload, attachments } = build({
     reviewTaskId: input.reviewTaskId,
     ...(input.fieldName ? { fieldName: input.fieldName } : {}),
     value: shown,
     buffered: {},
     pendingAttachments: input.attachments as never,
   });
-  return payload;
+  return { values: payload, attachments };
 }
 
 /** The floor's three buttons as the one entry names them; `approve` is Continue. */

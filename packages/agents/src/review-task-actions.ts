@@ -145,10 +145,6 @@ export function assertSetupValuesMatchDeclaredObjectTypes(
  * neither of them holds cannot be read as a question and keeps its values.
  */
 export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
-  return (await checkedGateAnswer(runId, reviewTaskId, values)).values;
-}
-
-async function checkedGateAnswer<T>(runId: string, reviewTaskId: string, values: T) {
   let gate: { schema: unknown; xRenderer: string } | null = null;
   try {
     const stored = await readDurableHitlGateForContinue(runId, reviewTaskId);
@@ -165,9 +161,7 @@ async function checkedGateAnswer<T>(runId: string, reviewTaskId: string, values:
       // Neither can be read: the gate cannot be read as a question.
     }
   }
-  const checked = gate ? requireGivenAnswer(gate.schema, values, gate.xRenderer) : values;
-  // A generated empty answer has no submitted response field.
-  return { values: checked as T, fieldSchema: checked === values ? gate?.schema : undefined };
+  return gate ? (requireGivenAnswer(gate.schema, values, gate.xRenderer) as T) : values;
 }
 
 /**
@@ -1016,8 +1010,7 @@ export async function approveReviewTaskInternal(
     // A question that has fields is never resumed as an approval without its
     // answer (cinatra#5649): refused here, before the gate is claimed, nothing
     // is recorded or sent and the question stays open.
-    const answer = await checkedGateAnswer(run.id, reviewTaskId, values);
-    values = answer.values;
+    values = await requireAnswerToPausedGate(run.id, reviewTaskId, values);
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
@@ -1060,6 +1053,35 @@ export async function approveReviewTaskInternal(
     if (foundThroughReverseMap ? latestTaskId !== taskId : latestTaskId != null && latestTaskId !== taskId) {
       throw refuse(run.status, `is no longer the pause the run waits at`);
     }
+    // Precedence for the WayFlow resume message:
+    //   1. values.userResponse (string, non-empty after trim)  — structured-form path
+    //      Renderers wanting structured round-trip MUST set this to JSON.stringify
+    //      of the original payload. Passed through UNCHANGED to preserve JSON
+    //      formatting; the receiving InputMessageNode has a single string output
+    //      per the OAS spec, and downstream nodes parse the JSON.
+    //   2. values.approvalNote (string, non-empty after trim)   — legacy bare-approval
+    //      Trimmed before sending. Used by approval cards that only carry a free-text
+    //      note (no structured form data). Backward-compatible with pre-userResponse
+    //      callers.
+    //   3. fallback                                              — bare click-to-approve
+    //      No values, or both keys absent/empty/whitespace. Sends the canonical
+    //      "[Approved by operator]" marker so WayFlow always gets a non-empty message.
+    //
+    // userResponse wins over approvalNote when both are present — once a renderer
+    // opts into structured round-trip, the JSON payload is the canonical message
+    // and any free-text note must be embedded INSIDE the JSON.
+    //
+    // The WayFlow user envelope is the canonical wire format for a
+    // structured-form submission that ALSO carries artifact attachments:
+    //   userResponse = JSON.stringify({ text: string, attachments?: LlmAttachmentRef[] })
+    // The sendTask.parts payload below STAYS text-only by A2A design; the
+    // envelope rides as the text content. WayFlow's agent_loader.py is
+    // expected to forward this body verbatim to /api/llm-bridge with
+    // body.user_envelope=true so the bridge opt-in parser extracts the
+    // embedded attachments and the LLM sees only `text`. Without that
+    // downstream flag the bridge passes the JSON
+    // string through VERBATIM — that is the byte-identical legacy
+    // invariant, NOT a bug.
     const valuesObj =
       values && typeof values === "object" && !Array.isArray(values)
         ? (values as { userResponse?: unknown; approvalNote?: unknown })
@@ -1078,7 +1100,6 @@ export async function approveReviewTaskInternal(
       throw new Error(decisionRefusalMessage(decisionRefused));
     }
     const wire = wrapUserResponseWithAttachments(resumeText, attachments);
-    const submittedValues = readWayflowSubmittedValues(values, answer.fieldSchema) ?? (wire.wrapped ? wire.envelope : null);
     const claim = await claimPause(
       { runId: run.id, orgId: run.orgId, generation: run.pauseGeneration as number },
       resumeAuthority,
@@ -1090,6 +1111,13 @@ export async function approveReviewTaskInternal(
       throw refuse(claim.status, `was already decided (status: ${claim.status})`);
     }
     const claimRef = { runId: run.id, orgId: run.orgId, token: claim.token };
+
+    // Extract structured submission payload: a named single text answer under
+    // its field (cinatra#4244), else parsed userResponse JSON, else values minus
+    // userResponse, else null. The resume text above is unchanged by this.
+    let submittedValues = readWayflowSubmittedValues(values);
+    // An answer with files is recorded as it is sent: the text and the files.
+    if (wire.wrapped) submittedValues = wire.envelope;
 
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
@@ -1121,7 +1149,7 @@ export async function approveReviewTaskInternal(
       // cinatra#5290: an answer of a step that declares a choice fits that
       // choice, whichever screen or caller sent it. Read before the fence, so a
       // refusal sends nothing and gives the claim back.
-      // Validate the same answer with or without files.
+      // The person's own text (`resumeText`) is what is checked, with files too.
       const choiceRefusal = await choiceAnswerRefusalForPause({ run, taskId, resumeText, values, templateSteps: template.approvalPolicy?.steps });
       if (choiceRefusal !== null) throw new Error(choiceRefusal);
       // The shared WayFlow resume (cinatra#4150) is prepared before the fence and
@@ -1186,8 +1214,9 @@ export async function approveReviewTaskInternal(
       // pending past that TTL would leave the steps after this answer with no gate
       // identity (the passthrough's `verifiedSubmissionId`). It is IDEMPOTENT: a
       // WayFlow run is suspended at exactly ONE gate at a time and `taskId` IS that
-      // gate, and the next gate's interrupt advances the key afterwards.
-      // Refresh before sending a response or files, even on a bare approval.
+      // gate, and the next gate's interrupt advances the key afterwards. The
+      // STRUCTURED userResponse path writes it, and every answer with files. AWAITED
+      // and fail-closed: a Redis failure THROWS and the resume is NOT dispatched.
       if (wire.wrapped || (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0)) {
         try {
           const { rememberLatestWayflowGateTask } = await import("@cinatra-ai/a2a");

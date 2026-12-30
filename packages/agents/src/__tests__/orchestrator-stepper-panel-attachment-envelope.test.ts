@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
+import * as payload from "../attachment-envelope-payload";
 import { pickLegacyResumeText } from "../attachment-envelope-payload";
+
+// cinatra#7570: a screen hands the files over beside the answer and never puts them into it.
+it("this module picks the text of an answer and puts no file into it", () => {
+  expect(Object.keys(payload)).toEqual(["pickLegacyResumeText"]);
+});
 
 describe("pickLegacyResumeText", () => {
   it("prefers a non-empty userResponse over approvalNote", () => {

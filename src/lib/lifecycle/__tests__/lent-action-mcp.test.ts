@@ -493,6 +493,7 @@ describe("using the action IS pressing the button", () => {
         buildPayload: ((args: { value: Record<string, unknown> }) => ({
           payload: { ...args.value },
           payloadFieldName: undefined,
+          attachments: [],
         })) as never,
       }),
     );
@@ -505,6 +506,7 @@ describe("using the action IS pressing the button", () => {
       null,
       OWN_CREDENTIAL.actor,
       OWN_CREDENTIAL.roleHints,
+      [],
     );
   });
 });

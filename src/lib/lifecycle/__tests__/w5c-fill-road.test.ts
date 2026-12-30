@@ -419,22 +419,34 @@ describe("the submit sends what the screen was shown holding", () => {
         fills: [],
         attachments: [],
       }),
-    ).toBeUndefined();
+    ).toEqual({ values: undefined, attachments: [] });
   });
 
+  // The button's own builder runs here, not a stand-in: what it hands over is what must reach the gate.
   it("the files attached beside the message are NOT left behind by the press", async () => {
-    const built = await buildScreenSubmitValues({
-      reviewTaskId: SCREEN,
-      fieldName: undefined,
-      current: {},
-      fills: [{ subject: "Hello" }],
-      attachments: [{ artifactId: "a1" }],
-      buildPayload: ((args: { pendingAttachments: readonly unknown[]; value: unknown }) => ({
-        payload: { ...(args.value as object), attachmentCount: args.pendingAttachments.length },
-        payloadFieldName: undefined,
-      })) as never,
+    const file = { artifactId: "a1", representationRevisionId: "r1", digest: "sha256:x", mime: "text/plain", originKind: "upload" };
+    windowRows.push({ role: "user", messageId: "msg_1", attachments: [file] });
+    await recordBoundScreenFill({
+      ref: REF,
+      values: { subject: "Hello" },
+      actorCtx: ACTOR,
+      messageId: "msg_1",
+      claimGrant: async () => grantIsSpendable,
+      deps: { resolve: resolveScreen as never, surface: "run-page" },
     });
-    expect(built).toEqual({ subject: "Hello", attachmentCount: 1 });
+    frame.store = { userId: PERSON.userId, orgId: PERSON.orgId, lentActionGrant: mint("submit").grant };
+    const res = await handleLentAction(
+      { ref: REF, control: "submit" },
+      {
+        resolve: resolveScreen as never,
+        resolveActor: resolveActor as never,
+        consume: (async () => ({ outcome: "consumed", messageText: "please send it" })) as never,
+      },
+    );
+    expect(res.structuredContent).toMatchObject({ ok: true });
+    const sent = approveReviewTaskInternal.mock.calls[0] as unknown as unknown[];
+    expect(sent[2]).toMatchObject({ subject: "Hello", userResponse: JSON.stringify({ subject: "Hello" }) });
+    expect(sent[7]).toEqual([file]);
   });
 });
 
@@ -691,17 +703,15 @@ describe("what the convergence round found, and what now refuses it", () => {
           value: Record<string, unknown>;
           pendingAttachments: readonly unknown[];
         }) => ({
-          payload: { ...args.value, files: args.pendingAttachments.length },
+          payload: args.value,
           payloadFieldName: undefined,
+          attachments: args.pendingAttachments,
         })) as never,
       },
     );
-    const values = (approveReviewTaskInternal.mock.calls[0] as unknown as unknown[])[2] as Record<
-      string,
-      unknown
-    >;
-    expect(values.subject).toBe("MINE");
-    expect(values.files).toBe(0);
+    const sent = approveReviewTaskInternal.mock.calls[0] as unknown as unknown[];
+    expect((sent[2] as Record<string, unknown>).subject).toBe("MINE");
+    expect(sent[7]).toEqual([]);
   });
 });
 

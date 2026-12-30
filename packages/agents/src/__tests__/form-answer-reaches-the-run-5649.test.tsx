@@ -130,7 +130,23 @@ vi.mock("../server-actions", () => ({
   getAuditAvailabilityAction: vi.fn(async () => ({ visible: false, promptCount: 0, skillCount: 0 })),
   getSkillsForAgentAction: vi.fn(async () => []),
 }));
+/** The window's own submit, the road its paperclip takes; the panel itself is the real one. */
+const conversation = vi.hoisted(() => ({
+  onSubmit: null as null | ((prompt: string, attachments?: unknown[]) => unknown),
+}));
+vi.mock("../hitl-conversation-panel", async (orig) => {
+  const real = await orig<typeof import("../hitl-conversation-panel")>();
+  function PassThrough(props: React.ComponentProps<typeof real.HitlConversationPanel>) {
+    React.useLayoutEffect(() => {
+      // Only a window that is drawn takes a file.
+      conversation.onSubmit = props.visible ? (props.onSubmit as typeof conversation.onSubmit) : null;
+    });
+    return <real.HitlConversationPanel {...props} />;
+  }
+  return { ...real, HitlConversationPanel: PassThrough };
+});
 vi.mock("../agent-ui-override-registry", () => ({ agentUIOverrideRegistry: { resolve: () => null } }));
+const surfaces = vi.hoisted(() => ({ current: undefined as Record<string, unknown> | undefined }));
 vi.mock("../use-ag-ui-run-stream", () => ({
   useAgUiRunStream: () => ({
     status: "pending_approval",
@@ -146,6 +162,7 @@ vi.mock("../use-ag-ui-run-stream", () => ({
     },
     streamedText: "",
     dataPartFrames: [],
+    a2uiSurfaces: surfaces.current,
   }),
 }));
 vi.mock("next/navigation", () => ({
@@ -186,18 +203,21 @@ vi.mock("../agent-hitl-screen-actions", () => ({
   }),
 }));
 
+import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
+import { translateChoiceGateToA2Ui } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { Button } from "@/components/ui/button";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
 import { AgenticRunPanel } from "../agentic-run-panel";
 import { makeExtensionFieldRenderer } from "../extension-field-renderer";
-import { fieldRendererRegistry } from "../field-renderer-registry";
+import { fieldRendererRegistry, noteFieldRendererBindingKinds } from "../field-renderer-registry";
 import { approveReviewTask } from "../hitl-actions";
 import { carryGateAnswer, GATE_ANSWER_MISSING_TEXT } from "../hitl-gate-submit";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { requireAnswerToPausedGate } from "../review-task-actions";
+import { RunPageChrome } from "../run-page-chrome";
 
 const MARKER = "[Approved by operator]";
 /** A binding whose component this build does not hold: its form is drawn instead. */
@@ -218,11 +238,15 @@ function ask(xRenderer: string, inputSchema: unknown, values: unknown = {}) {
   gateRow.current = { xRenderer, inputSchema, values, materializedAt: "2026-12-17T00:00:00.000Z" };
 }
 
+/** Draws a surface, for a step that takes files inside the run page, which owns the window with the paperclip. */
+let onRunPage = false;
+const mount = (surface: React.ReactElement) => render(onRunPage ? <RunPageChrome>{surface}</RunPageChrome> : surface);
+
 const SURFACES: Array<[string, () => void]> = [
   [
     "run panel",
     () =>
-      void render(
+      void mount(
         <AgenticRunPanel
           runId={RUN.id}
           initialStatus="pending_approval"
@@ -236,7 +260,7 @@ const SURFACES: Array<[string, () => void]> = [
   [
     "stepper",
     () =>
-      void render(
+      void mount(
         <OrchestratorStepperPanel
           runId={RUN.id}
           initialStatus="pending_approval"
@@ -255,7 +279,7 @@ const SURFACES: Array<[string, () => void]> = [
   [
     "conversation card",
     () =>
-      void render(
+      void mount(
         <LifecycleCardSurfaceProvider host="chat_thread">
           <AgentHitlScreenCard runId={RUN.id} wireRef="wire-1" />
         </LifecycleCardSurfaceProvider>,
@@ -350,11 +374,129 @@ beforeEach(() => {
 
 afterEach(() => {
   interrupt.current = null;
+  onRunPage = false;
+  conversation.onSubmit = null;
+  surfaces.current = undefined;
   cleanup();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   fieldRendererRegistry.clear();
   ensureDefaultFieldRenderersRegistered();
+});
+
+describe.each(SURFACES.slice(0, 2))("%s on the run page: a file goes with the answer (cinatra#7570)", (_name, draw) => {
+  const FILE = {
+    artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload",
+  };
+  const attach = async () => {
+    await waitFor(() => expect(conversation.onSubmit).not.toBeNull());
+    await act(async () => void (await conversation.onSubmit!("", [FILE])));
+  };
+  const start = (field: string) => {
+    onRunPage = true;
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: { [field]: text }, required: [field] });
+    draw();
+  };
+  /** The page's own Continue, pressed once it can be. */
+  const press = async () => {
+    const last = () =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter((b) => /Continue/.test(b.textContent ?? "")).at(-1);
+    await waitFor(() => expect(last()?.disabled).toBe(false));
+    fireEvent.click(last()!);
+  };
+  const sent = () => waitFor(() => expect(flow.sendTask).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+
+  it.each(["userResponse", "topic"])("the field is named %s: the words and the file", async (field) => {
+    start(field);
+    await attach();
+    await fill({ [field]: "Winter travel" });
+    await press();
+    await sent();
+    expect(JSON.parse(sentText()!)).toEqual({ text: "Winter travel", attachments: [FILE] });
+  });
+
+  it.each(["userResponse", "topic"])("the field is named %s, no file: the words alone", async (field) => {
+    start(field);
+    await fill({ [field]: "Winter travel" });
+    await press();
+    await sent();
+    expect(sentText()).toBe("Winter travel");
+  });
+
+  /** Draws the step as a list to pick from, on the surface the run published for it. */
+  const startChoice = (read: "ok" | "failed") => {
+    const surfaceId = `${RUN.id}:hitl:${TASK}`;
+    surfaces.current = {
+      [surfaceId]: translateChoiceGateToA2Ui({
+        surfaceId, question: "Which one?", rows: read === "ok" ? [{ id: "row-a", title: "Quill one" }] : [], selection: "several", minSelected: 1,
+        emptyText: "Nothing yet.", read, submitAction: { name: "submit", label: "Continue" },
+        retryAction: { name: "retry", label: "Try again" }, retryValue: "read it again",
+      }).map((m) => readA2UiFrame(m, RUN.id)),
+    };
+    onRunPage = true;
+    ask(LIST, { type: "object", properties: {} });
+    draw();
+  };
+  const onSurface = (selector: string) => document.querySelector<HTMLElement>(`[data-a2ui-gate-surface] ${selector}`);
+
+  it("a pick from the step's own list: the pick and the file", async () => {
+    startChoice("ok");
+    await waitFor(() => expect(onSurface('[role="checkbox"]')).not.toBeNull());
+    await attach();
+    fireEvent.click(onSurface('[role="checkbox"]')!);
+    await waitFor(() => expect((onSurface("button:not([role])") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(onSurface("button:not([role])")!);
+    await sent();
+    expect(JSON.parse(sentText()!)).toEqual({ text: JSON.stringify({ selected: [{ id: "row-a", title: "Quill one" }] }), attachments: [FILE] });
+  });
+
+  it("Try again on that list takes no file", async () => {
+    startChoice("failed");
+    const again = () => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Try again");
+    await waitFor(() => expect(again()).toBeDefined());
+    await attach();
+    fireEvent.click(again()!);
+    await sent();
+    expect(sentText()).toBe("read it again");
+  });
+
+  it("a grouped form's own send: the answer and the file", async () => {
+    const GROUPED = "@cinatra-test/pack-agent:grouped";
+    noteFieldRendererBindingKinds([{ id: GROUPED, kind: "wayflow-setup-form" }]);
+    fieldRendererRegistry.register({
+      id: GROUPED,
+      priority: 1000,
+      drawsOwnSubmit: true,
+      condition: (_f, _s, ctx) => ctx.xRenderer === GROUPED,
+      renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+        <Button type="button" onClick={() => void onChange({ userResponse: "Winter travel" })}>
+          Send the form
+        </Button>
+      )) as never,
+    });
+    onRunPage = true;
+    ask(GROUPED, { type: "object", properties: {} });
+    draw();
+    const send = () => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Send the form");
+    await waitFor(() => expect(send()).toBeDefined());
+    await attach();
+    fireEvent.click(send()!);
+    await sent();
+    expect(JSON.parse(sentText()!)).toEqual({ text: "Winter travel", attachments: [FILE] });
+  });
+
+  it("the file stays until an answer was accepted", async () => {
+    start("userResponse");
+    await attach();
+    await fill({ userResponse: "Winter travel" });
+    flow.claim.mockRejectedValueOnce(new Error("the store is away"));
+    await press();
+    await waitFor(() => expect(flow.claim).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(flow.sendTask).not.toHaveBeenCalled();
+    await press();
+    await sent();
+    expect(JSON.parse(sentText()!)).toEqual({ text: "Winter travel", attachments: [FILE] });
+  });
 });
 
 describe.each(SURFACES)("%s: a person's answer is what the run resumes with", (_name, draw) => {
