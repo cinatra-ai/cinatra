@@ -144,7 +144,6 @@ import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGat
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
 import { toast } from "@/lib/cinatra-toast";
-import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
   A2UI_SURFACE_UNAVAILABLE_TEXT,
   A2UiSurfaceRenderer,
@@ -620,55 +619,18 @@ function presentationHintOf(gate: AgentHitlScreenGate): PresentationHint | null 
 }
 
 /**
- * "Nothing is connected" — the honest starting point, and the whole answer on a
- * surface that cannot ask. Frozen so it is one identity rather than a new
- * object per render.
+ * The context of a renderer before its gate adds to it: the list of connected
+ * apps is empty. Frozen so it is one identity rather than a new object per
+ * render.
  */
 const NO_CONNECTED_APPS: FieldRendererContext = Object.freeze({ connectedApps: [] });
 
-/**
- * THE READER'S CONNECTED SENDING ACCOUNTS, on a host that can ask for them.
- *
- * WHY THE CARD HAS TO LOAD THIS. A renderer's condition or its component may
- * read the reader's connectivity, and inside a conversation the run panel
- * STANDS DOWN in favour of this card. The panel loads this context for its own
- * screen; without the card loading it too, the two surfaces would hand the same
- * renderer a different context for the same reader. So it is loaded through the
- * SAME shipped action the panel calls.
- *
- * ONLY WHERE THERE IS A SESSION TO ASK WITH. The action is cookie-bound. On a
- * credential-declaring host it is never called — that is the ambient-cookie
- * hazard this card's containment exists for — and the context stays "nothing is
- * connected", which is not a guess: it is the truthful statement that this
- * surface cannot see the reader's connections, and it makes a connectivity-gated
- * renderer decline to match rather than draw against connectivity it cannot
- * prove.
- */
+/** A host with a cookie session names the run to the renderer; any other does not. */
 function useFieldRendererContext(runId: string, cookieSession: boolean): FieldRendererContext {
-  const [loaded, setLoaded] = useState<{ connectedApps: string[] } | null>(null);
-  useEffect(() => {
-    if (!cookieSession) return;
-    let live = true;
-    void getFieldRendererContextForAgentBuilderAction()
-      .then((data) => {
-        if (live) setLoaded({ connectedApps: data.connectedApps });
-      })
-      .catch(() => {
-        // A context that could not be read is not a context: the card keeps the
-        // empty one, which declines connectivity-gated renderers rather than
-        // matching them on a guess.
-      });
-    return () => {
-      live = false;
-    };
-  }, [cookieSession]);
-  return useMemo<FieldRendererContext>(() => {
-    if (!cookieSession || loaded === null) return NO_CONNECTED_APPS;
-    return {
-      connectedApps: loaded.connectedApps,
-      runId,
-    };
-  }, [cookieSession, loaded, runId]);
+  return useMemo<FieldRendererContext>(
+    () => (cookieSession ? { connectedApps: [], runId } : NO_CONNECTED_APPS),
+    [cookieSession, runId],
+  );
 }
 
 /**

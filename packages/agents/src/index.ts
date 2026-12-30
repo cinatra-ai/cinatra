@@ -490,7 +490,6 @@ export {
 } from "./run-actions";
 export { StartNewRunButton } from "./run-completion-affordances";
 export type { StartNewRunButtonProps } from "./run-completion-affordances";
-export { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 export {
   sendAgentBuilderMessage,
   getAgentBuilderTask,

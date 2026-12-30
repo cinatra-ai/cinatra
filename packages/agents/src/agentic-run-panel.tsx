@@ -158,7 +158,7 @@ import { getAgentBuilderTask, type TaskSnapshot } from "./a2a-actions";
 import { useAgUiRunStream } from "./use-ag-ui-run-stream";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { agentUIOverrideRegistry } from "./agent-ui-override-registry";
-import { getFieldRendererContextForAgentBuilderAction, getSkillsForAgentAction, type SkillForChip } from "./server-actions";
+import { getSkillsForAgentAction, type SkillForChip } from "./server-actions";
 import { HitlSkillChips } from "./hitl-skill-chips";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 
@@ -851,30 +851,11 @@ export function AgenticRunPanel({
         answeredQuestionShape) ||
       (siblingAnsweredKey !== null && answeredHitlQuestionKey(question) === siblingAnsweredKey));
 
-  // Load connectedApps once on mount so the HITL field renderer registry and its
-  // renderers can read the reader's connectivity. Kept in @cinatra-ai/agents to
-  // avoid a reverse @cinatra-ai/agents -> @cinatra-ai/chat dependency.
-  const [fieldRendererContext, setFieldRendererContext] = useState<FieldRendererContext>({
+  // The context of the HITL field renderers, taken once on mount.
+  const [fieldRendererContext] = useState<FieldRendererContext>({
     connectedApps: [],
     runId,
   });
-  useEffect(() => {
-    getFieldRendererContextForAgentBuilderAction()
-      .then((data) => {
-        setFieldRendererContext({
-          connectedApps: data.connectedApps,
-          runId,
-        });
-      })
-      .catch((err) => {
-        if (err?.message !== "Unauthorized") {
-          console.error(
-            "[AgenticRunPanel] Failed to load field renderer context:",
-            err,
-          );
-        }
-      });
-  }, []);
 
   // HITL skill chips — fetch assigned skills once per pending_approval gate.
   // Only fires when isPendingApproval to avoid unnecessary fetch cost.
