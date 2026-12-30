@@ -24,13 +24,11 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
 // The type of the file is not under test.
 const TYPE = "@cinatra-ai/test-fixture-artifact:doc";
-vi.mock("@/lib/artifacts/artifact-service", async () => {
-  const { createSemanticArtifact } = await import("../artifact-creation");
-  return {
-    createUploadedArtifact: (input: Omit<Parameters<typeof createSemanticArtifact>[0], "objectType">) =>
-      createSemanticArtifact({ ...input, objectType: TYPE, skipFallbackClassification: true }),
-  };
-});
+vi.mock("@/lib/artifacts/upload-artifact-type-map", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../upload-artifact-type-map")>()),
+  resolveUploadArtifactType: () => ({ ok: true, objectTypeId: TYPE }),
+}));
+vi.mock("@/lib/artifacts/matcher-enqueue", () => ({ enqueueArtifactMatchRun: async () => {} }));
 
 const base = process.env.SUPABASE_DB_URL ?? "";
 const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" && !isPlaceholderDbUrl(base);
@@ -205,6 +203,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     "foreign team, in her project",
   ])("%s: a chat she cannot see gives her own private file, like one that is not stored", async (threadId) => {
     expect(await upload(threadId)).toMatchObject({ status: 201, files: [ofPerson("ada")] });
+    expect(await chatOfFile()).toBeUndefined();
   });
 
   const filesInStore = () =>
@@ -236,6 +235,23 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     "project elsewhere",
   ])("%s: she sees the chat but may not write there, so the file is refused", async (threadId) => {
     await expectRefusal(threadId);
+  });
+
+  it("fails and stores nothing when the chats cannot be read", async () => {
+    const before = filesInStore();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await db.query("ALTER TABLE cinatra.assistant_threads RENAME TO chats_away");
+    try {
+      expect(await upload("team")).toEqual({ status: 500, body: { ok: false, error: "Upload failed" }, files: [] });
+      expect(String(log.mock.calls[0]?.[1])).toContain("assistant_threads");
+    } finally {
+      await db.query("ALTER TABLE cinatra.chats_away RENAME TO assistant_threads");
+      log.mockRestore();
+    }
+    for (const table of ["representation", "resource"]) {
+      expect((await db.query(`SELECT 1 FROM cinatra.${table}`)).rows).toEqual([]);
+    }
+    expect(filesInStore()).toEqual(before);
   });
 
   it("tells two chats apart whose ids share the first 256 characters", async () => {
