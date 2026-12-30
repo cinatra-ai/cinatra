@@ -126,10 +126,10 @@ describe("an answer of the real runtime asks for its place", () => {
   });
 });
 
-describe("an answer of the real runtime whose page goes away", () => {
-  it.each(["that listens to the signal", "that does not listen"])("is given to its end by a provider %s, with its agent", async (kind) => {
-    let pageHasGone = (): void => {};
-    const until = new Promise<void>((resolve) => { pageHasGone = resolve; });
+describe("an answer of the real runtime that its page does not read to the end", () => {
+  it.each(["that listens to the signal", "that does not listen"])("is given to its end by a provider %s, with its agent, when only the reading broke", async (kind) => {
+    let readingBroke = (): void => {};
+    const until = new Promise<void>((resolve) => { readingBroke = resolve; });
     let speaks = (): void => {};
     const spoke = new Promise<void>((resolve) => { speaks = resolve; });
     provider = async (input) => {
@@ -150,7 +150,7 @@ describe("an answer of the real runtime whose page goes away", () => {
     const answer = await ask();
     await spoke;
     answer.leave();
-    pageHasGone();
+    readingBroke();
     await answer.ended;
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
       runId: "r-1", reason: "done", left: true, content: expect.objectContaining({ content: "I start the agent. It runs." }),

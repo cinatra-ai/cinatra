@@ -79,8 +79,9 @@ const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * int
  *  request says would let anybody start a second answer beside the first. */
 const several = (thread: string) =>
   `COALESCE((SELECT scalars->>'slackMode' FROM ${THREADS} WHERE id = ${thread}) = 'true', false)`;
-/** How much longer the lease of an answer whose page went away is. It is renewed as often
- *  as the others. A last renewal from before its page went can still have given it the short one. */
+/** How much longer the lease of an answer is that its page cannot read any more. It is
+ *  renewed as often as the others. A last renewal from before that can still have given it
+ *  the short one. */
 const LONGER_WHEN_LEFT = `CASE WHEN end_reason = 'left' AND lease_expires_at > clock_timestamp() + ${ANSWER_LEASE_MS} * interval '1 millisecond'
   THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
 /** Another request than the one that started it reads this answer. */
@@ -212,8 +213,8 @@ export function buildAnswerClaim(request: AnswerRequest): {
         ],
       },
       {
-        // An answer that was lost does not stand for its message any more. One whose page
-        // went away does: its page can ask again, and two answers would do everything twice.
+        // An answer that was lost does not stand for its message any more. One that its page
+        // cannot read does: the page can ask again, and two answers would do everything twice.
         // No row: the conversation is gone. A row without a run: nothing is in the way.
         text: `SELECT held.*
                  FROM ${THREADS} conversation LEFT JOIN LATERAL (
