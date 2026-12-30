@@ -13,6 +13,7 @@
  *   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:lifecycle-moment
  */
 import { randomUUID } from "node:crypto";
+import Module from "node:module";
 
 import { Client } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -67,32 +68,35 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
   getAuthSession: async () => signedIn.session,
   requireAuthSession: async () => signedIn.session,
 }));
-// The writer loads its query builders with a `require("@/lib/...")` that only the
-// bundler resolves. Here the same builders run against the same database.
+// The real writer of a save, with a moment in front of it. What a caller hands it
+// reaches the statement through the writer itself.
 vi.mock("@/lib/database", async (importOriginal) => {
-  const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
-  const { buildAssistantThreadMirrorQueries } = await import("@/lib/project-inheritance");
+  const actual = await importOriginal<typeof import("@/lib/database")>();
   return {
-    ...(await importOriginal<typeof import("@/lib/database")>()),
-    upsertChatThreadInDatabase: (thread: { id: string }, options?: {
-      assistantMirrorOrgId?: string | null;
-      standing?: import("@/lib/project-inheritance").ThreadRowAxes | null;
-    }) => {
+    ...actual,
+    upsertChatThreadInDatabase: (...input: Parameters<typeof actual.upsertChatThreadInDatabase>) => {
       const { run } = beforeTheWrite;
       beforeTheWrite.run = null;
       run?.();
-      return runPostgresQueriesSync({
-        connectionString: process.env.SUPABASE_DB_URL ?? "",
-        transaction: true,
-        queries: buildAssistantThreadMirrorQueries({
-          schemaName: process.env.SUPABASE_SCHEMA!, thread,
-          explicitMirrorOrgId: options?.assistantMirrorOrgId ?? null, actorUserId: null,
-          standing: options?.standing,
-        }),
-      });
+      return actual.upsertChatThreadInDatabase(...input);
     },
   };
 });
+vi.mock("@/lib/chat-capture/enqueue", () => ({ maybeEnqueueChatCaptureForThread: async () => {} }));
+
+// The writer loads two modules with a `require("@/lib/...")` that only the bundler
+// resolves. Here Node's loader answers those two requests with the same modules.
+const nodeModule = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
+const nodeLoad = nodeModule._load;
+async function resolveLazyRequires() {
+  const lazy = new Map<string, unknown>([
+    ["@/lib/project-inheritance", await import("@/lib/project-inheritance")],
+    ["@/lib/artifacts/artifact-refs-store", await import("@/lib/artifacts/artifact-refs-store")],
+  ]);
+  nodeModule._load = function (this: unknown, request: string, ...rest: unknown[]) {
+    return lazy.get(request) ?? nodeLoad.call(this, request, ...rest);
+  };
+}
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
@@ -196,6 +200,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
     await replayStoreSchema(db, buildCreateStoreSchemaQueries(schema));
     globalThis.__cinatraPostgresSchemaInitialized = true;
+    await resolveLazyRequires();
     for (const id of [org, otherOrg]) {
       await db.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`, [id]);
     }
@@ -216,6 +221,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   }, 300_000);
 
   afterAll(async () => {
+    nodeModule._load = nodeLoad;
     try {
       const ids = (Object.keys(people) as Person[]).map(idOf);
       await db.query(`DELETE FROM public."member" WHERE id = ANY($1)`, [ids]);
@@ -437,12 +443,12 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     }
   });
 
-  const saveOf = (id: string) =>
+  const saveOf = (id: string, title = "theirs", typed = "typed into an empty page") =>
     new Request("https://app.test/api/assistants/threads", {
       method: "POST",
       body: JSON.stringify({
-        id, title: "theirs", createdAt: at, updatedAt: at,
-        messages: [{ id: "typed", role: "user", content: "typed into an empty page", createdAt: at }],
+        id, title, createdAt: at, updatedAt: at,
+        messages: [{ id: "typed", role: "user", content: typed, createdAt: at }],
       }),
     });
 
@@ -525,8 +531,10 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     signIn("owner");
     for (const id of [randomUUID(), randomUUID()]) {
       expect((await http.handleSaveAssistantThread(saveOf(id))).status).toBe(200);
-      expect((await http.handleSaveAssistantThread(saveOf(id))).status).toBe(200);
-      expect(reconstructThreadPayload(id)).toMatchObject({ ownerUserId: idOf("owner"), title: "theirs" });
+      expect((await http.handleSaveAssistantThread(saveOf(id, "theirs, again", "typed again"))).status).toBe(200);
+      expect(reconstructThreadPayload(id)).toMatchObject({
+        ownerUserId: idOf("owner"), title: "theirs, again", messages: [{ id: "typed", content: "typed again" }],
+      });
     }
   });
 
