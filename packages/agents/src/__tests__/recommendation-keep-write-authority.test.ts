@@ -3,8 +3,8 @@
  * (cinatra#2815 S3 part 4, epic #2812).
  *
  * The epic states the rule in one sentence: whoever writes an assignment must
- * ADMINISTER the scope it affects. `src/lib/authz/assignment-authority.ts` is
- * where that rule lives, and it wants an organization owner or admin, a team
+ * ADMINISTER the scope it affects. `administersScope` in
+ * `src/lib/assignment-scope.ts` is where that rule lives, and it wants an organization owner or admin, a team
  * admin, or a project owner or admin. The keep asked a different question:
  * whether the confirmer BELONGS to the scope. So an ordinary member of the
  * run's organization could have `source=recommended` organization assignments
