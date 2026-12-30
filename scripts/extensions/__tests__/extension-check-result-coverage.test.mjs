@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -11,7 +11,7 @@ const sources = readdirSync(src, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())
   .map((entry) => relative(src, join(entry.parentPath, entry.name))).sort();
 
-// These functions serve other callers. Assert below that no code here calls them.
+// These functions serve other callers. Assert below that no code here calls them, their own bodies included.
 const outside = new Set([
   "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
@@ -48,6 +48,11 @@ function collectIds(program) {
   }
 
   const refs = new Map();
+  const refsInExcluded = new Map();
+  const note = (map, node, except) => {
+    const symbol = ts.isIdentifier(node) ? binding(node) : undefined;
+    if (symbol && symbol !== except) map.set(symbol, [...(map.get(symbol) ?? []), node]);
+  };
   const sites = [];
   const archiveErrors = [];
   const flowCodes = new Set();
@@ -58,16 +63,12 @@ function collectIds(program) {
     for (const statement of file.statements) {
       if (ts.isFunctionDeclaration(statement) && outside.has(statement.name.text)) {
         excluded.push(statement);
+        // A call of itself is none by other code.
+        walk(statement, (node) => note(refsInExcluded, node, binding(statement.name)));
         continue;
       }
       walk(statement, (node) => {
-        if (ts.isIdentifier(node)) {
-          const symbol = binding(node);
-          if (symbol) {
-            if (!refs.has(symbol)) refs.set(symbol, []);
-            refs.get(symbol).push(node);
-          }
-        }
+        note(refs, node);
         if (ts.isNewExpression(node) && node.expression.getText() === "TarballError") {
           archiveErrors.push(node);
         }
@@ -111,7 +112,7 @@ function collectIds(program) {
   }
 
   const uses = (name) => (refs.get(binding(name)) ?? []).filter((id) => id !== name);
-  for (const fn of excluded) expect(uses(fn.name), fn.name.text).toHaveLength(0);
+  for (const fn of excluded) expect([...uses(fn.name), ...(refsInExcluded.get(binding(fn.name)) ?? [])], fn.name.text).toHaveLength(0);
 
   const ids = new Set();
   const helpers = new Set();
@@ -277,6 +278,26 @@ function collectExample(files) {
   host.readFile = (name) => files[name];
   return collectIds(ts.createProgram(Object.keys(files), options, host));
 }
+
+it("lists as serving other callers only functions that stand in the package", () => {
+  const declared = sources.flatMap((name) =>
+    ts.createSourceFile(name, readFileSync(join(src, name), "utf8"), ts.ScriptTarget.Latest).statements.filter(ts.isFunctionDeclaration).map((fn) => fn.name?.text));
+  expect([...outside].filter((name) => !declared.includes(name))).toEqual([]);
+});
+
+it.each([
+  ["another listed one", "scanForToolboxIdsInSource(document);", "", true],
+  ["code that is not listed", "", "export const read = (document) => scanForToolboxIdsInSource(document);", true],
+  ["none but itself", "scanForCinatraLlmInSource(document);", "", false],
+])("sees a call of a listed function from %s", (_name, inListed, elsewhere, refused) => {
+  const collect = () => collectExample({ "example.mjs": `
+    export function scanForCinatraLlmInSource(document) { ${inListed} return []; }
+    export function scanForToolboxIdsInSource(document) { return []; }
+    ${elsewhere}
+  ` });
+  if (refused) expect(collect).toThrow("scanForToolboxIdsInSource");
+  else expect(collect()).toEqual(new Set());
+});
 
 it("adds no id for the rule the formatter hands on, and reads another finding beside it", () => {
   const ids = collectExample({ "result.mjs": `

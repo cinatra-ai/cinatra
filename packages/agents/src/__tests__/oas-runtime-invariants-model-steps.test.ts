@@ -54,21 +54,44 @@ const sharedId = (id: string, paths: string[]) =>
     `Model-bridge steps share the id "${id}" (${paths.join(", ")}) and at least one of them declares metadata.cinatra.tools. A step's declaration is read by its id, so each model-bridge step that declares tools carries an id of its own.`,
   );
 
+/** An object without the usual prototype, which the rules do not read as an object. */
+const bare = (values: Json): Json => Object.assign(Object.create(null), values);
+/** A flow with one such step in an inner flow of each kind, and the whole path of each step. */
+const inEachKind = (step: Json, cinatra?: Json) =>
+  flow(
+    {
+      a: { component_type: "FlowNode", id: "a", subflow: flow({ x: { ...step, id: "one" } }) },
+      b: { component_type: "ParallelFlowNode", id: "b", subflows: [flow({}), flow({ y: { ...step, id: "two" } })] },
+      c: { component_type: "PluginCatchExceptionNode", id: "c", flow: flow({ z: { ...step, id: "three" } }) },
+    },
+    cinatra,
+  );
+const IN_EACH_KIND: Array<[string, string]> = [
+  ["one", "$.$referenced_components.a.subflow.$referenced_components.x"],
+  ["two", "$.$referenced_components.b.subflows[1].$referenced_components.y"],
+  ["three", "$.$referenced_components.c.flow.$referenced_components.z"],
+];
+
 const CASES: Array<[string, Json, unknown[]]> = [
   // 006
-  ["a model step without its model", flow({ a: model() }, LLM), [noModel("plum", at("a"))]],
+  ["one model step without its model", flow({ a: model() }, LLM), [noModel("plum", at("a"))]],
   ["a model step without data", flow({ a: model({ data: undefined }) }, LLM), [noModel("plum", at("a"))]],
   ["a model written as a text", flow({ a: model({ data: { cinatra_llm: "made-up" } }) }, LLM), [noModel("plum", at("a"))]],
   ["each model step without its model, one in an inner flow too", flow({ a: model(), b: { component_type: "FlowNode", id: "b", subflow: flow({ c: model({ id: "fig" }) }) } }, LLM), [noModel("plum", at("a")), noModel("fig", `${at("b")}.subflow.$referenced_components.c`)]],
   ["the name of a step that has no id", flow({ a: model({ id: undefined, name: "Quince" }), b: model({ id: undefined }) }, LLM), [noModel("Quince", at("a")), noModel("<unknown>", at("b"))]],
+  ["a model step without its model in each kind of inner flow", inEachKind(model(), LLM), IN_EACH_KIND.map(([id, path]) => noModel(id, path))],
+  ["a model in an object without the usual prototype", flow({ a: model({ data: { cinatra_llm: bare({}) } }) }, LLM), [noModel("plum", at("a"))]],
+  ["nothing when the agent names its model in an object without the usual prototype", flow({ a: model() }, { llm: bare({}) }), []],
   ["nothing when the model step has its model", flow({ a: model({ data: { cinatra_llm: {} } }) }, LLM), []],
   ["nothing when the agent names no model", flow({ a: model() }), []],
   ["nothing about the model of a step that calls something else", flow({ a: model({ url: "{{CINATRA_BASE_URL}}/api/plum" }) }, { ...LLM, ...BOXES }), []],
   ["nothing about the model of a step of another kind at the same address", flow({ a: model({ component_type: "ToolNode" }) }, { ...LLM, ...BOXES }), []],
   // 007
-  ["a model step that lacks its toolboxes", flow({ a: model() }, BOXES), [noBoxes("plum", at("a"))]],
+  ["one model step that lacks its toolboxes", flow({ a: model() }, BOXES), [noBoxes("plum", at("a"))]],
   ["a model step without its toolboxes and without data", flow({ a: model({ data: undefined }) }, BOXES), [noBoxes("plum", at("a"))]],
   ["a toolbox written as a text", flow({ a: model({ data: { toolbox_ids: "web_search" } }) }, BOXES), [noBoxes("plum", at("a"))]],
+  ["a model step that lacks its toolboxes in each kind of inner flow", inEachKind(model(), BOXES), IN_EACH_KIND.map(([id, path]) => noBoxes(id, path))],
+  ["toolboxes in data without the usual prototype", flow({ a: model({ data: bare({ toolbox_ids: [] }) }) }, BOXES), [noBoxes("plum", at("a"))]],
   ["the model before the toolboxes when both are missing", flow({ a: model() }, { ...LLM, ...BOXES }), [noModel("plum", at("a")), noBoxes("plum", at("a"))]],
   ["nothing when the model step has a list of toolboxes, an empty one too", flow({ a: model({ data: { toolbox_ids: [] } }) }, BOXES), []],
   ["nothing when the agent names no toolbox", flow({ a: model() }, { toolboxes: [] }), []],
@@ -84,13 +107,20 @@ const CASES: Array<[string, Json, unknown[]]> = [
   ["tools on a step that calls no model", flow({ a: { component_type: "ToolNode", id: "kiwi", ...tools(["web"]) } }), [misplacedTools("kiwi", at("a"))]],
   [
     "tools on a step in each kind of inner flow",
-    flow({
-      a: { component_type: "FlowNode", id: "a", subflow: flow({ x: { id: "one", ...tools([]) } }) },
-      b: { component_type: "ParallelFlowNode", id: "b", subflows: [flow({}), { id: "two", ...tools([]) }] },
-      c: { component_type: "PluginCatchExceptionNode", id: "c", flow: { id: "three", ...tools([]) } },
-    }),
-    [misplacedTools("one", `${at("a")}.subflow.$referenced_components.x`), misplacedTools("two", `${at("b")}.subflows[1]`), misplacedTools("three", `${at("c")}.flow`)],
+    inEachKind({ component_type: "ToolNode", ...tools([]) }),
+    IN_EACH_KIND.map(([id, path]) => misplacedTools(id, path)),
   ],
+  [
+    "tools on each kind of inner flow itself",
+    flow({
+      a: { component_type: "FlowNode", id: "a", subflow: flow({}, { tools: [] }, { id: "one" }) },
+      b: { component_type: "ParallelFlowNode", id: "b", subflows: [flow({}), flow({}, { tools: [] }, { id: "two" })] },
+      c: { component_type: "PluginCatchExceptionNode", id: "c", flow: flow({}, { tools: [] }, { id: "three" }) },
+    }),
+    [misplacedTools("one", `${at("a")}.subflow`), misplacedTools("two", `${at("b")}.subflows[1]`), misplacedTools("three", `${at("c")}.flow`)],
+  ],
+  ["a wrong list of tools on a model step in each kind of inner flow", inEachKind(model(tools("web"))), IN_EACH_KIND.map(([id, path]) => badTools(id, path, "the value is not a list"))],
+  ["nothing about tools in an object without the usual prototype", flow({ a: { component_type: "ToolNode", id: "kiwi", metadata: { cinatra: bare({ tools: ["web"] }) } } }), []],
   ["nothing about tools on the flow itself", flow({ a: model() }, { tools: ["web"] }), []],
   ["two model steps with one id when one names its tools", flow({ a: model(), b: model(tools(["web"])) }), [sharedId("plum", [at("a"), at("b")])]],
   ["nothing about two model steps with one id when none names tools", flow({ a: model(), b: model() }), []],
@@ -100,18 +130,23 @@ const RULES = ["OAS-RUNTIME-006", "OAS-RUNTIME-007", "OAS-RUNTIME-015"];
 
 describe("the runtime rules OAS-RUNTIME-006, 007 and 015", () => {
   // The code moved; each case passes before the move too.
-  // red-first-pin: finds a model step without its model
+  // red-first-pin: finds one model step without its model
   // red-first-pin: finds a model step without data
   // red-first-pin: finds a model written as a text
   // red-first-pin: finds each model step without its model, one in an inner flow too
   // red-first-pin: finds the name of a step that has no id
+  // red-first-pin: finds a model step without its model in each kind of inner flow
+  // red-first-pin: finds a model in an object without the usual prototype
+  // red-first-pin: finds nothing when the agent names its model in an object without the usual prototype
   // red-first-pin: finds nothing when the model step has its model
   // red-first-pin: finds nothing when the agent names no model
   // red-first-pin: finds nothing about the model of a step that calls something else
   // red-first-pin: finds nothing about the model of a step of another kind at the same address
-  // red-first-pin: finds a model step that lacks its toolboxes
+  // red-first-pin: finds one model step that lacks its toolboxes
   // red-first-pin: finds a model step without its toolboxes and without data
   // red-first-pin: finds a toolbox written as a text
+  // red-first-pin: finds a model step that lacks its toolboxes in each kind of inner flow
+  // red-first-pin: finds toolboxes in data without the usual prototype
   // red-first-pin: finds the model before the toolboxes when both are missing
   // red-first-pin: finds nothing when the model step has a list of toolboxes, an empty one too
   // red-first-pin: finds nothing when the agent names no toolbox
@@ -125,6 +160,9 @@ describe("the runtime rules OAS-RUNTIME-006, 007 and 015", () => {
   // red-first-pin: finds nothing about a list of tools that is right, an empty one too
   // red-first-pin: finds tools on a step that calls no model
   // red-first-pin: finds tools on a step in each kind of inner flow
+  // red-first-pin: finds tools on each kind of inner flow itself
+  // red-first-pin: finds a wrong list of tools on a model step in each kind of inner flow
+  // red-first-pin: finds nothing about tools in an object without the usual prototype
   // red-first-pin: finds nothing about tools on the flow itself
   // red-first-pin: finds two model steps with one id when one names its tools
   // red-first-pin: finds nothing about two model steps with one id when none names tools

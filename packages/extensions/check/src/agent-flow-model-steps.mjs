@@ -5,7 +5,8 @@
 // (packages/agents/src/validate-oas-runtime-invariants.ts, which describes each
 // code; cinatra#7021).
 
-import { forEachRunStep, isModelBridgeApiNode, isPlainObject } from "./agent-flow.mjs";
+import { isPlainObject } from "./agent-flow-graph.mjs";
+import { forEachRunStep, isModelBridgeApiNode } from "./agent-flow.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 
