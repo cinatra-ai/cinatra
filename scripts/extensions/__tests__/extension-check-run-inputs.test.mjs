@@ -135,8 +135,12 @@ describe("what the tarball reader calls a damaged archive", () => {
     spoil(blocks[2]);
     return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
   }
-  // The modification time, written as a number in base 256.
-  const timeOf = (first) => (block) => block.fill(0xff, 136, 148).writeUInt8(first, 136);
+  // The modification time, written as a number in base 256, under a checksum that fits it.
+  const timeOf = (first) => (block) => {
+    block.fill(0xff, 136, 148).writeUInt8(first, 136);
+    block.fill(32, 148, 156);
+    block.write(`${block.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, "0")}\0 `, 148);
+  };
   const damaged = "The gzip tar archive is damaged or incomplete.";
 
   it.each([
