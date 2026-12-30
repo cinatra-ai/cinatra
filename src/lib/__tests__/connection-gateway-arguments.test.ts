@@ -15,6 +15,8 @@ import {
 type Saved = { connectionId: string; providerConfigKey: string; scope?: "app" | "user"; userId?: string };
 let calls: unknown[][];
 let saved: Saved[];
+/** The connections whose owner was asked for. */
+let asked: string[][];
 /** What the caller does while the owner is read. */
 let meanwhile: () => void;
 
@@ -27,6 +29,7 @@ const notes = (member: string) => async (...args: unknown[]) => {
 beforeEach(() => {
   calls = [];
   saved = [];
+  asked = [];
   meanwhile = () => {};
   setConnectionOwnershipReaders({
     listConnectorRecords: async () => {
@@ -34,7 +37,10 @@ beforeEach(() => {
       meanwhile();
       return [{ packageName: "@example-org/made-up-chat", kind: "connector", status: "active", connectorConnectionDeclaration: { connectionKeys: ["chat"] } }];
     },
-    readConnectionIdentity: async () => null,
+    readConnectionIdentity: async (key, id) => {
+      asked.push([key, id]);
+      return null;
+    },
   });
   __resetCapabilityRegistry();
   registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
@@ -53,7 +59,7 @@ beforeEach(() => {
 });
 
 const gateway = () => resolveCapabilityProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as NangoSystemSurface;
-const request = () => new Request("http://localhost/api", { method: "POST", body: JSON.stringify({ connectorKey: "chat", providerConfigKey: "made-up-chat", connectionId: "c-1", scope: "user" }) });
+const request = () => new Request("http://localhost/api", { method: "POST", body: JSON.stringify({ connectorKey: "chat", providerConfigKey: "made-up-chat", connectionId: "c-1", reconnectConnectionId: "c-1", scope: "user" }) });
 
 const RECORD = {
   connectionId: "c-1", providerConfigKey: "made-up-chat", connectedAt: "2026-01-02T03:04:05.678Z", scope: "user", userId: "me",
@@ -82,6 +88,14 @@ const MEMBERS: { member: string; objects: object[]; call: (objects: never[]) => 
 describe.each(MEMBERS)("$member", ({ member, objects, call, gets }) => {
   it("is called with what was asked about, whatever the caller changes meanwhile", async () => {
     const own = objects.map((object) => ({ ...object })) as Record<string, unknown>[];
+    meanwhile = () => own.forEach((object) => Object.keys(object).forEach((name) => { object[name] = "changed"; }));
+    await call(own as never[]);
+    expect(calls).toEqual([[member, ...gets]]);
+    expect(asked).toEqual([["chat", "c-1"]]);
+  });
+
+  it("is called with what was asked about, also where the fields are static ones of a class", async () => {
+    const own = objects.map((object) => Object.assign(class {}, object)) as unknown as Record<string, unknown>[];
     meanwhile = () => own.forEach((object) => Object.keys(object).forEach((name) => { object[name] = "changed"; }));
     await call(own as never[]);
     expect(calls).toEqual([[member, ...gets]]);
@@ -127,6 +141,7 @@ describe("clearNangoConnectionRecords", () => {
       ["removeNangoConnectionRecord", "chat", "c-1", { scope: "user", userId: "me" }],
       ["removeNangoConnectionRecord", "chat", "c-2", { scope: "user", userId: "me" }],
     ]);
+    expect(asked).toEqual([["chat", "c-1"], ["chat", "c-2"]]);
   });
 
   it("without a scope it removes the records of everybody that it asked about", async () => {
@@ -137,5 +152,6 @@ describe("clearNangoConnectionRecords", () => {
       ["removeNangoConnectionRecord", "chat", "c-1", undefined],
       ["removeNangoConnectionRecord", "chat", "c-9", undefined],
     ]);
+    expect(asked).toEqual([["chat", "c-1"], ["chat", "c-9"]]);
   });
 });

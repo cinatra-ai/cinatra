@@ -324,14 +324,18 @@ const text = (value: unknown): string | undefined => (typeof value === "string" 
 export const savedConnectionId = (record: unknown): string | undefined =>
   text((record as { connectionId?: unknown } | null | undefined)?.connectionId);
 
+/** The object at place N of a call of the gateway's member M, as the contract declares it. */
+type Argument<M extends GatewayMember, N extends number> =
+  NonNullable<NangoSystemSurface[M]> extends (...args: infer A) => unknown ? NonNullable<A[N]> : never;
+
 /**
  * Replace the object at `at` by a copy of its declared fields, each read once by its name, so that
- * one a class inherits or computes is read too. The decision waits, and a caller could change its
+ * one a class inherits or computes is read too; a class with static fields is an object as well. The decision waits, and a caller could change its
  * own object meanwhile. A field that the caller leaves out stays out: the gateway tells the two apart.
  */
 function copyFields<T extends object>(args: unknown[], at: number, fields: Record<keyof T, true>): void {
   const given = args[at];
-  if (typeof given !== "object" || given === null) return;
+  if ((typeof given !== "object" && typeof given !== "function") || given === null) return;
   const names = Object.keys(fields).filter((name) => name in given);
   args[at] = Object.fromEntries(names.map((name) => [name, (given as Record<string, unknown>)[name]]));
 }
@@ -365,11 +369,11 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
   ensureNangoConnectorIntegration: "no-connection-change",
 
   saveNangoConnectionRecord: async ({ args, decide, proceed }) => {
-    copyFields<Parameters<NangoSystemSurface["saveNangoConnectionRecord"]>[1]>(args, 1, {
+    copyFields<Argument<"saveNangoConnectionRecord", 1>>(args, 1, {
       connectionId: true, providerConfigKey: true, connectedAt: true, scope: true, userId: true,
       displayName: true, email: true, authMode: true, metadata: true,
     });
-    copyFields<ScopeFields & { multiple?: boolean }>(args, 2, { scope: true, userId: true, multiple: true });
+    copyFields<Argument<"saveNangoConnectionRecord", 2>>(args, 2, { scope: true, userId: true, multiple: true });
     const [connectorKey, record, options] = args as Parameters<NangoSystemSurface["saveNangoConnectionRecord"]>;
     await decide({
       connectorKey,
@@ -390,7 +394,7 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
   },
   // Only the records that the decision was asked about are removed: one saved meanwhile stays.
   clearNangoConnectionRecords: async ({ gateway, args, decide }) => {
-    copyFields<ScopeFields>(args, 1, { scope: true, userId: true });
+    copyFields<Argument<"clearNangoConnectionRecords", 1>>(args, 1, { scope: true, userId: true });
     const [connectorKey, options] = args as Parameters<NangoSystemSurface["clearNangoConnectionRecords"]>;
     const cleared = gateway.listSavedNangoConnections(connectorKey, options);
     const connectionIds = cleared.map((c) => c.connectionId);
@@ -400,7 +404,7 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
   deleteNangoConnection: deletesOne,
   deleteNangoConnectionStrict: deletesOne,
   importNangoConnection: async ({ gateway, args, decide, proceed }) => {
-    copyFields<Parameters<NangoSystemSurface["importNangoConnection"]>[0]>(args, 0, {
+    copyFields<Argument<"importNangoConnection", 0>>(args, 0, {
       connectorKey: true, providerConfigKey: true, connectionId: true, credentials: true,
       metadata: true, connectionConfig: true, endUser: true, tags: true,
     });
@@ -414,7 +418,7 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
     return proceed();
   },
   createNangoConnectSession: async ({ gateway, args, decide, proceed }) => {
-    copyFields<Parameters<NangoSystemSurface["createNangoConnectSession"]>[0]>(args, 0, {
+    copyFields<Argument<"createNangoConnectSession", 0>>(args, 0, {
       connectorKey: true, reconnectConnectionId: true, scope: true, userId: true, userEmail: true, userDisplayName: true,
     });
     const [input] = args as Parameters<NangoSystemSurface["createNangoConnectSession"]>;
@@ -427,8 +431,7 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
   },
   handleNangoConnectSessionRequest: ({ gateway, args, decide, proceed }) =>
     refusedAsConflict(async () => {
-      type Options = NonNullable<Parameters<NangoSystemSurface["handleNangoConnectSessionRequest"]>[1]>;
-      copyFields<Options>(args, 1, { userId: true, userEmail: true, userDisplayName: true });
+      copyFields<Argument<"handleNangoConnectSessionRequest", 1>>(args, 1, { userId: true, userEmail: true, userDisplayName: true });
       const [request, options] = args as Parameters<NangoSystemSurface["handleNangoConnectSessionRequest"]>;
       const body = await jsonBody(request);
       const connectorKey = text(body.connectorKey);
@@ -447,7 +450,7 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
     }),
   handleNangoConnectionSaveRequest: ({ gateway, args, decide, proceed }) =>
     refusedAsConflict(async () => {
-      copyFields<{ userId?: string }>(args, 1, { userId: true });
+      copyFields<Argument<"handleNangoConnectionSaveRequest", 1>>(args, 1, { userId: true });
       const [request, options] = args as Parameters<NangoSystemSurface["handleNangoConnectionSaveRequest"]>;
       const body = await jsonBody(request);
       const connectorKey = text(body.connectorKey);
