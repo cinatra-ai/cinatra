@@ -79,8 +79,9 @@ Both stand only under `recorded`, and a further place of the same name in a file
   own types (`name` of an `Error`), nor one whose type is `any` or comes from an outside package.
   A declaration with type parameters (`interface Page<X> { title: string; dueDate: string; body: X }`) is read by its
   members, and a type that takes one in (`Page<Task>`) by the members it then has.
-  Only what is written down as a type is read: one that takes in a part from an outside package, the type of a
-  value (`typeof x`) or a member of a type parameter is not, see "Next stage". The failure names a type as `type <name>`. It cannot be put on the list, so nothing is compared with the base branch.
+  Only what is written down as a type is read. Not read is one that takes in a part from an outside package, also when that
+  part is only given to such a declaration (`Page<React.ReactNode>`), the type of a value (`typeof x`), a member taken out
+  of a type parameter (`X["row"]`) or a part taken with `infer`, see "Next stage". The failure names a type as `type <name>`. It cannot be put on the list, so nothing is compared with the base branch.
 
 A table or a type with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
 If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
