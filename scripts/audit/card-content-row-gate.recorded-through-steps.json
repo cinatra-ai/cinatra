@@ -1,0 +1,8 @@
+{
+  "note": "cinatra#7511: the rows that show the approved item's text through one of the steps named in scripts/audit/card-content-row-gate.steps.json (`titles`, `html`), at the pins when the check began to read these steps. Same form and same rule as scripts/audit/card-content-row-gate.recorded.json: the list may only shrink.",
+  "findings": [
+    { "item": "@cinatra-ai/blog-wordpress-publish-agent: cinatra/oas.json create_draft postHtml", "issue": "cinatra#7511" },
+    { "item": "@cinatra-ai/blog-wordpress-publish-agent: cinatra/oas.json create_draft postTitle", "issue": "cinatra#7511" },
+    { "item": "@cinatra-ai/blog-wordpress-publish-agent: cinatra/oas.json publish postTitle", "issue": "cinatra#7511" }
+  ]
+}
