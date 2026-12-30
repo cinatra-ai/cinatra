@@ -372,6 +372,7 @@ describe("the file that an import below the server entry names", () => {
     const beside = { "src/Config.tsx": code };
     expect(named(inList(loading(FORMS.require("./config"), { "src/config.json": "{}", ...beside })))).toEqual([]);
     expect(named(inList(loading(FORMS.require("./config"), { "src/Config.json": "{}" })))).toEqual([["src/Config.json", "src/config.json"]]);
+    expect(named(inList(loading(FORMS.require("./lib/"), { "src/lib/index.json": "{}", "src/lib/Index.ts": code })))).toEqual([]);
     expect(named(inList(loading(FORMS.import("./config"), { "src/Config.json": "{}" })))).toEqual([]);
   });
 

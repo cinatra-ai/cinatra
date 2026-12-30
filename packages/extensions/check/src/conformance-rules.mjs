@@ -3200,9 +3200,11 @@ export function runtimeLoads(rel, text) {
       declarationOf ??= declarationReader(ts, sf);
       return !namesSomethingElse(ts, declarationOf, name);
     } catch (err) {
-      // The parser's scope reading goes down by calls: a very long chain is deeper than the call stack. The name counts as Node's there.
-      if (err instanceof RangeError) return true;
-      throw err;
+      // The parser's scope reading goes down by calls: a very long chain is deeper than the call stack. The file is read to the half
+      // then and cannot be read again, so every such name in it counts as Node's.
+      if (!(err instanceof RangeError)) throw err;
+      declarationOf = () => undefined;
+      return true;
     }
   };
   const isRequire = (callee) =>
@@ -3286,10 +3288,10 @@ export function packageFileOf(pkg, files, from, spec, form) {
   if (relative) path = normalizePackagePath(`${from}/../${name}`);
   else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`))) path = ownNameTarget(pkg, spec, form);
   if (path === null) return null;
-  // A path that ends in "/", "." or ".." names a folder, so its index file is loaded and no file beside the folder.
-  if (/(^|\/)\.{0,2}$/.test(name)) return RUNTIME_EXTENSIONS.map((ext) => `${path === "" ? "" : `${path}/`}index${ext}`).find((p) => files.has(p)) ?? null;
   // Node also tries `.json`, for `require`; the file is no code, so nothing is followed from it.
   const extensions = form === "require" ? [...RUNTIME_EXTENSIONS, ".json"] : RUNTIME_EXTENSIONS;
+  // A path that ends in "/", "." or ".." names a folder, so its index file is loaded and no file beside the folder.
+  if (/(^|\/)\.{0,2}$/.test(name)) return extensions.map((ext) => `${path === "" ? "" : `${path}/`}index${ext}`).find((p) => files.has(p)) ?? null;
   // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
   const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
   return [path, ...sources, ...extensions.map((ext) => path + ext), ...extensions.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
