@@ -11,7 +11,7 @@
 #   * this file holds everything STATIC — transport, database wiring shape,
 #     entity/edge vocabulary. It is committed, readable, and diffable.
 #   * ENVIRONMENT VARIABLES hold everything that depends on what the OPERATOR
-#     configured in the app: which extraction provider and its key. They
+#     configured in the app: which extraction provider, its model and its key. They
 #     override the placeholders here.
 #
 # NOTHING SECRET IS WRITTEN HERE — OR ANYWHERE ELSE UNDER docker/. There is no
@@ -27,9 +27,9 @@
 # load-bearing: the server does NOT degrade when the LLM key is missing, it dies
 # at startup. `CrossEncoderFactory` builds an `OpenAIRerankerClient` from the LLM
 # provider block whether or not a key exists, and `AsyncOpenAI(api_key=None)`
-# raises `Missing credentials`. `docker-compose.yml` hands over the same keyless
-# values, written out, and a start
-# with this file and no provider variable boots on the ones here.
+# raises `Missing credentials`. `docker-compose.yml` hands over keyless
+# values of its own, and a start with this file and no provider variable boots on
+# the ones here.
 #
 # The server reads this file because compose starts it with `--config`. That
 # argument is the only way to name it: the server overwrites a CONFIG_PATH

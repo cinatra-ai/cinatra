@@ -274,8 +274,9 @@ load_generated_env() {
 #                halves can come from different places.
 # tier=anthropic: the MULTI-PROVIDER arm (cinatra#2591 deliverable 2). The server
 #                runs with llm.provider=anthropic and the local embedder floor —
-#                the shape `scripts/gen-graphiti-env.mjs` hands over for an
-#                install whose committed provider is Anthropic. It proves the
+#                the provider and embedder `scripts/gen-graphiti-env.mjs` hands
+#                over for an install whose committed provider is Anthropic; it
+#                sets no model, which the generator does. It proves the
 #                claim the floor exists for: an Anthropic install BOOTS and RANKS
 #                with exactly ONE vendor, because Anthropic publishes no
 #                embeddings API and the vectors come from the local service.
