@@ -27,9 +27,11 @@ function reasonOf(sentence, error) {
  */
 function workerInput(bytes, files) {
   const transferList = [];
-  const copyOf = (view, most) => {
+  const copyOf = (view, most = Infinity) => {
     if (!isUint8Array(view)) return null;
-    const copy = new Uint8Array(view.subarray(0, most));
+    // Read through the prototype, then copied: no property of the view's own decides.
+    const at = (name) => Reflect.get(Uint8Array.prototype, name, view);
+    const copy = new Uint8Array(new Uint8Array(at("buffer"), at("byteOffset"), Math.min(at("length"), most)));
     transferList.push(copy.buffer);
     return copy;
   };

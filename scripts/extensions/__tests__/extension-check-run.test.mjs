@@ -60,7 +60,10 @@ describe("a run that was able to check", () => {
   });
 
   it("judges the input as it was at the call", async () => {
-    const list = [...connector(), { path: "vendor/made-up.bin", bytes: Buffer.from("made-up!") }];
+    // On shared memory, which the worker would otherwise read as it is by then.
+    const bytes = new Uint8Array(new SharedArrayBuffer(8));
+    bytes.set(Buffer.from("made-up!"));
+    const list = [...connector(), { path: "vendor/made-up.bin", bytes }];
     const before = await runExtensionCheck({ files: list });
     const running = runExtensionCheck({ files: list });
     list[1].bytes.set([0x7f, 0x45, 0x4c, 0x46]);
@@ -367,7 +370,8 @@ describe("what a worker does, in one answer", () => {
     await ended.mock.results[0].value;
   });
 
-  it("the real run is stopped in the same way", async () => {
+  // By the judged time: this passes also without the timer.
+  it("a real run past its limit is stopped, by the clock alone if the timer does not fire first", async () => {
     expect((await superviseRun({ files: connector() }, { timeoutMs: 1, heapMb: 512 })).state).toBe(STOPPED);
   });
 
@@ -407,17 +411,18 @@ describe("what a worker does, in one answer", () => {
     const posted = "const { parentPort, workerData } = require('node:worker_threads'); const flag = workerData.files; const say = () => { Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); };";
     const source = (act) => `data:text/javascript,import { createRequire } from 'node:module'; const require = createRequire('file:///'); ${posted} ${act}`;
     const late = async (act, extra) => {
+      // A clock that stands still until this thread moves it, however slow the runner.
+      const spend = injectedClock();
       const flag = new Int32Array(new SharedArrayBuffer(8));
       const set = vi.spyOn(globalThis, "setTimeout").mockImplementationOnce(() => undefined);
       const answer = superviseRun({ files: flag }, { timeoutMs: LIMIT, heapMb: 64, worker: new URL(source(act)) });
-      const armed = performance.now();
-      // What is left of the limit after the construction.
-      expect(set.mock.calls[0][1]).toBeLessThanOrEqual(LIMIT);
+      expect(set.mock.calls[0][1]).toBe(LIMIT);
       Atomics.wait(flag, 1, 0, 0);
       expect(Atomics.wait(flag, 0, 0, 20_000)).not.toBe("timed-out");
       expect(Atomics.load(flag, 0)).toBe(1);
-      // Past the limit, and long enough for the thread to end where it does.
-      while (performance.now() < armed + LIMIT + 200) Atomics.wait(flag, 1, 0, 20);
+      // Long enough for the thread to end where it does; then past the limit.
+      Atomics.wait(flag, 1, 0, 200);
+      spend(LIMIT + 200);
       extra?.();
       return answer;
     };
@@ -520,13 +525,13 @@ describe("what a worker does, in one answer", () => {
     vi.spyOn(Worker.prototype, "on").mockImplementation(function (event, listener) {
       if (event === "messageerror") {
         setImmediate(() => {
-          spend(999);
+          spend(59_999);
           this.emit("messageerror", slow);
         });
       }
       return on.call(this, event, listener);
     });
-    expect(await inTime({ files: [] }, "setInterval(() => {}, 1000);")).toEqual(couldNotRun("The answer of the check could not be read. made-up"));
+    expect(await run("setInterval(() => {}, 1000);", { timeoutMs: 60_000 })).toEqual(couldNotRun("The answer of the check could not be read. made-up"));
   });
 
   // What the worker really gets: the length of each content and of the memory under it.
@@ -542,6 +547,46 @@ describe("what a worker does, in one answer", () => {
     ["slices as the contents of a file list", () => ({ files: [{ path: "a", bytes: slice() }, { path: "b", bytes: slice(SharedArrayBuffer) }] }), [[10, 10, "ArrayBuffer"], [10, 10, "ArrayBuffer"]]],
   ])("the worker gets %s", async (_label, input, expected) => {
     expect(await received(input())).toEqual(expected);
+  });
+
+  it.each([
+    ["a subarray of its own, which gives the memory under it", (view) => ({ subarray: { value: () => view.buffer } })],
+    ["a constructor of its own, which makes other views", () => ({ constructor: { value: { [Symbol.species]: function () {
+      return new Uint8Array(1);
+    } } } })],
+    ["a memory, a start and a length of its own", () => ({ buffer: { value: new ArrayBuffer(3) }, byteOffset: { value: 0 }, length: { value: 3 } })],
+  ])("a view with %s is copied by what it is, and stays with the caller", async (_label, own) => {
+    const view = slice();
+    const memory = Reflect.get(Uint8Array.prototype, "buffer", view);
+    Object.defineProperties(view, own(view));
+    expect(await received({ bytes: view })).toEqual([[10, 10, "ArrayBuffer"]]);
+    expect(memory.detached).toBe(false);
+  });
+
+  it("the copies are moved to the worker, not cloned once more", async () => {
+    const push = Array.prototype.push;
+    const listed = [];
+    let answer;
+    Array.prototype.push = function (...values) {
+      if (values[0] instanceof ArrayBuffer) listed[listed.length] = values[0];
+      return push.apply(this, values);
+    };
+    try {
+      answer = received({ files: [{ path: "a", bytes: slice() }, { path: "b", bytes: slice() }] });
+    } finally {
+      Array.prototype.push = push;
+    }
+    expect(listed.map((memory) => memory.detached)).toEqual([true, true]);
+    await answer;
+  });
+
+  it("the answer does not wait for the worker to end", async () => {
+    const terminate = Worker.prototype.terminate;
+    vi.spyOn(Worker.prototype, "terminate").mockImplementation(function () {
+      terminate.call(this);
+      return new Promise(() => {});
+    });
+    expect(await run(answers)).toEqual(checked);
   });
 
   it("an archive over the limit is the reader's one finding", async () => {
