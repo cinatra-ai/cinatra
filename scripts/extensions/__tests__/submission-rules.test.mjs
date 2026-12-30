@@ -363,15 +363,30 @@ it.each([
 
 it("never gives the detector a large file as one text with all its lines", async () => {
   vi.resetModules();
-  const given = [];
+  const pieces = [];
   const { lintSource } = await vi.importActual("@secretlint/core");
-  vi.doMock("@secretlint/core", () => ({ lintSource: (asked) => { given.push(asked.source.content.length); return lintSource(asked); } }));
+  vi.doMock("@secretlint/core", () => ({ lintSource: (asked) => {
+    // The path of each file is searched as well, as a text of its own.
+    if (asked.source.content !== "a.txt") pieces.push(asked.source.content);
+    return lintSource(asked);
+  } }));
   try {
-    const count = 5 * 64 * 1024;
-    const { findings } = await checkSubmissionFiles([file("a.txt", `${"\n".repeat(count)}${token()}`)]);
-    expect(findings).toEqual([secret("a.txt", count + 1)]);
-    expect(Math.max(...given)).toBeLessThanOrEqual((64 + 4) * 1024 + 2);
-    expect(given.length).toBeLessThan(10);
+    // Each line is another one, so a piece stands at one place only.
+    const lines = Array.from({ length: 50_000 }, (_, at) => `${at}`);
+    const text = [...lines, token()].join("\n");
+    const { findings } = await checkSubmissionFiles([file("a.txt", text)]);
+    expect(findings).toEqual([secret("a.txt", lines.length + 1)]);
+    // Together the pieces are the whole file: no gap before any of them or behind the last one.
+    expect(pieces.length).toBeGreaterThan(3);
+    let end = 0;
+    for (const piece of pieces) {
+      const start = text.indexOf(piece);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(start).toBeLessThanOrEqual(end);
+      end = Math.max(end, start + piece.length);
+    }
+    expect(end).toBe(text.length);
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual((64 + 4) * 1024 + 12);
   } finally {
     vi.doUnmock("@secretlint/core");
     vi.resetModules();
