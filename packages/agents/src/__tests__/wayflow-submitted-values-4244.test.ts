@@ -64,8 +64,13 @@ describe("readGateAnswer: what is recorded (cinatra#4244, cinatra#8711)", () => 
 
   it("records a declared approved as it was named, beside the words", () => {
     const gate = question(["approved", "boolean"], "userResponse", ["count", "number"]);
-    expect(recorded(gate, { ...STAMP, userResponse: "Not yet" }, { approved: false, userResponse: "Not yet" })).toEqual({ approved: false, userResponse: "Not yet" });
-    expect(recorded(gate, { ...STAMP, userResponse: '{"count":2}' }, { count: 2, approved: false })).toEqual({ approved: false, count: 2 });
+    const no = { approved: false, userResponse: "Not yet" };
+    expect(recorded(gate, { ...STAMP, ...no }, no)).toEqual(no);
+    expect(recorded(gate, { ...STAMP, userResponse: '{"count":2,"approved":false}' }, { count: 2, approved: false })).toEqual({ approved: false, count: 2 });
+    // Neither the text nor the values hold that value: the stamp of the approval says something else.
+    for (const [text, named] of [["Not yet", no], ['{"count":2}', { count: 2, approved: false }]] as const) {
+      expect(recorded(gate, { ...STAMP, userResponse: text }, named), text).toEqual({ userResponse: text });
+    }
   });
 
   it("records a named answer to a field called __proto__ as an own key", () => {
@@ -94,10 +99,13 @@ describe("readGateAnswer: what is recorded (cinatra#4244, cinatra#8711)", () => 
   it("records the text as it is when the named fields are not what was answered", () => {
     const gate = question("brandVoice", "note");
     const text = '{"brandVoice":"warm"}';
-    // Another value, a field the question does not declare, and a part the text says and the names leave out.
-    for (const named of [{ brandVoice: "other" }, { brandVoice: "warm", extra: "x" }, { note: "n" }]) {
+    // Another value, and a part the text says and the names leave out.
+    for (const named of [{ brandVoice: "other" }, { note: "n" }]) {
       expect(recorded(gate, { ...STAMP, userResponse: text }, named), JSON.stringify(named)).toEqual({ userResponse: text });
     }
+    // A field the question does not declare, held by the text and by the values.
+    const more = { brandVoice: "warm", extra: "x" };
+    expect(recorded(gate, { ...STAMP, ...more, userResponse: JSON.stringify(more) }, more)).toEqual({ userResponse: JSON.stringify(more) });
     // A value left in the card is not recorded beside words typed after it.
     expect(recorded(gate, { ...STAMP, note: "old", userResponse: "stop" }, { note: "old" })).toEqual({ userResponse: "stop" });
     // A declared field that was given beside the component's own words is recorded with them.
@@ -108,6 +116,14 @@ describe("readGateAnswer: what is recorded (cinatra#4244, cinatra#8711)", () => 
     expect(readGateAnswer({ gate: question("address"), values: undefined, answeredFields: { address: "42" } })).toEqual({ values: { userResponse: "42" }, submittedValues: { address: "42" } });
     const two = { userResponse: "u", note: "n" };
     expect(readGateAnswer({ gate: question("userResponse", "note"), values: {}, answeredFields: two })).toEqual({ values: { userResponse: JSON.stringify(two) }, submittedValues: two });
+  });
+
+  it("records the text alone when no question can be read", () => {
+    for (const named of [{ invented: "yes" }, { slotId: "s" }]) {
+      const userResponse = JSON.stringify(named);
+      expect(recorded(null, { ...STAMP, ...named, userResponse }, named)).toEqual({ userResponse });
+      expect(readGateAnswer({ gate: null, values: undefined, answeredFields: named })).toEqual({ values: { userResponse }, submittedValues: { userResponse } });
+    }
   });
 
   it("records a text that names no fields as the text it is", () => {

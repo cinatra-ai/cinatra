@@ -1339,7 +1339,7 @@ export function buildSchemaFieldGatePayload(args: {
   };
   const asked = askedFields(args.schema);
   if (typeof answer.userResponse === "string" && !asked.includes("userResponse")) return payload;
-  const answered = Object.create(null) as Record<string, unknown>;
+  const answered: Record<string, unknown> = {}; // A plain object: a server action takes no other.
   for (const name of asked) {
     const value = ownValue(answer, name);
     if (value === undefined || value === null) continue;
@@ -1383,7 +1383,7 @@ function withoutApprovalStamp(values: Record<string, unknown>, own: Record<strin
 function declaredAnswers(schema: unknown, values: Record<string, unknown>, own: Record<string, unknown> = {}): Record<string, unknown> | null {
   if (readSchemaFieldGate(schema).kind === "not-object" || !isPlainSchemaObject((schema as Record<string, unknown>).properties)) return null;
   const properties = (schema as { properties: Record<string, unknown> }).properties;
-  const named = Object.create(null) as Record<string, unknown>;
+  const named: Record<string, unknown> = {}; // A plain object, as above.
   for (const [name, value] of Object.entries(withoutApprovalStamp(values, own))) {
     if (Object.hasOwn(properties, name) && !isBlankRendererValue(value) && !isFactProperty(properties, name)) setOwn(named, name, value);
   }
@@ -1655,7 +1655,10 @@ export function carryGateAnswer(args: {
   if (isSetupGateTaskId(reviewTaskId)) return args.payload;
   const named = isPlainSchemaObject(args.payload) && (args.payload as GatePayload)[ANSWERED_FIELDS] === undefined
     ? declaredAnswers(schema, args.payload, args.own) : null;
-  const payload = named === null ? args.payload : { ...(args.payload as Record<string, unknown>), [ANSWERED_FIELDS]: named };
+  // A declared `approved` is sent as the person gave it, and not as the stamp of the approval.
+  const payload = named === null ? args.payload : {
+    ...(args.payload as Record<string, unknown>), ...(Object.hasOwn(named, "approved") ? { approved: named.approved } : {}), [ANSWERED_FIELDS]: named,
+  };
   const given = isPlainSchemaObject(payload) ? payload : {};
   const asked = askedFields(schema);
   const oneOfSeveral = named !== null && asked.length > 1 && asked.includes("userResponse") && !namesItsComponent(schema);
@@ -1800,22 +1803,23 @@ export function readGateAnswer(args: {
  *  - The text says them: it is the value of one of them, or a JSON object that
  *    holds nothing but them. A value that was left in the card is so not
  *    recorded beside words that were typed after it.
- *  - Each one is in that text, or in the values under its name. A declared
- *    `approved` is taken as named: the values hold the stamp of the approval.
+ *  - Each one is in that text, or in the values under its name.
+ *  - Without a question no name can be checked, so nothing named is recorded.
  */
 function holdsNamedFields(gate: { schema: unknown } | null, values: Record<string, unknown>, named: Record<string, unknown>, text: string): boolean {
-  const schema = gate?.schema;
+  if (gate === null) return false;
+  const { schema } = gate;
   const declared = isPlainSchemaObject(schema) && isPlainSchemaObject(schema.properties) ? schema.properties : {};
   const names = Object.keys(named);
   const isKnown = (n: string) => (Object.hasOwn(declared, n) ? !isFactProperty(declared, n) : OWN_ANSWER_NAMES.has(n));
-  if (gate !== null && !names.every(isKnown)) return false;
+  if (!names.every(isKnown)) return false;
   if (Object.hasOwn(named, "choiceRetryRecord") && named.choiceRetryRecord !== ownValue(values, "choiceRetry")) return false;
   return [text, wordsOf(text)].some((words) => {
     const said = readJsonObject(words);
     const saidNames = Object.keys(said);
     const isOne = names.some((n) => named[n] === words);
     if (!isOne && (saidNames.length === 0 || !saidNames.every((n) => isSameValue(said[n], ownValue(named, n))))) return false;
-    return names.every((n) => n === "approved" || named[n] === words || [said, values].some((from) => isSameValue(named[n], ownValue(from, n))));
+    return names.every((n) => named[n] === words || [said, values].some((from) => isSameValue(named[n], ownValue(from, n))));
   });
 }
 

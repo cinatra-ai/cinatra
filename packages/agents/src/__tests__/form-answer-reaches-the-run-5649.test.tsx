@@ -115,9 +115,23 @@ vi.mock("../execution", () => ({
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: vi.fn(async () => "member"),
 }));
+/** What the browser sends of the arguments of a server action, by React's own encoder, and what they are on the server.
+ *  The encoder refuses what is no plain object. It writes `undefined` as "$undefined" and a "$" of a text as "$$". */
+async function overTheWire<T>(args: T): Promise<T> {
+  // @ts-expect-error Next.js ships it without types.
+  const { encodeReply } = await import("next/dist/compiled/react-server-dom-turbopack/client.browser");
+  const undo = (value: unknown): unknown => {
+    if (value === "$undefined") return undefined;
+    if (typeof value === "string") return value.startsWith("$$") ? value.slice(1) : value;
+    if (Array.isArray(value)) return value.map(undo);
+    return value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, undo(entry)])) : value;
+  };
+  return undo(JSON.parse(await encodeReply(args))) as T;
+}
 // The session read of the action is stood in for; the approve core is the real one.
 vi.mock("../actions", () => ({
-  approveReviewTask: async (...args: [string, unknown?, string?, (Record<string, unknown> | null)?, Record<string, unknown>?]) => {
+  approveReviewTask: async (...given: [string, unknown?, string?, (Record<string, unknown> | null)?, Record<string, unknown>?]) => {
+    const args = await overTheWire(given);
     const { approveReviewTaskInternal } = await import("../review-task-actions");
     await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3], undefined, undefined, { answeredFields: args[4] });
   },
