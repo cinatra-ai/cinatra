@@ -41,7 +41,7 @@ beforeEach(() => {
   registered.conflict = false;
   setConnectionOwnershipReaders({
     listConnectorRecords: async () => [{ packageName: "@example-org/made-up-chat", kind: "connector", status: "active", connectorConnectionDeclaration: { connectionKeys: ["chat"] } }],
-    readConnectionIdentity: async () => null, mayManageConnector: async () => true,
+    readConnectionIdentity: async () => null,
   });
   __resetCapabilityRegistry();
   registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {

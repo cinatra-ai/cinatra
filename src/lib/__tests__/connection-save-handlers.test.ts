@@ -67,7 +67,7 @@ beforeEach(() => {
       return declared.map(({ packageName, keys, status = "active" }) =>
         ({ packageName, kind: "connector", status, connectorConnectionDeclaration: { connectionKeys: keys } }));
     },
-    readConnectionIdentity: async () => null, mayManageConnector: async () => true,
+    readConnectionIdentity: async () => null,
   });
   for (const name of packages) register(name);
 });

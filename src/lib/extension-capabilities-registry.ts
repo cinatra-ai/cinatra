@@ -140,8 +140,8 @@ export type ConnectionOwnershipReaders = {
   >;
   /** The live identity row of a connection, or null. */
   readConnectionIdentity(connectorKey: string, connectionId: string): Promise<{ connectorPackageId: string } | null>;
-  /** Whether the person of this request manages the connector. No person, no request: false. */
-  mayManageConnector(packageName: string): Promise<boolean>;
+  /** Whether the person of this request manages the connector. No person, no request: false. So it is where nothing can tell. */
+  mayManageConnector?(packageName: string): Promise<boolean>;
 };
 const OWNERSHIP_READERS = Symbol.for("cinatra.connection-ownership-readers");
 type ReadersHolder = { [OWNERSHIP_READERS]?: ConnectionOwnershipReaders };
@@ -256,7 +256,7 @@ export async function requireConnectionKeyOwner(
     const definition = gateway?.connectorDefinitions?.[key] as { oneForInstallation?: unknown } | undefined;
     // The gateway states it, or shows it: a read that names no person gets a person's connection only where everybody uses it.
     const oneForAll = definition?.oneForInstallation === true || gateway?.getPrimarySavedNangoConnection?.(key)?.scope === "user";
-    if (oneForAll && !change.fromProvider && !(await mayManageConnector(owner))) {
+    if (oneForAll && !change.fromProvider && !(await mayManageConnector?.(owner))) {
       throw new ConnectionManagerError(
         `The "${key}" connection serves the whole installation, so only an admin can change it.`,
       );

@@ -263,35 +263,34 @@ describe.each(ROADS)("$name", ({ connectors, run }) => {
 
 const CALLBACK = "provider callback (webhook)";
 const KINDS = [{ how: "states", gatewayThat: { states: true } }, { how: "shows", gatewayThat: { shows: true } }] as const;
-describe.each(ROADS.flatMap((road) => KINDS.map((kind) => ({ ...road, ...kind }))))("$name, for the one connection of the installation, which the gateway $how", ({ name, connectors, run, gatewayThat }) => {
-  const [first, second] = connectors;
-  beforeEach(() => {
+describe.each(ROADS.filter(({ name }) => name !== CALLBACK).flatMap((road) => KINDS.map((kind) => ({ ...road, ...kind }))))("$name, for the one connection of the installation, which the gateway $how", ({ connectors: [first, second], run, gatewayThat }) => {
+  it("only a manager changes it, whoever saved it and whatever scope the road names", async () => {
     __resetCapabilityRegistry();
     registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble(gatewayThat) });
     arrange("one owner", first, second);
-  });
-  const reached = () => world.gatewayCalls.length + world.softDeleted.length > 0;
-
-  // red-first-pin: a manager changes it
-  it("a manager changes it", async () => {
-    expect(await outcome(() => run(first))).toBe("passed");
-    expect(reached()).toBe(true);
-  });
-
-  it.runIf(name !== CALLBACK)("nobody else changes it, whoever saved it and whatever scope the road names", async () => {
     for (const role of ["org_member", null] as const) {
       world.role = role;
       expect([role, await outcome(() => run(first))]).toEqual([role, "refused"]);
       expect([world.gatewayCalls, world.softDeleted, world.settingsWritten]).toEqual([[], [], 0]);
     }
+    world.role = "org_admin";
+    expect(await outcome(() => run(first))).toBe("passed");
+    expect(world.gatewayCalls.length + world.softDeleted.length).toBeGreaterThan(0);
   });
+});
 
-  // red-first-pin: the callback of the provider needs no person
-  it.runIf(name === CALLBACK)("the callback of the provider needs no person", async () => {
+// red-first-pin: the callback of the provider needs no person
+it("the callback of the provider needs no person", async () => {
+  const { connectors: [first, second], run } = ROADS.find(({ name }) => name === CALLBACK)!;
+  for (const { gatewayThat } of KINDS) {
+    __resetCapabilityRegistry();
+    registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble(gatewayThat) });
+    arrange("one owner", first, second);
     world.role = null;
+    world.gatewayCalls = [];
     expect(await outcome(() => run(first))).toBe("passed");
     expect(world.gatewayCalls).toEqual(["handleNangoWebhookRequest"]);
-  });
+  }
 });
 
 it("a page is answered with 403 and a sentence when a manager must change the connection", async () => {
