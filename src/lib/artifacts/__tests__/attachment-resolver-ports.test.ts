@@ -47,12 +47,17 @@ const fileOf = (artifactId: string, revision = `${artifactId}-r1`) => ({
   originKind: "upload" as const,
   filename: `${artifactId}.pdf`,
 });
-const person = (principalId: string): AttachmentReader => ({ actor: { principalId } as never });
+const person = (principalId: string): AttachmentReader => ({ currentActor: async () => ({ principalId }) as never });
 const LIMIT = { maxBytes: 100, nativeKind: "file" };
 
 /** What the ports give for a file: from the cache, else by an upload, else nothing. */
-async function open(reader: AttachmentReader, ref: ReturnType<typeof fileOf>) {
+const open = (reader: AttachmentReader, ref: ReturnType<typeof fileOf>) => opener(reader)(ref);
+/** One opener of files, as a turn holds it from its first file to its last. */
+function opener(reader: AttachmentReader) {
   const ports = buildAttachmentResolverPorts({ orgId: "org-1", reader });
+  return (ref: ReturnType<typeof fileOf>) => openWith(ports, ref);
+}
+async function openWith(ports: ReturnType<typeof buildAttachmentResolverPorts>, ref: ReturnType<typeof fileOf>) {
   const hit = await ports.cacheGet(ref, "openai");
   if (hit) return hit.providerFileId;
   try {
@@ -93,16 +98,33 @@ describe("a file is opened for the person of the turn", () => {
     expect(world.uploads).toEqual([]);
   });
 
-  it("asks again at every opening", async () => {
+  it("asks again at every opening of one turn, for the right on the file", async () => {
     world.cached["note-r1"] = "stored-note";
-    expect(await open(person("ben"), fileOf("note"))).toBe("stored-note");
+    const turn = opener(person("ben"));
+    expect(await turn(fileOf("note"))).toBe("stored-note");
     world.readers.note = ["ada"];
-    expect(await open(person("ben"), fileOf("note"))).toBe(NOT_THERE);
+    expect(await turn(fileOf("note"))).toBe(NOT_THERE);
+    delete world.cached["note-r1"];
+    world.readers.note = ["ben"];
+    expect(await turn(fileOf("note"))).toBe("new-note.pdf");
+    world.readers.note = ["ada"];
+    expect(await turn(fileOf("note"))).toBe(NOT_THERE);
+    expect(world.uploads).toEqual(["note.pdf"]);
+  });
+
+  it("asks for the person anew at every opening of one turn", async () => {
+    let now: { principalId: string } | undefined = { principalId: "ada" };
+    const turn = opener({ currentActor: async () => now as never });
+    expect(await turn(fileOf("plan"))).toBe("new-plan.pdf");
+    now = { principalId: "ben" };
+    expect(await turn(fileOf("plan"))).toBe(NOT_THERE);
+    now = undefined;
+    expect(await turn(fileOf("note"))).toBe(NOT_THERE);
   });
 
   it("opens nothing when the person is missing", async () => {
     world.cached["plan-r1"] = "stored-plan";
-    expect(await open({ actor: undefined as never }, fileOf("plan"))).toBe(NOT_THERE);
+    expect(await open({ currentActor: async () => undefined }, fileOf("plan"))).toBe(NOT_THERE);
     expect(world.uploads).toEqual([]);
   });
 

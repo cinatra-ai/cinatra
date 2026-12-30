@@ -450,6 +450,47 @@ export async function resolveActorGrantsForUserInOrg(
 }
 
 /**
+ * The same person with the rights of this moment, for work that opens one thing
+ * after another. Every axis is read from the database, none from the
+ * per-request cache. The person never gets more than `actor` carries, so an
+ * actor that is held narrow (a chat window on a website) stays narrow.
+ * `undefined` when `actor` is no person of an organization, or the person has
+ * left it.
+ */
+export async function actorAsOfNow(actor: ActorContext): Promise<ActorContext | undefined> {
+  const { platformRole, orgRole, teamRoles, projectGrants, projectIds, ...person } = actor;
+  if (actor.principalType !== "HumanUser" || !actor.organizationId) return undefined;
+  const now = await resolveActorGrantsForUserInOrg(actor.principalId, actor.organizationId, betterAuthDb);
+  let platformAdmin = false;
+  if (platformRole === "platform_admin") {
+    const [user] = await betterAuthDb
+      .select({ role: betterAuthUsers.role })
+      .from(betterAuthUsers)
+      .where(eq(betterAuthUsers.id, actor.principalId))
+      .limit(1);
+    platformAdmin = user !== undefined && isPlatformAdmin({ user: { role: user.role } });
+  }
+  if (!now.orgRole && !platformAdmin) return undefined;
+  const teamIds = now.teamIds.filter((id) => actor.teamIds?.includes(id));
+  const grants = now.projectGrants.filter((g) => projectIds?.includes(g.projectId));
+  return {
+    ...person,
+    teamIds,
+    ...(platformRole ? { platformRole: platformAdmin ? "platform_admin" : "member" } : {}),
+    // A role that has changed counts as a plain membership.
+    ...(orgRole && now.orgRole ? { orgRole: orgRole === now.orgRole ? orgRole : "member" } : {}),
+    ...(teamRoles
+      ? {
+          teamRoles: Object.fromEntries(
+            teamIds.map((id) => [id, teamRoles[id] === now.teamRoles?.[id] ? (teamRoles[id] ?? "member") : "member"]),
+          ),
+        }
+      : {}),
+    ...(projectGrants ? { projectGrants: grants, projectIds: grants.map((g) => g.projectId) } : {}),
+  };
+}
+
+/**
  * Resolve an ActorContext for the caller. Returns `undefined` when the
  * request has no auth session.
  */

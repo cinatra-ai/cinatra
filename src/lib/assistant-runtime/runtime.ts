@@ -1469,7 +1469,7 @@ export async function runAssistantTurn(
   // so we no longer need to flatten the last user's attachments into the
   // request-level field. sessionOrgId is auth-derived
   // (session.activeOrganizationId), never caller-controlled. Each file is opened
-  // with the rights of the person of this turn. Without an active
+  // with the rights that the person of this turn has at that moment. Without an active
   // org or any attachments, ports stay undefined and the stream call
   // remains byte-identical for text-only chat.
   const anyUserAttachments = messages.some(
@@ -1478,7 +1478,10 @@ export async function runAssistantTurn(
   );
   const chatAttachmentResolverPorts =
     anyUserAttachments && sessionOrgId
-      ? buildAttachmentResolverPorts({ orgId: sessionOrgId, reader: { actor: actorContext } })
+      ? buildAttachmentResolverPorts({
+          orgId: sessionOrgId,
+          reader: { currentActor: async () => (await import("@/lib/auth-session")).actorAsOfNow(actorContext) },
+        })
       : undefined;
 
   // exec-plane S1b (cinatra#2138 deliverable 2): the chat surface is a TRUSTED

@@ -215,8 +215,9 @@ const websitePrincipal = (userId: string): WidgetPrincipal => ({
   platformRole: "member",
 });
 
-/** Send one message with one file, and give back what the provider can use of it. */
-async function send(actor: ActorContext, ref: LlmAttachmentRef) {
+/** Send one message with its files, and give back what the provider can use of them.
+ *  `meanwhile` happens while the turn goes on, after its first file. */
+async function send(actor: ActorContext, refs: LlmAttachmentRef | LlmAttachmentRef[], meanwhile?: () => Promise<unknown>) {
   sent.length = 0;
   tokens.chat.mockClear();
   tokens.website.mockClear();
@@ -225,25 +226,24 @@ async function send(actor: ActorContext, ref: LlmAttachmentRef) {
   streamBehaviour = async (input) => {
     const ports = input.attachmentResolverPorts as AttachmentResolverPorts;
     const [message] = input.messages as { attachments: LlmAttachmentRef[] }[];
-    const [named] = message!.attachments;
-    const hit = await ports.cacheGet(named!, "openai");
-    if (hit) {
-      providerFile = hit.providerFileId;
-      return;
+    for (const [at, named] of message!.attachments.entries()) {
+      if (at === 1) await meanwhile?.();
+      const hit = await ports.cacheGet(named, "openai");
+      const uploaded = hit
+        ? null
+        : await ports
+            .providerUpload(named, "openai", { maxBytes: 1_000_000, nativeKind: "file" })
+            .catch(() => null);
+      providerFile = (hit ?? uploaded)?.providerFileId ?? null;
+      if (uploaded) await ports.cachePut(named, "openai", { ...uploaded, ttlMs: 60_000 });
     }
-    const uploaded = await ports
-      .providerUpload(named!, "openai", { maxBytes: 1_000_000, nativeKind: "file" })
-      .catch(() => null);
-    if (!uploaded) return;
-    providerFile = uploaded.providerFileId;
-    await ports.cachePut(named!, "openai", { ...uploaded, ttlMs: 60_000 });
   };
   const [{ runAssistantTurn }, { buildCinatraAssistantRuntimeConfig }] = await Promise.all([
     import("../runtime"),
     import("../cinatra-assistant-config"),
   ]);
   await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
-    messages: [{ role: "user", content: "Read the file.", attachments: [ref] }],
+    messages: [{ role: "user", content: "Read the file.", attachments: [refs].flat() }],
     actorContext: actor,
     userId: actor.principalId,
     platformRole: "member",
@@ -258,6 +258,17 @@ async function send(actor: ActorContext, ref: LlmAttachmentRef) {
   expect(other).not.toHaveBeenCalled();
   return { providerFile, uploaded: [...sent] };
 }
+const TEAM = `team-${randomUUID()}`;
+const joinTeam = (team: string, userId: string) =>
+  admin.query(`INSERT INTO public."teamMember" (id, "teamId", "userId") VALUES ($1,$2,$3)`, [randomUUID(), team, userId]);
+const leave = (team: string, userId: string) =>
+  admin.query(`DELETE FROM public."teamMember" WHERE "teamId" = $1 AND "userId" = $2`, [team, userId]);
+const joinOrganization = (userId: string) =>
+  admin.query(`INSERT INTO public."member" (id, "organizationId", "userId", "createdAt", role) VALUES ($1,$2,$3,now(),'member')`, [
+    randomUUID(), ORG, userId,
+  ]);
+const leaveOrganization = (userId: string) =>
+  admin.query(`DELETE FROM public."member" WHERE "organizationId" = $1 AND "userId" = $2`, [ORG, userId]);
 const NOTHING = { providerFile: null, uploaded: [] };
 
 describeDb("the files of a message, opened with the rights of the person of the turn", () => {
@@ -285,6 +296,12 @@ describeDb("the files of a message, opened with the rights of the person of the 
     }
     const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
     await replayStoreSchema(admin, buildCreateStoreSchemaQueries(SCHEMA));
+    await admin.query(`INSERT INTO public."organization" (id, slug, name, "createdAt") VALUES ($1,$1,'Files',now())`, [ORG]);
+    for (const id of [PERSON, COLLEAGUE]) {
+      await admin.query(`INSERT INTO public."user" (id, name, email, "emailVerified") VALUES ($1,'A person',$2,true)`, [id, `${id}@example.com`]);
+      await joinOrganization(id);
+    }
+    await admin.query(`INSERT INTO public."team" (id, "organizationId", name) VALUES ($1,$2,'Files')`, [TEAM, ORG]);
     const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
     objectTypeRegistry.register(
       {
@@ -303,7 +320,14 @@ describeDb("the files of a message, opened with the rights of the person of the 
     delete process.env.CINATRA_ARTIFACT_DATA_ROOT;
     if (dataRoot) await rm(dataRoot, { recursive: true, force: true });
     if (!admin) return;
-    if (schemaMade) await admin.query(`DROP SCHEMA ${S} CASCADE`);
+    if (schemaMade) {
+      await admin.query(`DELETE FROM public."teamMember" WHERE "teamId" = $1`, [TEAM]);
+      await admin.query(`DELETE FROM public."team" WHERE id = $1`, [TEAM]);
+      await admin.query(`DELETE FROM public."member" WHERE "organizationId" = $1`, [ORG]);
+      await admin.query(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
+      await admin.query(`DELETE FROM public."user" WHERE id = ANY($1)`, [[PERSON, COLLEAGUE]]);
+      await admin.query(`DROP SCHEMA ${S} CASCADE`);
+    }
     for (const name of madePublic) await admin.query(`DROP TABLE public."${name}"`);
     await admin.end();
   });
@@ -345,9 +369,34 @@ describeDb("the files of a message, opened with the rights of the person of the 
     expect(await send(inTheChat(COLLEAGUE), { ...first, artifactId: second.artifactId })).toEqual(NOTHING);
   });
 
-  it("gives nothing any more to a person who has lost the right", async () => {
-    const shared = await file("for the team", { level: "team", id: "team-1" });
-    expect((await send(inTheChat(COLLEAGUE, ["team-1"]), shared)).uploaded).toEqual(["for the team"]);
-    expect(await send(inTheChat(COLLEAGUE), shared)).toEqual(NOTHING);
+  it("gives nothing any more to a person who has lost the right, from the next file of the same turn on", async () => {
+    const owner: Owner = { level: "team", id: TEAM };
+    const [first, second, stored] = [await file("one", owner), await file("two", owner), await file("three", owner)];
+    const member = inTheChat(COLLEAGUE, [TEAM]);
+    await joinTeam(TEAM, COLLEAGUE);
+    expect((await send(member, [first, second])).uploaded).toEqual(["one", "two"]);
+    expect((await send(member, stored)).uploaded).toEqual(["three"]);
+    const [third, fourth] = [await file("four", owner), await file("five", owner)];
+    // Taken out of the team while the first file is handed over: neither the stored nor a new file opens.
+    expect(await send(member, [third, stored], () => leave(TEAM, COLLEAGUE))).toEqual({ providerFile: null, uploaded: ["four"] });
+    await joinTeam(TEAM, COLLEAGUE);
+    expect(await send(member, [first, fourth], () => leave(TEAM, COLLEAGUE))).toEqual(NOTHING);
+  });
+
+  it.each([["the chat", inTheChat], ["the chat window on a website", onAWebsite]])(
+    "gives nothing any more to a person who leaves the organization during a turn: %s",
+    async (_where, as) => {
+      const [first, second] = [await file("before"), await file("after")];
+      const turn = send(as(PERSON), [first, second], () => leaveOrganization(PERSON));
+      expect(await turn.finally(() => joinOrganization(PERSON))).toEqual({ providerFile: null, uploaded: ["before"] });
+    },
+  );
+
+  it("keeps the narrow rights of the chat window on a website: a file of the person's team stays closed there", async () => {
+    await joinTeam(TEAM, COLLEAGUE);
+    const shared = await file("for the team", { level: "team", id: TEAM });
+    expect(await send(onAWebsite(COLLEAGUE), shared)).toEqual(NOTHING);
+    expect((await send(inTheChat(COLLEAGUE, [TEAM]), shared)).uploaded).toEqual(["for the team"]);
+    await leave(TEAM, COLLEAGUE);
   });
 });

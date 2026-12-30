@@ -33,17 +33,19 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 // so a hijacked credential cannot pivot to another tenant’s artifacts.
 
 //
-// THE RIGHTS ARE THOSE OF THE PERSON OF THE TURN. A reference is what a caller
-// names, so before a file is taken from the cache and before it is uploaded, the
-// person must be able to read the artifact, by the decision of the artifact
-// page, and the revision must be one of that artifact.
+// THE RIGHTS ARE THOSE OF THE PERSON OF THE TURN, AT EACH FILE. A reference is
+// what a caller names, so before a file is taken from the cache and before it is
+// uploaded, the person is read anew and must be able to read the artifact, by
+// the decision of the artifact page, and the revision must be one of that
+// artifact.
 
 const blobStore = createLocalDiskBlobStore();
 
-/** For whom the files are opened. A caller that works for no person says why;
- *  the revision and the organization are checked for it all the same. */
+/** For whom the files are opened: the person with the rights of this moment,
+ *  asked for before every file. A caller that works for no person says why; the
+ *  revision and the organization are checked for it all the same. */
 export type AttachmentReader =
-  | { actor: ActorContext }
+  | { currentActor: () => Promise<ActorContext | undefined> }
   | { withoutPerson: string };
 
 export function buildAttachmentResolverPorts(input: {
@@ -52,18 +54,16 @@ export function buildAttachmentResolverPorts(input: {
 }): AttachmentResolverPorts {
   const { orgId, reader } = input;
 
-  const mayRead = (ref: LlmAttachmentRef): boolean => {
+  const mayRead = async (ref: LlmAttachmentRef): Promise<boolean> => {
     if ("withoutPerson" in reader) return reader.withoutPerson.trim() !== "";
     // Without a person nothing is read: the row read takes a missing actor for
     // a trusted caller.
-    if (!reader.actor) return false;
-    return (
-      readArtifactRowForActor({ artifactId: ref.artifactId, orgId, actor: reader.actor }) !== null
-    );
+    const actor = await reader.currentActor();
+    return !!actor && readArtifactRowForActor({ artifactId: ref.artifactId, orgId, actor }) !== null;
   };
   /** The named version, or null when it may not be read or is not there. */
-  const versionFor = (ref: LlmAttachmentRef) =>
-    mayRead(ref)
+  const versionFor = async (ref: LlmAttachmentRef) =>
+    (await mayRead(ref))
       ? resolveArtifactVersionForServe({
           orgId,
           artifactId: ref.artifactId,
@@ -73,8 +73,8 @@ export function buildAttachmentResolverPorts(input: {
       : null;
 
   return {
-    cacheGet: (ref: LlmAttachmentRef, provider) => {
-      if (!versionFor(ref)) return null;
+    cacheGet: async (ref: LlmAttachmentRef, provider) => {
+      if (!(await versionFor(ref))) return null;
       const hit = getCachedProviderFile({
         orgId,
         artifactId: ref.artifactId,
@@ -104,7 +104,7 @@ export function buildAttachmentResolverPorts(input: {
       // allowed pin override is route-only (gated by the route's
       // actor-visibility check). A file the person may not read answers like one
       // that is not there.
-      const resolved = versionFor(ref);
+      const resolved = await versionFor(ref);
       if (!resolved) {
         throw new Error(
           `artifact version not resolvable for upload: ${ref.artifactId}/${ref.representationRevisionId} (orgId scope)`,

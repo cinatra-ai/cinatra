@@ -59,7 +59,7 @@ describe("buildBridgeAttachmentResolverPorts", () => {
     orchestrateUploadFileMock.mockReset();
   });
 
-  it("cacheGet: passes orgId + version + digest + provider into the cache lookup", () => {
+  it("cacheGet: passes orgId + version + digest + provider into the cache lookup", async () => {
     resolveArtifactVersionForServeMock.mockReturnValue(version);
     getCachedProviderFileMock.mockReturnValue({
       providerFileId: "file_cached",
@@ -68,7 +68,7 @@ describe("buildBridgeAttachmentResolverPorts", () => {
       expiresAt: null,
     });
     const ports = buildBridgeAttachmentResolverPorts({ orgId: ORG, reader });
-    const hit = ports.cacheGet(ref, "openai");
+    const hit = await ports.cacheGet(ref, "openai");
     expect(hit).toEqual({
       providerFileId: "file_cached",
       mime: "application/pdf",
@@ -83,10 +83,10 @@ describe("buildBridgeAttachmentResolverPorts", () => {
     });
   });
 
-  it("cacheGet: gives nothing for a revision that is not one of the named file", () => {
+  it("cacheGet: gives nothing for a revision that is not one of the named file", async () => {
     resolveArtifactVersionForServeMock.mockReturnValue(null);
     getCachedProviderFileMock.mockReturnValue({ providerFileId: "file_cached", mime: "application/pdf", sizeBytes: 4096, expiresAt: null });
-    expect(buildBridgeAttachmentResolverPorts({ orgId: ORG, reader }).cacheGet(ref, "openai")).toBeNull();
+    expect(await buildBridgeAttachmentResolverPorts({ orgId: ORG, reader }).cacheGet(ref, "openai")).toBeNull();
     expect(resolveArtifactVersionForServeMock).toHaveBeenCalledWith({
       orgId: ORG,
       artifactId: ref.artifactId,
@@ -95,11 +95,11 @@ describe("buildBridgeAttachmentResolverPorts", () => {
     });
   });
 
-  it("cacheGet: a cache miss returns null (NOT undefined) — resolver contract", () => {
+  it("cacheGet: a cache miss returns null (NOT undefined) — resolver contract", async () => {
     resolveArtifactVersionForServeMock.mockReturnValue(version);
     getCachedProviderFileMock.mockReturnValue(null);
     const ports = buildBridgeAttachmentResolverPorts({ orgId: ORG, reader });
-    expect(ports.cacheGet(ref, "anthropic")).toBeNull();
+    expect(await ports.cacheGet(ref, "anthropic")).toBeNull();
   });
 
   it("providerUpload: reads the blob scoped to orgId, uploads via orchestrate, returns id", async () => {
@@ -246,13 +246,13 @@ describe("buildBridgeAttachmentResolverPorts", () => {
     );
   });
 
-  it("two ports built for DIFFERENT orgs do NOT bleed into each other's lookups", () => {
+  it("two ports built for DIFFERENT orgs do NOT bleed into each other's lookups", async () => {
     resolveArtifactVersionForServeMock.mockReturnValue(version);
     getCachedProviderFileMock.mockReturnValue(null);
     const a = buildBridgeAttachmentResolverPorts({ orgId: "org-A", reader });
     const b = buildBridgeAttachmentResolverPorts({ orgId: "org-B", reader });
-    a.cacheGet(ref, "openai");
-    b.cacheGet(ref, "openai");
+    await a.cacheGet(ref, "openai");
+    await b.cacheGet(ref, "openai");
     const calls = getCachedProviderFileMock.mock.calls;
     expect(calls[0]?.[0]?.orgId).toBe("org-A");
     expect(calls[1]?.[0]?.orgId).toBe("org-B");
