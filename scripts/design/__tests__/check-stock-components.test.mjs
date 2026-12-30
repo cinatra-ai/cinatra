@@ -176,8 +176,8 @@ describe("a component with an exception", () => {
     ]);
   });
 
-  // red-first-expect: with single quotes
   it("is found with each quote style of the avatar, in both directories", () => {
+    expect(typeof check.exceptionFindings, "the list of exceptions").toBe("function");
     const { components } = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
     for (const dir of [UI_DIR_REL, COPY_DIR_REL]) {
       const file = readFileSync(join(REPO_ROOT, dir, "avatar.tsx"), "utf8");
