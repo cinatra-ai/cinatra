@@ -228,17 +228,41 @@ describe("buildToolManifestReport", () => {
   });
 
   it("names the skills a tool delivers by catalog id, in order, and nothing else of them", () => {
-    const sandboxWithSkill = {
-      ...(sandboxTool as object),
-      stagedSkills: [{ skillId: "s2", slug: "csv", description: "Read CSV.", resolveFiles: neverCalled }],
-    } as unknown as LlmTool;
+    const stagedSkill = (skillId: string, slug: string) => ({
+      skillId,
+      slug,
+      description: `Read ${slug.toUpperCase()}.`,
+      resolveFiles: neverCalled,
+    });
+    const shellWithSkills = {
+      ...shellTool,
+      stagedSkills: [stagedSkill("s3", "pdf"), stagedSkill("s1", "txt"), stagedSkill("s2", "xml")],
+    };
+    const containerWithSkills: LlmTool = {
+      type: "container_skills",
+      skills: [
+        { skillId: "skill_c", version: "1", catalogSkillId: "cat-c" },
+        ...containerTool.skills,
+        { skillId: "skill_d", version: "1", catalogSkillId: "cat-d" },
+      ],
+    };
+    const sandboxWithSkills = {
+      ...sandboxTool,
+      stagedSkills: [stagedSkill("s5", "csv"), stagedSkill("s6", "json"), stagedSkill("s4", "md")],
+    };
     const report = buildToolManifestReport({
       conversationOnly: false,
-      tools: [shellTool, containerTool, sandboxWithSkill, sandboxTool, functionTool],
+      tools: [shellWithSkills, containerWithSkills, sandboxWithSkills, sandboxTool, functionTool],
       key: KEY,
     });
-    expect(report.tools.map((t) => t.skillIds)).toEqual([["s1"], ["cat-a"], ["s2"], undefined, undefined]);
-    expect(JSON.stringify(report)).not.toMatch(/Read PDFs|Read CSV|skills\/pdf|skill_a/);
+    expect(report.tools.map((t) => t.skillIds)).toEqual([
+      ["s3", "s1", "s2"],
+      ["cat-c", "cat-a", "cat-d"],
+      ["s5", "s6", "s4"],
+      undefined,
+      undefined,
+    ]);
+    expect(JSON.stringify(report)).not.toMatch(/Read PDF|Read CSV|skills\/pdf|skill_a/);
   });
 
   it("gives equal hashes for equal tool lists and different ones for a changed schema", () => {
