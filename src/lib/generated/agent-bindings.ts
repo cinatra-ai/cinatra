@@ -76,3 +76,14 @@ export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentRevie
   { lane: "planner", packageName: "@cinatra-ai/planner-agent", skipOneStepFlow: true },
   { lane: "security-reviewer", packageName: "@cinatra-ai/security-reviewer-agent", skipOneStepFlow: false, kinds: ["agent", "artifact", "skill"] },
 ];
+
+// Which paths of a settings row the host encrypts at rest, by settings id (cinatra.secretSettingsFields).
+export const GENERATED_SECRET_SETTINGS: Record<string, readonly string[]> = {
+  ["drupal_widget_auth"]: ["apiKey"],
+  ["github_oauth"]: ["personalAccessToken"],
+  ["google_oauth"]: ["clientSecret"],
+  ["linkedin"]: ["clientSecret"],
+  ["nango"]: ["secretKey"],
+  ["wordpress"]: ["instances[].applicationPassword"],
+  ["wordpress_widget_auth"]: ["apiKey","webhookSecret"],
+};

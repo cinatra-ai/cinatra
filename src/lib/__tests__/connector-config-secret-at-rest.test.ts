@@ -1,28 +1,42 @@
-// Encrypt the Nango connector-config `secretKey` at rest.
-//
-// Two layers of coverage:
-//   1. The transform primitives (`sealSecretFields` / `unsealSecretFields`) in
-//      isolation — seal/unseal semantics, idempotency, AAD scoping, fail-closed.
-//   2. The at-rest write/read orchestration (`prepareSealedWrite` +
-//      `unsealSecretFields`) driven over an in-memory metadata KV through a
-//      faithful re-implementation of the database.ts read/write wiring (cache +
-//      seal-on-read migration). `@/lib/database` itself is an ASYNC module (its
-//      import graph reaches `import()`-loaded externals via drizzle-store → pg
-//      and objects-store → mcp-server), so it cannot be imported in a unit test;
-//      the at-rest logic it calls lives entirely in
-//      `connector-config-secret-fields` and is exercised directly here.
+// Connector settings transforms and cache behavior over an in-memory store.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { inspect } from "node:util";
 
 import {
-  canonicalizeSealedFields,
-  hasSecretFields,
   isSealed,
   prepareSealedWrite,
-  sealSecretFields,
   secretFieldsFor,
   unsealSecretFields,
 } from "@/lib/connector-config-secret-fields";
+
+import { decryptSecret, encryptSecret } from "@/lib/instance-secrets";
+
+// Read by a name held in a constant, so this file also loads on a tree without the module.
+const GENERATED_MODULE = "@/lib/generated/agent-bindings";
+type Generated = typeof import("@/lib/generated/agent-bindings");
+
+vi.mock("@/lib/generated/agent-bindings", () => ({
+  GENERATED_SECRET_SETTINGS: {
+    nango: ["secretKey"],
+    github_oauth: ["personalAccessToken"],
+    google_oauth: ["clientSecret"],
+    linkedin: ["clientSecret"],
+    wordpress: ["instances[].applicationPassword"],
+    wordpress_widget_auth: ["apiKey", "webhookSecret"],
+    drupal_widget_auth: ["apiKey"],
+    // Invented connectors.
+    notebook: ["pages[].passphrase"],
+    journal: ["ink"],
+    shelf: ["box"],
+    palette: ["colors[].tint"],
+    case: ["pens[].ink", "pens[].cap", "lock"],
+    odd: ["constructor", "entries[].toString"],
+  },
+}));
+
+/** What a first save of the value stores. */
+const seal = (id: string, value: unknown) => prepareSealedWrite(id, value, null);
 
 const VALID_KEY_HEX =
   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -49,15 +63,13 @@ afterEach(() => {
 // =============================================================================
 
 describe("connector-config-secret-fields — transform primitives", () => {
-  it("allow-map: nango has secretKey; an arbitrary connector has none", () => {
-    expect(hasSecretFields("nango")).toBe(true);
+  it("image: nango has secretKey; an arbitrary connector has none", () => {
     expect(secretFieldsFor("nango")).toEqual(["secretKey"]);
-    expect(hasSecretFields("anthropic_connection")).toBe(false);
     expect(secretFieldsFor("anthropic_connection")).toEqual([]);
   });
 
   it("seal replaces a non-empty plaintext secretKey with a sealed object; serverUrl untouched", () => {
-    const sealed = sealSecretFields("nango", {
+    const sealed = seal("nango", {
       secretKey: "nango_sk_live_value",
       serverUrl: "https://nango.example.com",
     }) as Record<string, unknown>;
@@ -68,22 +80,35 @@ describe("connector-config-secret-fields — transform primitives", () => {
   });
 
   it("round-trip: unseal returns the original plaintext secretKey", () => {
-    const sealed = sealSecretFields("nango", { secretKey: "round_trip_secret" });
-    const { value, sawLegacyPlaintext, decryptFailed } = unsealSecretFields("nango", sealed);
+    const sealed = seal("nango", { secretKey: "round_trip_secret" });
+    const { value, decryptFailed } = unsealSecretFields("nango", sealed);
     expect((value as Record<string, unknown>).secretKey).toBe("round_trip_secret");
-    expect(sawLegacyPlaintext).toBe(false);
     expect(decryptFailed).toBe(false);
   });
 
   it("idempotent: sealing an already-sealed value does not double-seal", () => {
-    const once = sealSecretFields("nango", { secretKey: "abc" }) as Record<string, unknown>;
-    const twice = sealSecretFields("nango", once) as Record<string, unknown>;
+    const once = seal("nango", { secretKey: "abc" }) as Record<string, unknown>;
+    const twice = seal("nango", once) as Record<string, unknown>;
     expect(twice.secretKey).toEqual(once.secretKey);
     expect((unsealSecretFields("nango", twice).value as Record<string, unknown>).secretKey).toBe("abc");
   });
 
-  it("AAD scoping: a tampered iv breaks the auth-tag/aad binding → field absent", () => {
-    const sealed = sealSecretFields("nango", { secretKey: "scoped" }) as Record<string, unknown>;
+  it("a value moved to another row or field is not opened", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { secretKey } = seal("nango", { secretKey: "scoped" }) as Record<string, unknown>;
+    expect(unsealSecretFields("nango", { secretKey }).value).toEqual({ secretKey: "scoped" });
+    for (const [id, row, left] of [
+      ["palette", { secretKey }, {}],
+      ["nango", { other: secretKey }, {}],
+      ["nango", { list: [{ secretKey }] }, { list: [{}] }],
+    ] as const) {
+      expect(unsealSecretFields(id, row)).toEqual({ value: left, decryptFailed: true });
+    }
+    expect(warn).toHaveBeenCalledTimes(3);
+  });
+
+  it("a tampered iv → field absent", () => {
+    const sealed = seal("nango", { secretKey: "scoped" }) as Record<string, unknown>;
     const tampered = {
       secretKey: {
         ...(sealed.secretKey as Record<string, unknown>),
@@ -95,18 +120,15 @@ describe("connector-config-secret-fields — transform primitives", () => {
     expect("secretKey" in (value as Record<string, unknown>)).toBe(false);
   });
 
-  it("legacy plaintext read-compat: a plaintext secretKey reads back unchanged + flagged", () => {
-    const { value, sawLegacyPlaintext, decryptFailed } = unsealSecretFields("nango", {
-      secretKey: "legacy_plaintext_secret",
-    });
-    expect((value as Record<string, unknown>).secretKey).toBe("legacy_plaintext_secret");
-    expect(sawLegacyPlaintext).toBe(true);
+  it("reads a plain secretKey as it is", () => {
+    const { value, decryptFailed } = unsealSecretFields("nango", { secretKey: "plain_value_secret" });
+    expect(value).toEqual({ secretKey: "plain_value_secret" });
     expect(decryptFailed).toBe(false);
   });
 
   it("fail-closed on corrupted ciphertext: field absent, no throw, redacted log carries no secret", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const sealed = sealSecretFields("nango", { secretKey: "to_be_corrupted" }) as Record<string, unknown>;
+    const sealed = seal("nango", { secretKey: "to_be_corrupted" }) as Record<string, unknown>;
     const corrupted = {
       secretKey: {
         ...(sealed.secretKey as Record<string, unknown>),
@@ -121,22 +143,21 @@ describe("connector-config-secret-fields — transform primitives", () => {
     expect(logged).not.toContain((corrupted.secretKey as Record<string, unknown>).ciphertext as string);
   });
 
-  it("malformed at write: a non-string/non-sealed secret field is dropped fail-closed", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const out = sealSecretFields("nango", { secretKey: { junk: true } }) as Record<string, unknown>;
-    expect("secretKey" in out).toBe(false);
-    expect(warn).toHaveBeenCalled();
+  it("malformed at write: a non-string/non-sealed secret field refuses the save", () => {
+    expect(() => seal("nango", { secretKey: { raw: "typed_value" }, serverUrl: "u" }))
+      .toThrow("connector_config:nango.secretKey was not accepted");
+    expect(() => seal("nango", { secretKey: 7 })).toThrow("was not accepted");
   });
 
   it("sealed-shaped value with a sidecar plaintext property is canonicalized (extras stripped, no plaintext at rest)", () => {
     // An externally-crafted value that passes the syntactic sealed-shape guard
     // but smuggles a plaintext sidecar must NOT be persisted/cached verbatim.
-    const real = sealSecretFields("nango", { secretKey: "canon_secret" }) as Record<string, unknown>;
+    const real = seal("nango", { secretKey: "canon_secret" }) as Record<string, unknown>;
     const realSealed = real.secretKey as Record<string, unknown>;
     const smuggled = {
       secretKey: { ...realSealed, plaintext: "nango_sk_smuggled_value", extra: 42 },
     };
-    const out = sealSecretFields("nango", smuggled) as Record<string, unknown>;
+    const out = seal("nango", smuggled) as Record<string, unknown>;
     expect(Object.keys(out.secretKey as Record<string, unknown>).sort()).toEqual([
       "__enc",
       "ciphertext",
@@ -150,7 +171,7 @@ describe("connector-config-secret-fields — transform primitives", () => {
   });
 
   it("preserve-on-blank canonicalizes the preserved at-rest secret (no sidecar plaintext survives)", () => {
-    const real = sealSecretFields("nango", { secretKey: "preserved_secret" }) as Record<string, unknown>;
+    const real = seal("nango", { secretKey: "preserved_secret" }) as Record<string, unknown>;
     const currentRaw = {
       secretKey: { ...(real.secretKey as Record<string, unknown>), plaintext: "leak_via_preserve" },
       serverUrl: "https://nango.example.com",
@@ -172,35 +193,29 @@ describe("connector-config-secret-fields — transform primitives", () => {
   });
 
   it("empty/undefined secret fields are left as-is (no seal)", () => {
-    const emptyStr = sealSecretFields("nango", { secretKey: "" }) as Record<string, unknown>;
+    const emptyStr = seal("nango", { secretKey: "" }) as Record<string, unknown>;
     expect(emptyStr.secretKey).toBe("");
-    const undef = sealSecretFields("nango", { secretKey: undefined, serverUrl: "x" }) as Record<string, unknown>;
+    const undef = seal("nango", { secretKey: undefined, serverUrl: "x" }) as Record<string, unknown>;
     expect(undef.secretKey).toBeUndefined();
     expect(undef.serverUrl).toBe("x");
   });
 
   it("non-secret connector value passes through seal/unseal unchanged", () => {
     const v = { provider: "openai" };
-    expect(sealSecretFields("llm_default_provider", v)).toEqual(v);
+    expect(seal("llm_default_provider", v)).toEqual(v);
     expect(unsealSecretFields("llm_default_provider", v).value).toEqual(v);
   });
 
   it("seal throws fail-closed when the encryption key is missing (no plaintext persisted)", () => {
     delete process.env.CINATRA_ENCRYPTION_KEY;
-    expect(() => sealSecretFields("nango", { secretKey: "x" })).toThrow(/CINATRA_ENCRYPTION_KEY/);
+    expect(() => seal("nango", { secretKey: "x" })).toThrow(/CINATRA_ENCRYPTION_KEY/);
   });
 });
 
 // =============================================================================
 // 2. At-rest write/read orchestration over an in-memory KV
 //
-// `fakeDb` mirrors the EXACT wiring database.ts applies around the real
-// `prepareSealedWrite` / `unsealSecretFields`: write seals (with the raw current
-// row for preserve-on-blank), cache holds the sealed value, read unseals on both
-// cache HIT and MISS, and a legacy-plaintext read triggers a best-effort
-// seal-on-read re-write.
-// =============================================================================
-
+// Mirror the database cache and save paths.
 function makeFakeDb() {
   const kv = new Map<string, string>(); // at-rest store (sealed JSON)
   const cache = new Map<string, unknown>(); // mirrors the connector-config cache
@@ -214,80 +229,189 @@ function makeFakeDb() {
     return raw === null ? null : JSON.parse(raw);
   }
 
-  // Atomic compare-and-swap: set the row to `newValue` only if the stored string
-  // is byte-equal to `expectedRaw`. Returns true when the swap landed.
-  function cas(connectorId: string, newValue: string, expectedRaw: string): boolean {
-    const key = `connector_config:${connectorId}`;
-    if (kv.get(key) !== expectedRaw) return false;
-    kv.set(key, newValue);
-    return true;
-  }
-
   function write(connectorId: string, value: unknown): void {
-    let toPersist = value;
-    if (hasSecretFields(connectorId)) {
-      const currentRaw = rawRow(connectorId);
-      toPersist = prepareSealedWrite(connectorId, value, currentRaw);
-    }
+    const toPersist = prepareSealedWrite(connectorId, value, rawRow(connectorId));
     kv.set(`connector_config:${connectorId}`, JSON.stringify(toPersist));
     cache.set(connectorId, structuredClone(toPersist)); // cache the SEALED value
   }
 
-  // `beforeMigrationCas` is a test seam: invoked AFTER the read snapshot is taken
-  // but BEFORE the migration's CAS, to simulate a concurrent writer rotating the
-  // row.
-  function read<T>(
-    connectorId: string,
-    fallback: T,
-    beforeMigrationCas?: () => void,
-  ): T {
-    const cached = cache.get(connectorId);
-    if (cached !== undefined) {
-      if (!hasSecretFields(connectorId)) return structuredClone(cached) as T;
-      return unsealSecretFields(connectorId, structuredClone(cached)).value as T;
+  function read<T>(connectorId: string, fallback: T): T {
+    if (cache.has(connectorId)) {
+      return unsealSecretFields(connectorId, structuredClone(cache.get(connectorId))).value as T;
     }
-    if (!hasSecretFields(connectorId)) {
-      const raw = rawRow(connectorId);
-      const value = (raw === null ? fallback : raw) as T;
-      cache.set(connectorId, structuredClone(value));
-      return structuredClone(value);
-    }
-    // Byte-accurate snapshot for the CAS.
-    const observedRaw = rawString(connectorId);
-    const value = (observedRaw === null ? fallback : JSON.parse(observedRaw)) as T;
-    const { value: unsealed, sawLegacyPlaintext } = unsealSecretFields(
-      connectorId,
-      structuredClone(value),
-    );
-    // MF#1: defer caching for the legacy-plaintext case so plaintext never sits
-    // in cache if the migration fails. Only cache the already-sealed at-rest
-    // value now.
-    if (!sawLegacyPlaintext) {
-      // MF#1: canonicalize the designated sealed fields before caching so a
-      // sealed-shaped row with sidecar properties never seeds plaintext into
-      // the cache (mirrors database.ts).
-      cache.set(connectorId, structuredClone(canonicalizeSealedFields(connectorId, value)));
-      return unsealed as T;
-    }
-    // Atomic seal-on-read migration (MF#3 race): seal then CAS on the byte
-    // snapshot; only cache the SEALED value on a landed swap.
-    try {
-      const sealed = prepareSealedWrite(connectorId, unsealed, value);
-      const sealedRaw = JSON.stringify(sealed);
-      beforeMigrationCas?.(); // simulate a concurrent write before the CAS
-      if (observedRaw !== null && cas(connectorId, sealedRaw, observedRaw)) {
-        cache.set(connectorId, structuredClone(sealed));
-      } else {
-        cache.delete(connectorId); // row changed under us — never cache plaintext
-      }
-    } catch {
-      cache.delete(connectorId); // migration failed — never cache plaintext
-    }
+    const raw = rawString(connectorId);
+    const value = raw === null ? fallback : JSON.parse(raw);
+    cache.set(connectorId, structuredClone(value)); // as it is stored
+    const { value: unsealed } = unsealSecretFields(connectorId, structuredClone(value));
     return unsealed as T;
   }
 
   return { kv, cache, rawRow, write, read };
 }
+
+describe("settings paths", () => {
+  it("reads a plain value as it is and encrypts it at the next save, blank and missing fields too", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const db = makeFakeDb();
+    const raw = '{ "ink": "blue", "label": "kept" }';
+    const plain = { ink: "blue", label: "kept" };
+    db.kv.set("connector_config:journal", raw);
+    expect(db.read("journal", {})).toEqual(plain);
+    expect(db.read("journal", {})).toEqual(plain);
+    expect(db.kv.get("connector_config:journal")).toBe(raw);
+    expect(warn).not.toHaveBeenCalled();
+    for (const next of [{ label: "kept" }, { ink: "", label: "kept" }, { ink: undefined, label: "kept" }, plain]) {
+      db.kv.set("connector_config:journal", raw);
+      db.cache.clear();
+      db.write("journal", next);
+      expect(db.rawRow("journal"), JSON.stringify(next)).toMatchObject({ ink: { __enc: 1 } });
+      expect(db.kv.get("connector_config:journal")).not.toContain("blue");
+      expect(JSON.stringify([...db.cache])).not.toContain("blue");
+      expect(db.read("journal", {})).toEqual(plain);
+    }
+    db.kv.set("connector_config:journal", raw);
+    db.write("journal", { ink: null, label: "kept" });
+    expect(db.rawRow("journal")).toEqual({ label: "kept" });
+  });
+
+  it("encrypts a plain value of a list entry at the next save", () => {
+    const db = makeFakeDb();
+    db.kv.set("connector_config:palette", JSON.stringify({ colors: [{ id: "a", tint: "blue" }, { id: "b", tint: "red" }] }));
+    db.write("palette", { colors: [{ id: "a", tint: "" }, { id: "b" }] });
+    expect(db.rawRow("palette")).toMatchObject({ colors: [{ tint: { __enc: 1 } }, { tint: { __enc: 1 } }] });
+    expect(db.read("palette", {})).toEqual({ colors: [{ id: "a", tint: "blue" }, { id: "b", tint: "red" }] });
+  });
+
+  it.each([
+    ["shelf", { box: [{ lid: "text" }, "text", null], label: 1 }],
+    ["shelf", { box: true }],
+    ["shelf", { box: { part: "text" } }],
+    ["palette", { colors: "text" }],
+    ["palette", { colors: ["text", { tint: 7 }, { tint: ["text"] }] }],
+  ])("a read of %s answers what is not encrypted as it is stored: %j", (id, stored) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const db = makeFakeDb();
+    db.kv.set(`connector_config:${id}`, JSON.stringify(stored));
+    expect(db.read(id, {})).toEqual(stored);
+    expect(db.read(id, {})).toEqual(stored);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["sketch", "shelf"])("a read of %s opens what is stored encrypted where no declaration names it", (id) => {
+    const at = (path: string, text: string) => ({ __enc: 1, ...encryptSecret(text, `connector_config:${id}.${path}`) });
+    const db = makeFakeDb();
+    const row = { ink: at("ink", "black"), box: [{}, null, { lid: at("box[].lid", "green"), size: 2 }], label: "kept" };
+    db.kv.set(`connector_config:${id}`, JSON.stringify(row));
+    const opened = { ink: "black", box: [{}, null, { lid: "green", size: 2 }], label: "kept" };
+    expect(db.read(id, {})).toEqual(opened);
+    expect(db.cache.get(id)).toEqual(row);
+    expect(db.read(id, {})).toEqual(opened);
+  });
+
+  it("encrypts the fields that a save names beside the declared ones, and no other", () => {
+    const value = { ink: "blue", clip: "red", label: "plain", pages: [{ note: "green", label: "plain" }] };
+    const sealed = { __enc: 1, ciphertext: expect.any(String), iv: expect.any(String) };
+    const row = prepareSealedWrite("journal", value, null, ["clip", "pages[].note"]);
+    expect(row).toEqual({ ink: sealed, clip: sealed, label: "plain", pages: [{ note: sealed, label: "plain" }] });
+    expect(unsealSecretFields("journal", row).value).toEqual(value);
+    expect(prepareSealedWrite("journal", value, null)).toEqual({ ...value, ink: sealed });
+    expect(prepareSealedWrite("sketch", value, null)).toEqual(value);
+  });
+
+  it("encrypts several fields of one list, and a field beside it", () => {
+    const db = makeFakeDb();
+    const value = { pens: [{ id: "a", ink: "blue", cap: "red" }], lock: "green" };
+    db.write("case", value);
+    expect(db.rawRow("case")).toMatchObject({ pens: [{ id: "a", ink: { __enc: 1 }, cap: { __enc: 1 } }], lock: { __enc: 1 } });
+    db.write("case", { pens: [{ id: "a", cap: "" }] });
+    expect(db.read("case", {})).toEqual(value);
+  });
+
+  it("takes a declared name that every object inherits for missing", () => {
+    const value = { entries: [{ id: "a" }], label: "kept" };
+    expect(prepareSealedWrite("odd", value, null)).toEqual(value);
+  });
+
+  it("binds each seal in a list to the path without an index", () => {
+    const db = makeFakeDb();
+    const colors = [{ tint: "blue" }, { tint: "red" }, { size: 2 }, null];
+    db.write("palette", { colors });
+    const row = db.rawRow("palette") as { colors: unknown[] };
+    expect(row.colors.slice(2)).toEqual(colors.slice(2));
+    const first = row.colors.slice(0, 2) as Array<{ tint: { ciphertext: string; iv: string } }>;
+    expect(first.map(({ tint }) => decryptSecret(tint, "connector_config:palette.colors[].tint")))
+      .toEqual(["blue", "red"]);
+    db.cache.clear();
+    expect(db.read("palette", {})).toEqual({ colors });
+    expect(db.cache.get("palette")).toEqual(row);
+    expect(db.read("palette", {})).toEqual({ colors });
+  });
+
+  it("keeps the stored value of a list entry with the same id on a blank or missing field", () => {
+    const db = makeFakeDb();
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }, { id: "b", tint: "red" }] });
+    db.write("palette", { colors: [{ id: "b", tint: "" }, { id: "a" }, { id: "c", tint: "" }] });
+    expect(db.read("palette", {})).toEqual({
+      colors: [{ id: "b", tint: "red" }, { id: "a", tint: "blue" }, { id: "c", tint: "" }],
+    });
+    db.write("palette", { colors: [{ id: "a", tint: null }, { id: "b" }] });
+    expect(db.read("palette", {})).toEqual({ colors: [{ id: "a" }, { id: "b", tint: "red" }] });
+    expect(db.rawRow("palette")).toMatchObject({ colors: [{ id: "a" }, { id: "b", tint: { __enc: 1 } }] });
+  });
+
+  it("keeps nothing for an id that two stored entries share", () => {
+    const db = makeFakeDb();
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }, { id: "a", tint: "red" }] });
+    db.write("palette", { colors: [{ id: "a", tint: "" }] });
+    expect(db.read("palette", {})).toEqual({ colors: [{ id: "a", tint: "" }] });
+  });
+
+  it("keeps nothing for an id that two entries of a save share", () => {
+    const db = makeFakeDb();
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }, { id: "b", tint: "red" }] });
+    db.write("palette", { colors: [{ id: "a", tint: "" }, { id: "a" }, { id: "a", tint: "green" }, { id: "b" }] });
+    expect(db.read("palette", {})).toEqual({ colors: [{ id: "a", tint: "" }, { id: "a" }, { id: "a", tint: "green" }, { id: "b", tint: "red" }] });
+    expect(JSON.stringify(db.rawRow("palette"))).not.toContain("green");
+  });
+
+  it("removes the values of a list that is left out", () => {
+    const db = makeFakeDb();
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }] });
+    db.write("palette", { label: "kept" });
+    expect(db.rawRow("palette")).toEqual({ label: "kept" });
+  });
+
+  it("refuses a value of the wrong form in a list and leaves the row", () => {
+    const db = makeFakeDb();
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }] });
+    const before = db.kv.get("connector_config:palette");
+    for (const colors of ["", "green", 7, { tint: "green" }, [""], ["green"], [[]], [{ tint: "green" }, 7], [{ tint: 7 }], [{ tint: ["green"] }]]) {
+      expect(() => db.write("palette", { colors }), JSON.stringify(colors)).toThrow("was not accepted");
+    }
+    expect(db.kv.get("connector_config:palette")).toBe(before);
+  });
+});
+
+describe("a declared field", () => {
+  it("is not stored when it holds anything but text", () => {
+    const db = makeFakeDb();
+    for (const secretKey of [["first", "second"], [{ inner: "third" }], [], {}, 7, false]) {
+      expect(() => db.write("nango", { secretKey, serverUrl: "u" }), JSON.stringify(secretKey)).toThrow("was not accepted");
+      expect(db.kv.has("connector_config:nango")).toBe(false);
+    }
+  });
+
+  it("is removed by null and kept by a blank or missing value", () => {
+    const db = makeFakeDb();
+    db.write("nango", { secretKey: "stored", serverUrl: "u" });
+    for (const next of [{ serverUrl: "u" }, { secretKey: undefined, serverUrl: "u" }, { secretKey: "", serverUrl: "u" }]) {
+      db.write("nango", next);
+      expect(db.read("nango", {})).toEqual({ secretKey: "stored", serverUrl: "u" });
+    }
+    db.write("nango", { secretKey: null, serverUrl: "u" });
+    expect(db.rawRow("nango")).toEqual({ serverUrl: "u" });
+  });
+});
 
 describe("connector-config at-rest orchestration — nango secretKey", () => {
   it("(a) encrypt-on-write: at-rest row holds a sealed secretKey, no plaintext; serverUrl stays plaintext", () => {
@@ -318,44 +442,10 @@ describe("connector-config at-rest orchestration — nango secretKey", () => {
     expect(isSealed((db.cache.get("nango") as Record<string, unknown>).secretKey)).toBe(true);
   });
 
-  it("(h2) read of a sealed-shaped at-rest row with a sidecar plaintext never seeds that plaintext into the cache", () => {
-    const db = makeFakeDb();
-    const real = sealSecretFields("nango", { secretKey: "real_secret" }) as Record<string, unknown>;
-    const contaminated = {
-      secretKey: { ...(real.secretKey as Record<string, unknown>), plaintext: "sidecar_leak_value" },
-      serverUrl: "u",
-    };
-    // Simulate a contaminated row arriving via a lower-level metadata write.
-    db.kv.set("connector_config:nango", JSON.stringify(contaminated));
-    const read = db.read<Record<string, unknown>>("nango", {}); // cache MISS → populates cache
-    expect(read.secretKey).toBe("real_secret");
-    const cached = db.cache.get("nango") as Record<string, unknown>;
-    expect(Object.keys(cached.secretKey as Record<string, unknown>).sort()).toEqual([
-      "__enc",
-      "ciphertext",
-      "iv",
-    ]);
-    expect(JSON.stringify(cached)).not.toContain("sidecar_leak_value");
-  });
-
-  it("(h3) read of a malformed non-sealed secretKey object never caches the raw value (dropped fail-closed)", () => {
+  it("(c) a tampered sealed blob fails closed on read at the DB layer", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const db = makeFakeDb();
-    // A non-sealed object that smuggles plaintext but is NOT a legacy plaintext
-    // string and NOT sealed-shaped (no __enc/ciphertext/iv).
-    const malformed = { secretKey: { not_sealed: true, plaintext: "malformed_leak" }, serverUrl: "u" };
-    db.kv.set("connector_config:nango", JSON.stringify(malformed));
-    const read = db.read<Record<string, unknown>>("nango", {}); // cache MISS
-    expect("secretKey" in read).toBe(false); // fail-closed for the caller
-    const cached = db.cache.get("nango") as Record<string, unknown>;
-    expect("secretKey" in cached).toBe(false); // and dropped from cache
-    expect(JSON.stringify(cached)).not.toContain("malformed_leak");
-  });
-
-  it("(c) AAD scoping at the DB layer: a tampered sealed blob fails closed on read", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const db = makeFakeDb();
-    const foreign = sealSecretFields("nango", { secretKey: "x" }) as Record<string, unknown>;
+    const foreign = seal("nango", { secretKey: "x" }) as Record<string, unknown>;
     const swapped = {
       secretKey: { ...(foreign.secretKey as Record<string, unknown>), iv: Buffer.from("1".repeat(12)).toString("base64") },
     };
@@ -364,66 +454,13 @@ describe("connector-config at-rest orchestration — nango secretKey", () => {
     expect("secretKey" in read).toBe(false); // fail-closed → Nango unconfigured
   });
 
-  it("(d) legacy plaintext read-compat: a plaintext row reads back unchanged", () => {
+  it("(d) a plaintext row reads as it is until a save encrypts it", () => {
     const db = makeFakeDb();
-    db.kv.set("connector_config:nango", JSON.stringify({ secretKey: "legacy_db_plain", serverUrl: "u" }));
-    const read = db.read<Record<string, unknown>>("nango", {});
-    expect(read.secretKey).toBe("legacy_db_plain");
-  });
-
-  it("(e) seal-on-read migration: a legacy plaintext row is sealed at rest after a read", () => {
-    const db = makeFakeDb();
-    db.kv.set("connector_config:nango", JSON.stringify({ secretKey: "migrate_me", serverUrl: "u" }));
-    const read = db.read<Record<string, unknown>>("nango", {});
-    expect(read.secretKey).toBe("migrate_me"); // caller still sees plaintext
-    const row = db.rawRow("nango") as Record<string, unknown>;
-    expect(isSealed(row.secretKey)).toBe(true); // ...row now sealed at rest
-    expect(db.kv.get("connector_config:nango")).not.toContain("migrate_me");
-  });
-
-  it("(e2) seal-on-read migration is best-effort: missing key returns plaintext, no throw, stays plaintext, NO plaintext cached", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const db = makeFakeDb();
-    db.kv.set("connector_config:nango", JSON.stringify({ secretKey: "no_key_plain", serverUrl: "u" }));
-    delete process.env.CINATRA_ENCRYPTION_KEY;
-    const read = db.read<Record<string, unknown>>("nango", {});
-    expect(read.secretKey).toBe("no_key_plain"); // returned for compat
-    const row = db.rawRow("nango") as Record<string, unknown>;
-    expect(row.secretKey).toBe("no_key_plain"); // migration could not seal → stays plaintext
-    // MF#1: the failed migration must NOT have left plaintext in the cache.
-    expect(db.cache.has("nango")).toBe(false);
-  });
-
-  it("(e3) MF#1 cache integrity: a failed migration leaves no plaintext in cache across reads", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const db = makeFakeDb();
-    db.kv.set("connector_config:nango", JSON.stringify({ secretKey: "leak_check", serverUrl: "u" }));
-    delete process.env.CINATRA_ENCRYPTION_KEY;
-    db.read<Record<string, unknown>>("nango", {}); // migration fails, no cache
-    // Any cache entry that DOES exist must never hold plaintext for secretKey.
-    const entry = db.cache.get("nango") as Record<string, unknown> | undefined;
-    if (entry !== undefined) {
-      expect(typeof entry.secretKey === "string").toBe(false);
-    }
-  });
-
-  it("(e4) seal-on-read migration is CAS-guarded: a concurrent newer write is not clobbered by stale legacy data", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    // Build a db whose rawRow returns the LEGACY value first (the read snapshot)
-    // but a NEWER sealed write by the time the migration re-reads. Simulate by
-    // swapping the kv row mid-read via a one-shot getter.
-    const db = makeFakeDb();
-    db.kv.set("connector_config:nango", JSON.stringify({ secretKey: "stale_legacy", serverUrl: "old" }));
-    // A concurrent writer rotates the secret to a freshly sealed value AFTER the
-    // read snapshot is taken but BEFORE the migration's CAS re-read.
-    const newSealed = sealSecretFields("nango", { secretKey: "rotated_new", serverUrl: "new" });
-    db.read<Record<string, unknown>>("nango", {}, () => {
-      db.kv.set("connector_config:nango", JSON.stringify(newSealed));
-    });
-    // The newer rotated secret must survive — migration must NOT overwrite it.
-    const finalRow = db.rawRow("nango") as Record<string, unknown>;
-    expect(isSealed(finalRow.secretKey)).toBe(true);
-    expect(finalRow).toEqual(newSealed); // not clobbered by "stale_legacy"
+    db.kv.set("connector_config:nango", JSON.stringify({ secretKey: "plain_db_value", serverUrl: "u" }));
+    expect(db.read("nango", {})).toEqual({ secretKey: "plain_db_value", serverUrl: "u" });
+    db.write("nango", { serverUrl: "u" });
+    expect(db.kv.get("connector_config:nango")).not.toContain("plain_db_value");
+    expect(db.read("nango", {})).toEqual({ secretKey: "plain_db_value", serverUrl: "u" });
   });
 
   it("(g) non-secret keys are untouched: plaintext stored as before", () => {
@@ -469,8 +506,80 @@ describe("connector-config at-rest orchestration — nango secretKey", () => {
     const read = db.read<Record<string, unknown>>("nango", {});
     // secretKey absent → the connector's `NANGO_SECRET_KEY || stored.secretKey`
     // env-override path supplies the value; the host never persisted the env
-    // value (migration only re-seals DB-stored plaintext, never the env value).
+    // value.
     expect("secretKey" in read).toBe(false);
     expect(read.serverUrl).toBe("u");
+  });
+});
+
+// The rows and paths the connectors declare, and one invented declaration.
+const DECLARED: Array<[string, string]> = [
+  ["nango", "secretKey"],
+  ["github_oauth", "personalAccessToken"],
+  ["google_oauth", "clientSecret"],
+  ["linkedin", "clientSecret"],
+  ["wordpress", "instances[].applicationPassword"],
+  ["wordpress_widget_auth", "apiKey"],
+  ["wordpress_widget_auth", "webhookSecret"],
+  ["drupal_widget_auth", "apiKey"],
+  ["notebook", "pages[].passphrase"],
+];
+
+function rowWith(path: string, secret: unknown): Record<string, unknown> {
+  const [head, leaf] = path.split("[].");
+  return leaf ? { [head]: [{ [leaf]: secret, label: "kept" }] } : { [head]: secret, label: "kept" };
+}
+
+describe("declared fields are encrypted and never printed", () => {
+  it("the image declarations hold every declared field of a connector", async () => {
+    const { GENERATED_SECRET_SETTINGS: image } = await vi.importActual<Generated>(GENERATED_MODULE);
+    for (const [id, path] of DECLARED.filter(([id]) => id !== "notebook")) {
+      expect(image[id] ?? [], id).toContain(path);
+    }
+  });
+
+  it.each(DECLARED)("%s %s: stored sealed, and no log or error carries the value", (id, path) => {
+    const printed: unknown[] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void printed.push(...args));
+    }
+    const secret = `value-that-must-not-show-${id}`;
+    const db = makeFakeDb();
+
+    db.write(id, rowWith(path, secret));
+    expect(db.kv.get(`connector_config:${id}`)).not.toContain(secret);
+    expect(JSON.stringify([...db.cache])).not.toContain(secret);
+    expect(db.read(id, {})).toEqual(rowWith(path, secret));
+    expect(JSON.stringify([...db.cache])).not.toContain(secret);
+
+    // A value of the wrong form refuses the save, and a seal nobody can open reads as absent.
+    const stored = db.kv.get(`connector_config:${id}`);
+    let refused: unknown;
+    try {
+      db.write(id, rowWith(path, { nested: secret }));
+    } catch (error) {
+      refused = error;
+    }
+    expect(String(refused)).toContain("was not accepted");
+    expect(inspect(refused, { depth: null })).not.toContain(secret);
+    expect(db.kv.get(`connector_config:${id}`)).toBe(stored);
+    process.env.CINATRA_ENCRYPTION_KEY = ROTATED_KEY_HEX;
+    db.cache.clear();
+    expect(JSON.stringify(db.read(id, {}))).not.toContain(secret);
+
+    // Without a key the save fails and leaves the row as it was.
+    delete process.env.CINATRA_ENCRYPTION_KEY;
+    const before = db.kv.get(`connector_config:${id}`);
+    let thrown: unknown;
+    try {
+      db.write(id, rowWith(path, `${secret}-next`));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(inspect(thrown, { depth: null })).not.toContain(secret);
+    expect(db.kv.get(`connector_config:${id}`)).toBe(before);
+    expect(inspect(printed, { depth: null, maxStringLength: null })).toContain("dropping unreadable secret");
+    expect(inspect(printed, { depth: null, maxStringLength: null })).not.toContain(secret);
   });
 });

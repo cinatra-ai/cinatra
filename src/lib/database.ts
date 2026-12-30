@@ -39,9 +39,8 @@ import { buildRevisionBundleQueries, readRevisionBundleFromDatabase } from "@/li
 // row is the durable trigger; the kick only shortens the latency.
 import { kickAnthropicSkillReconcileDrain } from "@/lib/skill-lifecycle-store";
 import {
-  canonicalizeSealedFields,
-  hasSecretFields,
   prepareSealedWrite,
+  secretFieldsFor,
   unsealSecretFields,
   // cinatra#2581: body-logging default for the `openai_connection` row.
   resolveOpenAIBodyLoggingDefault,
@@ -760,107 +759,45 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
   const cache = getConnectorConfigCache();
   const cached = cache.get(cacheKey);
 
-  // The cache holds the SEALED value (MF#1): we never cache plaintext
-  // secret fields. Decrypt (unseal) on every return so a cache HIT yields the
-  // same plaintext-field clone a cache MISS does.
+  // The cache holds the row as it is stored; a clone is opened for the caller.
   if (cached && cached.expiresAt > Date.now()) {
-    return unsealConnectorConfigForReturn(connectorId, clonePersistedValue(cached.value as T));
+    return unsealSecretFields(connectorId, clonePersistedValue(cached.value)).value as T;
   }
 
-  if (!hasSecretFields(connectorId)) {
-    // Non-secret keys: cache the value verbatim (existing behavior).
-    const value = readMetadataValueInternal(cacheKey, fallback);
-    cache.set(cacheKey, { value: clonePersistedValue(value), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
-    return clonePersistedValue(value);
-  }
-
-  // Capture the RAW stored string once so the seal-on-read migration's
-  // compare-and-swap can be byte-accurate. `value` is parsed from that exact
-  // snapshot.
-  const observedRaw = readRawMetadataStringInternal(cacheKey);
-  const value =
-    observedRaw === null
-      ? (fallback as T)
-      : (safeParseJson(observedRaw, fallback) as T);
-
-  const { value: unsealed, sawLegacyPlaintext } = unsealSecretFields(
-    connectorId,
-    clonePersistedValue(value),
-  );
-
-  // MF#1: the at-rest `value` may contain a LEGACY PLAINTEXT secret. Caching it
-  // verbatim before migration would leave plaintext in-cache for the TTL if the
-  // migration then fails. So defer caching for the legacy case: only cache the
-  // already-sealed at-rest value now (no legacy plaintext present); the legacy
-  // case caches the SEALED row via the migration CAS, or evicts on failure.
-  if (!sawLegacyPlaintext) {
-    // Canonicalize the designated sealed fields before caching so a
-    // sealed-shaped at-rest row carrying sidecar (potentially plaintext)
-    // properties can never seed plaintext into the cache for the TTL (MF#1).
-    const cacheable = canonicalizeSealedFields(connectorId, clonePersistedValue(value));
-    cache.set(cacheKey, { value: cacheable, expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
-    return unsealed as T;
-  }
-
-  // Seal-on-read migration (best-effort, non-throwing — MF#5): re-write the row
-  // sealed so the legacy plaintext stops living at rest. Made ATOMIC via a
-  // single conditional UPDATE (MF#3 / concurrency): the sealed value is written
-  // ONLY if the stored row is still byte-equal to `observedRaw`, so a concurrent
-  // newer write (e.g. a rotation) landing between this read and the migration
-  // write is NEVER clobbered by the stale re-sealed snapshot.
-  try {
-    // Seal the legacy plaintext ourselves (no preserve-merge: this is the exact
-    // value we observed). Throws fail-closed if the key is missing/invalid.
-    const sealed = prepareSealedWrite(connectorId, unsealed, value);
-    const sealedRaw = JSON.stringify(sealed);
-    if (observedRaw !== null && compareAndSwapMetadataValueInternal(cacheKey, sealedRaw, observedRaw)) {
-      // Swap landed — cache the SEALED value (never plaintext — MF#1).
-      cache.set(cacheKey, {
-        value: clonePersistedValue(sealed),
-        expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS,
-      });
-    } else {
-      // Row changed under us (CAS no-op) — abandon migration and do NOT cache
-      // plaintext.
-      cache.delete(cacheKey);
-    }
-  } catch (error) {
-    // Migration could not seal (missing/invalid key, DB error). Return the
-    // legacy plaintext for compat, but evict any cache entry so plaintext is
-    // NEVER served from cache (MF#1).
-    cache.delete(cacheKey);
-    console.warn(
-      `[connector-config-secret] seal-on-read migration skipped for ` +
-        `key=connector_config:${connectorId} — ` +
-        `error=${error instanceof Error ? error.name : "unknown"}`,
-    );
-  }
-
-  return unsealed as T;
+  const value = readMetadataValueInternal(cacheKey, fallback);
+  cache.set(cacheKey, { value: clonePersistedValue(value), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
+  return unsealSecretFields(connectorId, clonePersistedValue(value)).value as T;
 }
 
-/** Unseal a cache-HIT clone for return without re-running the migration path. */
-function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
-  if (!hasSecretFields(connectorId)) return value;
-  return unsealSecretFields(connectorId, value).value as T;
+// A value that a blank field keeps must still be stored when the row is written, so
+// the row is written only if it has not changed since it was read.
+function writeSealedRow(cacheKey: string, connectorId: string, value: unknown, named?: readonly string[]) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const raw = readRawMetadataStringInternal(cacheKey);
+    const next = prepareSealedWrite(connectorId, value, raw === null ? null : safeParseJson<unknown>(raw, null), named);
+    const saved =
+      raw === null
+        ? writeMetadataValueIfAbsentInternal(cacheKey, next)
+        : compareAndSwapMetadataValueInternal(cacheKey, JSON.stringify(next), raw);
+    if (saved) return next;
+  }
+  throw new Error(`[connector-config-secret] not saved: ${cacheKey} changed while it was being saved`);
 }
 
-export function writeConnectorConfigToDatabase(connectorId: string, value: unknown) {
+/** `secretFields` names fields that are encrypted in this save beside the declared ones. */
+export function writeConnectorConfigToDatabase(
+  connectorId: string,
+  value: unknown,
+  options?: { secretFields: readonly string[] },
+) {
   const cacheKey = `connector_config:${connectorId}`;
   let toPersist = value;
-
-  if (hasSecretFields(connectorId)) {
-    // Read the RAW at-rest row so prepareSealedWrite can fall back to an
-    // existing sealed secret when this write omits it (preserve-on-blank-save,
-    // MF#3), then seal the plaintext secret fields (encrypt-on-write, MF#1).
-    // Throws fail-closed if the key is missing/invalid — write does NOT persist
-    // plaintext (MF#5).
-    const currentRaw = readMetadataValueInternal<unknown>(cacheKey, null);
-    toPersist = prepareSealedWrite(connectorId, toPersist, currentRaw) as typeof toPersist;
+  if (secretFieldsFor(connectorId).length > 0 || options?.secretFields.length) {
+    toPersist = writeSealedRow(cacheKey, connectorId, value, options?.secretFields);
+  } else {
+    writeMetadataValueInternal(cacheKey, value);
   }
-
-  writeMetadataValueInternal(cacheKey, toPersist);
-  // Cache the SEALED value (never plaintext — MF#1).
+  // Cache the value as it is stored.
   getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
 }
 

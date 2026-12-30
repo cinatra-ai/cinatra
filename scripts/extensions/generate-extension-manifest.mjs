@@ -60,7 +60,7 @@ import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.
 import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "./lib/declared-logo.mjs";
 import { widgetStreamSitePathProblems } from "./lib/widget-stream-site-paths.mjs";
-import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
+import { connectorConnectionDeclarationOf, connectorConnectionProblems, conflictingSecretPath, secretSettingsEntries } from "./lib/connector-connection-fields.mjs";
 import {
   validateWebhooksDeclaration,
   deriveWebhookLabel,
@@ -1370,9 +1370,17 @@ export async function buildManifest() {
       console.log(`  - ${e.packageName} (${e.dir})`);
     }
   }
+  const secretSettings = Object.create(null);
   const records = inv.extensions.map((x) => {
     const flags = entryFlags(x);
     const cin = readCinatraManifest(x.dir);
+    if (cin.secretSettingsFields !== undefined) {
+      for (const [id, paths] of secretSettingsEntries(x.name, cin.secretSettingsFields)) {
+        secretSettings[id] = [...new Set([...(secretSettings[id] ?? []), ...paths])].sort();
+        const both = conflictingSecretPath(secretSettings[id]);
+        if (both) throw new Error(`${x.name} cinatra.secretSettingsFields.${id}: ${both} is both a field and the head of a list.`);
+      }
+    }
     // FAIL-CLOSED: a connector declaring uiSurface:"schema-config" with a
     // malformed configSchema is a generation error, not a silent fallback. The
     // record carries x.name as packageName so the error names the offender.
@@ -2188,6 +2196,7 @@ export async function buildManifest() {
   return {
     records,
     connectWindow: resolveConnectWindow(records),
+    secretSettings,
     connectorSetupPages,
     connectorSettingsPages,
     connectorSkillsSettingsTabs,
@@ -3352,7 +3361,11 @@ export function emitAgentBindings(
   roleBindings,
   coreRecordTypes = {},
   newAgentReviewers = [],
+  secretSettings = {},
 ) {
+  const secretLines = Object.keys(secretSettings).sort()
+    .map((id) => `  [${JSON.stringify(id)}]: ${JSON.stringify(secretSettings[id])},\n`)
+    .join("");
   const script = "scripts/extensions/generate-extension-manifest.mjs";
   const entryLines = fieldRendererBindings
     .map((b) => {
@@ -3442,7 +3455,11 @@ export function emitAgentBindings(
     `};\n\n` +
     `export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n` +
     `${newAgentReviewerLines}` +
-    `];\n`
+    `];\n\n` +
+    `// Which paths of a settings row the host encrypts at rest, by settings id (cinatra.secretSettingsFields).\n` +
+    `export const GENERATED_SECRET_SETTINGS: Record<string, readonly string[]> = {\n` +
+    `${secretLines}` +
+    `};\n`
   );
 }
 
@@ -3607,6 +3624,7 @@ async function main() {
   const {
     records,
     connectWindow,
+    secretSettings,
     connectorSetupPages,
     connectorSettingsPages,
     connectorSkillsSettingsTabs,
@@ -3630,7 +3648,7 @@ async function main() {
   const files = [
     [OUT_SERVER, emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules)],    [OUT_SETUP, emitConnectorSetupPages(connectorSetupPages, connectorSettingsPages, connectorSkillsSettingsTabs)],
     [OUT_CLIENT, emitClient(connectWindow)],
-    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, coreRecordTypes, newAgentReviewers)],
+    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, coreRecordTypes, newAgentReviewers, secretSettings)],
     [OUT_WIDGET_PATHS, emitWidgetStreamPublicPaths(widgetStreamAgents)],
     [OUT_WEBHOOKS_SERVER, emitWebhooksServer(webhookHooks)],
     [OUT_WEBHOOK_PATHS, emitWebhookPublicPaths(webhookHooks)],

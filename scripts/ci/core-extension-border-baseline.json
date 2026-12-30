@@ -7131,11 +7131,6 @@
       "reason": "A core table keyed by LLM provider holds one provider's skill delivery mechanism under its short name. cinatra#5117 removes it."
     },
     {
-      "rule": "vendor-short-name-key-in-core",
-      "key": "src/lib/connector-config-secret-fields.ts::nango vs SECRET_CONFIG_FIELDS (object key)",
-      "reason": "A core table keyed by connector id holds one connector's secret config fields under its short name. cinatra#5067 removes it."
-    },
-    {
       "rule": "vendor-name-in-type-union",
       "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::type union member anthropic_empty_skill_ids carries anthropic",
       "reason": "An error code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."

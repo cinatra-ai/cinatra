@@ -14,7 +14,7 @@
 // red-first-pin: installs a package of another kind, whose fields are not read
 // red-first-pin: a store record carries no field for a connector that declares none
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { socialProviders } from "better-auth/social-providers";
@@ -23,6 +23,18 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 const BUILT_IN = "@made-up/built-in-connector";
 const BUILT_IN_NO_TOOLS = "@made-up/built-in-no-tools-connector";
 const BUILT_IN_WRONG = "@made-up/built-in-wrong-connector";
+
+const generatedWrites = vi.hoisted(() => vi.fn());
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
+      if (String(args[0]).includes("/src/lib/generated/")) return generatedWrites(...args);
+      return fs.writeFileSync(...args);
+    },
+  };
+});
 
 const inventory = vi.hoisted(() => ({ extensions: [] as Record<string, unknown>[] }));
 // The generator refuses a tree without the system extensions, so the made-up package joins the real inventory.
@@ -36,6 +48,7 @@ vi.mock("../../../scripts/extensions/inventory.mjs", async (importOriginal) => {
     },
   };
 });
+
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {
@@ -144,17 +157,18 @@ afterAll(() => {
 });
 afterEach(() => {
   inventory.extensions = [];
+  generatedWrites.mockClear();
   vi.restoreAllMocks();
 });
 
-function manifest(kind: string, cinatra: Record<string, unknown>): string {
-  return JSON.stringify({ name: NAME, version: "1.0.0", cinatra: { kind, ...cinatra } });
+function manifest(kind: string, cinatra: Record<string, unknown>, name = NAME): string {
+  return JSON.stringify({ name, version: "1.0.0", cinatra: { kind, ...cinatra } });
 }
 
-function madeUpPackage(kind: string, cinatra: Record<string, unknown>): string {
+function madeUpPackage(kind: string, cinatra: Record<string, unknown>, name = NAME): string {
   const dir = mkdtempSync(path.join(tmpdir(), "connector-connection-"));
   roots.push(dir);
-  writeFileSync(path.join(dir, "package.json"), manifest(kind, cinatra));
+  writeFileSync(path.join(dir, "package.json"), manifest(kind, cinatra, name));
   // cinatra#5421: the install runs the manifest rules, which ask a connector for its access declaration.
   if (kind === "connector") {
     mkdirSync(path.join(dir, "cinatra"));
@@ -439,5 +453,60 @@ describe("the reader of a connector built into the image", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     expect(await read(BUILT_IN_WRONG)).toBeNull();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("cinatra.mcpPrimitivePrefixes must be a list of non-empty strings"));
+  });
+});
+
+describe("cinatra.secretSettingsFields", () => {
+  // red-first-expect: image settings paths
+  it("collects settings from the package manifest before emission", async () => {
+    const dir = madeUpPackage("connector", { secretSettingsFields: { quill: ["ink"] } });
+    inventory.extensions = [{
+      name: NAME, scope: "made-up", kind: "connector", version: "1.0.0", dir: path.relative(REPO_ROOT, dir),
+    }];
+    const result = await generator.buildManifest();
+    expect(Reflect.get(result, "secretSettings"), "image settings paths").toMatchObject({
+      quill: ["ink"],
+    });
+  });
+
+  // red-first-expect: invalid secret declaration reached emission
+  it.each([
+    null, [], { Bad: ["ink"] }, { quill: [] }, { quill: ["ink", "ink"] },
+    { quill: ["ink.dot"] }, { unused: ["ink"], quill: ["tips[].color.more"] },
+    { quill: ["tips[0].color"] }, { quill: [1] }, { quill: "ink" },
+  ].map(value => ({ value })))(
+    "refuses $value before output", async ({ value }) => {
+      const error = await generate("connector", { secretSettingsFields: value }).then(
+        () => "generated", (err: Error) => err.message,
+      );
+      expect(error, "invalid secret declaration reached emission").toContain("secretSettingsFields");
+      expect(generatedWrites).not.toHaveBeenCalled();
+    },
+  );
+
+  it("combines and sorts distinct paths from two packages for one id", async () => {
+    inventory.extensions = [NAME, "@made-up/second-connector"].map((name, index) => {
+      const paths = index === 0 ? ["tips[].color", "ink"] : ["ink", "cap"];
+      const dir = madeUpPackage("connector", { secretSettingsFields: { quill: paths } }, name);
+      return { name, scope: "made-up", kind: "connector", version: "1.0.0", dir: path.relative(REPO_ROOT, dir) };
+    });
+    const result = await generator.buildManifest();
+    expect(Reflect.get(result, "secretSettings")).toMatchObject({ quill: ["cap", "ink", "tips[].color"] });
+  });
+
+  it("refuses a name that is a field in one package and a list in another", async () => {
+    inventory.extensions = [NAME, "@made-up/second-connector"].map((name, index) => {
+      const dir = madeUpPackage("connector", { secretSettingsFields: { quill: index === 0 ? ["tips[].color"] : ["tips"] } }, name);
+      return { name, scope: "made-up", kind: "connector", version: "1.0.0", dir: path.relative(REPO_ROOT, dir) };
+    });
+    await expect(generator.buildManifest()).rejects.toThrow("quill: tips is both a field and the head of a list");
+  });
+
+  // red-first-expect: pinned connector secret settings
+  it("includes both pinned connector secrets in the committed map", () => {
+    const file = path.join(REPO_ROOT, "src/lib/generated/agent-bindings.ts");
+    const source = existsSync(file) ? readFileSync(file, "utf8") : "";
+    expect(source, "pinned connector secret settings").toMatch(/\["nango"\].*"secretKey"/);
+    expect(source).toMatch(/\["google_oauth"\].*"clientSecret"/);
   });
 });

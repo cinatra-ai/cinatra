@@ -10,8 +10,8 @@
 // shape, and the preserve-on-blank merge below are the screen's own — reached
 // in-process, with no redirect and no bound extension required.
 //
-// SEALING IS NOT REPEATED HERE. `secretKey` is a designated secret field, so
-// `writeConnectorConfigToDatabase` seals it through `sealSecretFields`
+// SEALING IS NOT REPEATED HERE. The save names `secretKey` as a secret field, so
+// `writeConnectorConfigToDatabase` seals it through `prepareSealedWrite`
 // (AES-256-GCM under a field-scoped AAD) before anything is persisted. This
 // module never encrypts, never decrypts, and never logs the value.
 // -----------------------------------------------------------------------------
@@ -73,7 +73,7 @@ export function provisionConnectorServiceSecret(
     };
   }
 
-  writeConnectorConfigToDatabase(CONNECTOR_SERVICE_CONFIG_ID, next);
+  writeConnectorConfigToDatabase(CONNECTOR_SERVICE_CONFIG_ID, next, { secretFields: ["secretKey"] });
   return {
     written: true,
     secretKeyOnFile: Boolean(next.secretKey),

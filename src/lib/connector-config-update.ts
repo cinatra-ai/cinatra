@@ -1,6 +1,6 @@
 import "server-only";
 
-import { hasSecretFields } from "@/lib/connector-config-secret-fields";
+import { secretFieldsFor } from "@/lib/connector-config-secret-fields";
 import {
   compareAndSwapMetadataValueInternal,
   readRawMetadataStringInternal,
@@ -27,7 +27,7 @@ export function updateConnectorConfigInDatabase(
   change: (stored: Record<string, unknown>) => Record<string, unknown>,
 ): void {
   // A field that is stored sealed has to pass `writeConnectorConfigToDatabase`.
-  if (hasSecretFields(connectorId)) throw new Error(`The settings "${connectorId}" have secret fields and cannot be updated in place.`);
+  if (secretFieldsFor(connectorId).length > 0) throw new Error(`The settings "${connectorId}" have secret fields and cannot be updated in place.`);
   const key = `connector_config:${connectorId}`;
   try {
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {

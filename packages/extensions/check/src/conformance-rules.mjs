@@ -390,6 +390,40 @@ export const SUBMISSION_RULES = Object.freeze({
 /** The fields, in the order they are read and reported. */
 export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner", "signInMethods"]);
 
+const SECRET_SETTINGS_ID_RE = /^[a-z0-9_-]+$/;
+const SECRET_SETTINGS_PATH_RE = /^[A-Za-z]\w*(?:\[\]\.[A-Za-z]\w*)?$/;
+
+/** One name of a settings id is a field or the head of a list, never both. */
+export function conflictingSecretPath(paths) {
+  const heads = new Set(paths.filter((path) => path.includes("[].")).map((path) => path.split("[].")[0]));
+  return paths.find((path) => heads.has(path));
+}
+
+/**
+ * The problems of a `cinatra.secretSettingsFields` value, one full sentence
+ * each; empty when it is sound. The host encrypts the named fields of a settings
+ * row for the packages of its image, so a value it cannot read in full is refused.
+ * @param {unknown} declaration
+ * @returns {string[]}
+ */
+export function secretSettingsProblems(declaration) {
+  const field = "cinatra.secretSettingsFields";
+  if (!isPlainObject(declaration)) {
+    return [`${field} must be an object keyed by settings id; it is ${JSON.stringify(declaration)}.`];
+  }
+  return Object.entries(declaration).flatMap(([id, paths]) => {
+    if (!SECRET_SETTINGS_ID_RE.test(id)) return [`${field} has an invalid settings id ${JSON.stringify(id)}.`];
+    const sound = Array.isArray(paths) && paths.length > 0 && new Set(paths).size === paths.length &&
+      Array.from(paths).every((path) => typeof path === "string" && SECRET_SETTINGS_PATH_RE.test(path));
+    if (!sound) return [`${field}.${id} must be a non-empty array of distinct paths (field or list[].field); it is ${JSON.stringify(paths)}.`];
+    // The `id` of a list entry is what carries its secrets from one save to the next.
+    const entryId = paths.find((path) => path.endsWith("[].id"));
+    if (entryId) return [`${field}.${id}: ${entryId} is the id of a list entry and cannot be a secret.`];
+    const both = conflictingSecretPath(paths);
+    return both ? [`${field}.${id}: ${both} is both a field and the head of a list.`] : [];
+  });
+}
+
 /**
  * The fields of one `cinatra` block that are present, values as written, or
  * `undefined` when the package is no connector or declares none of them.
@@ -3993,6 +4027,13 @@ export function checkManifest(tree, pkg, rules, options = {}) {
       severity: "advisory",
       detail: `the ${kind} does not state the version of the SDK it works with: cinatra.sdkAbiRange is ${range === undefined ? "missing" : JSON.stringify(range)}, so every version takes it. Write "sdkAbiRange": "^${major}" into the cinatra block, the major version of the present SDK.`,
     });
+  }
+
+  // A package of any kind can declare them, so every kind is checked.
+  if (Object.hasOwn(cinatra, "secretSettingsFields")) {
+    for (const detail of secretSettingsProblems(cinatra.secretSettingsFields)) {
+      findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
+    }
   }
 
   if (kind === "artifact") {
