@@ -21,11 +21,11 @@ let log: unknown[][];
 
 const asked = (key: string, ...ids: string[]) => ids.map((id) => ["asked", key, id]);
 
-/** What the gateway reads of an argument: of a request its headers and its body. */
+/** What the gateway can read of an argument, and all of a request. */
 const read = async (argument: unknown) => {
   if (!(argument instanceof Request)) return structuredClone(argument);
   const headers = Object.fromEntries(argument.headers);
-  return { headers, body: await argument.text() };
+  return { method: argument.method, url: argument.url, headers, body: await argument.text() };
 };
 const notes = (member: string) => async (...args: unknown[]) => {
   const entry: unknown[] = [member];
@@ -88,7 +88,7 @@ const PERSON = { userId: "me", userEmail: "me@example.test", userDisplayName: "M
 const PAGE = { connectorKey: "chat", providerConfigKey: "made-up-chat", connectionId: "c-1", reconnectConnectionId: "c-4", scope: "user" };
 const page = (fields: object = {}) =>
   new Request("http://localhost/api", { method: "POST", headers: { "x-page": "one" }, body: JSON.stringify({ ...PAGE, ...fields }) });
-const PAGE_READ = { headers: { "content-type": "text/plain;charset=UTF-8", "x-page": "one" }, body: JSON.stringify(PAGE) };
+const PAGE_READ = { method: "POST", url: "http://localhost/api", headers: { "content-type": "text/plain;charset=UTF-8", "x-page": "one" }, body: JSON.stringify(PAGE) };
 
 /** Each member that changes a connection and takes an object: a fresh set of arguments, what the gateway has to read of them, and who is asked for. */
 const MEMBERS: { member: string; args: () => unknown[]; gets?: unknown[]; asks: string }[] = [
@@ -125,6 +125,12 @@ describe.each(MEMBERS)("$member", ({ member, args, gets = args(), asks }) => {
     const called = call(member, own);
     if (moment === "right after the call") change();
     await called;
+    expect(log).toStrictEqual([...asked("chat", asks), [member, ...gets]]);
+  });
+
+  it("is called without a field that the contract does not name, at each depth", async () => {
+    const more = (value: unknown): unknown => (typeof value !== "object" || value === null || value instanceof Request ? value : { ...value, ...("endUser" in value && { endUser: more(value.endUser) }), madeUp: "field" });
+    await call(member, args().map(more));
     expect(log).toStrictEqual([...asked("chat", asks), [member, ...gets]]);
   });
 
@@ -168,7 +174,8 @@ it("the body of a page is the one that was asked about, also of a request that a
       clone = () => this;
     }
     await call(member, [new Changing("http://localhost/api", { method: "POST", headers: { "x-page": "one" } }), {}]);
-    expect(log).toStrictEqual([...asked("chat", asks), [member, { headers: { "x-page": "one" }, body: PAGE_READ.body }, {}]]);
+    expect(log).toStrictEqual([...asked("chat", asks), [member, { ...PAGE_READ, headers: { "x-page": "one" } }, {}]]);
+    expect(reads).toBe(1);
   }
 });
 
@@ -184,40 +191,92 @@ it("the body stays the one that was asked about where the caller still has its b
     meanwhile = () => bytes.set(other);
     await call(member, [new Keeping("http://localhost/api", { method: "POST", headers: { "x-page": "one" } }), {}]);
     expect(new TextDecoder().decode(bytes)).toContain("c-8");
-    expect(log).toStrictEqual([...asked("chat", asks), [member, { headers: { "x-page": "one" }, body: PAGE_READ.body }, {}]]);
+    expect(log).toStrictEqual([...asked("chat", asks), [member, { ...PAGE_READ, headers: { "x-page": "one" } }, {}]]);
   }
 });
 
-/** Every text that a member takes, by place and, in an object, by field: those it cannot do without, and those it can. */
-const TEXTS: Record<string, { args: () => unknown[]; required: [at: number, field?: string][]; optional: [at: number, field: string][] }> = {
-  saveNangoConnectionRecord: { args: MEMBERS[0].args, required: [[0], [1, "connectionId"], [1, "providerConfigKey"]],
-    optional: [...["connectedAt", "scope", "userId", "displayName", "email", "authMode"].map((field): [number, string] => [1, field]), [2, "scope"], [2, "userId"]] },
-  removeNangoConnectionRecord: { args: MEMBERS[1].args, required: [[0], [1]], optional: [[2, "scope"], [2, "userId"]] },
-  clearNangoConnectionRecords: { args: MEMBERS[2].args, required: [[0]], optional: [[1, "scope"], [1, "userId"]] },
-  importNangoConnection: { args: MEMBERS[3].args, required: [[0, "providerConfigKey"], [0, "connectionId"]], optional: [[0, "connectorKey"]] },
-  createNangoConnectSession: { args: MEMBERS[4].args, required: [[0, "connectorKey"]],
-    optional: ["reconnectConnectionId", "scope", "userId", "userEmail", "userDisplayName"].map((field) => [0, field]) },
-  handleNangoConnectSessionRequest: { args: MEMBERS[5].args, required: [], optional: ["userId", "userEmail", "userDisplayName"].map((field) => [1, field]) },
-  handleNangoConnectionSaveRequest: { args: MEMBERS[6].args, required: [], optional: [[1, "userId"]] },
-  deleteNangoConnection: { args: () => ["made-up-chat", "c-1"], required: [[0], [1]], optional: [] },
-  deleteNangoConnectionStrict: { args: () => ["made-up-chat", "c-1"], required: [[0], [1]], optional: [] },
+/** A call with every argument and every field that the contract names: one that it gains does not compile until it stands here. */
+type Whole<T> = T extends Request | string | boolean ? T : string extends keyof T ? T : { [K in keyof T]-?: Whole<NonNullable<T[K]>> };
+type WholeCall<M extends keyof NangoSystemSurface> = Whole<Parameters<Extract<NangoSystemSurface[M], (...args: never[]) => unknown>>>;
+const WHOLE: { [M in "saveNangoConnectionRecord" | "removeNangoConnectionRecord" | "clearNangoConnectionRecords" | "importNangoConnection" | "createNangoConnectSession"
+  | "handleNangoConnectSessionRequest" | "handleNangoConnectionSaveRequest" | "deleteNangoConnection"]: () => WholeCall<M> } & { deleteNangoConnectionStrict: () => [string, string] } = {
+  saveNangoConnectionRecord: () => ["chat", structuredClone(RECORD), { ...OPTIONS }],
+  removeNangoConnectionRecord: () => ["chat", "c-1", { ...OWN }],
+  clearNangoConnectionRecords: () => ["chat", { ...OWN }],
+  importNangoConnection: () => [{ ...structuredClone(IMPORT), endUser: { id: "me", email: "me@example.test", display_name: "Me" } }],
+  createNangoConnectSession: () => [{ ...SESSION }],
+  handleNangoConnectSessionRequest: () => [page(), { ...PERSON }],
+  handleNangoConnectionSaveRequest: () => [page(), { userId: "me" }],
+  deleteNangoConnection: () => ["made-up-chat", "c-1"],
+  deleteNangoConnectionStrict: () => ["made-up-chat", "c-1"],
+};
+/** The places that a call cannot do without, "0" the first argument and "0.id" its field "id". Every other place can be left out. */
+const NEEDED: Record<string, string[]> = {
+  saveNangoConnectionRecord: ["0", "1", "1.connectionId", "1.providerConfigKey"],
+  removeNangoConnectionRecord: ["0", "1"],
+  clearNangoConnectionRecords: ["0"],
+  importNangoConnection: ["0", "0.providerConfigKey", "0.connectionId", "0.credentials", "0.endUser.id"],
+  createNangoConnectSession: ["0", "0.connectorKey"],
+  handleNangoConnectSessionRequest: ["0"],
+  handleNangoConnectionSaveRequest: ["0"],
+  deleteNangoConnection: ["0", "1"],
+  deleteNangoConnectionStrict: ["0", "1"],
+};
+/** What stands in these is the caller's own, and is handed on as JSON. */
+const JSON_FIELDS = ["credentials", "metadata", "connectionConfig"];
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !(value instanceof Request);
+
+/** Every place of a call with the value that stands there. */
+const placesOf = (value: Record<string, unknown> | unknown[], path: string[] = []): [path: string[], value: unknown][] =>
+  Object.entries(value).flatMap(([name, inside]): [string[], unknown][] => [[[...path, name], inside],
+    ...(isPlainObject(inside) && !JSON_FIELDS.includes(name) ? placesOf(inside, [...path, name]) : [])]);
+/** The call with another value at one place, or with nothing there. */
+const withValue = (args: unknown[], path: string[], ...value: [unknown?]): unknown[] => {
+  const last = path.at(-1) as string;
+  const holder = path.slice(0, -1).reduce((at: Record<string, unknown>, name) => at[name] as Record<string, unknown>, args as unknown as Record<string, unknown>);
+  if (value.length) holder[last] = value[0];
+  else if (path.length === 1) args.length = Number(last);
+  else delete holder[last];
+  return args;
 };
 
-it.each(Object.keys(TEXTS))("%s refuses anything but a text in the place of a text before anything is asked or called", async (member) => {
-  const { args, required, optional } = TEXTS[member];
-  const put = (at: number, field: string | undefined, value: unknown) =>
-    args().map((arg, place) => (place !== at ? arg : field === undefined ? value : { ...(arg as object), [field]: value }));
-  const others = [7, 0, true, false, ["c-1"], { toString: () => "c-1" }, () => "c-1"];
-  const refused = (at: number, field: string | undefined, end: string) =>
-    new TypeError(`${field === undefined ? "Argument" : `${field} in argument`} ${at + 1} of ${member} must be a text${end}.`);
-  for (const [at, field] of required) {
-    for (const value of [...others, undefined, null, ""]) await expect(call(member, put(at, field, value))).rejects.toStrictEqual(refused(at, field, " that is not empty"));
-    if (field === undefined) await expect(call(member, args().slice(0, at))).rejects.toThrow(TypeError);
+/** What is refused at a place where `value` is right, and what the refusal says. */
+function wrongAt(name: string, value: unknown): [wrong: unknown[], mustBe: string] {
+  const [list, object, text, call] = [["c-1"], { id: "c-1" }, "c-1", () => "c-1"];
+  if (name === "scope") return [[7, true, list, object, call, "", "other"], '"app" or "user"'];
+  if (typeof value === "string") return [[7, 0, true, false, list, object, call], "a text"];
+  if (typeof value === "boolean") return [[7, 0, text, "", list, object, call], "true or false"];
+  if (value instanceof Request) return [[7, true, text, list, object, call], "a request"];
+  return [[7, 0, true, false, text, "", list], "an object"];
+}
+
+it.each(Object.entries(WHOLE))("%s refuses what the contract does not allow at any place before anything is asked or called", async (member, whole) => {
+  const needed = NEEDED[member];
+  const places = placesOf(whole());
+  expect(places.map(([path]) => path.join("."))).toEqual(expect.arrayContaining(needed));
+  const left: unknown[][] = [];
+  for (const [path, value] of places) {
+    const what = path.reduce((outer, name) => (outer ? `${name} in ${outer[0].toLowerCase()}${outer.slice(1)}` : `Argument ${Number(name) + 1} of ${member}`), "");
+    const refuses = async (mustBe: string, ...given: [unknown?]) =>
+      await expect(call(member, withValue(whole(), path, ...given)), `${path} ${String(given[0])}`).rejects.toStrictEqual(new TypeError(`${what} must be ${mustBe}.`));
+    const [wrong, mustBe] = wrongAt(path.at(-1) as string, value);
+    for (const one of wrong) await refuses(mustBe, one);
+    if (JSON_FIELDS.includes(path.at(-1) as string)) await refuses(mustBe, () => "c-1");
+    if (!needed.includes(path.join("."))) {
+      left.push(withValue(whole(), path), withValue(whole(), path, undefined));
+      if (path.at(-2) === "tags") await refuses(mustBe, null);
+      else left.push(withValue(whole(), path, null));
+      continue;
+    }
+    await refuses(mustBe, undefined);
+    await refuses(mustBe, null);
+    if (path.length > 1) await refuses(mustBe);
+    if (path.length === 1) await expect(call(member, withValue(whole(), path))).rejects.toThrow(TypeError);
+    if (typeof value === "string") await refuses("a text that is not empty", "");
   }
-  for (const [at, field] of optional) for (const value of others) await expect(call(member, put(at, field, value))).rejects.toStrictEqual(refused(at, field, ""));
-  await expect(call(member, [...args(), {}])).rejects.toStrictEqual(new TypeError(`${member} takes no argument ${args().length + 1}.`));
+  await expect(call(member, [...whole(), undefined])).rejects.toStrictEqual(new TypeError(`${member} takes no argument ${whole().length + 1}.`));
   expect(log).toEqual([]);
-  for (const [at, field] of optional) for (const value of [undefined, null, ""]) await expect(call(member, put(at, field, value))).resolves.toBeDefined();
+  for (const args of left) await expect(call(member, args)).resolves.toBeDefined();
 });
 
 // red-first-pin: the question comes first and names every connection the change touches, under each key it touches
