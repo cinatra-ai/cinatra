@@ -849,6 +849,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(world.sent).toEqual([RETRY]);
   });
 
+  // red-first-expect: splitGateAnswer is not a function
   it("keeps both form fields on a normal answer", async () => {
     await pause([empty]);
     world.policy = { steps: [] };
