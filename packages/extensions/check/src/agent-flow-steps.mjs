@@ -1,6 +1,7 @@
 // The reading of the review and publish steps of an agent's flow (cinatra#7909).
-// The check scripts/audit/lifecycle-content-gate.mjs reads it from here. Each
-// function takes a parsed flow and reads nothing else.
+// Two checks read it: core's over the pinned agents, scripts/audit/lifecycle-content-gate.mjs,
+// and the one in an agent's own repository, `flowStepFindings` in ./conformance-rules.mjs.
+// Each function takes a parsed flow and reads nothing else.
 
 import { isPlainObject } from "./agent-flow.mjs";
 

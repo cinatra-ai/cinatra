@@ -101,7 +101,7 @@ const packageOf = (license, files) => ({
   "README.md": README,
   "package.json": JSON.stringify({
     name: "@example-org/made-up-connector", version: "0.1.0", ...license, files: ["src", "cinatra"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2" },
+    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", serverEntry: "./src/index.ts" },
   }),
   "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
   "src/index.ts": "export const made = 1;\n",
