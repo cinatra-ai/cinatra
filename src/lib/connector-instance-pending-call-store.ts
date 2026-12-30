@@ -1567,8 +1567,12 @@ type ReleaseState = {
   readonly pendingCallId: string;
   readonly toolName: string;
   readonly argsHash: string;
-  readonly toolFingerprint: string;
-  readonly targetFingerprint: string;
+  /** The run whose held call this is (cinatra#6470); null for a call of a chat. */
+  readonly runId: string | null;
+  /** A chat call's release is bound to the registration it was parked against (cinatra#6324): the park's
+   * fingerprints. Null for a release that names none. */
+  readonly toolFingerprint: string | null;
+  readonly targetFingerprint: string | null;
   /** The registration generation the executor read; null when its reading named none. */
   readonly generation: number | null;
   /** The caller's release object, marked when the boundary refused its call. */
@@ -1599,9 +1603,11 @@ export function runWithOutwardHoldRelease<T>(
     pendingCallId: string;
     toolName: string;
     args: Record<string, unknown>;
+    /** The run of a run's held call (cinatra#6470). */
+    runId?: string;
     /** The park's fingerprints (`computeOutwardToolFingerprint` / `computeOutwardTargetFingerprint`). */
-    toolFingerprint: string;
-    targetFingerprint: string;
+    toolFingerprint?: string;
+    targetFingerprint?: string;
     /** The registration generation the executor's identity check read. */
     generation?: number | null;
   },
@@ -1611,8 +1617,9 @@ export function runWithOutwardHoldRelease<T>(
     pendingCallId: release.pendingCallId,
     toolName: release.toolName,
     argsHash: computeArgsDigest(release.args).hash,
-    toolFingerprint: release.toolFingerprint,
-    targetFingerprint: release.targetFingerprint,
+    runId: release.runId ?? null,
+    toolFingerprint: release.toolFingerprint ?? null,
+    targetFingerprint: release.targetFingerprint ?? null,
     generation: typeof release.generation === "number" ? release.generation : null,
     source: release,
     used: false,
@@ -1635,21 +1642,43 @@ export type OutwardHoldReleaseTake =
   /** The released tool is on another registration: refuse the call (the release is used up). */
   | { kind: "registration_changed"; pendingCallId: string };
 
+/** The released arguments, and no others. */
+function isReleasedArgs(state: ReleaseState, args: unknown): boolean {
+  const record =
+    args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
+  return record !== null && computeArgsDigest(record).hash === state.argsHash;
+}
+
 /**
- * Use up the release in scope for this call. The registration is compared
- * first: `registration_changed` (and the release is used up) when the released
- * tool is on another registration, whatever the arguments are, because another
- * registration may read them differently. On the bound registration,
- * `released` when the arguments are exactly the released ones; otherwise
- * `none`.
+ * Use up the release in scope for this call. Returns the released pending-call
+ * id when the call is exactly the released one and the release is unused;
+ * otherwise null. A release of a run's held call serves that run only, and only a
+ * caller that names it (`runId`); a chat's release serves no run, and one that is
+ * bound to a registration is taken with `takeBoundOutwardRelease` only.
  */
-export function takeOutwardHoldRelease(
+export function takeOutwardHoldRelease(toolName: string, args: unknown, runId?: string): string | null {
+  const state = releaseStorage.getStore();
+  if (!state || state.used || state.toolName !== toolName || state.runId !== (runId ?? null)) return null;
+  if (state.targetFingerprint !== null || !isReleasedArgs(state, args)) return null;
+  state.used = true;
+  return state.pendingCallId;
+}
+
+/**
+ * Use up a chat's release for a call that is about to run on `registration`. The
+ * registration is compared first: `registration_changed` (and the release is used
+ * up) when the released tool is on another registration, whatever the arguments
+ * are, because another registration may read them differently. On the bound
+ * registration, `released` when the arguments are exactly the released ones;
+ * otherwise `none`.
+ */
+export function takeBoundOutwardRelease(
   toolName: string,
   args: unknown,
   registration: OutwardHoldRegistration,
 ): OutwardHoldReleaseTake {
   const state = releaseStorage.getStore();
-  if (!state || state.used || state.toolName !== toolName) return { kind: "none" };
+  if (!state || state.used || state.runId !== null || state.toolName !== toolName) return { kind: "none" };
   const owner = registration.owner;
   const declared = registration.declaredOutward;
   const sameRegistration =
@@ -1664,9 +1693,7 @@ export function takeOutwardHoldRelease(
     refusedReleases.add(state.source);
     return { kind: "registration_changed", pendingCallId: state.pendingCallId };
   }
-  const record =
-    args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
-  if (!record || computeArgsDigest(record).hash !== state.argsHash) return { kind: "none" };
+  if (!isReleasedArgs(state, args)) return { kind: "none" };
   state.used = true;
   return { kind: "released", pendingCallId: state.pendingCallId };
 }

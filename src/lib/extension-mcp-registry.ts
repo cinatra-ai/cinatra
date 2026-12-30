@@ -436,6 +436,8 @@ export type CapturedHostPrimitive = {
   inputSchema?: unknown;
   /** The registration gave no input schema, and `inputSchema` is the one the host serves in its place (cinatra#6324). */
   takesNoArguments?: true;
+  /** The registration's MCP markings as it wrote them (cinatra#6470). */
+  markings?: unknown;
 };
 
 /**
@@ -443,6 +445,15 @@ export type CapturedHostPrimitive = {
  * schema in its place; a chat call of such a tool still parks with no arguments. The tool server reads the mark too.
  */
 const NO_INPUT_SCHEMA = Symbol.for("@cinatra-ai/host:no-input-schema/v1");
+
+/** A registration's markings as it wrote them; undefined when it states none. */
+function readMarkings(config: unknown): unknown {
+  try {
+    return (config as { annotations?: unknown } | null | undefined)?.annotations;
+  } catch {
+    return { unreadable: true }; // never read as no markings
+  }
+}
 
 /** A registration's input schema as it wrote it; undefined when it states none or cannot be read. */
 function readInputSchema(config: unknown): unknown {
@@ -606,7 +617,8 @@ export function createSelfPrimitiveRecordingServer(
       const planned = recorder.record(name, config);
       recorder.markRegistered(planned);
       const takesNoArguments = (config as { [NO_INPUT_SCHEMA]?: true } | null | undefined)?.[NO_INPUT_SCHEMA];
-      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config), ...(takesNoArguments ? { takesNoArguments } : {}) });
+      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config), markings: readMarkings(config),
+        ...(takesNoArguments ? { takesNoArguments } : {}) });
       return undefined as never;
     },
     registerResource: () => undefined as never,

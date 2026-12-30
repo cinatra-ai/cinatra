@@ -38,7 +38,7 @@ import type { OboCeilingChain, OboCeilingTier } from "@cinatra-ai/mcp-server/obo
 import { PENDING_CONFIRMATION_MESSAGE_PREFIX } from "@/lib/connector-instance-mcp-transport";
 import {
   parkPendingToolCall,
-  takeOutwardHoldRelease,
+  takeBoundOutwardRelease,
   markOutwardHoldReleaseRefused,
   pendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
@@ -395,6 +395,16 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
       // The boundary's other rules; a call they refuse never uses the decision up.
       const decision = await decideMcpBoundary(req, true);
       if (!decision.allowed && decision.shouldBlock) return decision;
+      // cinatra#6470: a held call of this run that a person confirmed carries its own release, for exactly this tool
+      // and these arguments, once. It stands in the place of the recorded decision below.
+      const { takeOutwardHoldRelease } = await import("@/lib/connector-instance-pending-call-store");
+      const releasedCallId = takeOutwardHoldRelease(req.primitiveName, req.toolArguments, req.ctx?.runId ?? undefined);
+      if (releasedCallId !== null) {
+        await audit(req, "agent_run", "allowed", {
+          mode: "enforced", boundary: perimeter, via: "held_call_release", pendingCallId: releasedCallId,
+        });
+        return decision;
+      }
       // 3: the person's decision, consumed once before the effect.
       const consumption = await host.consumeOutwardRunAction(checked);
       // 4: this one call is admitted.
@@ -457,7 +467,7 @@ function argumentsRecord(args: unknown): Record<string, unknown> | null {
  * generation). */
 function takeReleaseFor(req: McpBoundaryRequest) {
   const owner = req.heldCallOwner;
-  return takeOutwardHoldRelease(req.primitiveName, argumentsRecord(req.toolArguments), {
+  return takeBoundOutwardRelease(req.primitiveName, argumentsRecord(req.toolArguments), {
     owner: owner ? pendingToolCallOwner(owner, req.primitiveName) : null,
     declaredOutward: req.declaresOutward === true ? req.outwardDeclaration ?? null : null,
     generation: req.registrationGeneration ?? null,

@@ -61,6 +61,7 @@ type CapturedHostPrimitive = {
   inputSchema?: unknown;
   /** The registration gave no input schema, and `inputSchema` is the host's (cinatra#6324). */
   takesNoArguments?: true;
+  markings?: unknown;
 };
 
 // GENERATION-KEYED CACHE (#310). The host's `name → handler` map is memoised,
@@ -571,6 +572,143 @@ export async function callDeclaredStepPrimitive(primitiveName: string, input: un
   // A failure told in words only has no outputs for the flow: it fails the step, it is no answer.
   if (result?.isError === true && result.structuredContent === undefined) throw new Error("the tool answered with an error");
   return unwrapCallToolResult(result);
+}
+
+// ---------------------------------------------------------------------------
+// A HELD CALL OF AN AGENT RUN (cinatra#6470). A person confirmed it, and it runs
+// once, with the held arguments, against the registration it was held for.
+// ---------------------------------------------------------------------------
+
+/** What a held call is bound to: who serves the tool, and what its registration says. Plain JSON values. */
+export type RunToolRegistration = {
+  owner: NonNullable<PlannedPrimitive["dispatchTarget"]>;
+  /** The input schema as JSON Schema, as the server advertises it; null when the registration states none. */
+  inputSchema: unknown;
+  markings: unknown;
+  declaredOutward: PlannedPrimitive["declaredOutward"];
+};
+
+/** The current registration of a tool for the run of the current frame; null for no such tool, and for one that
+ * does not resolve for this run or whose schema cannot be read. */
+export async function readRunToolRegistration(primitiveName: string): Promise<RunToolRegistration | null> {
+  const captured = (await getHandlers()).get(primitiveName);
+  return captured ? registrationForRun(captured) : null;
+}
+
+async function registrationForRun(captured: CapturedHostPrimitive): Promise<RunToolRegistration | null> {
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  const runId = mcpRequestContextStorage.getStore()?.runId;
+  if (!runId) return null;
+  const owner = (await resolveCallerBoundIdentity(captured.planned, runId))?.dispatchTarget ?? null;
+  if (!owner) return null;
+  let inputSchema: unknown = null;
+  if (captured.inputSchema !== undefined && captured.inputSchema !== null) {
+    try {
+      inputSchema = (captured.inputSchema as { "~standard": { jsonSchema: { input: (o: { target: string }) => unknown } } })[
+        "~standard"
+      ].jsonSchema.input({ target: "draft-2020-12" });
+    } catch {
+      return null;
+    }
+    if (inputSchema === null || typeof inputSchema !== "object" || Array.isArray(inputSchema)) return null;
+  }
+  return { owner, inputSchema, markings: captured.markings ?? null, declaredOutward: captured.planned.declaredOutward };
+}
+
+/** What the release of a held call asks. `changedSinceHold`: a code when this registration is not the held one.
+ * `frameNow`: the run's frame as it is now, null when it changed. `inTime`: whether the time limit still runs. */
+export type HeldRunCallQuestions = {
+  changedSinceHold: (current: RunToolRegistration) => string | null;
+  frameNow: () => Promise<import("@cinatra-ai/mcp-server/request-context").McpRequestContext | null>;
+  inTime: () => boolean;
+};
+
+/**
+ * Run a confirmed held call for the run of the current frame. It is refused with a code, and the tool not reached,
+ * unless all of this holds:
+ *   1. the current registration is the held one;
+ *   2. the call's source is the run's and still current, and its step may call the tool
+ *      (`prepareDeclaredRunToolArguments`);
+ *   3. the MCP boundary lets the call through on its single-use release. A held call is always decided there as one
+ *      that acts outward, also when its registration does not say so: that way the proof of an extension's loaded
+ *      files is asked of every held call.
+ * Each of these waits, and what was read before a wait can be false after it. So the frame is read again after them,
+ * and `mayStart` below is the one place that is asked directly before the handler starts, with no wait in between.
+ * After the frame only the dispatch of an extension's tool waits once more, for the version that serves the run.
+ * An error of the tool itself is thrown.
+ */
+export async function callHeldRunPrimitive(
+  primitiveName: string,
+  args: Record<string, unknown>,
+  { changedSinceHold, frameNow, inTime }: HeldRunCallQuestions,
+): Promise<{ outcome: "refused"; code: string } | { outcome: "answered"; result: unknown }> {
+  const refused = (code: string) => ({ outcome: "refused" as const, code });
+  let started = false;
+  let stop: string | null = null;
+  let codeOf: (err: unknown) => string | null = () => null;
+  let extensionTool = false;
+  let result: Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
+  try {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    const { prepareDeclaredRunToolArguments, runActionRefusalClassCode } = await import("@/lib/extension-host-context");
+    const { enforceMcpBoundary, RECORDED_DECISION_REQUIRED_REASON } = await import("@/lib/authz/mcp-boundary");
+    const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+    const { listExtensionMcpTools } = await import("@/lib/extension-mcp-registry");
+    const { isLoadedExtensionIdentityCurrent } = await import("@/lib/extension-capabilities-registry");
+    codeOf = runActionRefusalClassCode;
+    const ctx = mcpRequestContextStorage.getStore();
+    if (!ctx?.runId) return refused("run_frame_missing");
+    const generation = getActivationGeneration();
+    const captured = (await getHandlers()).get(primitiveName);
+    const current = captured ? await registrationForRun(captured) : null;
+    if (!captured || !current) return refused("tool_not_found");
+    const changed = changedSinceHold(current);
+    if (changed !== null) return refused(changed);
+
+    const { owner, declaredOutward } = current;
+    const prepared = await mcpRequestContextStorage.run(ctx, () =>
+      prepareDeclaredRunToolArguments(primitiveName, args, { outward: declaredOutward }));
+    const decision = await enforceMcpBoundary({ primitiveName, ctx, delegatedRestricted: false,
+      declaresOutward: true, dispatchTarget: owner, outwardOwner: owner,
+      outwardSubject: declaredOutward?.subject ?? null, toolArguments: prepared });
+    if (!decision.allowed) {
+      const guarded = `${RECORDED_DECISION_REQUIRED_REASON}:`;
+      return refused(decision.reason.startsWith(guarded) ? decision.reason.slice(guarded.length) : "tool_not_authorized");
+    }
+
+    const runFrame = await frameNow();
+    if (!runFrame) return refused("run_frame_changed");
+
+    // The map of the host's tools is built again only when an extension is loaded, updated or removed. (The tools of
+    // published agents come from the database; the boundary refuses them here.) An extension's registration is compared
+    // by object: here for the default one, and for a pinned version by the dispatch itself, right before it asks this.
+    extensionTool = owner.kind !== "host";
+    const mayStart = () => {
+      stop = !inTime() ? "execution_not_started"
+        : !extensionTool && getActivationGeneration() !== generation ? "tool_changed"
+        : extensionTool && !isLoadedExtensionIdentityCurrent(owner.loadedIdentity) ? "action_loaded_identity_stale"
+        : owner.kind === "extension-default" && !listExtensionMcpTools().some((tool) => tool === owner.registration) ? "tool_not_found"
+        : null;
+      if (stop !== null) throw new Error(stop);
+      started = true;
+    };
+    result = await mcpRequestContextStorage.run(runFrame, async () => {
+      if (extensionTool) return dispatchAuthorizedExtensionPrimitive(owner, prepared, mayStart);
+      mayStart();
+      return captured.handler(prepared, makeMinimalExtra());
+    }) as typeof result;
+  } catch (err) {
+    if (started) throw err;
+    return refused(stop ?? codeOf(err) ?? "action_admission_unavailable");
+  }
+  // An extension's error without a readable text has no mark of its own: `wrapExtensionToolResult` puts the whole answer
+  // into the structured part.
+  const inner = extensionTool ? result?.structuredContent as { isError?: unknown } | null | undefined : null;
+  if (result?.isError === true || inner?.isError === true) {
+    const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
+    throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
+  }
+  return { outcome: "answered", result: unwrapCallToolResult(result) };
 }
 
 /** The arguments as the registration's input schema (Standard Schema, as the MCP server reads it) accepts them, or null;

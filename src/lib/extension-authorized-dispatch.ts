@@ -37,13 +37,15 @@ import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/
  * Dispatch ONE extension primitive at the EXACT identity that was authorized,
  * refusing rather than crossing versions. Returns the same MCP envelope the
  * captured wrapper returns, so the caller's result handling is unchanged.
+ * `beforeHandler` is asked right before the handler runs, after the last wait: it
+ * throws when the call may not start any more (cinatra#6470).
  */
 export async function dispatchAuthorizedExtensionPrimitive(
   target: PrimitiveDispatchTarget,
   input: unknown,
-  /** cinatra#6324: given for a confirmed call. Run right before the handler,
-   * with whether the authorized registration is still the served one. */
-  beforeInvoke?: (stillRegistered: boolean) => void,
+  /** Run right before the handler, after the last wait, with whether the authorized registration is still the served
+   * one (cinatra#6324, cinatra#6470). A throw stops the call. */
+  beforeHandler?: (stillRegistered: boolean) => void,
 ): Promise<unknown> {
   // cinatra#3745: WHAT IS AUTHORIZED IS WHAT RUNS. The target carries the
   // registration object whose declaration was planned (and, for an extension,
@@ -72,11 +74,10 @@ export async function dispatchAuthorizedExtensionPrimitive(
         name: registration.name,
         version: target.version,
         registration: registration as RetainedVersionKeyedMcpTool,
+        // The serving reads the retained entry again and refuses another one, with nothing awaited after that.
+        beforeHandler: beforeHandler && (() => beforeHandler(true)),
       },
       input,
-      {},
-      // The serving reads the retained entry again and refuses another one, with nothing awaited after that.
-      beforeInvoke && (() => beforeInvoke(true)),
     );
     return wrapExtensionToolResult(raw);
   }
@@ -107,11 +108,9 @@ export async function dispatchAuthorizedExtensionPrimitive(
     );
   }
   const raw = await dispatchPlannedExtensionMcpTool(
-    { expected: "default", tool },
-    input,
-    {},
     // The registry is asked again: the edge reading is awaited since the check above.
-    beforeInvoke && (() => beforeInvoke(listExtensionMcpTools().includes(tool))),
+    { expected: "default", tool, beforeHandler: beforeHandler && (() => beforeHandler(listExtensionMcpTools().includes(tool))) },
+    input,
   );
   return wrapExtensionToolResult(raw);
 }
