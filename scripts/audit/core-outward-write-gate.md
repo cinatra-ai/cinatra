@@ -16,7 +16,7 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 ## What it judges
 
 Files, by the module they import, by two written-out ids, by four table names, by the columns of a
-table for tasks and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+table for tasks, the fields of a type for them and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
@@ -70,7 +70,17 @@ workspace packages.
 
 Both stand only under `recorded`, and a further place of the same name in a file is `#2`.
 
-A table with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
+- **A type for tasks**: an `interface`, a `type` or a `class` with a name of its own, at any place in a
+  `.ts`, `.tsx` or `.d.ts` file, that has one of `TASK_NAMES` together with one of `TASK_FIELDS`, spelled
+  as for a table. TypeScript says which members it has, those it takes from another type or from another file of
+  core among them, with the options of the product's `tsconfig.json`. Of a type that is one of several (`A | B`),
+  each is read by itself. A member counts when it can hold a value: a method, a member whose type is only ever a
+  function signature, a `static` member and one that is never there or only `null` (`dueDate?: never`) do not. Neither does a member of one of TypeScript's
+  own types (`name` of an `Error`), nor one whose type is `any` or comes from an outside package.
+  Only what is written down as a type is read: one that takes in a part from an outside package, the type of a
+  value (`typeof x`) or a declaration of core with type parameters is not, see "Next stage". The failure names a type as `type <name>`. It cannot be put on the list, so nothing is compared with the base branch.
+
+A table or a type with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
 If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
 
 A file must be on the list when it takes one of them in one of these ways:
@@ -139,7 +149,7 @@ Each row is one test with the same number.
 | 20 | a contract no longer declares a watched member | fails |
 | 21 | core declares a table for the tasks of a project tool | fails |
 | 22 | each written form of such a table | fails |
-| 23 | a table with a name and no planning field; a table with a planning field and no title or name; a type or a value with such fields | passes |
+| 23 | a table with a name and no planning field; a table with a planning field and no title or name; a value with such fields | passes |
 | 24 | core declares an operation on tasks, each of the nine and in each written form | fails |
 | 25 | core takes such an operation out of an object / another name, a comment, a text, a binding of any other kind | fails / passes |
 | 26 | such places under `recorded` / without an issue, under `allowed`, a record whose place is gone | passes / fails |
@@ -151,6 +161,13 @@ Each row is one test with the same number.
 | 32 | each written form of such a text | fails |
 | 33 | other tables made by SQL text, other statements on those tables, a comment, a message | passes |
 | 34 | such a table under `recorded` / under `allowed`, beside the same table through drizzle in one file; against the base branch as many places as its source holds, or fewer / one more | passes / fails; passes / fails |
+| 35 | core declares a type for the tasks of a project tool, also when a list names it | fails |
+| 36 | each written form of such a type | fails |
+| 37 | other types; a type whose title, name or planning field is only a method, a function, `static`, never there or not known; a test, the SDK | passes |
+| 38 | a type that takes in a part from an outside package / the same one with a part of core in its place | passes / fails |
+| 39 | a type that takes in the type of a value / the same one written down as a type | passes / fails |
+| 40 | a type with type parameters, or that takes in such a type of core / the same one without them | passes / fails |
+| 41 | a member taken out with one computed key after another / with a computed and a written key | passes / fails |
 
 ## Next stage
 
@@ -164,9 +181,31 @@ Each row is one test with the same number.
   not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
 - In SQL text a literal between dollar signs is read like the body of a `DO` block, so a statement in such a
   literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
-- A type, an interface or a class for tasks is not read. Whether a member is a field is a question of its
-  type, which can stand in another file, so the base branch and the change have to be read with the same
-  program.
+- A type that takes in a part from an outside package is not read as one for tasks, whatever core writes beside that part:
+  `React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }`. The check does not read those packages, so
+  it does not know what such a type holds. A `.mjs` file of core is not read either and counts the same.
+- A type that takes in the type of a value is not read either, whatever the value is made of: `typeof task`,
+  `ReturnType<typeof makeTask>`, `Awaited<ReturnType<typeof loadTask>>`, `(typeof TASKS)[number]`,
+  a class whose base is made by a call.
+- A declaration of core with type parameters (`interface Page<X> { ... }`) is not read, whatever its members are, and
+  neither is a type that takes one in (`Page<string> & { dueDate: string }`) or that is put together from a type parameter, with
+  `infer` too. TypeScript's own ones (`Partial`, `Pick`, `Record`, `Promise`, a list) are read with what they are given.
+  When this was built, core had 70 declarations with type parameters.
+- Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
+  clear, the type is not read. What a member holds (`{ icon: React.ReactNode; page: Page<string> }`) is no such part.
+  When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member counts and
+  those beside it do not. When `Props` has an outside part or a value in a base, this holds for a member that `Props`
+  writes itself as an interface or a class, not for one that comes from its base or through another type
+  (`Partial<Props>["row"]`). Of a method the parameters and the result count together. An element (`Rows[number]`,
+  `Rows[0]`) and what a `Record` holds (`Rows[string]`) count as a whole, with all that the list or the `Record` is
+  written with. With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
+  counts, not what it holds; a class with such a key, and one such key after another,
+  are not read.
+- When this was built, 579 of the 6777 declarations in core were not read for one of these reasons, 94 of them only
+  because of type parameters.
+- A type without a name of its own is not read as one for tasks: one written at a parameter, a variable or a
+  member (`tasks: { title: string; dueDate: string }[]`), and a class expression. Neither is a member with a `#`
+  before its name.
 - A table for tasks with none of the planning fields, for example only an id, a title and a status, is not
   seen. Neither is a function for tasks under a name of its own, such as `createProjectTask`, when it uses
   no contract of the SDK.
