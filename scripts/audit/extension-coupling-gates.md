@@ -2568,11 +2568,11 @@ may only shrink.
     kind list is read too;
   - a step that passes it on: a template step or an extract step that takes that
     text and nothing else. Every input of it takes the text or the output of another
-    such step. Beside these it may take another output of the read itself (the
-    address, the revision), and an input that no edge fills when it has a default and
-    is no context pick. Of an input that several edges fill, one with the text is
-    enough. What the step puts out
-    counts as the text of the item, whatever its template or query makes of it;
+    such step. Beside these it may take another output (the address, the revision) of a
+    read whose text it takes, and an input that no edge fills and that is no context
+    pick, which is its default. Of an input that several edges fill, one with the text
+    is enough. What the step puts out counts as the text of the item, whatever its
+    template or query makes of it;
   - that read: a passthrough step whose `data` is an object with the tool
     `artifact_content_read`, no `references`, and an `artifactId` that is one
     placeholder and nothing else but spaces around it;

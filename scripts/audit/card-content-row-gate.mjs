@@ -15,11 +15,11 @@
  *     content read, straight or by steps that pass it on.
  *   - A STEP THAT PASSES IT ON: a template step or an extract step that takes that text and
  *     nothing else: every input of it takes the output `text` of such a read, or the output
- *     of another such step; beside these it may take another output of the read itself (the
- *     address, the revision), and an input that no edge fills when it has a default and is no
- *     context pick. What it puts out counts as the text of the item, whatever its template or
- *     query makes of it: neither is parsed. Of an input that several edges fill, one with the
- *     text is enough.
+ *     of another such step; beside these it may take another output (the address, the
+ *     revision) of a read whose text it takes, and an input that no edge fills and that is
+ *     no context pick, which is its default. What it puts out counts as the text of the
+ *     item, whatever its template or query makes of it: neither is parsed. Of an input that
+ *     several edges fill, one with the text is enough.
  *     Behind such a step a row of kind list is judged too.
  *   - THE READ: a passthrough step whose `data` is an object with the tool
  *     `artifact_content_read`, no `references`, and an `artifactId` that is one placeholder
@@ -167,41 +167,51 @@ export function judgeDocument(product, document) {
   const reads = new Set([...steps.keys()].filter(isContentRead));
   const approvedReads = new Set([...reads].filter((step) => into(step, addressInput(step)).some(givesAddress)));
 
-  /** What each step puts out, as far as it is known: APPROVED or OTHER. A step that is not in it puts out something else. */
+  /** What each step puts out, as far as it is known: `what` it is, APPROVED or OTHER, and `from` which reads. A step that is not in it puts out something else. */
   const putsOut = new Map();
-  /** What an edge carries: one of the three above, or undefined when it is, or may be, something else. */
+  /** What an edge carries: `what` is one of the three above, `from` the reads it comes from; undefined when it is, or may be, something else. */
   const holdsOf = ({ source, output }) => {
     if (!reads.has(source)) return putsOut.get(source);
-    if (output === "text" && approvedReads.has(source)) return APPROVED;
-    if (["text", "contents"].includes(output)) return OTHER;
-    return approvedReads.has(source) ? BESIDE : undefined;
+    const from = new Set([source]);
+    if (output === "text" && approvedReads.has(source)) return { what: APPROVED, from };
+    if (["text", "contents"].includes(output)) return { what: OTHER, from };
+    return approvedReads.has(source) ? { what: BESIDE, from } : undefined;
   };
+  const fromAll = (values) => new Set(values.flatMap(({ from }) => [...from]));
   /** The steps that may pass a text on, each with the ways into every input of it. */
   const between = [];
   for (const step of steps.keys()) {
     if (reads.has(step) || step.metadata?.cinatra?.publishes === true) continue;
     const inputs = Map.groupBy(edges.filter((edge) => edge.destination === step), (edge) => edge.input);
-    // An input that no edge fills is a constant when it has a default. Without one, or as a context pick, the product fills it.
-    const open = (step.inputs ?? []).some(({ title, default: constant }) => !inputs.has(title) && (constant === undefined || CONTEXT_PICK.test(title)));
-    if (!open) between.push({ step, inputs: [...inputs.values()] });
+    // An input that no edge fills is a constant: the product loads no step without its default. A context pick the product fills itself.
+    const picks = (step.inputs ?? []).some(({ title }) => !inputs.has(title) && CONTEXT_PICK.test(title));
+    if (!picks) between.push({ step, inputs: [...inputs.values()] });
   }
+  /** What an input takes by its ways: a text when one of them brings it, else what stands beside a text when all of them do. */
+  const takes = (waysIn) => {
+    const ways = waysIn.map(holdsOf);
+    const texts = ways.filter((way) => way && way.what !== BESIDE);
+    if (texts.length > 0) return { what: texts.some(({ what }) => what === APPROVED) ? APPROVED : OTHER, from: fromAll(texts) };
+    return ways.includes(undefined) ? undefined : { what: BESIDE, from: fromAll(ways) };
+  };
   const passesOn = ({ step, inputs }) => {
-    const taken = inputs.map((waysIn) => {
-      const ways = waysIn.map(holdsOf);
-      return [APPROVED, OTHER].find((what) => ways.includes(what)) ?? (ways.every((way) => way === BESIDE) ? BESIDE : undefined);
-    });
+    const taken = inputs.map(takes);
     if (taken.includes(undefined)) return undefined;
-    if (taken.includes(OTHER)) return OTHER;
-    if (!taken.includes(APPROVED)) return undefined;
-    return PASSES_ON.includes(step.component_type) ? APPROVED : OTHER;
+    const texts = taken.filter(({ what }) => what !== BESIDE);
+    const from = fromAll(texts);
+    // The address of one item beside the text of another is something else. Without a text this is so for every address.
+    if (texts.length === 0 || taken.some((value) => !value.from.isSubsetOf(from))) return undefined;
+    const approved = texts.every(({ what }) => what === APPROVED) && PASSES_ON.includes(step.component_type);
+    return { what: approved ? APPROVED : OTHER, from };
   };
   // Round by round, until a round finds nothing new. A step in a loop counts only when the text comes in from outside the loop.
   for (let found = true; found; ) {
     found = false;
     for (const one of between) {
-      const what = passesOn(one);
-      if (what === putsOut.get(one.step)) continue;
-      putsOut.set(one.step, what);
+      const now = passesOn(one);
+      const before = putsOut.get(one.step);
+      if (now?.what === before?.what && now?.from.size === before?.from.size) continue;
+      putsOut.set(one.step, now);
       found = true;
     }
   }
@@ -210,7 +220,7 @@ export function judgeDocument(product, document) {
   for (const [step, id] of steps) {
     for (const row of rowsOf(step)) {
       const ways = into(step, row.input).map((edge) => {
-        const holds = holdsOf(edge);
+        const holds = holdsOf(edge)?.what;
         // A list row straight over a text is no form the agents write.
         return row.kind === "list" && holds === APPROVED && reads.has(edge.source) ? OTHER : holds;
       });
