@@ -10,11 +10,16 @@ const orgId = `${tag}-org`;
 const owner = `${tag}-owner`;
 const grantor = `${tag}-grantor`;
 const member = `${tag}-member`;
+const spacedMember = `${tag}-spaced-member`;
 const retained = `${tag}-retained`;
 const unknownRole = `${tag}-unknown-role`;
 const outsider = `${tag}-outsider`;
-const people = [owner, grantor, member, retained, unknownRole, outsider];
-const ROLES: Record<string, string> = { [member]: "billing, member", [unknownRole]: "guest,nonmember" };
+const people = [owner, grantor, member, spacedMember, retained, unknownRole, outsider];
+const ROLES: Record<string, string> = {
+  [member]: "billing, member",
+  [spacedMember]: "billing,\u00a0member",
+  [unknownRole]: "guest,nonmember",
+};
 const own = `"${schema}".run_co_owners`;
 const shared = `"${schema}".extension_co_owners`;
 
@@ -108,6 +113,15 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("carries a member after a no-break space in the role list", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const scheduleRunId = await seedRun();
+    const runId = await seedRun();
+    await grant(scheduleRunId, spacedMember, owner);
+    await carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });
+    expect(await lists(runId)).toEqual(await lists(scheduleRunId));
   });
 
   it("omits a grant removed from either list, a user outside the organization and one without a known role", async () => {
