@@ -1,8 +1,10 @@
 // A plain save of a connection, through the connection service's own save (cinatra#7378), with core and the
-// pinned extensions loaded. Two claims: a key that the connect flow offers can be saved, shared and personal,
-// with a connection that has only the fields of its own kind of credential; and a key that does not exist is
-// refused and stores nothing. The connect flow offers a key when the save request takes it, so not when the
-// request answers as it does for a key that does not exist.
+// pinned extensions loaded. Two claims: a key of the connect flow can be saved, shared and personal, with a
+// connection that has only the fields of its own kind of credential; and a key that does not exist is refused
+// and stores nothing.
+// A key of the connect flow is one with `usesConnectUI` in the connection service's own definitions; the save
+// request refuses every other one, whatever a screen says. One of them that the request answers as it does a key
+// that does not exist is left out: its connector saves in a way of its own.
 // Everything outside is stood in by what the real one answers: the metadata table, the connection service, and
 // the services that a save asks about the account. An address that none of them has gets their 404.
 // In the run with only the required extensions on disk, the keys of the connectors that are there are judged;
@@ -37,7 +39,7 @@ vi.mock("@/lib/database-metadata", async (importOriginal) => {
     const text = readRaw(key);
     return text ? original.safeParseJson(text, fallback) : fallback;
   };
-  const insertIfAbsent = (key: string, value: unknown) => void (rows.has(key) || write(key, JSON.stringify(value)));
+  const insertIfAbsent = (key: string, value: unknown) => !rows.has(key) && write(key, JSON.stringify(value));
   const compareAndSwap = (key: string, next: string, expected: string) => readRaw(key) === expected && write(key, next);
   // The module's own OpenAI functions call the real ones beside them, so they are bound to these rows again.
   const port = { readValue, readRaw, insertIfAbsent, compareAndSwap };
@@ -102,6 +104,7 @@ let kind: Kind = "BASIC";
 
 const noKey = "no-such-key";
 const connectionId = "saved-connection";
+const secretKey = "probe-secret";
 const siteUrl = "https://site.example";
 const scopes = ["app", "user"] as const;
 const root = join(__dirname, "../../..");
@@ -117,6 +120,9 @@ const service = createServer((request, response) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(body));
   };
+  if (request.headers.authorization !== `Bearer ${secretKey}`) {
+    return answer(401, { error: { code: "unknown_account", message: "Unauthorized" } });
+  }
   if (pathname === `/connections/${connectionId}`) {
     const at = "2026-01-01T00:00:00.000Z";
     return answer(200, {
@@ -127,6 +133,7 @@ const service = createServer((request, response) => {
     });
   }
   if (pathname === "/proxy/oauth2/v3/userinfo") {
+    if (kind !== "OAUTH2") return answer(401, { error: "invalid_request", error_description: "Invalid Credentials" });
     return answer(200, { sub: "1", name: "Probe", given_name: "Probe", email: "account@example.org", email_verified: true });
   }
   return answer(404, { error: { code: "not_found", message: "Not found" } });
@@ -162,7 +169,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     if (!requiredOnly) expect(missing, "Missing pinned extensions").toEqual([]);
     await new Promise<void>((done) => service.listen(0, "localhost", done));
     const serverUrl = `http://localhost:${(service.address() as AddressInfo).port}`;
-    vi.stubEnv("NANGO_SECRET_KEY", "probe");
+    vi.stubEnv("NANGO_SECRET_KEY", secretKey);
     vi.stubEnv("NANGO_SERVER_URL", serverUrl);
     // The logs of a connector go below this folder.
     vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", logs);
@@ -234,11 +241,14 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       { userId: "probe" },
     );
 
-  it("works for every key that the connect flow offers, with only the fields of one kind of credential", async () => {
-    let offered = 0;
+  it("works for every key of the connect flow, with only the fields of one kind of credential", async () => {
+    let judged = 0;
     for (const scope of scopes) {
-      empty();
-      const unknown = JSON.stringify(await save(noKey, noKey, scope));
+      const unknown = new Map<Kind, string>();
+      for (kind of kinds) {
+        empty();
+        unknown.set(kind, JSON.stringify(await save(noKey, noKey, scope)));
+      }
       for (const { key, providerConfigKey } of flowKeys) {
         const answers: Array<{ kind: Kind; answer: unknown }> = [];
         let saved: unknown[] = [];
@@ -253,19 +263,19 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
           }
         }
         // The answer to the key that does not exist, as it would read for this one.
-        const refusal = unknown.replaceAll(noKey, key);
-        if (answers.every(({ answer }) => JSON.stringify(answer) === refusal)) continue;
-        offered += 1;
+        if (answers.every((given) => JSON.stringify(given.answer) === unknown.get(given.kind)!.replaceAll(noKey, key))) continue;
+        judged += 1;
         const user = scope === "user" ? { userId: "probe" } : {};
         expect.soft(saved, `${key} ${scope}: ${JSON.stringify(answers)}`).toEqual(
           [expect.objectContaining({ connectorKey: key, connectionId, providerConfigKey, scope, ...user })]);
       }
     }
     // The required extensions alone may hold no connector with such a key.
-    expect(offered > 0 || requiredOnly).toBe(true);
+    expect(judged > 0 || requiredOnly).toBe(true);
   }, 120_000);
 
-  it.each(scopes)("is refused for a key that does not exist, and stores nothing (%s)", async (scope) => {
+  it.each(scopes.flatMap((scope) => kinds.map((given) => [scope, given] as const)))("is refused for a key that does not exist, and stores nothing (%s, %s)", async (scope, given) => {
+    kind = given;
     const { status = 200, body } = await save(noKey, noKey, scope);
     expect(status, JSON.stringify(body)).toBeGreaterThanOrEqual(400);
     expect(body.success).not.toBe(true);
