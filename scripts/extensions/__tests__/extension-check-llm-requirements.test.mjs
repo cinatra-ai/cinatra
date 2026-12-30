@@ -113,10 +113,10 @@ describe("the data of a model step that is written as template text (cinatra#702
     expect(found[0].detail).toContain("Write the data as an object");
   });
 
-  it("names each such step, in a subflow too", () => {
+  it("names each such step, in a subflow and a parallel subflow too", () => {
     const inner = { component_type: "Flow", $referenced_components: { inside: model("{{ b }}") } };
-    const found = needFindings(flowOf({ ask: model("{{ a }}"), good: model({ note: "{{ a }}" }), sub: { component_type: "FlowNode", subflow: inner } }));
-    expect(found.map((f) => f.item)).toEqual([`${REFS}.ask.data`, `${REFS}.sub.subflow.$referenced_components.inside.data`]);
+    const found = needFindings(flowOf({ ask: model("{{ a }}"), good: model({ note: "{{ a }}" }), sub: { component_type: "FlowNode", subflow: inner }, side: { component_type: "ParallelFlowNode", subflows: [inner] } }));
+    expect(found.map((f) => f.item)).toEqual([`${REFS}.ask.data`, `${REFS}.sub.subflow.$referenced_components.inside.data`, `${REFS}.side.subflows[0].$referenced_components.inside.data`]);
   });
 
   it.each([
