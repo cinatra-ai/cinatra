@@ -3,7 +3,7 @@
 // "Stop" is a request to the server (cinatra#7964). To stop reading is not enough:
 // the answer belongs to the server, and it can go on without a reader.
 
-import type { UiMessage } from "./types";
+import { cinatraToast } from "@cinatra-ai/sdk-ui/toast";
 
 /** The tries for a request that did not get through. When it does, the server waits for
  *  an answer that has not started yet: this page may be closed by then. */
@@ -15,8 +15,8 @@ const TRIES_WITHOUT_SIGN_IN = 3;
 /** A try without a reply counts as failed after this. The server itself can need 71 s: 30 s
  *  for the rights, and 41 s for an answer that has not started yet. */
 const TRY_LIMIT_MS = 75_000;
-/** What the page shows with an answer that it could not stop. */
-const NOT_STOPPED = "The answer could not be stopped. Reload the page and try again.";
+/** What the person reads when an answer could not be stopped. */
+const NOT_STOPPED = "The answer could not be stopped.";
 
 /** How the window on a public site signs its calls. Absent: the cookie. */
 type Transport = { authHeaders: () => Record<string, string>; credentialsMode: "omit" };
@@ -44,16 +44,11 @@ async function stopAnswer(threadId: string, messageId: string, transport?: Trans
 
 /** Tell the server to stop these answers, each named by the message that shows it. A
  *  new try of the person gets a new message, so this never stops that one. When the server
- *  cannot be told, the answer goes on unseen, and its message says so: `change` is the way
- *  to the messages of the page. */
-export function stopAnswers(
-  threadId: string | null, messageIds: string[], change: (update: (messages: UiMessage[]) => UiMessage[]) => void, transport?: Transport,
-): void {
+ *  cannot be told, the answer goes on unseen. Then the person reads one notice, however many
+ *  answers it was, and the messages stay as they are. */
+export function stopAnswers(threadId: string | null, messageIds: string[], transport?: Transport): void {
   if (!threadId) return;
-  for (const messageId of messageIds) {
-    void stopAnswer(threadId, messageId, transport).then((told) => {
-      if (told) return;
-      change((messages) => messages.map((message) => (message.id === messageId ? { ...message, error: NOT_STOPPED } : message)));
-    });
-  }
+  void Promise.all(messageIds.map(async (messageId) => {
+    if (!(await stopAnswer(threadId, messageId, transport))) throw new Error(NOT_STOPPED);
+  })).catch(() => void cinatraToast.error(NOT_STOPPED));
 }

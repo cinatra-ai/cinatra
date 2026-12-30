@@ -12,21 +12,14 @@ const fetchStub = vi.fn(async (_url: string, _init: RequestInit) => {
   return { status: reply } as Response;
 });
 
-type Messages = Parameters<Parameters<Parameters<typeof stopAnswers>[2]>[0]>[0];
-/** The messages of the page. */
-let page: Messages;
-const UNCHANGED: Messages = [
-  { id: "m-1", role: "assistant", content: "Half of m-1" },
-  { id: "m-2", role: "assistant", content: "Half of m-2" },
-];
-const NOT_STOPPED: Messages = [
-  { id: "m-1", role: "assistant", content: "Half of m-1" },
-  { id: "m-2", role: "assistant", content: "Half of m-2", error: "The answer could not be stopped. Reload the page and try again." },
-];
+/** The notices that the person reads. */
+const notice = vi.hoisted(() => vi.fn());
+vi.mock("@cinatra-ai/sdk-ui/toast", () => ({ cinatraToast: { error: notice } }));
+const NOT_STOPPED = [["The answer could not be stopped."]];
 
-async function stop(threadId: string | null, messageIds: string[], transport?: Parameters<typeof stopAnswers>[3]): Promise<number> {
+async function stop(threadId: string | null, messageIds: string[], transport?: Parameters<typeof stopAnswers>[2]): Promise<number> {
   expect(stopAnswers, "the request exists").toBeTypeOf("function");
-  stopAnswers(threadId, messageIds, (update) => { page = update(page); }, transport);
+  stopAnswers(threadId, messageIds, transport);
   await vi.advanceTimersByTimeAsync(60_000);
   return fetchStub.mock.calls.length;
 }
@@ -37,7 +30,7 @@ describe("the request behind Stop", () => {
     vi.stubGlobal("fetch", fetchStub);
     fetchStub.mockClear();
     replies.length = 0;
-    page = UNCHANGED;
+    notice.mockClear();
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -69,18 +62,31 @@ describe("the request behind Stop", () => {
       replies.push(no);
       expect(await stop("t-1", ["m-2"]), String(no)).toBe(1);
     }
-    expect(page).toEqual(UNCHANGED);
+    expect(notice.mock.calls).toEqual([]);
   });
 
-  it("asks again when its keys have just ended, and after the third time the answer says that it goes on", async () => {
+  it("asks again when its keys have just ended, and after the third time the person reads that it goes on", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     replies.push(401, 401, 204);
     expect(await stop("t-1", ["m-2"])).toBe(3);
-    expect(page).toEqual(UNCHANGED);
+    expect(notice.mock.calls).toEqual([]);
     fetchStub.mockClear();
     replies.push(401, 503, 401, 401);
     expect(await stop("t-1", ["m-2"])).toBe(4);
-    expect(page).toEqual(NOT_STOPPED);
+    expect(notice.mock.calls).toEqual(NOT_STOPPED);
+  });
+
+  // The replies to the first, the second and the third answer, for as long as the page asks.
+  it.each([
+    ["all were told", [204, 204, 204], []],
+    ["one was not", [204, 401, 204], NOT_STOPPED],
+    ["none was", [401, 401, 401], NOT_STOPPED],
+  ])("gives one notice at most for several assistants: %s", async (_which, statuses, notices) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) =>
+      ({ status: statuses[Number((JSON.parse(String(init.body)) as { answer: string }).answer.slice(2)) - 1] }));
+    await stop("t-1", ["m-1", "m-2", "m-3"]);
+    expect(notice.mock.calls).toEqual(notices);
   });
 
   it("asks again when a try gets no reply", async () => {
@@ -98,7 +104,7 @@ describe("the request behind Stop", () => {
     replies.push(...Array<number>(40).fill(503));
     expect(await stop("t-1", ["m-2"])).toBe(30);
     expect(said.mock.calls).toEqual([["[chat] the server could not be told to stop an answer"]]);
-    expect(page).toEqual(NOT_STOPPED);
+    expect(notice.mock.calls).toEqual(NOT_STOPPED);
     fetchStub.mockClear();
     expect(await stop(null, ["m-2"])).toBe(0);
   });
