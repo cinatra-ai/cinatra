@@ -17,7 +17,7 @@ import {
   type AssistantThread,
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
-import { claimAnswer, CONVERSATION_SLOT, endAnswer, type EndReason } from "@/lib/assistant-answer-store";
+import { claimAnswer, CONVERSATION_SLOT, type EndReason } from "@/lib/assistant-answer-store";
 import { closeAnswer, fromLog, keepAnswer } from "@/lib/assistant-runtime/answer-run";
 import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
 import {
@@ -954,8 +954,7 @@ async function handleThreadGet(input: unknown) {
       const reason: EndReason = terminal.stopped ? "stopped" : terminal.kind === "final" ? "done" : "error";
       reconciledStatus.set(t.id, reason === "error" ? "error" : "completed");
       // Only while the answer still runs, which its row knows (cinatra#7964).
-      void endAnswer({ runId: t.runId as string, reason, content: null })
-        .catch((err) => sanitize(`reconcile(${t.id})`, err, ""));
+      void closeAnswer({ runId: t.runId as string, reason, content: null });
     }
   }
 
