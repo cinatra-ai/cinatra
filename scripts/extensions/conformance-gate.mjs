@@ -93,6 +93,8 @@ import {
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
   agentFlowFindings,
+  flowStepFindings,
+  FLOW_RECORDED_REL,
   AGENT_DEFINITION_PATHS,
   checkMoreRoleRules,
   sharingPanelsImportFindings,
@@ -995,6 +997,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
     // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
     findings.push(...agentFlowFindings(pkg, regularFiles, readText, rules));
+    // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
+    findings.push(...flowStepFindings(pkg, regularFiles, readText, JSON.parse(readFileSync(resolve(DEFAULT_SDK_ROOT, FLOW_RECORDED_REL), "utf8"))));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;

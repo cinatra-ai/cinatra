@@ -41,6 +41,7 @@ import {
 import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
 import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds } from "./llm-requirements.mjs";
@@ -361,7 +362,11 @@ export const RULE_DAYS = Object.freeze({
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-missing",
     "flow.model-step-not-read",
+    "flow.publish-list-row",
+    "flow.publish-step-without-item",
     "flow.review-targets-not-supplied",
+    "flow.step-reached-again",
+    "flow.two-steps-of-one-kind",
     "manifest.agent-dependencies-invalid",
     "manifest.connector-access-config-invalid",
     "manifest.dependency-git-reference",
@@ -1820,6 +1825,56 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       severity: "advisory",
     }));
     return [...refused, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
+  });
+}
+
+/** The rules on the review and publish steps of a flow (cinatra#7909; scripts/audit/lifecycle-content-gate.md says what each reads). */
+export const FLOW_STEP_RULES = Object.freeze({
+  listRow: "flow.publish-list-row",
+  returns: "flow.step-reached-again",
+  pairs: "flow.two-steps-of-one-kind",
+  withoutItem: "flow.publish-step-without-item",
+});
+/** The file with what is recorded for a package, each step with its reason. */
+export const FLOW_RECORDED_REL = "packages/extensions/check/src/agent-flow-recorded.json";
+
+/**
+ * What the review and publish steps of a package's flow files break and `recorded`, the content of
+ * FLOW_RECORDED_REL, does not hold for this package and file. A file that is no JSON, or whose root is
+ * no Flow, gives nothing here. An entry that matches nothing is no finding: the package may be ahead
+ * of core's pin of it, and core's own check fails such an entry.
+ */
+export function flowStepFindings(pkg, files, readText, recorded) {
+  return files.filter((rel) => FLOW_FILE_RE.test(rel)).sort().flatMap((rel) => {
+    let flow;
+    try {
+      flow = JSON.parse(readText(rel));
+    } catch (err) {
+      if (err instanceof SyntaxError) return [];
+      throw err;
+    }
+    if (!isPlainObject(flow) || flow.component_type !== "Flow") return [];
+    const listed = (part) => recorded[part].filter((e) => e.pack === pkg.name && e.file === rel);
+    const { returns, pairs } = readSteps(flow);
+    const out = [];
+    const rows = listRows(flow);
+    const known = listed("flows").reduce((sum, e) => sum + e.count, 0);
+    if (rows > known) {
+      out.push(finding(FLOW_STEP_RULES.listRow, rel, `the flow gives the publish card ${rows} rows of kind "list" (${known} recorded). An agent files an item and gives the card that item: a publish row of kind "artifacts".`));
+    }
+    for (const step of returns) {
+      if (listed("returns").some((e) => e.step === step)) continue;
+      out.push(finding(FLOW_STEP_RULES.returns, rel, `one run can reach the review or publish step ${step} more than once. One item gets one review and one publish card, in one whole revision. When the flow has to come back, for example with a new revision after a refusal, record the step with its reason under "returns" in ${FLOW_RECORDED_REL} of core.`, `returns[${step}]`));
+    }
+    for (const { first, second } of pairs) {
+      if (listed("pairs").some((e) => e.first === first && e.second === second)) continue;
+      out.push(finding(FLOW_STEP_RULES.pairs, rel, `one run can pass both ${first} and ${second}, two review steps or two publish steps. One item gets one of each, never one for each part. When they are not two parts of one item, record the pair under "pairs" in ${FLOW_RECORDED_REL} of core, with what each of them carries.`, `pairs[${first}, then ${second}]`));
+    }
+    for (const step of stepsWithoutItem(flow)) {
+      if (listed("withoutItem").some((e) => e.step === step)) continue;
+      out.push(finding(FLOW_STEP_RULES.withoutItem, rel, `the publish step ${step} shows no item. File the item and give the step a publish row of kind "artifacts" with it. When the step releases no item, record it with its reason under "withoutItem" in ${FLOW_RECORDED_REL} of core.`, `withoutItem[${step}]`));
+    }
+    return out;
   });
 }
 
