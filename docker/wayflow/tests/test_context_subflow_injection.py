@@ -15,6 +15,7 @@ checks its grammar.
 from __future__ import annotations
 
 import copy
+import itertools
 import hashlib
 import json
 import re
@@ -1220,6 +1221,65 @@ def test_an_embedded_extended_flow_gets_its_context_step_and_records():
     out, report = inject_context_subflows(doc, "t", records=records)
     assert [entry["slot"] for entry in report] == ["c"]
     assert [record["slotId"] for record in records.values()] == ["c"] * len(records) != []
+
+
+_WIRING = json.loads((Path(__file__).parent / "fixtures" / "context_wiring_cases.json").read_text())
+
+
+@pytest.mark.parametrize("row", _WIRING, ids=lambda row: row["name"])
+def test_the_wiring_decisions_of_the_loader(row):
+    """The repository test of context slots reads the same table."""
+    if row["loader"] == "refuses":
+        with pytest.raises(ContextInjectionError):
+            inject_context_subflows(row["doc"], "t")
+        return
+    _, report = inject_context_subflows(row["doc"], "t")
+    assert [entry["slot"] for entry in report if "filled" not in entry] == row["injects"]
+
+
+def _orders(value):
+    """The document with every table in the reverse order."""
+    if isinstance(value, list):
+        return [_orders(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: {name: _orders(entry) for name, entry in reversed(list(item.items()))}
+        if key == "$referenced_components" and isinstance(item, dict)
+        else _orders(item)
+        for key, item in value.items()
+    }
+
+
+def _reading(doc):
+    index = _FlowIndex(doc)
+    return (
+        sorted((flow["id"], tuple(sorted(index.slots(flow)))) for flow in index.flows),
+        sorted(name for _, name in index.unresolved),
+    )
+
+
+@pytest.mark.parametrize("row", _PLACED, ids=lambda row: row["name"])
+def test_the_order_of_a_table_changes_no_reading(row):
+    assert _reading(_orders(row["flow"])) == _reading(row["flow"])
+
+
+def test_a_sibling_that_shadows_a_name_changes_nothing_in_any_order():
+    """The child reads its names where it is written, whoever names the child first."""
+    doc, child = _agent("root"), _agent("child", ["c"])
+    _place(doc, "b", _RESOLVE_URL)
+    child["nodes"].append({"$component_ref": "context_b"})
+    _embed(doc, child, "call-child")
+    other = _agent("other")
+    other["$referenced_components"]["context_b"] = {"component_type": "ApiNode", "id": "context_b"}
+    _add_step(other, {"component_type": "FlowNode", "id": "call-again", "subflow": {"$component_ref": "child"}})
+    _embed(doc, other, "call-other")
+    entries = list(doc["$referenced_components"].items())
+    named = [i for i, (name, _) in enumerate(entries) if name in ("context_b", "child", "call-child", "other", "call-other")]
+    for order in itertools.permutations(named):
+        moved = [entry for i, entry in enumerate(entries) if i not in named] + [entries[i] for i in order]
+        with pytest.raises(ContextInjectionError, match="places a context step for slot 'b'"):
+            inject_context_subflows({**doc, "$referenced_components": dict(moved)}, "t")
 
 
 def test_a_name_two_tables_keep_and_none_around_is_refused_without_a_slot():

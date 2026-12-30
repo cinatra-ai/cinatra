@@ -1,0 +1,2388 @@
+[
+  {
+    "name": "a declared slot the loader adds a step for",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "mounts",
+    "injects": [
+      "a"
+    ],
+    "check": "accepts"
+  },
+  {
+    "name": "a placed context step",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "context_a"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "context_a": {
+          "component_type": "FlowNode",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-a"
+            }
+          },
+          "subflow": {
+            "$component_ref": "context-a-subflow"
+          }
+        },
+        "context-a-subflow": {
+          "component_type": "Flow",
+          "id": "context-a-subflow",
+          "outputs": [
+            {
+              "title": "contextSlotBindings",
+              "type": "string"
+            }
+          ],
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "$referenced_components": {
+            "ctx-a-resolve_context": {
+              "component_type": "ApiNode",
+              "url": "{{CINATRA_BASE_URL}}/api/context-resolve"
+            }
+          }
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_context_a",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "context_a"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "context_a_to_work",
+          "from_node": {
+            "$component_ref": "context_a"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": [
+        {
+          "component_type": "DataFlowEdge",
+          "name": "context_a_contextSlotBindings_work_aContextSlotBindings",
+          "source_node": {
+            "$component_ref": "context_a"
+          },
+          "source_output": "contextSlotBindings",
+          "destination_node": {
+            "$component_ref": "work"
+          },
+          "destination_input": "aContextSlotBindings"
+        }
+      ]
+    },
+    "loader": "mounts",
+    "injects": [],
+    "check": "accepts"
+  },
+  {
+    "name": "one slot placed and one declared",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            },
+            {
+              "slotId": "b",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "context_a"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "context_a": {
+          "component_type": "FlowNode",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-a"
+            }
+          },
+          "subflow": {
+            "$component_ref": "context-a-subflow"
+          }
+        },
+        "context-a-subflow": {
+          "component_type": "Flow",
+          "id": "context-a-subflow",
+          "outputs": [
+            {
+              "title": "contextSlotBindings",
+              "type": "string"
+            }
+          ],
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "$referenced_components": {
+            "ctx-a-resolve_context": {
+              "component_type": "ApiNode",
+              "url": "{{CINATRA_BASE_URL}}/api/context-resolve"
+            }
+          }
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            },
+            {
+              "title": "bContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_context_a",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "context_a"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "context_a_to_work",
+          "from_node": {
+            "$component_ref": "context_a"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": [
+        {
+          "component_type": "DataFlowEdge",
+          "name": "context_a_contextSlotBindings_work_aContextSlotBindings",
+          "source_node": {
+            "$component_ref": "context_a"
+          },
+          "source_output": "contextSlotBindings",
+          "destination_node": {
+            "$component_ref": "work"
+          },
+          "destination_input": "aContextSlotBindings"
+        }
+      ]
+    },
+    "loader": "mounts",
+    "injects": [
+      "b"
+    ],
+    "check": "accepts"
+  },
+  {
+    "name": "a placed context step whose flow is an ExtendedFlow",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "context_a"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "context_a": {
+          "component_type": "FlowNode",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-a"
+            }
+          },
+          "subflow": {
+            "$component_ref": "context-a-subflow"
+          }
+        },
+        "context-a-subflow": {
+          "component_type": "ExtendedFlow",
+          "id": "context-a-subflow",
+          "outputs": [
+            {
+              "title": "contextSlotBindings",
+              "type": "string"
+            }
+          ],
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "$referenced_components": {
+            "ctx-a-resolve_context": {
+              "component_type": "ApiNode",
+              "url": "{{CINATRA_BASE_URL}}/api/context-resolve"
+            }
+          }
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_context_a",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "context_a"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "context_a_to_work",
+          "from_node": {
+            "$component_ref": "context_a"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": [
+        {
+          "component_type": "DataFlowEdge",
+          "name": "context_a_contextSlotBindings_work_aContextSlotBindings",
+          "source_node": {
+            "$component_ref": "context_a"
+          },
+          "source_output": "contextSlotBindings",
+          "destination_node": {
+            "$component_ref": "work"
+          },
+          "destination_input": "aContextSlotBindings"
+        }
+      ]
+    },
+    "loader": "mounts",
+    "injects": [],
+    "check": "accepts"
+  },
+  {
+    "name": "a listed Flow definition is no consumer",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "kept"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": []
+        },
+        "kept": {
+          "component_type": "Flow",
+          "id": "kept",
+          "nodes": [],
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "a listed ExtendedFlow definition is no consumer",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "kept"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": []
+        },
+        "kept": {
+          "component_type": "ExtendedFlow",
+          "id": "kept",
+          "nodes": [],
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "no consumer",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": []
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "a marker on a work step",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ],
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-a"
+            }
+          }
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "a name that two tables keep and none around",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        },
+        "one": {
+          "component_type": "FlowNode",
+          "id": "one",
+          "subflow": {
+            "$component_ref": "leaf",
+            "$referenced_components": {
+              "leaf": {
+                "component_type": "Flow",
+                "id": "leaf",
+                "nodes": [],
+                "metadata": {
+                  "madeUpFlow": true
+                }
+              }
+            }
+          }
+        },
+        "two": {
+          "component_type": "FlowNode",
+          "id": "two",
+          "subflow": {
+            "$component_ref": "leaf",
+            "$referenced_components": {
+              "leaf": {
+                "component_type": "Flow",
+                "id": "leaf",
+                "nodes": [],
+                "metadata": {
+                  "madeUpFlow": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "an id the added step needs is taken",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        },
+        "context_a": {
+          "component_type": "ApiNode",
+          "id": "context_a",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge"
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "an id and an owner in the data of a step are not read",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ],
+          "data": {
+            "step": {
+              "id": "context-a-subflow"
+            },
+            "wrapper": {
+              "subflow": {
+                "$component_ref": "synthetic-agent-flow"
+              },
+              "metadata": {
+                "cinatra": {
+                  "packageName": "@cinatra-ai/other-agent"
+                }
+              }
+            }
+          }
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "mounts",
+    "injects": [
+      "a"
+    ],
+    "check": "accepts"
+  },
+  {
+    "name": "no owner package",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "a holder names another owner",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        },
+        "wrapper": {
+          "component_type": "FlowNode",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@cinatra-ai/other-agent"
+            }
+          },
+          "subflow": {
+            "$component_ref": "synthetic-agent-flow"
+          }
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "no start node",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "no control edge from the start node",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "data flow edges that are no list",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": null
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "a consumer input that is already fed",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": [
+        {
+          "component_type": "DataFlowEdge",
+          "name": "start_x_work_aContextSlotBindings",
+          "source_node": {
+            "$component_ref": "start"
+          },
+          "source_output": "x",
+          "destination_node": {
+            "$component_ref": "work"
+          },
+          "destination_input": "aContextSlotBindings"
+        }
+      ]
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "the bare input name in a multi-slot agent",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            },
+            {
+              "slotId": "b",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "contextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "the bare and the qualified input name",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "contextSlotBindings"
+            },
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "a hidden input of another type",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": [],
+      "inputs": [
+        {
+          "title": "cinatra_run_id",
+          "type": "integer"
+        }
+      ]
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "hidden inputs the loader can reuse",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": [],
+      "inputs": [
+        {
+          "title": "cinatra_run_id",
+          "type": "string"
+        }
+      ]
+    },
+    "loader": "mounts",
+    "injects": [
+      "a"
+    ],
+    "check": "accepts"
+  },
+  {
+    "name": "a slot declaration without its resolution mode",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "refuses",
+    "injects": [],
+    "check": "refuses"
+  },
+  {
+    "name": "a placed step that feeds nothing",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "context_a"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": []
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "context_a": {
+          "component_type": "FlowNode",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-a"
+            }
+          },
+          "subflow": {
+            "$component_ref": "context-a-subflow"
+          }
+        },
+        "context-a-subflow": {
+          "component_type": "Flow",
+          "id": "context-a-subflow",
+          "outputs": [
+            {
+              "title": "contextSlotBindings",
+              "type": "string"
+            }
+          ],
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "$referenced_components": {
+            "ctx-a-resolve_context": {
+              "component_type": "ApiNode",
+              "url": "{{CINATRA_BASE_URL}}/api/context-resolve"
+            }
+          }
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": [
+            {
+              "title": "aContextSlotBindings"
+            }
+          ]
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_context_a",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "context_a"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "context_a_to_work",
+          "from_node": {
+            "$component_ref": "context_a"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "mounts",
+    "injects": [],
+    "check": "refuses",
+    "why": "the check asks for the edge from a placed step to its consumer; the loader adds none and asks for none"
+  },
+  {
+    "name": "only the StartNode takes the bindings",
+    "doc": {
+      "component_type": "Flow",
+      "id": "synthetic-agent-flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@cinatra-ai/synthetic-agent",
+          "contextSlots": [
+            {
+              "slotId": "a",
+              "acceptedArtifactExtensions": [
+                "@example/house-style-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "start_node": {
+        "$component_ref": "start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "start"
+        },
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "end"
+        }
+      ],
+      "$referenced_components": {
+        "start": {
+          "component_type": "StartNode",
+          "id": "start",
+          "inputs": [
+            {
+              "title": "contextSlotBindings",
+              "type": "array"
+            }
+          ]
+        },
+        "end": {
+          "component_type": "EndNode",
+          "id": "end",
+          "inputs": []
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "inputs": []
+        }
+      },
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "start_to_work",
+          "from_node": {
+            "$component_ref": "start"
+          },
+          "to_node": {
+            "$component_ref": "work"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "work_to_end",
+          "from_node": {
+            "$component_ref": "work"
+          },
+          "to_node": {
+            "$component_ref": "end"
+          }
+        }
+      ],
+      "data_flow_connections": []
+    },
+    "loader": "mounts",
+    "injects": [
+      "a"
+    ],
+    "check": "refuses",
+    "why": "the check never counts the StartNode as the consumer"
+  }
+]

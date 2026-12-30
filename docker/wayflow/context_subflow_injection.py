@@ -437,12 +437,13 @@ class _FlowIndex:
     Everything else is data and is not read. Every search of this module goes
     through this index.
 
-    References are read as packages/extensions/check/src/agent-flow-steps.mjs
-    reads them: a name is looked up in the tables around the place that uses it,
-    the nearest first, then in the whole document when it stands there once, and
-    a name may lead to another name. A name that stands several times and in no
-    table around is kept in ``unresolved``; a name no table holds is left to
-    pyagentspec, which refuses it.
+    A name is looked up in the tables around the place where it is written, the
+    nearest first, then in the whole document when it stands there once, and a
+    name may lead to another name. A component is read once, with the tables
+    around the place where it is written, so which reference to it comes first
+    changes nothing. A name that stands several times and in no table around is
+    kept in ``unresolved``; a name no table holds is left to pyagentspec, which
+    refuses it.
 
     A placed context step, for every decision of this module, is a marked
     FlowNode that a flow holds in its table or lists in its nodes. It counts for
@@ -462,27 +463,30 @@ class _FlowIndex:
         self.referrers: Dict[int, List[Dict[str, Any]]] = {}
         #: (id of the flow, name) for each name that cannot be told apart
         self.unresolved: List[Tuple[str, str]] = []
-        self._everywhere = self._names_of(doc)
+        #: name -> every table entry under it
+        self._everywhere: Dict[str, List[Any]] = {}
+        #: id(component) -> the tables around the place where it is written
+        self._home: Dict[int, Dict[str, Any]] = {}
+        self._survey(doc)
         self._seen: set = set()
-        self._flow(doc, {}, "<root>")
+        self._flow(doc, "<root>")
 
-    @staticmethod
-    def _names_of(doc: Dict[str, Any]) -> Dict[str, List[Any]]:
-        """Every table entry of the document by name."""
-        names: Dict[str, List[Any]] = {}
-        pending: List[Any] = [doc]
+    def _survey(self, doc: Dict[str, Any]) -> None:
+        """Every table entry by name, and where each component is written."""
+        pending: List[Tuple[Any, Dict[str, Any]]] = [(doc, {})]
         while pending:
-            value = pending.pop()
+            value, around = pending.pop()
             if isinstance(value, list):
-                pending.extend(value)
+                pending.extend((item, around) for item in value)
             if not isinstance(value, dict):
                 continue
+            self._home[id(value)] = around
+            inner = {**around, **_table(value)}
             for name, entry in _table(value).items():
-                names.setdefault(name, []).append(entry)
-                pending.append(entry)
+                self._everywhere.setdefault(name, []).append(entry)
+                pending.append((entry, inner))
             if not _is_reference(value):
-                pending.extend(value[key] for key in _HOLDING_KEYS if key in value)
-        return names
+                pending.extend((value[key], inner) for key in _HOLDING_KEYS if key in value)
 
     def slots(self, flow: Dict[str, Any]) -> set:
         """Slot ids of the context steps placed in this flow."""
@@ -498,9 +502,10 @@ class _FlowIndex:
         return ids
 
     def _named(self, entry: Any, scope: Dict[str, Any], owner: str) -> Optional[Dict[str, Any]]:
-        """The component ``entry`` is or names."""
+        """The component ``entry``, written where ``scope`` holds, is or names."""
         seen: set = set()
         while _is_reference(entry):
+            scope = self._home.get(id(entry), scope)
             name = _component_ref(entry)
             if name is None or name in seen:
                 return None
@@ -516,16 +521,20 @@ class _FlowIndex:
             entry = kept[0]
         return entry if isinstance(entry, dict) else None
 
-    def _enter(self, component: Dict[str, Any], scope: Dict[str, Any]) -> Dict[str, Any]:
+    def _scope_in(self, component: Dict[str, Any]) -> Dict[str, Any]:
+        """The tables a name written in this component is looked up in."""
+        return {**self._home[id(component)], **_table(component)}
+
+    def _enter(self, component: Dict[str, Any]) -> Dict[str, Any]:
         self._seen.add(id(component))
         self.components.append(component)
-        return {**scope, **_table(component)}
+        return self._scope_in(component)
 
-    def _flow(self, flow: Dict[str, Any], scope: Dict[str, Any], owner: str) -> None:
+    def _flow(self, flow: Dict[str, Any], owner: str) -> None:
         if isinstance(flow.get("id"), str):
             owner = flow["id"]
         self.flows.append(flow)
-        scope = self._enter(flow, scope)
+        scope = self._enter(flow)
         for entry in [*_table(flow).values(), *_listed(flow)]:
             component = self._named(entry, scope, owner)
             if component is None:
@@ -535,7 +544,7 @@ class _FlowIndex:
                 self.placed.setdefault(id(flow), {})[id(component)] = slot
                 if id(component) not in self.subflows:
                     self.subflows[id(component)] = self._named(
-                        component.get("subflow"), {**scope, **_table(component)}, owner
+                        component.get("subflow"), self._scope_in(component), owner
                     )
                     self.steps.append((component, slot, owner))
             self._hold(component, scope, owner, flow)
@@ -561,9 +570,9 @@ class _FlowIndex:
         if id(component) in self._seen:
             return
         if _is_flow(component):
-            self._flow(component, scope, owner)
+            self._flow(component, owner)
             return
-        scope = self._enter(component, scope)
+        scope = self._enter(component)
         for entry in _table(component).values():
             self._hold(entry, scope, owner, component)
         self._children(component, scope, owner)
@@ -1045,9 +1054,9 @@ def _inject_into_definition(
     definition: Dict[str, Any],
     slots: List[Dict[str, Any]],
     all_ids: set,
-    satisfied_slots: Optional[set] = None,
-    hand_down: Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
-    marker_slots: Optional[set] = None,
+    satisfied_slots: Optional[set],
+    hand_down: Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]],
+    marker_slots: set,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Inject every not-yet-carried declared slot into one Flow definition.
 
@@ -1067,8 +1076,6 @@ def _inject_into_definition(
     def_label = f"definition '{def_id}'" if isinstance(def_id, str) else "root flow"
 
     satisfied = satisfied_slots or set()
-    if marker_slots is None:
-        marker_slots = _FlowIndex(doc).slots(definition)
     single_slot = len(slots) == 1
     # THE CHILD'S PAUSE NEVER FIRES: a slot a parent satisfies is received, not
     # resolved, so nothing pausing is put in front of it.

@@ -223,7 +223,7 @@ function isContextFlowNode(oas: Ref, component: Ref): boolean {
   const subRef = componentRef(component.subflow);
   if (!subRef) return false;
   const sub = refs(oas)[subRef];
-  if (!sub || sub.component_type !== "Flow") return false;
+  if (!sub || !isFlowKind(sub)) return false;
   const subRefs = ((sub["$referenced_components"] as Record<string, Ref>) ?? {});
   for (const c of Object.values(subRefs)) {
     if (c.component_type === "ApiNode" && c.url === CONTEXT_RESOLVE_URL) {
@@ -279,26 +279,31 @@ function isFlowDefinition(node: Ref): boolean {
 }
 /** `_is_reference`: a name, whatever stands beside it. */
 const isReference = (v: unknown): boolean => typeof v === "string" || (isObject(v) && "$component_ref" in v);
+/** `_FLOW_KINDS`: the one list of the kinds of a flow (compared with the loader's and the product's below). */
+const FLOW_KINDS = ["Flow", "ExtendedFlow"];
+const isFlowKind = (c: Ref): boolean => FLOW_KINDS.includes(c.component_type as string);
 /** `_is_flow`. */
 const isFlow = (c: Ref): boolean =>
-  c.component_type === "Flow" || c.component_type === "ExtendedFlow" ||
-  ((c.component_type === undefined || c.component_type === null) && isFlowDefinition(c));
-/** `_names_of`: every table entry of the document by name. */
-function namesOf(doc: Ref): Map<string, unknown[]> {
-  const names = new Map<string, unknown[]>();
-  const pending: unknown[] = [doc];
+  isFlowKind(c) || ((c.component_type === undefined || c.component_type === null) && isFlowDefinition(c));
+/** `_survey`: every table entry by name, and where each component is written. */
+function survey(doc: Ref) {
+  const everywhere = new Map<string, unknown[]>();
+  const home = new Map<Ref, Ref>();
+  const pending: Array<[unknown, Ref]> = [[doc, {}]];
   while (pending.length) {
-    const value = pending.pop();
-    if (Array.isArray(value)) for (const v of value) pending.push(v);
+    const [value, around] = pending.pop()!;
+    if (Array.isArray(value)) for (const v of value) pending.push([v, around]);
     if (!isObject(value)) continue;
-    const own = value["$referenced_components"];
-    for (const [name, entry] of Object.entries(isObject(own) ? (own as Ref) : {})) {
-      names.set(name, [...(names.get(name) ?? []), entry]);
-      pending.push(entry);
+    home.set(value, around);
+    const own = isObject(value["$referenced_components"]) ? (value["$referenced_components"] as Ref) : {};
+    const inner = { ...around, ...own };
+    for (const [name, entry] of Object.entries(own)) {
+      everywhere.set(name, [...(everywhere.get(name) ?? []), entry]);
+      pending.push([entry, inner]);
     }
-    if (!isReference(value)) for (const key of HOLDING_KEYS) if (Object.hasOwn(value, key)) pending.push((value as Ref)[key]);
+    if (!isReference(value)) for (const key of HOLDING_KEYS) if (Object.hasOwn(value, key)) pending.push([value[key], inner]);
   }
-  return names;
+  return { everywhere, home };
 }
 /** `_HOLDING_KEYS`: the product's nesting keys and the two plugin fields that hold agents. */
 const HOLDING_KEYS = [...NESTING_KEYS.filter((k) => k !== "$referenced_components"), "flows", "context_providers"];
@@ -312,18 +317,20 @@ function flowIndex(doc: Ref) {
   const placed = new Map<Ref, Set<Ref>>();
   const unresolved: string[] = [];
   const referrers = new Map<Ref, Ref[]>();
-  const everywhere = namesOf(doc);
+  const { everywhere, home } = survey(doc);
   const seenComponents = new Set<Ref>();
   const table = (c: Ref): Ref => (isObject(c["$referenced_components"]) ? (c["$referenced_components"] as Ref) : {});
   const named = (value: unknown, scope: Ref): Ref | undefined => {
     let entry = value;
     const seen = new Set<string>();
+    let around = scope;
     while (isReference(entry)) {
+      around = (isObject(entry) ? home.get(entry as Ref) : undefined) ?? around;
       const name = componentRef(entry);
       if (name === undefined || seen.has(name)) return undefined;
       seen.add(name);
-      if (Object.hasOwn(scope, name)) {
-        entry = scope[name];
+      if (Object.hasOwn(around, name)) {
+        entry = around[name];
         continue;
       }
       const kept = everywhere.get(name) ?? [];
@@ -335,10 +342,11 @@ function flowIndex(doc: Ref) {
     }
     return isObject(entry) ? entry : undefined;
   };
-  const enter = (c: Ref, scope: Ref): Ref => {
+  const scopeIn = (c: Ref): Ref => ({ ...home.get(c), ...table(c) });
+  const enter = (c: Ref): Ref => {
     seenComponents.add(c);
     components.push(c);
-    return { ...scope, ...table(c) };
+    return scopeIn(c);
   };
   const refer = (to: Ref, holder: Ref): void => void referrers.set(to, [...(referrers.get(to) ?? []), holder]);
   const hold = (value: unknown, scope: Ref, holder: Ref): void => {
@@ -355,10 +363,10 @@ function flowIndex(doc: Ref) {
     if (isReference(value) && isFlow(c)) refer(c, holder);
     if (seenComponents.has(c)) return;
     if (isFlow(c)) {
-      flow(c, scope);
+      flow(c);
       return;
     }
-    const here = enter(c, scope);
+    const here = enter(c);
     for (const entry of Object.values(table(c))) hold(entry, here, c);
     children(c, here);
   };
@@ -367,9 +375,9 @@ function flowIndex(doc: Ref) {
       if (Object.hasOwn(c, key)) hold(c[key], scope, c);
     }
   };
-  const flow = (f: Ref, scope: Ref): void => {
+  const flow = (f: Ref): void => {
     flows.push(f);
-    const here = enter(f, scope);
+    const here = enter(f);
     for (const entry of [...Object.values(table(f)), ...(Array.isArray(f.nodes) ? f.nodes : [])]) {
       const c = named(entry, here);
       if (!c) continue;
@@ -380,7 +388,7 @@ function flowIndex(doc: Ref) {
     }
     children(f, here);
   };
-  flow(doc, {});
+  flow(doc);
   const steps = new Set([...placed.values()].flatMap((s) => [...s]));
   return {
     flows,
@@ -535,7 +543,7 @@ function injectedCoverageProblems(oas: Ref, pkg: unknown, slotId: string, slotId
   let consumers = 0;
   for (const [id, c] of Object.entries(all)) {
     if (injected.has(id) || !inOrder.has(id) || !isObject(c)) continue;
-    if (isFlowDefinition(c) && c.component_type === "Flow") continue;
+    if (isFlowDefinition(c) && isFlowKind(c)) continue;
     if (!Array.isArray(c.inputs)) continue;
     const titles = new Set(c.inputs.filter(isObject).map((i) => i.title).filter((t) => typeof t === "string"));
     // The loader's two mount refusals (:655-659, :663-669) and its double-wire
@@ -1480,6 +1488,7 @@ describe("a placed context step is read as the loader reads it (one table with t
     const loader = readFileSync(join(root, "docker", "wayflow", "context_subflow_injection.py"), "utf8");
     const kinds = JSON.parse(/FLOW_KINDS = new Set\((\[.*?\])\)/.exec(product)![1]) as string[];
     expect([...(/_FLOW_KINDS = \(([^)]*)\)/.exec(loader)?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1])).toEqual(kinds);
+    expect(FLOW_KINDS).toEqual(kinds);
   });
 
   it.each(PLACED_ROWS)("$name", (row) => {
@@ -1492,5 +1501,24 @@ describe("a placed context step is read as the loader reads it (one table with t
     expect(steps).toEqual(row.steps);
     expect(index.strays.map((c) => c.id)).toEqual(row.strays);
     expect(index.unreadable).toEqual(row.unreadable);
+  });
+});
+
+type WiringRow = { name: string; doc: Ref; loader: "mounts" | "refuses"; injects: string[]; check: "accepts" | "refuses"; why?: string };
+const WIRING_ROWS = JSON.parse(
+  readFileSync(join(__dirname, "..", "..", "..", "..", "docker", "wayflow", "tests", "fixtures", "context_wiring_cases.json"), "utf8"),
+) as WiringRow[];
+
+describe("the wiring decisions of the check and the loader (one table with the loader's test)", () => {
+  it.each(WIRING_ROWS)("$name", (row) => {
+    expect(wiringProblems(row.doc, CTX_PKG).length ? "refuses" : "accepts").toBe(row.check);
+    if (row.loader === "mounts" && row.check === "accepts") {
+      const carried = markerSlots(row.doc);
+      expect(declaredSlots(row.doc).map((s) => s.slotId).filter((id) => !carried.has(id))).toEqual(row.injects);
+    }
+    // Where the two answers differ, the check is the stricter one and the row says why.
+    if ((row.loader === "mounts") !== (row.check === "accepts")) {
+      expect([row.loader, row.check, typeof row.why]).toEqual(["mounts", "refuses", "string"]);
+    }
   });
 });
