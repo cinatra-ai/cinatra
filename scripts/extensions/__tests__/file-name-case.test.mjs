@@ -150,6 +150,7 @@ describe("a file whose path differs from an expected one only in capitals", () =
     const misnamed = { ...rest, "Package.json": manifest, "cinatra/OAS.json": "{}" };
     expect(() => inList(misnamed)).not.toThrow();
     expect(inList(misnamed).map((f) => [f.rule, f.file, f.item])).toEqual([[RULE, "Package.json", "package.json"]]);
+    expect(checkExtensionFiles(Object.entries(misnamed).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).endedEarly).toBe(true);
     expect(() => inList(rest)).toThrow("holds no package.json");
     // With the manifest under its name the other file is the finding.
     expect(named(inList({ ...misnamed, "package.json": manifest }))).toEqual([["cinatra/OAS.json", "cinatra/oas.json"]]);
