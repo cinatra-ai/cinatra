@@ -584,30 +584,62 @@ describe("assistant_send", () => {
   it("ends the work when its answer was closed by somebody else (cinatra#7964)", async () => {
     mocks.checkAnswer.mockResolvedValueOnce("go-on").mockResolvedValue("ended");
     let reason: unknown;
-    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; beforeTool: () => Promise<void> }) => {
-      await new Promise((resolve) => args.signal.addEventListener("abort", resolve, { once: true }));
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { stopSignal: AbortSignal; beforeTool: () => Promise<void> }) => {
+      await new Promise((resolve) => args.stopSignal.addEventListener("abort", resolve, { once: true }));
       await expect(args.beforeTool()).rejects.toThrow("ended");
-      reason = args.signal.reason;
-      throw args.signal.reason;
+      reason = args.stopSignal.reason;
+      throw args.stopSignal.reason;
     });
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
     expect(out.code).toBe("TURN_FAILED");
     expect(String(reason)).toContain("ended");
   });
 
-  it("is no complete answer when it was told to stop after its first words (cinatra#7964)", async () => {
-    mocks.checkAnswer.mockResolvedValueOnce("go-on").mockResolvedValue("stop");
-    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; send: (e: string, d: unknown) => void }) => {
-      args.send("text", { content: "Half an answer" });
-      await new Promise((resolve) => args.signal.addEventListener("abort", resolve, { once: true }));
-      // The runtime does not throw for that: it hands on what the provider says.
-      args.send("error", { message: "Request was aborted." });
+  it("ends as a failure when its answer was closed, although the assistant goes on and finishes (cinatra#7964)", async () => {
+    mocks.checkAnswer.mockResolvedValueOnce("go-on").mockResolvedValue("ended");
+    let finished = false;
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { send: (event: string, data: unknown) => void }) => {
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      args.send("text", { content: "Too late" });
+      finished = true;
     });
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
-    expect(out).toMatchObject({ status: "failed", code: "TURN_FAILED" });
-    expect(JSON.stringify(out)).not.toContain("Half an answer");
-    expect(mocks.endAnswer).toHaveBeenCalledExactlyOnceWith({ runId: "run-1", reason: "error", content: null });
-    expect(mocks.xaddRunEvent.mock.calls.at(-1)?.[1]).toMatchObject({ type: "turn_error" });
+    const run = { runId: "run-1", threadId: "thread-new", streamRef: "cinatra:a2a:events:run-1" };
+    expect(out).toEqual({ status: "failed", code: "TURN_FAILED", message: "the answer was closed before its end", ...run });
+    expect(finished).toBe(false);
+    await vi.waitFor(() => expect(finished).toBe(true), 4_000);
+    expect(mocks.xaddRunEvent.mock.calls.map(([, frame]) => (frame as { type: string }).type)).toEqual(["user_message", "turn_error"]);
+    expect(mocks.endAnswer.mock.calls).toEqual([[{ runId: "run-1", reason: "error", content: null }]]);
+  });
+
+  it("ends at once when its answer is stopped, with the text so far (cinatra#7964)", async () => {
+    mocks.checkAnswer.mockResolvedValueOnce("go-on").mockResolvedValue("stop");
+    const said = [["Half an answer"], []];
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { send: (event: string, data: unknown) => void }) => {
+      for (const content of said.shift() ?? []) args.send("text", { content });
+      // It does not obey, and says more after a while.
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      args.send("text", { content: " and more" });
+    });
+    const from = Date.now();
+    const run = { runId: "run-1", threadId: "thread-new", streamRef: "cinatra:a2a:events:run-1" };
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame))
+      .toEqual({ status: "completed", finalMessage: "Half an answer", stopped: true, ...run });
+    expect(Date.now() - from).toBeLessThan(2_000);
+    const noText = { status: "failed", code: "ANSWER_STOPPED", message: "the answer was stopped before it had any text", ...run };
+    mocks.checkAnswer.mockResolvedValueOnce("go-on");
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).toEqual(noText);
+    // The third one is stopped before its assistant starts.
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).toEqual(noText);
+    expect(mocks.runAssistantTurn).toHaveBeenCalledTimes(2);
+    expect(mocks.endAnswer.mock.calls).toEqual(Array(3).fill([{ runId: "run-1", reason: "stopped", content: null }]));
+    // What assistant_thread_get reads later.
+    const question = { channel: "assistant-mcp", type: "user_message", content: "hi" };
+    expect(mocks.xaddRunEvent.mock.calls.map(([, frame]) => frame)).toEqual([
+      question, { channel: "assistant-mcp", type: "final_message", content: "Half an answer" },
+      question, { channel: "assistant-mcp", type: "turn_error", message: noText.message },
+      question, { channel: "assistant-mcp", type: "turn_error", message: noText.message },
+    ]);
   });
 
   it.each([
@@ -647,12 +679,24 @@ describe("assistant_send", () => {
   });
 
   it.each([
-    ["somebody closed it", async () => null],
-    ["somebody stopped it before its end", async () => "stopped"],
-    ["somebody stopped it while its end was written again", async () => {
+    ["before its end", async () => "stopped"],
+    ["while its end was written again", async () => {
       if (mocks.endAnswer.mock.calls.length === 1) throw new Error("database away");
       return "stopped";
     }],
+  ])("says that its answer was stopped also when only its row knows it: %s (cinatra#7964)", async (_when, end) => {
+    mocks.endAnswer.mockImplementation(end);
+    const run = { runId: "run-1", threadId: "thread-new", streamRef: "cinatra:a2a:events:run-1" };
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame))
+      .toEqual({ status: "completed", finalMessage: "hello from the assistant", stopped: true, ...run });
+    // Without any text there is nothing to give.
+    mocks.runAssistantTurn.mockResolvedValue(undefined);
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame))
+      .toEqual({ status: "failed", code: "ANSWER_STOPPED", message: "the answer was stopped before it had any text", ...run });
+  });
+
+  it.each([
+    ["somebody closed it", async () => null],
     ["the database does not take it", async () => {
       // The time for all of its tries is over.
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 20_000);
