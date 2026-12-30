@@ -709,6 +709,17 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(published.isError).toBeUndefined();
   });
 
+  it("the stored summary of a filed proposal is made from the structured answer (cinatra#6324)", async () => {
+    const { buildResultSummary } = await import("@/lib/connector-instance-pending-call-executor");
+    const input = proposal("lantern-notes-agent", "0.1.0") as { packageJson: Record<string, unknown> };
+    input.packageJson.apiKey = "made-up-key-value";
+
+    const { resultPreview } = buildResultSummary(await propose(input, author));
+
+    expect(resultPreview).toContain('"apiKey": "[redacted]"');
+    expect(resultPreview).not.toContain("made-up-key-value");
+  });
+
   it("a member's build refusal names no operator setting", async () => {
     state.token = null;
 

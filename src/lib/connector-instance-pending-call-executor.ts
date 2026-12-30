@@ -243,10 +243,16 @@ function rowMetadata(row: ConnectorInstancePendingCallRecord): Record<string, un
 
 /** Bounded, secret-redacted result preview for `result_summary` (§3/§6.2). */
 export function buildResultSummary(result: unknown): { ok: true; resultPreview: string } {
+  // The stored summary is made from the structured answer: an answer in the
+  // protocol's envelope is read by its structured content.
+  let answer = result as { content?: unknown; structuredContent?: unknown } | null | undefined;
+  while (Array.isArray(answer?.content) && answer.structuredContent !== undefined) {
+    answer = answer.structuredContent as typeof answer;
+  }
   const record =
-    result !== null && typeof result === "object" && !Array.isArray(result)
-      ? (result as Record<string, unknown>)
-      : { value: result };
+    answer !== null && typeof answer === "object" && !Array.isArray(answer)
+      ? (answer as Record<string, unknown>)
+      : { value: answer };
   return { ok: true, resultPreview: redactArgsPreview(record, RESULT_PREVIEW_MAX_BYTES) };
 }
 
