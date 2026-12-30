@@ -134,6 +134,51 @@ describe("a text field that stays open while the assistant answers", () => {
   });
 });
 
+describe("the button in every state of the field", () => {
+  // Without an answer the button sends, with one it stops. Only an open field with a text in it
+  // sends while an answer runs. A button without anything to do is disabled.
+  // answer runs | open while it runs | disabled | text | what the button is, with onStop | without onStop
+  const table = `
+    no  | no  | no  | no  | send, disabled | send, disabled
+    no  | no  | no  | yes | send           | send
+    no  | no  | yes | no  | send, disabled | send, disabled
+    no  | no  | yes | yes | send, disabled | send, disabled
+    no  | yes | no  | no  | send, disabled | send, disabled
+    no  | yes | no  | yes | send           | send
+    no  | yes | yes | no  | send, disabled | send, disabled
+    no  | yes | yes | yes | send, disabled | send, disabled
+    yes | no  | no  | no  | stop           | stop, disabled
+    yes | no  | no  | yes | stop           | stop, disabled
+    yes | no  | yes | no  | stop           | stop, disabled
+    yes | no  | yes | yes | stop           | stop, disabled
+    yes | yes | no  | no  | stop           | stop, disabled
+    yes | yes | no  | yes | send           | send
+    yes | yes | yes | no  | stop           | stop, disabled
+    yes | yes | yes | yes | stop           | stop, disabled`;
+  const states = table.trim().split("\n").flatMap((line) => {
+    const [pending, openWhilePending, disabled, text, withStop, withoutStop] = line.split("|").map((cell) => cell.trim());
+    const props = { pending: pending === "yes", openWhilePending: openWhilePending === "yes", disabled: disabled === "yes", defaultValue: text === "yes" ? "Hello" : "" };
+    return [[line.trim(), "onStop", props, withStop], [line.trim(), "no onStop", { ...props, onStop: undefined }, withoutStop]] as const;
+  });
+
+  it("knows all 32 states", () => {
+    expect(new Set(states.map(([, , props]) => JSON.stringify([props.pending, props.openWhilePending, props.disabled, props.defaultValue, "onStop" in props]))).size).toBe(32);
+  });
+
+  it.each(states)("%s (%s)", (_line, _stop, props, is) => {
+    draw(props);
+    expect(shown()).toEqual(is!.startsWith("send") ? SEND : STOP);
+    expect(button().disabled).toBe(is!.endsWith("disabled"));
+    fireEvent.click(button());
+    expect([onSubmit.mock.calls, onStop.mock.calls.length]).toEqual([is === "send" ? [["Hello"]] : [], is === "stop" ? 1 : 0]);
+    // Enter does what Send does, and never what Stop does.
+    onSubmit.mockReset();
+    onStop.mockReset();
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect([onSubmit.mock.calls, onStop.mock.calls.length]).toEqual([is === "send" ? [["Hello"]] : [], 0]);
+  });
+});
+
 describe("a word that is still being composed", () => {
   const roads = [["at other times", {}], ["while the assistant answers", { pending: true, openWhilePending: true }]] as const;
   const marks = [["most browsers", { isComposing: true }], ["Safari", { keyCode: 229 }]] as const;

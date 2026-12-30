@@ -673,8 +673,9 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   const locked = pending && !openWhilePending;
   const isDisabled = disabled || locked;
   const canSubmit = canSubmitEmpty || !isEmpty;
-  // The button and its icon: Stop or Send. Spaces are no text.
-  const stops = pending && (locked || isEmpty);
+  // The button and its icon: Stop or Send. Spaces are no text. A field that takes no text keeps
+  // Stop also with a text in it: nobody can clear that text to get Stop back.
+  const stops = pending && (isDisabled || isEmpty);
 
   function handleSubmit() {
     if (stops) {
@@ -726,7 +727,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
 
     if (event.key === "Enter" && !event.shiftKey && !locked) {
       event.preventDefault();
-      if (canSubmit && !stops) onSubmit(valueRef.current);
+      if (canSubmit && !stops && !disabled) onSubmit(valueRef.current);
     }
   }
 
