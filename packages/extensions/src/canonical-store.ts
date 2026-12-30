@@ -6,7 +6,7 @@
 // (lifecycle-primitive.ts). Static checks enforce this boundary.
 import "server-only";
 
-import { sql } from "drizzle-orm";
+import { sql, type SQLWrapper } from "drizzle-orm";
 import { satisfiesVersionRange } from "@cinatra-ai/registries";
 import { eq, and, inArray, asc, or } from "drizzle-orm";
 import { pgSchema } from "drizzle-orm/pg-core";
@@ -599,6 +599,13 @@ function deriveVersionFromSource(source: ExtensionSource): string {
 
 // Internal — used only by the lifecycle primitive. Static checks prevent
 // other callers from importing these functions.
+/**
+ * One database lock per package, held to the end of the transaction: a new record of the
+ * package and the move of a record's version wait for each other (cinatra#4859).
+ */
+const packageRecordsLock = (packageName: SQLWrapper | string) =>
+  sql`pg_advisory_xact_lock(hashtext('cinatra-installed-extension'), hashtext(${packageName}))`;
+
 export async function _internalInsertInstalledExtension(
   // version / isDefault are OPTIONAL on the input (cinatra#1040 S1): the store
   // derives version from the source and defaults isDefault to true, matching the
@@ -617,6 +624,7 @@ export async function _internalInsertInstalledExtension(
   // failed edge write rolls the row back too, and the returned shape can never
   // interleave with a concurrent replace.
   return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT ${packageRecordsLock(row.packageName)}`);
     const result = await tx
       .insert(installedExtensionTable)
       .values({
@@ -668,7 +676,7 @@ export async function _internalUpdateInstalledExtensionStatus(
  * The `version` column follows the row's own source: one statement that writes only while
  * the source names `version` and the package has no other platform record. Identity is
  * unique with its version, so beside another record the column is left as it is; also
- * when that record commits while this statement runs. Returns null when nothing moved.
+ * when that record is being created at the same moment. Returns null when nothing moved.
  */
 export async function _internalFollowSourceVersion(
   id: string,
@@ -678,6 +686,8 @@ export async function _internalFollowSourceVersion(
   const row = installedExtensionTable;
   try {
     return await db.transaction(async (tx) => {
+      // Taken first: the statement below then sees a record whose creation held the lock before.
+      await tx.execute(sql`SELECT ${packageRecordsLock(row.packageName)} FROM ${row} WHERE ${row.id} = ${id}`);
       const result = await tx
         .update(row)
         .set({ version, updatedAt: new Date() })

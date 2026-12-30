@@ -171,8 +171,10 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
   });
 
   it("anchor already exists (live) → no write", async () => {
-    readInstalledExtensionsByPackageName.mockResolvedValue([anchorRow("active")]);
+    followSourceVersion.mockClear();
+    readInstalledExtensionsByPackageName.mockResolvedValue([{ ...anchorRow("active"), version: "0.1.0" }]);
     const result = await runSeeder();
+    expect(followSourceVersion).not.toHaveBeenCalled();
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
     expect(result.seededLive).toEqual([]);

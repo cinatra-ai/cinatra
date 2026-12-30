@@ -10,6 +10,8 @@ const image = vi.hoisted(() => ({
   records: [] as Record<string, unknown>[],
   /** The records the start tried to write a source to. */
   writes: [] as string[],
+  /** The records the start tried to move a version column of. */
+  follows: [] as string[],
   /** Runs once, right after the start has read the records of this package. */
   afterRead: null as null | { packageName: string; run: () => Promise<unknown> },
 }));
@@ -24,6 +26,10 @@ vi.mock("@cinatra-ai/extensions/lifecycle-primitive", async (importOriginal) => 
   const real = await importOriginal<typeof import("@cinatra-ai/extensions/lifecycle-primitive")>();
   return {
     ...real,
+    followSourceVersion: (...args: Parameters<typeof real.followSourceVersion>) => {
+      image.follows.push(args[0]);
+      return real.followSourceVersion(...args);
+    },
     sourceSwitchExtension: (...args: Parameters<typeof real.sourceSwitchExtension>) => {
       image.writes.push(args[0]);
       return real.sourceSwitchExtension(...args);
@@ -89,6 +95,7 @@ suite("built-in install records at start", () => {
     image.records.length = 0;
     image.afterRead = null;
     image.writes.length = 0;
+    image.follows.length = 0;
   });
 
   afterAll(async () => {
@@ -175,9 +182,11 @@ suite("built-in install records at start", () => {
     image.records.push(inImage("@edge-test/stale-version", [needs("@edge-test/new")]));
     await start();
     expect(await row(id)).toEqual(["2.0.0", OLD]);
-    expect(image.writes).toEqual([]);
+    expect([image.writes, image.follows]).toEqual([[], [id]]);
+    image.follows.length = 0;
     const second = await said(id);
     expect([second.lines, second.result.refreshFailed]).toEqual([[], []]);
+    expect([image.writes, image.follows]).toEqual([[], []]);
   });
 
   it("adopts a platform row and gives it the image's version, not its dependencies", async () => {
@@ -197,11 +206,11 @@ suite("built-in install records at start", () => {
   });
 
   it("writes nothing for an image record without a version", async () => {
-    const id = await installed("@edge-test/no-version", { version: "0.0.0" });
+    const id = await installed("@edge-test/no-version", { version: "1.5.0", sourceVersion: "0.0.0" });
     image.records.push({ ...inImage("@edge-test/no-version"), version: null });
     await start();
-    expect(image.writes).toEqual([]);
-    expect(await row(id)).toEqual(["0.0.0", OLD]);
+    expect([image.writes, image.follows]).toEqual([[], []]);
+    expect(await row(id)).toEqual(["1.5.0", OLD]);
   });
 
   it.each(["2.0.0", "3.0.0"])("leaves the column beside another platform record of version %s, and says so at every start", async (version) => {
@@ -229,6 +238,33 @@ suite("built-in install records at start", () => {
     const { result, lines } = await said(anchor);
     expect([result.refreshFailed, lines.length]).toEqual([[], 1]);
     expect((await sourceOf(anchor)).version).toBe("2.0.0");
+    expect(await row(anchor)).toEqual(["1.0.0", OLD]);
+  });
+
+  it("waits for a record that is being created before it moves the version", async () => {
+    const name = "@edge-test/being-created";
+    const anchor = await installed(name, { id: "iext_wait_anchor", version: "1.0.0", sourceVersion: "2.0.0" });
+    const { _internalFollowSourceVersion } = await import("@cinatra-ai/extensions/canonical-store");
+    const waiting = (count: number) =>
+      vi.waitFor(async () => {
+        const found = await client.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+        expect(found.rows[0].n).toBe(count);
+      }, { timeout: 10_000, interval: 20 });
+    // The lock of the package, held here so that the creation and then the move stand in line.
+    await client.query("BEGIN");
+    let created: Promise<string> | undefined;
+    let moved: Promise<unknown> | undefined;
+    try {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('cinatra-installed-extension'), hashtext($1))", [name]);
+      created = installed(name, { id: "iext_wait_sibling", version: "3.0.0", fromRegistry: true, isDefault: false });
+      await waiting(1);
+      moved = _internalFollowSourceVersion(anchor, "2.0.0");
+      await waiting(2);
+    } finally {
+      await client.query("COMMIT");
+    }
+    await created;
+    expect(await moved).toBeNull();
     expect(await row(anchor)).toEqual(["1.0.0", OLD]);
   });
 

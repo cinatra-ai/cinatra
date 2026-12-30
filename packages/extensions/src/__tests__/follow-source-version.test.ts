@@ -1,6 +1,6 @@
 // red-first-expect: _internalFollowSourceVersion is not a function
 // The column write that follows a record's source, when the database answers that
-// the version is taken: another record committed while the statement ran.
+// the version is taken. It takes the lock of its package first.
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -27,8 +27,9 @@ describe("the version column write that meets a taken version", () => {
   it("rolls back this write alone, which names no source", async () => {
     statements.length = 0;
     await expect(_internalFollowSourceVersion("iext_one", "2.0.0")).resolves.toBeNull();
-    expect(statements.map((text) => text.split(" ")[0]!.toLowerCase())).toEqual(["begin", "update", "rollback"]);
-    const [set] = statements[1]!.split(" where ");
+    expect(statements.map((text) => text.split(" ")[0]!.toLowerCase())).toEqual(["begin", "select", "update", "rollback"]);
+    expect(statements[1]).toContain("pg_advisory_xact_lock");
+    const [set] = statements[2]!.split(" where ");
     expect(set).toContain('set "version"');
     expect(set).not.toContain('"source"');
   });
