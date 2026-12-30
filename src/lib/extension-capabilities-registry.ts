@@ -314,8 +314,12 @@ async function refusedAsConflict(run: () => Promise<unknown>): Promise<unknown> 
   }
 }
 
-async function jsonBody(request: unknown): Promise<Record<string, unknown>> {
-  const body: unknown = await (request as Request).clone().json().catch(() => null);
+/** Reads the body of the request, and hands on a request with exactly this body: the caller's own is read once. */
+async function jsonBody(args: unknown[]): Promise<Record<string, unknown>> {
+  const given = args[0] as Request;
+  const sent = await given.text().catch(() => "");
+  args[0] = new Request("http://localhost/", { method: "POST", headers: given.headers, body: sent });
+  const body: unknown = await new Response(sent).json().catch(() => null);
   return typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
 }
 const text = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
@@ -340,6 +344,19 @@ function copyFields<T extends object>(args: unknown[], at: number, fields: Recor
   if ((typeof given !== "object" && typeof given !== "function") || given === null) return;
   const names = [...new Set([...Object.keys(given), ...Object.keys(fields)])].filter((name) => Object.hasOwn(fields, name) && name in given);
   args[at] = Object.fromEntries(names.map((name) => [name, (given as Record<string, unknown>)[name]]));
+}
+
+/**
+ * The arguments of `saveNangoConnectionRecord` with the record and the options copied. Whoever saves and
+ * then reads the record again, as the registration of who may use it does, takes this copy for both.
+ */
+export function copySavedRecord(args: unknown[]): Parameters<NangoSystemSurface["saveNangoConnectionRecord"]> {
+  copyFields<Argument<"saveNangoConnectionRecord", 1>>(args, 1, {
+    connectionId: true, providerConfigKey: true, connectedAt: true, scope: true, userId: true,
+    displayName: true, email: true, authMode: true, metadata: true,
+  });
+  copyFields<Argument<"saveNangoConnectionRecord", 2>>(args, 2, { scope: true, userId: true, multiple: true });
+  return args as Parameters<NangoSystemSurface["saveNangoConnectionRecord"]>;
 }
 
 const deletesOne: GatewayMemberRule = async ({ args, decide, proceed }) => {
@@ -371,12 +388,7 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
   ensureNangoConnectorIntegration: "no-connection-change",
 
   saveNangoConnectionRecord: async ({ args, decide, proceed }) => {
-    copyFields<Argument<"saveNangoConnectionRecord", 1>>(args, 1, {
-      connectionId: true, providerConfigKey: true, connectedAt: true, scope: true, userId: true,
-      displayName: true, email: true, authMode: true, metadata: true,
-    });
-    copyFields<Argument<"saveNangoConnectionRecord", 2>>(args, 2, { scope: true, userId: true, multiple: true });
-    const [connectorKey, record, options] = args as Parameters<NangoSystemSurface["saveNangoConnectionRecord"]>;
+    const [connectorKey, record, options] = copySavedRecord(args);
     await decide({
       connectorKey,
       providerConfigKey: record?.providerConfigKey,
@@ -401,7 +413,8 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
     const savedIds = () => gateway.listSavedNangoConnections(connectorKey, options).map((c) => c.connectionId);
     const connectionIds = savedIds();
     await decide({ connectorKey, connectionIds });
-    if (savedIds().every((id) => connectionIds.includes(id))) return proceed();
+    const askedAbout = new Set(connectionIds);
+    if (savedIds().every((id) => askedAbout.has(id))) return proceed();
     for (const id of connectionIds) await gateway.removeNangoConnectionRecord(connectorKey, id, options);
   },
   deleteNangoConnection: deletesOne,
@@ -435,8 +448,8 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
   handleNangoConnectSessionRequest: ({ gateway, args, decide, proceed }) =>
     refusedAsConflict(async () => {
       copyFields<Argument<"handleNangoConnectSessionRequest", 1>>(args, 1, { userId: true, userEmail: true, userDisplayName: true });
-      const [request, options] = args as Parameters<NangoSystemSurface["handleNangoConnectSessionRequest"]>;
-      const body = await jsonBody(request);
+      const [, options] = args as Parameters<NangoSystemSurface["handleNangoConnectSessionRequest"]>;
+      const body = await jsonBody(args);
       const connectorKey = text(body.connectorKey);
       // Without a key the gateway refuses the request itself.
       if (connectorKey) {
@@ -454,8 +467,8 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
   handleNangoConnectionSaveRequest: ({ gateway, args, decide, proceed }) =>
     refusedAsConflict(async () => {
       copyFields<Argument<"handleNangoConnectionSaveRequest", 1>>(args, 1, { userId: true });
-      const [request, options] = args as Parameters<NangoSystemSurface["handleNangoConnectionSaveRequest"]>;
-      const body = await jsonBody(request);
+      const [, options] = args as Parameters<NangoSystemSurface["handleNangoConnectionSaveRequest"]>;
+      const body = await jsonBody(args);
       const connectorKey = text(body.connectorKey);
       if (connectorKey) {
         await decide({
@@ -475,7 +488,7 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
   // authenticated before the gateway has read the signature, so a refusal
   // answers as an unsigned request does; the reason goes to the log.
   handleNangoWebhookRequest: async ({ gateway, args, decide, proceed }) => {
-    const body = await jsonBody(args[0]);
+    const body = await jsonBody(args);
     const providerConfigKey = text(body.providerConfigKey);
     const connectionId = text(body.connectionId);
     const connectorKey = Object.entries(gateway.providerConfigKeys).find(([, value]) => value === providerConfigKey)?.[0];

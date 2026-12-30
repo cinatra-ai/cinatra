@@ -20,9 +20,13 @@ let asked: string[][];
 /** What the caller does while the owner is read. */
 let meanwhile: () => void;
 
+/** What the gateway reads of the requests it is called with: a header and the body. */
+let bodies: [string | null, string][] = [];
+
 const notes = (member: string) => async (...args: unknown[]) => {
   // Read here, as the gateway does: afterwards the caller may change its object.
   calls.push([member, ...args.map((arg) => (arg instanceof Request ? "the request" : structuredClone(arg)))]);
+  for (const arg of args) if (arg instanceof Request) bodies.push([arg.headers.get("x-signature"), await arg.text()]);
   return { body: {} };
 };
 
@@ -52,7 +56,7 @@ beforeEach(() => {
         saved.filter((c) => !options?.scope || (c.scope === options.scope && c.userId === options.userId)),
       ...Object.fromEntries(
         ["saveNangoConnectionRecord", "removeNangoConnectionRecord", "clearNangoConnectionRecords", "importNangoConnection",
-          "createNangoConnectSession", "handleNangoConnectSessionRequest", "handleNangoConnectionSaveRequest"].map((member) => [member, notes(member)]),
+          "createNangoConnectSession", "handleNangoConnectSessionRequest", "handleNangoConnectionSaveRequest", "handleNangoWebhookRequest"].map((member) => [member, notes(member)]),
       ),
     },
   });
@@ -99,6 +103,7 @@ describe.each(MEMBERS)("$member", ({ member, objects, call, gets }) => {
     meanwhile = () => own.forEach((object) => Object.keys(object).forEach((name) => { object[name] = "changed"; }));
     await call(own as never[]);
     expect(calls).toEqual([[member, ...gets]]);
+    expect(asked).toEqual([["chat", "c-1"]]);
   });
 
   it("gets a field that a class computes, and each is read once", async () => {
@@ -108,6 +113,7 @@ describe.each(MEMBERS)("$member", ({ member, objects, call, gets }) => {
     ))));
     await call(own as never[]);
     expect(calls).toEqual([[member, ...gets]]);
+    expect(asked).toEqual([["chat", "c-1"]]);
     expect(reads.sort()).toEqual(objects.flatMap((object) => Object.keys(object)).sort());
   });
 });
@@ -119,6 +125,25 @@ it("every member gets the fields in the order of the caller", async () => {
     const own = objects.map((object) => Object.fromEntries(Object.entries(object).reverse()));
     await call(own as never[]);
     expect(JSON.stringify(calls)).toBe(JSON.stringify([[member, ...gets.map((given) => own[objects.indexOf(given as object)] ?? given)]]));
+  }
+});
+
+it("the gateway reads the body that was asked about, also of a request that answers anew each time", async () => {
+  const body = (connectionId: string) => JSON.stringify({ connectorKey: "chat", providerConfigKey: "made-up-chat", connectionId, reconnectConnectionId: connectionId });
+  for (const member of ["handleNangoConnectSessionRequest", "handleNangoConnectionSaveRequest", "handleNangoWebhookRequest"] as const) {
+    saved = [{ connectionId: "c-1", providerConfigKey: "made-up-chat" }];
+    calls = [];
+    asked = [];
+    bodies = [];
+    let reads = 0;
+    class Changing extends Request {
+      text = async () => body(reads++ ? "c-2" : "c-1");
+      json = async () => JSON.parse(await this.text());
+      clone = () => this;
+    }
+    const changing = new Changing("http://localhost/api", { method: "POST", headers: { "x-signature": "signed" } });
+    await (gateway()[member] as (request: Request, options?: object) => Promise<unknown>)(changing, {});
+    expect({ member, asked, bodies }).toEqual({ member, asked: [["chat", "c-1"]], bodies: [["signed", body("c-1")]] });
   }
 });
 

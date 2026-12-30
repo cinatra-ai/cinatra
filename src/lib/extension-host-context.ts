@@ -61,6 +61,7 @@ import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
   registerExtensionJobWorker,
+  copySavedRecord,
   savedConnectionId,
   providersForCaller,
   resolveCapabilityProviders,
@@ -684,11 +685,9 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
     const save = target[SAVE_CONNECTION_RECORD];
     if (typeof save !== "function") return provider;
 
-    const wrappedSave = async (
-      connectorKey: unknown,
-      record: unknown,
-      options?: unknown,
-    ): Promise<unknown> => {
+    const wrappedSave = async (...given: unknown[]): Promise<unknown> => {
+      // One copy for the save and for the registration: the caller's object may change meanwhile.
+      const [connectorKey, record, options] = copySavedRecord(given);
       const leftRegistrationId = await leftRegistrationBeforeSave(connectorKey, record);
       const result = await (save as (...a: unknown[]) => unknown).call(
         target,
