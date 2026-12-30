@@ -664,39 +664,33 @@ export async function _internalUpdateInstalledExtensionStatus(
   });
 }
 
+/** The row an update by id hits; with `liveOnly` it must be live in that same statement. */
+function rowToWrite(id: string, liveOnly: boolean) {
+  return and(
+    eq(installedExtensionTable.id, id),
+    liveOnly ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
+  );
+}
+
 export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
   version?: string,
-  /**
-   * The new source's declared dependencies: they land with it or not at all. An
-   * archived row keeps the ones it was retired with.
-   */
-  dependencies?: ExtensionDependency[],
-  /** Write nothing at all to a row that is no longer live. */
-  onlyWhileLive?: boolean,
+  // `liveOnly`: refuse a row that is no longer live. `dependencies`: the new
+  // source's declared ones, written with it or not at all.
+  { liveOnly = false, dependencies }: { liveOnly?: boolean; dependencies?: ExtensionDependency[] } = {},
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
       .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
-      // Asked by the write itself, so an archive that lands first is seen.
-      .where(
-        and(
-          eq(installedExtensionTable.id, id),
-          onlyWhileLive ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
-        ),
-      )
+      .where(rowToWrite(id, liveOnly))
       .returning();
     if (!result[0]) {
-      const kept = onlyWhileLive
-        ? await tx.select().from(installedExtensionTable).where(eq(installedExtensionTable.id, id)).limit(1)
-        : [];
-      if (kept[0]) return hydrateSingleRow(tx, kept[0]);
-      throw new Error(`installed_extension ${id} not found for source update`);
+      throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for source update`);
     }
-    if (dependencies !== undefined && result[0].status !== "archived") {
+    if (dependencies !== undefined) {
       await replaceDependencyEdgesInTx(tx, id, dependencies, result[0].organizationId);
     }
     return hydrateSingleRow(tx, result[0]);

@@ -539,6 +539,7 @@ describe("sourceSwitchExtension", () => {
     }
   });
 
+  // red-first-expect: promise resolved
   it("refuses dependencies that name the package itself, and writes nothing", async () => {
     vi.mocked(store.readInstalledExtensionById).mockResolvedValue(activeRow);
     vi.mocked(store._internalUpdateInstalledExtensionSource).mockClear();

@@ -897,8 +897,8 @@ export async function sourceSwitchExtension(
     version?: string;
     /** Written in the same transaction as the source; without them the edges stay. */
     dependencies?: InstalledExtension["dependencies"];
-    /** Leave a row that is no longer live as it is. */
-    onlyWhileLive?: boolean;
+    /** Refuse a row that is archived by the time of the write. */
+    liveOnly?: boolean;
   },
 ): Promise<InstalledExtension> {
   const ext = await readInstalledExtensionById(id);
@@ -1024,8 +1024,7 @@ export async function sourceSwitchExtension(
     id,
     newSource,
     opts.version,
-    opts.dependencies,
-    opts.onlyWhileLive,
+    { liveOnly: opts.liveOnly, dependencies: opts.dependencies },
   );
   return updated;
 }

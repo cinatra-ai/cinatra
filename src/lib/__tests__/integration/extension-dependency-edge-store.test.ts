@@ -476,16 +476,18 @@ suite("extension_dependency_edge store path (cinatra#1040 S2)", () => {
     await next("2.0.0", "@edge-test/new");
     expect(await state()).toEqual(["2.0.0", ["@edge-test/new"]]);
 
-    // Archived after the caller read it: a write for a live row touches nothing, and
-    // any other switch moves the source but keeps the retired edges.
+    // Archived after the caller read it: a write for a live row is refused whole, and a
+    // switch that states no edges moves the source and keeps the retired ones.
     await client.query("UPDATE " + at + ".installed_extension SET status = 'archived' WHERE id = 'iext_t_switch'");
-    await sourceSwitchExtension("iext_t_switch", VSRC("@edge-test/switch", "3.0.0"), {
-      ...actor,
-      dependencies: [edge("@edge-test/late")],
-      onlyWhileLive: true,
-    });
+    await expect(
+      sourceSwitchExtension("iext_t_switch", VSRC("@edge-test/switch", "3.0.0"), {
+        ...actor,
+        dependencies: [edge("@edge-test/late")],
+        liveOnly: true,
+      }),
+    ).rejects.toThrow("not live");
     expect(await state()).toEqual(["2.0.0", ["@edge-test/new"]]);
-    await next("3.0.0", "@edge-test/late");
+    await sourceSwitchExtension("iext_t_switch", VSRC("@edge-test/switch", "3.0.0"), actor);
     expect(await state()).toEqual(["3.0.0", ["@edge-test/new"]]);
   });
 });
