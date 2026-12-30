@@ -9,7 +9,7 @@ import {
 } from "@/lib/connection-use-gate";
 import { getPooledDb } from "@/lib/db/pooled";
 import {
-  listExternalMcpServers,
+  ensureManagedEndpointSweep,
   readExternalMcpServerKey,
   toExternalMcpServerRecord,
   type ExternalMcpServerRecord,
@@ -105,9 +105,8 @@ export async function decideExternalMcpServerUse(
   serverId: string,
   call: ConnectionCall,
 ): Promise<{ server: ExternalMcpServerRecord; readKey: () => Promise<string | null> }> {
-  // The first listing of a process switches off registrations at the address of
-  // a connected site, so it comes before the reading below.
-  listExternalMcpServers();
+  // Registrations at the address of a connected site are switched off before the reading below.
+  ensureManagedEndpointSweep();
   // One that the database cannot hold names no registration.
   const row = serverId.includes("\0") || !serverId.isWellFormed() ? null : await readForUse(serverId, call);
   const server = row && toExternalMcpServerRecord(row);

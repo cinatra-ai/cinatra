@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
+import { listRows, readSteps, stepsWithoutItem } from "../../packages/extensions/check/src/agent-flow-steps.mjs";
 import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
@@ -93,10 +94,38 @@ function isTypeOnly(node) {
   return !!named && (ts.isNamedImports(named) || ts.isNamedExports(named)) && named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly);
 }
 
+/** The names under which a file has `createElement` of React, and React itself, by its imports. */
+function reactNames(sf) {
+  const made = new Set();
+  const react = new Set();
+  for (const n of sf.statements) {
+    if (!ts.isImportDeclaration(n) || n.moduleSpecifier.text !== "react" || !n.importClause) continue;
+    const { name, namedBindings } = n.importClause;
+    if (name) react.add(name.text);
+    if (namedBindings && ts.isNamespaceImport(namedBindings)) react.add(namedBindings.name.text);
+    if (!namedBindings || !ts.isNamedImports(namedBindings)) continue;
+    for (const e of namedBindings.elements) {
+      const from = (e.propertyName ?? e.name).text;
+      if (from === "createElement") made.add(e.name.text);
+      if (from === "default") react.add(e.name.text);
+    }
+  }
+  return { made, react };
+}
+
 /** The refused places of one lifecycle file: one string per place. */
 export function placesIn(source, file) {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, /\.jsx?$/.test(file) ? ts.ScriptKind.JSX : file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out = [];
+  const { made, react } = reactNames(sf);
+  /** An element by its name: `Table`, and the member form `Ui.Table`. */
+  const drawn = (element) => {
+    const tag = ts.isPropertyAccessExpression(element) ? element.name : element;
+    if ((ts.isIdentifier(tag) || ts.isStringLiteralLike(tag)) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
+  };
+  /** Whether a call makes an element: `createElement(…)` or `React.createElement(…)`, not the one of `document`. */
+  const makesElement = ({ expression: e }) =>
+    ts.isIdentifier(e) ? made.has(e.text) : ts.isPropertyAccessExpression(e) && e.name.text === "createElement" && ts.isIdentifier(e.expression) && react.has(e.expression.text);
   const imported = (specifier) => {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
     const module = moduleOf(specifier.text, file);
@@ -105,11 +134,8 @@ export function placesIn(source, file) {
     if (RESULT_DRAWING_RE.test(module) && !file.startsWith("packages/agents/src/result-renderers/")) out.push("import of a run result drawing");
   };
   const walk = (n) => {
-    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
-      // `<Table>` and the member form `<Ui.Table>`.
-      const tag = ts.isPropertyAccessExpression(n.tagName) ? n.tagName.name : n.tagName;
-      if (ts.isIdentifier(tag) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
-    }
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) drawn(n.tagName);
+    if (ts.isCallExpression(n) && makesElement(n) && n.arguments.length > 0) drawn(ts.skipOuterExpressions(n.arguments[0]));
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && !isTypeOnly(n)) imported(n.moduleSpecifier);
     if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
       imported(n.arguments[0]);
@@ -142,178 +168,6 @@ export function scanCode(root) {
     }
   }
   return { items: [...counts.values()], filesRead: files.length };
-}
-
-/** The rows of kind "list" that the steps of a parsed flow declare. */
-function listRows(doc) {
-  let count = 0;
-  const walk = (n) => {
-    if (Array.isArray(n)) return n.forEach(walk);
-    if (!isPlainObject(n)) return;
-    const rows = n.metadata?.cinatra?.publishRows;
-    if (Array.isArray(rows)) count += rows.filter((r) => r?.kind === "list").length;
-    for (const v of Object.values(n)) walk(v);
-  };
-  walk(doc);
-  return count;
-}
-
-/** The node kinds that run their flow once for each part of a list. */
-const MAP_KINDS = new Set(["MapNode", "ParallelMapNode"]);
-/** What a step does with an item: "review", "publish", both or nothing. */
-function kindsOf(node) {
-  const own = node.metadata?.cinatra;
-  const targets = own?.artifactReview?.targetsInput;
-  return [...(typeof targets === "string" && targets.length > 0 ? ["review"] : []), ...(own?.publishes === true ? ["publish"] : [])];
-}
-
-/** A reference: `{ "$component_ref": id }`, whatever stands beside it, as the runtime reads it. */
-const isReference = (v) => isPlainObject(v) && Object.hasOwn(v, "$component_ref");
-/** The lists of names in which the references of a component are looked up, the nearest first: its own before those around it. */
-const namesFor = (component, around) => (isPlainObject(component?.$referenced_components) ? [component.$referenced_components, ...around] : around);
-
-/** A name or an id as it stands in a printed step: in quotes when it has a character that also joins steps. */
-const word = (text) => (/^[^/[\](),"]+$/.test(text) ? text : JSON.stringify(text));
-/**
- * A step of one flow as it is printed and recorded. No two steps of a flow print alike, because
- * the recorded list matches on this text: the name, with the `id` in brackets when it is another
- * one; the `id` of a node in place; the position of a node in place without an `id`.
- */
-function printed(name, component, index) {
-  const id = typeof component.id === "string" ? component.id : undefined;
-  if (name === undefined) return id === undefined ? `[${index}]` : word(id);
-  return name === id ? word(name) : `${word(name)}(${id === undefined ? "" : word(id)})`;
-}
-
-/**
- * `returns`: the review and publish steps of a parsed flow that one run can reach
- * more than once. The step, or a node whose flow holds it, stands on a loop of
- * control edges, or a map node runs its flow. Each step is named by the names of the
- * nodes that lead to it.
- *
- * `pairs`: two steps of one kind (`first`, `second`) that one run can pass both. The
- * second, or the node whose flow holds it, can be reached from the first; or one node
- * holds both, in two of its flows or as a step of its own.
- *
- * A place holds a component or a reference to one, and is read as the runtime reads it;
- * lifecycle-content-gate.md lists the forms and what is not read. A place that leads to no
- * component is passed over and is no finding.
- */
-export function readSteps(doc) {
-  const returns = new Set();
-  const pairs = new Map();
-  const pair = (before, after) => {
-    for (const a of before) for (const b of after) if (a.kind === b.kind) pairs.set(`${a.step}, then ${b.step}`, { first: a.step, second: b.step });
-  };
-  /** The components of every list of names in the file, by name. */
-  const everywhere = new Map();
-  const collect = (value) => {
-    if (Array.isArray(value)) return value.forEach(collect);
-    if (!isPlainObject(value)) return;
-    for (const names of namesFor(value, [])) for (const [id, c] of Object.entries(names)) everywhere.set(id, [...(everywhere.get(id) ?? []), c]);
-    Object.values(value).forEach(collect);
-  };
-  collect(doc);
-  /**
-   * The component at a place: `name`, the reference there (undefined for a component in
-   * place), and `names`, the lists for its own references. A name is looked up in the lists
-   * around it, then in the whole file when it stands there once, because the runtime keeps
-   * one list. A name can lead to another reference; a circle of names leads nowhere.
-   */
-  const componentAt = (value, around) => {
-    const passed = [];
-    let at = value;
-    let names = isReference(at) ? around : namesFor(at, around);
-    while (isReference(at)) {
-      const id = at.$component_ref;
-      if (passed.includes(id)) return undefined;
-      passed.push(id);
-      const list = names.find((n) => Object.hasOwn(n, id));
-      const all = everywhere.get(id) ?? [];
-      at = list ? list[id] : all.length === 1 ? all[0] : undefined;
-      names = namesFor(at, names);
-    }
-    return isPlainObject(at) ? { component: at, name: passed[0], names } : undefined;
-  };
-  /** What makes two places of one flow one step: the `id` of the component. Without one, the component itself. */
-  const stepOf = ({ component }) => (typeof component.id === "string" ? component.id : component);
-  /**
-   * Reads one flow; answers its review and publish steps, those of the flows it holds
-   * included. `flows`: this flow and those that hold it. `names`: the lists of names here.
-   */
-  const visit = (flow, prefix, again, flows, names) => {
-    const listOf = (value) => (Array.isArray(value) ? value : []);
-    /** The step at an end of an edge. A name that stands nowhere leads on as itself. */
-    const endAt = (value, around) => {
-      const found = componentAt(value, around);
-      return found ? stepOf(found) : value?.$component_ref;
-    };
-
-    const next = new Map();
-    for (const edge of listOf(flow.control_flow_connections).map((value) => componentAt(value, names))) {
-      if (!edge) continue;
-      const [from, to] = [endAt(edge.component.from_node, edge.names), endAt(edge.component.to_node, edge.names)];
-      if (from !== undefined && to !== undefined) next.set(from, [...(next.get(from) ?? []), to]);
-    }
-    /** The nodes a run can come to after this one. */
-    const after = (id) => {
-      const seen = new Set();
-      const stack = [...(next.get(id) ?? [])];
-      while (stack.length) {
-        const at = stack.pop();
-        if (seen.has(at)) continue;
-        seen.add(at);
-        stack.push(...(next.get(at) ?? []));
-      }
-      return seen;
-    };
-    const read = [];
-
-    for (const [index, value] of listOf(flow.nodes).entries()) {
-      const found = componentAt(value, names);
-      const id = found && stepOf(found);
-      // A step that the list names twice is one step.
-      if (!found || read.some((r) => r.id === id)) continue;
-      const node = found.component;
-      const name = printed(found.name, node, index);
-      const later = after(id);
-      const repeated = again || later.has(id);
-      const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${name}` }));
-      if (repeated && steps.length) returns.add(steps[0].step);
-      const places = [[node.subflow, name], [node.flow, node.subflow === undefined ? name : `${name}[flow]`], ...listOf(node.subflows).map((f, i) => [f, `${name}[${i}]`])];
-      for (const [place, held] of places) {
-        const inner = componentAt(place, found.names);
-        // A flow that holds itself ends here; the runtime refuses it.
-        if (inner?.component.component_type !== "Flow" || flows.includes(inner.component)) continue;
-        const inside = visit(inner.component, `${prefix}${held}/`, repeated || MAP_KINDS.has(node.component_type), [inner.component, ...flows], inner.names);
-        pair(steps, inside);
-        steps.push(...inside);
-      }
-      for (const other of read) {
-        const [on, back] = [other.later.has(id), later.has(other.id)];
-        // Two nodes on one loop are named by their names, so the order of `nodes` does not matter.
-        if (on && !(back && name < other.name)) pair(other.steps, steps);
-        else if (back) pair(steps, other.steps);
-      }
-      read.push({ id, name, later, steps });
-    }
-    return read.flatMap((r) => r.steps);
-  };
-  visit(doc, "", false, [doc], namesFor(doc, []));
-  return { returns: [...returns].sort(), pairs: [...pairs.keys()].sort().map((key) => pairs.get(key)) };
-}
-
-/**
- * The publish steps of a parsed flow with no publish row of kind "artifacts", the one
- * kind whose value is an item with its revision. Only the flow's own components are
- * read: core's compile accepts a publish step nowhere else.
- */
-export function stepsWithoutItem(doc) {
-  const names = isPlainObject(doc.$referenced_components) ? doc.$referenced_components : {};
-  return Object.keys(names).filter((id) => {
-    const own = names[id]?.metadata?.cinatra;
-    return own?.publishes === true && !(Array.isArray(own.publishRows) && own.publishRows.some((row) => row?.kind === "artifacts"));
-  });
 }
 
 /**

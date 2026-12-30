@@ -200,7 +200,7 @@ describe("the install gate reads every carrier, and reads a present declaration 
 
   it("a wrong slot list is a refusal that names the agent and the slot (cinatra#7743)", () => {
     const wrong = { acceptedArtifactExtensions: [{}] };
-    const says = "acceptedArtifactExtensions[0] must be a text that is not empty";
+    const says = "acceptedArtifactExtensions[0] must be a package name such as @vendor/name";
     expect(verdict({ lines: [], parentSlot: wrong })).toEqual({
       compatible: false,
       conflicts: [`${PARENT}: context slot "brandVoice": ${says}`],

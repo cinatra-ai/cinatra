@@ -172,6 +172,16 @@ function makeRoot({ oas, list = [], absent = false, required = false, root, besi
 const text = (r) => r.lines.join("\n");
 const OTHER_FORM = `  ? ${ITEM}`;
 
+/** A template step between a read and the row. */
+const template = (text, id = "between") => node("PluginTemplateNode", id, { template: text });
+/** The way of the text through the step `between`, and what else fills that step. */
+const through = (...more) => [...ADDRESS, "read.text > between.text", ...more, "between.output > send.body"];
+/** The text of a second approved item, read by steps of its own. */
+const SECOND = {
+  nodes: [node("PluginTemplateNode", "wrap2", { template: STEP.template }), extract("check2", { artifactId: REVIEWED }), { ...readOf(), id: "read2" }],
+  edges: [`review.answer > wrap2.${STEP.answer}`, "wrap2.output > check2.text", "check2.artifactId > read2.artifactId"],
+};
+
 describe("a row that repeats the approved item", () => {
   it.each([
     ["the text in a row without a kind", notice()],
@@ -183,6 +193,7 @@ describe("a row that repeats the approved item", () => {
     ["one of three ways into the text of the extract step", notice({ edges: [...TO_CHECK.slice(0, -1), "start.first > check.text", TO_CHECK.at(-1), "start.last > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     ["one of three ways into the answer in the template", notice({ edges: [`start.first > wrap.${STEP.answer}`, TO_CHECK[0], `start.last > wrap.${STEP.answer}`, ...ADDRESS.slice(1), SHOWN] })],
     ["the steps of a sub-flow", inside(notice())],
+    ["straight, and through a step as a second way", notice({ nodes: [template("{{ text }}")], edges: [...through(), SHOWN] })],
     ["the second row of the step", notice({ rows: [{ label: "To", input: "to" }, ...BODY], edges: [...ADDRESS, "start.to > send.to", SHOWN] })],
     ["an address from an output with a name of its own", notice({ query: OWN_QUERY, outputs: { picked: REVIEWED }, edges: [...TO_CHECK, "check.picked > read.artifactId", SHOWN] })],
     ["an address in an input with a name of its own, with other spaces around it", notice({ read: readOf({ ...ONE, artifactId: " {{item}} " }), edges: [...TO_CHECK, "check.artifactId > read.item", "start.id > read.artifactId", SHOWN] })],
@@ -217,9 +228,13 @@ describe("a row that does not repeat it", () => {
     ["a text that is no JSON with its placeholders filled in", notice({ read: readText(`{"tool": ${TOOL}{% if artifactId %}, "input": {${ONE_TEXT}}{% endif %}}`) }), { approvedReads: 0, rowsRead: 1 }],
     ["a text with a `}}` inside an expression", notice({ read: readText(textRead(TOOL, ', "at": {{ {"rev": {"id": revision}} | tojson }}')) }), { approvedReads: 0, rowsRead: 1 }],
     ["a text that is a single placeholder", notice({ read: readText("{{ payload | tojson }}") }), { approvedReads: 0, rowsRead: 1 }],
-    ["a template that mixes the text with a start value", notice({
-      nodes: [node("PluginTemplateNode", "mix", { template: "{{ text }} for {{ to }}" })], edges: [...ADDRESS, "read.text > mix.text", "start.destination > mix.to", "mix.output > send.body"],
+    ["a template over the address that the read answers", notice({ nodes: [template("{{ id }}")], edges: [...ADDRESS, "read.artifactId > between.id", "between.output > send.body"] }), saw],
+    ["a step beside the row that takes the text", notice({ nodes: [template("{{ text }}")], edges: [...ADDRESS, "read.text > between.text", "start.destination > send.body"] }), saw],
+    ["a person's answer to a question that shows the text", notice({ nodes: [{ ...question, message: "{{ text }}" }], edges: [...ADDRESS, "read.text > question.text", "question.answer > send.body"] }), saw],
+    ["what an earlier publishing step answers", notice({
+      nodes: [{ ...send(BODY), id: "draft", metadata: { cinatra: { publishes: true } } }], edges: [...ADDRESS, "read.text > draft.body", "draft.address > send.body"],
     }), saw],
+    ["the address of a read that takes a text", notice({ nodes: [call("again", "artifact_content_read")], edges: [...ADDRESS, "read.text > again.artifactId", "again.artifactId > send.body"] }), saw],
   ])("passes: %s", async (_what, oas, seen) => {
     const r = await check(makeRoot({ oas }));
     expect(r.ok, text(r)).toBe(true);
@@ -282,6 +297,43 @@ describe("a content read in another form", () => {
     expect(text(r)).toContain("not read in this stage (");
     expect(r.lines).toContain(OTHER_FORM);
     expect(r.counts).toMatchObject({ found: 0, approvedReads, rowsRead: 1 });
+  }, 120_000);
+});
+
+// What a step in between makes of the text is not read, so such a row is named and never refused.
+describe("a text that goes through steps on its way to the row", () => {
+  it.each([
+    ["a template", notice({ nodes: [template("{{ text }}")], edges: through() })],
+    ["a template that mixes it with a start value", notice({ nodes: [template("{{ text }} for {{ to }}")], edges: through("start.destination > between.to") })],
+    ["a template that mixes it with its address", notice({ nodes: [template("{{ text }} {{ id }}")], edges: through("read.artifactId > between.id") })],
+    ["a template that puts the address of a second approved item beside it", notice({ nodes: [...SECOND.nodes, template("{{ text }} {{ id }}")], edges: [...SECOND.edges, ...through("read2.artifactId > between.id")] }), 2],
+    ["one input that also takes what a model made of a second approved item, beside that item's address", notice({
+      nodes: [...SECOND.nodes, node("PluginLlmNode", "model", { prompt_template: "{{ text }}" }), template("{{ text }} {{ id }}")],
+      edges: [...SECOND.edges, "read2.text > model.text", ...through("model.output > between.text", "read2.artifactId > between.id")],
+    }), 2],
+    ["an extract step", notice({ nodes: [extract("pick", { title: ".title" })], edges: [...ADDRESS, "read.text > pick.text", "pick.title > send.body"] })],
+    ["an extract step into a list row", notice({ rows: TEXTS, nodes: [extract("pick", { rows: ".rows" })], edges: [...ADDRESS, "read.text > pick.text", "pick.rows > send.body"] })],
+    ["a model step", notice({ nodes: [node("PluginLlmNode", "model", { prompt_template: "{{ text }}" })], edges: [...ADDRESS, "read.text > model.text", "model.output > send.body"] })],
+    ["the tool of a call", notice({ nodes: [call("save", "example_save", { body: "{{ text }}" })], edges: [...ADDRESS, "read.text > save.text", "save.artifactId > send.body"] })],
+    ["a sub-flow", notice({ nodes: [node("FlowNode", "part", { subflow: flow([], []) })], edges: [...ADDRESS, "read.text > part.text", "part.shown > send.body"] })],
+    ["three steps, the last one first in the flow", notice({
+      nodes: [template("{{ text }}", "third"), template("{{ text }}", "second"), template("{{ text }}")],
+      edges: [...ADDRESS, "third.output > send.body", "second.output > third.text", "between.output > second.text", "read.text > between.text"],
+    })],
+    ["a step on a loop", notice({ nodes: [template("{{ text }} {{ last }}"), template("{{ text }}", "again")], edges: through("again.output > between.last", "between.output > again.text") })],
+    ["the text of a read in another form", notice({ query: OWN_QUERY, nodes: [template("{{ text }}")], edges: through() }), 0],
+  ])("is named and not judged: %s", async (_what, oas, approvedReads = 1) => {
+    const r = await check(makeRoot({ oas }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.otherForms, text(r)).toEqual([ITEM]);
+    expect(r.lines).toContain(OTHER_FORM);
+    expect(r.counts).toMatchObject({ found: 0, approvedReads, rowsRead: 1 });
+  }, 120_000);
+
+  it("keeps a recorded item whose text now goes through a step", async () => {
+    const r = await check(makeRoot({ oas: notice({ nodes: [template("{{ text }}")], edges: through() }), list: [{ item: ITEM, issue: "cinatra#1" }] }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.lines).toContain(OTHER_FORM);
   }, 120_000);
 });
 

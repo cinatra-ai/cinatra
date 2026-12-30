@@ -631,6 +631,27 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
   });
 
+  it("a model step whose need cannot be read is a build error that names its place (cinatra#7022)", async () => {
+    const input = proposal("lantern-notes-agent", "0.1.0");
+    const flow = input.oas as { nodes: unknown[]; control_flow_connections: unknown[]; $referenced_components: Record<string, unknown> };
+    flow.nodes.push({ $component_ref: "ask" });
+    flow.control_flow_connections = [["start", "ask"], ["ask", "end"]].map(([from, to]) => (
+      { component_type: "ControlFlowEdge", name: `${from}-${to}`, from_node: { $component_ref: from }, to_node: { $component_ref: to } }
+    ));
+    flow.$referenced_components.ask = {
+      component_type: "ApiNode", id: "ask", name: "ask", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", inputs: [], outputs: [],
+      data: { agent_id: "lantern", cinatra_llm: { capabilityRequired: "media-input" } },
+    };
+
+    const out = await propose(input, author);
+
+    expect(out.structuredContent?.buildError).toMatchObject({
+      code: "proposal_build_failed",
+      error: expect.stringContaining("$.$referenced_components.ask.data.cinatra_llm.capabilityRequired"),
+    });
+    expect(registry.puts).toEqual([]);
+  });
+
   it("a proposal may name every type of license, except one that needs an acknowledgement and an unclear one (cinatra#6986)", async () => {
     const answers: Record<string, unknown> = {};
     for (const [index, license] of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "SEE LICENSE IN EULA.txt", "Freeware", "GPL-3.0", "MIT AND GPL-3", "MIT OR UNLICENSED", undefined].entries()) {
