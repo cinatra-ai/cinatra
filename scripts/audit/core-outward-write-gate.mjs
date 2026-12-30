@@ -455,15 +455,19 @@ export function scan(repoRoot = REPO_ROOT) {
     const apart = (n) => ts.isIndexedAccessTypeNode(n) || ts.isInferTypeNode(n) || (ts.isTypeReferenceNode(n) && takesApart(declared(checker.getSymbolAtLocation(n.typeName)), seen)) || Boolean(ts.forEachChild(n, apart));
     return (symbol.declarations ?? []).filter((d) => !isTypeScripts(d)).some((d) => (ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d)) && apart(d));
   };
-  /** The same for the member that a written key takes out of a type. */
-  const memberUnread = (object, member, seen, open) => {
-    const written = member?.declarations ?? [];
-    if (!written.length) return hasUnread(object, seen, true);
-    // What an interface or a class writes itself does not depend on its bases.
-    const owner = ts.isTypeReferenceNode(object) && !object.typeArguments && declared(checker.getSymbolAtLocation(object.typeName));
-    const isOwn = owner && written.every((d) => owner.declarations?.includes(d.parent));
+  const isParameter = (n) => ts.isTypeReferenceNode(n) && Boolean(checker.getSymbolAtLocation(n.typeName)?.declarations?.some(ts.isTypeParameterDeclaration));
+  const holdsParameter = (n) => isParameter(n) || Boolean(ts.forEachChild(n, holdsParameter));
+  const unseen = () => ({ true: new Set(), false: new Set() });
+  /** `hasUnread` for the member that a written key takes out of a type. */
+  const memberUnread = (object, key, seen, open) => {
+    const from = checker.getTypeFromTypeNode(object);
+    const member = checker.getPropertyOfType(from, key);
+    if (!member) return hasUnread(object, seen, true);
+    const written = member.declarations ?? [];
     const types = written.flatMap((d) => [d.type, ...(d.parameters ?? []).map((p) => p.type)]);
-    return (!isOwn && hasUnread(object, seen)) || types.some((type) => !type || hasUnread(type, seen, open));
+    // What an interface or a class writes itself does not depend on its bases or arguments: only a value in the way there counts.
+    const isOwn = written.length > 0 && written.every((d) => from.symbol?.declarations?.includes(d.parent)) && !types.some((type) => type && holdsParameter(type));
+    return hasUnread(object, isOwn ? { ...unseen(), onlyValues: true } : seen) || types.some((type) => !type || hasUnread(type, seen, open));
   };
   /**
    * True when a written type takes in a part that this check does not read, or when that is not clear: a part from
@@ -475,16 +479,17 @@ export function scan(repoRoot = REPO_ROOT) {
     if (ts.isTypeQueryNode(node) || (ts.isImportTypeNode(node) && node.isTypeOf)) return true;
     if (ts.isTypeElement(node) && !open && !isSignature(node)) return false;
     // An `any` that is written out is known. A piece of a template (`-${string}`) is no type by itself.
-    if (ts.isTypeNode(node) && !ts.isTemplateLiteralTypeSpan(node)) {
+    if (!seen.onlyValues && ts.isTypeNode(node) && !ts.isTemplateLiteralTypeSpan(node)) {
       const type = checker.getTypeFromTypeNode(node);
       if (type.flags & ts.TypeFlags.Any && type !== checker.getAnyType()) return true;
     }
     if (ts.isIndexedAccessTypeNode(node)) {
-      const from = checker.getTypeFromTypeNode(node.objectType);
       const keys = namesOfKey(node.indexType);
-      if (keys) return keys.some((key) => memberUnread(node.objectType, checker.getPropertyOfType(from, key), seen, open));
+      if (keys) return keys.some((key) => memberUnread(node.objectType, key, seen, open));
       // An element of a list is taken as a whole.
-      return hasUnread(node.objectType, seen, open || !(checker.isArrayType(from) || checker.isTupleType(from))) || hasUnread(node.indexType, seen);
+      const isElement = checker.getTypeFromTypeNode(node.indexType).flags & ts.TypeFlags.NumberLike;
+      const at = isElement && checker.getIndexInfoOfType(checker.getTypeFromTypeNode(node.objectType), ts.IndexKind.Number)?.declaration;
+      return hasUnread(node.objectType, seen, open || !isElement || Boolean(at && !isTypeScripts(at))) || hasUnread(node.indexType, seen);
     }
     if (ts.isConditionalTypeNode(node)) {
       const opens = open || holdsInfer(node.extendsType);
@@ -496,7 +501,7 @@ export function scan(repoRoot = REPO_ROOT) {
     const opens = open || (node.typeArguments?.length > 0 && takesApart(symbol));
     return Boolean(ts.forEachChild(node, (child) => hasUnread(child, seen, opens)));
   };
-  const takesUnread = (symbol, seen = { true: new Set(), false: new Set() }, open = false) => {
+  const takesUnread = (symbol, seen = unseen(), open = false) => {
     if (seen[open].has(symbol)) return false;
     seen[open].add(symbol);
     return (symbol.declarations ?? []).filter((d) => !isTypeScripts(d)).some((d) => {

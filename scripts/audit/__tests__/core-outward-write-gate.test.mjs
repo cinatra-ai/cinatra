@@ -910,6 +910,7 @@ export interface Later extends Dated { id: string }
 export declare function get(): Dated;
 export declare const dated: Dated;
 export type Choice<X> = X extends React.ReactNode ? Both : never;
+export interface Card extends React.AriaAttributes { task: Due & { title: string }; of: Due; icon: React.ReactNode }
 export type Kinds = { kind: "a"; title: string } | { kind: "b" };
 `;
 const TAKES = 'import * as React from "react"; import type { Both, Choice, Dated, Due, DueProps, Kinds, Later } from "./parts"; import { dated, get, makeTask } from "./parts";';
@@ -965,7 +966,15 @@ it("36 each written form of such a type is read", () => {
     "interface Props extends React.HTMLAttributes<HTMLElement> { row: Due & { title: string } } export type T = Props['row'];",
     "class Props extends React.Component { row!: Due & { title: string }; } export type T = Props['row'];",
     "type Props = Record<'row', Due & { title: string }>; export type T = Props['row'];",
+    "export type T = import('./parts').Card['task'];",
+    "type Props = { card: import('./parts').Card }; export type T = Props['card']['task'];",
+    "type Props = { cards: import('./parts').Card[] }; export type T = Props['cards'][number]['task'];",
+    "interface Props<X> extends React.HTMLAttributes<HTMLElement> { row: Due & { title: string }; more: X } export type T = Props<string>['row'];",
+    "type Props = Record<'row', Due & { title: string; icon: React.ReactNode }>; export type T = Props['row'];",
+    "type Props = { [K in 'row' | 'note']: { task: Due & { title: string }; icon: React.ReactNode } }; export type T = Props['row']['task'];",
     // An element is taken as a whole.
+    "type Row = Due & { icon: React.ReactNode }; interface Rows extends Array<Row> { more: string } export type T = Rows[number] & { title: string };",
+    "type Row = Due & { icon: React.ReactNode }; type Rows = Row[] | (Row & { id: string })[]; export type T = Rows[number] & { title: string };",
     "type Props = { rows: (Due & { title: string; icon: React.ReactNode })[] }; export type T = Props['rows'][number];",
     "type Props = { rows: { task: Due & { title: string }; icon: React.ReactNode }[] }; export type T = Props['rows'][number]['task'];",
     "export type T = Parameters<(from: { task: Due & { title: string }; icon: React.ReactNode }) => void>[0]['task'];",
@@ -1078,6 +1087,9 @@ it("38 a type that takes in a part from an outside package is not read (a stated
     "interface Rows { [at: number]: Dated } export type T = Rows[number] & { title: string };",
     "type Props = Record<'row', { of: Dated }>; export type T = Props['row']['of'] & { title: string };",
     "type Props = Record<'row', Dated>; export type T = Props['row'] & { title: string };",
+    "interface Props<X> { row: X; more: string } export type T = Props<Dated>['row'] & { title: string };",
+    "interface Props<X> { rows: X[]; more: string } export type T = Props<Dated>['rows'][number] & { title: string };",
+    "interface Props { [name: string]: Dated } export type T = Props['row'] & { title: string };",
     "interface Saves { save(task: Dated): void } export type T = Parameters<Saves['save']>[0] & { title: string };",
     "export type T = (Due extends object ? Dated : never) & { title: string };",
     "type With<X = Dated> = X & { title: string }; export type T = With;",
@@ -1109,6 +1121,7 @@ it("39 a type that takes in the type of a value is not read (a stated limit), an
     ["interface Saves { save(task: typeof dated): void }", "Parameters<Saves['save']>[0] & { title: string }", "Parameters<(task: Due) => void>[0] & { title: string }"],
     ["declare function rows(): { row: Due }[];", "ReturnType<typeof rows>[number]['row'] & { title: string }", "ReturnType<() => { row: Due }[]>[number]['row'] & { title: string }"],
     ["const KEYS = { row: 1 };", "{ row: Due }[keyof typeof KEYS] & { title: string }", "{ row: Due }[keyof { row: 1 }] & { title: string }"],
+    ["declare const card: import('./parts').Card;", "(typeof card)['of'] & { title: string }", "import('./parts').Card['of'] & { title: string }"],
     ["class Held { of = dated; }", "Held[keyof Held] & { title: string }", "{ of: Due }[keyof { of: Due }] & { title: string }"],
   ].map(([value, made, written]) => [`${value} export type T = ${made};`, `${value} export type T = ${written};`]);
   forms.push(
