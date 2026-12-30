@@ -115,11 +115,12 @@ const SWEPT_ACTIONS: Array<{
   },
 ];
 
+// red-first-expect: Cannot find package '@/app/configuration/telemetry/actions'
 async function loadActions() {
-  return (await import("@/app/campaigns/actions")) as unknown as Record<
-    string,
-    (...args: never[]) => Promise<unknown>
-  >;
+  return {
+    ...(await import("@/app/campaigns/actions")),
+    ...(await import("@/app/configuration/telemetry/actions")),
+  } as unknown as Record<string, (...args: never[]) => Promise<unknown>>;
 }
 
 describe("cinatra#2700 — the formerly session-only /configuration actions refuse a non-admin", () => {

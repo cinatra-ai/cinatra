@@ -61,7 +61,7 @@ FROM python:3.12-slim-bookworm
 ARG GRAPHITI_UPSTREAM_REF=425bf2481b51437e43455e09d241c5f46e3d95f3
 # graphiti-core release installed from PyPI (upstream's own Dockerfiles do the
 # same substitution; we pin the exact release rather than a floor).
-ARG GRAPHITI_CORE_VERSION=0.29.3
+ARG GRAPHITI_CORE_VERSION=0.32.1
 # The time at which the package index is read. uv reads UV_EXCLUDE_NEWER on every
 # command, so `uv lock` and `uv sync` below agree on it.
 ARG GRAPHITI_PACKAGES_AS_OF=2026-12-15T00:00:00Z

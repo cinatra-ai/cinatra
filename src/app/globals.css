@@ -5,6 +5,12 @@
 @import "../../node_modules/tailwindcss/utilities.css" layer(utilities);
 @import "tw-animate-css";
 
+/* /extensions/ stands in .gitignore, and Tailwind skips ignored folders. The
+   sources of the packages are named here, so that a class that only a package
+   uses has its rule in development as in the image. Only their src: a package's
+   node_modules links into the store of all dependencies. */
+@source "../../extensions/*/*/src";
+
 /* THE ONE TOKEN SOURCE (cinatra#4726). Every token the application reads is
    declared once, in the design package: the `:root` defaults, the two packs
    (neutral, the default, and retro, cinatra#4728) in both modes, and the
