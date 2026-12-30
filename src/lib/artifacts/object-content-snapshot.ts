@@ -789,6 +789,7 @@ import {
   expandAcceptedViaSatisfies,
   sensitivePackagesSql,
   slotAcceptsItemSql,
+  storedFormsForSlot,
   type InstalledExtensionDescriptor,
 } from "./context-resolver";
 
@@ -901,7 +902,7 @@ export async function captureSnapshotsForContextSlot(input: {
       ? ""
       : `
    AND b.extension = ANY(${ph(expandAcceptedViaSatisfies(packages, input.installedExtensions))}::text[])`;
-  const acceptsItem = slotAcceptsItemSql(entries, input.installedExtensions, ph, {
+  const acceptsItem = slotAcceptsItemSql(entries, input.installedExtensions, storedFormsForSlot(orgId, entries), ph, {
     extension: "k.extension",
     form: "d.file_form",
     sensitive: "k.sensitive_packages",

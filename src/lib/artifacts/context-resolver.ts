@@ -8,6 +8,7 @@ import {
 import { buildOwnershipFilter } from "@/lib/derived-store-ownership";
 import { readAdmissibleArtifactTypeIdsForOrg } from "./resolve-bound-artifact-type";
 import { artifactWriterWitnessExistsSql } from "./artifact-writer-witness";
+import { mimeAcceptedByAccepts } from "./upload-artifact-type-map";
 // NOTE the RAW `postgresSchema` at the call site: this builder escapes its own
 // identifier (the binding-write-path convention), and the local `schema` const is
 // ALREADY escaped — passing it would double-escape an embedded quote.
@@ -185,8 +186,21 @@ export function expandAcceptedViaSatisfies(
 // What a slot accepts (cinatra#7743)
 // ---------------------------------------------------------------------------
 
-/** Every character that `String.trim` takes off, as the writer does with a form (`normalizeMime`); btrim alone takes off spaces only. */
-const WHITE_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+/**
+ * The file forms that occur in the organization, as they are stored. Which of
+ * them an entry takes is decided by the writer's own function, so the search has
+ * no second rule for letter case, white space, parameters or families. A form
+ * that is stored for the first time after this read is found by the next search.
+ * Read only for a slot that names a form.
+ */
+export function storedFormsForSlot(orgId: string, entries: ReadonlyArray<AgentContextSlotEntry>): string[] {
+  if (entries.every((entry) => typeof entry === "string")) return [];
+  const [res] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [{ text: `SELECT DISTINCT mime FROM "${q()}"."resource" WHERE org_id = $1 AND kind = 'blob'`, values: [orgId] }],
+  });
+  return ((res?.rows ?? []) as Array<{ mime: string }>).map((row) => row.mime);
+}
 
 /**
  * The SQL condition "this slot accepts this item". The one place that says it:
@@ -196,7 +210,8 @@ const WHITE_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005
  * must be true. The columns the condition reads:
  *   extension  the package of the item's meaning
  *   form       the MIME type of its stored file, NULL for an item without one;
- *              such an item never fits an entry that names a file form
+ *              such an item never fits an entry that names a file form. It is
+ *              compared with those `storedForms` that the entry takes
  *   sensitive  the packages that mark the item as sensitive
  *              (`sensitivePackagesSql` below)
  *
@@ -207,6 +222,7 @@ const WHITE_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005
 export function slotAcceptsItemSql(
   entries: ReadonlyArray<AgentContextSlotEntry>,
   installed: ReadonlyArray<InstalledExtensionDescriptor>,
+  storedForms: ReadonlyArray<string>,
   ph: (value: unknown) => string,
   item: { extension: string; form: string; sensitive: string },
 ): string {
@@ -218,11 +234,10 @@ export function slotAcceptsItemSql(
   for (const entry of entries) {
     if (typeof entry === "string") continue;
     const named = entry.artifact === undefined ? [] : [entry.artifact];
-    const forms = ph(entry.mimeTypes);
-    const form = `btrim(lower(split_part(${item.form}, ';', 1)), ${ph(WHITE_SPACE)}::text)`;
+    const taken = storedForms.filter((form) => mimeAcceptedByAccepts(entry.mimeTypes, form));
     alternatives.push(
       [
-        `(${form} = ANY(${forms}::text[]) OR split_part(${form}, '/', 1) || '/*' = ANY(${forms}::text[]))`,
+        `${item.form} = ANY(${ph(taken)}::text[])`,
         `${item.sensitive} <@ ${ph(named)}::text[]`,
         ...(named.length > 0 ? [ofPackage(named)] : []),
       ].join(" AND "),
@@ -343,6 +358,7 @@ export function resolveContextSlot(
   const acceptsItem = slotAcceptsItemSql(
     input.slot.acceptedArtifactExtensions,
     input.installedExtensions,
+    storedFormsForSlot(input.actor.organizationId, input.slot.acceptedArtifactExtensions),
     ph,
     { extension: "sa.extension", form: "r.file_form", sensitive: "o.sensitive_packages" },
   );

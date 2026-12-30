@@ -9,7 +9,9 @@
     [{"mimeTypes": ["application/pdf"]}],
     [{"mimeTypes": ["image/*", "application/vnd.oasis.opendocument.text"]}],
     [{"artifact": "@example/voice-artifact", "mimeTypes": ["text/markdown", "text/plain"]}],
-    ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}]
+    ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}],
+    ["@example/voice-artifact", "@example/voice-artifact"],
+    [{"mimeTypes": ["image/*", "image/png", "image/png"]}]
   ],
   "refused": [
     [],
@@ -54,6 +56,8 @@
     [{"mimeTypes": ["pdf"]}],
     [{"mimeTypes": ["image/"]}],
     [{"mimeTypes": ["image/p*"]}],
+    [{"mimeTypes": ["image/**"]}],
+    [{"mimeTypes": ["image/png/more"]}],
     [{"mimeTypes": ["Application/PDF"]}],
     [{"mimeTypes": ["text/plain; charset=utf-8"]}],
     [{"mimeTypes": ["application/pdf\n"]}],

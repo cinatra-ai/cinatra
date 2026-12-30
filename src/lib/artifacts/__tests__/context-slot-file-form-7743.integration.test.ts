@@ -64,6 +64,7 @@ let sql: (text: string, values?: unknown[]) => { rows: Array<Record<string, unkn
 let assertSemanticType: typeof import("@/lib/artifacts/semantic-assertion-store").assertSemanticType;
 let snapshotMod: typeof import("@/lib/artifacts/object-content-snapshot");
 let resolverMod: typeof import("@/lib/artifacts/context-resolver");
+let add: (name: string, type: string, declaredMime: string, bytes: string, ...meanings: string[]) => Promise<void>;
 /** Name of the item to its id. */
 const items: Record<string, string> = {};
 
@@ -151,7 +152,7 @@ beforeAll(async () => {
   own("@example/loose-artifact", "loose", null);
   own("@example/row-artifact", "row", { snapshotPolicy: "content" }, false);
 
-  const add = async (name: string, type: string, declaredMime: string, bytes: string, ...meanings: string[]) => {
+  add = async (name, type, declaredMime, bytes, ...meanings) => {
     const { artifactId } = await createSemanticArtifact({
       orgId: ORG, objectType: type, expectedAcceptMimes: [declaredMime], createdBy: null,
       ownerLevel: "organization", ownerId: ORG, title: name, declaredMime, originKind: "agent_generated",
@@ -209,8 +210,21 @@ describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
     expect(await offers(anyPdf)).toEqual(["loose pdf with two meanings", "pdf of the PDF package", "voice as pdf"]);
   });
 
+  it("a slot for at most two items of any package offers two, though one of them has two meanings -7743", async () => {
+    const [slot] = readAgentContextSlotsFromOas(flowWith([anyPdf]));
+    const all = await search(slot!);
+    const twice = items["loose pdf with two meanings"];
+    // The item with two meanings stands first in the order, so a cut before the double is taken out would leave one item.
+    sql(`UPDATE "${SCHEMA}"."objects" SET owner_level = 'user', owner_id = 'user-7743' WHERE id = $1`, [twice]);
+    const two = await search({ ...slot!, maxItems: 2 }, true);
+    sql(`UPDATE "${SCHEMA}"."objects" SET owner_level = 'organization', owner_id = $2 WHERE id = $1`, [twice, ORG]);
+    expect(all).toHaveLength(3);
+    expect(two.map((ref) => ref.artifactId)).toEqual([twice, expect.any(String)]);
+    expect(two[1]!.artifactId).not.toBe(twice);
+  });
+
   it("a slot for a meaning as text leaves out the PDF -7743", async () => {
-    expect(await offers({ artifact: VOICE, mimeTypes: ["text/markdown", "text/plain"] })).toEqual(["voice as text"]);
+    expect(await offers({ artifact: VOICE, mimeTypes: ["text/plain", "text/markdown"] })).toEqual(["voice as text"]);
     expect(await offers({ artifact: VOICE, mimeTypes: ["text/*"] })).toEqual(["voice as text"]);
     expect(await offers({ artifact: VOICE, mimeTypes: ["image/*"] })).toEqual([]);
   });
@@ -236,8 +250,21 @@ describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
     // Another entry of the slot does not help, and neither does a package that SECRET says it satisfies.
     expect(await offers({ artifact: VOICE, ...anyPdf }, { artifact: SECRET, mimeTypes: ["text/*"] }, anyPdf)).not.toContain("loose pdf that is a secret");
     expect(await offers({ artifact: "@example/family-artifact", ...anyPdf })).toEqual([]);
+    // That package counts for the name all the same: its open item is offered.
+    expect(await offers({ artifact: "@example/family-artifact", mimeTypes: ["text/markdown"] })).toEqual(["open note as text"]);
     // Two packages mark this item.
     expect(await offers({ artifact: PRIVATE, ...anyPdf })).toEqual([]);
+  });
+
+  it("a sensitive meaning that was taken back does not keep an item from a slot for its form -7743", async () => {
+    const plain = { mimeTypes: ["text/plain"] };
+    await add("loose text that was a secret", "@example/loose-artifact:loose", "text/plain", "Text", PDF, SECRET);
+    expect(await offers(plain)).toEqual([]);
+    sql(
+      `UPDATE "${SCHEMA}"."semantic_assertion" SET eligibility = 'archived' WHERE artifact_id = $1 AND extension = $2`,
+      [items["loose text that was a secret"], SECRET],
+    );
+    expect(await offers(plain)).toEqual(["loose text that was a secret"]);
   });
 
   it("a package name takes the sensitive items too, also through a package that satisfies it -7743", async () => {
@@ -271,18 +298,31 @@ describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
   });
 
   const white = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((sign) => sign.trim() === "").join("");
-  it.each([
-    ["letter case and parameters", "Text/Markdown; charset=utf-8"],
-    ["a tab before the parameters", "text/markdown\t; charset=utf-8"],
-    ["every white space the writer takes off", `${white}text/markdown${white};${white}charset=utf-8`],
-  ])("the form is compared as the writer compares it: %s -7743", async (_name, stored) => {
+  // The stored form, whether a slot for text/markdown takes it, and whether one for text/* does.
+  it.each<[string, stored: string, exact: boolean, family: boolean]>([
+    ["letter case and parameters", "Text/Markdown; charset=utf-8", true, true],
+    ["a tab before the parameters", "text/markdown\t; charset=utf-8", true, true],
+    ["every white space", `${white}text/markdown${white};${white}charset=utf-8`, true, true],
+    ["a slash and an asterisk in the parameters", "text/markdown; a=text/*; b=image/png", true, true],
+    ["a sign that is an ASCII letter only in lower case", "text/mar\u212adown", true, true],
+    ["a letter outside ASCII", "text/marked\u0131", false, true],
+    ["another form of the family", "text/plain", false, true],
+    ["two slashes", "text/markdown/more", false, true],
+    ["nothing behind the slash", "text/", false, true],
+    ["no slash", "text", false, false],
+    ["no slash, with parameters", "text; a=/markdown", false, false],
+    ["another family that begins the same", "textual/markdown", false, false],
+    ["only parameters", "; text/markdown", false, false],
+    ["nothing", "", false, false],
+    ["only white space", white, false, false],
+  ])("the search takes a stored form as the writer does: %s -7743", async (_name, stored, exact, family) => {
     const { mimeAcceptedByAccepts } = await import("@/lib/artifacts/upload-artifact-type-map");
-    expect(mimeAcceptedByAccepts(["text/markdown"], stored)).toBe(true);
     sql(`UPDATE "${SCHEMA}"."resource" SET mime = $2
          WHERE id IN (SELECT resource_id FROM "${SCHEMA}"."representation" WHERE artifact_id = $1)`, [items["idea as text"], stored]);
-    expect(await offers({ artifact: IDEA, mimeTypes: ["text/markdown"] })).toEqual(["idea as text"]);
-    expect(await offers({ artifact: IDEA, mimeTypes: ["text/*"] })).toEqual(["idea as text"]);
-    expect(await offers({ artifact: IDEA, mimeTypes: ["text/mark"] })).toEqual([]);
+    for (const [mimeTypes, takes] of [[["text/markdown"], exact], [["text/*"], family]] as const) {
+      expect(mimeAcceptedByAccepts(mimeTypes, stored)).toBe(takes);
+      expect(await offers({ artifact: IDEA, mimeTypes: [...mimeTypes] })).toEqual(takes ? ["idea as text"] : []);
+    }
   });
 
   it("refuses a choice that does not fit the slot when its id is sent, and takes one that fits -7743", async () => {
