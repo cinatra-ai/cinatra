@@ -81,6 +81,80 @@ async function loadRunWindowFrame() {
   return import("./run-window-frame");
 }
 
+/** What the assistant is told when a file beside a message cannot be given to it. */
+export const RUN_WINDOW_FILE_NOT_OPEN_NOTE =
+  "[System note: a file attached to this message cannot be opened here. Say so if the message is about it.]";
+
+type AssistantTurnMessage = Parameters<
+  Awaited<ReturnType<typeof loadAssistantRuntime>>["runAssistantTurn"]
+>[1]["messages"][number];
+type AssistantTurnFile = NonNullable<AssistantTurnMessage["attachments"]>[number];
+
+/** The most files one message carries, as in the chat. */
+const FILES_PER_MESSAGE_MAX = 20;
+
+const isFilled = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+
+/** A stored file reference in the assistant's form, or null when it is none. */
+function fileReference(value: Record<string, unknown>): AssistantTurnFile | null {
+  const { artifactId, representationRevisionId, digest, mime, title, filename } = value;
+  if (!isFilled(artifactId) || !isFilled(representationRevisionId) || !isFilled(digest) || !isFilled(mime)) {
+    return null;
+  }
+  return {
+    artifactId,
+    representationRevisionId,
+    digest,
+    mime,
+    // The window has one source of files: the person's own upload.
+    originKind: "upload",
+    ...(isFilled(title) ? { title } : {}),
+    ...(isFilled(filename) ? { filename } : {}),
+  };
+}
+
+/**
+ * One message of the window as the assistant gets it, with its files
+ * (cinatra#7570).
+ *
+ * A run's window is shared by everyone who may answer the run, and the
+ * reference of a file comes from the browser. So each file is checked at each
+ * turn for the person who asks now. A file this person may not see, or that is
+ * gone, is not handed over; the assistant is told that there is one, without
+ * its name.
+ */
+async function messageForAssistant(
+  message: { role: "user" | "assistant"; text: string; attachments?: readonly Record<string, unknown>[] | null },
+  viewer: { orgId: string; actor: () => ReturnType<typeof buildActorContextFromPrimitive> },
+): Promise<AssistantTurnMessage> {
+  const given = message.role === "user" ? (message.attachments ?? []) : [];
+  if (given.length === 0) return { role: message.role, content: message.text };
+  const { readArtifactForDetail } = await import("@/lib/artifacts/artifact-service");
+  const attachments: AssistantTurnFile[] = [];
+  for (const value of given.slice(0, FILES_PER_MESSAGE_MAX)) {
+    const file = fileReference(value);
+    if (!file) continue;
+    try {
+      const read = readArtifactForDetail({
+        artifactId: file.artifactId,
+        orgId: viewer.orgId,
+        actor: viewer.actor(),
+      });
+      if (read.kind === "ok") attachments.push(file);
+    } catch (err) {
+      console.error("[run-window] a file of the window could not be checked", err);
+    }
+  }
+  return {
+    role: message.role,
+    content:
+      attachments.length === given.length
+        ? message.text
+        : `${message.text}\n\n${RUN_WINDOW_FILE_NOT_OPEN_NOTE}`,
+    ...(attachments.length > 0 ? { attachments } : {}),
+  };
+}
+
 /**
  * The platform's OWN sentence when the conversation's model cannot operate
  * anything. The plan: "A conversation whose model cannot operate anything lends
@@ -133,8 +207,9 @@ export type RunWindowTurnInput = {
   /**
    * The files attached beside this message (cinatra#2934, lifecycle-b W5c).
    *
-   * Opaque refs the upload route minted. They are recorded with the person's own
-   * row so they reach the waiting agent whether the person presses the screen's
+   * Refs the upload route minted. The assistant that answers gets the files
+   * (`messageForAssistant`), and they are recorded with the person's own row so
+   * they reach the waiting agent whether the person presses the screen's
    * button themselves or asks the assistant to press it — the plan's "the new
    * road must not swallow it into an ordinary chat message, and must not leave
    * it behind when the answer is finally sent".
@@ -560,6 +635,8 @@ async function answerInWindow(
   // too. The review page's window used to answer "Waiting on Nothing" with a
   // review gate pending on the run, because the frame was composed from the
   // paused HITL gate and the schedule alone and a review gate is neither.
+  const viewerActor = () =>
+    buildActorContextFromPrimitive(actor.actor, actor.orgId, actor.roleHints);
   let runFrame = "";
   try {
     const { buildRunWindowFrame, renderRunWindowFrame } = await loadRunWindowFrame();
@@ -574,11 +651,7 @@ async function answerInWindow(
         // own door, which this actor is what opens.
         viewer: {
           orgId: actor.orgId,
-          actor: buildActorContextFromPrimitive(
-            actor.actor,
-            actor.orgId,
-            actor.roleHints,
-          ),
+          actor: viewerActor(),
         },
       }),
     );
@@ -598,11 +671,15 @@ async function answerInWindow(
   try {
     const { runAssistantTurn, getCinatraAssistantRuntimeConfig } =
       await loadAssistantRuntime();
+    const messages: AssistantTurnMessage[] = [];
+    for (const message of [
+      ...history,
+      { role: "user" as const, text: prompt, attachments: input.attachments },
+    ]) {
+      messages.push(await messageForAssistant(message, { orgId: actor.orgId, actor: viewerActor }));
+    }
     await runAssistantTurn(await getCinatraAssistantRuntimeConfig(), {
-      messages: [
-        ...history.map((m) => ({ role: m.role, content: m.text })),
-        { role: "user" as const, content: prompt },
-      ],
+      messages,
       actorContext: userCtx.actorContext,
       userId: actor.userId,
       platformRole: userCtx.platformRole,

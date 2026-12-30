@@ -69,8 +69,10 @@ const artifactsById: Record<string, { artifactId: string; title: string; objectT
     objectType: "@cinatra-ai/email:draft",
   },
 };
+// WHO MAY SEE A FILE of the window: the person named here, and nobody else.
+const fileOwners: Record<string, string> = { "file-1": "u-owner", "file-2": "u-owner", "file-other": "u-other", "file-broken": "broken" };
 const appended: Array<{ role: string; text: string; surface: string; replyToSequence: number | null; attachments?: readonly Record<string, unknown>[] | null }> = [];
-const stored: Array<{ role: "user" | "assistant"; text: string; surface: string; id: string; runId: string; sequence: number; replyToSequence: number | null; createdAt: Date }> = [];
+const stored: Array<{ role: "user" | "assistant"; text: string; surface: string; id: string; runId: string; sequence: number; replyToSequence: number | null; createdAt: Date; attachments: readonly Record<string, unknown>[] | null }> = [];
 let session: unknown = { user: { id: "u-owner", role: "user" }, session: { activeOrganizationId: "org-1" } };
 let turnBehaviour: (send: (e: string, d: unknown) => void) => void | Promise<void> = (send) => {
   send("text", { content: "Here is what I found." });
@@ -111,6 +113,7 @@ vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
       text: input.text,
       replyToSequence: input.replyToSequence ?? null,
       createdAt: new Date(),
+      attachments: input.attachments ?? null,
     };
     stored.push(row);
     return row;
@@ -150,8 +153,15 @@ vi.mock("@cinatra-ai/agents/artifact-review-gate-store", () => ({
   },
 }));
 vi.mock("@/lib/artifacts/artifact-service", () => ({
-  readArtifactForDetail: (input: { artifactId: string }) => {
+  readArtifactForDetail: (input: { artifactId: string; orgId: string | null; actor?: { userId?: string | null } }) => {
     artifactReads.push(input.artifactId);
+    const owner = fileOwners[input.artifactId];
+    if (owner !== undefined) {
+      if (owner === "broken") throw new Error("the store is away");
+      return input.orgId === "org-1" && input.actor?.userId === owner
+        ? { kind: "ok", artifact: { artifactId: input.artifactId } }
+        : { kind: "denied" };
+    }
     const artifact = artifactsById[input.artifactId];
     return artifact ? { kind: "ok", artifact } : { kind: "not-found" };
   },
@@ -856,6 +866,76 @@ describe("the files travel with the message, and the screen learns what the turn
     expect(appended[0]?.role).toBe("user");
     expect(appended[0]?.attachments).toEqual([{ artifactId: "a1" }]);
     expect(appended[1]?.attachments).toBeNull();
+  });
+
+  const file = (artifactId: string) => ({
+    artifactId,
+    representationRevisionId: `${artifactId}-r1`,
+    digest: `sha-${artifactId}`,
+    mime: "application/pdf",
+    originKind: "upload",
+    title: `${artifactId}.pdf`,
+    filename: `${artifactId}.pdf`,
+  });
+  const messagesSent = () => (lastTurnArgs as { messages: Array<Record<string, unknown>> }).messages;
+  const ask = (prompt: string, attachments?: Record<string, unknown>[]) =>
+    mod.runWindowTurn({ runId: "run-1", surface: "run-page", prompt, ...(attachments ? { attachments } : {}) });
+
+  it("gives the assistant the files of the message (cinatra#7570)", async () => {
+    await ask("what does the brief say?", [{ ...file("file-1"), size: 12 }, file("file-2")]);
+    expect(messagesSent()).toEqual([
+      { role: "user", content: "what does the brief say?", attachments: [file("file-1"), file("file-2")] },
+    ]);
+  });
+
+  it("gives them again with the next question, on the message they belong to", async () => {
+    await ask("here is the brief", [file("file-1")]);
+    await ask("and what is its second point?");
+    expect(messagesSent()).toEqual([
+      { role: "user", content: "here is the brief", attachments: [file("file-1")] },
+      { role: "assistant", content: "Here is what I found." },
+      { role: "user", content: "and what is its second point?" },
+    ]);
+  });
+
+  it("holds back a file the person who asks may not see, and names it to nobody", async () => {
+    await ask("compare the two", [file("file-other"), file("file-1")]);
+    expect(messagesSent()).toEqual([
+      {
+        role: "user",
+        content: `compare the two\n\n${mod.RUN_WINDOW_FILE_NOT_OPEN_NOTE}`,
+        attachments: [file("file-1")],
+      },
+    ]);
+    expect(JSON.stringify(messagesSent())).not.toContain("file-other");
+    // The stored message is what the person wrote.
+    expect(appended[0]?.text).toBe("compare the two");
+  });
+
+  it("holds back a file of another person's earlier message in the same run", async () => {
+    await ask("my private notes", [file("file-1")]);
+    session = { user: { id: "u-second", role: "user" }, session: { activeOrganizationId: "org-1" } };
+    try {
+      await ask("what do the notes say?");
+    } finally {
+      session = { user: { id: "u-owner", role: "user" }, session: { activeOrganizationId: "org-1" } };
+    }
+    expect(messagesSent()[0]).toEqual({
+      role: "user",
+      content: `my private notes\n\n${mod.RUN_WINDOW_FILE_NOT_OPEN_NOTE}`,
+    });
+  });
+
+  it("answers without a file that cannot be checked or is no file reference", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await ask("read these", [file("file-broken"), { artifactId: "file-1" }]);
+    } finally {
+      quiet.mockRestore();
+    }
+    expect(messagesSent()).toEqual([
+      { role: "user", content: `read these\n\n${mod.RUN_WINDOW_FILE_NOT_OPEN_NOTE}` },
+    ]);
   });
 
   it("reports a PRESS the turn actually made, read off the platform's own result", async () => {
