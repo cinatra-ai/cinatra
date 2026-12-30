@@ -56,6 +56,15 @@ const req = (input: Record<string, unknown>) => ({
   mode: "run",
 });
 
+/** The id under which the assistant is offered the message `m1` with this text. */
+async function offered(content = "@a please"): Promise<string> {
+  h.actorUserId = ASSISTANT;
+  h.actorUserType = "assistant";
+  h.pending = [{ threadId: "t1", messageId: "m1", content }];
+  const { items } = (await handlers.chat_mentions_poll(req({}))) as { items: { messageId: string }[] };
+  return items[0].messageId;
+}
+
 beforeEach(() => {
   h.actorUserId = undefined;
   h.actorUserType = undefined;
@@ -103,11 +112,12 @@ describe("chat_mention_reply authz — the mention's audience", () => {
   };
 
   it("DENIES a non-assistant caller", async () => {
+    const messageId = await offered();
     h.actorUserId = "human-1";
     h.actorUserType = "human";
     seedThreadWithPendingMentionFor(ASSISTANT);
     const res = (await handlers.chat_mention_reply(
-      req({ threadId: "t1", messageId: "m1", message: "reply" }),
+      req({ threadId: "t1", messageId, message: "reply" }),
     )) as { error?: string };
     expect(res.error).toContain("assistant identity");
     expect(h.answers).toHaveLength(0);
@@ -118,7 +128,7 @@ describe("chat_mention_reply authz — the mention's audience", () => {
     h.actorUserType = "assistant";
     seedThreadWithPendingMentionFor(OTHER); // pending is for someone else
     const res = (await handlers.chat_mention_reply(
-      req({ threadId: "t1", messageId: "m1", message: "reply" }),
+      req({ threadId: "t1", messageId: await offered(), message: "reply" }),
     )) as { error?: string };
     expect(res.error).toContain("No pending mention");
     expect(h.answers).toHaveLength(0);
@@ -129,7 +139,7 @@ describe("chat_mention_reply authz — the mention's audience", () => {
     h.actorUserType = "assistant";
     h.thread = null;
     const res = (await handlers.chat_mention_reply(
-      req({ threadId: "gone", messageId: "m1", message: "reply" }),
+      req({ threadId: "gone", messageId: await offered(), message: "reply" }),
     )) as { error?: string };
     expect(res.error).toContain("Thread not found");
     expect(h.answers).toHaveLength(0);
@@ -140,13 +150,26 @@ describe("chat_mention_reply authz — the mention's audience", () => {
     h.actorUserId = ASSISTANT;
     h.actorUserType = "assistant";
     seedThreadWithPendingMentionFor(ASSISTANT);
-    const call = req({ threadId: "t1", messageId: "m1", message: "here you go" });
+    const call = req({ threadId: "t1", messageId: await offered(), message: "here you go" });
     const res = (await handlers.chat_mention_reply({ ...call, actor: { ...call.actor, orgId } })) as { handled?: boolean; assistantMessage?: string };
     expect(res.handled).toBe(true);
     expect(res.assistantMessage).toBe("here you go");
     expect(h.answers).toEqual([
       { threadId: "t1", messageId: "m1", question: "@a please", assistantUserId: ASSISTANT, text: "here you go", orgId: orgId ?? null },
     ]);
+  });
+
+  it("does not take a reply to one text for an answer to another text under the same id", async () => {
+    const [first, second] = [await offered(), await offered("@a something else")];
+    seedThreadWithPendingMentionFor(ASSISTANT);
+    const [asked] = h.thread!.messages as Array<Record<string, unknown>>;
+    h.thread = { ...h.thread, messages: [{ id: "m0", role: "user" }, { ...asked, content: "@a something else" }] };
+    const reply = (messageId: string) => handlers.chat_mention_reply(req({ threadId: "t1", messageId, message: "an answer" }));
+    // red-first-expect: to deeply equal
+    expect(await reply(first)).toEqual({ error: expect.stringContaining("No pending mention") });
+    expect(h.answers).toEqual([]);
+    expect(await reply(second)).toMatchObject({ handled: true, messageId: second });
+    expect(h.answers).toMatchObject([{ messageId: "m1", question: "@a something else" }]);
   });
 
   const mark = (mentionState?: Record<string, string>) => {
@@ -165,7 +188,7 @@ describe("chat_mention_reply authz — the mention's audience", () => {
     seedThreadWithPendingMentionFor(ASSISTANT);
     before?.();
     h.meanwhile = meanwhile;
-    const res = (await handlers.chat_mention_reply(req({ threadId: "t1", messageId: "m1", message: "late" }))) as Record<string, unknown>;
+    const res = (await handlers.chat_mention_reply(req({ threadId: "t1", messageId: await offered(), message: "late" }))) as Record<string, unknown>;
     // red-first-expect: to deeply equal
     expect(res).toEqual({ error: expect.stringContaining(said) });
     expect(h.answers).toEqual([]);

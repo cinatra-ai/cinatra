@@ -661,7 +661,8 @@ export const mentionStateIs = (state: "pending" | "handled", message: string, as
  *      OUTSIDE ASSISTANT STAYS (cinatra#7877): it is stored while the page may be
  *      writing a reply, so a page's copy can lack it. It is known by the question it
  *      names (`answerTo`) and by its author, whose mention on that question is "handled",
- *      and stays while the save keeps the question. A save that names it as removed removes it.
+ *      and stays while the save keeps the question. A save that names it as removed and does not hold it removes it.
+ *      What a save holds stays, whatever it names: an edit can name a reply that it keeps.
  *      Role and author are read from the message itself: the columns keep what was first
  *      stored under an id.
  *   2. Constant-parameter multi-row INSERT (parallel unnest arrays — no

@@ -41,7 +41,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
       "come from chat_mentions_poll) and be authenticated with client_credentials.",
     inputSchema: z.object({
       threadId: z.string().describe("The thread of the mention (from chat_mentions_poll)."),
-      messageId: z.string().describe("The user message id that @mentioned you (from chat_mentions_poll)."),
+      messageId: z.string().describe("The messageId of the mention, exactly as chat_mentions_poll returned it."),
       message: z.string().describe("Your reply text."),
     }),
     annotations: { title: "Reply to a mention", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },

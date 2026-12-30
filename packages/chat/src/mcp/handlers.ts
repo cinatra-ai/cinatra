@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 
 // cinatra#1037 P5.6 PR2 CUTOVER — final teardown (owner ruling 2026-07-21).
 //
@@ -39,6 +40,14 @@ type PrimitiveRequest<T = Record<string, unknown>> = {
 // chat_mentions_poll — poll the structured store for pending @mentions
 // ---------------------------------------------------------------------------
 
+/**
+ * The id under which a waiting message is offered: the message and what it asks. Another
+ * text under the same message id is another question, so a reply to the first one does not
+ * answer it. For the caller it is the `messageId` to reply with, as before.
+ */
+const offeredId = (messageId: string, text: unknown): string =>
+  `${messageId}:${createHash("sha256").update(typeof text === "string" ? text : "").digest("hex").slice(0, 16)}`;
+
 async function handleChatMentionsPoll(
   request: PrimitiveRequest<{ since?: string; limit?: number }>,
 ): Promise<unknown> {
@@ -54,7 +63,8 @@ async function handleChatMentionsPoll(
   // content threads and collect user messages whose mentionState is 'pending'
   // for this assistant. Shape-exact replacement for the old
   // readChatThreadsFromDatabase() full-table scan.
-  const items = scanPendingMentionsForAssistant(actor.userId, { since, limit });
+  const items = scanPendingMentionsForAssistant(actor.userId, { since, limit })
+    .map((item) => ({ ...item, messageId: offeredId(item.messageId, item.content) }));
   return { items, total: items.length, hasMore: false };
 }
 
@@ -98,17 +108,17 @@ async function handleChatMentionReply(
   }
 
   const assistantUserId = actor.userId;
-  // The text that waits for the answer: another one under the same id is another question.
-  let question = "";
+  /** The message that waits for the answer. */
+  let asked = { id: "", content: "" };
   /** Why the mention is not waiting for this assistant, or null when it is. */
   const refusal = (): string | null => {
     const thread = reconstructThreadPayload(threadId) as unknown as ChatThread | null;
     if (!thread) return `Thread not found: ${threadId}`;
     // Audience authz: a PENDING mention for THIS assistant on THIS exact message.
-    const target = thread.messages?.find((m) => m.id === messageId && m.role === "user");
+    const target = thread.messages?.find((m) => m.role === "user" && offeredId(m.id, m.content) === messageId);
     const state = target?.mentionState?.[assistantUserId];
     if (target && state === "pending") {
-      question = target.content;
+      asked = target;
       return null;
     }
     return state === "handled"
@@ -121,8 +131,8 @@ async function handleChatMentionReply(
   const transportOrgId = (request.actor as Record<string, unknown>)?.orgId;
   const stored = answerWaitingMention({
     threadId,
-    messageId,
-    question,
+    messageId: asked.id,
+    question: asked.content,
     assistantUserId,
     text: message,
     orgId: typeof transportOrgId === "string" ? transportOrgId : null,

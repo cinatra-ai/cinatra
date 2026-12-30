@@ -188,7 +188,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     expect(ids(name)).toEqual(["u1"]);
   });
 
-  it("removes it when an edit names it, or when its question is gone", async () => {
+  it("removes it when a save names it and does not hold it, or when its question is gone", async () => {
     const { id: answer } = await answered("named");
     await save(chat("named", [question("handled")], { removedMessageIds: [answer] }));
     expect(ids("named")).toEqual(["u1"]);
@@ -196,6 +196,15 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     await answered("gone");
     await save(chat("gone", [{ id: "u2", role: "user", content: "edited" }], { removedMessageIds: ["u1"] }));
     expect(ids("gone")).toEqual(["u2"]);
+  });
+
+  // An edit names every reply that still runs, also one that it keeps because it came meanwhile.
+  it("keeps what the save holds, also when the save names it as removed", async () => {
+    const answer = await answered("both");
+    for (const holds of [[question("handled"), answer, reply], [question("handled"), reply, answer]]) {
+      await save(chat("both", holds, { removedMessageIds: [answer.id, "a1"] }));
+      expect(stored("both").messages).toEqual(holds);
+    }
   });
 
   it("removes it with its question while another question for the same assistant stays", async () => {
@@ -206,9 +215,11 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   });
 
   it("still removes a reply that the marked assistant gave in the chat itself", async () => {
-    await save(chat("own", [question("pending"), { ...reply, authorUserId: OTHER }]));
-    await save(chat("own", [question("pending")]));
-    expect(ids("own")).toEqual(["u1"]);
+    const { id: answer } = await answered("own");
+    await save(chat("own", [question("handled"), { ...reply, authorUserId: OTHER }]));
+    expect(ids("own")).toEqual(["u1", "a1", answer]);
+    await save(chat("own", [question("handled")]));
+    expect(ids("own")).toEqual(["u1", answer]);
   });
 
   it.each([null, "text", [{ [OTHER]: "handled" }]])("stores a chat whose mark is no mark: %j", async (mark) => {
