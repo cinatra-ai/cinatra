@@ -30,6 +30,8 @@ vi.mock("@/lib/wizard-manifest-registry", () => ({ getAllManifests: async () => 
 vi.mock("@/lib/chat-mcp-actor-token", () => ({ issueChatMcpActorToken: vi.fn() }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("@/lib/artifacts/attachment-resolver-ports", () => ({ buildAttachmentResolverPorts: () => ({}) }));
+// The list of connections loads the sign-in when it is asked for: that takes seconds here, and the run looks each second.
+vi.mock("@/lib/connector-inventory.server", () => ({ DEFAULT_CONNECTOR_INVENTORY_DEPS: {}, buildConnectorInventory: async () => ({ connectors: [] }) }));
 
 /** What happens while the skills get ready: the last step before the model that can take long. */
 let getsReady: () => Promise<void> = async () => {};

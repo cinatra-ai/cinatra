@@ -1,27 +1,14 @@
 /**
- * A decision field named `text` is an answer, not an attachment envelope
- * (cinatra#6390). The envelope is made only to carry attachments: with none,
- * the answer's text is sent unchanged. So the decision check unwraps a text
- * only when it is an envelope that carries attachments, and a form whose
- * decision is named `text` is checked as that form's answer. Real envelopes,
- * with and without attachments, keep working. The pause reads a step's schema
- * as `schema`, else `inputMessageSchema`, through one rule. Made-up values.
- *
- * red-first-expect: is not a function
+ * The decision check reads the text a step is answered with as it is
+ * (cinatra#6390, cinatra#7570): as the JSON object of the answered fields, or
+ * as the one field's text. No key of that object makes it anything else, so a
+ * decision field may be named `text`, and a text that puts an answer inside
+ * another text answers nothing. The pause reads a step's schema as `schema`,
+ * else `inputMessageSchema`, through one rule. Made-up values.
  */
 import { describe, expect, it } from "vitest";
-import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 import { buildSchemaFieldGatePayload, declaredDecisionRefusal, pausedStepSchema } from "../hitl-gate-submit";
-import { wrapUserResponseWithAttachments } from "../wayflow-user-response-envelope";
-
-const ATTACHMENT: LlmAttachmentRef = {
-  artifactId: "artifact-6390",
-  representationRevisionId: "revision-6390",
-  digest: "sha256:made-up",
-  mime: "text/plain",
-  originKind: "upload",
-};
 
 /** A review form: a fact, a required decision named `text`, and a note. */
 const namedText = () => ({
@@ -49,49 +36,40 @@ const namedDecision = () => {
   return { ...schema, properties: { ...rest, decision: text }, required: ["decision"] };
 };
 
-/** The text the form's Continue sends for these values, with the attachments the person added. */
-function sent(schema: unknown, values: Record<string, unknown>, attachments: LlmAttachmentRef[] = []): string {
-  const payload = buildSchemaFieldGatePayload({ schema, next: values });
-  const text = typeof payload.userResponse === "string" ? payload.userResponse : JSON.stringify(values);
-  return wrapUserResponseWithAttachments(text, attachments).userResponse;
+/** The text the form's Continue sends for these values. */
+function sent(schema: unknown, values: Record<string, unknown>): string {
+  return String(buildSchemaFieldGatePayload({ schema, next: values }).userResponse);
 }
 
 describe("a decision named `text` (cinatra#6390)", () => {
-  it("accepts the declared answer the form sends: it is the answer, not an envelope", () => {
-    const text = sent(namedText(), { text: "approve" });
-    expect(declaredDecisionRefusal(namedText(), text)).toBeNull();
+  it("accepts the declared answer the form sends", () => {
+    expect(declaredDecisionRefusal(namedText(), sent(namedText(), { text: "approve" }))).toBeNull();
     expect(declaredDecisionRefusal(namedText(), JSON.stringify({ text: "approve" }))).toBeNull();
   });
 
   it("refuses an undeclared answer under that name", () => {
     expect(declaredDecisionRefusal(namedText(), JSON.stringify({ text: "maybe" }))).toMatch(/"text" is not one of its declared answers/);
   });
-
-  it("accepts the declared answer wrapped with an attachment", () => {
-    const text = sent(namedText(), { text: "reject", note: "see the file" }, [ATTACHMENT]);
-    expect(JSON.parse(text).attachments).toHaveLength(1);
-    expect(declaredDecisionRefusal(namedText(), text)).toBeNull();
-  });
 });
 
-describe("real envelopes keep working for a decision under another name (cinatra#6390)", () => {
-  it("with no attachment the answer is sent unchanged and accepted", () => {
+describe("a decision under another name (cinatra#7570)", () => {
+  it("accepts the answer the form sends", () => {
     const text = sent(namedDecision(), { decision: "approve", note: "fine" });
     expect(JSON.parse(text)).toEqual({ decision: "approve", note: "fine" });
     expect(declaredDecisionRefusal(namedDecision(), text)).toBeNull();
   });
 
-  it("an envelope a caller made with no attachment is still unwrapped", () => {
-    const envelope = (decision: string) => JSON.stringify({ text: JSON.stringify({ decision }), attachments: [] });
-    expect(declaredDecisionRefusal(namedDecision(), envelope("reject"))).toBeNull();
-    expect(declaredDecisionRefusal(namedDecision(), envelope("maybe"))).toMatch(/"decision" is not one of its declared answers/);
+  it("reads an answer inside another text as what it is: a property the step does not declare", () => {
+    const inner = JSON.stringify({ decision: "reject" });
+    for (const beside of [{}, { attachments: [] }]) {
+      expect(declaredDecisionRefusal(namedDecision(), JSON.stringify({ text: inner, ...beside }))).toBe('"text" is not a declared property of this step');
+    }
   });
 
-  it("with an attachment the answer is unwrapped and checked", () => {
-    expect(declaredDecisionRefusal(namedDecision(), sent(namedDecision(), { decision: "approve" }, [ATTACHMENT]))).toBeNull();
-    expect(declaredDecisionRefusal(namedDecision(), sent(namedDecision(), { decision: "maybe" }, [ATTACHMENT]))).toMatch(
-      /"decision" is not one of its declared answers/,
-    );
+  it("reads such a text on a one-field step in the same way", () => {
+    const one = { type: "object", properties: { decision: namedDecision().properties.decision }, required: ["decision"] };
+    expect(declaredDecisionRefusal(one, "approve")).toBeNull();
+    expect(declaredDecisionRefusal(one, JSON.stringify({ text: "approve" }))).toBe('"text" is not a declared property of this step');
   });
 });
 

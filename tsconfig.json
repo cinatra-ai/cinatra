@@ -95,6 +95,7 @@
       "@cinatra-ai/agents/trigger-schedule-proposal-service": ["./packages/agents/src/trigger-schedule-proposal-service.ts"],
       "@cinatra-ai/agents/trigger-schedule-propose": ["./packages/agents/src/trigger-schedule-propose.ts"],
       "@cinatra-ai/agents/trigger-recurrence": ["./packages/agents/src/trigger-recurrence.ts"],
+      "@cinatra-ai/agents/trigger-timezone": ["./packages/agents/src/trigger-timezone.ts"],
       "@cinatra-ai/agents/auditor-apply": ["./packages/agents/src/auditor-apply.ts"],
       "@cinatra-ai/agents/agent-runtime-mount": ["./packages/agents/src/agent-runtime-mount.ts"],
       "@cinatra-ai/agents/client-entry": ["./packages/agents/src/client-entry.ts"],

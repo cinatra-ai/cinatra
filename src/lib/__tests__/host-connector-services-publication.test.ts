@@ -42,6 +42,13 @@ vi.mock("@/lib/database", () => ({
   readOpenAIConnectionFromDatabase: () => ({}),
   readAnthropicConnectionFromDatabase: () => ({}),
 }));
+// A settings change goes to the rows of the stand-in above.
+vi.mock("@/lib/connector-config-update", () => ({
+  updateConnectorConfigInDatabase: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+    // Stored as text, as in the real one.
+    dbRows[id] = JSON.parse(JSON.stringify(change({ ...(dbRows[id] as Record<string, unknown> | undefined) })));
+  },
+}));
 vi.mock("@/lib/mcp-pagination", () => ({ decodeCursor: () => null, buildListPage: () => ({}) }));
 const EXT_MCP_ROW = {
   id: "twenty-workspace",
@@ -410,6 +417,117 @@ beforeAll(async () => {
   // registration order host-vs-connector is immaterial.
   registerConnectorClients();
   await import("@/lib/register-host-connector-services");
+});
+
+describe("host connector-config service (update member)", () => {
+  type Settings = Record<string, unknown>;
+  const update = (id: unknown, change: (stored: Settings) => unknown) =>
+    (
+      resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig)[0]!.impl as {
+        update: (id: unknown, change: (stored: Settings) => unknown) => void;
+      }
+    ).update(id, change);
+
+  afterEach(() => {
+    delete dbRows["example"];
+    delete dbRows["mcp_server"];
+  });
+
+  it("applies a change to the stored settings and keeps the others", () => {
+    dbRows["example"] = { model: "a", accounts: ["one", "two"] };
+    update("example", (stored) => ({ ...stored, model: "b" }));
+    expect(dbRows["example"]).toEqual({ model: "b", accounts: ["one", "two"] });
+  });
+
+  it("answers and keeps the settings of the MCP server without the instance's own client", () => {
+    const selfClient = { clientId: "id", clientSecret: "made-up" };
+    dbRows["mcp_server"] = { publicBaseUrl: "https://old.example", selfClient };
+    const seen: Settings[] = [];
+    update("mcp_server", (stored) => {
+      seen.push(stored);
+      return { publicBaseUrl: "https://new.example", selfClient: { clientId: "other" } };
+    });
+    expect(seen).toEqual([{ publicBaseUrl: "https://old.example" }]);
+    expect(dbRows["mcp_server"]).toEqual({ publicBaseUrl: "https://new.example", selfClient });
+    delete dbRows["mcp_server"];
+    update("mcp_server", () => ({ selfClient: { clientId: "other" } }));
+    expect(dbRows["mcp_server"]).toEqual({});
+  });
+
+  it("leaves the stored settings when the change answers no settings", () => {
+    dbRows["example"] = { model: "a" };
+    for (const answer of [undefined, null, "text", true, 1, ["a"], () => ({}), new Date(0), { toJSON: () => undefined }]) {
+      expect(() => update("example", () => answer)).toThrow("Nothing was saved");
+    }
+    expect(dbRows["example"]).toEqual({ model: "a" });
+  });
+
+  const loop: Settings = {};
+  loop.again = { loop };
+  it.each<[string, unknown]>([
+    ["a loop", loop],
+    ["a BigInt", BigInt(1)],
+    ["a getter that throws", { get model() { throw new Error("made-up"); } }],
+  ])("refuses what JSON cannot write: %s, as the answer and inside it", (_what, value) => {
+    dbRows["example"] = { model: "a", accounts: ["one"] };
+    for (const answer of [value, { model: "b", accounts: [value] }]) {
+      expect(() => update("example", () => answer)).toThrow("Nothing was saved");
+    }
+    expect(dbRows["example"]).toEqual({ model: "a", accounts: ["one"] });
+  });
+
+  it("stores what JSON gives, and reads the answer once", () => {
+    let reads = 0;
+    const answer = {
+      get account() {
+        reads += 1;
+        return { reads };
+      },
+      since: new Date(0),
+      count: -0,
+      names: new Map([["a", "b"]]),
+      list: [undefined, "a"],
+    };
+    update("example", () => answer);
+    expect(reads).toBe(1);
+    answer.list.push("later");
+    expect(dbRows["example"]).toStrictEqual({
+      account: { reads: 1 },
+      since: "1970-01-01T00:00:00.000Z",
+      count: 0,
+      names: {},
+      list: [null, "a"],
+    });
+  });
+
+  it("leaves out a field that is undefined", () => {
+    update("example", () => ({ model: "b", gone: undefined, inside: { gone: undefined } }));
+    expect(dbRows["example"]).toStrictEqual({ model: "b", inside: {} });
+  });
+
+  it("refuses a promise as the answer, and handles it when it fails later", async () => {
+    dbRows["example"] = { model: "a" };
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      let fail: (reason: Error) => void = () => undefined;
+      const pending = new Promise((_resolve, reject) => {
+        fail = reject;
+      });
+      expect(() => update("example", () => pending)).toThrow("Nothing was saved");
+      fail(new Error("too late"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off("unhandledRejection", note);
+    }
+    expect(unhandled).toEqual([]);
+    expect(dbRows["example"]).toEqual({ model: "a" });
+  });
+
+  it("takes a string as the connector id", () => {
+    expect(() => update(["mcp_server"], (stored) => stored)).toThrow("string as the connector id");
+  });
 });
 
 describe("host connector-config service (Stage-0 delete member)", () => {

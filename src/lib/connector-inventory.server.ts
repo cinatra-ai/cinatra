@@ -454,10 +454,15 @@ export const DEFAULT_CONNECTOR_INVENTORY_DEPS: ConnectorInventoryDeps = {
       resolveExtensionActorContext(),
       resolveExtensionActorSummary(),
     ]);
+    const subjectUserId = summary?.userId ?? null;
+    const organizationId = summary?.organizationId ?? null;
+    if (!actor || !subjectUserId) return { actor: null, subjectUserId, organizationId };
+    // The frame names the person; what the person may use is read as a call reads it.
+    const { connectionPerson } = await import("@/lib/connection-use-gate");
     return {
-      actor,
-      subjectUserId: summary?.userId ?? null,
-      organizationId: summary?.organizationId ?? null,
+      actor: await connectionPerson({ userId: subjectUserId, organizationId, authSource: actor.authSource }),
+      subjectUserId,
+      organizationId,
     };
   },
   listCatalog: async () => {

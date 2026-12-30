@@ -179,13 +179,13 @@ describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC
     );
   });
 
-  // red-first-expect: to match object
+  // red-first-expect: expected Error: parent package '@cinatra-ai/wrong-
   it("refuses a package whose slot list is wrong, and names the slot (cinatra#7743)", async () => {
     await expect(loadTrustedSlot("@cinatra-ai/wrong-slot-agent", "voice")).rejects.toMatchObject({
       status: 422,
       code: "slots_invalid",
       message:
-        "parent package '@cinatra-ai/wrong-slot-agent': context slot \"ideas\": acceptedArtifactExtensions[0] must be a text that is not empty",
+        "parent package '@cinatra-ai/wrong-slot-agent': context slot \"ideas\": acceptedArtifactExtensions[0] names neither a package (artifact) nor a file form (mimeTypes)",
     });
   });
 
