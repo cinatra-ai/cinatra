@@ -142,9 +142,16 @@ export function harness(service: string, list: Record<string, string>, idList: R
     }
   }
 
+  const ink = "@sample/ink-connector"
+  const saveInk = { action: "storeInk", body: { token: "<key>" } }
   async function sample(mode: string) {
-    const save = { action: "storeInk", body: { token: "<key>" } }
-    return (await attempt("@sample/ink-connector", save, "administrator", seed, 0, mode)).result
+    return (await attempt(ink, saveInk, "administrator", seed, 0, mode)).result
+  }
+
+  async function sampleSaves(mode: string) {
+    const first = await attempt(ink, saveInk, "administrator", seed, 0, mode)
+    const second = await attempt(ink, saveInk, "administrator", first, 1, mode)
+    return { administrator: { "first save": first.result, "second save": second.result } }
   }
 
   async function close() {
@@ -154,7 +161,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
     }
   }
   return {
-    setup, tls, observe, sample, close, ids, checkId,
+    setup, tls, observe, sample, sampleSaves, close, ids, checkId,
     checkList: () => checkUsed({ ...list, ...idList }, used), scratch: () => pool.create(seed.db),
   }
 }
