@@ -477,12 +477,12 @@ describe("known-open paths are recorded, not hidden", () => {
     // future edit that removes any link in the chain is visible in a diff:
     //   1. the ABI lets an image response report a PER-IMAGE unit;
     //   2. the seam forwards what the adapter reported (and never defaults it);
-    //   3. the subscriber has a per-image card with a rate to price against.
+    //   3. the subscriber has a function that prices an image call.
     //
     // Behaviour is proved elsewhere — `packages/llm/src/usage-metering.test.ts`
     // for the seam, `packages/metric-cost-api/tests/image-pricing.test.ts` for
-    // the card, `.../tests/image-usage-row.test.ts` for the routing. This file
-    // proves STRUCTURE.
+    // the price and where its rate comes from, `.../tests/image-usage-row.test.ts`
+    // for the routing. This file proves STRUCTURE.
     const abi = SOURCE_FILES.find(
       (file) =>
         file.rel === "packages/sdk-extensions/src/llm-provider-adapter-contract.ts",
@@ -512,12 +512,9 @@ describe("known-open paths are recorded, not hidden", () => {
     );
     expect(card).toBeDefined();
     expect(card!.text).toMatch(/export function computeImageCostUsd\(/);
-    // A rate card nobody can re-check is not evidence. Every entry names the
-    // provider page it came from, the service tier it is quoted at, and the date
-    // it was read.
-    expect(card!.text).toMatch(/asOf: "\d{4}-\d{2}-\d{2}"/);
-    expect(card!.text).toMatch(/source: "https:\/\//);
-    expect(card!.text).toMatch(/tier: "/);
+    // No web address of a price page stands in this file, in code or in a comment:
+    // the rate comes from the connector (`image-pricing.test.ts` proves it).
+    expect(card!.text).not.toMatch(/https?:\/\/\S*pric/i);
     // And the provider is part of the rate identity — a model NAME alone would
     // let any connector borrow another provider's rate by naming its model.
     expect(card!.text).toMatch(/provider: string \| null \| undefined/);
