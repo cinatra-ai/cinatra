@@ -27,7 +27,8 @@ import { observedOf, unexplained } from "./support/connector-behaviour/present"
 import { checkRaw, leaveOut, numberIds, unusedOf } from "./support/connector-behaviour/recording"
 import { answers } from "./support/connector-behaviour/outside-answers"
 import { answers as inkAnswers } from "./support/connector-behaviour/ink"
-import { harness, type Connector } from "./support/connector-behaviour/run"
+import { harness } from "./support/connector-behaviour/run"
+import type { Connector } from "./support/connector-behaviour/steps"
 import { readJson, serve } from "./support/connector-behaviour/service"
 
 const file = "scripts/audit/connector-behaviour.recorded.json"
@@ -70,8 +71,9 @@ beforeAll(async () => {
   checkConnectors(listed, service)
   run = harness(service, recorded["not compared"], recorded["random ids"], answers)
   ink = harness(service, recorded["not compared"], recorded["random ids"], { ...inkAnswers, [idleAnswer]: {} })
-  metafile = await run.setup(names)
-  await ink.setup(names)
+  const present = Object.fromEntries(names.map(key => [key, connectors[key]]))
+  metafile = await run.setup(present)
+  await ink.setup(present)
   const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext",
     "silent connection", "key in the answer", "account", "account, newer library", "account, other page"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
@@ -90,7 +92,7 @@ it("rejects an empty list and an unpinned connector in either role", () => {
 it("runs the code that this run bundled from this tree", () => {
   checkInputs(metafile, names, service)
   expect(() => checkInputs({ ...metafile, inputs: {} }, names, service)).toThrow("Missing bundle input")
-  expect(run.ids).toHaveLength(1 + 6 * names.length)
+  expect(run.ids).toHaveLength(1 + 5 * names.length + names.filter(key => connectors[key].disconnect).length)
   run.ids.forEach(run.checkId)
   expect(ink.ids).toHaveLength(1 + samples.length + 3 * kept.length)
   ink.ids.forEach(ink.checkId)
@@ -464,10 +466,11 @@ it("leaves out only listed text and keeps other bytes, non-text values and nulls
 })
 
 it("leaves out the empty lists of the connections, and keeps every list with an entry, of any connector", () => {
-  const entry = "metadata.value: connections: []"
-  const left = (value: string, table = "metadata") => {
-    const database = [{ table, row: { value } as Record<string, unknown> }]
-    const used = leaveOut(database, { [entry]: "says nothing" })
+  const entry = "metadata.value of connector_config:nango_connections: connections: []"
+  const left = (value: string, table = "metadata", key = "connector_config:nango_connections") => {
+    const database = [{ table, row: { key, value } as Record<string, unknown> }]
+    // An entry is for the row that it names.
+    const used = leaveOut(database, { [entry]: "says nothing", "metadata.value of connector_config:pen: models: []": "another row" })
     return [database[0].row.value, [...used]]
   }
   const full = '{"models":[],"connections":{"ink":[{"id":1,"tags":[]}],"paper":[null],"pen":{}},"secret":null}'
@@ -477,6 +480,7 @@ it("leaves out the empty lists of the connections, and keeps every list with an 
     '{"other":{"connections":{"ink":[]}}}', 'null', 'connections', '{"connections":{"ink":[]}'
   ]) expect(left(value)).toEqual([value, []])
   expect(left('{"connections":{"ink":[]}}', "other")).toEqual(['{"connections":{"ink":[]}}', []])
+  expect(left('{"connections":{"ink":[]}}', "metadata", "connector_config:ink")).toEqual(['{"connections":{"ink":[]}}', []])
 })
 
 it("shows whether two rows carry the same random ID, also in a later attempt", () => {

@@ -3,7 +3,7 @@
   "not compared": {
     "metadata.value: ciphertext": "Encryption produces different text each time.",
     "metadata.value: iv": "Encryption uses a new IV each time.",
-    "metadata.value: connections: []": "The settings of the connection service name every connector. An empty list says nothing about the connector under test, and each new connector would change every record. A list with an entry is compared, also that of another connector.",
+    "metadata.value of connector_config:nango_connections: connections: []": "The settings of the connection service name every connector. An empty list says nothing about the connector under test, and each new connector would change every record. A list with an entry is compared, also that of another connector.",
     "nango_connection.created_at": "PostgreSQL defaults to now().",
     "nango_connection.deleted_at": "PostgreSQL sets now() on deletion.",
     "extension_access_policy.updated_at": "PostgreSQL sets now() on write.",

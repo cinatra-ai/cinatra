@@ -5,10 +5,11 @@ import { credentials } from "./made-up-keys"
 import { signIn } from "./headers"
 import { connect, freshDatabase } from "./database"
 import * as ink from "./ink"
+import type { Step } from "./steps"
 
 async function main() {
   const db = freshDatabase()
-  const seed = !process.env.ACTION
+  const seed = !process.env.STEP
   if (seed) await connect(db, async client => {
     await client.query(readFileSync("tests/e2e/rbac/fixtures/public-schema.sql", "utf8"))
     const now = new Date()
@@ -32,6 +33,7 @@ async function main() {
   signIn(process.env.PERSON)
   await import("@/lib/register-host-connector-services")
   await import("@/lib/register-extension-action-guard")
+  await import("@/lib/register-extension-connector-config-store")
   const { createExtensionHostContext } = await import("@/lib/extension-host-context")
   const { POST } = await import("@/app/api/extensions/[installId]/actions/[actionId]/route")
   const generated = await import("@/lib/generated/extensions.server")
@@ -79,18 +81,42 @@ async function main() {
   for (const name of [process.env.CONNECTION_SERVICE!, connector]) {
     const record = manifest[name]
     const entry = name === sample ? ink : await generated.GENERATED_EXTENSION_SERVER_ENTRIES[name]?.load()
+    // A connector may have functions of its page only.
+    if (!record.serverEntry) continue
     if (!entry || isDegradedExtensionLoad(entry)) throw new Error("Could not load " + name)
     const { register } = entry as { register(ctx: ExtensionHostContext): void | Promise<void> }
     await register(createExtensionHostContext(name, record.requestedHostPorts,
       { envOverrides: record.envOverrides, resolution: record.resolution }, { imageCode: true }))
   }
+  const step: Step = JSON.parse(process.env.STEP!)
+  if ("function" in step) return callFunction(connector + "/" + step.function, step)
+  const post = (path: string) => new Request("http://localhost" + path, { method: "POST", body: JSON.stringify(step.body) })
+  if ("route" in step) {
+    if (step.route !== "/api/nango/connections/save") throw new Error("No such route in this test: " + step.route)
+    const { POST: save } = await import("@/app/api/nango/connections/save/route")
+    const response = await save(post(step.route))
+    return { status: response.status, body: await response.text() }
+  }
   const installId = install(connector)
-  const actionId = process.env.ACTION!
-  const request = new Request(`http://localhost/api/extensions/${installId}/actions/${actionId}`, {
-    method: "POST", body: process.env.BODY,
-  })
+  const actionId = step.action
+  const request = post(`/api/extensions/${installId}/actions/${actionId}`)
   const response = await POST(request, { params: Promise.resolve({ installId, actionId }) })
   return { status: response.status, body: await response.text() }
+}
+
+/** What a function of a connector's own page ends with: a value, or a move to another page. Any other error ends the run. */
+async function callFunction(name: string, step: Extract<Step, { function: string }>) {
+  const { functions } = await import("connector-functions")
+  const form = new FormData()
+  for (const [field, value] of Object.entries(step.form ?? {})) form.set(field, value)
+  try {
+    const result = await (await functions[name]())(form)
+    return { status: 200, body: JSON.stringify({ result: result ?? null }) }
+  } catch (error) {
+    const digest = String((error as { digest?: unknown }).digest)
+    if (!digest.startsWith("NEXT_REDIRECT;")) throw error
+    return { status: 303, body: JSON.stringify({ redirect: digest.split(";").slice(2, -2).join(";") }) }
+  }
 }
 
 declare const __CONNECTOR_RUN_ID__: string

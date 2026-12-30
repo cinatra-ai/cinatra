@@ -27,6 +27,10 @@ export function emptyState() {
   return { integrations: Array<Body>(), connections: new Map<string, Body>() }
 }
 
+export function addConnection({ connections }: ReturnType<typeof emptyState>, body: Body) {
+  connections.set(JSON.stringify([body.provider_config_key, body.connection_id]), body)
+}
+
 // The answers of outside services, by method and address without the query.
 export type Answers = Record<string, unknown>
 export const hostsOf = (answers: Answers) => [...new Set(Object.keys(answers).map(key => new URL(key.split(" ")[1]).hostname))]
@@ -44,10 +48,12 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
   const served = new Set<string>() // the entries of `outside` that were answered
   const refused = { error: { message: "The connection service refused the key." } }
 
-  function answer(method: string, url: URL, authorized: boolean, body?: Body): [number, unknown] {
+  function answer(method: string, url: URL, authorized: boolean, body?: Body, headers: NodeJS.Dict<string[]> = {}): [number, unknown] {
     const { integrations, connections } = authorized ? state : structuredClone(state)
     const ok: [number, unknown] = [200, { success: true }]
     const absent: [number, unknown] = [404, { error: { message: "Not found" } }]
+    // A refused key can stand in the settings of an integration, too.
+    if (refuse && body?.credentials) return [400, refused]
     if (url.pathname === "/integrations") {
       if (method === "GET") return [200, { data: integrations }]
       if (method === "POST" && body) {
@@ -63,9 +69,18 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
       connections.set(JSON.stringify([provider_config_key, connection_id]), body)
       return [200, { connection_id, provider_config_key }]
     }
+    // A request to a service in the name of a connection.
+    if (url.pathname === "/proxy/oauth2/v3/userinfo" && method === "GET") {
+      const key = JSON.stringify([headers["provider-config-key"]?.[0], headers["connection-id"]?.[0]])
+      return connections.has(key) ? [200, { sub: "made-up-account", email: "account@example.invalid", email_verified: true }] : absent
+    }
     const match = /^\/(integrations|connections)\/([^/]+)$/.exec(url.pathname)
     if (match) {
       const id = decodeURIComponent(match[2])
+      if (match[1] === "integrations" && method === "GET") {
+        const integration = integrations.find(entry => entry.unique_key === id)
+        return integration ? [200, { data: integration }] : absent
+      }
       if (match[1] === "integrations" && (method === "PATCH" || method === "DELETE")) {
         const index = integrations.findIndex(entry => entry.unique_key === id)
         if (index < 0) return absent
@@ -123,7 +138,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
       if (origin !== "http://" + serviceHost) throw new Error()
       const authorized = headers.authorization?.[0] === "Bearer " + credentials["service key"]
       const body = typeof request.body === "string" && request.body ? JSON.parse(request.body) : undefined
-      const [status, response] = answer(method, new URL(address), authorized, body)
+      const [status, response] = answer(method, new URL(address), authorized, body, headers)
       if (!authorized) {
         res.writeHead(401).end()
         return
