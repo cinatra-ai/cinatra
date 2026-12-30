@@ -248,23 +248,10 @@ export const COMMUNITY = {
  * texts that this list names. The check puts the registry text back in the
  * place of each changed text and then compares the file as it compares each
  * other one, so nothing else in the file can differ. No exception enters the
- * list without an owner decision.
+ * list without an owner decision. It is a data file, because the class names in
+ * it are compared here and not drawn.
  */
-export const EXCEPTIONS = {
-  avatar: {
-    reason: "the owner's rule: initials look the same in every size",
-    // The letters are 14/32 of the width of the avatar in every size, as in the
-    // default size of the registry. The registry draws 12/24, 14/32 and 14/40.
-    changes: [
-      { registry: '"group/avatar relative flex', ours: '"@container group/avatar relative flex' },
-      {
-        registry: "bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs",
-        // eslint-disable-next-line no-restricted-syntax -- the changed text of the part, compared here and not drawn
-        ours: "bg-muted text-[43.75cqi] leading-none text-muted-foreground",
-      },
-    ],
-  },
-};
+export const EXCEPTIONS = JSON.parse(readFileSync(new URL("./stock-components-exceptions.json", import.meta.url), "utf8"));
 
 /** A component file with the registry text in the place of each change that the list names. */
 export function withoutException(name, source, exceptions = EXCEPTIONS) {

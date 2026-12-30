@@ -1,0 +1,16 @@
+{
+  "avatar": {
+    "reason": "the owner's rule: initials look the same in every size",
+    "note": "The letters are 14/32 of the width of the avatar in every size, as in the default size of the registry. The registry draws 12/24, 14/32 and 14/40.",
+    "changes": [
+      {
+        "registry": "\"group/avatar relative flex",
+        "ours": "\"@container group/avatar relative flex"
+      },
+      {
+        "registry": "bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs",
+        "ours": "bg-muted text-[43.75cqi] leading-none text-muted-foreground"
+      }
+    ]
+  }
+}
