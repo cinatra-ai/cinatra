@@ -93,20 +93,22 @@ and both ends of each. Of each kind of node, only the one key is read that the r
 | `ExtendedMapNode`, `ExtendedParallelMapNode` | `flow` | yes |
 | `ExtendedParallelFlowNode` | the list `flows` | no |
 | `PluginCatchExceptionNode` | `flow` | no |
-| `PluginRetryNode` | `flow` | yes |
+| `PluginRetryNode` | `flow` | yes, unless its `max_num_trials` is 1 or less |
 
 The table comes from the component definitions of the runtime at the pinned version
-(`docker/wayflow/Dockerfile`): the fields of type `Flow`. Two more kinds have such a field,
-`CatchExceptionNode` and `SpecializedAgent` (through its agent); the loader refuses both.
+(`docker/wayflow/Dockerfile`): the fields of type `Flow`. The loader refuses the other
+components that could bring a flow into a node: `CatchExceptionNode`, and as its agent a
+`SpecializedAgent`, a `PluginSwarm` or a `PluginManagerWorkers`.
 
 Read too are the flows of an agent that a node runs: the entries of the list `flows` of an
 `ExtendedAgent`. That agent stands as the `agent` of an `AgentNode` or `ExtendedAgentNode`,
 in the list `agents` of another `ExtendedAgent`, as the `group_manager` or one of the
 `workers` of a `ManagerWorkers`, or as the `first_agent` or in the `relationships` of a
 `Swarm`, at any depth. An agent that a node holds in several of these places is read at
-the first one. Core's own rules on review and publish steps do not enter the `flows` of a
-node or of an agent: core neither refuses a marked step there nor makes it a review or a
-publish card.
+the first one. Core's own rules on review and publish steps do not enter a flow in place in
+the `flows` of a node or of an agent: core neither refuses a marked step there nor makes it a
+review or a publish card. A publish step of such a flow that stands in the root flow's
+`$referenced_components` is refused by core's compile.
 
 Each place is read in every form in which the runtime loads it (tried with core's loader
 and `pyagentspec` 26.1.2). Every pinned flow uses the first one:
@@ -233,6 +235,8 @@ Not read, and so not caught:
   agent files as several, and the steps of a second agent that a tool starts;
 - the flow of a context provider, of an agent or of an `ExtendedFlow`. The runtime refuses
   one that waits for a person, so it holds no review step; a publish step there is not seen;
+- two different components of a file with one `id`, in two flows or agents: each is read as it
+  stands in the file, but the runtime can run the first one in both places;
 - a step, a way back or a pair behind a place that passes unread (see "Forms of a
   flow"; next stage);
 - whether a publish step sends the item that its card shows, whether the flow fills

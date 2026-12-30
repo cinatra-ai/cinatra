@@ -445,7 +445,7 @@ describe("two review steps, or two publish steps, in one run", () => {
     "a node under a name that is not its id, and one whose id is written like it": [{ b: review("review_b") }, [review("b(review_b)")], "b(review_b)", '"b(review_b)"'],
     "a node without an id, and a node in place with its name as id": [{ b: { ...REVIEW, id: undefined } }, [review("b")], "b()", "b"],
     "a step in a held flow, and a node whose id is written like it": [{ b: holder("b", { subflow: flowOf(review("c")) }), "b/c": review("b/c") }, [], "b/c", '"b/c"'],
-    "a step in one of several flows, and one whose holder's id is written like it": [{ b: { component_type: "ParallelFlowNode", id: "b", subflows: [flowOf({ ...STEP, id: "c" }), flowOf(review("c"))] }, "b[1]": holder("b[1]", { subflow: flowOf(review("c")) }) }, [], "b[1]/c", '"b[1]"/c'],
+    "a step in one of several flows, and one whose holder's id is written like it": [{ b: { component_type: "ParallelFlowNode", id: "b", subflows: [{ ...flowOf({ ...STEP, id: "other_step" }), id: "other" }, flowOf(review("c"))] }, "b[1]": holder("b[1]", { subflow: flowOf(review("c")) }) }, [], "b[1]/c", '"b[1]"/c'],
   };
   it.each(Object.entries(ALIKE))("a recorded pair does not cover the other of two steps: %s", (_name, [names, inPlaceNodes, one, other]) => {
     const edge = (from, to) => ({ component_type: "ControlFlowEdge", from_node: from, to_node: to });
@@ -711,10 +711,12 @@ describe("the forms in which a flow is written", () => {
   // name of its reference, and then leads to no step.
   const reviews = { look: { ...REVIEW, id: "text" }, check: { ...REVIEW, id: "facts" } };
   const calls = { look: { ...STEP, id: "text" }, check: { ...STEP, id: "facts" } };
+  /** A flow without a review, with ids of its own, to stand beside another one in a list. */
+  const other = { ...two("draw", "send", { draw: { ...STEP, id: "draw" }, send: { ...STEP, id: "send" } }), id: "other" };
   const HOLDERS = {
     "the subflow of a node": [(held) => ({ component_type: "FlowNode", subflow: held }), "hold"],
     "the flow of a catch node": [(held) => ({ component_type: "PluginCatchExceptionNode", flow: held }), "hold"],
-    "the last of several parallel flows": [(held) => ({ component_type: "ParallelFlowNode", subflows: [two("look", "check", calls), held] }), "hold[1]"],
+    "the last of several parallel flows": [(held) => ({ component_type: "ParallelFlowNode", subflows: [other, held] }), "hold[1]"],
   };
 
   it.each(Object.entries(HOLDERS))("reads a flow written in place as %s", (_name, [holder, step]) => {
@@ -756,12 +758,12 @@ describe("the forms in which a flow is written", () => {
   const runs = (held, component_type = "AgentNode") => ({ component_type, agent: held });
   const swarm = (first_agent, ...relationships) => ({ component_type: "Swarm", id: "group", first_agent, relationships });
   const FURTHER = {
-    "a parallel node with a list flows": [(held) => ({ component_type: "ExtendedParallelFlowNode", flows: [two("look", "check", calls), held] }), "hold[1]", false],
+    "a parallel node with a list flows": [(held) => ({ component_type: "ExtendedParallelFlowNode", flows: [other, held] }), "hold[1]", false],
     "a node that holds an extended flow": [(held) => ({ component_type: "FlowNode", subflow: held }), "hold", false, "ExtendedFlow"],
     "an extended map node": [(held) => ({ component_type: "ExtendedMapNode", flow: held }), "hold", true],
     "an extended parallel map node": [(held) => ({ component_type: "ExtendedParallelMapNode", flow: held }), "hold", true],
     "a retry node": [(held) => ({ component_type: "PluginRetryNode", flow: held }), "hold", true],
-    "the agent of a node": [(held) => runs(agent("a", { flows: [two("look", "check", calls), held] })), "hold[agent][flows][1]", true],
+    "the agent of a node": [(held) => runs(agent("a", { flows: [other, held] })), "hold[agent][flows][1]", true],
     "the agent of an extended node": [(held) => runs(agent("a", { flows: [held] }), "ExtendedAgentNode"), "hold[agent][flows][0]", true],
     "an agent two agents down": [
       (held) => runs(agent("a", { agents: [agent("b"), agent("c", { agents: [agent("d", { flows: [held] })] })] })),
@@ -802,6 +804,14 @@ describe("the forms in which a flow is written", () => {
     expect(r.ok, text(r)).toBe(!again);
   });
 
+  it("one review in the flow of a retry node is fine when the node runs it only once", () => {
+    const flow = two("look", "check", { ...calls, check: reviews.check });
+    const run = (component_type, trials) => check({ doc: inPlace({ component_type, flow, max_num_trials: trials }) });
+    const once = run("PluginRetryNode", 1);
+    expect(once.ok, text(once)).toBe(true);
+    for (const more of [run("PluginRetryNode", 2), run("ExtendedMapNode", 1)]) expect(refusals(more)).toEqual([returned("hold/check(facts)")]);
+  });
+
   it("ends at agents that hold each other", () => {
     const doc = inPlace(runs(ref("a")), { a: agent("a", { agents: [ref("b")] }), b: agent("b", { agents: [ref("a")] }) });
     const r = check({ doc });
@@ -832,9 +842,9 @@ describe("the forms in which a flow is written", () => {
     ["PluginCatchExceptionNode", "flow"],
     ["PluginRetryNode", "flow"],
     ["ApiNode", undefined],
-  ])("reads under a %s only the flow of its key %s", (component_type, own) => {
+  ])("reads the flow of a node only under the key of its kind: %s, %s", (component_type, own) => {
     const under = (key, flow) => ({ [key]: ["subflows", "flows"].includes(key) ? [flow] : flow });
-    const plain = own ? under(own, two("look", "check", calls)) : {};
+    const plain = own ? under(own, other) : {};
     for (const key of ["subflow", "flow", "subflows", "flows"]) {
       const r = check({ doc: inPlace({ component_type, ...plain, ...under(key, held) }) });
       expect(r.ok, `${key}\n${text(r)}`).toBe(key !== own);

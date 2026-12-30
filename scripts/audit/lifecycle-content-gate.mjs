@@ -161,7 +161,7 @@ function listRows(doc) {
 /**
  * The one key under which each kind of node holds its flow, or its list of flows; the runtime drops a
  * flow under any other key. `again`: the node can run it more than once, for each part of a list or
- * after a failure. Source: the fields of type `Flow` in the runtime's own component definitions
+ * after a failure. `trials`: the key with the number of runs, when the node has one. Source: the fields of type `Flow` in the runtime's own component definitions
  * (pyagentspec and wayflowcore 26.1.2, the versions that docker/wayflow/Dockerfile pins), of the kinds
  * that its loader takes in a flow.
  */
@@ -174,7 +174,7 @@ const FLOW_PLACES = new Map([
   ["ExtendedParallelMapNode", { key: "flow", again: true }],
   ["ExtendedParallelFlowNode", { key: "flows", list: true }],
   ["PluginCatchExceptionNode", { key: "flow" }],
-  ["PluginRetryNode", { key: "flow", again: true }],
+  ["PluginRetryNode", { key: "flow", again: true, trials: "max_num_trials" }],
 ]);
 const FLOW_KINDS = new Set(["Flow", "ExtendedFlow"]);
 /** The places in which a node, an agent or a group of agents holds agents that a run calls. */
@@ -322,7 +322,8 @@ export function readSteps(doc) {
       const repeated = again || later.has(id);
       const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${name}` }));
       if (repeated && steps.length) returns.add(steps[0].step);
-      const { key, list, again: runsAgain = false } = FLOW_PLACES.get(node.component_type) ?? {};
+      const { key, list, again: canRepeat = false, trials } = FLOW_PLACES.get(node.component_type) ?? {};
+      const runsAgain = canRepeat && !(trials && node[trials] <= 1);
       const own = list ? listOf(node[key]).map((f, i) => [f, `${name}[${i}]`]) : key ? [[node[key], name]] : [];
       const places = [...own.map((place) => [...place, found.names, runsAgain]), ...flowsOfAgents(found, name, new Set())];
       for (const [place, held, around, calledAgain] of places) {
