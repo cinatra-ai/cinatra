@@ -74,7 +74,6 @@ describe("wave 3 — the six media kinds take the byte road, the three fetchers 
 
   it("reads the form without its parameters, its case and the space around it", () => {
     expect(isByteRoadForm(" Application/PDF ; version=1.7")).toBe(true);
-    expect(isByteRoadForm(" Text/HTML ; charset=utf-8")).toBe(false);
   });
 });
 
@@ -114,6 +113,13 @@ describe("which forms the byte road takes (cinatra#4847)", () => {
   it.each(["text/html", "application/xhtml+xml"])("refuses %s, which can run script, also when a renderer declares it", (form) => {
     declare(form);
     expect(isByteRoadForm(form)).toBe(false);
+    expect(isByteRoadForm(` ${form.toUpperCase()} ; charset=utf-8`)).toBe(false);
+  });
+
+  it("reads no form out of the catch-all of every form", () => {
+    declare("*/*");
+    expect(isByteRoadForm("application/x-made-up")).toBe(false);
+    expect(isByteRoadForm("*/*")).toBe(false);
   });
 
   it("refuses the form that says nothing about its content, also when a renderer declares it", () => {
@@ -251,7 +257,7 @@ describe("wave 3 — the minter ENFORCES the partition it describes", () => {
         // THE GRANT IS THE PLAN'S, NOT "every file". A fetcher's revision
         // travels the content channel under its cap; handing it a sealed
         // capability to the full raw bytes beside that projection would widen
-        // the island reader's reach past the six kinds this wave authorizes.
+        // the island reader's reach past the forms this road takes.
         expect(minted, `${kind.extension} must not gain a byte capability`).toBeNull();
       }
     }

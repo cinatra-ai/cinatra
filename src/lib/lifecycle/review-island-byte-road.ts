@@ -56,7 +56,7 @@ const UNKNOWN_CONTENT_FORM = "application/octet-stream";
  *   - the content channel does not carry it: neither a text form nor a JSON
  *     document, whether or not an installed type declares that document;
  *   - a renderer that is built into this image declares it, as a form or as a
- *     family (`<type>/*`).
+ *     family (`<type>/*`); the catch-all of every form declares none.
  */
 export function isByteRoadForm(mime: string | null | undefined): boolean {
   if (typeof mime !== "string") return false;
@@ -65,7 +65,7 @@ export function isByteRoadForm(mime: string | null | undefined): boolean {
   if (isScriptCapableForm(form)) return false;
   if (isJsonDocumentMime(form) || resolveArtifactContentClass({ form: "file", mime: form }) !== null) return false;
   return Object.values(GENERATED_ARTIFACT_RENDERERS).some(({ representations }) =>
-    representations.some((declared) => representationMatchSpecificity(declared, form) >= 0),
+    representations.some((declared) => declared !== "*/*" && representationMatchSpecificity(declared, form) >= 0),
   );
 }
 

@@ -2,7 +2,7 @@ import { inflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // cinatra#3459: the widget's review island draws media only through the byte
-// road, and no fixture filed the six kinds it serves. These cases require one.
+// road, and no fixture filed media for it. These cases require one of each of six kinds.
 
 const mock = vi.hoisted(() => {
   process.env.BETTER_AUTH_SECRET ??= "dev-media-kinds-placeholder-not-a-credential";

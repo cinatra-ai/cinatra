@@ -191,7 +191,7 @@ function sampleArchive(): Buffer {
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-/** The six samples, one per media kind, in the byte road's order. */
+/** The six samples, one per media kind. */
 export function mediaKindSamples(): MediaKindSample[] {
   return [
     { kind: "image", mime: "image/png", filename: "media-fixture.png", title: "Media fixture: image", bytes: samplePng() },
