@@ -523,7 +523,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
       return result as unknown as void;
     },
 
-    async uninstall(ref: PackageRef, _actor: Actor): Promise<void> {
+    async uninstall(ref: PackageRef, _actor: Actor, options?: { force?: boolean }): Promise<void> {
       // Serialize with any
       // concurrent install of the same package so we never race on the
       // disk dir. Re-entrant via AsyncLocalStorage; the extensions
@@ -548,12 +548,17 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
         // Context attached to the agent's inputs reapplies in the same way. It goes
         // last, so a refused uninstall leaves it in place; when its deletion fails,
         // it is all that is left, and the next uninstall finds no template and
-        // deletes it.
-        const { deleteAssignedContextForAgentPackage } = await import("@/lib/agent-assigned-context-store");
+        // deletes it. A force delete leaves it: it has deleted the runs by now, and
+        // a failure here would lose their ids before the jobs are cancelled.
+        const deleteAttachedContext = async () => {
+          if (options?.force) return;
+          const { deleteAssignedContextForAgentPackage } = await import("@/lib/agent-assigned-context-store");
+          await deleteAssignedContextForAgentPackage(ref.packageName);
+        };
 
         const existing = await readAgentTemplateByPackageName(ref.packageName);
         if (!existing) {
-          await deleteAssignedContextForAgentPackage(ref.packageName);
+          await deleteAttachedContext();
           return;
         }
 
@@ -595,7 +600,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
           );
         }
 
-        await deleteAssignedContextForAgentPackage(ref.packageName);
+        await deleteAttachedContext();
       });
     },
 

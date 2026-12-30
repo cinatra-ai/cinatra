@@ -135,12 +135,24 @@ describe.skipIf(!enabled)("the records of an uninstalled agent, on Postgres", ()
     const found: Record<string, number> = {};
     for (const table of [
       "agent_templates", "agent_versions", "agent_template_versions", "agent_registry_entries", "agent_share_bindings",
-      "agent_forks", "agent_assigned_context", "installed_extension",
+      "agent_forks", "agent_assigned_context", "agent_runs", "installed_extension",
     ]) {
       const { rowCount } = await db.query(`SELECT 1 FROM "${SCHEMA}"."${table}" x WHERE strpos(x::text, $1) > 0`, [token]);
       if (rowCount) found[table] = rowCount;
     }
     return found;
+  }
+
+  /** `work` while the database refuses to delete attached context. */
+  async function whileContextStays<T>(work: () => Promise<T>): Promise<T> {
+    await db.query(`CREATE FUNCTION "${SCHEMA}".refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'refused by the test'; END $$`);
+    await db.query(`CREATE TRIGGER refuse BEFORE DELETE ON "${SCHEMA}".agent_assigned_context FOR EACH ROW EXECUTE FUNCTION "${SCHEMA}".refuse()`);
+    try {
+      return await work();
+    } finally {
+      await db.query(`DROP FUNCTION "${SCHEMA}".refuse() CASCADE`);
+    }
   }
 
   async function uninstall({ packageName }: Agent): Promise<string> {
@@ -191,11 +203,7 @@ describe.skipIf(!enabled)("the records of an uninstalled agent, on Postgres", ()
     const agent = await agentWith(["attached context"]);
     const folder = path.join(dataRoot, ".agent-mount", agent.packageName.slice(1));
     mkdirSync(folder, { recursive: true });
-    await db.query(`CREATE FUNCTION "${SCHEMA}".refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN RAISE EXCEPTION 'refused by the test'; END $$`);
-    await db.query(`CREATE TRIGGER refuse BEFORE DELETE ON "${SCHEMA}".agent_assigned_context FOR EACH ROW EXECUTE FUNCTION "${SCHEMA}".refuse()`);
-    const outcome = await uninstall(agent);
-    await db.query(`DROP FUNCTION "${SCHEMA}".refuse() CASCADE`);
+    const outcome = await whileContextStays(() => uninstall(agent));
     expect(outcome).toContain("refused by the test");
     expect(await rowsOf(agent)).toEqual({ agent_assigned_context: 1, installed_extension: 1 });
     expect(existsSync(folder)).toBe(false);
@@ -211,5 +219,22 @@ describe.skipIf(!enabled)("the records of an uninstalled agent, on Postgres", ()
     expect(await rowsOf(agent)).toEqual(before);
     const { rows } = await db.query(`SELECT status FROM "${SCHEMA}".installed_extension WHERE package_name = $1`, [agent.packageName]);
     expect(rows).toEqual([{ status: "archived" }]);
+  });
+
+  // red-first-pin: a force delete hands over the ids of the deleted runs
+  it("a force delete hands over the ids of the deleted runs, also when attached context cannot be deleted", async () => {
+    const agent = await agentWith(["attached context", "run"]);
+    const { extensionRegistry, setExtensionDataTeardownHook } = await import("@cinatra-ai/extensions");
+    const handedOver: unknown[] = [];
+    setExtensionDataTeardownHook((_name, context) => void handedOver.push(context?.runIds));
+    try {
+      await whileContextStays(() =>
+        extensionRegistry.forceDelete("agent", { registryUrl: "", packageName: agent.packageName, version: "1.0.0" }, admin),
+      );
+    } finally {
+      setExtensionDataTeardownHook(null);
+    }
+    expect(handedOver).toEqual([[`run-${agent.token}`]]);
+    expect(await rowsOf(agent)).toEqual({ agent_assigned_context: 1 });
   });
 });
