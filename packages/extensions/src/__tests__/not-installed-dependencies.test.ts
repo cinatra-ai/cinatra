@@ -15,6 +15,9 @@ import { readInstalledExtensionsByPackageName } from "../canonical-store";
 import { readNotInstalledDependencies } from "../not-installed-dependencies";
 
 const ROOT = "@acme/root-agent";
+const ORG_A = { ownerLevel: "organization", ownerId: "org-a", organizationId: "org-a" } as const;
+const PLATFORM = { ownerLevel: "platform", ownerId: null, organizationId: null } as const;
+const WORKSPACE = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
 const edge = (packageName: string, edgeType: string, requirement: string, versionConstraint: object = { kind: "semver-range", range: "^1.0.0" }) => ({
   packageName,
   kind: "connector",
@@ -23,7 +26,7 @@ const edge = (packageName: string, edgeType: string, requirement: string, versio
   versionConstraint,
 });
 const install = (packageName: string, more: Record<string, unknown> = {}) =>
-  rows.push({ id: `${packageName}-${rows.length}`, packageName, status: "active", organizationId: "org-a", dependencies: [], ...more });
+  rows.push({ id: `${packageName}-${rows.length}`, packageName, status: "active", isDefault: true, ownerLevel: "organization", organizationId: "org-a", dependencies: [], ...more });
 
 beforeEach(() => {
   rows.length = 0;
@@ -40,7 +43,7 @@ describe("readNotInstalledDependencies", () => {
         edge("@acme/must-connector", "runtime", "required"),
       ],
     });
-    expect(await readNotInstalledDependencies(ROOT, "org-a")).toEqual({
+    expect(await readNotInstalledDependencies(ROOT, ORG_A)).toEqual({
       notInstalledDependencies: [
         { packageName: "@acme/wish-connector", kind: "connector", edgeType: "runtime", requirement: "optional", version: "^1.0.0" },
         { packageName: "@acme/setup-connector", kind: "connector", edgeType: "install-time", requirement: "optional", version: "2.0.0" },
@@ -54,11 +57,11 @@ describe("readNotInstalledDependencies", () => {
     const names = ["own", "platform", "locked", "other", "archived"].map((name) => `@acme/${name}-connector`);
     install(ROOT, { dependencies: names.map((name) => edge(name, "peer", "required")) });
     install("@acme/own-connector");
-    install("@acme/platform-connector", { organizationId: null });
+    install("@acme/platform-connector", { ownerLevel: "platform", organizationId: null });
     install("@acme/locked-connector", { status: "locked" });
     install("@acme/other-connector", { organizationId: "org-b" });
     install("@acme/archived-connector", { status: "archived" });
-    const answer = await readNotInstalledDependencies(ROOT, "org-a");
+    const answer = await readNotInstalledDependencies(ROOT, ORG_A);
     expect(answer.notInstalledDependencies?.map((dependency) => dependency.packageName)).toEqual([
       "@acme/other-connector",
       "@acme/archived-connector",
@@ -66,21 +69,45 @@ describe("readNotInstalledDependencies", () => {
   });
 
   it("looks from the place of the install: one for the platform cannot use what an organization has", async () => {
-    install(ROOT, { organizationId: null, dependencies: [edge("@acme/own-connector", "peer", "required")] });
+    install(ROOT, { ...PLATFORM, dependencies: [edge("@acme/own-connector", "peer", "required")] });
     install("@acme/own-connector");
-    expect((await readNotInstalledDependencies(ROOT, "org-a")).notInstalledDependencies).toHaveLength(1);
+    expect((await readNotInstalledDependencies(ROOT, PLATFORM)).notInstalledDependencies).toHaveLength(1);
+  });
+
+  it("reads the installation that was made, whatever other one of the package stands beside it", async () => {
+    // Each has one peer named after it; the rows come in both orders.
+    const made = { platform: PLATFORM, workspace: WORKSPACE, organization: ORG_A };
+    const all = [
+      ...Object.entries(made).map(([name, anchor]) => ({ name, more: { ...anchor } as Record<string, unknown> })),
+      { name: "foreign", more: { organizationId: "org-b" } },
+      { name: "second-version", more: { ...WORKSPACE, isDefault: false } },
+      { name: "archived", more: { ...WORKSPACE, status: "archived" } },
+    ];
+    for (const order of [all, [...all].reverse()]) {
+      rows.length = 0;
+      for (const { name, more } of order) install(ROOT, { ...more, dependencies: [edge(`@acme/${name}-connector`, "peer", "required")] });
+      for (const [name, anchor] of Object.entries(made)) {
+        const answer = await readNotInstalledDependencies(ROOT, anchor);
+        expect(answer.notInstalledDependencies?.map((dependency) => dependency.packageName)).toEqual([`@acme/${name}-connector`]);
+      }
+    }
+  });
+
+  it("does not answer with another installation when the one that was made is not there", async () => {
+    install(ROOT, PLATFORM);
+    expect(await readNotInstalledDependencies(ROOT, WORKSPACE)).toEqual({ dependenciesNotRead: expect.stringContaining(ROOT) });
   });
 
   it("answers an empty list when nothing is missing", async () => {
     install(ROOT);
-    expect(await readNotInstalledDependencies(ROOT, "org-a")).toEqual({ notInstalledDependencies: [] });
+    expect(await readNotInstalledDependencies(ROOT, ORG_A)).toEqual({ notInstalledDependencies: [] });
   });
 
   it("says that nobody looked when the records cannot be read or hold no such package", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    expect(await readNotInstalledDependencies(ROOT, "org-a")).toEqual({ dependenciesNotRead: expect.stringContaining(ROOT) });
+    expect(await readNotInstalledDependencies(ROOT, ORG_A)).toEqual({ dependenciesNotRead: expect.stringContaining(ROOT) });
     vi.mocked(readInstalledExtensionsByPackageName).mockRejectedValueOnce(new Error("connection refused at db.internal"));
-    const answer = await readNotInstalledDependencies(ROOT, "org-a");
+    const answer = await readNotInstalledDependencies(ROOT, ORG_A);
     expect(answer).toEqual({ dependenciesNotRead: "The installed extensions could not be read." });
   });
 });

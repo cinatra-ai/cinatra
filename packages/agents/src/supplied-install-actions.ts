@@ -974,7 +974,7 @@ async function installAtScope(
       ...(replacedVersion ? { replacedVersion } : {}),
       ...(uploadConsent ? { uploadConsent } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
-      ...(await readNotInstalledDependencies(candidate.packageName, scope.rowOwnership.organizationId)),
+      ...(await readNotInstalledDependencies(candidate.packageName, scope.rowOwnership)),
     };
   };
 

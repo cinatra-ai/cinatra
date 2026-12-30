@@ -109,7 +109,9 @@ describe("cinatra#7014: the answer of extensions_install names what was not inst
       packageVersion: "1.0.0",
       notInstalledDependencies,
     });
-    expect(notInstalledMock.mock.calls).toEqual([["@example-org/root", "org-1"]]);
+    expect(notInstalledMock.mock.calls).toEqual([
+      ["@example-org/root", { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" }],
+    ]);
     expect(installBatchMock.mock.calls).toEqual([[{ packageName: "@example-org/root", version: "1.0.0", actor: caller }]]);
     expect(installBatchMock.mock.invocationCallOrder[0]!).toBeLessThan(notInstalledMock.mock.invocationCallOrder[0]!);
   });

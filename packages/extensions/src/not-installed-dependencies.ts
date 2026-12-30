@@ -9,7 +9,7 @@
 import "server-only";
 
 import { readInstalledExtensionsByPackageName, readInstalledExtensionsByPackageNames } from "./canonical-store";
-import type { DependencyEdgeType, DependencyRequirement } from "./canonical-types";
+import type { DependencyEdgeType, DependencyRequirement, InstallRowOwnership } from "./canonical-types";
 import { isInstallBlockingEdge, makeScopedManifestLookup } from "./dependency-closure";
 import { versionConstraintToRange } from "./manifest-dependencies";
 
@@ -25,13 +25,23 @@ export type NotInstalledDependencies = {
   dependenciesNotRead?: string;
 };
 
+/**
+ * `anchor` is the one the install wrote its record at (`resolveInstallRowAnchor`).
+ * Several installations of a package can stand side by side, also with no
+ * organization (workspace and platform); one anchor has one default version.
+ */
 export async function readNotInstalledDependencies(
   packageName: string,
-  organizationId: string | null,
+  anchor: InstallRowOwnership,
 ): Promise<NotInstalledDependencies> {
   try {
-    const own = await readInstalledExtensionsByPackageName(packageName);
-    const installed = makeScopedManifestLookup(own, organizationId)(packageName);
+    const installed = (await readInstalledExtensionsByPackageName(packageName)).find(
+      (row) =>
+        (row.status === "active" || row.status === "locked") &&
+        row.isDefault !== false &&
+        row.organizationId === anchor.organizationId &&
+        row.ownerLevel === anchor.ownerLevel,
+    );
     if (!installed) return { dependenciesNotRead: `There is no install record of ${packageName}.` };
     const edges = installed.dependencies.filter((edge) => !isInstallBlockingEdge(edge));
     const rows = await readInstalledExtensionsByPackageNames(edges.map((edge) => edge.packageName));

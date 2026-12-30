@@ -344,8 +344,14 @@ describe("the dependencies an upload did not install (cinatra#7014)", () => {
       packageName, kind: "connector", edgeType, requirement, versionConstraint: { kind: "semver-range", range: "^1.0.0" },
     });
     store.rows.push(
+      // The copy in the application image, beside the one that was uploaded.
       {
-        id: "iext-1", packageName: "@acme/thing-artifact", status: "active", organizationId: null,
+        id: "iext-0", packageName: "@acme/thing-artifact", kind: "artifact", status: "active", version: "1.0.0", source: { type: "bundled" },
+        ownerLevel: "platform", organizationId: null, dependencies: [edge("@acme/image-connector", "peer", "required")],
+      },
+      {
+        id: "iext-1", packageName: "@acme/thing-artifact", kind: "artifact", status: "active", version: "1.0.0", source: { type: "verdaccio" },
+        ownerLevel: "workspace", organizationId: null,
         dependencies: [edge("@acme/wish-connector", "runtime", "optional"), edge("@acme/peer-connector", "peer", "required"), edge("@acme/here-connector", "peer", "required")],
       },
       { id: "iext-2", packageName: "@acme/here-connector", status: "active", organizationId: null, dependencies: [] },

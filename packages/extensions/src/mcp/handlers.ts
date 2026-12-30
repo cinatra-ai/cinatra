@@ -5,6 +5,7 @@ import {
   resolveExtensionPackageForLifecycle,
 } from "../utils";
 import { assertPackageVisible } from "../package-visibility";
+import { resolveInstallRowAnchor } from "../canonical-types";
 import { readNotInstalledDependencies, type NotInstalledDependencies } from "../not-installed-dependencies";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
@@ -202,7 +203,7 @@ async function extensionsInstallBody(
     success: true,
     packageName: input.packageName,
     packageVersion: dispatchVersion,
-    ...(await readNotInstalledDependencies(input.packageName, actor.orgId ?? null)),
+    ...(await readNotInstalledDependencies(input.packageName, resolveInstallRowAnchor(actor.orgId ?? null))),
   };
 }
 

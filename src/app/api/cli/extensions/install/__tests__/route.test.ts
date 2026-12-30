@@ -247,11 +247,14 @@ describe("the install", () => {
   it("names the optional and peer dependencies that were not installed", async () => {
     const notInstalledDependencies = [
       { packageName: "@example-org/wish", kind: "skill", edgeType: "runtime", requirement: "optional", version: "^1.0.0" },
+      { packageName: "@example-org/peer", kind: "connector", edgeType: "peer", requirement: "required", version: "^2.0.0" },
     ];
     seams.notInstalled.mockResolvedValue({ notInstalledDependencies });
     const res = await POST(post(INPUT));
     expect((await res.json()).notInstalledDependencies).toEqual(notInstalledDependencies);
-    expect(seams.notInstalled.mock.calls).toEqual([[PACKAGE, "org-1"]]);
+    expect(seams.notInstalled.mock.calls).toEqual([
+      [PACKAGE, { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" }],
+    ]);
   });
 
   it("names no user and no organization for the local operator, who has none", async () => {

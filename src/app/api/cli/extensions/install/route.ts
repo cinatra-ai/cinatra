@@ -150,6 +150,7 @@ export async function POST(request: Request): Promise<Response> {
       allowedRootKinds: ["agent"],
       accessTargets: "require",
     });
+    const { resolveInstallRowAnchor } = await import("@cinatra-ai/extensions/canonical-types");
     const { readNotInstalledDependencies } = await import("@cinatra-ai/extensions/not-installed-dependencies");
     return answer(200, {
       packageName: result.rootPackage,
@@ -159,7 +160,11 @@ export async function POST(request: Request): Promise<Response> {
       installedSideBySide: result.installedSideBySide,
       alreadyInstalled: result.alreadyInstalled,
       ...(result.warnings ? { warnings: result.warnings } : {}),
-      ...(await readNotInstalledDependencies(result.rootPackage, guard.actor.organizationId ?? null)),
+      ...(await readNotInstalledDependencies(
+        result.rootPackage,
+        // As the batch anchors an install that names no other place.
+        resolveInstallRowAnchor(guard.actor.organizationId || null),
+      )),
     });
   } catch (error) {
     console.error("[cli-api/extensions/install] failed", error);
