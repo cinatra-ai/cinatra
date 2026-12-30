@@ -3153,22 +3153,12 @@
     [
       "exports",
       "src/lib/static-bundle-lifecycle.ts",
-      "declaredConnectionKeys"
-    ],
-    [
-      "exports",
-      "src/lib/static-bundle-lifecycle.ts",
       "isInstalledConnectorViewLoaded"
     ],
     [
       "exports",
       "src/lib/static-bundle-lifecycle.ts",
       "listInstalledConnectors"
-    ],
-    [
-      "exports",
-      "src/lib/static-bundle-lifecycle.ts",
-      "readInstalledConnector"
     ],
     [
       "exports",
@@ -3619,6 +3609,11 @@
       "types",
       "packages/agents/src/artifact-binding.ts",
       "ArtifactOutputFanOut"
+    ],
+    [
+      "types",
+      "packages/agents/src/regenerate-segment.ts",
+      "RegenerateEntry"
     ],
     [
       "types",

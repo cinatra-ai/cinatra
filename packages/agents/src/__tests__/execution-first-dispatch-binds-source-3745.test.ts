@@ -764,6 +764,38 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
+  // red-first-expect: Cannot find module '/src/run-held-calls'
+  it("a stop for held calls that could be neither recorded nor ended leaves the run as it is, and the job fails", async () => {
+    // cinatra#6469. The worker's own catch would end the run without a look at the stop.
+    const heldCalls = await import("../run-held-calls");
+    const told = vi.spyOn(heldCalls, "tellStopForHeldCalls").mockRejectedValueOnce(new heldCalls.StopReportNotEndedError(new Error("connection lost")));
+    sendTask.mockResolvedValueOnce({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "input-required" },
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: `${heldCalls.HELD_CALLS_GATE_NODE_PREFIX}write` } } }] } as never);
+    await expect(runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469")).rejects.toBeInstanceOf(heldCalls.StopReportNotEndedError);
+    expect(told).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ claim: { node: "cinatra_held_calls_gate__write", attestation: "" } }));
+    const moves = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown).mock.calls;
+    expect(moves.filter((c) => c[2] === "failed")).toEqual([]);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+    told.mockRestore();
+  });
+
+  // red-first-expect: Cannot find module '/src/run-held-calls'
+  it("a stop for held calls of a run without a conversation is told with the one that was sent, when the answer names none", async () => {
+    // cinatra#6469. The signature of the stop is checked against it, and the decision keeps it.
+    const heldCalls = await import("../run-held-calls");
+    const told = vi.spyOn(heldCalls, "tellStopForHeldCalls").mockResolvedValueOnce("handled");
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    sendTask.mockResolvedValueOnce({ id: "task-1", kind: "task", status: { state: "input-required" },
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: `${heldCalls.HELD_CALLS_GATE_NODE_PREFIX}write`, attestation: "g1:made-up" } } }] } as never);
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-context");
+    const sent = (sendTask.mock.calls.at(-1)![0] as { message: { contextId: string } }).message.contextId;
+    expect(sent).toMatch(/./);
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(told.mock.calls[0]![0]).toMatchObject({ run: { a2aContextId: sent }, task: { id: "task-1" } });
+    expect(told.mock.calls[0]![0].task.contextId).toBeUndefined();
+    told.mockRestore();
+  });
+
   // red-first-pin: a second delivery of the dispatch job finds the run running and starts no second handler
   it("a second delivery of the dispatch job finds the run running and starts no second handler", async () => {
     // A stalled job taken by another worker, or a retry: the run already left `queued` under the first delivery.

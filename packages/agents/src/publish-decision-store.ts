@@ -11,6 +11,7 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 import { types } from "node:util";
+import { rowsOf } from "@cinatra-ai/org-write-kernel";
 import { and, asc, desc, eq, getTableColumns, gt, inArray, sql } from "drizzle-orm";
 
 import { pgSchema, text } from "drizzle-orm/pg-core";
@@ -239,7 +240,11 @@ export interface InsertParkedDecisionResult {
   decision: PublishDecisionRow;
 }
 
-export async function insertParkedDecision(input: InsertParkedDecisionInput): Promise<InsertParkedDecisionResult> {
+/** `executor`: a transaction to write in (the move of the run, cinatra#6469); the write then runs in a savepoint of it. */
+export async function insertParkedDecision(
+  input: InsertParkedDecisionInput,
+  executor: Pick<typeof db, "insert" | "select" | "transaction"> = db,
+): Promise<InsertParkedDecisionResult> {
   const runId = requireText(input.runId, "runId");
   const nodeId = requireText(input.nodeId, "nodeId");
   const gateTaskId = requireText(input.gateTaskId, "gateTaskId");
@@ -267,11 +272,14 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
   if (attempt !== undefined && !(Number.isSafeInteger(attempt) && attempt >= 0)) {
     throw new PublishDecisionError("invalid-input", "attemptGeneration must be a safe integer >= 0");
   }
-  const insertVia = (executor: Pick<typeof db, "insert">) => executor
+  const insertVia = (via: Pick<typeof db, "insert">) => via
     .insert(agentRunPublishDecisions)
     .values({
       id: randomUUID(), orgId, runId, nodeId, gateTaskId, a2aContextId, status: "parked", surfacedValues: surfaced,
       declaredRows: declared,
+      // cinatra#6469: in a transaction of the caller the time of this statement. That transaction can have begun before the
+      // wait for the run's lock, and the newest decision of the run is the one that was written last.
+      ...(executor === db ? {} : { createdAt: sql`clock_timestamp()` }),
       // The attempt's generation, checked under the run row's SHARE lock in this transaction; or, with no attempt named,
       // the run's generation read in this statement, only while the run is held at a gate; else -1 (an ended attempt).
       // The read takes a KEY SHARE lock on the run row, held until this statement commits. It conflicts with the FOR
@@ -290,7 +298,7 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
     })
     .returning();
   const fence = input.sendFence;
-  const [row] = attempt === undefined && fence === undefined ? await insertVia(db) : await db.transaction(async (tx) => {
+  const [row] = attempt === undefined && fence === undefined ? await insertVia(executor) : await executor.transaction(async (tx) => {
     // cinatra#4762: the generation check and the insert share this transaction; the share lock holds off the reset's
     // compare-and-set (an UPDATE of this row) until the insert commits, so a callback of an ended attempt writes no row.
     // cinatra#5983: the same lock holds off a stop or a sweep while the run still holds the sender's token.
@@ -318,7 +326,7 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
   });
   if (row) return { inserted: true, current: row.runGeneration !== null && row.runGeneration >= 0, decision: deserialize(row) };
 
-  const [existing] = await db
+  const [existing] = await executor
     .select({ ...getTableColumns(agentRunPublishDecisions), current: CURRENT_ATTEMPT })
     .from(agentRunPublishDecisions)
     .where(and(eq(agentRunPublishDecisions.runId, runId), eq(agentRunPublishDecisions.nodeId, nodeId),
@@ -564,6 +572,18 @@ export async function readDecisionOfRun(runId: string, decisionId: string): Prom
     )
     .limit(1);
   return row ? deserialize(row) : null;
+}
+
+/** Whether a report of the run's leg `leg` comes after a stop at a step whose name begins with `prefix`: the decision of a
+ *  stop of that leg or of a later one is recorded, whatever its status (such a decision keeps its leg among its values), or
+ *  the run is in another leg by now. `executor`: a transaction to read in. */
+export async function reportComesAfterStop(runId: string, prefix: string, leg: number, executor: Pick<typeof db, "execute"> = db): Promise<boolean> {
+  const d = agentRunPublishDecisions;
+  const found = await executor.execute(sql`
+    SELECT 1 WHERE EXISTS (SELECT 1 FROM ${d} WHERE ${d.runId} = ${runId} AND starts_with(${d.nodeId}, ${prefix})
+        AND (${d.surfacedValues}::jsonb->>'leg')::integer >= ${leg})
+      OR EXISTS (SELECT 1 FROM ${agentRuns} WHERE ${agentRuns.id} = ${runId} AND ${agentRuns.executionLeg} IS DISTINCT FROM ${leg})`);
+  return rowsOf(found).length > 0;
 }
 
 /** The newest decision of the run's current attempt still waiting for an answer. */
