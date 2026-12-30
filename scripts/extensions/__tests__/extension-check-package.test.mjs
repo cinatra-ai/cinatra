@@ -121,19 +121,26 @@ function forbiddenLoads(rel, code) {
   return found;
 }
 
+/** The code without the lines that only give a finding its text: such a text can mention what the package may not use. */
+const withoutFindingTexts = (code) => code.replace(/^[ \t]*detail: "(?:[^"\\\n]|\\.)*",$/gm, "");
+
 describe("the extension check package stands alone", () => {
-  // red-first-pin: imports no Node module for files, processes or network and keeps the tarball reader separate
+  it("only the text of a finding mentions process.env in the rules over the source files", () => {
+    const code = readFileSync(join(PACKAGE_DIR, "src", "source-rules.mjs"), "utf8");
+    expect(code).toContain('detail: "reads process.env directly');
+    expect(withoutFindingTexts(code)).not.toMatch(/^[^/*]*\bprocess\./m);
+    expect(withoutFindingTexts('  detail: "a",\n  detail: process.env.A,\n')).toContain("process.env.A");
+  });
+
   it("imports no Node module for files, processes or network and keeps the tarball reader separate", () => {
     const modules = readdirSync(PACKAGE_DIR, { recursive: true })
       .map(String)
       .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
     expect(modules.length).toBeGreaterThanOrEqual(5);
     for (const rel of modules) {
-      const code = readFileSync(join(PACKAGE_DIR, rel), "utf8");
+      const code = withoutFindingTexts(readFileSync(join(PACKAGE_DIR, rel), "utf8"));
       expect(forbiddenLoads(rel, code), rel).toEqual([]);
-      // A comment is no use, and neither is a line that only gives a finding its text.
-      const used = code.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "").replace(/^[ \t]*detail: "(?:[^"\\\n]|\\.)*",$/gm, "");
-      expect(used.match(/\bprocess\.|\bfetch\(/g), rel).toBeNull();
+      expect(code.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "").match(/\bprocess\.|\bfetch\(/g), rel).toBeNull();
     }
   });
 
