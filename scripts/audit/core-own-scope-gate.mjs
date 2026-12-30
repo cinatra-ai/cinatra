@@ -186,14 +186,6 @@ function isRead(name) {
 
 const isConst = (node) => ts.isVariableDeclaration(node) && node.initializer !== undefined && (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const) !== 0;
 
-/** The path of the module that a name is taken from: `import { X } from "..."` or `const { X } = await import("...")`. */
-function moduleOf(declared) {
-  if (ts.isImportSpecifier(declared)) return ts.isTypeOnlyImportOrExportDeclaration(declared) ? undefined : declared.parent.parent.parent.moduleSpecifier.text;
-  if (!ts.isBindingElement(declared) || !isConst(declared.parent.parent)) return undefined;
-  const call = bare(declared.parent.parent.initializer);
-  return ts.isCallExpression(call) && call.expression.kind === ts.SyntaxKind.ImportKeyword ? call.arguments[0]?.text : undefined;
-}
-
 /** The reader of the constants of one file. `imported`: the constants that other files of core export, name -> text. */
 function constantsOf(rel, text, imported) {
   const source = sourceOf(rel, text);
@@ -211,14 +203,36 @@ function constantsOf(rel, text, imported) {
     readFile: () => undefined,
   }).getTypeChecker();
 
-  /** The fixed text that a name holds: by its constant in this file, or by the name under which core exports it. */
-  const textOf = (name, seen) => {
-    const symbol = ts.isShorthandPropertyAssignment(name.parent) ? checker.getShorthandAssignmentValueSymbol(name.parent) : checker.getSymbolAtLocation(name);
+  /** The path of the module that an expression is: `await import("...")`, or a name that holds one (`import * as m`, `const m = await import("...")`). */
+  const moduleOf = (expression) => {
+    let node = bare(expression);
+    if (ts.isIdentifier(node)) {
+      const declared = checker.getSymbolAtLocation(node)?.declarations?.[0];
+      if (declared && ts.isNamespaceImport(declared)) return declared.parent.isTypeOnly ? undefined : declared.parent.parent.moduleSpecifier.text;
+      if (declared && isConst(declared) && ts.isIdentifier(declared.name)) node = bare(declared.initializer);
+    }
+    return ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0]?.text : undefined;
+  };
+
+  /** The fixed text that a name of a module holds: by the name under which core exports it. */
+  const textFrom = (path, name) => (CORE_MODULE.test(path ?? "") ? imported.get(name.text) : undefined);
+
+  /** The fixed text that a declared name holds: by its constant in this file, or by the module it is taken from. */
+  const textOf = (symbol, seen = new Set()) => {
     // The value, where a type is spelled alike.
     const declared = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
     if (!declared || seen.has(declared)) return undefined;
     if (isConst(declared)) return fixedText(declared, seen);
-    return CORE_MODULE.test(moduleOf(declared) ?? "") ? imported.get((declared.propertyName ?? declared.name).text) : undefined;
+    const taken = declared.propertyName ?? declared.name;
+    if (ts.isImportSpecifier(declared)) return ts.isTypeOnlyImportOrExportDeclaration(declared) ? undefined : textFrom(declared.parent.parent.parent.moduleSpecifier.text, taken);
+    return ts.isBindingElement(declared) && isConst(declared.parent.parent) ? textFrom(moduleOf(declared.parent.parent.initializer), taken) : undefined;
+  };
+
+  /** The fixed text of an expression that is a constant: its name, or `m.X` with a module `m`. */
+  const heldBy = (node, seen) => {
+    if (ts.isPropertyAccessExpression(node)) return textFrom(moduleOf(node.expression), node.name);
+    if (!ts.isIdentifier(node) || !isRead(node)) return undefined;
+    return textOf(ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node), seen);
   };
 
   /** The value of a constant, when all of it is fixed. */
@@ -249,7 +263,7 @@ function constantsOf(rel, text, imported) {
         read(node.left);
         read(node.right);
       } else {
-        const held = ts.isIdentifier(node) && isRead(node) ? textOf(node, seen) : undefined;
+        const held = heldBy(node, seen);
         parts.push(held === undefined ? null : { text: held, constant: ENDS_IN_SCOPE.test(held) });
       }
     };
@@ -268,11 +282,17 @@ function constantsOf(rel, text, imported) {
   };
 
   return {
-    /** The constants that the file exports where it declares them and whose text ends in the scope: name -> text. */
+    /** The constants that the file exports, its own ones and those it passes on, and whose text ends in the scope: name -> text. */
     exported() {
       const statements = source.statements.filter((one) => ts.isVariableStatement(one) && one.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword));
       const constants = statements.flatMap((one) => [...one.declarationList.declarations]).filter((one) => isConst(one) && ts.isIdentifier(one.name));
-      return constants.map((one) => [one.name.text, fixedText(one)]).filter(([, held]) => ENDS_IN_SCOPE.test(held ?? ""));
+      const listed = source.statements.flatMap((one) => (ts.isExportDeclaration(one) && one.exportClause && ts.isNamedExports(one.exportClause) ? [...one.exportClause.elements] : []))
+        .filter((one) => !ts.isTypeOnlyImportOrExportDeclaration(one) && one.name.text !== "default");
+      const passedOn = (one) => {
+        const from = one.parent.parent.moduleSpecifier;
+        return from ? textFrom(from.text, one.propertyName ?? one.name) : textOf(checker.getExportSpecifierLocalTargetSymbol(one));
+      };
+      return [...constants.map((one) => [one.name.text, fixedText(one)]), ...listed.map((one) => [one.name.text, passedOn(one)])].filter(([, held]) => ENDS_IN_SCOPE.test(held ?? ""));
     },
     /** The code of each expression that is the own scope, or an open name in it, through a constant. */
     uses() {
@@ -284,7 +304,7 @@ function constantsOf(rel, text, imported) {
         if (ts.isExpressionWithTypeArguments(node) ? node.parent.token === ts.SyntaxKind.ImplementsKeyword : ts.isTypeNode(node)) return;
         // A tag gets each value of its template on its own: nothing is joined, the values are visited one by one.
         const joins = (ts.isTemplateExpression(node) && !ts.isTaggedTemplateExpression(node.parent)) || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
-        if (!done.has(node) && (joins || ts.isIdentifier(node))) {
+        if (!done.has(node) && (joins || ts.isIdentifier(node) || ts.isPropertyAccessExpression(node))) {
           if (runs(node, new Set(), done).some((one) => one.constant && OWN_SCOPE.test(one.text))) uses.push(node.getText(source));
         }
         ts.forEachChild(node, visit);
@@ -300,8 +320,15 @@ export function scanTree(repoRoot = REPO_ROOT) {
   const files = coreFiles(repoRoot).map((rel) => [rel, readFileSync(join(repoRoot, rel), "utf8")]);
   const writers = files.filter(([, text]) => text.includes("cinatra-ai"));
   const declarers = writers.filter(([, text]) => WRITES_SCOPE.test(text));
-  const imported = new Map(declarers.flatMap(([rel, text]) => constantsOf(rel, text, new Map()).exported()));
-  const readers = files.filter(([, text]) => WRITES_SCOPE.test(text) || [...imported.keys()].some((name) => text.includes(name)));
+  const imported = new Map();
+  const names = (text, these) => these.some((name) => text.includes(name));
+  // A file can pass a constant on under another name, so the files that name a newly found one are read in turn.
+  for (let next = declarers; next.length > 0; ) {
+    const found = next.flatMap(([rel, text]) => constantsOf(rel, text, imported).exported()).filter(([name]) => !imported.has(name));
+    for (const [name, held] of found) imported.set(name, held);
+    next = found.length > 0 ? files.filter(([, text]) => text.includes("export") && names(text, found.map(([name]) => name))) : [];
+  }
+  const readers = files.filter(([, text]) => WRITES_SCOPE.test(text) || names(text, [...imported.keys()]));
   const counted = (these, codes) => {
     const found = {};
     for (const [rel, text] of these) for (const code of codes(rel, text)) found[`${rel}: ${code}`] = (found[`${rel}: ${code}`] ?? 0) + 1;

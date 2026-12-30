@@ -63,11 +63,17 @@ alone. Its uses are read in
 
 - the file that declares it, by the scoping of the language: a parameter or an
   inner name that is spelled alike is another name;
-- a file that imports it from core with `import { X }` or
-  `const { X } = await import("...")`, also under another name. Here the name
-  alone decides: `X` is a constant that a file of core declares with
-  `export const` and whose text ends in the scope. The module is not looked up.
-  It counts as core when its path begins with `.`, `@/` or `@cinatra-ai/`.
+- a file that takes it from a module of core: with `import { X }` or
+  `const { X } = await import("...")`, also under another name; or as `m.X`,
+  where `m` is `import * as m from "..."`, `const m = await import("...")` or
+  `(await import("..."))` itself. Here the name alone decides: `X` is a name
+  under which a file of core exports such a constant and whose text ends in the
+  scope. The module is not looked up. It counts as core when its path begins
+  with `.`, `@/` or `@cinatra-ai/`.
+
+A file exports such a constant with `export const X`, with `export { X }` or
+`export { X as Y }`, or passes it on from another file of core with
+`export { X as Y } from "..."`. Then `Y` counts like `X`.
 
 A template or a `+` is read as one text with the constants filled in. Each value
 of a tagged template is read on its own. With
@@ -115,10 +121,9 @@ The check reads core only, no extension.
 
 - An entry is a file and a written piece. A recorded place that moves to another
   file, or that is written another way, counts as new against the base.
-- Only the constants above are followed. The next stage is a constant of another
-  file that reaches its use in another way: passed on under another name, through
-  `import * as m` with `m.X`, through a module kept in a constant or loaded in a
-  `Promise.all`, or exported in a list (`export { X }`) in the file that declares it.
+- Only the constants above are followed. Not read yet is one that reaches its use
+  through a module loaded in a `Promise.all`, through `m["X"]`, or through a module
+  that is itself passed on (`export * as m from "..."`).
 - Not followed either: a `let`, a property of an object, an item of an array, a
   member of a class or an enum, a value chosen by a condition, a parameter's
   default, what a function returns, a constant that holds a regular expression, a
@@ -126,7 +131,8 @@ The check reads core only, no extension.
   check reads.
 - A constant of another file is known by its name, not by its value. If two files
   of core export a constant of one name and only one of them holds the scope, an
-  import of the other one is reported too.
+  import of the other one is reported too. The same holds for a name under which
+  the constant is passed on.
 - A piece that takes the place of an equal one in the same file keeps the count
   and is not seen.
 - A regular expression that is written as a string is read as a string.
