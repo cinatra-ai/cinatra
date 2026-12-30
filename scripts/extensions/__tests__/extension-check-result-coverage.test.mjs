@@ -190,6 +190,20 @@ function collectIds(program) {
     } else if (ts.isIdentifier(node)) {
       const decl = binding(node)?.valueDeclaration;
       check(decl, node);
+      // A map callback that returns its input rule unchanged creates no id.
+      if (ts.isBindingElement(decl)) {
+        const param = decl.parent.parent;
+        const fn = param.parent;
+        check(ts.isParameter(param) && ts.isArrowFunction(fn) && ts.isVariableDeclaration(fn.parent) &&
+          fn.parent.name.text === "answered" && decl.name.text === "rule" && !decl.propertyName &&
+          fn.parameters[0] === param && ts.isObjectBindingPattern(decl.parent) &&
+          !decl.initializer && !param.initializer && ts.isShorthandPropertyAssignment(node.parent), node);
+        const callbacks = uses(fn.parent.name);
+        check(callbacks.length && callbacks.every((ref) => ts.isCallExpression(ref.parent) &&
+          ["ran.own.map", "(await ran.also).findings.map"].includes(ref.parent.expression.getText()) &&
+          ref.parent.arguments[0] === ref), node);
+        return;
+      }
       if (ts.isParameter(decl)) return parameter(decl);
       check(ts.isVariableDeclaration(decl) && (decl.parent.flags & ts.NodeFlags.Const), node);
       if (ts.isForOfStatement(decl.parent.parent)) return connectorIds(decl.parent.parent);
@@ -300,4 +314,12 @@ it("requires a separate id for every tarball refusal and rejects unknown codes",
   });
   expect(collect('"second"')).toEqual(new Set(["archive.first", "archive.second", "check.failed"]));
   expect(() => collect("unknown")).toThrow("Cannot resolve finding");
+});
+
+it("recognizes unchanged rule ids forwarded by the runner", () => {
+  expect(collectExample({ "run-check.mjs": `
+    const answered = ({ rule, severity, detail }) => ({ rule, severity, message: detail });
+    ran.own.map(answered);
+    (await ran.also).findings.map(answered);
+  ` })).toEqual(new Set());
 });
