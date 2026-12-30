@@ -668,6 +668,26 @@ describe.skipIf(!HAS_DB)("cinatra#1927 — a write for live rows leaves an archi
     const id = await installAtAnchor(PLATFORM_ANCHOR, { packageName: samplePackage, kind: "agent" });
     await lifecycle.recordExtensionAssistantDeclaration(id, sampleDeclaration, opts);
     expect((await rawRowById(id))?.assistant_declaration).toEqual(sampleDeclaration);
+    await lifecycle.recordExtensionDependencies(
+      id,
+      [{
+        packageName: "@cinatra-ai/dep-2698",
+        edgeType: "runtime",
+        requirement: "required",
+        versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+      }],
+      opts,
+    );
+    // The dependencies stand in rows of their own.
+    const dependencyRows = async () =>
+      (
+        await client.query(
+          `SELECT * FROM "${q(TEST_SCHEMA)}"."extension_dependency_edge" WHERE dependent_install_id = $1`,
+          [id],
+        )
+      ).rows as RawRow[];
+    const dependencies = await dependencyRows();
+    expect(dependencies.map((row) => row.declared_package_name)).toEqual(["@cinatra-ai/dep-2698"]);
 
     const before = await rawRowById(id);
 
@@ -695,6 +715,7 @@ describe.skipIf(!HAS_DB)("cinatra#1927 — a write for live rows leaves an archi
 
     const after = await rawRowById(id);
     expect(after).toEqual({ ...before, status: "archived", updated_at: after?.updated_at });
+    expect(await dependencyRows()).toEqual(dependencies);
     expect(outcome).toMatch(/not live/);
   });
 });

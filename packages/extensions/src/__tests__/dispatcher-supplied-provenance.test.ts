@@ -100,6 +100,7 @@ vi.mock("../activate-hook", () => ({
 
 import { extensionRegistry } from "../index";
 import { resolveInstallAccessTargetContract } from "../install-access-target";
+import { recordExtensionAssistantDeclaration } from "../lifecycle-primitive";
 import { makeHandler } from "./__mocks__/extension-handler";
 import type { Actor, PackageRef } from "../index";
 
@@ -406,6 +407,92 @@ describe("an upload over an archived row of the same package", () => {
       expect(rows).toEqual([{ ...archived(), assistantDeclaration }]);
     },
   );
+});
+
+// The pipeline stores what the package declares before the kind's own handler runs. An
+// archived row's declaration still marks the package as an assistant, so an install whose
+// handler fails must leave the declaration the row held before, or none.
+describe("the assistant declaration after an agent's own handler failed", () => {
+  const PACKAGE = "@acme/thing-agent";
+  const declared = (version: string) => ({ formatVersion: 1, block: version });
+  const registryRow = (over: Partial<Row>): Row & { kind: string } => ({
+    id: "iext_row", packageName: PACKAGE, kind: "agent", status: "active",
+    ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1", version: "1.0.0",
+    source: { type: "verdaccio", packageName: PACKAGE, version: "1.0.0", integrity: "sha512-old" },
+    dependencies: [], ...over,
+  });
+  const uploadedRow = (over: Partial<Row>) =>
+    registryRow({
+      source: { type: "local", path: "snapshots/old.tgz", contentDigest: DIGEST, activeDigest: "old" }, ...over,
+    });
+  const unfinished = { type: "verdaccio", packageName: PACKAGE, version: "1.0.0", integrity: "dispatcher-install" };
+  const fromRegistry = ref({ packageName: PACKAGE, version: "2.0.0" });
+  const fromUpload = ref({
+    packageName: PACKAGE, version: "2.0.0",
+    provenance: { type: "local", path: "snapshots/new.tgz", contentDigest: "c".repeat(64) },
+  });
+  const replacing = {
+    rowOwnership: { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" },
+    replaceInstalledRowId: "iext_row",
+  } as never;
+
+  beforeEach(() => {
+    // The host's pipeline records the source and the declaration of the version it installs.
+    fireExtensionActivate.mockImplementation(
+      async (_pkg: string, _org: string | null, version: string, anchor?: { suppliedSource?: Row["source"] }) => {
+        const { id, source } = rows[0]!;
+        replaceRow(id, null, {
+          version, assistantDeclaration: declared(version),
+          source: anchor?.suppliedSource ?? { ...source, version, integrity: "sha512-real" },
+        });
+        return { finalized: true, activated: false };
+      },
+    );
+  });
+
+  it.each([
+    ["a first install from the registry", "install", fromRegistry, [], undefined, "archived", null],
+    ["a first install of an upload", "install", fromUpload, [], undefined, "archived", null],
+    ["a retry of an install that never finished", "install", fromRegistry,
+      [registryRow({ source: unfinished, assistantDeclaration: declared("1.0.0") })], undefined, "archived", null],
+    ["a registry install over an archived row", "install", fromRegistry,
+      [registryRow({ status: "archived", assistantDeclaration: declared("1.0.0") })], undefined,
+      "archived", declared("1.0.0")],
+    ["a registry install over an archived row that held none", "install", fromRegistry,
+      [registryRow({ status: "archived", assistantDeclaration: null })], undefined, "archived", null],
+    ["an upload over an archived row", "install", fromUpload,
+      [uploadedRow({ status: "archived", assistantDeclaration: declared("1.0.0") })], undefined,
+      "archived", declared("1.0.0")],
+    ["an update from the registry", "update", fromRegistry,
+      [registryRow({ assistantDeclaration: declared("1.0.0") })], undefined, "active", declared("1.0.0")],
+    ["an upload that replaces the installed version", "install", fromUpload,
+      [uploadedRow({ assistantDeclaration: declared("1.0.0") })], replacing, "active", declared("1.0.0")],
+  ] as const)("%s", async (_name, op, installed, before, options, status, held) => {
+    rows = structuredClone(before) as unknown as Row[];
+    const handler = makeHandler("agent");
+    vi.mocked(handler[op]).mockRejectedValue(new Error("bad flow"));
+    extensionRegistry.register(handler);
+
+    const run = op === "install"
+      ? extensionRegistry.install("agent", installed, actor, options)
+      : extensionRegistry.update("agent", installed, actor);
+    await expect(run).rejects.toThrow("bad flow");
+
+    expect(fireExtensionActivate.mock.calls[0]?.[2]).toBe("2.0.0");
+    expect(rows.map((r) => [r.status, r.assistantDeclaration ?? null])).toEqual([[status, held]]);
+  });
+
+  it("says so when the declaration cannot be taken back", async () => {
+    vi.mocked(recordExtensionAssistantDeclaration).mockRejectedValueOnce(new Error("store down"));
+    const handler = makeHandler("agent");
+    vi.mocked(handler.install).mockRejectedValue(new Error("bad flow"));
+    extensionRegistry.register(handler);
+
+    await expect(extensionRegistry.install("agent", fromRegistry, actor)).rejects.toThrow(
+      /bad flow.*was archived, but putting its assistant declaration back failed \(store down\)/,
+    );
+    expect(rows.map((r) => r.status)).toEqual(["archived"]);
+  });
 });
 
 // cinatra#5567: the person confirmed that an uploaded package replaces the

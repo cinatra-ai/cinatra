@@ -741,6 +741,9 @@ type CanonicalInstallEnsure = {
   /** The live row, as it stood, whose version an uploaded package replaces
    *  (cinatra#5567): a failure puts this version back, never removes the row. */
   replaced?: InstalledExtension;
+  /** The assistant declaration an archived row held when a registry install took it
+   *  over. Unset for a row that never was a finished install: it held none. */
+  heldDeclaration?: InstalledExtension["assistantDeclaration"];
 };
 
 // ---------------------------------------------------------------------------
@@ -1018,7 +1021,7 @@ async function syncCanonicalManifestInstall(
       // status. The activate path is idempotent + does not re-record a new
       // version's provenance (it re-runs the SRI-checked materialize against the
       // already-finalized digest + hot-activates).
-      let reactivatedArchivedRow: { id: string; source: unknown } | null = null;
+      let reactivatedArchivedRow: Pick<InstalledExtension, "id" | "assistantDeclaration"> | null = null;
       // A supplied install carries its own bytes, so an archived row it takes over
       // names THEM from here on. With the old source left in place the pipeline
       // installed the old upload again, and a corrected package could never be
@@ -1041,7 +1044,7 @@ async function syncCanonicalManifestInstall(
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
               reason: "dispatcher re-install",
             });
-            reactivatedArchivedRow = { id: row.id, source: row.source };
+            reactivatedArchivedRow = { id: row.id, assistantDeclaration: row.assistantDeclaration };
           } catch {
             /* locked / race — ignore */
             await takeBack?.();
@@ -1074,7 +1077,12 @@ async function syncCanonicalManifestInstall(
         return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: true, takeBack };
       }
       if (reactivatedArchivedRow) {
-        return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: false };
+        return {
+          needsPipeline: true,
+          rowId: reactivatedArchivedRow.id,
+          ownsRollback: false,
+          heldDeclaration: reactivatedArchivedRow.assistantDeclaration,
+        };
       }
       // An UPDATE of a healthy (finalized, real-provenance) live row MUST re-run
       // the pipeline to materialize the NEW version (new digest), record its new
@@ -1244,12 +1252,8 @@ async function rollbackNonFinalizedCanonicalRow(
  *  the source, version, dependencies and assistant declaration it held. */
 async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
   const { readInstalledExtensionById } = await import("./canonical-store");
-  const {
-    recordExtensionAssistantDeclaration,
-    recordExtensionDependencies,
-    sourceSwitchExtension,
-    transitionExtensionLifecycle,
-  } = await import("./lifecycle-primitive");
+  const { recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
+    await import("./lifecycle-primitive");
   const opts = {
     actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
     reason: "undo of a supplied install over an archived row",
@@ -1258,9 +1262,22 @@ async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promis
   if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
   await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
   await recordExtensionDependencies(row.id, row.dependencies, opts);
-  if (now?.assistantDeclaration || row.assistantDeclaration) {
-    await recordExtensionAssistantDeclaration(row.id, row.assistantDeclaration ?? null, opts);
-  }
+  await putDeclarationBack(row.id, row.assistantDeclaration, opts);
+}
+
+/** Give a row the assistant declaration it held before a failed install, or none. An
+ *  archived row's declaration still marks its package as an assistant, so the one a
+ *  failed install wrote must not stay. */
+async function putDeclarationBack(
+  rowId: string,
+  held: InstalledExtension["assistantDeclaration"],
+  opts: { actor: { source: string; userId?: string }; reason: string },
+): Promise<void> {
+  const { readInstalledExtensionById } = await import("./canonical-store");
+  const now = await readInstalledExtensionById(rowId);
+  if (!now?.assistantDeclaration && !held) return;
+  const { recordExtensionAssistantDeclaration } = await import("./lifecycle-primitive");
+  await recordExtensionAssistantDeclaration(rowId, held ?? null, opts);
 }
 
 /** The stable code a failed canonical-row compensation carries. */
@@ -1317,6 +1334,7 @@ async function compensateHandlerFailureAfterFinalize(input: {
   ownsRollback: boolean;
   capturedPriorVersion: string | null;
   takeBack?: () => Promise<void>;
+  heldDeclaration?: InstalledExtension["assistantDeclaration"];
   replaced?: InstalledExtension;
   /** Registers the replaced version with its kind again, where the kind's handler
    *  does not put it back itself. */
@@ -1388,23 +1406,28 @@ async function compensateHandlerFailureAfterFinalize(input: {
     }
   }
   // FRESH install / retried broken row / re-activated archived row → archive
-  // the finalized row so nothing ACTIVE is left without a run surface.
+  // the finalized row so nothing ACTIVE is left without a run surface, and take
+  // back the assistant declaration this attempt wrote on it.
+  let archived = false;
   try {
     if (input.takeBack) {
       await input.takeBack();
       return { ok: true };
     }
     const { transitionExtensionLifecycle } = await import("./lifecycle-primitive");
-    await transitionExtensionLifecycle(input.rowId, "archive", {
+    const opts = {
       actor: { source: input.actor.source ?? "dispatcher", userId: input.actor.userId },
       reason: "native handler failed after store-pipeline finalize (cinatra#793 compensation)",
-    });
+    };
+    await transitionExtensionLifecycle(input.rowId, "archive", opts);
+    archived = true;
+    await putDeclarationBack(input.rowId, input.heldDeclaration, opts);
     return { ok: true };
   } catch (err) {
-    return {
-      ok: false,
-      detail: `archiving the finalized row failed (${err instanceof Error ? err.message : String(err)})`,
-    };
+    const failed = archived
+      ? "the finalized row was archived, but putting its assistant declaration back failed"
+      : "archiving the finalized row failed";
+    return { ok: false, detail: `${failed} (${err instanceof Error ? err.message : String(err)})` };
   }
 }
 
@@ -1987,6 +2010,7 @@ class ExtensionRegistryImpl {
           ownsRollback: ensure.ownsRollback,
           capturedPriorVersion,
           takeBack: ensure.takeBack,
+          heldDeclaration: ensure.heldDeclaration,
           replaced: ensure.replaced,
           // The agent handler put its own agent back before it threw; the skill
           // handler may have registered the new version's skills already.

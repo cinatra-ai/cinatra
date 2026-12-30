@@ -194,6 +194,15 @@ describe("an install reads, writes and rolls back on the one row it chose", () =
     assistantDeclaration: sampleDeclaration,
   });
 
+  /** The store's own condition: a write for live rows refuses an archived one. */
+  const storeWrite = (field: string, then?: () => void) => async (...args: unknown[]) => {
+    const [id, value, opts] = args as [string, unknown, { liveOnly?: boolean }];
+    const row = rows.find((r) => r.id === id)!;
+    if (opts.liveOnly && row.status === "archived") throw new Error("not live");
+    row[field] = value;
+    then?.();
+  };
+
   // The points at which the marketplace row is archived, in the order of the pipeline.
   const moments = [
     "while the package is fetched",
@@ -210,13 +219,7 @@ describe("an install reads, writes and rolls back on the one row it chose", () =
     const at = (now: (typeof moments)[number]) => {
       if (now === moment) rows = rows.map((row) => (row.id === MARKETPLACE_ROW_ID ? { ...row, status: "archived" } : row));
     };
-    const write = (field: string, next?: (typeof moments)[number]) => async (...args: unknown[]) => {
-      const [id, value, opts] = args as [string, unknown, { liveOnly?: boolean }];
-      const row = rows.find((r) => r.id === id)!;
-      if (opts.liveOnly && row.status === "archived") throw new Error("not live");
-      row[field] = value;
-      if (next) at(next);
-    };
+    const write = (field: string, next?: (typeof moments)[number]) => storeWrite(field, () => next && at(next));
     sourceSwitchExtension.mockImplementation(write("source", "before the dependencies write"));
     recordExtensionDependencies.mockImplementation(write("dependencies", "before the widget key write"));
     recordExtensionWidgetAuthTokenKeys.mockImplementation(write("widgetAuthTokenKeys", "before the declaration write"));
@@ -275,25 +278,35 @@ describe("an install reads, writes and rolls back on the one row it chose", () =
       ["source", sourceSwitchExtension, (d: ReturnType<typeof rowDeps>) => d.recordProvenance(provenanceInput)],
       ["dependencies", recordExtensionDependencies, (d: ReturnType<typeof rowDeps>) =>
         d.persistDependencyEdges!({ ...scope, dependencies: [] })],
-      ["access declaration", recordExtensionAccessDeclaration, (d: ReturnType<typeof rowDeps>) =>
+      ["accessDeclaration", recordExtensionAccessDeclaration, (d: ReturnType<typeof rowDeps>) =>
         d.persistAccessDeclaration!({ ...scope, declaration: null })],
-      ["widget keys", recordExtensionWidgetAuthTokenKeys, (d: ReturnType<typeof rowDeps>) =>
+      ["widgetAuthTokenKeys", recordExtensionWidgetAuthTokenKeys, (d: ReturnType<typeof rowDeps>) =>
         d.persistWidgetAuthTokenKeys!({ ...scope, tokenKeys: [] })],
-      ["assistant declaration", recordExtensionAssistantDeclaration, (d: ReturnType<typeof rowDeps>) =>
+      ["assistantDeclaration", recordExtensionAssistantDeclaration, (d: ReturnType<typeof rowDeps>) =>
         d.persistAssistantDeclaration?.({ ...scope, declaration: null })],
-      ["connection fields", recordExtensionConnectorConnectionDeclaration, (d: ReturnType<typeof rowDeps>) =>
+      ["connectorConnectionDeclaration", recordExtensionConnectorConnectionDeclaration, (d: ReturnType<typeof rowDeps>) =>
         d.persistConnectorConnectionDeclaration!({ ...scope, declaration: null })],
-    ])("%s: written only while live, put back also when archived", async (_field, writer, run) => {
-      rows = [bundledAnchor(), marketplaceOverride()];
+    ])("%s: refused on an archived row until the install is undone", async (field, writer, run) => {
+      writer.mockImplementation(storeWrite(field));
+      // The source itself decides which row wins, so it stays the real one.
+      const before = marketplaceOverride(field === "source" ? {} : { [field]: "as it was" });
+      rows = [bundledAnchor(), structuredClone(before)];
       const d = rowDeps();
       await d.chooseInstallRow?.(PKG, null);
       await run(d);
-      rows = [bundledAnchor(), marketplaceOverride({ status: "archived" })];
+      expect(rows[1]![field]).not.toEqual(before[field as keyof typeof before]);
+
+      const archived = [bundledAnchor(), { ...before, status: "archived" }];
+      rows = structuredClone(archived);
+      const refused = await Promise.resolve(run(d)).then(() => "written", (err: Error) => err.message);
+      expect(rows).toEqual(archived);
+      expect(refused).toBe("not live");
+
       d.undoInstallRow?.();
       await run(d);
-      expect(
-        writer.mock.calls.map(([id, , opts]) => [id, (opts as { liveOnly?: boolean }).liveOnly]),
-      ).toEqual([[MARKETPLACE_ROW_ID, true], [MARKETPLACE_ROW_ID, false]]);
+      expect(rows[1]).toMatchObject({ id: MARKETPLACE_ROW_ID, status: "archived" });
+      expect(rows[1]![field]).not.toEqual(before[field as keyof typeof before]);
+      expect(rows[0]).toEqual(archived[0]);
     });
 
     it("refuses an archived row before anything is written", async () => {
