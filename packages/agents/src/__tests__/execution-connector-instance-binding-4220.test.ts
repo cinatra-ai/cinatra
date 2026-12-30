@@ -263,6 +263,6 @@ describe("cinatra#4220 — dispatch derives the run's connector-instance binding
     const failed = failedCalls();
     expect(failed).toHaveLength(1);
     expect(failed[0][0]).toBe(RUN_ID);
-    expect(failed[0][3]).toEqual({ error: "connector instance write denied: instance_org_mismatch" });
+    expect(failed[0][3]).toEqual({ error: "connector instance write denied: instance_org_mismatch", attemptGeneration: 0 });
   });
 });

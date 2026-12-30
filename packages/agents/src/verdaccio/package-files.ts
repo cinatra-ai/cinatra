@@ -1,3 +1,5 @@
+import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/register";
+import { llmRequirementsFromFlow } from "../../../extensions/check/src/llm-requirements.mjs";
 import type { AgentTemplateRecord, AgentVersionRecord } from "../store";
 import type { VerdaccioConfig } from "./config";
 import {
@@ -11,6 +13,16 @@ import {
   parseAgentPackageManifest,
   parseAgentPackagePayload,
 } from "./package-contract";
+
+/**
+ * The SDK versions a published package states (cinatra#7023): the text its
+ * author wrote, or `^` and the major version of the host's SDK. A blank text and
+ * a value that is no text state nothing, as the loader reads them.
+ */
+export function publishedSdkAbiRange(stated: unknown): string {
+  if (typeof stated === "string" && stated.trim() !== "") return stated;
+  return `^${SDK_EXTENSIONS_ABI_VERSION.split(".")[0]}`;
+}
 
 export type BuildAgentPackageInput = {
   template: AgentTemplateRecord;
@@ -335,6 +347,7 @@ function buildAgentMetadata(
     // emits.
     kind: "agent",
     apiVersion: "cinatra.ai/v1",
+    sdkAbiRange: publishedSdkAbiRange(undefined),
   };
   if (input.agentDependencies && Object.keys(input.agentDependencies).length > 0) {
     metadata.agentDependencies = { ...input.agentDependencies };
@@ -403,6 +416,11 @@ export function buildAgentPackageFiles(
   const packageName = input.packageName ?? [config.packageScope, fallbackSlug].join("/");
   const publishedAt = (input.publishedAt ?? new Date()).toISOString();
   const metadata = buildAgentMetadata(input.template, input.version, input);
+
+  // The flow is built first: the manifest states what it needs (cinatra#7022).
+  const oas = buildAgentOasFromTemplate(input.template);
+  const llmRequirements = llmRequirementsFromFlow(oas);
+  if (llmRequirements.length > 0) metadata.llmRequirements = llmRequirements;
 
   const manifest = parseAgentPackageManifest({
     name: packageName,
@@ -476,7 +494,7 @@ export function buildAgentPackageFiles(
       // Synthesize the OAS Flow document from the DB template so the published
       // package carries cinatra/oas.json, its one definition file. Without it
       // the post-engineering#378 installer throws; no root agent.json ships.
-      "cinatra/oas.json": `${JSON.stringify(buildAgentOasFromTemplate(input.template), null, 2)}\n`,
+      "cinatra/oas.json": `${JSON.stringify(oas, null, 2)}\n`,
     },
   };
 }

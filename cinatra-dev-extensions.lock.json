@@ -190,7 +190,7 @@
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "7be8c0b9b02afba2ab77d24b86796aaf8a2f705a"
+      "resolvedSha": "7c53fb1c3d6b5df48b9151d6062a2a946474fb50"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
       "repo": "cinatra-ai/email-recipient-selection-agent",
-      "resolvedSha": "aa4918cc9841ef2342ec445b6330980a784a1c48"
+      "resolvedSha": "da5d722704323f1a9de44e6fd871774dda05d2f2"
     },
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
@@ -320,12 +320,12 @@
     {
       "packageName": "@cinatra-ai/mcp-client-connector",
       "repo": "cinatra-ai/mcp-client-registry-connector",
-      "resolvedSha": "b5b61a57e06fc134cf2ed77069842ce26b15af39"
+      "resolvedSha": "03df238e24cc38e8a9605af8b23773462b12be45"
     },
     {
       "packageName": "@cinatra-ai/mcp-server-connector",
       "repo": "cinatra-ai/mcp-server-connector",
-      "resolvedSha": "a00acfc7023dca0b471755a02e2cd1ccb230573f"
+      "resolvedSha": "fa89d80101bfab6c7b9b20789311d55de7a1b763"
     },
     {
       "packageName": "@cinatra-ai/media-feed-lister-agent",
@@ -345,7 +345,7 @@
     {
       "packageName": "@cinatra-ai/plane-connector",
       "repo": "cinatra-ai/plane-connector",
-      "resolvedSha": "7f83ca69e24657070d7e548055b9ef0d5cc76105"
+      "resolvedSha": "c4cebb21267fe2c1244704fc4f7665ca62c45ca4"
     },
     {
       "packageName": "@cinatra-ai/podcast-artifacts",
@@ -410,7 +410,7 @@
     {
       "packageName": "@cinatra-ai/twenty-connector",
       "repo": "cinatra-ai/twenty-connector",
-      "resolvedSha": "cfa3986c769aedd7557e573b5222783b85e595fc"
+      "resolvedSha": "01f0b596bf9beb560f06d3e88f7d38026ed41ad9"
     },
     {
       "packageName": "@cinatra-ai/web-research-agent",
@@ -440,7 +440,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-assistant-connector",
       "repo": "cinatra-ai/wordpress-assistant-connector",
-      "resolvedSha": "7fbc36d630a0fefad41095e680133eb2949c03bb"
+      "resolvedSha": "10aef35a6b3c88dc135224683765410dfb22a618"
     },
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",

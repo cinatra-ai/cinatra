@@ -76,6 +76,7 @@
 
 import { z } from "zod";
 
+import { forEachNestedObject, NESTING_KEYS } from "../../extensions/check/src/agent-flow.mjs";
 import { readArtifactMaterializeForm } from "./artifact-materialize-list-form";
 
 // The list form's grammar (cinatra#5276) reaches the host through this
@@ -840,66 +841,17 @@ export function isOtherPassthroughUrlForm(url: unknown): boolean {
   return resolved.replace(/;[^/]*/g, "").replace(/\/{2,}/g, "/").includes(PASSTHROUGH_SEGMENT);
 }
 
-/**
- * The keys through which a component holds other components (Agent Spec: a
- * flow's start node, nodes and edges with their end nodes, an AgentNode's agent,
- * an agent's tools and toolboxes, a FlowNode's subflow, a ParallelFlowNode's
- * subflows, a ToolNode's tool, a tool's flow, a multi-agent pattern's agents)
- * and `$referenced_components`. Every other key is payload.
- */
-export const NESTING_KEYS = [
-  "$referenced_components",
-  "start_node",
-  "nodes",
-  "control_flow_connections",
-  "data_flow_connections",
-  "from_node",
-  "to_node",
-  "source_node",
-  "destination_node",
-  "subflow",
-  "subflows",
-  "flow",
-  "agent",
-  "agents",
-  "tools",
-  "toolboxes",
-  "tool",
-  "workers",
-  "group_manager",
-  "first_agent",
-  "relationships",
-] as const;
-
-/** Every object a flow document holds through the nesting keys, with where it is written and its holder; a
- *  `$referenced_components` entry also gets its name. A node's payload (data, metadata, headers, ...) is never
- *  entered, so an object that only looks like a component inside it is not visited. */
-export function forEachNestedObject(
-  document: unknown,
-  visit: (value: Record<string, unknown>, path: string, holder: string, refName?: string) => void,
-): void {
-  function collect(value: unknown, path: string, holder: string, refName?: string): void {
-    if (Array.isArray(value)) {
-      value.forEach((v, i) => collect(v, `${path}[${i}]`, holder));
-      return;
-    }
-    if (!isPlainObject(value)) return;
-    visit(value, path, holder, refName);
-    for (const key of NESTING_KEYS) {
-      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-      const child = value[key];
-      const childPath = `${path}.${key}`;
-      if (key === "$referenced_components") {
-        if (isPlainObject(child)) {
-          for (const [name, entry] of Object.entries(child)) collect(entry, `${childPath}.${name}`, childPath, name);
-        }
-      } else {
-        collect(child, childPath, childPath);
-      }
-    }
-  }
-  collect(document, "$", "$");
-}
+// The walk over a flow's components and the environment placeholder a flow may
+// carry live in the common extension check, which judges a flow in CI and before
+// it is submitted by the same rules (cinatra#7020). They are given out here for
+// this module's readers.
+export {
+  describeRefusedEnvironmentPlaceholders,
+  findRefusedEnvironmentPlaceholders,
+  findRefusedEnvironmentPlaceholdersInDocument,
+  forEachNestedObject,
+  NESTING_KEYS,
+} from "../../extensions/check/src/agent-flow.mjs";
 
 // ---------------------------------------------------------------------------
 // The context marker (cinatra#5996): THE ONE READING of "this step is the
@@ -1549,18 +1501,9 @@ export function readFlowControlTopology(doc: Record<string, unknown>): {
   return { adjacency, reachable };
 }
 
-/**
- * The artifact-review marker exactly as the compiler puts it on an
- * InputMessageNode step (cinatra#1796): `metadata.cinatra.artifactReview.targetsInput`
- * when it is a non-empty string, otherwise undefined.
- */
-export function readArtifactReviewTargetsInput(component: unknown): string | undefined {
-  const raw = (component as
-    | { metadata?: { cinatra?: { artifactReview?: { targetsInput?: unknown } } } }
-    | null
-    | undefined)?.metadata?.cinatra?.artifactReview?.targetsInput;
-  return typeof raw === "string" && raw.length > 0 ? raw : undefined;
-}
+// The artifact-review marker of a step. The common extension check judges a review
+// step by it, so the reading lives there (cinatra#7020).
+export { readArtifactReviewTargetsInput } from "../../extensions/check/src/agent-flow-review.mjs";
 
 // ---------------------------------------------------------------------------
 // The EXECUTED artifact-binding declaration, persisted (cinatra#3208).
@@ -1730,64 +1673,4 @@ export function fileNameTitle(relPath: string): string {
 export function firstLineTitle(text: string): string {
   const first = String(text).split("\n", 1)[0] ?? "";
   return first.replace(/^\uFEFF/, "").trim();
-}
-
-// ---------------------------------------------------------------------------
-// cinatra#5062: the one environment placeholder a flow may carry.
-//
-// The flow service (docker/wayflow/agent_loader.py, `_substitute_placeholders`)
-// fills `{{CINATRA_BASE_URL}}` from its environment and refuses a flow that
-// carries any other `{{UPPER_CASE}}` placeholder: a flow is data that comes
-// with an extension and must not read that service's environment. The host
-// refuses the same flows first (this compile and OAS-RUNTIME-017 in
-// validate-oas-runtime-invariants.ts), so a refused flow is never imported,
-// installed or published. The form below is the loader's form, character for
-// character. Lower-case and spaced `{{ name }}` forms are template inputs the
-// flow engine renders itself; they never match. These live here, beside this
-// module's other flow-document readers, not in a module of their own: both
-// users (oas-compiler.ts and validate-oas-runtime-invariants.ts) already
-// import this module, so the locked routes' module graphs do not grow
-// (scripts/audit/route-graph-ratchet.mjs), and no test mocks it wholesale.
-// ---------------------------------------------------------------------------
-
-export const ALLOWED_FLOW_ENVIRONMENT_PLACEHOLDER = "CINATRA_BASE_URL";
-
-const ENVIRONMENT_PLACEHOLDER_FORM = /\{\{([A-Z_][A-Z0-9_]*)\}\}/g;
-
-/**
- * The environment placeholder names other than the base URL that `text`
- * carries, each once, in order of first appearance.
- */
-export function findRefusedEnvironmentPlaceholders(text: string): string[] {
-  const refused = new Set<string>();
-  for (const match of text.matchAll(ENVIRONMENT_PLACEHOLDER_FORM)) {
-    const name = match[1];
-    if (name && name !== ALLOWED_FLOW_ENVIRONMENT_PLACEHOLDER) refused.add(name);
-  }
-  return [...refused];
-}
-
-/**
- * The refused names in a parsed flow document, its keys included. The
- * document is read as JSON text, so a name written with a JSON escape in the
- * file is read in its decoded form (stricter than the loader, which reads the
- * raw text).
- */
-export function findRefusedEnvironmentPlaceholdersInDocument(document: unknown): string[] {
-  const text: string | undefined = JSON.stringify(document);
-  return typeof text === "string" ? findRefusedEnvironmentPlaceholders(text) : [];
-}
-
-/** A refusal names at most this many placeholders, then the count of the rest (as the loader does). */
-const MAX_LISTED_NAMES = 10;
-
-/** The refusal sentence; it names the flow and the placeholders, never a value. */
-export function describeRefusedEnvironmentPlaceholders(flowLabel: string, names: string[]): string {
-  let listed = names.slice(0, MAX_LISTED_NAMES).map((name) => `{{${name}}}`).join(", ");
-  if (names.length > MAX_LISTED_NAMES) listed += ` and ${names.length - MAX_LISTED_NAMES} more`;
-  return (
-    `${flowLabel}: the flow carries ${listed}; the only environment placeholder a flow may ` +
-    `carry is {{${ALLOWED_FLOW_ENVIRONMENT_PLACEHOLDER}}} (cinatra#5062). The flow service ` +
-    `refuses to load it. Remove the placeholder, or pass the value as a flow input.`
-  );
 }

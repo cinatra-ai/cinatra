@@ -1300,8 +1300,7 @@ export async function commitReviewDecision(
 /**
  * The DERIVED suggestion-ledger row id (cinatra#2571): the same
  * (snapshot, suggestion) always names the same row. Idempotency without relying
- * on a generated id, matching the `gateSuggestionSnapshotRowId` discipline S6a
- * established one table over.
+ * on a generated id.
  */
 export function suggestionLedgerRowId(snapshotId: string, suggestionId: string): string {
   const material = `${snapshotId}\u0000${suggestionId}`;

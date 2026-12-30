@@ -15,12 +15,13 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 
 ## What it judges
 
-Files, by the module they import, and by two written-out ids. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+Files, by the module they import, by two written-out ids, by four table names, by the columns of a
+table for tasks and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
 
-- **Writers** (`WRITERS`): fifteen functions of core that write outside or queue such a
+- **Writers** (`WRITERS`): twelve functions of core that write outside or queue such a
   write, the finished publishing functions of the blog among them. They count by value.
   A type-only import or export is no use, wherever on its way the name became a type.
 - **Contracts** (`CONTRACTS`): the connector contracts that can write, with their types, their
@@ -30,9 +31,47 @@ workspace packages.
   SDK's five contract files for them, the two capability ids, and the function that reads a task
   back. They count like contracts, but an entry can only stand under `recorded`, never `allowed`.
   The same holds for the whole file that declares one of them.
+- **Members that change a connected site** (`MEMBERS`): `webhookSubscriptions.register` and
+  `webhookSubscriptions.remove`, reached through the client that manages the connection of a WordPress
+  site (`WordPressInstanceAdminClient`) or through the service core offers to connectors
+  (`HostWordPressMcpService`). They put a webhook on the site or take it away. The other members of that
+  client, and all members of the client of a Drupal site, change only what core keeps about the
+  connection, so a file may use them freely. See below.
 - **Written-out ids** (`PROJECT_IDS`): a string that is exactly `pm-provider` or `pm-work-store`, the
   capability ids of the project tools, wherever it stands in the code. A comment is not read. The list
   holds the id in its quotes, and only under `recorded`.
+
+- **Tables of a project tool** (`PROJECT_TABLES`): a table with the database name
+  `agent_run_pm_links`, `project_instances`, `project_leases` or `project_dispatch_attempts`, declared
+  through drizzle or made by SQL text (see below). Through drizzle: a call of
+  `pgTable`, or of `table` on `pgSchema(...)` or on a `const` that holds it. What these names stand for is
+  read in the scope of the call (`tablesOf`), so the same name elsewhere in the file changes
+  nothing. The list holds it as `table <name>`, only under `recorded`. Each
+  declaration counts: a further one of the same name in a file is `table <name> #2`.
+- **A table for tasks** (`TASK_NAMES`, `TASK_FIELDS`): a table declared through drizzle or made by SQL text that has `title` or
+  `name` together with one of the planning fields `dueDate`, `dueAt`, `dueOn`, `deadline`, `startDate`,
+  `assignee`, `assignees`, `assigneeId`, `assigneeIds`, `dependsOn`. `due_date` is read as `dueDate`. The
+  keys of its columns and their database names are read. The list holds it as `task table <name>`.
+- **SQL text** (`textTablesOf`): each text and each template of a file that holds
+  `CREATE TABLE <name> (...)`, in any place of the text, also with `TEMP` or `UNLOGGED`, `IF NOT EXISTS`, a schema,
+  and names with or without quotes. The columns are the first name of each part between the brackets. A
+  comment in the SQL, also one that holds another comment, and a text in single quotes are left out. A `const` of the file with a written-out text that is
+  put into a template is read as that text. Any other value put in stands as the file writes it, so such a table for
+  tasks is named `task table ${...}`. `ALTER TABLE`, an index and a query make no table.
+- **An operation on tasks** (`TASK_OPERATIONS`): `createWorkItem`, `updateWorkItem`, `closeWorkItem`,
+  `getWorkItem`, `getWorkItemByKey`, `listWorkItems`, `upsertTriggerTask`, `readTriggerTask` and
+  `deleteTriggerTask`, the operations of the SDK's contracts for project tools. Each place counts that
+  declares a function, a method or a member with this exact name, and each that takes it out of an
+  object (`a.b`, `a["b"]`, `const { b } = a`), whatever the type of the object. A variable in brackets
+  (`rows[b]`) names no member. A variable is not read, whatever it holds,
+  and neither is a parameter, a rest element, a loop or `catch` variable or an import. A parameter taken
+  apart in a function type or in a declaration without a body takes nothing. The list holds it as
+  `operation <name>`.
+
+Both stand only under `recorded`, and a further place of the same name in a file is `#2`.
+
+A table with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
+If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
 
 A file must be on the list when it takes one of them in one of these ways:
 
@@ -47,17 +86,28 @@ A file must be on the list when it takes one of them in one of these ways:
   a file that needs a harmless function takes it by name. The list says `* from <file>`.
 - **`export * from`** the file that declares it: each writer and contract of that file counts.
 
-A watched name that its file no longer declares, or a contract file that is gone, fails the check. So
+A member of `MEMBERS` counts at each place that takes it out of its object: `a.b`, `a?.b`, `a["b"]`,
+`a?.["b"]`, `const { b } = a` and `const { ["b"]: c } = a`, also under another name, in a parameter or in a nested pattern, whether it is called there
+or handed on. TypeScript says which declaration the member has, so it makes no difference where the file got
+the client from, and a `register` of another object does not count. Neither does a use as a type, or a
+parameter taken apart in a function type or in a declaration without a body: nothing runs there. The list
+holds the member once for each place: the second one in a file is `webhookSubscriptions.register #2`. So the
+one file that passes the connector's own call on is listed, and a call that core adds to that file fails.
+
+A watched name or member that its file no longer declares, or a contract file that is gone, fails the check. So
 does a source file that git tracks and the working tree does not hold: the failure names it.
 
 ## The list
 
-`scripts/audit/core-outward-write-gate.recorded.json`. An entry names a file and its imports.
+`scripts/audit/core-outward-write-gate.recorded.json`. An entry names a file and what it takes: its
+imports, and its uses of a member of `MEMBERS`.
 
 - `allowed`: the file may hold the import. Each entry has a reason and a kind: `agent call`,
   `core function`, `administrator`, `account mail`, `hands out a client`, `reads only`.
 - `recorded`: core writes itself there today. Each entry names the issue that removes it. This part
-  may only shrink: against the base branch a new import fails.
+  may only shrink: against the base branch a new import fails. The record of a table or
+  of an operation is no growth only when the base file holds it that often; the base's list alone does
+  not count for them.
 
 An import that is not listed fails. A listed import that is gone fails until its entry is corrected.
 
@@ -79,19 +129,66 @@ Each row is one test with the same number.
 | 10 | a file imports a contract of a project tool or a project template / a type of core's own with the same name | fails / passes |
 | 11 | such an import, or the whole file that declares one, under `recorded` / under `allowed` | passes / fails |
 | 12 | the id of a project tool's capability written out in core; other ids and a comment / under `recorded`, under `allowed` | fails, passes / passes, fails |
+| 13 | a declaration of one of the four tables / under `recorded` / under `allowed`, another table name, a record whose declaration is gone | fails / passes / fails, passes, fails |
+| 14 | against the base branch: a table record for a declaration the base holds / does not hold | passes / fails |
+| 15 | a second declaration of a table in one file / a second record with one declaration / both recorded against a base that declares one, two | fails / fails / fails, passes |
+| 16 | the base's list records a table that the base's source does not declare, and the change declares it | fails |
+| 17 | core registers or removes a webhook of a connected site by itself, in each form in which the member is taken; beside a function type with the same parameter it counts once | fails |
+| 18 | the other members of the client, those of a Drupal site, a use as a type, a parameter taken apart in a function type or a declaration without a body, a function of core's own with the same name | passes |
+| 19 | the listed file that passes the connector's call on / a further call in that file / a listed one that is gone | passes / fails / fails |
+| 20 | a contract no longer declares a watched member | fails |
+| 21 | core declares a table for the tasks of a project tool | fails |
+| 22 | each written form of such a table | fails |
+| 23 | a table with a name and no planning field; a table with a planning field and no title or name; a type or a value with such fields | passes |
+| 24 | core declares an operation on tasks, each of the nine and in each written form | fails |
+| 25 | core takes such an operation out of an object / another name, a comment, a text, a binding of any other kind | fails / passes |
+| 26 | such places under `recorded` / without an issue, under `allowed`, a record whose place is gone | passes / fails |
+| 27 | against the base branch, for a table for tasks and an operation: as many places as the base's source holds, or fewer / one more | passes / fails |
+| 28 | a table whose schema, `pgTable` or `pgSchema` has a namesake elsewhere in the file | fails |
+| 29 | a call of a parameter that has the name of the schema or of `pgTable` | passes |
+| 30 | a file with a table that does not parse | fails |
+| 31 | core makes one of the four tables, or a table for tasks, by SQL text | fails |
+| 32 | each written form of such a text | fails |
+| 33 | other tables made by SQL text, other statements on those tables, a comment, a message | passes |
+| 34 | such a table under `recorded` / under `allowed`, beside the same table through drizzle in one file; against the base branch as many places as its source holds, or fewer / one more | passes / fails; passes / fails |
 
 ## Next stage
 
+- A name that a file takes from a module by a computed text (`const { ["a"]: b } = await import("...")`) is
+  not read as a name: the module counts as taken as a whole.
 - A name taken beside a rest element from a file in between (`const { a, ...rest } = await import("...")`,
   also with `require`) is not seen.
-- A table or a type of core's own for the tasks of a project is not seen when it uses no contract of
-  the SDK.
+- In SQL text these are not read: a table made by `CREATE TABLE ... AS`, `PARTITION OF` or `OF`, a column that
+  `ALTER TABLE` adds, a statement that is itself a text in SQL (`EXECUTE '...'`), and a text that is put together with
+  `+` or `join`. A name from another file or from a call (`${quoteIdent(NAME)}`) is not known, so one of the four tables written that way is
+  not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
+- In SQL text a literal between dollar signs is read like the body of a `DO` block, so a statement in such a
+  literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
+- A type, an interface or a class for tasks is not read. Whether a member is a field is a question of its
+  type, which can stand in another file, so the base branch and the change have to be read with the same
+  program.
+- A table for tasks with none of the planning fields, for example only an id, a title and a status, is not
+  seen. Neither is a function for tasks under a name of its own, such as `createProjectTask`, when it uses
+  no contract of the SDK.
+- `externalTaskId` is no mark of a project tool: in `packages/agents/src/a2a-actions.ts` it is the id of an
+  agent-to-agent task.
+- A variable with the name of an operation is not read, also when it holds a function
+  (`const createWorkItem = async () => ...`). Neither is a member named in a type
+  (`Store["createWorkItem"]`), an attribute of an element, a member of an enum, nor an export that gives a
+  function the name of an operation (`export { a as createWorkItem }`).
+- The columns of a table that are given by an ordinary function expression are not read.
+- The columns of a table that stand in the declaration with `as const` or `satisfies` behind them are not read.
+- Columns that a table takes from another object, or that an arrow function returns from more than one place,
+  and the migration files are not read for these fields. A table whose name is not written out in the
+  declaration, or whose schema is a parameter or comes from another file, is not seen. Neither is one of a `drizzle-orm/pg-core` taken as a
+  whole (`import * as pg`), one whose schema is held by a `let` or by a second name.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole
   (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
   `export * from`). A name taken from it is.
 - A writer imported by value counts also when the file uses it only as a type; `import type` does not.
 - A recorded file that is renamed counts as new. Its write is removed first, by the issue it names.
-- A listed file can add a further write without a change of the list. The check does not read calls.
+- A listed file can add a further write without a change of the list. The check does not
+  read calls of writers and contracts. A further use of a member of `MEMBERS` is seen.
 - A client or a module that a listed file hands to another file is not followed.
 - A job put on the queue directly, not through a function of `WRITERS`, is seen at the worker, not
   where it is queued.
@@ -103,7 +200,12 @@ Each row is one test with the same number.
   from the result.
 - A module path that is put together at run time is not read, and neither is a `require` under
   another name, made with `createRequire`.
-- The admin client of a connected WordPress or Drupal site is not in the sets. It manages the
-  connection. It can also register a webhook on the site; core passes that on for the connector.
+- A member of `MEMBERS` is not seen when the check does not know the type of the object: a client that is
+  `any`, that is cast to a type written out in the file, that is given to a function whose parameter has a
+  type of its own, or that comes back from a function of an outside package. Neither is one taken by an assignment to a
+  pattern (`({ register } = a)`), by a rest element, or by a name that is held in a constant or put together at run time.
+- In the listed file the check counts the uses of a member. It does not judge whether that one call still
+  carries what the connector gave.
+- A new member that changes the site has to be added to `MEMBERS` by hand.
 - Agent-to-agent calls, installs from the marketplace and the traffic to a model provider are not
   read. The skill upload to a model provider is cinatra#5117.

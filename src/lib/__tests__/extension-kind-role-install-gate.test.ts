@@ -356,6 +356,8 @@ const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 const flowWithRequest = (url: string, data: unknown) => JSON.stringify({ component_type: "Flow", nodes: [{ component_type: "ApiNode", id: "run", url, data }] });
 const STEP_CALLS_A_MODULE = flowWithRequest(PASSTHROUGH, { tool: "extension_tool", input: { name: "made_up" } });
 
+const ASKS_A_MODEL = 'export const ask = (ctx) => ctx.capabilities.resolveProviders("llm-provider-adapter")[0];\n';
+
 // cinatra#5421: the sharing panels rule and the other role rules at install, one made-up package per kind.
 const REST_CASES: { kind: string; what: string; rule: string; file: string; faulty: () => string; clean: () => string }[] = [
   {
@@ -409,6 +411,15 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
     faulty: () => madeUpPackage(base(NAME, "connector"), { "skills/writer/SKILL.md": "# Writer\n" }),
     clean: () => madeUpPackage(base(NAME, "connector", { capabilities: { "widget-chat.writer": "writer" } }), { "skills/writer/SKILL.md": "# Writer\n" }),
   },
+  {
+    kind: "connector",
+    what: "asks a model through the host",
+    rule: MORE_ROLE_RULES.connectorModel,
+    file: "src/ask.mjs",
+    faulty: () => madeUpPackage(base(NAME, "connector"), { "src/ask.mjs": ASKS_A_MODEL }),
+    // The same code in a test is not read.
+    clean: () => madeUpPackage(base(NAME, "connector"), { "src/ask.test.mjs": ASKS_A_MODEL }),
+  },
 ];
 
 // cinatra#8000: an extension of one assistant brings no chat function of its own.
@@ -461,6 +472,19 @@ describe("install road × the sharing panels rule and the other role rules (cina
       expect(r.begun).toBe(1);
     });
   }
+
+  it("refuses an artifact whose type names a core record kind core does not have (cinatra#8061)", async () => {
+    const probe = (coreRecord: string) =>
+      madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, objectTypes: [{ type: `${NAME}:entry`, claim: "dedicated", coreRecord, schema: { type: "object" } }] } }));
+    const refused = await install(probe("ledger"), NAME);
+    expect(String((refused.error as Error).message)).toContain(
+      `objectTypes claim '${NAME}:entry': coreRecord names "ledger", which is no record kind of this Cinatra version (known: dashboard)`,
+    );
+    expect(refused.begun).toBe(0);
+    const known = await install(probe("dashboard"), NAME);
+    expect(known.error).toBeNull();
+    expect(known.begun).toBe(1);
+  });
 
   it("a connector and an artifact keep their own code: src/components/ui and a UI dependency install", async () => {
     for (const kind of ["connector", "artifact"]) {

@@ -492,8 +492,7 @@ async function loadOnePackage(
     // realpath(extensionsRoot) (rejects symlink-escape + name↔path mismatch). A failing connector
     // is refused recognition (logged + treated as "unknown") so a
     // mis-placed / symlinked package can never be wired as a live
-    // connector. Default visibility is `admin` unless the package
-    // explicitly opts into `cinatra.visibility:"workspace"`.
+    // connector.
     const pkgName = typeof pkgJson.name === "string" ? pkgJson.name : "";
     let f1: { valid: true } | { valid: false; reason: string } = {
       valid: false,
@@ -634,15 +633,7 @@ export const __loadOnePackageForTests = loadOnePackage;
 //
 // This loader walks `extensions/<vendor>/<pkg>/` GENERICALLY: every
 // top-level entry under `extensions/` is treated as a vendor scope.
-// Existing precedent: a private in-tree generic-vendor connector under `extensions/<vendor>/` and
-// `extensions/anthropics/` for the vendored `@anthropics/skills` bundle.
-// Do NOT special-case any scope — the scope-policy gate runs in tests, not here. Adding a new
-// vendored bundle is a 0-line change in this loader.
-//
-// See packages/extensions/src/__tests__/naming-conformance.test.ts for
-// the scope-policy enforcement and packages/extensions/__tests__/
-// loader-vendor-scope.test.ts for the fixture test that proves a
-// fixture extensions/anthropics/skills/ dir mounts correctly.
+// Scope policy is checked separately by the naming conformance tests.
 export async function loadAllExtensionPackages(
   extensionsRoot: string,
   opts?: {
@@ -752,38 +743,6 @@ export async function loadAllExtensionPackages(
       `package(s) present (workspace-compiled — wired by ` +
       `register-host-connector-services at boot, not by this scan).`,
   );
-
-  // Surface a dev-boot diagnostic when an app-root declared vendoredSkillBundle's
-  // destination is missing on disk. Cold checkouts that ran `pnpm install`
-  // WITHOUT `CINATRA_RUNTIME_MODE=development` skip the postinstall fetch,
-  // and the bundle simply isn't there. The scan summary above would then
-  // under-count by exactly that bundle's skill count, with no obvious
-  // signal pointing the operator at the cause.
-  try {
-    const appRootPkgJsonPath = path.join(extensionsRoot, "..", "package.json");
-    if (existsSync(appRootPkgJsonPath)) {
-      const appRootPkg = JSON.parse(await readFile(appRootPkgJsonPath, "utf8")) as {
-        cinatra?: { vendoredSkillBundles?: Array<{ packageName?: string; destination?: string }> };
-      };
-      const bundles = appRootPkg.cinatra?.vendoredSkillBundles ?? [];
-      const missing = bundles.filter((b) => {
-        if (typeof b?.destination !== "string") return false;
-        const destAbs = path.join(extensionsRoot, "..", b.destination);
-        return !existsSync(destAbs);
-      });
-      if (missing.length > 0) {
-        const names = missing.map((b) => b.packageName ?? "<unknown>").join(", ");
-        console.warn(
-          `[cinatra:extensions] WARNING: ${missing.length} vendoredSkillBundle(s) declared in package.json ` +
-            `but missing on disk: ${names}. ` +
-            `Run \`CINATRA_RUNTIME_MODE=development pnpm vendor:skills\` to fetch them, ` +
-            `or re-run \`pnpm install\` with the env var set so the postinstall hook fires.`,
-        );
-      }
-    }
-  } catch {
-    // best-effort diagnostic — never block boot on a parse hiccup.
-  }
 
   return { agentChanged };
 }

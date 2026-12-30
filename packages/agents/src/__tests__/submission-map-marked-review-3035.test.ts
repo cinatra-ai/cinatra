@@ -65,7 +65,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 const RUN_ID = "run-3035-walk";
 const ORG_ID = "org-3035";
 const USER_ID = "user-3035";
-const AGENT_ID = "@cinatra-ai/web-research-agent";
+const AGENT_ID = "@example/topic-study-agent";
 
 const authSession = vi.hoisted(() => ({
   requireAuthSession: vi.fn(async () => ({

@@ -287,12 +287,13 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     openConversation(id);
   }, [openConversation]);
   // Paperclip upload + cinatra#1890 visible-refusal surface (see use-chat-attachments).
-  const { pendingAttachments, clearPendingAttachments, handleAttachmentsSelected, refusalNotice } =
+  const { takeAttachments, startNewChat, handleAttachmentsSelected, refusalNoticeOf } =
     useChatAttachments(activeThreadIdRef);
   const externalReplyTimerRef = useRef<number | null>(null);
   // Tracks whether the user has manually renamed the active thread — prevents auto-title from overriding.
   const titleUserEditedRef = useRef(false);
   const hasMessages = messages.length > 0;
+  const refusalNotice = refusalNoticeOf(activeThreadId);
 
   // Check if the last assistant message has an embedded widget.
   const lastAssistantMessage = [...messages].reverse().find((m) => m.role === "assistant");
@@ -333,6 +334,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     function handleNewChat() {
       const wasInThread = !!activeThreadIdRef.current || onPageRef.current.list.length > 0;
       setActiveThreadId(null);
+      startNewChat();
       resetSlackMode();
       promptRef.current?.clear();
       // Only change the greeting when leaving an active thread — avoids visible flicker
@@ -349,6 +351,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         setActiveThreadId(restored);
       } else {
         setActiveThreadId(null);
+        startNewChat();
         resetSlackMode();
         setGreeting(getGreeting());
       }
@@ -824,8 +827,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     // Snapshot + clear pending attachments so this message owns the refs and
     // the next prompt starts empty.
-    const attachmentsForThisMessage = pendingAttachments;
-    if (attachmentsForThisMessage.length > 0) clearPendingAttachments();
+    const attachmentsForThisMessage = takeAttachments(threadId, !activeThreadId);
     const userMessage: Message = {
       id: generateId(),
       role: "user",

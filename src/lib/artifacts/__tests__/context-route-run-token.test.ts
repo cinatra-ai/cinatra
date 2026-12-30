@@ -48,10 +48,6 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
 }));
-vi.mock("@cinatra-ai/mcp-server/obo-ceiling", () => ({
-  deriveOboCeilingChain: () => null,
-  oboCeilingContains: () => false,
-}));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   buildActorContextFromPrimitive: () => ({ sub: "user-1", organizationId: "org-1" }),
 }));
@@ -61,7 +57,7 @@ vi.mock("../context-resolver", () => ({ resolveContextSlot: () => [] }));
 const { deriveContextRouteContext } = await import("../context-route-io");
 const { ContextRouteError } = await import("../context-route-support");
 
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 function req(headers: Record<string, string>): Request {
   return new Request("http://localhost/api/context-resolve", {
@@ -77,7 +73,7 @@ function fullRun(over: Record<string, unknown> = {}) {
     runBy: "user-1",
     templateId: "tmpl-1",
     projectId: null,
-    oboCeiling: null,
+    oboCeiling: [{ tier: "organization", id: "org-1" }],
     ...over,
   } as unknown as Parameters<typeof readAgentRunById.mockResolvedValue>[0];
 }

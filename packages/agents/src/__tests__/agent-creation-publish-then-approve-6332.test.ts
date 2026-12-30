@@ -631,6 +631,27 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
   });
 
+  it("a model step whose need cannot be read is a build error that names its place (cinatra#7022)", async () => {
+    const input = proposal("lantern-notes-agent", "0.1.0");
+    const flow = input.oas as { nodes: unknown[]; control_flow_connections: unknown[]; $referenced_components: Record<string, unknown> };
+    flow.nodes.push({ $component_ref: "ask" });
+    flow.control_flow_connections = [["start", "ask"], ["ask", "end"]].map(([from, to]) => (
+      { component_type: "ControlFlowEdge", name: `${from}-${to}`, from_node: { $component_ref: from }, to_node: { $component_ref: to } }
+    ));
+    flow.$referenced_components.ask = {
+      component_type: "ApiNode", id: "ask", name: "ask", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", inputs: [], outputs: [],
+      data: { agent_id: "lantern", cinatra_llm: { capabilityRequired: "media-input" } },
+    };
+
+    const out = await propose(input, author);
+
+    expect(out.structuredContent?.buildError).toMatchObject({
+      code: "proposal_build_failed",
+      error: expect.stringContaining("$.$referenced_components.ask.data.cinatra_llm.capabilityRequired"),
+    });
+    expect(registry.puts).toEqual([]);
+  });
+
   it("a proposal may name every type of license, except one that needs an acknowledgement and an unclear one (cinatra#6986)", async () => {
     const answers: Record<string, unknown> = {};
     for (const [index, license] of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "SEE LICENSE IN EULA.txt", "Freeware", "GPL-3.0", "MIT AND GPL-3", "MIT OR UNLICENSED", undefined].entries()) {
@@ -684,7 +705,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(registry.puts).toEqual([]);
   });
 
-  // red-first-expect: Cannot read properties of null
   it("an unapproved and a rejected proposal are not listed, swept or resolved; an approved one is", async () => {
     await propose(proposal("pending-notes-agent", "0.1.0"), author);
     const rejected = await propose(proposal("rejected-notes-agent", "0.1.0"), author);
@@ -711,7 +731,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "*" }, registryConfig())).toBe("0.1.0");
   });
 
-  // red-first-expect: Cannot read properties of null
   it("a package with a newer proposed version lists, resolves and stores its approved version only", async () => {
     const first = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
     await decide(rowOf(first), "approve", admin);
@@ -732,7 +751,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect((await store.read(["@fixture-ns/lantern-notes-agent"])).get("@fixture-ns/lantern-notes-agent")?.latestVersion).toBe("0.1.0");
   });
 
-  // red-first-expect: Cannot read properties of null
   it("the hourly run stores the private package of this instance's approved vendor, and no other private one", async () => {
     // The own package takes the real road to its approval and is then marked private.
     const own = "@fixture-ns/lantern-notes-agent";
@@ -768,7 +786,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
       return Object.fromEntries([...(await store.read([own, foreign, posing, unowned, open])).values()].map((entry) => [entry.packageName, [entry.latestVersion, entry.latestSdkAbiRange]]));
     };
     try {
-      expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "approved", vendorScope: "@fixture-ns" })).toEqual({ [own]: ["0.1.0", null], [open]: ["1.4.0", "^2.4.0"] });
+      expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "approved", vendorScope: "@fixture-ns" })).toEqual({ [own]: ["0.1.0", expect.stringMatching(/^\^\d+$/)], [open]: ["1.4.0", "^2.4.0"] });
       // A name that this instance only chose, without an approved vendor, opens no private package.
       expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "applied" })).toEqual({ [open]: ["1.4.0", "^2.4.0"] });
       // A package that turns private during the run: what is stored is the version whose visibility was checked.
