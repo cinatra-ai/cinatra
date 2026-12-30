@@ -60,12 +60,16 @@ let typeRegistered = true;
 // The type is there only after the packs are asked anew.
 let registeredAnew = false;
 let identityField = "idempotencyKey";
+// A registration without any identity.
+let noIdentity = false;
 const registryAsks: string[] = [];
 const asksAnew: unknown[] = [];
 vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
   ensureArtifactTypesRegisteredWithStore: async (options?: { anew?: boolean }) => {
     if (options?.anew) {
       asksAnew.push(options);
+      // The store is read over time: the type is there only when the read ends.
+      await new Promise((resolve) => setTimeout(resolve, 5));
       if (registeredAnew) typeRegistered = true;
     }
     await packsRead;
@@ -76,7 +80,7 @@ vi.mock("@cinatra-ai/objects/registry", () => ({
     resolve: (type: string) => {
       registryAsks.push(type);
       return typeRegistered
-        ? { type, identityKey: (data: Record<string, unknown>) => data[identityField] }
+        ? { type, ...(noIdentity ? {} : { identityKey: (data: Record<string, unknown>) => data[identityField] }) }
         : null;
     },
   },
@@ -129,6 +133,7 @@ beforeEach(() => {
   typeRegistered = true;
   registeredAnew = false;
   identityField = "idempotencyKey";
+  noIdentity = false;
   registryAsks.length = 0;
   asksAnew.length = 0;
   saveCalls.length = 0;
@@ -277,9 +282,14 @@ describe("saveSentEmailObject — correlation population", () => {
   // actor is explicitly NOT sufficient — the `member` org-role floor is what
   // confers `object.create`.
   it("saves nothing before the artifact packs are read", async () => {
+    // The type is registered by the reading of the packs, not before it.
+    typeRegistered = false;
     let done!: () => void;
     packsRead = new Promise<void>((resolve) => {
-      done = resolve;
+      done = () => {
+        typeRegistered = true;
+        resolve();
+      };
     });
     const before = saveCalls.length;
     const writing = routing().saveSentEmailObject!({
@@ -298,6 +308,9 @@ describe("saveSentEmailObject — correlation population", () => {
   it("saves nothing when no pack registers the type, and logs one line without address or subject", async () => {
     typeRegistered = false;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const others = (["log", "info", "error"] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation(() => {}),
+    );
     const before = saveCalls.length;
     try {
       await expect(
@@ -312,10 +325,11 @@ describe("saveSentEmailObject — correlation population", () => {
       expect(registryAsks).toContain("@cinatra-ai/email:sent-email");
       expect(asksAnew).toHaveLength(1);
       expect(warn).toHaveBeenCalledTimes(1);
-      const line = warn.mock.calls[0]!.join(" ");
-      expect(line).not.toContain(MSG.to[0]);
-      expect(line).not.toContain(MSG.subject);
+      const line = JSON.stringify(warn.mock.calls);
+      for (const value of [MSG.to[0], MSG.fromEmail, MSG.subject]) expect(line).not.toContain(value);
+      for (const other of others) expect(other).not.toHaveBeenCalled();
     } finally {
+      for (const other of others) other.mockRestore();
       warn.mockRestore();
       typeRegistered = true;
     }
@@ -367,6 +381,17 @@ describe("saveSentEmailObject — correlation population", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("saves nothing under a type that declares no identity", async () => {
+    noIdentity = true;
+    const before = saveCalls.length;
+    await routing().saveSentEmailObject!({
+      msg: MSG,
+      receipt: RECEIPT,
+      routing: { connectorId: "gmailish", orgId: ORG, userId: OWNER },
+    });
+    expect(saveCalls).toHaveLength(before);
   });
 
   it("AC1: writes via an org-scoped, create-capable actor (member floor), not the roleless singleton", async () => {

@@ -155,6 +155,22 @@ describe("type-driven disposition inventory parity (epic #1785 merge gate)", () 
         mutability: "record",
       });
       expect(def!.identityKey?.({ idempotencyKey: "email-send:p:m" })).toBe("email-send:p:m");
+      // The fields a record must carry, as the host's schema required them.
+      const record: Record<string, string> = {
+        auditId: "a",
+        idempotencyKey: "email-send:p:m",
+        connectorId: "p",
+        toEmail: "them@example.com",
+        subject: "Hello",
+        providerMessageId: "m",
+        sentAt: "2026-01-01T00:00:00.000Z",
+      };
+      expect(def!.schema.safeParse(record).success).toBe(true);
+      for (const field of Object.keys(record)) {
+        const without = { ...record };
+        delete without[field];
+        expect(def!.schema.safeParse(without).success, field).toBe(false);
+      }
     } finally {
       objectTypeRegistry.removeByPackage(pkg.name);
       semanticRendererRegistry.removeByPackage(pkg.name);

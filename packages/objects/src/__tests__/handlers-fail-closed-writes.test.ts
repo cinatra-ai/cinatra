@@ -370,7 +370,8 @@ describe("a save that asks for its registered type only", () => {
 
   it("is refused when it names no type at all", async () => {
     mockClassify.mockResolvedValue(matched());
-    await saveExpectingRefusal({ registeredTypeOnly: true, rawData: { name: "Test" } });
+    const err = await saveExpectingRefusal({ registeredTypeOnly: true, rawData: { name: "Test" } });
+    expect(err.code).toBe("OBJECTS_TYPE_NOT_REGISTERED");
     expect(mockClassify).not.toHaveBeenCalled();
     expect(mockUpsert).not.toHaveBeenCalled();
   });
