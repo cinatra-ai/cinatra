@@ -248,7 +248,7 @@ describe.each([
 
 describe("private key blocks", () => {
   it.each([
-    ["slashes and plus signs", [FIRST, "b/9+".repeat(10)].join("\n").replace(/[+/]/g, "\\$&")],
+    ["slashes and plus signs", [FIRST, "b\\/9\\+".repeat(10)].join("\n")],
     ["the colons of an encrypted key", ENCRYPTED.join("\\n").replaceAll(":", "\\:")],
     ["each line end, as a list on one line,", JSON.stringify(ENCRYPTED.map((line) => `${line}\n`))],
     ["the line end behind a header of 200 characters", keyBlock("", 120, [`Comment: ${"x".repeat(191)}`, ""]).join("\\n")],
