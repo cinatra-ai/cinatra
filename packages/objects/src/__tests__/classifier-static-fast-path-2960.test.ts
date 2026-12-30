@@ -1,3 +1,4 @@
+// red-first-expect: No LLM provider configured
 /**
  * cinatra#2960 — the CREDENTIAL-FREE half of the resolution rule on the
  * passthrough save path, pinned at the classifier boundary.
