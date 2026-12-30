@@ -58,10 +58,11 @@ async function plainAnswer(
     lookAfter(thrown);
     return "malformed";
   }
-  // `await` leaves a promise without a usable `then` as it is.
-  if (lookAfter(answer) || take(() => answer.then) !== undefined) return "malformed";
+  // Both fields are taken before the answer is judged, so a promise in one is looked after in any case.
   const connected = take(() => answer.connected);
   const connectedLabel = take(() => answer.connectedLabel);
+  // `await` leaves a promise without a usable `then` as it is.
+  if (lookAfter(answer) || take(() => answer.then) !== undefined) return "malformed";
   return typeof connected === "boolean" && (connectedLabel === undefined || typeof connectedLabel === "string")
     ? { connected, connectedLabel }
     : "malformed";

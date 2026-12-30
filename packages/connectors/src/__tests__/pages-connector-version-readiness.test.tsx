@@ -360,6 +360,8 @@ describe("a promise that comes in place of a value", () => {
     ["as whether it is connected", (promise) => ({ read: async () => ({ connected: promise }) })],
     ["thrown by the getter of whether it is connected", (promise) => ({ read: async () => ({ get connected() { throw promise; } }) })],
     ["as the label", (promise) => ({ read: async () => ({ connected: true, connectedLabel: promise }) })],
+    ["as whether it is connected, in an answer with a `then`", (promise) => ({ read: () => ({ then: true, connected: promise }) })],
+    ["as the label, in an answer with a `then`", (promise) => ({ read: async () => ({ then: true, connected: true, connectedLabel: promise }) })],
     ["thrown by the getter of the label", (promise) => ({ read: async () => ({ connected: true, get connectedLabel() { throw promise; } }) })],
     ["as what another promise fails with", (promise) => ({ read: async () => ({ connected: Promise.reject(promise) }) })],
     ["as a promise that fails with itself", (promise) => {
