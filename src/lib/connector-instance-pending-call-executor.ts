@@ -68,6 +68,7 @@ import {
   wasOutwardHoldReleaseRefused,
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
+import { redactChatCaptureText } from "@/lib/chat-capture/redact";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 import type { callHeldRunPrimitive, callHostPrimitive, readCallerBoundToolPlan, RunToolRegistration } from "@/lib/extension-self-mcp";
 import {
@@ -243,11 +244,35 @@ function rowMetadata(row: ConnectorInstancePendingCallRecord): Record<string, un
 
 /** Bounded, secret-redacted result preview for `result_summary` (§3/§6.2). */
 export function buildResultSummary(result: unknown): { ok: true; resultPreview: string } {
+  const data = previewedData(result);
   const record =
-    result !== null && typeof result === "object" && !Array.isArray(result)
-      ? (result as Record<string, unknown>)
-      : { value: result };
+    data !== null && typeof data === "object" && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : { value: data };
   return { ok: true, resultPreview: redactArgsPreview(record, RESULT_PREVIEW_MAX_BYTES) };
+}
+
+/**
+ * What the preview of a tool's answer is made from (cinatra#6324): its data, whose fields are then masked by name. An
+ * answer with structured content is shown by that content alone, without the text copy beside it. A text that is JSON
+ * is read as data; any other text is masked as free text is.
+ */
+function previewedData(value: unknown): unknown {
+  if (typeof value === "string") {
+    if (/^\s*[[{]/.test(value)) {
+      try {
+        return previewedData(JSON.parse(value));
+      } catch {
+        // Not JSON after all: free text.
+      }
+    }
+    return redactChatCaptureText(value);
+  }
+  if (Array.isArray(value)) return value.map(previewedData);
+  if (value === null || typeof value !== "object") return value;
+  const answer = value as Record<string, unknown>;
+  if (Array.isArray(answer.content) && answer.structuredContent !== undefined) return previewedData(answer.structuredContent);
+  return Object.fromEntries(Object.entries(answer).map(([key, entry]) => [key, previewedData(entry)]));
 }
 
 /**

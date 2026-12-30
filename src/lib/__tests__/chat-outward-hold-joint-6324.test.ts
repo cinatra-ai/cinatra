@@ -59,6 +59,8 @@ const hoisted = vi.hoisted(() => ({
   // What the counting handler answers (undefined: a success that repeats its input), and how long it takes.
   answer: undefined as undefined | Record<string, unknown>,
   answerAfterMs: 0,
+  // The whole envelope the counting handler answers, when a case names one.
+  envelope: undefined as undefined | Record<string, unknown>,
   // The real edit handler with its real registration in the counting handler's place, and what it asked the store for.
   realEdit: false,
   requestReads: [] as unknown[],
@@ -177,7 +179,7 @@ vi.mock("@/lib/mcp-server", () => {
                   hoisted.runs += 1;
                   hoisted.received.push(input);
                   if (hoisted.answerAfterMs) await new Promise((done) => setTimeout(done, hoisted.answerAfterMs));
-                  return { structuredContent: hoisted.answer ?? { ok: true, input } };
+                  return hoisted.envelope ?? { structuredContent: hoisted.answer ?? { ok: true, input } };
                 },
                 planned: planned("agent_creation_request_edit", { subject: null }),
                 inputSchema: schema(),
@@ -393,6 +395,7 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.frames = [];
     hoisted.answer = undefined;
     hoisted.answerAfterMs = 0;
+    hoisted.envelope = undefined;
     hoisted.realEdit = false;
     hoisted.requestReads = [];
     extensionRegistryModule._resetExtensionMcpForTests();
@@ -502,6 +505,26 @@ describe("a held chat call, end to end in one process", () => {
       /^pending_confirmation: /,
     );
     expect(await confirm()).toMatchObject({ outcome: "decided", status: "executed" });
+  });
+
+  // A tool may mark an answer that carries data as an error. A caller of the tool reads the data; the confirmed run,
+  // which only records how the call went, keeps the mark.
+  it("records a confirmed call as failed when the tool marks its answer with data as an error", async () => {
+    hoisted.envelope = {
+      content: [{ type: "text", text: '{"state":"half done"}' }],
+      structuredContent: { state: "half done" },
+      isError: true,
+    };
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_17" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "error" });
+    expect(hoisted.runs).toBe(1);
+    // A call that no confirmation runs still gets the data.
+    const own = { userId: SESSION.userId, orgId: SESSION.orgId, platformRole: "member" as const };
+    await expect(
+      mcpRequestContextStorage.run(own, () => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_18" })),
+    ).resolves.toEqual({ state: "half done" });
   });
 
   it("records the failure also when the answer comes after the time limit", async () => {

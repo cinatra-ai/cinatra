@@ -318,6 +318,7 @@ type Answer = {
   structuredContent?: { request?: Record<string, unknown>; buildError?: { code: string; error: string } };
   error?: string;
   code?: string;
+  isError?: boolean;
 };
 
 function call(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
@@ -661,6 +662,30 @@ describe("agent creation: built in a private folder, published under `proposed`,
 
     expect(out.structuredContent?.buildError).toEqual({ code: "proposal_publish_failed", error: "The registry did not take the package." });
     expect(rowOf(out).publishResult).toBeNull();
+  });
+
+  it("a proposal and an edit whose package the registry did not take are answered as failed, a published one is not (cinatra#6324)", async () => {
+    const editTo = async (id: string, packageVersion: string) =>
+      (await handleAgentCreationRequestEdit(call("agent_creation_request_edit", {
+        id, packageVersion, oas: lanternFlow("lantern-notes-agent-v2"),
+      }, author))) as Answer;
+    registry.failPublishOf.add("@fixture-ns/lantern-notes-agent");
+
+    const proposed = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+    expect(proposed.structuredContent?.buildError?.code).toBe("proposal_publish_failed");
+    expect(proposed.isError).toBe(true);
+    const id = rowOf(proposed).id as string;
+    await decide(state.rows.get(id)!, "reject", admin);
+    const refused = await editTo(id, "0.2.0");
+    expect(refused.structuredContent?.buildError?.code).toBe("proposal_publish_failed");
+    expect(refused.isError).toBe(true);
+
+    registry.failPublishOf.clear();
+    await decide(state.rows.get(id)!, "reject", admin);
+    const published = await editTo(id, "0.3.0");
+    expect(published.structuredContent?.buildError).toBeUndefined();
+    expect(published.isError).toBeUndefined();
   });
 
   it("a member's build refusal names no operator setting", async () => {

@@ -610,6 +610,31 @@ describe("result summaries (§3/§6.2) — bounded + secret-redacted, never raw 
     expect(summary.resultPreview).not.toContain("hunter2");
   });
 
+  it("shows an answer with structured content by that content alone, masked by field name", () => {
+    const data = { request: { packageJson: { name: "@acme/a", apiKey: "made-up-value-one" } } };
+    const envelope = { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data };
+    // As the host's registration hands on a handler that answers with an envelope of its own.
+    const preview = buildResultSummary({ content: [{ type: "text", text: JSON.stringify(envelope) }], structuredContent: envelope })
+      .resultPreview;
+    expect(JSON.parse(preview)).toEqual({ request: { packageJson: { name: "@acme/a", apiKey: "[redacted]" } } });
+  });
+
+  it("reads a text that is JSON as data and masks any other text as free text", () => {
+    const preview = buildResultSummary({
+      content: [
+        { type: "text", text: JSON.stringify({ password: "made-up-value-two", rows: 2 }) },
+        { type: "text", text: "two rows written, client_secret=made-up-value-three" },
+      ],
+    }).resultPreview;
+    expect(JSON.parse(preview)).toEqual({
+      content: [
+        { type: "text", text: { password: "[redacted]", rows: 2 } },
+        { type: "text", text: "two rows written, client_secret=[REDACTED]" },
+      ],
+    });
+    expect(buildResultSummary("secret: made-up-value-four").resultPreview).not.toContain("made-up-value-four");
+  });
+
   it("wraps non-object results", () => {
     expect(buildResultSummary("plain").resultPreview).toContain("plain");
   });

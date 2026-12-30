@@ -483,8 +483,9 @@ export async function callHostPrimitive(
       | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
     // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool
-    // of the host may answer with an error and data; its callers read the data.
-    if (result?.isError === true && result.structuredContent === undefined) {
+    // of the host may answer with an error and data; its callers read the data. A confirmed call has no reader of
+    // the data, only a record of how it went (cinatra#6324), so its error mark stands.
+    if (result?.isError === true && (result.structuredContent === undefined || releasedId !== undefined)) {
       const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
       throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
     }
