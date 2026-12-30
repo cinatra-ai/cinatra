@@ -33,6 +33,7 @@ import {
 } from "../artifact-review-floor-gate.mjs";
 // Read through the namespace so a helper this file pins but the gate does not
 // export yet fails only its own tests, never the whole file at import time.
+import { isExactMimePattern } from "../../../src/lib/artifacts/exact-mime-pattern.mjs";
 import * as floorGate from "../artifact-review-floor-gate.mjs";
 
 const GATE = fileURLToPath(new URL("../artifact-review-floor-gate.mjs", import.meta.url));
@@ -270,7 +271,7 @@ const mapOf = (entries) =>
     .join("\n")}\n};\n`;
 
 test("a form with a quoted parameter is read whole, and its type is no floor type", () => {
-  for (const form of ['audio/ogg; codecs="vorbis"', 'video/mp4; codecs="avc1.4d002a, mp4a.40.2"', 'application/x-report; profile="a]b}"', 'application/x-report; note="a\\\\b // c"']) {
+  for (const form of ['audio/ogg; codecs="vorbis"', 'video/mp4; codecs="avc1.4d002a, mp4a.40.2"', 'application/x-report; profile="a]b}"', 'application/x-report; note="a\\\\b // c"', 'application/x-report; note="A * B"']) {
     const written = ["detail", "preview"].map((slot) => ({ packageName: "@acme/report-artifact", slot, representations: ["text/plain", form, "text/csv"] }));
     const entries = readGeneratedRendererEntries(mapOf(written));
     assert.deepEqual(entries.map(({ slot, representations }) => ({ slot, representations })), written.map(({ slot, representations }) => ({ slot, representations })));
@@ -360,6 +361,21 @@ test("a form a base names exactly on its own preview is bound without the allowl
   assert.deepEqual([...boundRepresentationProviders(entries, new Set(), CLASSES, "detail")], [["application/x-report", base.packageName]]);
   assert.deepEqual([...floorGate.inlineFormsOf(entries, new Set(), CLASSES, other.packageName)], []);
   assert.throws(() => boundRepresentationProviders(entries, new Set(), undefined, "detail"), InfraError);
+});
+
+test("a base names a form with an asterisk in a parameter, and none by a wildcard with a parameter", () => {
+  const named = ['application/x-report; note="A * B"', 'application/*; note="A"', 'application/x-*; note="A"'];
+  const entries = [{ packageName: "@acme/report-artifact", resolution: "required", slot: "preview", representations: named }];
+  assert.deepEqual([...floorGate.inlineFormsOf(entries, new Set(), CLASSES, "@acme/report-artifact")], named.slice(0, 1));
+});
+
+test("one rule tells an exact form from a wildcard, by type and subtype alone", () => {
+  for (const exact of ["image/png", "image/svg+xml", 'application/x-report; note="A * B"', 'audio/ogg; note="a/*"']) {
+    assert.equal(isExactMimePattern(exact), true, exact);
+  }
+  for (const other of ["*/*", "image/*", "*/x-report", "application/x-*-report", "application/*-report", 'image/*; note="A"', '*/*; note="A"', "text", "/plain", "text/", 'text; note="a/b"', '; note="a/b"', ""]) {
+    assert.equal(isExactMimePattern(other), false, other);
+  }
 });
 
 test("a type whose form is bound only by its base's own declaration is no floor type", () => {

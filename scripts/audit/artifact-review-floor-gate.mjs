@@ -116,6 +116,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
+import { isExactMimePattern } from "../../src/lib/artifacts/exact-mime-pattern.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -299,13 +300,6 @@ export function representationMatchSpecificity(pattern, mime) {
     if (mime.startsWith(prefix)) return 2;
   }
   return -1;
-}
-
-/** True iff `pattern` is an exact MIME (`type/subtype`), never a wildcard. */
-function isExactMimePattern(pattern) {
-  if (pattern.includes("*")) return false;
-  const slash = pattern.indexOf("/");
-  return slash > 0 && slash < pattern.length - 1;
 }
 
 /**

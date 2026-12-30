@@ -54,6 +54,7 @@ import {
   type GeneratedArtifactRendererEntry,
 } from "@/lib/generated/artifact-renderers";
 import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS, previewByteCapFor } from "@/lib/artifacts/artifact-read";
+import { isExactMimePattern } from "@/lib/artifacts/exact-mime-pattern.mjs";
 import { runtimeAssetRegistry } from "@/lib/artifacts/runtime-renderer-registry";
 
 /**
@@ -362,14 +363,6 @@ function guardedOptionalRendererEntries(): GeneratedArtifactRendererEntry[] {
     (entry) =>
       entry.resolution === "guardedOptional" && !systemPackages.has(entry.packageName),
   );
-}
-
-/** True iff `pattern` is an EXACT MIME (`type/subtype`) — not a type-wildcard
- *  and not the universal catch-all. */
-function isExactMimePattern(pattern: string): boolean {
-  if (pattern.includes("*")) return false;
-  const slash = pattern.indexOf("/");
-  return slash > 0 && slash < pattern.length - 1;
 }
 
 /**

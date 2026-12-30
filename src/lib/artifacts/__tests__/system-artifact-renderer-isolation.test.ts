@@ -80,6 +80,23 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       propsApiVersion: 1,
       load: async () => ({}),
     },
+    // A base for the wildcard rule: only an asterisk in the type or subtype is one.
+    "@example/quoted-artifact::preview": {
+      resolution: "required",
+      packageName: "@example/quoted-artifact",
+      slot: "preview",
+      representations: ['application/x-quoted; note="A * B"', 'application/*; note="A"', 'application/x-*; note="A"'],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/quoted-artifact::detail": {
+      resolution: "required",
+      packageName: "@example/quoted-artifact",
+      slot: "detail",
+      representations: ['application/x-quoted; note="A * B"', 'application/*; note="A"', 'application/x-*; note="A"'],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
     // A base for the served-class rule.
     "@example/listed-artifact::preview": {
       resolution: "required",
@@ -211,6 +228,14 @@ describe("a form binds only when its base names it on the preview or the host li
 
   it("the real preview route serves that form inline", async () => {
     expect(await answer("application/x-example-report")).toBe("200 inline");
+  });
+
+  it("binds and serves a form with an asterisk in a quoted parameter, and no wildcard with a parameter", async () => {
+    const form = 'application/x-quoted; note="A * B"';
+    const quoted = systemRepresentationProviderSpecs().filter((s) => s.packageName === "@example/quoted-artifact");
+    const own = quoted.filter((s) => s.pattern.includes(";"));
+    expect(own.map((s) => `${s.pattern} ${s.slot}`).sort()).toEqual([`${form} detail`, `${form} preview`]);
+    expect(await answer(form)).toBe("200 inline");
   });
 
   it.each(["image/bmp", "application/x-example-archive", "application/x-example-mixed", "application/xhtml+xml"])(
