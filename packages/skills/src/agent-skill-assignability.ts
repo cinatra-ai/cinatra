@@ -577,10 +577,11 @@ export function skillPackageName(packageId: string): string | null {
  * a person. The package name alone does not tell: a skill that a person made
  * from an installed one carries the package name of that one.
  *
- * Installed is a skill that an extension registered, a skill of a package with
- * an id of its own (`github:`, `verdaccio:`, `local:`, or found on disk), and a
- * skill that an agent package brought. The rest stands in a `custom:` package,
- * which is where a person's skills are saved.
+ * A skill that a person writes always gets an id that starts with `custom:`.
+ * Any other id was given at an installation and names the package, and it stays
+ * when a save files the skill under another package. With a `custom:` id,
+ * installed is what an extension registered, what has a package id of its own
+ * (found on disk), and what an agent package brought.
  */
 export function skillOwnership(
   skill: Pick<PersistedSkill, "id" | "packageId" | "packageName" | "agentId" | "level" | "isCustomSkill" | "sourcePath" | "source">,
@@ -588,10 +589,10 @@ export function skillOwnership(
 ): ExtensionOwnership {
   const installedAs = (packageName: string | null) =>
     extensionOwnership({ packageName, madeByPeople: false, instanceNamespace });
-  // The id and the agent name the package exactly. The name of the package row
-  // can be another package's, because both share one shortened package id.
-  const idPackage = skill.id.startsWith("@") ? skill.id.slice(0, skill.id.lastIndexOf(":")) : null;
-  const registeredName = idPackage ?? skill.agentId ?? skill.packageName;
+  if (!skill.id.startsWith("custom:")) return installedAs(skillPackageName(skill.id.slice(0, skill.id.lastIndexOf(":"))));
+  // The agent names the package exactly. The name of the package row can be
+  // another package's, because both share one shortened package id.
+  const registeredName = skill.agentId ?? skill.packageName;
   if (isExtensionRegisteredSkill(skill)) return installedAs(registeredName);
   if (!skill.isCustomSkill) {
     if (!skill.packageId.startsWith("custom:")) return installedAs(skillPackageName(skill.packageId));

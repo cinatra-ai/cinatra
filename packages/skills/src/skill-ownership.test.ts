@@ -25,6 +25,10 @@ describe("skillOwnership in the instance acme", () => {
     ["an uploaded own package", { id: "@acme/notes:outline", packageId: "local:@acme/notes", packageName: "@acme/notes" }, "own"],
     ["an own repository", { id: "github:Acme/notes:outline", packageId: "github:Acme/notes", packageName: "notes" }, "own"],
     ["a repository of another owner", { id: "github:other/notes:outline", packageId: "github:other/notes", packageName: "acme/notes" }, "third-party"],
+    ["a repository skill of another owner that an earlier save filed under a custom package", { id: "github:other/notes:outline", packageId: "custom:notes", packageName: "acme/notes" }, "third-party"],
+    ["the same when the save marked it as personal", { id: "github:other/notes:outline", packageId: "custom:personal-skills", isCustomSkill: true }, "third-party"],
+    ["another vendor's extension skill that an earlier save filed under a custom package", { id: "@other/notes:outline", packageId: "custom:acme-notes", packageName: "@acme/notes" }, "third-party"],
+    ["an own extension skill that an earlier save filed under a custom package", { id: "@acme/notes:outline", packageId: "custom:other-notes", packageName: "@other/notes" }, "own"],
     ["a folder on disk without a package name", { id: "installed:acme:outline", packageId: "installed:acme", packageName: "acme" }, "third-party"],
     ["a folder on disk with an own package name", { id: "@acme/notes:outline", packageId: "@acme/notes", packageName: "notes" }, "own"],
     ["a skill of an own agent package", { level: "agent", agentId: "@acme/notes-agent", packageName: "@acme/notes-agent" }, "own"],
@@ -52,5 +56,9 @@ describe("the description of skills_installed_upsert", () => {
 
   it("says that a skill of an extension is changed in the extension, and how long a change here stays", () => {
     expect(description).toContain("the next start replaces the change. To keep such a change, change the skill in the extension itself.");
+  });
+
+  it("says that a skill from a repository or a registry can't be changed here", () => {
+    expect(description).toContain("A skill that was installed from a repository or a registry can't be changed here.");
   });
 });

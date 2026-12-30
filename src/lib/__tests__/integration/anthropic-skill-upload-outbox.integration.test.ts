@@ -22,7 +22,8 @@
  * container); locally: point SUPABASE_DB_URL at a dev Postgres and run with
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
@@ -860,6 +861,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
 
 type Database = typeof import("../../database");
 let beforeNextReplace: (() => void) | undefined;
+let afterNextReplace: (() => void) | undefined;
 
 vi.mock("@/lib/database", async () => {
   const db = await vi.importActual<Database>("../../database");
@@ -870,7 +872,10 @@ vi.mock("@/lib/database", async () => {
       const hook = input.rowGuard && beforeNextReplace;
       if (hook) beforeNextReplace = undefined;
       hook?.();
-      return db.replaceSkillCatalogInDatabase(input);
+      db.replaceSkillCatalogInDatabase(input);
+      const after = input.rowGuard && afterNextReplace;
+      if (after) afterNextReplace = undefined;
+      after?.();
     },
   };
 });
@@ -987,6 +992,9 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     const otherVendor = {
       error: "This extension comes from another vendor, so it was not changed. To change it, create your own extension from it.",
     };
+    const notHere = {
+      error: "The files of this skill can't be changed in this installation, so it was not changed. Change it in its package and install the new version.",
+    };
     const teamOnly = {
       runListVisibility: ["team:group"], runDataVisibility: ["team:group"], runExecuteVisibility: ["team:group"], allowRunSharing: false,
     } as const;
@@ -1006,6 +1014,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     }
     beforeEach(() => {
       beforeNextReplace = undefined;
+      afterNextReplace = undefined;
       vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", join(storePath, "delivered"));
       return setNamespace("acme");
     });
@@ -1058,17 +1067,16 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const repositoryPath = join(storePath, "legacy", repository.replace("/", "-").toLowerCase());
       await writeFiles(join(repositoryPath, "skills", "outline"), files);
       const { upsertRepositoryBackedSkillPackage, writeSkillPackageAccessPolicy } = await store();
-      const install = () => upsertRepositoryBackedSkillPackage({
+      const { skills } = await upsertRepositoryBackedSkillPackage({
         packageId, name: repository, slug: repository.replace("/", "-").toLowerCase(), description: "Notes.",
         repositoryUrl: `https://github.com/${repository}`, repositoryPath,
       });
-      const { skills } = await install();
       const id = skills[0]!.id;
       await writeFile(join(repositoryPath, ".cinatra-skill-source.json"), JSON.stringify({ packageId }));
       expect(await writeSkillPackageAccessPolicy(packageId, teamOnly as never)).toEqual({ ok: true });
       db.updateSkillPrefillTextInDatabase(id, "Write an outline");
       await sync();
-      return { id, packageId, install, dir: join(repositoryPath, "skills", "outline") };
+      return { id, packageId };
     }
 
     /** A skill that an extension brings, registered as at a start. */
@@ -1089,50 +1097,34 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       return skillPackages.resolveEffectiveSkillAccessPolicy(catalog.skills.find((skill) => skill.id === id)!, catalog.skillPackages);
     }
 
-    it("of an own package from GitHub keeps the package, its access rule, the prompt text and the other files", async () => {
+    it("of an own package from GitHub is refused, and package, access rule, text, prompt text and files stay", async () => {
       const { id, packageId } = await fromGitHub("Acme/notes");
+      const row = stored(id);
+      const revision = await bundle(id);
+      expect(row).toMatchObject({ packageId, prefillText: "Write an outline", content: delivered });
+
+      expect(await edit(id)).toEqual(notHere);
+      await sync();
+      expect(stored(id)).toEqual(row);
+      expect(await access(id)).toMatchObject({ runListVisibility: ["team:group"] });
+      expect(await filesOf(id)).toEqual(files);
+      expect(await bundle(id)).toEqual(revision);
+    }, 120_000);
+
+    it("of an own extension's skill keeps the folder, the origin, the prompt text and the other files, until the next start or version", async () => {
+      const { id, dir, start } = await fromExtension("acme", "outlines");
+      db.updateSkillPrefillTextInDatabase(id, "Write an outline");
       const before = apartFromText(id);
-      expect(before).toMatchObject({ packageId, prefillText: "Write an outline" });
+      expect(before).toMatchObject({ source: { origin: "extension" }, isCustom: false, prefillText: "Write an outline" });
 
       expect(await edit(id)).toMatchObject({ content: text, message: "The next start replaces this change." });
       expect(stored(id).content).toBe(text);
       expect(apartFromText(id)).toEqual(before);
-      expect(await access(id)).toMatchObject({ runListVisibility: ["team:group"] });
       expect(await filesOf(id)).toEqual({ ...files, "SKILL.md": text });
-
-      // The same after the catalog is built again from the folders.
-      await sync();
-      expect(stored(id).content).toBe(text);
-      expect(apartFromText(id)).toEqual(before);
-      expect(await access(id)).toMatchObject({ runListVisibility: ["team:group"] });
-    }, 120_000);
-
-    it("of a skill with files in references lists all files in the new revision", async () => {
-      const { id, install, dir } = await fromGitHub("acme/references");
-      await edit(id);
+      // The new revision lists all files, those in references as they were.
       const revision = await bundle(id);
       expect(Object.fromEntries((revision?.files ?? []).map((file) => [file.path, file.bytes.toString("utf8")])))
         .toEqual({ ...files, "SKILL.md": text });
-
-      // The next version replaces the edit, and its files are the ones recorded.
-      await writeFile(join(dir, "SKILL.md"), delivered + "Second version.\n");
-      await install();
-      expect(stored(id).content).toBe(delivered + "Second version.\n");
-      const { captureSkillBundleFromDisk } = await import("@/lib/skill-bundle-store");
-      expect(await captureSkillBundleFromDisk(id, join(dir, "SKILL.md"))).toMatchObject({ authorityOwnedDivergence: false, changed: true });
-    }, 120_000);
-
-    it("of an own extension's skill keeps the folder, the origin and the files, until the next start or version", async () => {
-      const { id, dir, start } = await fromExtension("acme", "outlines");
-      const before = apartFromText(id);
-      expect(before).toMatchObject({ source: { origin: "extension" }, isCustom: false });
-
-      expect(await edit(id)).toMatchObject({ content: text, message: "The next start replaces this change." });
-      expect(stored(id).content).toBe(text);
-      expect(apartFromText(id)).toEqual(before);
-      expect(await filesOf(id)).toEqual({ ...files, "SKILL.md": text });
-      const revision = await bundle(id);
-      expect(revision?.files.map((file) => file.path).sort()).toEqual(Object.keys(files).sort());
       expect(db.readSkillActiveRevisionFromDatabase(id)).toMatchObject({ activeRevisionId: revision?.revisionId, content: text });
 
       await start();
@@ -1143,7 +1135,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       await writeFile(join(dir, "SKILL.md"), delivered + "Second version.\n");
       await start();
       expect(stored(id).content).toBe(delivered + "Second version.\n");
-      expect(apartFromText(id)).toEqual(before);
+      expect(apartFromText(id)).toEqual({ ...before, prefillText: stored(id).prefillText });
     }, 120_000);
 
     it("does not change a skill of another vendor, from GitHub, of an extension or of an agent", async () => {
@@ -1162,6 +1154,40 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
         expect(await filesOf(id)).toEqual(before);
         expect(db.readSkillActiveRevisionFromDatabase(id)).toEqual(revision);
       }
+    }, 120_000);
+
+    it("does not change another vendor's skill that an earlier save filed under a custom package", async () => {
+      const { id } = await fromExtension("other", "filed");
+      await (await store()).upsertSkill({ skillId: id, type: "organization", packageName: "Filed", name: "Outline", content: "Earlier edit." });
+      await sync();
+      const row = stored(id);
+      expect(row).toMatchObject({ packageId: "custom:filed", source: { origin: "custom" } });
+      expect(await edit(id)).toEqual(otherVendor);
+      expect(stored(id)).toEqual(row);
+      expect(await readFile(String(row.sourcePath), "utf8")).toBe("Earlier edit.");
+    }, 120_000);
+
+    // The superuser may write every file, so there the case does not exist.
+    it.skipIf(process.getuid?.() === 0)("writes nothing when the file of the skill is read-only", async () => {
+      const { id } = await fromExtension("acme", "read-only");
+      const row = stored(id);
+      await chmod(String(row.sourcePath), 0o444);
+      expect(await edit(id)).toEqual(notHere);
+      expect(stored(id)).toEqual(row);
+      expect(await filesOf(id)).toEqual(files);
+    }, 120_000);
+
+    it("leaves the text of the last save in the file when another save comes between", async () => {
+      const { id } = await fromExtension("acme", "two-saves");
+      const other = "Another writer's text";
+      afterNextReplace = () => {
+        patchSkill(id, { content: other });
+        writeFileSync(String(stored(id).sourcePath), other);
+      };
+      await edit(id);
+      expect(afterNextReplace).toBeUndefined();
+      expect(stored(id).content).toBe(other);
+      expect(await readFile(String(stored(id).sourcePath), "utf8")).toBe(other);
     }, 120_000);
 
     it("changes no skill of an extension in an instance without a namespace", async () => {
@@ -1209,7 +1235,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       });
       await sync();
       const row = stored(id);
-      expect(await edit(id)).toEqual({ error: expect.stringContaining("was not changed. Change it in its package") });
+      expect(await edit(id)).toEqual(notHere);
       expect(stored(id)).toEqual(row);
       expect(await filesOf(id)).toEqual(files);
     }, 120_000);
