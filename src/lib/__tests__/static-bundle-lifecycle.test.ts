@@ -236,6 +236,15 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(result.seededLive).toEqual([]);
   });
 
+  it("an adopted record counts as what the write says it is, not as it was read", async () => {
+    // Archived at the read, restored before the write.
+    readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("archived")]);
+    sourceSwitchExtension.mockResolvedValue(platformNonAnchorRow("active"));
+    const result = await runSeeder();
+    expect(result.seededLive).toEqual(["@cinatra-ai/bundled-connector"]);
+    expect(result.seededArchived).toEqual([]);
+  });
+
   it("LEGACY stringly `static-bundle:` platform anchor row → idempotently REWRITTEN to the typed source (cinatra#792 cutover)", async () => {
     // Clean cutover, no legacy-row reader shims: the retired encoding no longer
     // matches isStaticBundleAnchorSource, so the platform-row ADOPTION branch

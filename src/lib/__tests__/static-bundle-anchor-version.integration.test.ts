@@ -285,6 +285,35 @@ suite("built-in install records at start", () => {
     }
   });
 
+  it("leaves a registry record alone that is archived while it is being adopted", async () => {
+    const id = await installed("@edge-test/leaving-adoption", { fromRegistry: true });
+    image.records.push(inImage("@edge-test/leaving-adoption"));
+    image.afterRead = { packageName: "@edge-test/leaving-adoption", run: () => archive(id) };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await start();
+    vi.mocked(console.error).mockRestore();
+    expect(result.failed).toEqual(["@edge-test/leaving-adoption"]);
+    expect((await sourceOf(id)).type).toBe("verdaccio");
+    expect(await row(id)).toEqual(["1.0.0", OLD]);
+  });
+
+  it("names the holder also when it adopts the record", async () => {
+    const byDefault = await installed("@edge-test/adopt-held", { id: "iext_adopt_default", fromRegistry: true });
+    const sibling = await installed("@edge-test/adopt-held", {
+      id: "iext_adopt_sibling",
+      version: "2.0.0",
+      fromRegistry: true,
+      isDefault: false,
+    });
+    image.records.push(inImage("@edge-test/adopt-held"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await start();
+    const lines = logged.mock.calls.map((call) => String(call[0]));
+    logged.mockRestore();
+    expect(await row(byDefault)).toEqual(["1.0.0", OLD]);
+    expect(lines.filter((line) => line.includes(byDefault) && line.includes(sibling))).toHaveLength(1);
+  });
+
   it("names the holder that the write found when it appeared after the start's read", async () => {
     const anchor = await installed("@edge-test/late-holder", { id: "iext_late_anchor" });
     image.records.push(inImage("@edge-test/late-holder"));

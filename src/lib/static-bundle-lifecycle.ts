@@ -454,7 +454,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
           result.refreshFailed.push(rec.packageName);
           console.error(
             `[static-bundle-lifecycle] provenance refresh failed for ${rec.packageName} — the ` +
-              `anchor row stays live with stale version/digest until a later boot succeeds:`,
+              `anchor row keeps its previous version and digest:`,
             err instanceof Error ? err.message : err,
           );
         }
