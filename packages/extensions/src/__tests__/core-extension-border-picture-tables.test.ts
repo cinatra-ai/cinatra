@@ -91,6 +91,9 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a getter that returns JSX", "", "{ get icon() { return <svg />; } }", true],
     ["an image address in a nested object", "", "{ label: 'Site', logo: 'data:image/svg+xml;base64,AA==' }", true],
     ["an address of a page in a nested object", "", "{ label: 'Site', href: '/connectors/svg' }", false],
+    ["SVG path data", "", '"M1 1h22v22H1z"', true],
+    ["SVG path data in a nested object", "", '{ label: "Site", d: "M1 1h22v22H1z" }', true],
+    ["SVG path data in a constant", 'const QUILL = "M1 1h22v22H1z";', "QUILL", true],
     ["a picture in an array", "", "[<svg />]", true],
     ["a condition", "", "dark ? <svg /> : null", true],
     ["the other branch of a condition", "", "dark ? null : <svg />", true],
@@ -329,6 +332,93 @@ describe("core/extension border — a table that gives an extension a picture", 
       "1 planner-agent (object key)",
       "1 @example-vendor/writer (object key)",
     ]);
+  });
+
+  /** Whether the rule takes a text for a drawing. */
+  const isDrawing = (text: string) => {
+    const found = scan(`const T = { quillpress: ${JSON.stringify(text)} };`);
+    expect(["", "1 quillpress (object key)"]).toContain(found.join());
+    return found.length === 1;
+  };
+
+  // One row per reason to pass a text: the text, and the same text with only that fault put right, which is a drawing.
+  it.each([
+    ["the first command is no move", "h2v3", "M1 1h2v3"],
+    ["a move alone draws nothing", "M1 1", "M1 1h2"],
+    ["moves and a close draw nothing", "M1 1M2 2z", "M1 1M2 2h1z"],
+    ["a move with three numbers", "M1 1 2h3", "M1 1 2 2h3"],
+    ["a line with one number", "M1 1l2", "M1 1l2 3"],
+    ["a horizontal line without a number", "M1 1h", "M1 1h2"],
+    ["a vertical line without a number", "M1 1v", "M1 1v2"],
+    ["a cubic curve with three numbers", "M1 1c1 2 3", "M1 1c1 2 3 4 5 6"],
+    ["a cubic curve with four numbers", "M1 1c1 2 3 4", "M1 1c1 2 3 4 5 6"],
+    ["a smooth cubic curve with two numbers", "M1 1s1 2", "M1 1s1 2 3 4"],
+    ["a quadratic curve with two numbers", "M1 1q1 2", "M1 1q1 2 3 4"],
+    ["a smooth quadratic curve with one number", "M1 1t2", "M1 1t2 3"],
+    ["an arc with six numbers", "M1 1a1 2 0 0 1 5", "M1 1a1 2 0 0 1 5 6"],
+    ["a close with a number", "M1 1h2z3", "M1 1h2z"],
+    ["the first flag of an arc is a 2", "M1 1a1 2 0 2 1 5 6", "M1 1a1 2 0 1 1 5 6"],
+    ["the second flag of an arc is a 2", "M1 1a1 2 0 1 2 5 6", "M1 1a1 2 0 1 1 5 6"],
+    ["a comma before the first number", "M,1 1h2", "M1 1h2"],
+    ["a comma behind the last number", "M1 1h2,", "M1 1h2"],
+    ["a letter that is no command", "M1 1h2p3", "M1 1h2v3"],
+    ["a word behind the drawing", "M1 1h2 px", "M1 1h2"],
+  ])("passes a text because of one fault: %s", (_fault, text, drawing) => {
+    expect({ text: isDrawing(text), drawing: isDrawing(drawing) }).toEqual({ text: false, drawing: true });
+  });
+
+  it.each(["M1.2.3 LTS", "M4 Max", "Move 3 files to the folder"])("passes the ordinary text %j", (text) => {
+    expect(isDrawing(text)).toBe(false);
+  });
+
+  it.each([
+    ["commas between numbers", "M1,1L2,3"],
+    ["an exponent", "M1 1h3e1"],
+    ["a plus sign", "M1 1h+2"],
+    ["a number that ends in its point", "M1 1h2."],
+    ["numbers without a gap", "M1 1l.5.5-1-2"],
+    ["arc flags without a gap", "M1 1a2 2 0 012 2"],
+    ["a second arc without its letter, its flags without a gap", "M1 1a2 2 0 0 1 2 2 2 2 0 013 3"],
+    ["lines behind a move without a letter", "m1 1 2 2"],
+    ["space around it", "  M1 1h2\n"],
+  ])("reads a drawing written with %s", (_form, text) => {
+    expect(isDrawing(text)).toBe(true);
+  });
+
+  // Copied from core on the day of this rule; of the two brand drawings the first points, closed.
+  it.each([
+    ["the status banner, lines behind a move", "m8.5 12.5 2.5 2.5 4.5-5"],
+    ["the status banner, a dot", "M12 16h.01"],
+    ["the brand mark", "M191.97 93.64 L191.88 91.29 L191.74 88.94 L191.54 86.59Z"],
+    ["the brand name", "M81.66 -56.05 L81.99 -56.10 L82.31 -56.16 L82.61 -56.23Z"],
+    ["linkedin of the share row", "M4.98 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM3 9h4v12H3V9zm6 0h3.8l0 1.7h.1c.5-1 1.8-2 3.7-2 3.9 0 4.6 2.6 4.6 5.9V21H17v-5c0-1.2 0-2.8-1.7-2.8s-2 1.3-2 2.7V21H9V9z"],
+    ["x of the share row", "M17.5 3h3l-6.6 7.5L21.7 21h-6l-4.7-6.1L5.6 21h-3l7-8L2.6 3h6.1l4.3 5.6L17.5 3zm-1 16h1.7L7.6 4.8H5.8L16.5 19z"],
+    ["a list action", "M1.7 10s3.05-5.3 8.3-5.3 8.3 5.3 8.3 5.3-3.05 5.3-8.3 5.3S1.7 10 1.7 10Z"],
+    ["a plug", "m9 9 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"],
+    ["the spinner", "M20.5 12A8.5 8.5 0 0 0 12 3.5"],
+    ["the robot's screen", "M-50 0 L-50 76 Q-50 86 -40 86 L40 86 Q50 86 50 76 L50 0 Q50 -8 42 -8 L-42 -8 Q-50 -8 -50 0 Z"],
+    ["the robot's hood", "M146 188 C 150 130 176 86 212 72 C 226 66 240 64 252 64 C 262 64 270 70 268 80 L 264 100 C 272 88 288 82 300 82 C 332 82 356 118 362 188 Z"],
+  ])("reads a drawing of core: %s", (_name, d) => {
+    expect(isDrawing(d)).toBe(true);
+  });
+
+  // The share row of the approved design, with made-up drawings: only the name of the file and of the table count.
+  const SHARE_FILE = "src/components/svg-icons/share-network-icons.tsx";
+  const D = '"M1 1h22v22H1z"';
+  it.each([
+    ["linkedin in the table", SHARE_FILE, `const SHARE_NETWORK_PATHS: Record<string, string> = { x: ${D}, linkedin: ${D} };`, []],
+    ["linkedin in quotes in the table", SHARE_FILE, `const SHARE_NETWORK_PATHS = { "linkedin": ${D} };`, []],
+    ["linkedin in the table written as const", SHARE_FILE, `const SHARE_NETWORK_PATHS = { linkedin: ${D} } as const;`, []],
+    ["the same table in another file", "src/components/svg-icons/more-icons.tsx", `const SHARE_NETWORK_PATHS = { linkedin: ${D} };`, ["linkedin (object key)"]],
+    ["another connector in the table", SHARE_FILE, `const SHARE_NETWORK_PATHS = { linkedin: ${D}, quillpress: ${D} };`, ["quillpress (object key)"]],
+    ["linkedin in another table of the file", SHARE_FILE, `const MORE = { linkedin: ${D} };`, ["linkedin (object key)"]],
+    ["linkedin in an object inside the table", SHARE_FILE, `const SHARE_NETWORK_PATHS = { more: { linkedin: ${D} } };`, ["linkedin (object key)"]],
+    ["linkedin in a table of that name inside a function", SHARE_FILE, `function f() { const SHARE_NETWORK_PATHS = { linkedin: ${D} }; }`, ["linkedin (object key)"]],
+    ["linkedin in a property of that name", SHARE_FILE, `const MORE = { SHARE_NETWORK_PATHS: { linkedin: ${D} } };`, ["linkedin (object key)"]],
+    ["linkedin in a pair of the file", SHARE_FILE, `const PAIR = ["linkedin", ${D}];`, ["linkedin (pair)"]],
+  ])("reads the share row: %s", (_place, file, text, found) => {
+    const names = new Map(["linkedin", "quillpress"].map((name) => [name, [`@example-org/${name}-connector`]]));
+    expect(gate.scanExtensionPictureTables({ file, text, names }).map((f) => f.detail)).toEqual(found);
   });
 
   it("does not read declaration files and test helper modules", () => {
