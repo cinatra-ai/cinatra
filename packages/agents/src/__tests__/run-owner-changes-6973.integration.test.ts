@@ -186,6 +186,36 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("who may change the owners of a
     expect(await owners()).toEqual([first]);
   });
 
+  it("the last co-owner stays when the account of the starter no longer exists", async () => {
+    await client.query(`UPDATE "${schema}".agent_runs SET run_by = $2 WHERE id = $1`, [id, `gone-${id}`]);
+    Object.assign(session, { user: first, isAdmin: false });
+    for (const user of [second, third]) expect(await remove("agent_run", id, user)).toEqual({ ok: true });
+    expect(await remove("agent_run", id, first)).toEqual({ ok: false, error: "last_owner" });
+    expect(await owners()).toEqual([first, `gone-${id}`]);
+  });
+
+  it.each(ALL)("%s is refused for a starter whose account no longer exists", async (what) => {
+    const gone = `gone-${id}`;
+    await client.query(`UPDATE "${schema}".agent_runs SET run_by = $2 WHERE id = $1`, [id, gone]);
+    Object.assign(session, { user: gone, isAdmin: false });
+    expect(await CHANGES[what].change()).toEqual({ ok: false, error: "forbidden" });
+    expect(await owners()).toEqual([first, second, third, gone].sort());
+  });
+
+  it("the role of an administrator is read alike before and in the change, whatever blanks are around it", async () => {
+    const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
+    Object.assign(session, { user: administrator, isAdmin: true });
+    // Every blank that `trim` takes away, and two signs that it keeps.
+    const blanks = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((sign) => sign.trim() === "");
+    expect(blanks.length).toBeGreaterThan(20);
+    for (const around of [...blanks, blanks.join(""), "\u200b", "v"]) {
+      await client.query(`UPDATE public."user" SET role = $2 WHERE id = $1`, [administrator, `user,${around}admin${around}`]);
+      const may = await readUserIsPlatformAdminStrict(administrator);
+      expect(may, JSON.stringify(around)).toBe(around.trim() === "");
+      expect(await add("agent_run", id, newcomer), JSON.stringify(around)).toEqual(may ? { ok: true } : { ok: false, error: "forbidden" });
+    }
+  });
+
   it.each(ALL.flatMap((what) => [[what, "the starter", starter], [what, "an administrator", administrator]] as const))("%s, for %s, says so when the run is deleted at the same time, and changes nothing", async (what, _who, user) => {
     Object.assign(session, { user, isAdmin: user === administrator });
     const answer = await whileTheRunIsHeld(`DELETE FROM "${schema}".agent_runs WHERE id = $1`, [id], CHANGES[what].change);

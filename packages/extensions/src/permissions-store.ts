@@ -341,10 +341,13 @@ export type RunOwnersChange =
 
 const tableOf = (name: string) => `"${postgresSchema.replaceAll('"', '""')}"."${name}"`;
 
+/** The blanks that `trim` takes away in JavaScript, for a text of PostgreSQL. `btrim` alone takes spaces only. */
+const BLANKS = String.raw`E' \t\n\x0b\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'`;
+
 /**
- * Changes who owns a run. It locks the run, with a lock that excludes itself. Then one statement asks whether `by` may
- * make the change and whether somebody owns the run after it, and makes it. `$1` is the run, `$2` the person who asks
- * and `$3` a third value. `last` says that nobody would own the run; `change` takes its rows from `free`, which is
+ * Changes who owns a run. It locks the run, with a lock that excludes itself. Then one statement asks whether `by`
+ * has an account and may make the change, and whether somebody owns the run after it, and makes it. `$1` is the run,
+ * `$2` the person who asks and `$3` a third value. `last` says that nobody would own the run; `change` takes its rows from `free`, which is
  * empty when the change is refused or the run is gone.
  */
 async function changeRunOwners(
@@ -356,11 +359,11 @@ async function changeRunOwners(
   const ofRun = "resource_kind = 'agent_run' AND resource_id = $1";
   // The role of an administrator as `readUserIsPlatformAdminStrict` reads it.
   const text = `WITH allowed AS MATERIALIZED (
-      SELECT run_by FROM ${tableOf("agent_runs")} WHERE id = $1 AND (run_by = $2
+      SELECT run_by FROM ${tableOf("agent_runs")} WHERE id = $1 AND EXISTS (SELECT 1 FROM public."user" WHERE id = $2) AND (run_by = $2
         OR EXISTS (SELECT 1 FROM ${tableOf("extension_co_owners")} WHERE ${ofRun} AND user_id = $2)
         ${installer ? `OR EXISTS (SELECT 1 FROM ${tableOf("extension_access_policy")} WHERE ${ofRun} AND installed_by_user_id = $2)` : ""}
         OR EXISTS (SELECT 1 FROM public."user" person, unnest(string_to_array(person.role, ',')) part
-                   WHERE person.id = $2 AND btrim(part, E' \\t\\n\\r') = 'admin'))
+                   WHERE person.id = $2 AND btrim(part, ${BLANKS}) = 'admin'))
     ), free AS MATERIALIZED (SELECT 1 FROM allowed WHERE NOT (${last ?? "false"})), changed AS (${change})
     SELECT EXISTS (SELECT 1 FROM allowed) AS allowed, EXISTS (SELECT 1 FROM free) AS free`;
   try {
@@ -394,13 +397,16 @@ export async function addRunOwner(runId: string, userId: string, by: string): Pr
   });
 }
 
-/** Takes away a co-owner. Answers `last_owner` when nobody else owns the run. */
+/**
+ * Takes away a co-owner. Answers `last_owner` when nobody else owns the run. The starter counts only while the account
+ * exists; an entry of a co-owner goes with the account.
+ */
 export async function removeRunOwner(runId: string, userId: string, by: string): Promise<RunOwnersChange> {
   const coOwners = `SELECT 1 FROM ${tableOf("extension_co_owners")} WHERE resource_kind = 'agent_run' AND resource_id = $1`;
   return changeRunOwners(runId, by, {
     change: `DELETE FROM ${tableOf("extension_co_owners")} USING free
       WHERE resource_kind = 'agent_run' AND resource_id = $1 AND user_id = $3`,
-    last: `run_by IS NULL AND EXISTS (${coOwners} AND user_id = $3) AND NOT EXISTS (${coOwners} AND user_id <> $3)`,
+    last: `NOT EXISTS (SELECT 1 FROM public."user" WHERE id = run_by) AND EXISTS (${coOwners} AND user_id = $3) AND NOT EXISTS (${coOwners} AND user_id <> $3)`,
     value: userId,
     installer: true,
   });
