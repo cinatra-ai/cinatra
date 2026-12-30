@@ -71,11 +71,12 @@ export {
 /**
  * Check all settings paths before publishing any of them.
  * @param {string} packageName
+ * @param {unknown} kind
  * @param {unknown} declaration
  * @returns {[string, string[]][]}
  */
-export function secretSettingsEntries(packageName, declaration) {
-  const [problem] = secretSettingsProblems(declaration);
+export function secretSettingsEntries(packageName, kind, declaration) {
+  const [problem] = secretSettingsProblems(kind, declaration);
   if (problem) throw new Error(`${packageName} ${problem}`);
   return Object.entries(/** @type {Record<string, string[]>} */ (declaration));
 }

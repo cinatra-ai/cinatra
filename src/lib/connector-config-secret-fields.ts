@@ -43,6 +43,8 @@
 //     never routed through the seal path, so it is unaffected by rotation).
 // -----------------------------------------------------------------------------
 
+import { isDeepStrictEqual } from "node:util";
+
 import { GENERATED_SECRET_SETTINGS } from "@/lib/generated/agent-bindings";
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
 
@@ -267,7 +269,7 @@ function assertStoredSealsKept(connectorId: string, incoming: unknown, currentRa
   for (const [field, stored] of Object.entries(asRecord(currentRaw) ?? {})) {
     if (!isSealed(stored) || secretFieldsFor(connectorId).includes(field)) continue;
     const value = Object.hasOwn(given, field) ? given[field] : null;
-    if (value !== null && JSON.stringify(value) !== JSON.stringify(stored)) {
+    if (value !== null && !isDeepStrictEqual(value, stored)) {
       throw notSaved(connectorId, `the field ${field} is stored encrypted and is not declared as a secret field`);
     }
   }

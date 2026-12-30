@@ -390,10 +390,15 @@ describe("widget-token-broker — long-lived key auth + flag", () => {
     const auth = { instancesConfigKey: "pages", tokenConfigKey: "gate", requiredInstanceFields: ["id"] };
     const sealed = (key: string) => ({ __enc: 1, ...encryptSecret(key, "connector_config:gate.apiKey") });
     CONFIG.gate = { apiKey: sealed("sample-key") };
+    // The cached answer stays the first one, whatever is stored later.
+    readConnectorConfigMock.mockReturnValue({ apiKey: "sample-key" });
     expect(accepts("sample-key", auth)).toBe(true);
     CONFIG.gate = { apiKey: sealed("replacement") };
     expect(accepts("sample-key", auth)).toBe(false);
     expect(accepts("replacement", auth)).toBe(true);
+    CONFIG.gate = {};
+    expect(accepts("sample-key", auth)).toBe(false);
+    expect(accepts("replacement", auth)).toBe(false);
   });
 
   it("isAuthorizedLongLivedKey: constant-time match against configured apiKey", () => {

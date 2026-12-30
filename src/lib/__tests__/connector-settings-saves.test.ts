@@ -223,10 +223,19 @@ describe("a field that is stored encrypted and that no declaration names", () =>
     rows.set(key, JSON.stringify(row));
     save({ ...read("other", {}), size: 2 });
     expect(stored("other")).toEqual({ ...row, size: 2 });
+    // The order of the properties does not matter.
+    save({ ink: Object.fromEntries(Object.entries(row.ink).reverse()), size: 3 });
+    expect(stored("other")).toEqual({ ...row, size: 3 });
     const before = rows.get(key);
-    for (const ink of ["red", "", 7, sealedInk("other", "red"), { ...row.ink, note: "red" }, [{ code: "red" }]]) {
+    const { iv, ...withoutIv } = row.ink;
+    const others = [
+      "red", "", 7, [{ code: "red" }], sealedInk("other", "red"),
+      { ...row.ink, note: "red" }, withoutIv, { ...withoutIv, iv: `${iv}A` }, { ...row.ink, ciphertext: "red" },
+    ];
+    for (const ink of others) {
       expect(() => save({ ink })).toThrow("connector_config:other were not saved: the field ink is stored encrypted");
       expect(rows.get(key)).toBe(before);
+      expect(read("other", {})).toEqual({ ...row, size: 3 });
     }
     for (const given of [{ size: 3 }, { size: 3, ink: null }]) {
       rows.set(key, JSON.stringify(row));

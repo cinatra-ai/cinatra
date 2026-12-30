@@ -492,6 +492,12 @@ describe("cinatra.secretSettingsFields", () => {
     },
   );
 
+  it.each(["agent", "artifact", "skill"])("is refused in a package of the kind %s", async (kind) => {
+    await expect(generate(kind, { secretSettingsFields: { quill: ["ink"] } })).rejects.toThrow(
+      `${NAME} cinatra.secretSettingsFields can be declared only by a connector; the kind of this package is "${kind}".`,
+    );
+  });
+
   it("combines and sorts the distinct fields from two packages for one id", async () => {
     inventory.extensions = [NAME, "@made-up/second-connector"].map((name, index) => {
       const paths = index === 0 ? ["tips[].color", "ink"] : ["ink", "cap"];

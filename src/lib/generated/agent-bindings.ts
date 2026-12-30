@@ -77,7 +77,7 @@ export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentRevie
   { lane: "security-reviewer", packageName: "@cinatra-ai/security-reviewer-agent", skipOneStepFlow: false, kinds: ["agent", "artifact", "skill"] },
 ];
 
-// Which fields of a settings row the host encrypts at rest, by settings id: what the packages declare
+// Which fields of a settings row the host encrypts at rest, by settings id: what the connectors declare
 // (cinatra.secretSettingsFields) and the field of core's own Google sign-in row.
 export const GENERATED_SECRET_SETTINGS: Record<string, readonly string[]> = {
   ["drupal_widget_auth"]: ["apiKey"],

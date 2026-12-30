@@ -429,12 +429,17 @@ export function conflictingSecretPath(paths) {
 /**
  * The problems of a `cinatra.secretSettingsFields` value, one full sentence
  * each; empty when it is sound. The host encrypts the named fields of a settings
- * row for the packages of its image, so a value it cannot read in full is refused.
+ * row for the connectors of its image, so a value it cannot read in full is refused,
+ * and so is one in a package of another kind.
+ * @param {unknown} kind
  * @param {unknown} declaration
  * @returns {string[]}
  */
-export function secretSettingsProblems(declaration) {
+export function secretSettingsProblems(kind, declaration) {
   const field = "cinatra.secretSettingsFields";
+  if (kind !== "connector") {
+    return [`${field} can be declared only by a connector; the kind of this package is ${JSON.stringify(kind)}.`];
+  }
   if (!isPlainObject(declaration)) {
     return [`${field} must be an object keyed by settings id; it is ${JSON.stringify(declaration)}.`];
   }
@@ -4219,9 +4224,9 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     });
   }
 
-  // A package of any kind can declare them, so every kind is checked.
+  // Only a connector can declare them, so the rule is asked for every kind.
   if (Object.hasOwn(cinatra, "secretSettingsFields")) {
-    for (const detail of secretSettingsProblems(cinatra.secretSettingsFields)) {
+    for (const detail of secretSettingsProblems(kind, cinatra.secretSettingsFields)) {
       findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
     }
   }

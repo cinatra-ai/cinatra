@@ -22,12 +22,12 @@ Settings ids use lowercase letters, digits, underscores and hyphens. Each array 
 one or more distinct paths of the form `field` or `list[].field`, with names that begin
 with a letter. One name is a field or the head of a list, never both, and the `id` of a
 list entry is not a secret path. The package check and the manifest generator judge the
-declaration.
+declaration, and refuse it in a package that is no connector.
 
-Core encrypts each declared `field` when it stores the settings, for the packages built
-into the image; those of several packages for one id add up. The field of core's own
+Core encrypts each declared `field` when it stores the settings, for the connectors
+built into the image; those of several connectors for one id add up. The field of core's own
 Google sign-in row stands in the generator, because its connector is not in every image.
-A `list[].field` path, and the declaration of a package that is installed later, are
+A `list[].field` path, and the declaration of a connector that is installed later, are
 checked and not used yet.
 
 A save keeps a stored secret when the field is blank or missing, and removes it when the

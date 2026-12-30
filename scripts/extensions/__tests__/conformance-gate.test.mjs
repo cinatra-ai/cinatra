@@ -1582,6 +1582,18 @@ describe("conformance-gate — the declared connection fields of a connector (ci
     }
   });
 
+  it("refuses secret settings fields in a package that is no connector", () => {
+    for (const kind of ["agent", "artifact", "skill"]) {
+      const pkgDir = writeFixture(connectorDeclaring({ kind, secretSettingsFields: { quill: ["ink"] } }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      rmSync(pkgDir, { recursive: true, force: true });
+      expect(result.conform).toBe(false);
+      expect(connectionFieldDetails(result)).toEqual([
+        `cinatra.secretSettingsFields can be declared only by a connector; the kind of this package is "${kind}".`,
+      ]);
+    }
+  });
+
   it("a connector that declares its connection fields and keys conforms", () => {
     const pkgDir = writeFixture(
       connectorDeclaring({ mcpPrimitivePrefixes: ["probe_"], connectionConfigurationOnly: false, connectionKeys: ["probeMail", "probeMailOauth"] }),

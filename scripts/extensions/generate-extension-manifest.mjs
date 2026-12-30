@@ -1379,7 +1379,7 @@ export async function buildManifest() {
     const flags = entryFlags(x);
     const cin = readCinatraManifest(x.dir);
     if (cin.secretSettingsFields !== undefined) {
-      for (const [id, paths] of secretSettingsEntries(x.name, cin.secretSettingsFields)) {
+      for (const [id, paths] of secretSettingsEntries(x.name, x.kind, cin.secretSettingsFields)) {
         secretSettings[id] = [...new Set([...(secretSettings[id] ?? []), ...paths])].sort();
         const both = conflictingSecretPath(secretSettings[id]);
         if (both) throw new Error(`${x.name} cinatra.secretSettingsFields.${id}: ${both} is both a field and the head of a list.`);
@@ -3462,7 +3462,7 @@ export function emitAgentBindings(
     `export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n` +
     `${newAgentReviewerLines}` +
     `];\n\n` +
-    `// Which fields of a settings row the host encrypts at rest, by settings id: what the packages declare\n` +
+    `// Which fields of a settings row the host encrypts at rest, by settings id: what the connectors declare\n` +
     `// (cinatra.secretSettingsFields) and the field of core's own Google sign-in row.\n` +
     `export const GENERATED_SECRET_SETTINGS: Record<string, readonly string[]> = {\n` +
     `${secretLines}` +
