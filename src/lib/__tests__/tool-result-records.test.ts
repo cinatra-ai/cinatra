@@ -15,7 +15,6 @@ let afterSave: (() => void) | null = null;
 /** The store refuses a record with this key. */
 let refusedKey: string | null = null;
 vi.mock("@cinatra-ai/objects", () => ({
-  resolveIdentity: (_type: string, data: { key?: string }) => data.key ?? null,
   createSessionObjectsClient: (actor: Record<string, unknown>) => {
     actors.push(actor);
     return {
@@ -138,7 +137,7 @@ const CHAT = { orgId: "org-1", userId: "user-1", delegatedActor: { delegation: "
 function defineType(packageName: string) {
   objectTypeRegistry.removeByPackage("@example/records");
   objectTypeRegistry.removeByPackage("@example/other");
-  objectTypeRegistry.register({ type: RECORDS.typeId } as never, packageName);
+  objectTypeRegistry.register({ type: RECORDS.typeId, identityKey: (data: { key?: string }) => data.key ?? null } as never, packageName);
 }
 
 beforeEach(() => {
@@ -170,9 +169,10 @@ describe("the records a tool's result states", () => {
 
   it("binds the record to no project", async () => {
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
-    expect(saved.at(-1)).toMatchObject({ projectId: null });
+    expect(saved).toEqual([expect.objectContaining({ projectId: null })]);
     // A project the frame names opens nothing to that project.
     await inFrame({ ...FRAME, projectContext: { projectId: "project-9" } }, () => register(RECORDS, { record: RECORD })({}));
+    expect(saved).toHaveLength(2);
     expect(saved.at(-1)).toMatchObject({ projectId: null });
   });
 
@@ -186,6 +186,7 @@ describe("the records a tool's result states", () => {
   it("stores the record of a chat turn as its person's", async () => {
     await inFrame(CHAT, () => register(RECORDS, { record: RECORD })({}));
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1" });
+    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, rawData: RECORD, projectId: null }]);
   });
 
   it("stores every item of a list", async () => {
@@ -378,7 +379,21 @@ describe("the records a tool's result states", () => {
     defineType("@example/other");
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
     expect(asked).toEqual([]);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("not defined here"));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("owns and defines"));
+  });
+
+  it("stores nothing where one dependency holds the claim and another defines the type", async () => {
+    installed = [row({ dependencies: [...DEPENDENCIES, { packageName: "@example/other", kind: "artifact" }] })];
+    defineType("@example/other");
+    await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
+    expect(asked).toEqual([]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("owns and defines"));
+  });
+
+  it.each(["external_id", "externalId"])("stores no record whose only identity is its %s", async (field) => {
+    await inFrame(FRAME, () => register(RECORDS, { record: { [field]: "e-1" } })({}));
+    expect(asked).toEqual([]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("no identity"));
   });
 
   it("stores no record without an identity, and the others", async () => {

@@ -15,7 +15,7 @@ import "server-only";
 //
 // Nothing in this file names a package, a type or a tool.
 
-import { createSessionObjectsClient, resolveIdentity } from "@cinatra-ai/objects";
+import { createSessionObjectsClient } from "@cinatra-ai/objects";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
@@ -40,6 +40,15 @@ type Caller = {
   installId: string | null;
   imageCode: boolean;
 };
+
+/** The identity the type's definition gives the record, or null: also when it defines none or refuses it. */
+function ownIdentity(typeId: string, record: unknown): string | null {
+  try {
+    return objectTypeRegistry.resolve(typeId)?.identityKey?.(record as never)?.trim() || null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The install record of the code that registered the tool, and no other: the row the loader
@@ -138,22 +147,21 @@ export async function storeToolResultRecords(
           report("the registration has no live install record of its version");
           return;
         }
+        // One package has to define the type here and hold its claim: the admission is
+        // asked with that package's dependency alone.
+        const definer = objectTypeRegistry.definerOf(declaration.typeId);
         const admission = resolveArtifactDependencyAdmission({
           packageName: caller.packageName,
           packageVersion: caller.packageVersion,
-          cinatra: { dependencies: install.dependencies },
+          cinatra: { dependencies: install.dependencies.filter((edge) => edge.packageName === definer) },
           orgId,
         });
         if (!admitsArtifactType(admission, declaration.typeId)) {
-          report(`${caller.packageName} declares no artifact dependency that owns this type`);
+          report(`${caller.packageName} declares no artifact dependency that both owns and defines this type`);
           return;
         }
-        const definer = objectTypeRegistry.definerOf(declaration.typeId);
-        if (!definer || !admission.admittedPackages.includes(definer)) {
-          report("the type is not defined here by a package it depends on");
-          return;
-        }
-        if (!resolveIdentity(declaration.typeId, record)) {
+        // The type has to give it: an external id alone is not enough. The save names the row by one first.
+        if (!ownIdentity(declaration.typeId, record)) {
           report("the type gives this record no identity, so a repeated call could not be told apart");
           continue;
         }
