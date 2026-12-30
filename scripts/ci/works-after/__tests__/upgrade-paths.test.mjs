@@ -62,7 +62,8 @@ function assertPathEndsWithRefusal(script, [service, from, to], env = {}) {
     { ...env, UPGRADE_LEDGER_FILE: ledger, PATH: `${dir}:${process.env.PATH}` },
   );
   assert.equal(r.status, 3, `${why} must refuse: ${r.stdout}`);
-  const verdict = runNode([RESOLVE, service, from, to]).stdout;
+  const { status, stdout: verdict } = runNode([RESOLVE, service, from, to]);
+  assert.equal(status, 3, `${why}: the resolver refuses`);
   assert.notEqual(verdict, "", `${why}: the resolver prints a verdict`);
   const refusal = `ERROR: matrix refuses ${service}: ${from} -> ${to} (fail-closed; see verdict above). No mutation was performed.\n`;
   assert.equal(r.stdout.slice(-(verdict + refusal).length), verdict + refusal, `${why}: the refusal must be the last thing the path says`);
