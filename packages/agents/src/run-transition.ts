@@ -879,6 +879,8 @@ export async function bindDispatchAnswer(input: {
   attemptGeneration: number;
   taskId: string;
   contextId?: string | null;
+  /** Runs in the transaction of this write, while the run row is locked. What it throws rolls the write back. */
+  inTransaction?: (tx: typeof db) => Promise<void>;
 }): Promise<boolean> {
   return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)]);
 }
@@ -897,20 +899,25 @@ export async function runIsAtGeneration(
 
 /** The one write of an answer's task and context on the run's row, only while every condition holds. */
 async function bindAnswerTask(
-  input: { runId: string; orgId: string; taskId: string; contextId?: string | null },
+  input: { runId: string; orgId: string; taskId: string; contextId?: string | null; inTransaction?: (tx: typeof db) => Promise<void> },
   conditions: SQL[],
 ): Promise<boolean> {
-  const { runId, orgId, taskId } = input;
+  const { runId, orgId, taskId, inTransaction } = input;
   if (!runId || !taskId) throw new Error("bindAnswerTask: runId and taskId are required");
   const MAX_ATTEMPTS = 3;
   for (let attempt = 1; ; attempt++) {
     try {
-      const rows = await db
+      const write = async (executor: Pick<typeof db, "update">) => (await executor
         .update(agentRuns)
         .set({ a2aTaskId: taskId, ...(input.contextId ? { a2aContextId: input.contextId } : {}) })
         .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), ...conditions))
-        .returning({ id: agentRuns.id });
-      return rows.length === 1;
+        .returning({ id: agentRuns.id })).length === 1;
+      if (!inTransaction) return await write(db);
+      return await db.transaction(async (tx) => {
+        const written = await write(tx);
+        if (written) await inTransaction(tx as unknown as typeof db);
+        return written;
+      });
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).
       const msg = err instanceof Error ? err.message : String(err);

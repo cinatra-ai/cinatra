@@ -325,7 +325,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     await admin.query(`UPDATE ${T("connector_instance_pending_call")} SET status = 'executing' WHERE run_id = $1`, [run.runId]);
     await setRun(run, "status = 'running'");
   };
-  const waits = async (run: Seeded) => { const id = await leaveCall(run); await stopAtWaitingStep(run); return id; };
+  const waits = async (run: Seeded, made?: Stop["made"]) => { const id = await leaveCall(run); await stopAtWaitingStep(run, { made }); return id; };
   const answered = async (run: Seeded) => { await waits(run); await allowed(run); };
   const waitsLater = async (run: Seeded) => {
     await answered(run);
@@ -407,7 +407,31 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     const run = await seedRun();
     await leaveCall(run);
     await stopAtWaitingStep(run, { ...NAMELESS, state: "completed" });
-    expect((await runRow(run))?.error ?? "").not.toMatch(/publish_gate_unverified|held_calls_missing/);
+    expect([await runRow(run), await decisionsOf(run)]).toEqual([{ status: "completed", error: null }, []]);
+  });
+
+  // The report names no step, but carries values of its own for all that names a stop. Another report records the stop
+  // while this one is on its way: what it recorded stands, whole.
+  it.each<[string, "before" | "after", Stop["made"]]>([
+    ["just before this one is taken", "before", "changed"],
+    ["right after this one was taken", "after", "both"],
+  ])("a pause that names no step leaves the stop as another report recorded it %s", async (_name, when, made) => {
+    const run = await seedRun();
+    let recorded: unknown[] = [];
+    const all = async () => [await runRow(run), await stopOf(run), await storedRowsOf(run), await decisionsOf(run)];
+    const { bindDispatchAnswer } = transition;
+    vi.spyOn(transition, "bindDispatchAnswer").mockImplementationOnce(async (...args) => {
+      const theOther = async () => { await waits(run, "both"); recorded = await all(); };
+      if (when === "before") await theOther();
+      const taken = await bindDispatchAnswer(...args);
+      if (when === "after") await theOther();
+      return taken;
+    });
+    await stopAtWaitingStep(run, { says: { cinatra_gate_node: { node: " late", attestation: "g1:late" } }, names: "ctx-late", made });
+    expect(recorded).toEqual([{ status: "pending_approval", error: null }, [taskOf(run), taskOf(run), run.contextId, claimOf(run)],
+      [expect.objectContaining({ ambiguous: false }), expect.objectContaining({ ambiguous: false })], [expect.objectContaining({ status: "parked" })]]);
+    expect(await all()).toEqual(recorded);
+    expect(failedEndsOf(run)).toBe(0);
   });
 
   it.each<[string, (run: Seeded) => Promise<unknown>, string, string[]]>([
@@ -422,15 +446,39 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     expect((await decisionsOf(run)).map((row) => row.status)).toEqual(statuses);
   });
 
-  it("ends as failed when a call is left between the look of a pause that names no step and its move", async () => {
+  it.each(["before", "after"] as const)("ends as failed when a call is left just %s a pause that names no step is taken", async (when) => {
     const run = await seedRun();
     let id = "";
     const { bindDispatchAnswer } = transition;
-    vi.spyOn(transition, "bindDispatchAnswer").mockImplementationOnce(async (...args) => { id = await leaveCall(run); return bindDispatchAnswer(...args); });
+    vi.spyOn(transition, "bindDispatchAnswer").mockImplementationOnce(async (...args) => {
+      if (when === "before") id = await leaveCall(run);
+      const taken = await bindDispatchAnswer(...args);
+      if (when === "after") id = await leaveCall(run);
+      return taken;
+    });
     await stopAtWaitingStep(run, { ...NAMELESS, made: "both" });
     expect(await runRow(run)).toEqual({ status: "failed", error: expect.stringMatching(/^publish_gate_unverified: /) });
     expect([(await callRow(id))?.status, failedEndsOf(run), await legEndOf(run)]).toEqual(["cancelled", 1, expect.any(Date)]);
     expect(await outputsOf(run)).toEqual([RECEIPT, "write"].sort());
+  });
+
+  it("keeps the outputs of its finished steps when the gate of a pause that names no step cannot be stored", async () => {
+    const run = await seedRun();
+    vi.spyOn(a2a, "rememberLatestWayflowGateTask").mockRejectedValueOnce(new Error("redis does not answer"));
+    await expect(stopAtWaitingStep(run, { ...NAMELESS, made: "both" })).rejects.toThrow("redis does not answer");
+    expect(await outputsOf(run)).toEqual([RECEIPT, "write"].sort());
+    expect([await runRow(run), await legEndOf(run)]).toEqual([{ status: "running", error: null }, null]);
+  });
+
+  it("waits at a pause that names no step also when one output of its finished steps cannot be stored", async () => {
+    const run = await seedRun();
+    await admin.query(`ALTER TABLE ${T("agent_run_step_snapshots")} ADD CONSTRAINT made_up CHECK (node_id <> 'write') NOT VALID`);
+    try {
+      await stopAtWaitingStep(run, { ...NAMELESS, made: "both" });
+    } finally {
+      await admin.query(`ALTER TABLE ${T("agent_run_step_snapshots")} DROP CONSTRAINT made_up`);
+    }
+    expect([await runRow(run), await outputsOf(run), await gateTaskOf(run)]).toEqual([{ status: "pending_approval", error: null }, [RECEIPT], [taskOf(run), taskOf(run)]]);
   });
 
   it("runs its next attempt: the late answer of the attempt before writes nothing", async () => {

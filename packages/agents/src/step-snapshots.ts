@@ -327,8 +327,11 @@ export type StepSnapshotWriter = (row: StepSnapshotRow) => Promise<StepSnapshotW
 export async function writeStepSnapshotRow(
   row: StepSnapshotRow,
   opts?: { sendFence?: import("./run-status").SendFence; attemptGeneration?: number;
-    refused?: (tx: (typeof import("./db"))["db"]) => Promise<boolean> },
+    refused?: (tx: (typeof import("./db"))["db"]) => Promise<boolean>;
+    /** The write is a part of this transaction, which holds the run row. A write that fails leaves the rest of it as it is. */
+    tx?: (typeof import("./db"))["db"] },
 ): Promise<StepSnapshotWriteOutcome> {
+  if (opts?.tx) return opts.tx.transaction((part) => writeStepSnapshotRowVia(part, row));
   const { db } = await import("./db");
   const attemptGeneration = opts?.attemptGeneration;
   if (attemptGeneration !== undefined) {

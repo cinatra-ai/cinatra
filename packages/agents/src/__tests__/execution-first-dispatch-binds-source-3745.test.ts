@@ -1096,6 +1096,34 @@ describe("cinatra#6469 - an answer from before a retry", () => {
     });
     afterEach(() => { delete seam.__cinatraArtifactReviewGateSeam; });
 
+    it("a review that names no step and is waived: the pause the flow comes to next is taken as before, also while a call waits", async () => {
+      const heldCalls = await import("../run-held-calls");
+      const told = vi.spyOn(heldCalls, "tellStopForHeldCalls").mockResolvedValue("handled");
+      storeMock.readAgentRunById.mockResolvedValue(atTheStep("running"));
+      sendTask.mockResolvedValueOnce({ id: "task-next", contextId: "ctx-late", kind: "task", status: { state: "input-required" },
+        history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "another_step", attestation: "g1:made-up" } } }] } as never);
+      const metas: Array<Record<string, unknown>> = [];
+      storeMock.transitionRunStatus.mockImplementation(async (...args: unknown[]) => {
+        const meta = args[3] as { inTransaction?: (tx: unknown) => Promise<void> };
+        metas.push(meta);
+        await meta.inTransaction?.({ execute: async () => ({ rows: [{}] }) });
+      });
+      seam.__cinatraArtifactReviewGateSeam = { ...(seam.__cinatraArtifactReviewGateSeam as object),
+        decideDeclaredReview: vi.fn().mockResolvedValueOnce({ review: false, waived: true, reason: "waived" })
+          .mockImplementation(async (input: { targets: unknown }) => ({ review: true, targets: input.targets, reason: "review" })) };
+      try {
+        await handleFirstDispatchTaskState({ runId: RUN_ID, run: atTheStep("running") as never, fromStatus: "running", task: answered("input-required"),
+          authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 0, reviewWaiver: { executionAttemptId: "attempt-1" } });
+        expect(told).not.toHaveBeenCalled();
+        expect(moves().map(([, from, to]) => [from, to])).toEqual([["running", "pending_approval"]]);
+        expect(metas).toEqual([expect.objectContaining({ pauseTaskId: "task-next" })]);
+      } finally {
+        told.mockRestore();
+        storeMock.transitionRunStatus.mockReset().mockImplementation(async () => undefined);
+        sendTask.mockReset().mockImplementation(async () => { throw new Error("sent (test stop)"); });
+      }
+    });
+
     it.each([
       ["before the resume", () => storeMock.readAgentRunById.mockResolvedValue(atTheStep("stopped")), 0],
       ["after the credential", () => storeMock.readAgentRunById

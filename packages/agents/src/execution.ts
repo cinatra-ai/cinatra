@@ -2098,6 +2098,7 @@ async function resolveWayflowXRenderer(
 //   - failed         → emit RUN_ERROR, transition to failed
 //   - other (completed) → emit TEXT_MESSAGE_*, persist stepResults, RUN_FINISHED, transition to completed
 // ---------------------------------------------------------------------------
+type HeldCallsTx = NonNullable<Parameters<typeof namelessPauseIsForHeldCalls>[1]>;
 export type HandleWayflowTaskStateArgs = {
   runId: string;
   run: AgentRunRecord;
@@ -2110,9 +2111,12 @@ export type HandleWayflowTaskStateArgs = {
   onAnswerNotApplied?: () => void;
   /** cinatra#6469: called when the answer to a first dispatch was not applied: a retry has set the run back since it sent. */
   onAnswerFromBeforeRetry?: () => void;
-  /** cinatra#6469: asked in the transaction of the move that parks the run, while its row is locked. What it throws rolls
-   *  that move back; a `stale_from_status` leaves the run to the caller, as when another one moved it first. */
-  beforePark?: (tx: NonNullable<Parameters<typeof namelessPauseIsForHeldCalls>[1]>) => Promise<void>;
+  /** cinatra#6469: a pause that names no step may belong to a stop for held calls. `onTake` runs in the transaction that
+   *  binds the answer's task to the run, `onPark` in the one that parks it, each while the run row is locked. Both ask, and
+   *  what they throw rolls their transaction back; a `stale_from_status` leaves the run to the caller, as when another one
+   *  moved it first. `onTake` then stores what this handler else stores itself: the outputs of the finished steps, and the
+   *  names of the gate (`gate` tells their claim, or their fault). It is all about this one answer, never about a later one. */
+  nameless?: Record<"onTake" | "onPark", (tx: HeldCallsTx) => Promise<void>> & { gate: () => ReturnType<typeof rememberPausedGate> };
   /**
    * cinatra#1939 wave 2 (§2d) — the org-write authority grounding this handler's
    * internal transitions (→pending_approval / →failed / →completed). Each of the
@@ -2436,29 +2440,36 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   const pauseGeneration = task.status?.state === "input-required" ? attemptGeneration : undefined;
   const nameless = pauseGeneration !== undefined && claim.node === "";
   const pause = { runId, orgId: run.orgId, taskId: task.id };
-  // When this look fails, the stop's own road looks again before it writes. A call that is left after it is found by the
-  // same look in the move that parks the run.
-  let isStop = pauseGeneration !== undefined && (claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX)
-    || (nameless && (await namelessPauseIsForHeldCalls(pause).catch(() => true))));
+  let isStop = pauseGeneration !== undefined && claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX);
+  // A pause that names no step is asked for twice under the lock of the run: before it writes anything, and in the move
+  // that parks the run, for a call that was left in between. When a look fails, the stop's own road looks again.
+  const refuseStop = async (tx: HeldCallsTx) => {
+    isStop = await namelessPauseIsForHeldCalls(pause, tx).catch(() => true);
+    if (isStop) throw new RunTransitionError({ code: "stale_from_status", runId, from: fromStatus, to: "pending_approval" });
+  };
+  let gate: ReturnType<typeof rememberPausedGate> = Promise.resolve(null);
+  const storeOutputs = async (write: StepSnapshotWriter) => {
+    receiptNotStored = true;
+    await persistStepSnapshots({ runId, orgId: run.orgId, history, write });
+    receiptNotStored = (await persistSegmentReceipt({ runId, orgId: run.orgId, history, write })) === "not-stored";
+  };
   if (!isStop) {
     await handleWayflowTaskState({
       ...args,
       onSegmentReceiptNotStored: () => { receiptNotStored = true; },
       onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
-      ...(nameless ? { beforePark: async (tx) => {
-        isStop = await namelessPauseIsForHeldCalls(pause, tx);
-        if (isStop) throw new RunTransitionError({ code: "stale_from_status", runId, from: fromStatus, to: "pending_approval" });
-      } } satisfies Partial<HandleWayflowTaskStateArgs> : {}),
-    });
+      ...(nameless ? { nameless: { onPark: refuseStop, gate: () => gate, onTake: async (tx) => {
+        await refuseStop(tx);
+        await storeOutputs((row) => writeStepSnapshotRow(row, { tx }));
+        // A fault here is thrown where the handler reads the names, so it does not take the outputs with it.
+        gate = rememberPausedGate(runId, task);
+        await gate.catch(() => {});
+      } } } satisfies Partial<HandleWayflowTaskStateArgs> : {}),
+    }).catch((err: unknown) => { if (!isStop) throw err; });
   }
   if (isStop && pauseGeneration !== undefined) {
     const told = await tellStopForHeldCalls({ run, fromStatus, task, claim, attemptGeneration: pauseGeneration, authority,
-      storeStepOutputs: async (refused) => {
-        const write: StepSnapshotWriter = (row) => writeStepSnapshotRow(row, { attemptGeneration: pauseGeneration, refused });
-        receiptNotStored = true;
-        await persistStepSnapshots({ runId, orgId: run.orgId, history, write });
-        receiptNotStored = (await persistSegmentReceipt({ runId, orgId: run.orgId, history, write })) === "not-stored";
-      },
+      storeStepOutputs: (refused) => storeOutputs((row) => writeStepSnapshotRow(row, { attemptGeneration: pauseGeneration, refused })),
       announceFailed: (error) => announceFailedEnd({ runId, error, attemptGeneration: pauseGeneration }) });
     if (told === "changed-nothing") return;
   }
@@ -2481,6 +2492,25 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
     await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg,
       attemptGeneration: args.attemptGeneration ?? args.run.resetGeneration ?? 0 }, args.authority);
   }
+}
+
+/** The two names of the gate a run pauses at: its latest task (#1625), whose fault is thrown, and the step the runtime
+ *  signed for that task (cinatra#3745), whose fault is logged. Answers that claim. */
+async function rememberPausedGate(runId: string, task: HandleWayflowTaskStateArgs["task"]): Promise<{ node: string; attestation: string } | null> {
+  await rememberLatestWayflowGateTask(runId, task.id);
+  const gateNodeClaim = extractCinatraGateNodeClaim(
+    (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history,
+  );
+  if (gateNodeClaim) {
+    try {
+      await rememberWayflowGateNodeClaim(runId, task.id, gateNodeClaim);
+    } catch (err) {
+      console.warn(
+        `[wayflow-gate-node] run=${runId} task=${task.id} record failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  return gateNodeClaim;
 }
 
 /** cinatra#6074: the leg a resume's fence started, and whether the leg before it had recorded its end. */
@@ -2563,7 +2593,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // cinatra#6469: the answer to a first dispatch. The send can block for hours; meanwhile the run can fail and a retry
     // can set it back and start it again. The answer of the time before that retry writes nothing at all.
     const { bindDispatchAnswer } = await import("./run-transition");
-    if (!(await bindDispatchAnswer({ runId, orgId: run.orgId, attemptGeneration, taskId: task.id, contextId: task.contextId ?? null }))) {
+    if (!(await bindDispatchAnswer({ runId, orgId: run.orgId, attemptGeneration, taskId: task.id, contextId: task.contextId ?? null,
+      ...(args.nameless ? { inTransaction: args.nameless.onTake } : {}) }))) {
       console.warn(`[wayflow] run=${runId} task=${task.id} state=${taskState} is not applied: a retry has set the run back since`);
       args.onAnswerFromBeforeRetry?.();
       return;
@@ -2611,22 +2642,24 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // land that run's snapshots here. Never throws; a fault is logged.
   // cinatra#3745: on a claimed resume leg they are stored only after the claim
   // check above, so an answer that no longer holds the claim stores none.
-  await persistStepSnapshots({
-    runId,
-    orgId: run.orgId,
-    history: (task as { history?: ReadonlyArray<{ role?: unknown; metadata?: unknown }> }).history,
-    ...(sendFence ? { write: (row) => writeStepSnapshotRow(row, { sendFence }) } : {}),
-  });
-  // cinatra#4264 B1b — a Regenerate segment's signed receipt, verified against
-  // the same runId and stored before the resync; the completer refiles the
-  // segment's write only with it. Never throws.
-  const receipt = await persistSegmentReceipt({
-    runId,
-    orgId: run.orgId,
-    history: (task as { history?: ReadonlyArray<{ role?: unknown; metadata?: unknown }> }).history,
-    ...(sendFence ? { write: (row) => writeStepSnapshotRow(row, { sendFence }) } : {}),
-  });
-  if (receipt === "not-stored") args.onSegmentReceiptNotStored?.();
+  if (!args.nameless) {
+    await persistStepSnapshots({
+      runId,
+      orgId: run.orgId,
+      history: (task as { history?: ReadonlyArray<{ role?: unknown; metadata?: unknown }> }).history,
+      ...(sendFence ? { write: (row) => writeStepSnapshotRow(row, { sendFence }) } : {}),
+    });
+    // cinatra#4264 B1b — a Regenerate segment's signed receipt, verified against
+    // the same runId and stored before the resync; the completer refiles the
+    // segment's write only with it. Never throws.
+    const receipt = await persistSegmentReceipt({
+      runId,
+      orgId: run.orgId,
+      history: (task as { history?: ReadonlyArray<{ role?: unknown; metadata?: unknown }> }).history,
+      ...(sendFence ? { write: (row) => writeStepSnapshotRow(row, { sendFence }) } : {}),
+    });
+    if (receipt === "not-stored") args.onSegmentReceiptNotStored?.();
+  }
 
   // Defensive resync (idempotent if unchanged): persist task.id / contextId so
   // the next resume's reverse-lookup by a2aTaskId still finds the run if
@@ -2700,22 +2733,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // write can still race this read: the column is not this send's identity).
     // Redis is already load-bearing for gate resume (the reverse-map fallback),
     // so this is no new hard dependency.
-    await rememberLatestWayflowGateTask(runId, task.id);
-    // cinatra#3745 — record which step of the flow paused the run, as the flow
-    // runtime signed it. Best-effort: a store fault is logged and the
-    // interrupt proceeds exactly as it does without a claim.
-    const gateNodeClaim = extractCinatraGateNodeClaim(
-      (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history,
-    );
-    if (gateNodeClaim) {
-      try {
-        await rememberWayflowGateNodeClaim(runId, task.id, gateNodeClaim);
-      } catch (err) {
-        console.warn(
-          `[wayflow-gate-node] run=${runId} task=${task.id} record failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
+    // cinatra#3745: so is the step the flow runtime signed for it, best effort.
+    const gateNodeClaim = await (args.nameless ? args.nameless.gate() : rememberPausedGate(runId, task));
     // cinatra#4150: a publish gate is classified first. It parks on its decision record
     // only: no renderer, no generic review task. A missing or unverified claim on a
     // publishing template ends the run failed.
@@ -3396,6 +3415,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             await handleWayflowTaskState({
               ...args,
               task: nextTask,
+              nameless: undefined,
               claimedGate: waiverGate,
             });
             return;
@@ -3508,7 +3528,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         // winning is the only proof the run is really parked here.
         let parkedAtReview = false;
         try {
-          await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence, ...(args.beforePark ? { inTransaction: args.beforePark } : {}) }, authority);
+          await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence, ...(args.nameless ? { inTransaction: args.nameless.onPark } : {}) }, authority);
           parkedAtReview = true;
         } catch (e) {
           if (!(e instanceof RunTransitionError && e.code === "stale_from_status")) throw e;
@@ -3681,7 +3701,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       },
       parkRun: async () => {
         try {
-          await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence, ...(args.beforePark ? { inTransaction: args.beforePark } : {}) }, authority);
+          await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence, ...(args.nameless ? { inTransaction: args.nameless.onPark } : {}) }, authority);
         } catch (e) {
           if (e instanceof RunTransitionError && e.code === "stale_from_status") return;
           throw e;
