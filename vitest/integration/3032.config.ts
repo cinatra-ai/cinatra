@@ -51,6 +51,8 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       "src/lib/artifacts/__tests__/lifecycle-c-w8-image-tool.integration.test.ts",
+      // cinatra#7632: the results of a run that another run started belong to the narrower place; own schema.
+      "src/lib/artifacts/__tests__/started-run-narrower-place.integration.test.ts",
       // cinatra#4223: the page capture tool, on the same schema, after the image tool.
       "src/lib/artifacts/__tests__/page-capture-tool-4223.integration.test.ts",
       // cinatra#4223: a filed page capture read back through the artifact page and the review target.
