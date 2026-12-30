@@ -4,7 +4,7 @@ import { envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const rule = "connected-address-path";
 
-function check(source) {
+function check(source, files = {}) {
   const tree = {
     "package.json": { name: "core", dependencies: {} },
     [GATE_REL]: "// fixture",
@@ -14,12 +14,13 @@ function check(source) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 6, [rule]: [], "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
+      [`${rule}-stage`]: 7, [rule]: [], "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
     "src/app/api/kites/[id]/route.ts": "",
     "src/app/api/kites/[id]/edit/route.ts": "",
     "src/read.ts": source,
+    ...files,
   };
   const fixture = makeFloorRepo({ base: tree, head: tree });
   try {
@@ -38,10 +39,10 @@ const found = (result) => {
 };
 
 /** The paths the rule reports in one function that has the saved address `siteUrl`. */
-const paths = (body, outside = "") =>
-  found(check(`${outside}\nfunction open(siteUrl, other) {\n${body}\n}`)).map((line) => line.split(" open ")[1]);
+const paths = (body, outside = "", files = {}) =>
+  found(check(`${outside}\nfunction open(siteUrl, other) {\n${body}\n}`, files)).map((line) => line.split(" open ")[1]);
 
-it("is stage 6", () => expect(PATH_RULE_STAGE).toBe(6));
+it("is stage 7", () => expect(PATH_RULE_STAGE).toBe(7));
 
 describe("a connected address compared with a path", () => {
   const forms = [
@@ -433,5 +434,110 @@ describe("an origin kept under a name", () => {
     ["a URL that only shares the origin", `const pasted = other; if (pasted.origin !== ${origin}) return null; return pasted.includes("/kites/");`, "/kites/"],
   ])("%s still fails", (_, body, path) => {
     expect(paths(body)).toEqual([path]);
+  });
+});
+
+// The second file of the cases below, and the import of it.
+const KINDS = {
+  "src/kinds.ts": 'export const Kind = { View: "view" } as const;\nexport const PAGES_THERE = { view: "/kites" };\nexport const LIST_THERE = ["/kites"];',
+};
+const IMPORTS = 'import { Kind, LIST_THERE, PAGES_THERE } from "./kinds";';
+
+describe("a member of a table or a list as the compared text", () => {
+  // The rule for path tables reports none of these tables, so only the comparison is reported.
+  const held = `${IMPORTS} const PAGES = { view: "/kites", flight: "/api/flight", old: { list: "/boats" }, all: ["/kites", "/api/flight"] };
+const LIST = ["/kites", "/api/flight"]; const RULES = [{ path: "/kites" }, { path: "/api/flight" }]; const FLIGHTS = ["/api/flight"];`;
+  const at = "new URL(siteUrl).pathname";
+
+  it.each([
+    ["a member in a text method", `return ${at}.startsWith(PAGES.view);`, ["/kites"]],
+    ["a member in a case", `switch (${at}) { case PAGES.view: return 1; }`, ["/kites"]],
+    ["a member of an inner table", `return ${at} === PAGES.old.list;`, ["/boats"]],
+    ["a member under a second name", `const page = PAGES.view; return ${at} === page;`, ["/kites"]],
+    ["includes on a list in a table", `return PAGES.all.includes(${at});`, ["/kites"]],
+    ["a list method on a list written there", `return ["/kites", "/boats"].every((path) => ${at} !== path);`, ["/kites", "/boats"]],
+    ["a property of each member in a list method", `return RULES.some((rule) => ${at} === rule.path);`, ["/kites"]],
+    ["a property of each member in a loop", `for (const rule of RULES) if (${at} === rule.path) return 1;`, ["/kites"]],
+    ["a number as the key, read through a const", `const FIRST = 1; const TABLE = { 0: "/kites", 1: "/boats" }; return ${at} === TABLE[FIRST];`, ["/boats"]],
+    ["a const as the key, read by its text", `const VIEW = "view"; const TABLE = { view: "/boats", [VIEW]: "/kites" }; return ${at} === TABLE.view;`, ["/kites"]],
+    ["a member of another table as the key", `const KIND = { view: "v" }; const TABLE = { v: "/boats", [KIND.view]: "/kites" }; return ${at} === TABLE[KIND.view];`, ["/kites"]],
+    ["a function declaration given by its name", `function matches(path) { return ${at} === path; } return LIST.some(matches);`, ["/kites"], "matches"],
+    ["a function in a const given by its name", `const matches = (path) => ${at} === path; return LIST.find(matches);`, ["/kites"], "matches"],
+  ])("%s fails", (_, body, expected, name = "open") => {
+    const lines = found(check(`${held}\nfunction open(siteUrl, other) {\n${body}\n}`, KINDS));
+    expect(lines.map((line) => line.split(` ${name} `)[1]).sort()).toEqual([...expected].sort());
+  });
+
+  it.each([
+    ["a member that core serves", `return ${at} === PAGES.flight;`],
+    ["a list of paths that core serves", `return FLIGHTS.some((path) => ${at}.startsWith(path));`],
+    ["a value that is no connected address", "return LIST.some((path) => other.pathname.startsWith(path)) || other.pathname === PAGES.view;"],
+    ["a member that is not there", `return ${at} === PAGES.none || ${at} === LIST[9] || ${at} === LIST.first;`],
+    ["a table and a list imported from another file", `return ${at} === PAGES_THERE.view || LIST_THERE.some((path) => ${at} === path);`],
+    ["a function given to concat", `const matches = (path) => ${at} === path; return LIST.concat(matches);`],
+    ["the first parameter of a function given to reduce", `return LIST.reduce((path) => ${at} === path, other);`],
+    ["the second parameter of a function given to some", `return LIST.some((path, index) => ${at} === index);`],
+    ["a name that an inner function takes for a served list", `return LIST.some((path) => FLIGHTS.some((path) => ${at} === path));`],
+    ["a table and a list that hold themselves with three dots", `const RING = { ...RING, a: other }; const ROW = [...ROW]; return ${at} === RING[other] || ROW.includes(${at});`],
+    ["a member that stands for itself", `const RING = { next: RING.next }; return ${at} === RING.next;`],
+  ])("%s passes", (_, body) => {
+    expect(paths(body, held, KINDS)).toEqual([]);
+    // The same body with a member that fails: the case is read.
+    expect(paths(`if (${at} === LIST[0]) return 0; ${body}`, held, KINDS)).toEqual(["/kites"]);
+  });
+});
+
+// A key that the file shows is sure, and so is a place in front of the first `...`. Every other value can stand
+// under every key, and in a list at every place from the first `...` on. A sure key takes the place of the same
+// key before it.
+describe("which members of a table or a list a comparison reads", () => {
+  const held = `${IMPORTS} const view = "/kites"; const OLD = { list: "/boats", view: "/kites" };
+const TABLES = { a: { view: "/kites" }, b: { view: "/boats" } }; const GROUPS = { a: ["/api/flight", "/kites"], b: ["/boats"] };`;
+  const at = "new URL(siteUrl).pathname";
+  const K = "/kites", B = "/boats", C = "/cars";
+  const tables = [
+    // [form, table, read under the key view, read under a key that is not shown]
+    ["shown keys", '{ view: "/kites", list: "/boats" }', [K], [K, B]],
+    ["the short form", '{ view, list: "/boats" }', [K], [K, B]],
+    ["one key twice", '{ view: "/kites", view: "/boats" }', [B], [B]],
+    ["three dots", "{ ...OLD }", [K, B], [K, B]],
+    ["three dots, then the same key", '{ ...OLD, view: "/api/flight" }', [], [B]],
+    ["three dots, then a method under the same key", "{ ...OLD, view() {} }", [], [B]],
+    ["three dots, then another key", '{ ...OLD, more: "/cars" }', [K, B], [K, B, C]],
+    ["a key, then three dots", '{ view: "/cars", ...OLD }', [C, K, B], [C, K, B]],
+    ["three dots of one of two tables", "{ ...TABLES[other] }", [K, B], [K, B]],
+    ["three dots of a parameter", '{ ...other, view: "/kites", list: "/boats" }', [K], [K, B]],
+    ["an imported key", '{ [Kind.View]: "/kites", list: "/boats" }', [K], [K, B]],
+    ["an imported key, then a shown key", '{ [Kind.View]: "/kites", view: "/api/flight" }', [], [K]],
+    ["a shown key, then an imported key", '{ view: "/api/flight", [Kind.View]: "/kites" }', [K], [K]],
+  ];
+  const lists = [
+    // [form, list, read at place 0, at place 1, at every place]
+    ["elements", '["/kites", "/boats"]', [K], [B], [K, B]],
+    ["an element, then three dots", '["/cars", ...GROUPS.a]', [C], [K], [C, K]],
+    ["three dots, then an element", '[...GROUPS.a, "/cars"]', [K, C], [K, C], [K, C]],
+    ["three dots of one of two lists", "[...GROUPS[other]]", [K, B], [K, B], [K, B]],
+    ["three dots of a parameter, then an element", '[...other, "/kites"]', [K], [K], [K]],
+  ];
+  const read = (value, body) => paths(`const HELD = ${value}; ${body}`, held, KINDS).sort();
+
+  it.each(tables)("a table with %s", (_, table, known, notShown) => {
+    expect(read(table, `return ${at} === HELD.view;`)).toEqual([...known].sort());
+    expect(read(table, `return ${at} === HELD["view"];`)).toEqual([...known].sort());
+    expect(read(table, `return ${at} === HELD[other];`)).toEqual([...notShown].sort());
+    expect(read(table, `return ${at} === HELD[Kind.View];`)).toEqual([...notShown].sort());
+  });
+
+  it.each(lists)("a list with %s", (_, list, first, second, every) => {
+    expect(read(list, `return ${at} === HELD[0];`)).toEqual([...first].sort());
+    expect(read(list, `return ${at} === HELD[1];`)).toEqual([...second].sort());
+    expect(read(list, `return ${at} === HELD[other];`)).toEqual([...every].sort());
+    expect(read(list, `return HELD.includes(${at});`)).toEqual([...every].sort());
+    expect(read(list, `return HELD.some((path) => ${at} === path);`)).toEqual([...every].sort());
+    expect(read(list, `for (const path of HELD) if (${at} === path) return 1;`)).toEqual([...every].sort());
+  });
+
+  it("a list with three dots under a name that is no place", () => {
+    expect(read("[...GROUPS.a]", `return ${at} === HELD.first;`)).toEqual([]);
   });
 });

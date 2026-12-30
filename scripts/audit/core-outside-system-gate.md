@@ -26,7 +26,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 6). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 7). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
 The recorded dependencies today: none. A new one is not recorded; it fails.
 
@@ -166,6 +166,20 @@ The rule also follows these values in the same file.
   is a declaration or the value of a variable, and the call uses its plain name; or
   the function is called where it stands, such as `(function open(base) { … })(siteUrl)`.
   Values that depend on each other in a circle stop the read.
+- Stage 7 also reads the arguments of a method and of a constructor of the same file.
+  A method is one of a class or of an object literal, or a function in a field of a
+  class or under a key of an object literal. It is called with a dot, and the compiler
+  finds the class or the object from the name in front of the dot. `new Kite(address)`
+  reaches the constructor that `Kite` itself writes. An argument behind a spread is not read.
+- `this.base` counts if the class gives an address to that field: where the field is
+  declared, with `this.base = address`, or as a parameter that declares it, such as
+  `constructor(private base: string)` (stage 7).
+- A name taken out in a parameter counts (stage 7): a property with the name of an
+  address, such as `function open({ siteUrl: base })`; a name that a call gives an
+  address, such as `open({ base: siteUrl })` for `function open({ base })`, also with
+  the object in a `const`, but only under a key that the object itself shows, not
+  through `...`; a part of an address, such as
+  `function open({ origin })` with `open(new URL(siteUrl))`; and the defaults.
 - A name taken out of an address counts, such as `const { origin } = new URL(siteUrl)`
   or `const { root } = parseRoot(siteUrl)`, also later with
   `({ root } = parseRoot(siteUrl))`, with another name or with a default (stage 5).
@@ -192,6 +206,9 @@ The examples assume core serves only `/api/a2a`.
 | Value set later | `let base; base = siteUrl; base + "/kites/view"` | `let base; base = other; base + "/kites/view"` |
 | Named part set later | `let root; ({ root } = parseRoot(siteUrl)); root + "/kites/view"` | the same with `parseRoot(other)` |
 | Function called where it stands | `(function open(base) { return base + "/kites/view" })(siteUrl)` | the same, called with `(other)` |
+| Method | `class Kite { open(base) { return base + "/kites/view" } }`, called as `new Kite().open(siteUrl)` | the same, called with `(other)` |
+| Constructor and field | `class Kite { constructor(private base) {} open() { return this.base + "/kites/view" } }` with `new Kite(siteUrl)` | the same with `new Kite(other)` |
+| Name taken out in a parameter | `function open({ base }) { return base + "/kites/view" }`, called as `open({ base: siteUrl })` | the same, called as `open({ base: other })` |
 | Origin and path name | `const base = url.origin + url.pathname; base + "/kites/view"`, if `url` is an address | `const base = siteUrl + "/api/a2a"; base + "/kites/view"` |
 | Origin and path name in the join | `` `${url.origin}${url.pathname}/kites/view` ``, also with `+`, if `url` is an address | the same, if `url` is no address |
 
@@ -215,6 +232,45 @@ changes nothing.
 | G | Each text of an array, written there or kept in a `const`, also as the argument of `Object.freeze`, whose `includes` or `indexOf` takes an address. | `["/kites/view"].includes(new URL(siteUrl).pathname)` | `["/api/a2a"].includes(new URL(siteUrl).pathname)` |
 | H | The text of a `case` in a `switch` over an address. | `switch (siteUrl) { case "/kites/view": }` | the same over `other` |
 | I | A regular expression used on an address (`test`, `exec`, `match`, `matchAll`, `search`, `replace`, `replaceAll`, `split`): written there, made with `RegExp` from a text, a template or a `+` chain, or kept in a `const`. | `/\/kites\/view$/.test(siteUrl)` | `siteUrl.replace(/\/+$/, "")` |
+
+Stage 7 also reads a member of a table or a list as the text of E, F and H, and a
+list in G that is such a member. The table is an object literal and the list an array
+literal, written there or kept in a `const` of the file, also inside one another.
+
+| Member | Refused | Accepted |
+|---|---|---|
+| By name or place | `url.pathname === PAGES.view`, `=== PAGES["view"]`, `=== LIST[0]` | the same, if the member is `"/api/a2a"` |
+| With a key that is not written: each member | `url.pathname === PAGES[kind]` | the same, if core serves each member |
+| Each member in turn: the first parameter of a function given to `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `filter`, `forEach`, `map` or `flatMap`, and the name of a `for … of` loop | `LIST.some((path) => url.pathname.startsWith(path))` | the same, if core serves each member |
+| A property of each member | `RULES.some((rule) => url.pathname === rule.path)` | the same, if core serves each path |
+
+Forms of a table that these reads know: `key: value` with a name, a text or a number as
+the key, or `[key]`; the short form `{ view }`; and the values of another table of the
+file behind `...`. A key in brackets is read in the table and in the use alike: a text, a
+number, the name of a `const` that holds one, or a member of a table of the file. In the
+use, a key that the file does not show stands for each member.
+Forms of a list: its elements, and those of another list of the file behind `...`.
+One rule says which value a read gets:
+
+- A value under a key that the file shows stands under that key only. An element in front
+  of the first `...` of its list stands at its place only.
+- Each other value can stand under every key, and in a list at every place from the first
+  `...` on: a value under a key that
+  the file does not show, such as `[Kind.View]` with an imported `Kind`; a value that comes
+  through `...`; and an element behind a `...`. So `{ ...OLD }` read as `.view` gives each
+  value of `OLD`.
+- A key that the file shows takes the place of the same key before it. In
+  `{ ...OLD, view: "/boats" }` the `view` of `OLD` no longer counts, and `.view` gives
+  `/boats` alone.
+
+What another value behind `...` holds is not read.
+Forms of a function for a list method: written in the call, or given by its name, as in
+`LIST.some(matches)`. The name is that of a function declaration of the file or of the
+variable that holds the function. Of a function that calls itself for the members of a
+member, the first level inside is read.
+
+A path table that D finds and whose member is compared gives two findings: the table
+and the comparison.
 
 In E to I a text, a list and a regular expression are read behind brackets, `as`,
 `satisfies`, `<T>`, `!`, `Object.freeze` and the name of a `const` of the file, in
@@ -244,19 +300,22 @@ name of the file, as in `const incoming = pasted.origin` or
 Only a side that is an address without any such comparison passes this on, and
 only what is written in place counts: here a parameter takes neither the
 arguments of its calls nor its default, and a URL is followed back through a name
-only when the name holds one value. So a chain of comparisons is not read (next
-stage). A comparison of the origin of an address with the origin of the product's
+only when the name holds one value. So a chain of comparisons is not read (see the limits). A comparison of the origin of an address with the origin of the product's
 own base URL, as a guard against a connection to itself, makes that base count.
 
-Not read yet: a part of a path compared without its `/` (such as
-`segments[0] === "kites"`), a text without a leading `/`, a comparison that a function of
-another file makes, a comparison in a callback over a list of paths (such as
-`PATHS.some((p) => pathname.startsWith(p))`), and a `Set` or a `Map` of paths.
-Next stage, not read yet: what a regular expression can match. An expression with
+Not read: a text without a leading `/`, a comparison that a function of another file makes, and a `Set` or a `Map` of paths. Of the members of a table or a
+list, not read, next stage: a member as a part of a longer text, a member that is a regular
+expression, a name taken out of a member (`({ path }) => …`), a list that a call gives
+back (`Object.values(PAGES)`, `LIST.filter(…).some(…)`), a getter, a method given as the
+function (`LIST.some(this.matches)`), a text that a call passes to a parameter
+(`matches(PAGES.view)`), and a member in a join (`siteUrl + PAGES.view`). Also next stage: a
+loop with a variable that exists (`for (path of LIST)`), and a function with an explicit
+`this` in front of its first parameter (`LIST.some(function (this: Kite, path) { … })`).
+Not read: what a regular expression can match. An expression with
 a group, a choice, an optional or repeated part, a class or a wildcard, or made
 from a part that is not written, reports nothing, such as `/\/kites\/[^/]+$/`.
-Also not read: a value that changes inside one segment of a compared text ends the
-path there, so `` `/kites/v${version}/view` `` is read as `/kites/v`. Nor is an
+A value that changes inside one segment of a compared text ends the
+path there, so `` `/kites/v${version}/view` `` is read as `/kites/v`. Not read: an
 origin that is looked up in a list or a set instead of compared, such as
 `allowed.includes(pasted.origin)`. Not read either: a compared URL that is not
 under a name, such as `new URL(req.url)` written twice, an origin that another
@@ -326,7 +385,26 @@ The check treats a page or route file inside a Next.js private folder (a folder
 whose name starts with an underscore) as a served route. This can exempt a path
 that core does not serve.
 
+Stated limits of the comparisons and of an address handed on, no stages:
+
+- A part of a path compared without its `/`, such as `segments[0] === "kites"`. A bare
+  word names no path.
+- A word inside a group or a choice of a regular expression.
+- A part that changes inside one segment. The path before it is still read.
+- An origin that is compared after steps in between, such as a chain of comparisons or
+  `new URL(pasted.href).origin`. No place on main does this.
+- Of an address handed on: a method that an interface or an imported type declares, a
+  method called in brackets, `super(address)`, a class that takes its constructor from
+  another class, a field read other than with `this`, a key in brackets in the parameter
+  itself, and an object inside an object that is taken out in a parameter. Also a method
+  of an object behind `satisfies` with an imported type, behind `Object.freeze` or from a
+  promise, a method with overloads, and a function given by its name under a key, such as
+  `{ open }`.
+
 ### Not read, next stage
+
+- Address names from record types of another file and from columns of database tables.
+- An address that comes in from another file as a parameter.
 
 - `new URL(address, base)` with a second argument as an address.
 - A path in a plain constant that no address is near. Three such constants on main hold
@@ -358,15 +436,15 @@ that core does not serve.
 - A part of a helper result read with a dot, other than `origin` and `pathname`
   (`parseRoot(siteUrl).root`), and in a join text methods on an address other than `replace`,
   `replaceAll`, `trim`, `trimEnd` and `slice`, such as `split` or `toLowerCase`.
-- Arguments of a method, of a constructor, of `call`, `apply` and `bind`, of a function
+- Arguments of `call`, `apply` and `bind`, of a function
   called from another file, of a function handed to another call (`rows.map((base) => …)`)
   or set later with `=`, and spread arguments.
-- Names taken out of a list (`[base] = …`), out of an object inside another object, in
-  a parameter or in a loop; the variable of a loop. In a loop, a property with the name of
+- Names taken out of a list (`[base] = …`), out of an object inside another object,
+  or in a loop; the variable of a loop. In a loop, a property with the name of
   an address still counts.
 - The value of a second `var` declaration of the same name.
-- Assignments other than `=`, and a value held in a property, such as `this.base = siteUrl`
-  or `url.pathname = "/kites/view"`. A property with the name of an address still counts.
+- Assignments other than `=`, and a value held in a property that is no field of a class, such as
+  `url.pathname = "/kites/view"`. A property with the name of an address still counts.
 - An address given by `?:`, `&&`, `await` or the right side of `??` and `||`.
 - A join made by a method, such as `concat` or `join`.
 - A spread element of a list.
@@ -521,7 +599,7 @@ Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
   head must always have that array, even when empty. Its
-  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (6).
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (7).
   A missing stage on the base means stage 1. When the base stage is lower,
   the guard prints one line and skips the path comparison for that run.
   At the same or a higher base stage, each new path entry fails.
