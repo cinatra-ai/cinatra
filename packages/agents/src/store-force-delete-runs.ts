@@ -4,8 +4,8 @@
  * Split out because the file-size ratchet on `store.ts` is a one-way ceiling and
  * this is exactly the vertical slice it asks for: one destructive helper, its
  * long "do not use this" rationale, and the run-id capture the execution-plane
- * teardown depends on. It reaches only `./db` and `./schema`, so nothing here
- * imports `store.ts` and no cycle is possible.
+ * teardown depends on. Beside `./db` and `./schema` it reaches only the event
+ * log, so nothing here imports `store.ts` and no cycle is possible.
  */
 
 import { eq, desc, sql } from "drizzle-orm";
@@ -75,6 +75,23 @@ import {
  */
 export const MAX_REPORTED_TEARDOWN_RUN_IDS = 5_000;
 
+/**
+ * The log of a deleted run gets the expiry of an ended run (cinatra#7854): no
+ * status change is left to give it one. Some at a time, after the delete is
+ * committed, and the delete does not wait: a failure is told, never raised.
+ */
+async function expireDeletedRunLogs(runIds: readonly string[]): Promise<void> {
+  // Loaded here: the event log's package reaches back into this one, and the store imports this file.
+  const { expireRunStream } = await import("@cinatra-ai/a2a");
+  for (let from = 0; from < runIds.length; from += 100) {
+    const failed = (await Promise.allSettled(runIds.slice(from, from + 100).map((id) => expireRunStream(id))))
+      .filter((outcome) => outcome.status === "rejected");
+    if (failed.length > 0) {
+      console.error("[agents/store] force-delete: no expiry set on the logs of %d runs: %o", failed.length, failed[0]!.reason);
+    }
+  }
+}
+
 export async function removeReferencingRunRows(
   templateId: string,
 ): Promise<{
@@ -97,7 +114,7 @@ export async function removeReferencingRunRows(
   // already FK-cascaded from agent_runs in the schema. We delete the FK
   // sources to agent_templates here. agent_runs deletion will cascade-delete
   // its own children (run_messages, hitl_prompts, run_co_owners, etc.).
-  return await db.transaction(async (tx) => {
+  const { deletedRunIds, ...removed } = await db.transaction(async (tx) => {
     // Clean up polymorphic
     // `extension_co_owners` + `extension_access_policy` rows for every
     // agent_run we're about to drop. The polymorphic tables have no FK
@@ -145,9 +162,11 @@ export async function removeReferencingRunRows(
     const runIds = doomedRuns
       .slice(0, MAX_REPORTED_TEARDOWN_RUN_IDS)
       .map((row) => row.id);
-    const runsResult = await tx
+    // Every deleted run, also one beyond the reported bound.
+    const deleted = await tx
       .delete(agentRuns)
-      .where(eq(agentRuns.templateId, templateId));
+      .where(eq(agentRuns.templateId, templateId))
+      .returning({ id: agentRuns.id });
     const versionsResult = await tx
       .delete(agentVersions)
       .where(eq(agentVersions.templateId, templateId));
@@ -161,7 +180,8 @@ export async function removeReferencingRunRows(
       .delete(agentForks)
       .where(eq(agentForks.forkedTemplateId, templateId));
     return {
-      agent_runs: runsResult.rowCount ?? 0,
+      agent_runs: deleted.length,
+      deletedRunIds: deleted.map((row) => row.id),
       agent_versions: versionsResult.rowCount ?? 0,
       agent_template_versions: templateVersionsResult.rowCount ?? 0,
       agent_registry_entries: registryEntriesResult.rowCount ?? 0,
@@ -170,4 +190,8 @@ export async function removeReferencingRunRows(
       runIdsTruncated,
     };
   });
+  void expireDeletedRunLogs(deletedRunIds).catch((err) =>
+    console.error("[agents/store] force-delete: no expiry set on the logs of the deleted runs: %o", err),
+  );
+  return removed;
 }

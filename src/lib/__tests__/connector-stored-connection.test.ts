@@ -21,6 +21,12 @@ const world = vi.hoisted(() => ({
   toolsOfTheTurn: undefined as { serverLabel?: string; allowedTools?: string[] | null }[] | undefined,
 }));
 vi.mock("@/lib/extension-host-actor", () => ({ resolveExtensionActorContext: async () => world.actor }));
+// The chat reads the person's role in the organization anew: a member, with no team and no project.
+vi.mock("@/lib/better-auth-db", async (importOriginal) => ({ ...(await importOriginal<object>()), betterAuthDb: {} }));
+vi.mock("@/lib/auth-session", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveActorGrantsForUserInOrg: async () => ({ orgRole: "member", teamIds: [], projectGrants: [] }),
+}));
 vi.mock("@/lib/database-metadata", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readConnectorConfigurationForPreflight: async () => {
