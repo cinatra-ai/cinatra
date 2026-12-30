@@ -596,6 +596,55 @@ describe.skipIf(!HAS_REAL_DB)(
       expect(refused).toMatchObject({ ok: false, reason: "artifact_not_found" });
     });
 
+    it("revises for a run only an artifact of the place the run stores (cinatra#7659)", async () => {
+      const team = (id: string) => [{ tier: "team", id }, { tier: "organization", id: ORG }];
+      const answers: Record<string, string> = {};
+      for (const [name, owner, place] of [
+        ["its own team", ["team", "team-a"], team("team-a")],
+        ["another team", ["team", "team-b"], team("team-a")],
+        ["the organization, for a run of a team", ["organization", ORG], team("team-a")],
+        ["a team, for a run of the organization", ["team", "team-b"], [{ tier: "organization", id: ORG }]],
+        ["another team, for a run without a stored place", ["team", "team-b"], null],
+        ["its own team, for a run whose stored place cannot be read", ["team", "team-a"], "damaged"],
+      ] as const) {
+        const seeded = await seedArtifact();
+        await sql(`UPDATE "${S()}"."objects" SET owner_level = $2, owner_id = $3 WHERE id = $1`, [seeded.artifactId, ...owner]);
+        const runId = nextId("run");
+        await sql(
+          `INSERT INTO "${S()}"."agent_templates" (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
+           VALUES ($1, $2, 'place', 'n/a', '{}', '{}', 'none', $1)`,
+          [runId, ORG],
+        );
+        await sql(
+          `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, input_params, status, obo_ceiling)
+           VALUES ($1, $1, $2, '{}', 'running', $3)`,
+          [runId, ORG, place && JSON.stringify(place)],
+        );
+        const result = await appendMod.appendArtifactRevision({
+          orgId: ORG,
+          runId,
+          nodeId: "AppendNodePlace",
+          artifactId: seeded.artifactId,
+          baseRepresentationRevisionId: seeded.revisionId,
+          content: `${MARKDOWN_NOTE}\n\n${name}\n`,
+          mime: "text/markdown",
+          createdBy: "user-3030",
+          extension: NOTE_EXT,
+        });
+        answers[name] = result.ok ? `revision ${result.revision}` : result.reason;
+        // A refused revision leaves the text as it was.
+        expect((await artifactText(seeded.artifactId)).includes(name)).toBe(result.ok);
+      }
+      expect(answers).toEqual({
+        "its own team": "revision 2",
+        "another team": "artifact_not_found",
+        "the organization, for a run of a team": "artifact_not_found",
+        "a team, for a run of the organization": "revision 2",
+        "another team, for a run without a stored place": "revision 2",
+        "its own team, for a run whose stored place cannot be read": "artifact_not_found",
+      });
+    });
+
     it("records the run's declared gate as the review of the revision it appended", async () => {
       const seeded = await seedArtifact();
       const runId = nextId("run");

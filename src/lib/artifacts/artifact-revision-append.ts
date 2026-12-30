@@ -34,6 +34,7 @@ import { Readable } from "node:stream";
 // compare-and-set aborts that whole transaction, so a refused append leaves no
 // ledger row and no produced event behind.
 
+import { parseOboCeilingChain, resourceWithinCeiling, type CeilingResource } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 
 import {
@@ -235,10 +236,20 @@ export async function appendArtifactRevision(input: {
   // byte is written, so a refusal costs nothing.
   // ------------------------------------------------------------------
   const objectRow = await sql(
-    `SELECT type FROM "${schema}"."objects" WHERE id = $1 AND org_id = $2 LIMIT 1`,
-    [input.artifactId, input.orgId],
+    `SELECT type, owner_level, owner_id, project_id,
+            (SELECT obo_ceiling FROM "${schema}"."agent_runs" WHERE id = $3 AND org_id = $2) AS run_place
+       FROM "${schema}"."objects" WHERE id = $1 AND org_id = $2 LIMIT 1`,
+    [input.artifactId, input.orgId, input.runId],
   );
-  if (!objectRow || typeof objectRow.type !== "string") {
+  // cinatra#7659: a run revises only what belongs to the place it stores. A stored
+  // place that cannot be read admits nothing.
+  const place = objectRow?.run_place as string | null | undefined;
+  const inPlace = place == null || resourceWithinCeiling({
+    orgId: input.orgId,
+    owner: { tier: objectRow?.owner_level, id: objectRow?.owner_id },
+    projectId: objectRow?.project_id,
+  } as CeilingResource, parseOboCeilingChain(place));
+  if (!objectRow || typeof objectRow.type !== "string" || !inPlace) {
     return {
       ok: false,
       reason: "artifact_not_found",
