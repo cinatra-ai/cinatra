@@ -187,6 +187,14 @@ describe("the runtime shaper's list members (cinatra#5276)", () => {
     ["U+FDD0", "\ufdd0"],
     ["U+FFFE", "\ufffe"],
     ["U+1FFFF", "\u{1ffff}"],
+    ["U+0378, which is unassigned", "\u0378"],
+    ["U+E000, which is for private use", "\ue000"],
+    ["a control character", "\u0007"],
+    ["U+FFF9, a formatting character", "\ufff9"],
+    ["a lone surrogate", "\ud800"],
+    ["a line separator", "\u2028"],
+    ["a paragraph separator", "\u2029"],
+    ["U+3164, a letter that shows nothing", "\u3164"],
   ])("refuses a member key containing %s", async (_, character) => {
     const shape = await loadListShaper();
     expect(() => shape(keyed("key" + character))).toThrow(

@@ -179,10 +179,10 @@ beforeEach(() => {
 describe("materializeToolArtifactList (cinatra#5276)", () => {
   it("claims each member with its key and leaves the echo out of the ledger", async () => {
     const list = await loadListFiling();
-    const members = THREE.map((item, i) => ({ ...item, memberKey: String(i), echo: { label: item.title } }));
+    const members = THREE.map((item, i) => ({ ...item, memberKey: `key of ${item.title}`, echo: { label: item.title } }));
     expect((await list({ ...BASE, members })).ok).toBe(true);
     for (const [i, [claim]] of claimMaterializationMock.mock.calls.entries()) {
-      expect(claim).toMatchObject({ outputId: `file_items[${i}]`, memberKey: String(i) });
+      expect(claim).toMatchObject({ outputId: `file_items[${i}]`, memberKey: `key of ${THREE[i]!.title}` });
       expect(claim).not.toHaveProperty("echo");
     }
     expect(claimMaterializationMock).toHaveBeenCalledTimes(3);
@@ -220,6 +220,7 @@ describe("materializeToolArtifactList (cinatra#5276)", () => {
     if (failed.ok) return;
     expect(failed.error).toContain("member 2 of the list was not filed");
     expect(failed.error).toContain('the type refuses "Third"');
+    expect(failed.error).toContain("Members 0 to 1 stay filed as unreviewed drafts; a repeat of the step files only the rest.");
     // Members 0 and 1 stay filed.
     expect(createSemanticArtifactMock).toHaveBeenCalledTimes(3);
 

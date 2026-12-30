@@ -62,23 +62,18 @@ describe("claimMaterialization records the verified filing step (T1)", () => {
     expect(h.poolQuery.mock.calls[0]![1][13]).toBe("Key");
   });
 
-  it("refuses to reuse a claim for a different member at the same index", async () => {
-    h.poolQuery.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
-      rows: [{ id: "ledger-1", phase: "claimed", path: "materialize_tool", member_key: "first" }],
-    });
-    const { claimMaterialization } = await import("@/lib/artifacts/materialization-ledger");
-    await expect(claimMaterialization({ ...BASE, outputId: "file_image[0]", memberKey: "second" }))
-      .rejects.toThrow("different member key");
-  });
-
-  /** A claim whose insert finds the row already there. */
+  /** A claim whose insert finds the row already there; the read answers the columns it selects. */
   async function claimAgain(row: Record<string, unknown>, over: Record<string, unknown>) {
-    h.poolQuery.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
-      rows: [{ id: "ledger-1", path: "materialize_tool", ...row }],
+    const stored: Record<string, unknown> = { id: "ledger-1", path: "materialize_tool", ...row };
+    h.poolQuery.mockResolvedValueOnce({ rows: [] }).mockImplementationOnce(async (text: string) => {
+      const columns = /SELECT ([\s\S]*?)\s+FROM/.exec(text)![1]!.split(",").map((column) => column.trim());
+      return { rows: [Object.fromEntries(columns.map((column) => [column, stored[column]]))] };
     });
     const { claimMaterialization } = await import("@/lib/artifacts/materialization-ledger");
     return claimMaterialization({ ...BASE, outputId: "file_image[0]", ...over } as Parameters<typeof claimMaterialization>[0]);
   }
+
+  const FINALIZED = { phase: "finalized", artifact_id: "art-1", representation_revision_id: "rev-1" };
 
   it("lets a retry with the same key take up a claimed row", async () => {
     await expect(claimAgain({ phase: "claimed", member_key: "Key" }, { memberKey: "Key" }))
@@ -86,8 +81,7 @@ describe("claimMaterialization records the verified filing step (T1)", () => {
   });
 
   it("lets a retry with the same key read a finalized row", async () => {
-    const row = { phase: "finalized", artifact_id: "art-1", representation_revision_id: "rev-1", member_key: "Key" };
-    await expect(claimAgain(row, { memberKey: "Key" })).resolves.toEqual({
+    await expect(claimAgain({ ...FINALIZED, member_key: "Key" }, { memberKey: "Key" })).resolves.toEqual({
       kind: "finalized",
       artifactId: "art-1",
       representationRevisionId: "rev-1",
@@ -95,11 +89,17 @@ describe("claimMaterialization records the verified filing step (T1)", () => {
     });
   });
 
-  it.each([
-    ["a claim without a key on a row that has one", "first", {}],
-    ["a claim with a key on a row without one", null, { memberKey: "first" }],
-  ])("refuses %s", async (_case, stored, over) => {
-    await expect(claimAgain({ phase: "claimed", member_key: stored }, over)).rejects.toThrow("different member key");
+  describe.each([
+    ["claimed", { phase: "claimed" }],
+    ["finalized", FINALIZED],
+  ])("on a %s row", (_phase, row) => {
+    it.each([
+      ["a claim with another key", "first", { memberKey: "second" }],
+      ["a claim without a key on a row that has one", "first", {}],
+      ["a claim with a key on a row without one", null, { memberKey: "first" }],
+    ])("refuses %s", async (_case, stored, over) => {
+      await expect(claimAgain({ ...row, member_key: stored }, over)).rejects.toThrow("different member key");
+    });
   });
 
   it("stores the verified step when it equals the node", async () => {

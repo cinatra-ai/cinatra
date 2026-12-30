@@ -1,8 +1,10 @@
 /**
  * cinatra#7341: the key of a list member in its ledger column, against a real
  * Postgres. The ledger table is built by its own schema leaf (the fresh
- * install), core__0160 is taken down and up again (the upgrade), and the claim
- * writes and reads the column.
+ * install) and takes a claim with a key. core__0160 is then taken down, a row
+ * is written without the column, and core__0160 is taken up again (the
+ * upgrade): that row keeps its data and reads NULL, and the next claim with a
+ * key is stored as on the fresh install.
  *
  *   CINATRA_DB_INTEGRATION_TESTS=1 SUPABASE_DB_URL=<live> pnpm exec vitest run <this file>
  */
@@ -57,36 +59,32 @@ describe.skipIf(!HAS_REAL_DB)("artifact_materializations.member_key (real DB)", 
     await client.query("RESET search_path");
   }
 
-  it("keeps the key of the claim, on a fresh install and after the upgrade", async () => {
-    const nullableText = [{ data_type: "text", is_nullable: "YES" }];
-    expect(await column()).toEqual(nullableText);
-    await migrate(migration.down);
-    expect(await column()).toEqual([]);
-    await migrate(migration.up);
-    await migrate(migration.up);
-    expect(await column()).toEqual(nullableText);
+  const claimOf = (runId: string) => ({
+    orgId: "org-7341",
+    runId,
+    outputId: "file_list[0]",
+    nodeId: "file_list",
+    path: "materialize_tool" as const,
+    extension: "@scope/pack",
+    contentHash: "one-member",
+  });
+  const nullableText = [{ data_type: "text", is_nullable: "YES" }];
 
+  const storedKeys = async (runId: string) =>
+    (
+      await client.query(`SELECT member_key FROM "${SCHEMA}"."artifact_materializations" WHERE run_id = $1`, [runId])
+    ).rows;
+
+  /** The first claim stores the key; a repeat, before and after the row is finalized, must name the same one. */
+  async function claimsWithItsKey(runId: string) {
     const { claimMaterialization, buildFinalizeMaterializationQuery } = await import(
       "@/lib/artifacts/materialization-ledger"
     );
-    const unkeyed = {
-      orgId: "org-7341",
-      runId: "run-7341",
-      outputId: "file_list[0]",
-      nodeId: "file_list",
-      path: "materialize_tool" as const,
-      extension: "@scope/pack",
-      contentHash: "one-member",
-    };
+    const unkeyed = claimOf(runId);
     const keyed = { ...unkeyed, memberKey: "first" };
     const claim = await claimMaterialization(keyed);
-    expect(claim.kind).toBe("claimed");
-    if (claim.kind !== "claimed") return;
-    const stored = await client.query(
-      `SELECT member_key FROM "${SCHEMA}"."artifact_materializations" WHERE id = $1`,
-      [claim.ledgerId],
-    );
-    expect(stored.rows).toEqual([{ member_key: "first" }]);
+    if (claim.kind !== "claimed") throw new Error(`the first claim of ${runId} is ${claim.kind}`);
+    expect(await storedKeys(runId)).toEqual([{ member_key: "first" }]);
 
     await expect(claimMaterialization(keyed)).resolves.toMatchObject({ kind: "claimed", ledgerId: claim.ledgerId });
     await expect(claimMaterialization(unkeyed)).rejects.toThrow("different member key");
@@ -95,11 +93,45 @@ describe.skipIf(!HAS_REAL_DB)("artifact_materializations.member_key (real DB)", 
     const finalize = buildFinalizeMaterializationQuery({
       ledgerId: claim.ledgerId,
       orgId: "org-7341",
-      artifactId: "art-member",
-      representationRevisionId: "rev-member",
+      artifactId: `art-${runId}`,
+      representationRevisionId: `rev-${runId}`,
     });
     await client.query(finalize.text, finalize.values);
-    await expect(claimMaterialization(keyed)).resolves.toMatchObject({ kind: "finalized", artifactId: "art-member" });
+    await expect(claimMaterialization(keyed)).resolves.toMatchObject({ kind: "finalized", artifactId: `art-${runId}` });
     await expect(claimMaterialization(unkeyed)).rejects.toThrow("different member key");
+    await expect(claimMaterialization({ ...keyed, memberKey: "second" })).rejects.toThrow("different member key");
+    expect(await storedKeys(runId)).toEqual([{ member_key: "first" }]);
+  }
+
+  it("keeps the key of the claim on a fresh install", async () => {
+    expect(await column()).toEqual(nullableText);
+    await claimsWithItsKey("run-fresh");
+  });
+
+  it("the upgrade keeps an older row, which reads no key, and then keeps the key of the claim", async () => {
+    await migrate(migration.down);
+    expect(await column()).toEqual([]);
+
+    const older = claimOf("run-older");
+    await client.query(
+      `INSERT INTO "${SCHEMA}"."artifact_materializations"
+         (id, org_id, run_id, output_id, node_id, path, extension, content_hash, phase)
+       VALUES ('older-row', $1, $2, $3, $4, $5, $6, $7, 'claimed')`,
+      [older.orgId, older.runId, older.outputId, older.nodeId, older.path, older.extension, older.contentHash],
+    );
+    const readOlder = async () =>
+      (await client.query(`SELECT * FROM "${SCHEMA}"."artifact_materializations" WHERE id = 'older-row'`)).rows;
+    const [before] = await readOlder();
+
+    await migrate(migration.up);
+    await migrate(migration.up);
+    expect(await column()).toEqual(nullableText);
+    expect(await readOlder()).toEqual([{ ...before, member_key: null }]);
+
+    const { claimMaterialization } = await import("@/lib/artifacts/materialization-ledger");
+    await expect(claimMaterialization(older)).resolves.toMatchObject({ kind: "claimed", ledgerId: "older-row" });
+    await expect(claimMaterialization({ ...older, memberKey: "first" })).rejects.toThrow("different member key");
+
+    await claimsWithItsKey("run-upgraded");
   });
 });

@@ -39,8 +39,9 @@ export type ShapedArtifactMaterializeListInput = {
 const OBJECT_TYPE_ID_RE = /^@[\w-]+\/[\w-]+:[\w-]+$/;
 
 // Unicode mode counts scalar values. Exclude controls, formatting, lone
-// surrogates, line/paragraph separators and default-ignorable characters.
-const MEMBER_KEY_RE = /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}]{1,512}$/u;
+// surrogates, private-use and unassigned code points (the noncharacters are
+// unassigned), line/paragraph separators and default-ignorable characters.
+const MEMBER_KEY_RE = /^[^\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]{1,512}$/u;
 
 function requireNonEmptyString(raw: Record<string, unknown>, field: string): string {
   const value = raw[field];
