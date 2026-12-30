@@ -113,6 +113,7 @@ import {
   resolveExtensionActorSummary,
   requireExtensionOrganizationId,
 } from "@/lib/extension-host-actor";
+import { resolveOwnWriter } from "@/lib/extension-objects-write-owner";
 // Imported from the NARROW registry entry point (`@cinatra-ai/objects/registry` —
 // zero React / DB / server-only imports per its module header) so object-type
 // registration is SYNCHRONOUS. A dynamic `import().then(register)` returns a
@@ -1339,8 +1340,16 @@ function makeObjects(
       return obj as T;
     },
     write: async <T = unknown>(typeId: string, value: T) => {
-      const client = await requireClient();
-      const saved = await client.save({ rawData: value as Record<string, unknown>, typeHint: typeId });
+      // Made for a person, the record is that person's own, and no project of the request opens it.
+      const writer = await resolveOwnWriter(packageName);
+      const client = writer
+        ? (await import("@cinatra-ai/objects")).createSessionObjectsClient(writer)
+        : await requireClient();
+      const saved = await client.save({
+        rawData: value as Record<string, unknown>,
+        typeHint: typeId,
+        ...(writer ? { projectId: null } : {}),
+      });
       return { id: saved.objectId };
     },
     history: async (_typeId: string, id: string) => {
