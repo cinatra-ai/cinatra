@@ -28,7 +28,7 @@
 // affordances live on the browse card and the Installed-extensions page only.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import { XIcon, Star, Check, FileX, Loader2 } from "lucide-react";
@@ -68,6 +68,7 @@ import {
 } from "@/lib/marketplace-detail-view";
 import { getPublicMarketplaceDetailAction } from "@/lib/marketplace-detail-actions";
 import { isRedirectError } from "./is-redirect-error";
+import { licenseLinkParts } from "../license-entry";
 import { MarketplaceModalByline } from "./marketplace-modal-byline";
 import type { MarketplaceCardData } from "./marketplace-card-model";
 
@@ -553,6 +554,7 @@ function DetailsTab({ detail }: { detail: MarketplaceDetailView }) {
           value={detail.compatibleUpTo ? `Cinatra v${detail.compatibleUpTo}` : "—"}
           divider
         />
+        {detail.license && <SpecRow label="License" value={<LicenseValue license={detail.license} />} divider />}
         <SpecRow label="Installations" value={installs ?? "—"} />
         {detail.dependencies.length > 0 && (
           <DependenciesSection dependencies={detail.dependencies} />
@@ -695,13 +697,32 @@ function ChangelogEntryRow({
  * vertical padding, a hairline divider between rows (`divider`) — the last
  * row before Dependencies drops it.
  */
-function SpecRow({ label, value, divider }: { label: string; value: string; divider?: boolean }) {
+function SpecRow({ label, value, divider }: { label: string; value: ReactNode; divider?: boolean }) {
   return (
     <div className={cn("py-2.75", divider && "border-b border-line")}>
       <dt className="text-sm font-bold text-foreground">{label}</dt>
       {/* §V: 3px between label and value. */}
-      <dd className="mt-0.75 font-mono text-xs text-muted-foreground">{value}</dd>
+      <dd className="mt-0.75 font-mono text-xs wrap-anywhere text-muted-foreground">{value}</dd>
     </div>
+  );
+}
+
+/** The declared license; a listed SPDX identifier links to its text. */
+function LicenseValue({ license }: { license: string }) {
+  return licenseLinkParts(license).map(({ text, href }, index) =>
+    href ? (
+      <Link
+        key={index}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-primary underline-offset-4 hover:underline"
+      >
+        {text}
+      </Link>
+    ) : (
+      text
+    ),
   );
 }
 

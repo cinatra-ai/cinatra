@@ -6,7 +6,7 @@
 // A pure function: it reads no file. Whether the license text is there is read
 // by ./license-files.ts.
 
-import { OSI_APPROVED_LICENSE_IDS } from "./spdx-ids";
+import { LICENSE_EXCEPTION_IDS, NOT_OSI_APPROVED_LICENSE_IDS, OSI_APPROVED_LICENSE_IDS } from "./spdx-ids";
 
 export type LicenseEntryRefusal = "no-name" | "too-long" | "unclear";
 
@@ -59,11 +59,16 @@ function readLicense(token: string | undefined): Terms | null {
   return { openSource: OPEN_SOURCE.has(token.toLowerCase()), copyleft: COPYLEFT_NAME.test(token) };
 }
 
-/** Reads a whole SPDX expression; null when it is not well-formed. */
-function readExpression(entry: string): Terms | null {
+const WORD = /[()]|[^ \t-\r()]+/g;
+
+/**
+ * Reads a whole SPDX expression; null when it is not well-formed. `found` gets
+ * the first and last word of each license, its `WITH` exception included.
+ */
+function readExpression(entry: string, found?: (first: number, last: number) => void): Terms | null {
   // Lower case turns some other letters, such as the Kelvin sign, into ASCII ones.
   if (/[^!-~\s]/.test(entry)) return null;
-  const tokens = entry.match(/[()]|[^ \t-\r()]+/g) ?? [];
+  const tokens = entry.match(WORD) ?? [];
   let at = 0;
   const one = (): Terms | null => {
     if (tokens[at] === "(") {
@@ -71,10 +76,17 @@ function readExpression(entry: string): Terms | null {
       const inner = anyOf();
       return tokens[at++] === ")" ? inner : null;
     }
+    const first = at;
     const license = readLicense(tokens[at++]);
-    if (license === null || tokens[at] !== "WITH") return license;
+    if (license === null) return null;
+    if (tokens[at] !== "WITH") {
+      found?.(first, first);
+      return license;
+    }
     at += 2;
-    return readLicense(tokens[at - 1]) && { ...license, openSource: false };
+    if (readLicense(tokens[at - 1]) === null) return null;
+    found?.(first, at - 1);
+    return { ...license, openSource: false };
   };
   const allOf = (): Terms | null => {
     let left = one();
@@ -96,6 +108,36 @@ function readExpression(entry: string): Terms | null {
   };
   const terms = anyOf();
   return at === tokens.length ? terms : null;
+}
+
+const LISTED = new Map([...OSI_APPROVED_LICENSE_IDS, ...NOT_OSI_APPROVED_LICENSE_IDS].map((id) => [id.toLowerCase(), id]));
+const EXCEPTIONS = new Set(LICENSE_EXCEPTION_IDS.map((id) => id.toLowerCase()));
+
+/**
+ * A declared license cut into plain text and listed licenses, each with the
+ * address of its text on spdx.org. The pieces joined are the declared text. An
+ * address is built from a listed identifier only; a text that is no expression,
+ * or a license or exception that is not listed, stays plain text.
+ */
+export function licenseLinkParts(entry: string): Array<{ text: string; href?: string }> {
+  const words = [...entry.matchAll(WORD)];
+  const spans: Array<[number, number]> = [];
+  const parts: Array<{ text: string; href?: string }> = [];
+  let done = 0;
+  // A longer text is no entry, and would be read as deep as it has brackets.
+  if (entry.length <= MAX_BYTES && readExpression(entry, (first, last) => spans.push([first, last])) !== null) {
+    for (const [first, last] of spans) {
+      const id = LISTED.get(words[first][0].replace(/\+$/, "").toLowerCase());
+      if (id === undefined || (last > first && !EXCEPTIONS.has(words[last][0].toLowerCase()))) continue;
+      const start = words[first].index;
+      const end = words[last].index + words[last][0].length;
+      parts.push({ text: entry.slice(done, start) });
+      parts.push({ text: entry.slice(start, end), href: `https://spdx.org/licenses/${id}.html` });
+      done = end;
+    }
+  }
+  parts.push({ text: entry.slice(done) });
+  return parts;
 }
 
 /** A text that is no expression but begins with such a name and offers no choice: `GPL-3 (or later)`. */
