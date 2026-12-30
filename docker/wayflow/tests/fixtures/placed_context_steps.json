@@ -26,7 +26,10 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
   },
   {
     "name": "a step written in the nodes of the flow",
@@ -55,7 +58,10 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
   },
   {
     "name": "a step of an embedded agent counts for that flow only",
@@ -103,7 +109,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a step of the flow above listed by reference",
@@ -156,7 +166,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a step of the flow above listed by its bare name",
@@ -207,7 +221,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a step of the flow above listed through an alias",
@@ -264,7 +282,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a step that only a sibling flow holds",
@@ -332,7 +354,12 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "other",
+      "root"
+    ]
   },
   {
     "name": "a name that no flow holds",
@@ -351,7 +378,10 @@
     },
     "steps": {},
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
   },
   {
     "name": "a marker repeated on a work step",
@@ -399,7 +429,10 @@
     "strays": [
       "work"
     ],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
   },
   {
     "name": "a marked step in the data of an API step",
@@ -435,7 +468,10 @@
     },
     "steps": {},
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
   },
   {
     "name": "data of an API step shaped like a graph",
@@ -466,7 +502,10 @@
     },
     "steps": {},
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
   },
   {
     "name": "a marked flow step inside a map step",
@@ -514,7 +553,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a flow whose nodes are no list",
@@ -543,7 +586,10 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
   },
   {
     "name": "the flow of a FlowNode",
@@ -594,7 +640,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "the flow of a MapNode",
@@ -645,7 +695,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "the flow of a ParallelMapNode",
@@ -696,7 +750,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "the flow of a ParallelFlowNode",
@@ -749,7 +807,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "the flow of a ExtendedMapNode",
@@ -800,7 +862,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "the flow of a ExtendedParallelMapNode",
@@ -851,7 +917,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "the flow of a ExtendedParallelFlowNode",
@@ -904,7 +974,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "the flow of a PluginCatchExceptionNode",
@@ -955,7 +1029,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "the flow of a PluginRetryNode",
@@ -1006,7 +1084,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "an ExtendedFlow that a step runs",
@@ -1057,7 +1139,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "an ExtendedFlow as the whole agent",
@@ -1090,7 +1176,10 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
   },
   {
     "name": "a flow of the agent of an AgentNode",
@@ -1147,7 +1236,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a flow of an agent of an ExtendedAgent",
@@ -1210,7 +1303,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a flow of the manager of a group",
@@ -1272,7 +1369,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a flow of a worker of a group",
@@ -1335,7 +1436,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a flow of the first agent of a swarm",
@@ -1397,7 +1502,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a flow of an agent of a relationship of a swarm",
@@ -1466,7 +1575,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a reference with a kind beside it is a reference",
@@ -1518,7 +1631,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a parent step named by a reference with a kind beside it",
@@ -1575,7 +1692,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a name is read in the nearest table first",
@@ -1633,7 +1754,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a name that stands once elsewhere is read there",
@@ -1707,7 +1832,12 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "other",
+      "root"
+    ]
   },
   {
     "name": "a name that stands twice elsewhere cannot be told apart",
@@ -1813,6 +1943,12 @@
     "strays": [],
     "unreadable": [
       "context_b"
+    ],
+    "flows": [
+      "leaf",
+      "one",
+      "root",
+      "two"
     ]
   },
   {
@@ -1842,7 +1978,10 @@
     },
     "steps": {},
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
   },
   {
     "name": "a held flow whose kind is null",
@@ -1893,7 +2032,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a held flow without a kind",
@@ -1943,7 +2086,11 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
   },
   {
     "name": "a reference that is not a text",
@@ -1979,6 +2126,177 @@
       ]
     },
     "strays": [],
-    "unreadable": []
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a sibling that shadows a name and refers to the flow first",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true
+      },
+      "nodes": [
+        {
+          "$component_ref": "call-other"
+        },
+        {
+          "$component_ref": "call-child"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        },
+        "other": {
+          "component_type": "Flow",
+          "id": "other",
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "nodes": [
+            {
+              "$component_ref": "call-again"
+            }
+          ],
+          "$referenced_components": {
+            "context_b": {
+              "component_type": "ApiNode",
+              "id": "context_b"
+            },
+            "call-again": {
+              "component_type": "FlowNode",
+              "id": "call-again",
+              "subflow": {
+                "$component_ref": "child"
+              }
+            }
+          }
+        },
+        "child": {
+          "component_type": "Flow",
+          "id": "child",
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "nodes": [
+            {
+              "$component_ref": "context_b"
+            }
+          ]
+        },
+        "call-other": {
+          "component_type": "FlowNode",
+          "id": "call-other",
+          "subflow": {
+            "$component_ref": "other"
+          }
+        },
+        "call-child": {
+          "component_type": "FlowNode",
+          "id": "call-child",
+          "subflow": {
+            "$component_ref": "child"
+          }
+        }
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ],
+      "child": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "child",
+      "other",
+      "root"
+    ]
+  },
+  {
+    "name": "a slot list in the data of a step is data",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true
+      },
+      "nodes": [
+        {
+          "$component_ref": "work"
+        }
+      ],
+      "$referenced_components": {
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "data": {
+            "draft": {
+              "id": "x",
+              "nodes": [],
+              "metadata": {
+                "cinatra": {
+                  "contextSlots": "none"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "steps": {},
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a held flow of the kind Flow without an id",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true
+      },
+      "nodes": [
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "metadata": {
+              "madeUpFlow": true
+            },
+            "nodes": []
+          }
+        }
+      }
+    },
+    "steps": {},
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "",
+      "root"
+    ]
   }
 ]

@@ -8,6 +8,8 @@
 // docker/wayflow/tests/fixtures/context_slot_entries.json. Only here, a count beyond the
 // safe whole numbers is refused.
 
+import { NESTING_KEYS } from "./agent-flow.mjs";
+
 const SLOT_KEYS = new Set([
   "slotId",
   "acceptedArtifactExtensions",
@@ -31,8 +33,8 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const isFilledText = (value) => typeof value === "string" && value.length > 0;
 
 /**
- * Whether a node of a flow file is a flow of its own, as the loader reads it
- * (`_is_flow_definition`). Only such a node, or the file itself, declares slots.
+ * Whether a node has the shape of a flow, as the loader reads it (`_is_flow_definition`).
+ * The loader reads this shape for a component without a kind only (see `flowIndex`).
  * @param {any} node
  * @returns {boolean}
  */
@@ -45,6 +47,179 @@ export function isFlowDefinition(node) {
       isObject(node.start_node) ||
       Array.isArray(node.nodes))
   );
+}
+
+/** The kinds of a flow (`_FLOW_KINDS` of the loader). */
+export const FLOW_KINDS = Object.freeze(["Flow", "ExtendedFlow"]);
+/** @param {any} component @returns {boolean} */
+export const isFlowKind = (component) => FLOW_KINDS.includes(component?.component_type);
+/** A flow (`_is_flow`): by its kind, or by its shape when it has none. */
+const isFlow = (component) =>
+  isFlowKind(component) ||
+  ((component.component_type === undefined || component.component_type === null) && isFlowDefinition(component));
+/**
+ * Where a component holds another one, besides its `$referenced_components` table
+ * (`_HOLDING_KEYS` of the loader). Every other key is data and is not read.
+ */
+export const HOLDING_KEYS = Object.freeze([
+  ...NESTING_KEYS.filter((key) => key !== "$referenced_components"),
+  "flows",
+  "context_providers",
+]);
+/** A name (`_is_reference`): a bare one, or `{ "$component_ref": … }` whatever stands beside it. */
+export const isReference = (value) => typeof value === "string" || (isObject(value) && "$component_ref" in value);
+/** The name a reference gives (`_component_ref`). @returns {string | undefined} */
+export function componentRef(value) {
+  if (typeof value === "string") return value;
+  const name = isObject(value) ? value["$component_ref"] : undefined;
+  return typeof name === "string" ? name : undefined;
+}
+
+const MARKER_PREFIXES = ["author-placed-context-resolution-for-", "loader-injected-context-resolution-for-"];
+/** The slot a component's context marker names, whatever kind it is (`_purpose_slot`). @returns {string | undefined} */
+export function markerOf(component) {
+  const purpose = component?.metadata?.cinatra?.purpose;
+  if (typeof purpose !== "string") return undefined;
+  for (const prefix of MARKER_PREFIXES) {
+    if (purpose.startsWith(prefix) && purpose.length > prefix.length) return purpose.slice(prefix.length);
+  }
+  return undefined;
+}
+
+const tableOf = (component) =>
+  isObject(component["$referenced_components"]) ? component["$referenced_components"] : {};
+
+/** Every table entry by name, and the tables around the place where each component is written (`_survey`). */
+function survey(doc) {
+  const everywhere = new Map();
+  const home = new Map();
+  const pending = [[doc, {}]];
+  while (pending.length > 0) {
+    const [value, around] = pending.pop();
+    if (Array.isArray(value)) for (const item of value) pending.push([item, around]);
+    if (!isObject(value)) continue;
+    home.set(value, around);
+    const inner = { ...around, ...tableOf(value) };
+    for (const [name, entry] of Object.entries(tableOf(value))) {
+      everywhere.set(name, [...(everywhere.get(name) ?? []), entry]);
+      pending.push([entry, inner]);
+    }
+    if (!isReference(value)) {
+      for (const key of HOLDING_KEYS) if (Object.hasOwn(value, key)) pending.push([value[key], inner]);
+    }
+  }
+  return { everywhere, home };
+}
+
+/**
+ * The components of one flow file, as the loader's `_FlowIndex` reads them: only
+ * where the format puts them. `flows` starts with the file itself; a name is looked
+ * up in the tables around the place where it is written, then in the whole file
+ * when it stands there once. `placed` holds the context steps of each flow,
+ * `strays` the marked components that are no step, `unreadable` the names that
+ * cannot be told apart, `referrers` the components that hold a flow by name.
+ *
+ * @param {any} doc
+ * @returns {{
+ *   flows: Record<string, unknown>[],
+ *   components: Record<string, unknown>[],
+ *   placed: Map<Record<string, unknown>, Set<Record<string, unknown>>>,
+ *   strays: Record<string, unknown>[],
+ *   unreadable: string[],
+ *   referrers: Map<Record<string, unknown>, Record<string, unknown>[]>,
+ * }}
+ */
+export function flowIndex(doc) {
+  const flows = [];
+  const components = [];
+  const placed = new Map();
+  const unresolved = [];
+  const referrers = new Map();
+  if (!isObject(doc)) return { flows, components, placed, strays: [], unreadable: [], referrers };
+  const { everywhere, home } = survey(doc);
+  const seen = new Set();
+
+  const named = (value, scope) => {
+    let entry = value;
+    let around = scope;
+    const names = new Set();
+    while (isReference(entry)) {
+      around = (isObject(entry) ? home.get(entry) : undefined) ?? around;
+      const name = componentRef(entry);
+      if (name === undefined || names.has(name)) return undefined;
+      names.add(name);
+      if (Object.hasOwn(around, name)) {
+        entry = around[name];
+        continue;
+      }
+      const kept = everywhere.get(name) ?? [];
+      if (kept.length !== 1) {
+        if (kept.length > 0) unresolved.push(name);
+        return undefined;
+      }
+      entry = kept[0];
+    }
+    return isObject(entry) ? entry : undefined;
+  };
+  const scopeIn = (component) => ({ ...home.get(component), ...tableOf(component) });
+  const enter = (component) => {
+    seen.add(component);
+    components.push(component);
+    return scopeIn(component);
+  };
+  const refer = (to, holder) => void referrers.set(to, [...(referrers.get(to) ?? []), holder]);
+  const hold = (value, scope, holder) => {
+    if (Array.isArray(value)) {
+      for (const item of value) hold(item, scope, holder);
+      return;
+    }
+    const component = named(value, scope);
+    if (!component) {
+      // The file's own flow stands in no table; a node can name it.
+      const name = isReference(value) ? componentRef(value) : undefined;
+      if (name !== undefined && name === doc.id) refer(doc, holder);
+      return;
+    }
+    if (isReference(value) && isFlow(component)) refer(component, holder);
+    if (seen.has(component)) return;
+    if (isFlow(component)) {
+      flow(component);
+      return;
+    }
+    const here = enter(component);
+    for (const entry of Object.values(tableOf(component))) hold(entry, here, component);
+    children(component, here);
+  };
+  const children = (component, scope) => {
+    for (const key of HOLDING_KEYS) {
+      if (Object.hasOwn(component, key)) hold(component[key], scope, component);
+    }
+  };
+  const flow = (definition) => {
+    flows.push(definition);
+    const here = enter(definition);
+    const listed = Array.isArray(definition.nodes) ? definition.nodes : [];
+    for (const entry of [...Object.values(tableOf(definition)), ...listed]) {
+      const component = named(entry, here);
+      if (!component) continue;
+      if (component.component_type === "FlowNode" && markerOf(component) !== undefined) {
+        placed.set(definition, (placed.get(definition) ?? new Set()).add(component));
+      }
+      hold(component, here, definition);
+    }
+    children(definition, here);
+  };
+  flow(doc);
+
+  const steps = new Set([...placed.values()].flatMap((set) => [...set]));
+  return {
+    flows,
+    components,
+    placed,
+    strays: components.filter((component) => markerOf(component) !== undefined && !steps.has(component)),
+    unreadable: [...new Set(unresolved)].sort(),
+    referrers,
+  };
 }
 
 /** @param {any} slot @returns {string | null} what is wrong with one slot */
@@ -95,22 +270,17 @@ export function contextSlotsProblem(slots) {
 }
 
 /**
- * The problems of every `contextSlots` list in a flow file: the file's own, and
- * those of the flows inside it.
+ * The problems of every `contextSlots` list the loader reads in a flow file: the
+ * file's own, and those of the flows `flowIndex` finds in it.
  * @param {unknown} oas
  * @returns {string[]}
  */
 export function contextSlotProblemsInFlow(oas) {
   const problems = [];
-  /** @type {any[]} */
-  const open = [oas];
-  while (open.length > 0) {
-    const node = open.pop();
-    if (node === null || typeof node !== "object") continue;
-    const slots = node === oas || isFlowDefinition(node) ? node.metadata?.cinatra?.contextSlots : null;
+  for (const flow of flowIndex(oas).flows) {
+    const slots = /** @type {any} */ (flow).metadata?.cinatra?.contextSlots;
     const problem = slots === undefined || slots === null ? null : contextSlotsProblem(slots);
     if (problem) problems.push(problem);
-    for (const value of Object.values(node)) open.push(value);
   }
   return problems;
 }

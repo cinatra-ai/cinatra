@@ -617,7 +617,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "has no consumer",
+    "checkSays": "declaration-only slot a has no consumer"
   },
   {
     "name": "a listed ExtendedFlow definition is no consumer",
@@ -714,7 +716,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "has no consumer",
+    "checkSays": "declaration-only slot a has no consumer"
   },
   {
     "name": "no consumer",
@@ -795,7 +799,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "has no consumer",
+    "checkSays": "declaration-only slot a has no consumer"
   },
   {
     "name": "a marker on a work step",
@@ -885,7 +891,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "node 'work' carries the context marker",
+    "checkSays": "work carries the context marker"
   },
   {
     "name": "a name that two tables keep and none around",
@@ -1004,7 +1012,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "names component 'leaf', which several flows hold",
+    "checkSays": "component leaf is named where several flows hold it"
   },
   {
     "name": "an id the added step needs is taken",
@@ -1094,7 +1104,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "injected component id 'context_a' collides",
+    "checkSays": "injected component id context_a collides"
   },
   {
     "name": "an id and an owner in the data of a step are not read",
@@ -1280,7 +1292,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "cannot determine the owner package",
+    "checkSays": "finds no owner package"
   },
   {
     "name": "a holder names another owner",
@@ -1376,7 +1390,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "ambiguous owner package",
+    "checkSays": "ambiguous owner package"
   },
   {
     "name": "no start node",
@@ -1458,7 +1474,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "unsupported definition shape",
+    "checkSays": "unsupported definition shape"
   },
   {
     "name": "no control edge from the start node",
@@ -1533,7 +1551,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "has no outgoing control edges",
+    "checkSays": "has no outgoing control edge"
   },
   {
     "name": "data flow edges that are no list",
@@ -1618,7 +1638,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "data_flow_connections is not an array",
+    "checkSays": "data_flow_connections is not an array"
   },
   {
     "name": "a consumer input that is already fed",
@@ -1716,7 +1738,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "already has a data-flow edge",
+    "checkSays": "already fed by a DataFlowEdge"
   },
   {
     "name": "the bare input name in a multi-slot agent",
@@ -1809,7 +1833,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "declares the bare 'contextSlotBindings' input",
+    "checkSays": "declares the bare contextSlotBindings"
   },
   {
     "name": "the bare and the qualified input name",
@@ -1897,7 +1923,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "declares BOTH",
+    "checkSays": "declares both"
   },
   {
     "name": "a hidden input of another type",
@@ -1988,7 +2016,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "existing input 'cinatra_run_id' has type 'integer'",
+    "checkSays": "input cinatra_run_id has type"
   },
   {
     "name": "hidden inputs the loader can reuse",
@@ -2165,7 +2195,9 @@
     },
     "loader": "refuses",
     "injects": [],
-    "check": "refuses"
+    "check": "refuses",
+    "loaderSays": "invalid resolutionMode",
+    "checkSays": "resolutionMode must be"
   },
   {
     "name": "a placed step that feeds nothing",
@@ -2294,7 +2326,8 @@
     "loader": "mounts",
     "injects": [],
     "check": "refuses",
-    "why": "the check asks for the edge from a placed step to its consumer; the loader adds none and asks for none"
+    "why": "the check asks for the edge from a placed step to its consumer; the loader adds none and asks for none",
+    "checkSays": "must feed a consumer"
   },
   {
     "name": "only the StartNode takes the bindings",
@@ -2383,6 +2416,7 @@
       "a"
     ],
     "check": "refuses",
-    "why": "the check never counts the StartNode as the consumer"
+    "why": "the check never counts the StartNode as the consumer",
+    "checkSays": "declaration-only slot a has no consumer"
   }
 ]

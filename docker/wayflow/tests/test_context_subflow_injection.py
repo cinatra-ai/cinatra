@@ -1187,6 +1187,7 @@ def test_what_the_loader_reads_as_a_placed_context_step(row):
     index = _FlowIndex(row["flow"])
     steps = {flow["id"]: sorted(index.slots(flow)) for flow in index.flows if index.slots(flow)}
     assert steps == row["steps"]
+    assert sorted(str(flow.get("id") or "") for flow in index.flows) == row["flows"]
     assert sorted({name for _, name in index.unresolved}) == row["unreadable"]
     for refuse, refused in ((_refuse_stray_markers, row["strays"]), (_refuse_unresolved_names, row["unreadable"])):
         if not refused:
@@ -1230,7 +1231,7 @@ _WIRING = json.loads((Path(__file__).parent / "fixtures" / "context_wiring_cases
 def test_the_wiring_decisions_of_the_loader(row):
     """The repository test of context slots reads the same table."""
     if row["loader"] == "refuses":
-        with pytest.raises(ContextInjectionError):
+        with pytest.raises(ContextInjectionError, match=re.escape(row["loaderSays"])):
             inject_context_subflows(row["doc"], "t")
         return
     _, report = inject_context_subflows(row["doc"], "t")
@@ -1254,7 +1255,7 @@ def _orders(value):
 def _reading(doc):
     index = _FlowIndex(doc)
     return (
-        sorted((flow["id"], tuple(sorted(index.slots(flow)))) for flow in index.flows),
+        sorted((str(flow.get("id") or ""), tuple(sorted(index.slots(flow)))) for flow in index.flows),
         sorted(name for _, name in index.unresolved),
     )
 
