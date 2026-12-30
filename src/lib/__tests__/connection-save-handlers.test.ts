@@ -184,9 +184,8 @@ function manifestOf({ name, sha }: { name: string; sha: string }): Manifest | un
   return readPinnedJson(dir, sha, entry, `${name} ${file}`).cinatra;
 }
 
-/** What a request was answered, without the key it named. */
-const answerTo = (key: string, { status, body }: Pick<Attempt, "status" | "body">) =>
-  JSON.stringify([status, body]).replace(/[\w-]+/g, (word) => (word === key ? "" : word));
+/** What a request was answered. */
+const answerOf = ({ status, body }: Pick<Attempt, "status" | "body">) => JSON.stringify([status, body]);
 
 async function register(manifests: Array<{ name: string; cinatra?: Manifest }>) {
   // Core's own registrations, as the server's start imports them.
@@ -221,13 +220,17 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
   beforeAll(async () => {
     if (!requiredOnly) expect(missing, "Missing pinned extensions").toEqual([]);
-    vi.stubGlobal("fetch", async () =>
-      Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }));
     // The signed-in user who saves, with an active organization.
     vi.spyOn(await import("@/lib/auth-session"), "getActorContext").mockResolvedValue(
       { principalType: "HumanUser", principalId: "probe", organizationId: "probe-organization", authSource: "ui", policyVersion: POLICY_VERSION });
     await new Promise<void>((done) => service.listen(0, "localhost", done));
     const serverUrl = `http://localhost:${(service.address() as AddressInfo).port}`;
+    // Every other address gets a made-up answer. What asks the connection service reaches it, and is counted there.
+    const send = globalThis.fetch;
+    vi.stubGlobal("fetch", async (...asks: Parameters<typeof fetch>) =>
+      new Request(...asks).url.startsWith(`${serverUrl}/`)
+        ? send(...asks)
+        : Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }));
     const manifests = packs.map((pack) => ({ name: pack.name, cinatra: manifestOf(pack) }));
     await register(manifests);
     const { readConnectionKeyDeclarers, resolveCapabilityProviders, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
@@ -278,7 +281,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
         };
       });
     };
-    const unknown = answerTo(noKey, await save(noKey, noKey, "app"));
+    const unknown = answerOf(await save(noKey, noKey, "app"));
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
       for (const scope of ["app", "user"] as const) {
@@ -289,7 +292,9 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
           attempts.push(await save(key, providerConfigKey, scope));
           if (succeeded(attempts.at(-1)!)) break;
         }
-        const taken = attempts.some((attempt) => answerTo(key, attempt) !== unknown);
+        // The refusal of the key that does not exist, as it would read for this one.
+        const refusal = unknown.replaceAll(noKey, key);
+        const taken = attempts.some((attempt) => answerOf(attempt) !== refusal);
         saves.push({ key, scope, providerConfigKey, owners: ownersOf.get(key) ?? [], taken, attempts });
       }
     }
