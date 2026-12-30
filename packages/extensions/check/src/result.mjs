@@ -25,9 +25,9 @@ export const FIXES = Object.freeze({
   "connector.undeclared-skill": "Put the skill at skills/<name>/SKILL.md and include <name> as a value in the cinatra.capabilities object.",
   "flow.environment-placeholder": "Keep only {{CINATRA_BASE_URL}} as an environment placeholder. Pass other values as flow inputs such as {{name}}. An input written in all capitals as {{NAME}} still counts as an environment placeholder.",
   "flow.catch-node-or-reserved-name": "Remove runtime catch nodes. To allow a step to fail, declare metadata.cinatra.optional on the step. Rename ids and component keys that start with cinatra_optional_.",
-  "flow.model-step-not-read": "In cinatra/oas.json, move the named step into $referenced_components and reference it with $component_ref.",
-  "flow.visible-input-not-asked": "In cinatra/oas.json, list the named input in metadata.cinatra.required on the start step, or give it a default in the inputs of both the flow and the start step.",
-  "imports.host-peer-value-import": "Remove cinatra.serverEntry from agents and artifacts and omit program files from agents. In connectors and skills, remove runtime imports, re-exports and require calls for this package. Use import type for types and the register context for values.",
+  "flow.model-step-not-read": "In cinatra/oas.json, move the named step into the $referenced_components at the top of the file and reference it with $component_ref.",
+  "flow.visible-input-not-asked": "In cinatra/oas.json, put the start step in the $referenced_components at the top of the file, point start_node to it with $component_ref and list the named input in metadata.cinatra.required on that step. Or give the input a default in the inputs of both the flow and the start step.",
+  "imports.host-peer-value-import": "Remove cinatra.serverEntry from agents and artifacts and omit program files from agents. Elsewhere, remove runtime imports, re-exports and require calls for this package. Use import type for types and the register context for values.",
   "imports.sharing-panels-in-extension": "In an agent, omit the program file. Elsewhere remove all imports, re-exports and require calls for the sharing panels. The application draws the Sharing tab.",
 
   "roles.artifact-display-outside-artifact": "Remove cinatra.artifact from this package and declare the display in an artifact extension.",
@@ -174,7 +174,11 @@ function nonblank(value, otherwise) {
 function entry(finding) {
   const rule = nonblank(field(finding, "rule"), "unknown");
   const level = field(finding, "severity");
-  const file = field(finding, "file");
+  let file = field(finding, "file");
+  // This rule keys a finding by "path -> specifier"; its message names both.
+  if (rule === "imports.sharing-panels-in-extension" && typeof file === "string") {
+    file = file.replace(/ -> (?!.* -> ).*$/s, "");
+  }
   const line = field(finding, "line");
   return {
     rule,

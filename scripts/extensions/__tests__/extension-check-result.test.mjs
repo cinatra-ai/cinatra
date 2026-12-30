@@ -113,6 +113,19 @@ it.each(["skill", "workflow", "connector", "artifact"])("names the step screen d
   expect(FIXES[rule]).toMatch(/^Remove cinatra\.fieldRenderers from this package\. .*agent\.$/);
 });
 
+it("gives the path alone as the file of a sharing panels import", () => {
+  const specifier = "@cinatra-ai/sdk-ui/connector-sharing-panels";
+  const files = Object.entries({
+    "package.json": JSON.stringify({ name: "example", cinatra: { kind: "connector" } }),
+    "src/a.tsx": `import "${specifier}";`,
+  }).map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
+  const found = checkExtensionFiles(files).findings.filter((row) => row.rule === "imports.sharing-panels-in-extension");
+  const [result] = formatFindings(found);
+  expect(result.file).toBe("src/a.tsx");
+  expect(result.message).toContain(specifier);
+  expect(result.message).toContain("src/a.tsx");
+});
+
 it.each([{ findings: [raw] }, {}, 42, null, undefined])("rejects non-array input %j", (input) => {
   expect(() => formatFindings(input)).toThrow(TypeError);
   expect(() => formatFindings(input)).toThrow("Expected an array of findings.");

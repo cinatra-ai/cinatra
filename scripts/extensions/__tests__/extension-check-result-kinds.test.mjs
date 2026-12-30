@@ -115,6 +115,25 @@ const input = (v) => make("agent", {}, { [oas]: { input: v } });
 rows.push(["flow.environment-placeholder", "flow.environment-placeholder", input, "{{BASE_URL}}", /^Keep only (\{\{\w+\}\}) as/]);
 rows.push(["flow.environment-placeholder", "flow.environment-placeholder", input, "{{NAME}}", /inputs such as (\{\{\w+\}\})\./]);
 
+// Where a step stands: the wrong value is the old place, the other comes from the text.
+const step = { component_type: "ApiNode", id: "ask", url: "{{CINATRA_BASE_URL}}/api/llm-bridge" };
+const modelStep = (place) => {
+  const held = { [place === "nested" ? "$referenced_components" : place]: { ask: step } };
+  const inner = { component_type: "Flow", nodes: [{ $component_ref: "ask" }], ...(place === "nested" ? held : {}) };
+  const nodes = [{ component_type: "AgentNode", id: "node", agent: inner }];
+  return make("agent", {}, { [oas]: { component_type: "Flow", nodes, ...(place === "nested" ? {} : held) } });
+};
+rows.push(["flow.model-step-not-read", "flow.model-step-not-read", modelStep, "nested",
+  /into the (\$referenced_components) at the top of the file and reference it with \$component_ref\.$/]);
+
+const inputs = [{ title: "topic" }];
+const start = { component_type: "StartNode", id: "start", inputs, metadata: { cinatra: { required: ["topic"] } } };
+const startStep = (place) => make("agent", {}, { [oas]: { component_type: "Flow", inputs, ...(place === "inline"
+  ? { start_node: start }
+  : { start_node: { $component_ref: "start" }, [place]: { start } }) } });
+rows.push(["flow.visible-input-not-asked", "flow.visible-input-not-asked", startStep, "inline",
+  /put the start step in the (\$referenced_components) at the top of the file, point start_node to it with \$component_ref/]);
+
 const section = (before, after) => (v) => make("skill", {}, { "README.md": readme + before + v + after });
 rows.push(["readme.section-contract", "readme.section-contract",
   section("\n\n", "\n\n- Mail" + capabilities), "## Uses", /optional (## [\w ]+?) \(/]);
@@ -214,4 +233,14 @@ it.each(rows)("row %#: %s, judged by %s", (advice, judges, build, wrong, pattern
   expect(value, `no literal in: ${FIXES[advice]}`).toBeDefined();
   expect(rules(build(wrong))).toContain(judges);
   expect(rules(build(value)), value).toEqual([]);
+});
+
+it("imports.host-peer-value-import: the advice reaches a package of another kind", () => {
+  const rule = "imports.host-peer-value-import";
+  const form = /\. Elsewhere, remove runtime imports, .* Use (import type) for types/.exec(FIXES[rule])?.[1];
+  expect(form, FIXES[rule]).toBeDefined();
+  const built = (load) => rules(make("skill", { kind: "workflow", serverEntry: "./src/index.js" },
+    { "src/index.js": `${load} { a } from "@cinatra-ai/sdk-extensions";` }));
+  expect(built("import")).toContain(rule);
+  expect(built(form)).not.toContain(rule);
 });
