@@ -21,10 +21,9 @@ import "server-only";
 //
 // AWAITED + IDEMPOTENT: a prefix delete of already-absent rows is a no-op, so
 // re-running is safe; the caller awaits so cleanup completes before the
-// lifecycle op returns. BEST-EFFORT on failure: a throwing hook is logged and
-// swallowed — the destructive lifecycle step is already committed, and the
-// next teardown (idempotent) re-cleans, so a transient DB error must never
-// abort an already-committed uninstall.
+// lifecycle op returns. On failure the hook is logged and the caller is TOLD:
+// an uninstall then keeps its record and is finished later
+// (`unfinished-removal.ts`).
 
 /**
  * What the destructive step KNEW before it destroyed anything.
@@ -45,15 +44,25 @@ export type ExtensionDataTeardownContext = {
   runIds?: readonly string[];
   /** True when the id list was capped — there were MORE runs than are listed. */
   runIdsTruncated?: boolean;
+  /** The settings and secrets stored by now are not the removed package's. */
+  keepData?: boolean;
+  /** The package was installed again and uses its references. */
+  keepReferences?: boolean;
 };
 
-/** Performs the durable data cleanup for a hard-removed package. Returns
- *  anything (e.g. a count of reaped keys) — the result is logged, not depended
- *  on. May be sync or async; the firer awaits it. */
+export type ExtensionDataTeardownResult = {
+  /** No setting and no secret of the package is left. */
+  dataDeleted: boolean;
+  /** Every other part is done too. */
+  complete: boolean;
+};
+
+/** Performs the durable data cleanup for a hard-removed package. A hook that
+ *  returns nothing did all of it. May be sync or async; the firer awaits it. */
 export type ExtensionDataTeardownHook = (
   packageName: string,
   context?: ExtensionDataTeardownContext,
-) => unknown | Promise<unknown>;
+) => ExtensionDataTeardownResult | void | Promise<ExtensionDataTeardownResult | void>;
 
 const DATA_TEARDOWN_HOOK_SLOT = Symbol.for("cinatra.extensions.dataTeardownHook.v1");
 type HookHolder = { hook: ExtensionDataTeardownHook | null };
@@ -70,16 +79,14 @@ export function setExtensionDataTeardownHook(hook: ExtensionDataTeardownHook | n
 
 /** Fire (and AWAIT) the injected durable teardown for `packageName`. No-op when
  *  no host hook is wired (e.g. a worker that never loaded the host module).
- *  Best-effort: a throwing hook is logged and swallowed so a committed
- *  hard-removal is never aborted by a transient data-cleanup error. */
+ *  Never throws: a throwing hook is logged and reported as not done. */
 export async function fireExtensionDataTeardown(
   packageName: string,
   context?: ExtensionDataTeardownContext,
-): Promise<void> {
+): Promise<ExtensionDataTeardownResult> {
   const { hook } = hookHolder();
-  if (!hook) return;
   try {
-    await hook(packageName, context);
+    return (await hook?.(packageName, context)) ?? { dataDeleted: true, complete: true };
   } catch (err) {
     console.warn(
       '[cinatra:extensions] data teardown hook threw for "%s" ' +
@@ -87,5 +94,6 @@ export async function fireExtensionDataTeardown(
       packageName,
       err instanceof Error ? err.message : err,
     );
+    return { dataDeleted: false, complete: false };
   }
 }

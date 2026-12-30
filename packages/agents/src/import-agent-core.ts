@@ -39,6 +39,7 @@ import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
 import { scanOasForInstallFindings } from "./validate-oas-runtime-invariants";
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
+import { finishUnfinishedRemoval } from "./finish-unfinished-removal";
 import {
   detectSpdxLicense,
   LicenseDetectionRejectedError,
@@ -486,6 +487,7 @@ export async function importAgentTemplateCore(
 
     // --- Upsert path: if packageName is present, check for an existing template ---
     if (effectivePackageName) {
+      await finishUnfinishedRemoval(effectivePackageName);
       // cinatra#2616 — resolve the claim instead of a bare name lookup: a name
       // held by another organization REFUSES here rather than being adopted.
       const resolved = await resolveAgentTemplateIdentityClaim({

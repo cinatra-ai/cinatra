@@ -120,6 +120,8 @@ export default defineConfig({
       "@cinatra-ai/extensions": path.join(root, "packages/extensions/src"),
       // server-only stub so packages guarded by import("server-only") don't crash.
       "server-only": path.join(__dirname, "src/__tests__/__mocks__/server-only.ts"),
+      // The records of unfinished uninstalls, in memory; the real store needs Postgres.
+      "@/lib/extension-removal-store": path.join(root, "tests/__stubs__/extension-removal-store.ts"),
       // cinatra#1927: host reader behind the declaration-driven protection gate
       // (`@cinatra-ai/extensions/protected-extension`). The real module walks the
       // materialized extension store; the stub answers "declares nothing" and the

@@ -10,7 +10,7 @@ describe("data-teardown-hook — durable settings/secrets cleanup", () => {
   afterEach(() => setExtensionDataTeardownHook(null));
 
   it("no-ops when no host hook is wired", async () => {
-    await expect(fireExtensionDataTeardown("@scope/pkg")).resolves.toBeUndefined();
+    await expect(fireExtensionDataTeardown("@scope/pkg")).resolves.toEqual({ dataDeleted: true, complete: true });
   });
 
   it("invokes the wired hook with the package name", async () => {
@@ -34,22 +34,22 @@ describe("data-teardown-hook — durable settings/secrets cleanup", () => {
     expect(order).toEqual(["cleaned:@scope/pkg", "after-fire"]);
   });
 
-  it("swallows a throwing (sync) hook — a committed hard-removal must not be aborted", async () => {
+  it("reports a throwing (sync) hook as not done", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     setExtensionDataTeardownHook(() => {
       throw new Error("durable teardown boom");
     });
-    await expect(fireExtensionDataTeardown("@scope/pkg")).resolves.toBeUndefined();
+    await expect(fireExtensionDataTeardown("@scope/pkg")).resolves.toEqual({ dataDeleted: false, complete: false });
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
 
-  it("swallows a REJECTING (async) hook — idempotent re-run re-cleans", async () => {
+  it("reports a REJECTING (async) hook as not done", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     setExtensionDataTeardownHook(async () => {
       throw new Error("async durable teardown boom");
     });
-    await expect(fireExtensionDataTeardown("@scope/pkg")).resolves.toBeUndefined();
+    await expect(fireExtensionDataTeardown("@scope/pkg")).resolves.toEqual({ dataDeleted: false, complete: false });
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });

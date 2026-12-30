@@ -28,6 +28,10 @@ export default defineConfig({
       // more-specific stubs must come before broader prefixes.
       { find: "server-only", replacement: serverOnlyStub },
       {
+        find: "@/lib/extension-removal-store",
+        replacement: path.join(__dirname, "tests/__stubs__/extension-removal-store.ts"),
+      },
+      {
         find: "@/lib/database",
         replacement: path.join(__dirname, "tests/__stubs__/database.ts"),
       },

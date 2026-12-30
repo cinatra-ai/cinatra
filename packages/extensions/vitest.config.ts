@@ -82,6 +82,8 @@ export default defineConfig({
         __dirname,
         "../../src/lib/instance-identity-store.ts",
       ),
+      // The records of unfinished removals, in memory; the real store needs Postgres.
+      "@/lib/extension-removal-store": path.join(__dirname, "../../tests/__stubs__/extension-removal-store.ts"),
       // @/lib/database — transitive dep of @/lib/instance-identity-store (imported by mcp/handlers.ts).
       // The root-level stub exports readMetadataValueFromDatabase + writeMetadataValueToDatabase
       // which are the only symbols instance-identity-store.ts needs.

@@ -552,7 +552,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
         // Skills first — if template delete failed mid-flight, skills would
         // otherwise become orphans pointing at a missing agent.
         await deleteAgentSkillsForSlugs([slugify(ref.packageName)]);
-        await deleteAgentTemplate(existing.id);
+        await deleteAgentTemplate(existing.id, { withRecords: true });
 
         // Purge skill_matches rows by agent
         // packageId. Failures MUST NOT raise (uninstall is best-effort here).

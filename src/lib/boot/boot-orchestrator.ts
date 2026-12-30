@@ -32,6 +32,7 @@ import {
 import { coreBootPhases } from "@/lib/boot/phases/core-boot";
 import { schemaVersionPreconditionPhases } from "@/lib/boot/phases/schema-version-precondition";
 import { extensionActivationPhases } from "@/lib/boot/phases/extension-activation";
+import { unfinishedExtensionRemovalPhases } from "@/lib/boot/phases/unfinished-extension-removal";
 import { requiredExtensionMaterializePhases } from "@/lib/boot/phases/required-extension-materialize";
 import { agentMarkerBackfillPhases } from "@/lib/boot/phases/agent-marker-backfill";
 import { bundledSkillRegistrationPhases } from "@/lib/boot/phases/bundled-skill-registration";
@@ -152,6 +153,7 @@ async function runBootSequence(deps: RunBootDeps, watchdog: BootStallWatchdog): 
   await run(schemaVersionPreconditionPhases());
 
   // ── extension activation: dual loaders + required-set enforcement + cleanup ──
+  await run(unfinishedExtensionRemovalPhases("early"));
   await run(extensionActivationPhases(bootActivationResults));
 
   // ── bundled artifact claim heal (cinatra#4158) ─────────────────────────────────
@@ -351,6 +353,7 @@ async function runBootSequence(deps: RunBootDeps, watchdog: BootStallWatchdog): 
   // never fatal: `disabled` for today's instances (byte-unchanged), `ready` when
   // fully wired, `unavailable` (declared-env runs fail closed) otherwise.
   await run(environmentExecutionServicePhases());
+  await run(unfinishedExtensionRemovalPhases("late"));
 
   // Boot reached its serving prerequisites: the eager worker + runtime engines are
   // wired and the required-set was enforced. Mark ready (degraded if any

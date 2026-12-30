@@ -39,6 +39,8 @@ import type { InstallRowOwnership } from "./canonical-types";
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { assertNobodyOnlySignsInThrough } from "./sign-in-use";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
+import { finishRemoval, removeRecorded } from "./unfinished-removal";
+import type { RemovalSteps } from "./unfinished-removal";
 
 // ---------------------------------------------------------------------------
 // ActiveDependentError: thrown when an active dependent
@@ -608,7 +610,7 @@ async function fireArtifactClaimArchivalAllScopesForPackage(
 // backing (agent template / skill package / data rows) is globally deleted.
 async function syncCanonicalPackageGlobalTransition(
   packageName: string,
-  op: "uninstall" | "force_delete",
+  op: "uninstall" | "force_delete" | "archive",
   actor: Actor,
 ): Promise<void> {
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
@@ -1665,6 +1667,8 @@ class ExtensionRegistryImpl {
     // Dynamic import: @cinatra-ai/agents → @cinatra-ai/extensions is a static cycle.
     const { withInstallLock } = await import("@cinatra-ai/agents");
     return withInstallLock(ref.packageName, async () => {
+      // An uninstall that stopped is finished first, or it would take this install's data.
+      await finishRemoval(ref.packageName, this.removalSteps(), "install");
       await this.runHostInstallLocked(typeId, ref, actor, op, options);
       // cinatra#2698 (S4, change 2) — SUPERSESSION ON INSTALL. A "Workspace:
       // All" / "Workspace: Admins only" install has now FINALIZED, so the
@@ -2216,13 +2220,15 @@ class ExtensionRegistryImpl {
   ): Promise<void> {
     // Locked-row protection is enforced at the dispatcher layer.
     await assertNoLockedCanonicalRow(ref.packageName, "uninstall");
+    const { resolveLifecycleTargetRow, isPlatformAdminActor } = await import(
+      "./lifecycle-target-resolver"
+    );
+    // An earlier uninstall that stopped: this one finishes it.
+    if (isPlatformAdminActor(actor) && (await finishRemoval(ref.packageName, this.removalSteps()))) return;
     // Closure: refuse uninstall if an active dependent requires this package
     // (package-wide over-block — the safe direction across every scope).
     await assertCanonicalArchiveClosure(ref.packageName);
     const handler = this.resolve(typeId);
-    const { resolveLifecycleTargetRow, isPlatformAdminActor } = await import(
-      "./lifecycle-target-resolver"
-    );
     // Resolve to the single TARGET row + gate standing FIRST — an org admin can
     // only ever reach their own org's row (the primary bound; the standing check
     // is the safety net under it). cinatra#2698: `rowSelector` is the operator's
@@ -2339,26 +2345,34 @@ class ExtensionRegistryImpl {
       danglingReferences,
       resolvedRows: affectedRows,
     });
-    // cinatra#1837 R2: FAIL-CLOSED ALL-SCOPES artifact claim retirement BEFORE
-    // the package-global backing destruction — retire claims + archive governed
-    // rows across every ORG scope (platform deferred, R1), or abort the destroy
-    // (no orphaned live claim). A no-op for non-artifact kinds.
-    await fireArtifactClaimArchivalAllScopesForPackage(typeId, ref, actor);
-    await handler.uninstall(ref, actor);
-    await syncCanonicalPackageGlobalTransition(ref.packageName, "uninstall", actor);
-    // Process-local deregistration — fires for the HARD-DELETE branch too (then
-    // the durable teardown below removes DB rows).
-    fireExtensionCapabilityTeardown(ref.packageName);
-    // Durable teardown of this package's org-scoped settings/secrets rows. Fires
-    // ONLY in this HARD-DELETE branch — NOT the archive branch above, which
-    // preserves run history and is restorable. Awaited + idempotent + best-effort.
-    //
-    // NO teardown context is passed, deliberately: this branch is reached only
-    // when the extension was never USED (the predicate above routes anything
-    // with run history to archive), so there are no run rows and therefore no
-    // sandbox jobs or workspaces bound to them — see the FK note above.
-    const { fireExtensionDataTeardown } = await import("./data-teardown-hook");
-    await fireExtensionDataTeardown(ref.packageName);
+    // Recorded first, then deleted: a stop at any step is finished later.
+    await removeRecorded({ typeId, ref, actor }, this.removalSteps());
+  }
+
+  /**
+   * Finish an uninstall that stopped (`unfinished-removal.ts`). True: it is done.
+   * It was ordered and checked before, so it runs with the platform's own rights.
+   */
+  async finishUnfinishedRemoval(packageName: string, run?: "later" | "install"): Promise<boolean> {
+    const { withInstallLock } = await import("@cinatra-ai/agents");
+    return withInstallLock(packageName, () => finishRemoval(packageName, this.removalSteps(), run));
+  }
+
+  private removalSteps(): RemovalSteps {
+    return {
+      assertRemovable: async ({ packageName }) => {
+        await assertCanonicalArchiveClosure(packageName);
+        await assertNobodyOnlySignsInThrough(packageName, "uninstall");
+      },
+      hasRuns: ({ ref }) => extensionHasBeenUsed(ref),
+      archive: ({ packageName }, actor) => syncCanonicalPackageGlobalTransition(packageName, "archive", actor),
+      // cinatra#1837 R2: FAIL-CLOSED ALL-SCOPES artifact claim retirement BEFORE
+      // the backing goes: across every ORG scope (platform deferred, R1), or the
+      // uninstall stops here. A no-op for non-artifact kinds.
+      retireClaims: ({ typeId, ref }, actor) => fireArtifactClaimArchivalAllScopesForPackage(typeId, ref, actor),
+      removeBacking: ({ typeId, ref }, actor) => this.resolve(typeId).uninstall(ref, actor),
+      removeRows: ({ packageName }, actor) => syncCanonicalPackageGlobalTransition(packageName, "uninstall", actor),
+    };
   }
 
   // Explicit archive (no predicate/cascade — user-initiated). ROW-SCOPED +
@@ -2473,6 +2487,8 @@ class ExtensionRegistryImpl {
     actor: Actor,
     options?: { rowSelector?: LifecycleRowSelector | null },
   ): Promise<void> {
+    // An uninstall that stopped is finished first, or it would take the restored data.
+    await finishRemoval(ref.packageName, this.removalSteps());
     // Closure: refuse restore if the restored extension's required deps are
     // archived/missing (a restore operates on a row whose .dependencies are
     // already materialized, so a forward closure check is meaningful).
@@ -2728,6 +2744,7 @@ export {
   setExtensionDataTeardownHook,
   fireExtensionDataTeardown,
 } from "./data-teardown-hook";
+export type { UnfinishedRemoval } from "./unfinished-removal";
 export type {
   ExtensionDataTeardownContext,
   ExtensionDataTeardownHook,

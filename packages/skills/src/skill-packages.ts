@@ -866,16 +866,26 @@ export async function removeSkillPackageCoOwner(
  * the sharing entries.
  */
 export async function removeAllSkillPackageCoOwners(packageId: string): Promise<void> {
+  await deleteSharing({ skill_package_co_owners: "package_id = $1" }, packageId);
+}
+
+/** Remove the co-owner and access rows of single skills, before their catalog rows go. */
+export async function removeSharingOfSkills(skillIds: string[]): Promise<void> {
+  const shared = "resource_kind = 'skill' AND resource_id = ANY($1::text[])";
+  await deleteSharing(
+    { skill_co_owners: "skill_id = ANY($1::text[])", extension_co_owners: shared, extension_access_policy: shared },
+    skillIds,
+  );
+}
+
+async function deleteSharing(where: Record<string, string>, value: string | string[]): Promise<void> {
   const { connectionString, schema, runPostgresQueriesSync } = await rowStore();
   runPostgresQueriesSync({
     connectionString,
-    queries: [
-      {
-        text: `DELETE FROM "${schema.replaceAll('"', '""')}"."skill_package_co_owners"
-               WHERE package_id = $1`,
-        values: [packageId],
-      },
-    ],
+    queries: Object.entries(where).map(([table, condition]) => ({
+      text: `DELETE FROM "${schema.replaceAll('"', '""')}"."${table}" WHERE ${condition}`,
+      values: [value],
+    })),
   });
 }
 

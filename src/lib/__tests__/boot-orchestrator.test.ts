@@ -149,6 +149,7 @@ describe("runBoot orchestration", () => {
     expect(order).toEqual([
       "core-x",
       "schema-version-precondition", // cinatra#789 item 4 — after core (migrations), before ext-activation
+      "unfinished-extension-removal-early", // cinatra#7862 — before a half-removed extension is activated
       "ext-x",
       "bundled-artifact-claim-heal", // cinatra#4158 — always-on claim heal for image-bundled artifact packages, right after activation
       "user-store-mount-check", // cinatra#789 item 5 — BEFORE the reconcile/projection create the mount (cinatra#793)
@@ -176,6 +177,7 @@ describe("runBoot orchestration", () => {
       "boot-degrade-probe", // cinatra#789 item 1 — inert unless double-armed
       "execution-plane-health", // cinatra#1705 — exec-plane readiness, deploy-robustness signal (dev + prod)
       "environment-execution-service", // cinatra#1708 S3 A2 — durable env-layer store + cache + builder + DI slot
+      "unfinished-extension-removal-late", // cinatra#7862 — what needs the execution services
       "[detached] dev-auto-setup", // dev block 2 — LAST + detached
     ]);
   });
@@ -194,6 +196,7 @@ describe("runBoot orchestration", () => {
     expect(order).toEqual([
       "core-x",
       "schema-version-precondition", // cinatra#789 item 4 — runs in PROD (fatal on too-old)
+      "unfinished-extension-removal-early", // cinatra#7862 — before a half-removed extension is activated
       "ext-x",
       "bundled-artifact-claim-heal", // cinatra#4158 — always-on claim heal for image-bundled artifact packages, right after activation
       "user-store-mount-check", // cinatra#789 item 5 — BEFORE the reconcile/projection create the mount (cinatra#793)
@@ -219,6 +222,7 @@ describe("runBoot orchestration", () => {
       "boot-degrade-probe", // cinatra#789 item 1
       "execution-plane-health", // cinatra#1705 — exec-plane readiness, deploy-robustness signal (runs in PROD)
       "environment-execution-service", // cinatra#1708 S3 A2 — durable env-layer store + cache + builder + DI slot
+      "unfinished-extension-removal-late", // cinatra#7862 — what needs the execution services
     ]);
     expect(markBootReady).toHaveBeenCalledTimes(1);
   });

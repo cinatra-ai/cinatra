@@ -136,6 +136,16 @@ export function getRunExecutionExecutor(): SandboxExecutor | undefined {
   return s.getRunExecutionExecutor?.();
 }
 
+/**
+ * True once the boot has said whether this instance has an execution plane, and
+ * the plane is not one that is only out of reach. Before that, a missing
+ * participant does not mean that there is nothing to tear down.
+ */
+export function isExecutionPlaneDecided(): boolean {
+  const s = slot();
+  return s !== undefined && s.state !== "unavailable";
+}
+
 export function getEnvironmentTeardownParticipant():
   | ((packageName: string) => Promise<unknown>)
   | undefined {

@@ -86,7 +86,7 @@ describe("agent extension handler — uninstall reload + disk cleanup", () => {
     const handler = createAgentExtensionHandler();
     await handler.uninstall(mockRef, mockActor);
 
-    expect(mocks.deleteAgentTemplate).toHaveBeenCalledWith("tpl-1");
+    expect(mocks.deleteAgentTemplate).toHaveBeenCalledWith("tpl-1", { withRecords: true });
     expect(mocks.rmDirForRolledBackInstall).toHaveBeenCalledWith(
       "@cinatra/test-agent",
     );

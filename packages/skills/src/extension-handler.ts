@@ -12,7 +12,7 @@ import {
 } from "@cinatra-ai/extension-types";
 import { installSkillPackageFromRepository } from "./github";
 import { installSkillPackageFromVerdaccio } from "./verdaccio";
-import { uninstallSkillPackage } from "./skills-store";
+import { readSkillsCatalog, removeInstalledSkillFolder, uninstallSkillPackage } from "./skills-store";
 // Explicit catalog rebuild at skill-extension lifecycle points (cinatra#1364).
 import { rebuildSkillsCatalog } from "./skill-packages";
 import {
@@ -179,6 +179,15 @@ async function resolveSkillInstallAnchorOrgId(
  */
 function takesLegacyGitHubRoad(ref: PackageRef, sourceKind: SkillPackageSourceKind): boolean {
   return sourceKind === "github" && !isSuppliedPackageProvenance(ref.provenance);
+}
+
+export { removeInstalledSkillFolder };
+
+/** Where the files of an installed skill package are; null when it has none. */
+export async function readInstalledSkillFolder(ref: PackageRef): Promise<string | null> {
+  const { packageId } = resolveSkillPackageSource(ref);
+  const { skillPackages } = await readSkillsCatalog();
+  return skillPackages.find((entry) => entry.id === packageId)?.repositoryPath ?? null;
 }
 
 export function createSkillExtensionHandler(): ExtensionTypeHandler {

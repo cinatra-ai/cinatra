@@ -216,7 +216,7 @@ describe("hard removal → execution-plane run teardown (AC9)", () => {
 
     await expect(
       fireExtensionDataTeardown(PKG, { runIds: ["run-teardown-4"] }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ dataDeleted: true, complete: false });
     // It genuinely ran and genuinely threw — the point is that the throw was
     // contained, not that nothing happened.
     expect(invoked).toBe(1);

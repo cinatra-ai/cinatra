@@ -322,6 +322,8 @@ export async function installExtensionManifest(
       );
     }
   }
+  const { assertNoUnfinishedRemoval } = await import("./unfinished-removal");
+  await assertNoUnfinishedRemoval(row.packageName);
   return _internalInsertInstalledExtension({ ...row, status: initialStatus });
 }
 
@@ -347,6 +349,11 @@ export async function transitionExtensionLifecycle(
       "EXT_NOT_FOUND",
       `installed_extension '${id}' not found`,
     );
+  }
+
+  if (op === "activate") {
+    const { assertNoUnfinishedRemoval } = await import("./unfinished-removal");
+    await assertNoUnfinishedRemoval(ext.packageName);
   }
 
   // Unlock is platform-admin only. Without an explicit opts.allowUnlock +

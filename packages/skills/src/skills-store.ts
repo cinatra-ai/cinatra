@@ -5,7 +5,7 @@ import path from "path";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } from "@/lib/database";
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
-import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, OWNER_ONLY_SKILL_ACCESS, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, OWNER_ONLY_SKILL_ACCESS, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSharingOfSkills, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
@@ -2069,8 +2069,8 @@ export async function upsertRepositoryBackedSkillPackage(input: {
  * Bulk-delete agent-level catalog rows whose
  * directory slug matches any of `slugs`. Removes each `level: "agent"`
  * row whose `id` starts with `custom:<slug>:` AND deletes the matching
- * on-disk directory under `data/skills/~agent/<slugifiedNpmName>/`
- * best-effort if it lives within the skills data root.
+ * on-disk directory best-effort if it lives within the content store
+ * or the skills data root.
  *
  * Returns `{ deletedIds: string[] }`. Idempotent: no matching rows is a no-op.
  * A row whose id is in `keepIds` stays, with its files (cinatra#5567).
@@ -2117,17 +2117,14 @@ export async function deleteAgentSkillsForSlugs(
     return true;
   });
 
-  if (deletedIds.length > 0) {
-    replaceSkillCatalogInDatabase({
-      skillPackages: catalog.skillPackages,
-      skills: remainingSkills,
-    });
-  }
+  if (deletedIds.length > 0) await removeSharingOfSkills(deletedIds);
 
-  // Best-effort disk cleanup. Compute target directory as
-  // <skillsDataRoot>/~agent/<slugifiedNpmName>/ and verify the resolved real
-  // path stays within the skills data root before rm.
-  const skillsRoot = path.resolve(getSkillsDataRootPath());
+  // Files before the catalog rows: only the rows name them. Best-effort disk cleanup. Compute target directory as
+  // <root>/~agent/<slugifiedNpmName>/ and verify the resolved real path stays
+  // within its root before rm. `upsertSkill` writes below the content store.
+  const dataRoot = path.resolve(getSkillsDataRootPath());
+  const storeRoot = path.resolve(getSkillStoreRootPath());
+  const rootOf = (file: string) => (file.startsWith(storeRoot + path.sep) ? storeRoot : dataRoot);
   for (const skill of catalog.skills) {
     if (skill.level !== "agent" || keepIds.includes(skill.id)) continue;
     const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
@@ -2141,6 +2138,7 @@ export async function deleteAgentSkillsForSlugs(
     // ~agent/<slugifiedNpmName>/ is cleaned up below if it ends up empty.
     if (skill.sourcePath) {
       const resolvedSourcePath = path.resolve(skill.sourcePath);
+      const skillsRoot = rootOf(resolvedSourcePath);
       // Confine a STORED `sourcePath` before `rm` (#300). Two bugs the prior
       // lexical-only guard had:
       //   1. Root-equality: `resolvedSourcePath === skillsRoot` passed the
@@ -2189,6 +2187,7 @@ export async function deleteAgentSkillsForSlugs(
     if (!matchesPrefix && !matchesPackageSlug) continue;
 
     const resolvedSourcePath = path.resolve(skill.sourcePath);
+    const skillsRoot = rootOf(resolvedSourcePath);
     // Confine the STORED `sourcePath` (lexical + realpath, #300) before
     // deriving the parent dir to clean up. `startsWith(skillsRoot + sep)` also
     // excludes the root-equality case (the root itself never `startsWith`
@@ -2222,55 +2221,70 @@ export async function deleteAgentSkillsForSlugs(
   }
 
   if (deletedIds.length > 0) {
+    replaceSkillCatalogInDatabase({
+      skillPackages: catalog.skillPackages,
+      skills: remainingSkills,
+    });
     try { revalidatePath("/skills"); } catch { /* best-effort: non-RSC contexts (boot/instrumentation) lack the static-generation store */ }
   }
 
   return { deletedIds };
 }
 
+/** Delete an uninstalled package's folder and the agent skills registered from its `agents/`. May run again. */
+export async function removeInstalledSkillFolder(repositoryPath: string): Promise<void> {
+  const folder = await removeAgentSkillsOfFolder(repositoryPath);
+  if (folder) await rm(folder, { recursive: true, force: true });
+}
+
+/** Delete the agent skills registered from a package folder. Returns the folder if it may be deleted. */
+async function removeAgentSkillsOfFolder(repositoryPath: string): Promise<string | null> {
+  // Only the folder names these agents, by the directories under
+  // <repositoryPath>/agents/: this runs BEFORE the folder is removed.
+  let agentSlugsForCleanup: string[] = [];
+  // Confine the STORED `repositoryPath` (lexical + realpath, #300) BEFORE the
+  // readdir walks it. A payload-injected/stale stored path — or one whose real
+  // path escapes the installed-packages root via a symlinked ancestor — must
+  // not have `readdirSync` enumerate an arbitrary outside directory. The
+  // installed-packages root is the same root the disk-removal `rm` confines to
+  // below, so the read and the delete share one containment contract.
+  const installedPackagesRoot = path.resolve(getInstalledPackagesDir());
+  const resolvedRepositoryPath = path.resolve(repositoryPath);
+  const repositoryPathConfined =
+    resolvedRepositoryPath.startsWith(installedPackagesRoot + path.sep) &&
+    isRealpathContained(resolvedRepositoryPath, installedPackagesRoot);
+  if (repositoryPathConfined) {
+    const agentsDirPath = path.join(resolvedRepositoryPath, "agents");
+    // Leaf confinement: `agents/` lexically lives in the confined repo dir, but
+    // could itself be a symlink to an outside directory that `readdirSync`
+    // would enumerate. Skip when the real `agents/` escapes the real repo dir.
+    if (existsSync(agentsDirPath) && isFileLeafContainedInDir(resolvedRepositoryPath, agentsDirPath)) {
+      try {
+        agentSlugsForCleanup = readdirSync(agentsDirPath, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => entry.name);
+      } catch {
+        // best-effort
+      }
+    }
+  }
+
+  if (agentSlugsForCleanup.length > 0) await deleteAgentSkillsForSlugs(agentSlugsForCleanup);
+  // The disk removal shares this containment (#300): strictly inside the
+  // installed-packages root, lexically and by its real path.
+  return repositoryPathConfined ? resolvedRepositoryPath : null;
+}
+
 export async function uninstallSkillPackage(packageId: string) {
   // cinatra#2350 (S5): sweep direct skill assignments FIRST — ahead of the missing-native-package early return — and hold this WHOLE uninstall inside the assign path's per-extension lifecycle lock.
   const { withSkillAssignmentTeardown } = await import("./agent-skill-assignability");
   return withSkillAssignmentTeardown(packageId, async () => {
-    const existingCatalog = await readSkillsCatalog();
+    let existingCatalog = await readSkillsCatalog();
     const existingPackage = existingCatalog.skillPackages.find((p) => p.id === packageId);
     if (!existingPackage) return false;
 
-    // Enumerate agent directory slugs under
-    // <repositoryPath>/agents/ BEFORE removing the directory. Reading these
-    // first preserves the slug list for the post-rm catalog cleanup.
-    // Order matters: read slugs → rm dir → delete catalog rows → delete
-    // agent-skill catalog rows by slug.
-    let agentSlugsForCleanup: string[] = [];
-    // Confine the STORED `repositoryPath` (lexical + realpath, #300) BEFORE the
-    // readdir walks it. A payload-injected/stale stored path — or one whose real
-    // path escapes the installed-packages root via a symlinked ancestor — must
-    // not have `readdirSync` enumerate an arbitrary outside directory. The
-    // installed-packages root is the same root the disk-removal `rm` confines to
-    // below, so the read and the delete share one containment contract.
-    const installedPackagesRoot = path.resolve(getInstalledPackagesDir());
-    const resolvedRepositoryPath = existingPackage.repositoryPath
-      ? path.resolve(existingPackage.repositoryPath)
-      : null;
-    const repositoryPathConfined =
-      resolvedRepositoryPath !== null &&
-      resolvedRepositoryPath.startsWith(installedPackagesRoot + path.sep) &&
-      isRealpathContained(resolvedRepositoryPath, installedPackagesRoot);
-    if (repositoryPathConfined && resolvedRepositoryPath) {
-      const agentsDirPath = path.join(resolvedRepositoryPath, "agents");
-      // Leaf confinement: `agents/` lexically lives in the confined repo dir, but
-      // could itself be a symlink to an outside directory that `readdirSync`
-      // would enumerate. Skip when the real `agents/` escapes the real repo dir.
-      if (existsSync(agentsDirPath) && isFileLeafContainedInDir(resolvedRepositoryPath, agentsDirPath)) {
-        try {
-          agentSlugsForCleanup = readdirSync(agentsDirPath, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory())
-            .map((entry) => entry.name);
-        } catch {
-          // best-effort
-        }
-      }
-    }
+    const folder = existingPackage.repositoryPath ? await removeAgentSkillsOfFolder(existingPackage.repositoryPath) : null;
+    if (folder) existingCatalog = await readSkillsCatalog();
 
     // Order DB work BEFORE disk removal.
     //
@@ -2312,28 +2326,7 @@ export async function uninstallSkillPackage(packageId: string) {
       skills: existingCatalog.skills.filter((s) => s.packageId !== packageId),
     });
 
-    // Remove from disk if it lives in the skills data directory. Reuse the
-    // single lexical+realpath containment computed for the agents read above
-    // (#300): `repositoryPathConfined` already requires the stored path to be
-    // STRICTLY inside the installed-packages root (root-equality excluded by
-    // `startsWith(root + sep)`) AND realpath-confined, so a symlinked-ancestor
-    // escape can never reach this `rm`.
-    if (repositoryPathConfined && resolvedRepositoryPath) {
-      await rm(resolvedRepositoryPath, { recursive: true, force: true });
-    }
-
-    // Now remove any level:"agent" rows that were registered for the agent
-    // dirs we just deleted (the register-on-install path pairs with this).
-    if (agentSlugsForCleanup.length > 0) {
-      try {
-        await deleteAgentSkillsForSlugs(agentSlugsForCleanup);
-      } catch (err) {
-        console.warn(
-          `[skills-store] deleteAgentSkillsForSlugs failed for ${packageId}:`,
-          err instanceof Error ? err.message : err,
-        );
-      }
-    }
+    if (folder) await rm(folder, { recursive: true, force: true });
 
     commitSkillChange(`skill: uninstall package '${packageId}'`).catch(() => undefined);
 

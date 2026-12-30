@@ -1054,7 +1054,8 @@ export async function _runAgentTemplateUpdate(
   return deserializeTemplate(row);
 }
 
-export async function deleteAgentTemplate(id: string): Promise<boolean> {
+/** `withRecords`: an uninstall also deletes the agent's saved versions and its registry entries. Runs always refuse. */
+export async function deleteAgentTemplate(id: string, options?: { withRecords?: boolean }): Promise<boolean> {
   // Clean up the polymorphic
   // `extension_co_owners` + `extension_access_policy` rows for this
   // agent_template BEFORE removing the template row. The polymorphic
@@ -1081,6 +1082,11 @@ export async function deleteAgentTemplate(id: string): Promise<boolean> {
   // in-use protections, which stay intact), the version rows survive with it.
   const result = await db.transaction(async (tx) => {
     await tx.delete(agentVersions).where(eq(agentVersions.templateId, id));
+    if (options?.withRecords) {
+      await tx.delete(agentTemplateVersions).where(eq(agentTemplateVersions.templateId, id));
+      await tx.delete(agentRegistryEntries).where(eq(agentRegistryEntries.templateId, id));
+      await tx.delete(agentForks).where(eq(agentForks.forkedTemplateId, id));
+    }
     return tx.delete(agentTemplates).where(eq(agentTemplates.id, id));
   });
   const deleted = (result.rowCount ?? 0) > 0;

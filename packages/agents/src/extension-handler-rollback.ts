@@ -221,3 +221,32 @@ export async function restoreExtensionDirFromTarball(input: {
     );
   }
 }
+
+/**
+ * What the uninstall deletes after the template row is gone. A stop in between
+ * leaves it behind, and the uninstall itself returns early without a template.
+ * `installedAgain`: skills, matches and files are the new install's and stay.
+ * `first`: the uninstall has just tried to delete the files; a later one tries again.
+ */
+export async function removeAgentRest(input: {
+  packageName: string;
+  templateId: string;
+  installedAgain: boolean;
+  first: boolean;
+}): Promise<void> {
+  const { packageName, templateId } = input;
+  const { deleteExtensionPermissions } = await import("@cinatra-ai/extensions/permissions-store");
+  await deleteExtensionPermissions("agent_template", templateId);
+  const { shadowDeleteObject } = await import("@/lib/objects-dual-write");
+  shadowDeleteObject(templateId);
+  if (input.installedAgain) return;
+  const { deleteAgentSkillsForSlugs, cleanupForAgent } = await import("@cinatra-ai/skills");
+  await deleteAgentSkillsForSlugs([packageName.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "")]);
+  await cleanupForAgent(packageName);
+  if (input.first) {
+    if (extensionDirPresent(packageName)) throw new Error("the runtime files could not be deleted");
+    return;
+  }
+  if (extensionDirPresent(packageName)) await strictPurgeExtensionDir(packageName, { reload: false });
+  await triggerReloadAfterRollback();
+}

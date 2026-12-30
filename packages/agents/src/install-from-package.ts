@@ -37,6 +37,7 @@ import {
   type CreateAgentTemplateInput,
   type ApprovalPolicy,
 } from "./store";
+import { finishUnfinishedRemoval } from "./finish-unfinished-removal";
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import type { CompiledAgentOas, SiblingLifecycleReading } from "./oas-compiler";
 import { normalizeLifecycle, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
@@ -176,9 +177,10 @@ export async function installAgentFromPackage(
   // extensions_purge across ALL packages. The re-entrant per-package
   // withInstallLock below is acquired too late to stop a dependent root being
   // staged around a concurrent purge.
-  return withGlobalExtensionLifecycleLock(() =>
-    _installAgentFromPackageImpl(input, config),
-  );
+  return withGlobalExtensionLifecycleLock(async () => {
+    await finishUnfinishedRemoval(input.packageName);
+    return _installAgentFromPackageImpl(input, config);
+  });
 }
 
 // cinatra#793: STORE-FIRST payload acquisition. When the exact (package,
