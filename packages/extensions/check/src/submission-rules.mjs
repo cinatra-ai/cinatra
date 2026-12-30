@@ -81,8 +81,10 @@ const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
 const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)* )?PRIVATE KEY)-{5}/g;
 const COMMENT_MARK = /^(?:#|\/\/|\*)\s*/;
-// The text in a pair of the same quotes, without the line ends written at its end and what joins it to the next text.
-const QUOTED = /^(["'`])([a-z0-9+/=]*)(?:\\[rn])*\1[\s,;+]*$/i;
+// The text in a pair of the same quotes, without the line ends written at its end. Behind the quotes stands at most one
+// sign that joins it to the next text: a comma, a plus, a semicolon, a point or a backslash.
+const QUOTED = /^(["'`])([a-z0-9+/=]*)(?:\\[rn])*\1\s*[,+;.\\]?$/i;
+const KEY_TEXT = /^[a-z0-9+/=]*$/i;
 const SHORTEST_KEY = 40;
 
 /** The place behind the first line end at or behind `from`, else the end of the text. */
@@ -91,30 +93,41 @@ function behindLineEnd(text, from) {
   return LINE_END.exec(text) ? LINE_END.lastIndex : text.length;
 }
 
-/** The signs of a key in one line: behind at most one comment mark, bare or in one pair of quotes, and nothing else. A line
+/** The text of a key in one line: behind at most one comment mark, bare or in one pair of quotes, and nothing else. A line
  * that itself begins with two slashes loses them. */
-function keySigns(line) {
+function keyText(line) {
   const text = line.trim().replace(COMMENT_MARK, "");
   const bare = QUOTED.exec(text)?.[2] ?? text;
-  return /^[a-z0-9+/=]*$/i.test(bare) ? bare.replaceAll("=", "") : "";
+  return KEY_TEXT.test(bare) ? bare : "";
 }
 
-/** Whether the text between the opening and the closing words is that of a key. */
+/** Whether the text between the opening and the closing words is that of a key. Read line by line, up to the sign that decides. */
 function holdsKey(text) {
-  const signs = text.split(LINE_END).map(keySigns).join("");
-  return signs.length >= SHORTEST_KEY && /[a-z]/i.test(signs) && /[0-9]/.test(signs);
+  let [signs, letter, digit] = [0, false, false];
+  for (let at = 0, end; at < text.length; at = end) {
+    end = behindLineEnd(text, at);
+    for (const sign of keyText(text.slice(at, end))) {
+      if (sign === "=") continue;
+      signs += 1;
+      if (/[a-z]/i.test(sign)) letter = true;
+      else if (/[0-9]/.test(sign)) digit = true;
+      if (signs >= SHORTEST_KEY && letter && digit) return true;
+    }
+  }
+  return false;
 }
 
-/** The lines on which the private keys of a text open. */
-function privateKeyLines(text) {
+/** The lines on which the first `most` private keys of a text open. */
+function privateKeyLines(text, most) {
   const lines = [];
-  const opens = [...text.matchAll(KEY_OPENS)];
+  const opens = text.matchAll(KEY_OPENS);
   let line = 1;
-  let at = 0;
-  for (const [n, { 0: words, 1: type, index }] of opens.entries()) {
-    line += text.slice(at, index).split(LINE_END).length - 1;
-    at = index;
-    const key = text.slice(index + words.length, opens[n + 1]?.index);
+  let next = behindLineEnd(text, 0);
+  for (let open = opens.next().value, then; open && lines.length < most; open = then) {
+    then = opens.next().value;
+    const { 0: words, 1: type, index } = open;
+    for (; next <= index; line += 1) next = behindLineEnd(text, next);
+    const key = text.slice(index + words.length, then?.index);
     const closes = key.indexOf(`-----END ${type}-----`);
     if (closes !== -1 && holdsKey(key.slice(0, closes))) lines.push(line);
   }
@@ -142,7 +155,7 @@ async function search(path, text, most, skip = () => false) {
     before = seen;
     for (let at = start; (at = behindLineEnd(text, at)) <= end; line += 1) if (at === text.length) break;
   }
-  return [...lines, ...privateKeyLines(text)].slice(0, most);
+  return [...lines, ...privateKeyLines(text, most - lines.length)].slice(0, most);
 }
 
 function decode(bytes) {

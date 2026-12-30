@@ -263,8 +263,56 @@ describe("private keys", () => {
     if (MARKS.includes(mark)) expect(await scan("a.txt", [FIRST, signs(39), `${mark}k${LAST}`].join("\n"))).toEqual([secret("a.txt", 1)]);
   });
 
+  // Behind a pair of quotes: at most one of these signs, blanks around it allowed.
+  const JOINS = [",", "+", ";", ".", "\\"];
+  const behindQuotes = (behind) => [FIRST, `"${signs(40)}"${behind}`, signs(39), LAST].join("\n");
+  it.each(["", " \t ", ...JOINS.flatMap((sign) => [sign, ` ${sign}`, `${sign} `, ` \t ${sign} \t `])])("count the signs of a quoted line with %j behind it", async (behind) => {
+    expect(await scan("a.txt", behindQuotes(behind))).toEqual([secret("a.txt", 1)]);
+  });
+  it.each([...JOINS.flatMap((one) => JOINS.flatMap((two) => [`${one}${two}`, ` ${one} ${two} `])), ...'&|:-_)]}<>=/*#!?%x7"'])("count nothing in a quoted line with %j behind it", async (behind) => {
+    expect(await scan("a.txt", behindQuotes(behind))).toEqual([]);
+  });
+
+  it("are searched without a list of the lines of a text", async () => {
+    const blanks = "\n".repeat(200_000);
+    const { split } = String.prototype;
+    let longest = 0;
+    String.prototype.split = function (...given) {
+      const parts = Reflect.apply(split, this, given);
+      longest = Math.max(longest, parts.length);
+      return parts;
+    };
+    try {
+      expect(await scan("a.txt", `${blanks}${FIRST}${blanks}${signs(40)}${blanks}${LAST}`)).toEqual([secret("a.txt", 200_001)]);
+    } finally {
+      String.prototype.split = split;
+    }
+    // The detector for tokens lists the lines of its own part of the text, which is at most 68 KiB and a line long.
+    expect(longest).toBeLessThan(70_000);
+  });
+  it("are read no further than to the sign that decides", async () => {
+    const blanks = "\n".repeat(200_000);
+    const { exec } = RegExp.prototype;
+    const looks = async (...lines) => {
+      let count = 0;
+      RegExp.prototype.exec = function (text) {
+        count += 1;
+        return Reflect.apply(exec, this, [text]);
+      };
+      try {
+        expect(await scan("a.txt", [FIRST, ...lines, LAST].join("\n"))).toEqual([secret("a.txt", 1)]);
+      } finally {
+        RegExp.prototype.exec = exec;
+      }
+      return count;
+    };
+    expect(await looks(blanks, signs(40)) - await looks(signs(40), blanks)).toBeGreaterThan(200_000);
+  });
+
   it.each([
     ["40 signs of which a line begins with two slashes, read as a comment mark", [FIRST, `//${signs(38)}`, LAST].join("\n")],
+    ["quoted lines with the joining sign in front", [FIRST, `. "${signs(40)}"`, LAST].join("\n")],
+    ["bare lines with a sign behind them", [FIRST, `${signs(40)}\\`, LAST].join("\n")],
     ["a PGP private key block", keyBlock("PGP PRIVATE KEY BLOCK").join("\n")],
     ["a key without its closing words", keyBlock().slice(0, -1).join("\n")],
     ["a key in one text with written line ends", JSON.stringify({ key: keyBlock().join("\n") })],
