@@ -101,7 +101,7 @@ describe("the one entry", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       mkdirSync(join(dir, "src"));
-      for (const [path, text] of [["package.json", JSON.stringify(pkg)], ["a\\b.txt", ""], ["src/a.ts", broken]]) writeFileSync(join(dir, path), text);
+      for (const [path, text] of [["package.json", JSON.stringify(pkg)], ["a\u0085b.txt", ""], ["src/a.ts", broken]]) writeFileSync(join(dir, path), text);
       await expect(gate.readKindRoleFindingsFromStore(dir, pkg.cinatra.kind, wholeTree)).rejects.toThrow("src/a.ts does not parse");
       expect(warn.mock.calls.map(([line]) => /\[(files\.[a-z-]+)\]/.exec(String(line))?.[1])).toEqual(["files.unsafe-path"]);
     } finally {
