@@ -525,12 +525,15 @@ async function decideForCurrentCall(
     recording(gate.refuseConnectionForCall({
       connectorKey, registrationId: null, connectionId, reason, call, source, message: record.message,
     }));
-  // The run a token names is taken before any lookup, so that a failing one keeps it on the record.
+  // The run the frame names, by its token or by a mark of its own, is taken before any
+  // lookup and any refusal, so that every record of a call of a run names it.
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
-  const named = mcpRequestContextStorage.getStore()?.delegatedActor;
-  if (named?.delegation === "agent_run") Object.assign(call, { runId: named.runId, authSource: "mcp" });
+  const frame = mcpRequestContextStorage.getStore();
+  const named = (frame?.delegatedActor?.delegation === "agent_run" ? frame.delegatedActor.runId : undefined) ??
+    frame?.runId ?? frame?.runAttempt?.runId ?? frame?.verifiedRunScopeId;
+  if (named) Object.assign(call, { runId: named, authSource: "mcp" });
   const { refusal, userId, organizationId, runId } = await callerOfCurrentCall();
-  Object.assign(call, { userId, organizationId, runId, authSource: "mcp" });
+  Object.assign(call, { userId, organizationId, runId: runId ?? call.runId, authSource: "mcp" });
   if (refusal === "run_not_started_by_person" || refusal === "run_on_a_schedule") record.message = RUN_NOT_STARTED_BY_PERSON;
 
   if (refusal) return refuse(refusal);

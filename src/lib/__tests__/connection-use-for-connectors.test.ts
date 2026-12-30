@@ -9,7 +9,8 @@ const frame = { userId: "owner", orgId: "home", userIsCaller: true };
 const storage = { getStore: () => frame };
 vi.mock("@cinatra-ai/mcp-server", () => ({ mcpRequestContextStorage: storage }));
 vi.mock("@cinatra-ai/mcp-server/request-context", () => ({ mcpRequestContextStorage: storage }));
-vi.mock("@cinatra-ai/llm", () => ({ getActorContext: () => undefined }));
+const actorFrame = vi.hoisted(() => ({ value: undefined as object | undefined }));
+vi.mock("@cinatra-ai/llm", () => ({ getActorContext: () => actorFrame.value }));
 const grants = vi.hoisted(() => vi.fn());
 const identity = vi.hoisted(() => vi.fn());
 const declarers = vi.hoisted(() => vi.fn());
@@ -108,4 +109,25 @@ it("names the run on the record where a lookup about it fails", async () => {
   }
   expect(reasons()).toEqual(["decision_failed"]);
   expect(JSON.stringify(audit.mock.calls)).toContain("run-made-up");
+});
+
+it.each([
+  ["a run id", (runId: string) => ({ runId })],
+  ["a run attempt", (runId: string) => ({ runAttempt: { runId, resetGeneration: 0 } })],
+  ["a verified run", (runId: string) => ({ verifiedRunScopeId: runId })],
+])("records each run that a frame with %s names, for a step without a model", async (_name, mark) => {
+  actorFrame.value = {};
+  try {
+    for (const runId of ["run-one", "run-two"]) {
+      Object.assign(frame, mark(runId));
+      await expect(withConnectionForCurrentCall(question, read, OWN)).rejects.toMatchObject({ connectionUseDenied: true });
+      for (const key of Object.keys(mark(runId))) delete (frame as Record<string, unknown>)[key];
+    }
+  } finally {
+    actorFrame.value = undefined;
+  }
+  expect(reasons()).toEqual(["call_not_answered", "call_not_answered"]);
+  const said = audit.mock.calls.map((call) => JSON.stringify(call));
+  expect(said[0]).toContain("run-one");
+  expect(said[1]).toContain("run-two");
 });
