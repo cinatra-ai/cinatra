@@ -61,6 +61,14 @@ describe("uploadChatAttachments — thread header", () => {
     expect(refs[0].filename).toBe("a.txt");
   });
 
+  it("sends the id of the chat encoded", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(okRef(), 201));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    await uploadChatAttachments([file("a.txt", "text/plain")], { threadId: "отчёт 1 " });
+    const sent = new Headers(sentHeaders(fetchMock)).get("X-Artifact-Chat-Thread-Id");
+    expect(decodeURIComponent(sent ?? "")).toBe("отчёт 1 ");
+  });
+
   it("omits the header when no threadId (back-compat invariant)", async () => {
     const fetchMock = vi.fn(
       async (_url: string, _init?: RequestInit) => jsonResponse(okRef(), 201),

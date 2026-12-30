@@ -1,4 +1,5 @@
 import "server-only";
+import type { ScopeDerivedOwnership } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
@@ -133,6 +134,12 @@ export type CreateSemanticArtifactInput = {
    * Omitted ⇒ the owner level's canonical default.
    */
   visibility?: CanonicalVisibility;
+  /**
+   * Says where the file belongs, in place of the owner fields above and of the
+   * request's project. Asked once, after the bytes are received and before they are
+   * kept. If it throws, nothing is stored.
+   */
+  place?: () => Promise<ScopeDerivedOwnership>;
   title?: string;
   declaredMime?: string;
   originKind?: ArtifactOriginKind;
@@ -382,7 +389,8 @@ export async function createSemanticArtifact(
   const representationRevisionId = randomUUID();
   const preallocatedResourceId = randomUUID();
 
-  const ownerLevelNorm = normalizeOwnerLevel(input.ownerLevel);
+  let ownerLevelNorm = normalizeOwnerLevel(input.ownerLevel);
+  let ownerId = input.ownerId;
   // Fail-closed vocabulary boundary (cinatra#1428): only canonical visibility
   // values may reach the objects row. TS enforces this for typed callers; the
   // runtime check catches untyped JS/boundary callers that would otherwise
@@ -394,8 +402,9 @@ export async function createSemanticArtifact(
       )} — expected 'private' | 'team' | 'organization' | 'public' (cinatra#1428 one-shot cutover)`,
     );
   }
-  const visibility =
+  let visibility =
     input.visibility ?? defaultVisibilityFor(ownerLevelNorm);
+  let place = undefined as ScopeDerivedOwnership | undefined;
   const originKind: ArtifactOriginKind = input.originKind ?? "upload";
   const maxBytes = input.maxBytes ?? ARTIFACT_BLOB_MAX_DEFAULT_BYTES;
 
@@ -424,6 +433,9 @@ export async function createSemanticArtifact(
     stream: input.stream,
     declaredMime: input.declaredMime,
     maxBytes,
+  }, async () => {
+    place = await input.place?.();
+    if (place) ({ ownerLevel: ownerLevelNorm, ownerId, visibility } = place);
   });
 
   // -------------------------------------------------------------------
@@ -742,7 +754,9 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
       sizeBytes: authoritative.sizeBytes,
     };
     let chatContext: ClassifierSignals["chatContext"] | undefined;
-    if (input.chatContextSource?.threadId && input.createdBy) {
+    // A file of a project is open to more people than the chat, so it carries no
+    // messages of the chat.
+    if (input.chatContextSource?.threadId && input.createdBy && !place?.projectId) {
       // Static import (cinatra#104): this module ALREADY has database.ts in
       // its static import graph, and database.ts is an ASYNC module under
       // Turbopack dev — a runtime `require("@/lib/database")` returns the
@@ -863,8 +877,8 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
   // AND the type is not on the substrate exclusion list (semantic artifacts
   // are NEVER substrate, so when a frame is set this fires). When
   // projectIdForRow is set and the target project is archived, reject before
-  // opening the held-lock tx.
-  {
+  // opening the held-lock tx. A given `place` has answered this already.
+  if (!place) {
     const projectIdForRow = resolveProjectInheritanceForType(
       mcpRequestContextStorage.getStore()?.projectContext?.projectId,
       input.objectType,
@@ -1050,16 +1064,18 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
           orgId: input.orgId,
           source: "route",
           ownerLevel: ownerLevelNorm,
-          ownerId: input.ownerId,
+          ownerId,
           visibility,
           // Artifact inherits projectId from the active
           // mcpRequestContextStorage frame. A semantic-artifact type is never
           // on the substrate exclusion list, so the helper returns the frame
           // projectId verbatim (or null when no frame is active).
-          projectId: resolveProjectInheritanceForType(
-            mcpRequestContextStorage.getStore()?.projectContext?.projectId,
-            input.objectType,
-          ),
+          projectId: place
+            ? place.projectId
+            : resolveProjectInheritanceForType(
+                mcpRequestContextStorage.getStore()?.projectContext?.projectId,
+                input.objectType,
+              ),
         }),
         // Representation (revision=1 at creation — the append-only table is
         // empty for this artifactId). `classifier_signals` carries the

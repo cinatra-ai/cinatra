@@ -47,8 +47,8 @@ export const CLASSIFIER_SIGNALS_CAPS = {
   maxChatMessages: 3,
   /** Max chars per chat message content (truncated, not rejected). */
   maxChatMessageContentChars: 1000,
-  /** Max chars on threadId (uuid-shaped + slop). */
-  maxThreadIdChars: 64,
+  /** Max chars on threadId. The upload route sends no longer id. */
+  maxThreadIdChars: 256,
   /** Max chars on filename / parentId / parentType. */
   maxIdentifierChars: 256,
   /** Max chars on each produces[].extension string. */

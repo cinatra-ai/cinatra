@@ -7,9 +7,19 @@ import { BlobTooLargeError } from "@cinatra-ai/artifacts";
 const getAuthSession = vi.fn();
 const writeUploadedArtifact = vi.fn();
 const notifyUploadRefusal = vi.fn();
+const placeOfChatFile = vi.fn();
+const isWidget = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
+  isPlatformAdmin: (session: { user?: { role?: string } }) => session.user?.role === "admin",
+}));
+vi.mock("@/lib/artifacts/place-of-chat-file", () => ({
+  placeOfChatFile: (input: unknown) => placeOfChatFile(input),
+}));
+vi.mock("@/lib/widget-conversation-door", () => ({
+  isWidgetBranchRequest: () => isWidget(),
+  authenticateWidgetConversationRequest: async () => ({ claims: { userId: "visitor", orgId: "org" } }),
 }));
 vi.mock("@/lib/artifacts/artifact-service", () => ({
   createUploadedArtifact: (i: unknown) => writeUploadedArtifact(i),
@@ -55,7 +65,7 @@ async function POST(
   if (opts?.filename) headers.set("x-artifact-filename", opts.filename);
   if (opts?.contentLength) headers.set("content-length", opts.contentLength);
   if (opts?.chatThreadId)
-    headers.set("x-artifact-chat-thread-id", opts.chatThreadId);
+    headers.set("x-artifact-chat-thread-id", encodeURIComponent(opts.chatThreadId));
   if (body != null) headers.set("content-type", "text/plain");
   const req = new Request("http://localhost:3000/api/artifacts/upload", {
     method: "POST",
@@ -70,6 +80,8 @@ async function POST(
 describe("POST /api/artifacts/upload", () => {
   beforeEach(() => {
     getAuthSession.mockReset();
+    placeOfChatFile.mockReset();
+    isWidget.mockReset();
     writeUploadedArtifact.mockReset();
     notifyUploadRefusal.mockReset();
     notifyUploadRefusal.mockResolvedValue(undefined);
@@ -179,6 +191,12 @@ describe("POST /api/artifacts/upload", () => {
     // The service composes server-side.
     const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(call?.chatContextSource).toEqual({ threadId: "thread-abc-123" });
+    // The route hands the question to the write and does not ask itself.
+    expect(placeOfChatFile).not.toHaveBeenCalled();
+    await (call.place as () => Promise<unknown>)();
+    expect(placeOfChatFile).toHaveBeenCalledExactlyOnceWith({
+      threadId: "thread-abc-123", userId: "u1", orgId: "org1", isPlatformAdmin: false,
+    });
     expect(call?.classifierSignals).toBeUndefined();
   });
 
@@ -203,6 +221,8 @@ describe("POST /api/artifacts/upload", () => {
     expect(res.status).toBe(201);
     const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(call?.chatContextSource).toBeUndefined();
+    expect(call).not.toHaveProperty("place");
+    expect(call).toMatchObject({ ownerLevel: "user", ownerId: "u1", visibility: "private" });
   });
 
   it("upload lands session-user-owned + private, never organization-wide (#1885 C1 / D10, ruling 3)", async () => {
@@ -244,7 +264,27 @@ describe("POST /api/artifacts/upload", () => {
     expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
-  it("header value is truncated to 256 chars (cap-floor; the leaf schema also enforces)", async () => {
+  it("a file from the chat window on another website stays private, whatever chat it names", async () => {
+    isWidget.mockReturnValue(true);
+    writeUploadedArtifact.mockResolvedValue({});
+    expect((await POST("x", { chatThreadId: "shared" })).status).toBe(201);
+    const call = writeUploadedArtifact.mock.calls[0]?.[0];
+    expect(call).toMatchObject({ ownerLevel: "user", ownerId: "visitor", visibility: "private" });
+    expect(call).not.toHaveProperty("place");
+  });
+
+  it("answers 403 when the person may not write in the place of the chat", async () => {
+    getAuthSession.mockResolvedValue({ user: { id: "u1" }, session: { activeOrganizationId: "org1" } });
+    const { AuthzError } = await import("@/lib/authz/errors");
+    writeUploadedArtifact.mockRejectedValue(
+      new AuthzError({ statusCode: 404, reason: "hidden", message: "Project not found" }),
+    );
+    const response = await POST("x", { chatThreadId: "shared" });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ ok: false, error: "Forbidden" });
+  });
+
+  it("a chat id longer than 256 characters decides the place and gives no classifier signal", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
@@ -261,10 +301,15 @@ describe("POST /api/artifacts/upload", () => {
         originKind: "upload",
       },
     });
-    const longId = "t".repeat(1000);
+    // Each letter takes six characters in the header; the id itself counts.
+    const longId = "й".repeat(257);
     await POST("hi", { filename: "a.txt", chatThreadId: longId });
-    const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect((call?.chatContextSource as { threadId: string }).threadId).toHaveLength(256);
+    await POST("hi", { filename: "a.txt", chatThreadId: longId.slice(1) });
+    const [call, atTheLimit] = writeUploadedArtifact.mock.calls.map(([input]) => input as Record<string, unknown>);
+    expect(call).not.toHaveProperty("chatContextSource");
+    expect(atTheLimit.chatContextSource).toEqual({ threadId: longId.slice(1) });
+    await (call.place as () => Promise<unknown>)();
+    expect(placeOfChatFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: longId }));
   });
 
   // ---------------------------------------------------------------------------

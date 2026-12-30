@@ -1,14 +1,17 @@
-import { getAuthSession } from "@/lib/auth-session";
+import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import {
   authenticateWidgetConversationRequest,
   isWidgetBranchRequest,
 } from "@/lib/widget-conversation-door";
 import { WIDGET_ATTACHMENT_UPLOAD_GRANT } from "@/lib/widget-conversation-grants";
 import { createUploadedArtifact } from "@/lib/artifacts/artifact-service";
+import { placeOfChatFile } from "@/lib/artifacts/place-of-chat-file";
+import { AuthzError } from "@/lib/authz/errors";
 // `ArtifactCreationDisabledError` is not an expected upload failure; upload
 // creation is enabled on the semantic model. BlobTooLargeError remains as the
 // only expected artifact-service throw handled by this route.
 import { BlobTooLargeError } from "@cinatra-ai/artifacts";
+import { CLASSIFIER_SIGNALS_CAPS } from "@cinatra-ai/objects/classifier-signals";
 
 // Upload ingestion API. Node runtime is required for fs and streaming support.
 // The route is CREDENTIAL-gated (session OR the widget branch below) and
@@ -75,13 +78,18 @@ async function* webStreamToAsyncIterable(
 //
 // The fix is not a widget upload path. It is this door: the widget presents its
 // `cwu_`, the WIDGET PRINCIPAL becomes the owner, and the artifact is created by
-// the same service call with the same private, user-owned visibility an in-app
-// upload gets. There is no widget-shaped artifact.
+// the same service call. It stays private to that principal: the place of a stored
+// chat is given to a file only when the uploader holds a session.
 //
 // The branch is decided by the presented credential and never falls back.
 async function resolveUploader(
   request: Request,
-): Promise<{ orgId: string | null | undefined; userId: string | undefined } | null> {
+): Promise<{
+  orgId: string | null | undefined;
+  userId: string | undefined;
+  /** Null for the widget: its files take no place from a chat. */
+  isPlatformAdmin: boolean | null;
+} | null> {
   if (isWidgetBranchRequest(request)) {
     const authed = await authenticateWidgetConversationRequest(
       request,
@@ -90,15 +98,16 @@ async function resolveUploader(
     if (!authed) return null;
     // The org the TOKEN is bound to, and the user it names. Never a session's
     // active org — the widget has no business reading one.
-    return { orgId: authed.claims.orgId, userId: authed.claims.userId };
+    return { orgId: authed.claims.orgId, userId: authed.claims.userId, isPlatformAdmin: null };
   }
   const session = await getAuthSession();
   if (!session) return null;
   return {
     orgId: session.session?.activeOrganizationId,
-    // The uploading user — owner of the upload (private, #1885 C1) AND the
+    // The uploading user — owner of an upload outside a stored chat AND the
     // recipient of the refusal advisory (cinatra#1890).
     userId: session.user?.id ?? undefined,
+    isPlatformAdmin: isPlatformAdmin(session),
   };
 }
 
@@ -110,15 +119,13 @@ export async function POST(request: Request): Promise<Response> {
   if (!uploader) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
-  const { orgId, userId } = uploader;
+  const { orgId, userId, isPlatformAdmin: admin } = uploader;
   if (!orgId) {
     return Response.json(
       { ok: false, error: "No active organization" },
       { status: 400 },
     );
   }
-  // Write-time scope-derived visibility (#1885 C1 / D10, ruling 3): an upload is
-  // owned by the SESSION USER and PRIVATE to them — never organization-wide.
   // The session is gated above, so a user id is present; guard defensively so
   // ownership is never derived from a missing subject.
   if (!userId) {
@@ -150,25 +157,24 @@ export async function POST(request: Request): Promise<Response> {
   // x-artifact-filename/x-artifact-title convention, carries a chat-thread
   // handle. The service-layer composer authorizes via
   // readChatThreadForClassifier; unknown, cross-user, or wrong-org threads are
-  // silently omitted. Cap the header value at 256 chars so a bad caller cannot
-  // exhaust the signals byte cap before validation.
-  const rawThreadHeader = request.headers.get("x-artifact-chat-thread-id");
-  const chatThreadId =
-    typeof rawThreadHeader === "string" && rawThreadHeader.length > 0
-      ? rawThreadHeader.slice(0, 256)
-      : undefined;
+  // silently omitted. An id longer than the signal holds gives no signal; it is
+  // never shortened, because a shorter id can name another chat.
+  // The id is sent encoded, because a header cannot carry every id as it is.
+  let chatThreadId: string | undefined;
+  try {
+    chatThreadId = decodeURIComponent(request.headers.get("x-artifact-chat-thread-id") ?? "") || undefined;
+  } catch {
+    return Response.json({ ok: false, error: "Invalid upload scope" }, { status: 400 });
+  }
 
   try {
     const result = await createUploadedArtifact({
       orgId,
       createdBy: userId,
-      // Write-time scope-derived visibility (#1885 C1 / D10, ruling 3): an
-      // upload is owned by the SESSION USER and PRIVATE to them — never
-      // organization-wide. Any project refinement is server-derived ONLY (the
-      // request-context project frame the write path reads); this route sets no
-      // frame and accepts NO client-supplied project input, so uploads land at
-      // substrate (project_id null) until a server-derived surface context is
-      // plumbed. Canonical visibility vocabulary only (cinatra#1428).
+      // Outside a stored chat an upload is owned by the uploader and PRIVATE to
+      // them. A stored chat gives its place (`placeOfChatFile`), read on the
+      // server: the request names the chat, never an owner, a visibility or a
+      // project (cinatra#7751).
       ownerLevel: "user",
       ownerId: userId,
       visibility: "private",
@@ -179,10 +185,18 @@ export async function POST(request: Request): Promise<Response> {
         request.body as ReadableStream<Uint8Array>,
       ),
       maxBytes: MAX_UPLOAD_BYTES,
-      ...(chatThreadId ? { chatContextSource: { threadId: chatThreadId } } : {}),
+      ...(chatThreadId && chatThreadId.length <= CLASSIFIER_SIGNALS_CAPS.maxThreadIdChars
+        ? { chatContextSource: { threadId: chatThreadId } }
+        : {}),
+      ...(chatThreadId && admin !== null
+        ? { place: () => placeOfChatFile({ threadId: chatThreadId, userId, orgId, isPlatformAdmin: admin }) }
+        : {}),
     });
     return Response.json({ ok: true, ...result }, { status: 201 });
   } catch (err) {
+    if (err instanceof AuthzError) {
+      return Response.json({ ok: false, error: "Forbidden" }, { status: 403 });
+    }
     // name-based check too: robust across module duplication / realms
     // (instanceof alone is brittle under bundler/test module isolation).
     if (
