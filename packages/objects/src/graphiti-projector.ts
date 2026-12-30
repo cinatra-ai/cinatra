@@ -14,8 +14,10 @@ import { GENERIC_ARTIFACT_OBJECT_TYPE } from "./effective-identity";
 import {
   deriveProjectionGroupId,
   deriveScopeLane,
-  entryTag,
+  entryName,
+  entryVersion,
   readProjectionEpochs,
+  runHandOver,
 } from "./graphiti-projection-policy";
 // Claimed-row projection (#1427 AC-3) now resolves the disposition through the
 // type-driven registry seam (epic #1785) — the single disposition authority the
@@ -418,6 +420,11 @@ function resolveClaimedRowProjection(row: CanonicalRow): ClaimedRowProjection | 
 /** How long an entry that was handed over and is not in the graph counts as still in its queue. */
 const ENTRY_WAIT = "10 minutes";
 
+/** How long a hand-over can take: `addEpisode` gives up after 30 seconds, an adapter is stopped by the provider. */
+const HAND_OVER_LIMIT = "1 minute";
+const ADAPTER_HAND_OVER_LIMIT = "11 minutes";
+const ADAPTER_HAND_OVER_MS = 10 * 60_000;
+
 function readCanonicalRow(
   objectId: string,
   orgId: string | null,
@@ -568,7 +575,6 @@ function markProjected(input: {
              SET graphiti_sync_status = 'synced',
                  graphiti_episode_uuid = $1,
                  graphiti_projected_version = $2,
-                 graphiti_projected_at = now(),
                  graphiti_projection_error = $6,
                  projected_group_id = $4,
                  graphiti_anchor_node_uuid = ${
@@ -602,10 +608,10 @@ function markProjected(input: {
  * `null`: the row left projection, after its entries were removed from its prior
  * lane (#1379 memory, #1436 artifact). A re-enqueue then has nothing to remove.
  *
- * graphiti_projected_version is left untouched: a later scope change bumps the
+ * It leaves graphiti_projected_version untouched: a later scope change bumps the
  * version and re-projects fresh.
  */
-function recordLane(row: CanonicalRow, lane: string | null): boolean {
+function recordLane(row: CanonicalRow, lane: string | null, limit = HAND_OVER_LIMIT): boolean {
   const schema = postgresSchema.replaceAll('"', '""');
   const [result] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
@@ -623,7 +629,10 @@ function recordLane(row: CanonicalRow, lane: string | null): boolean {
                  -- re-fetched and authz-filtered in Postgres either way.
                  graphiti_anchor_node_uuid = ${lane && lane === row.projected_group_id ? "graphiti_anchor_node_uuid" : "NULL"},
                  projected_group_id = ${lane ? "$3" : "NULL"},
-                 graphiti_projected_at = now(),
+                 -- Nothing of the row is written in a new lane until markProjected says so.
+                 graphiti_projected_version = ${lane && lane !== row.projected_group_id ? "NULL" : "graphiti_projected_version"},
+                 -- The latest end of the hand-over. It is never moved back.
+                 graphiti_projected_at = ${lane ? `GREATEST(graphiti_projected_at, now() + interval '${limit}')` : "now()"},
                  graphiti_projection_error = NULL
              WHERE id = $1 AND version = $2
                AND (graphiti_projected_version IS NULL OR graphiti_projected_version < version)`,
@@ -646,7 +655,9 @@ const LANE_ENTRY_LIMIT = 100_000;
  * The graph gives an entry its id when it writes it. It takes no id for a new
  * entry, and `add_memory` answers before the entry is written, so no id can be
  * stored at the write. The entries of the lane are read instead, and the row is
- * recognised by the tag that the host puts at the end of each entry's name.
+ * recognised by the id and the version that the host puts at the end of each entry's
+ * name. A version newer than the one this job read stays: the row was changed or
+ * restored since, and another job has projected it.
  *
  * Throws when an entry could not be removed, so that the job is tried again. An
  * entry that is not there needs no removal.
@@ -654,21 +665,22 @@ const LANE_ENTRY_LIMIT = 100_000;
 async function removeEntries(row: CanonicalRow, lane: string): Promise<void> {
   const { episodes } = await getEpisodes({ group_ids: [lane], max_episodes: LANE_ENTRY_LIMIT });
   for (const episode of episodes) {
-    if (episode.name.endsWith(entryTag(row.id))) await deleteEpisode({ uuid: episode.uuid });
+    const version = entryVersion(episode.name, row.id);
+    if (version !== null && version <= row.version) await deleteEpisode({ uuid: episode.uuid });
   }
   if (episodes.length >= LANE_ENTRY_LIMIT) {
     throw new Error(`the lane holds ${LANE_ENTRY_LIMIT} entries or more; not all of them were read`);
   }
   // Entries can still be in the graph's queue, also a second one of a version that was
   // handed over again after a lost answer. The graph does not tell what its queue holds,
-  // so a removal is complete only when the wait after the last hand-over is over.
+  // so a removal is complete only when the wait after the end of the last hand-over is over.
   if (row.recently_projected) {
     throw new EntryNotWrittenYetError("the graph may not have written every entry of the row yet");
   }
 }
 
 /** Bring a row into a lane before its hand-over. Answers false when another job owns the row by now. */
-async function enterLane(row: CanonicalRow, lane: string): Promise<boolean> {
+async function enterLane(row: CanonicalRow, lane: string, limit?: string): Promise<boolean> {
   const priorLane = row.projected_group_id;
   if (priorLane && priorLane !== lane) {
     await removeEntries(row, priorLane);
@@ -677,7 +689,7 @@ async function enterLane(row: CanonicalRow, lane: string): Promise<boolean> {
         `(${priorLane} -> ${lane})`,
     );
   }
-  if (recordLane(row, lane)) return true;
+  if (recordLane(row, lane, limit)) return true;
   console.log(`[graphiti-projector] skipping ${row.id}: another job has projected or changed it since`);
   return false;
 }
@@ -830,8 +842,11 @@ export async function projectObjectToGraphiti(input: {
     // configs can plug in via `readActiveObjectSyncAdapterConfigs` here.
     // Adapter-owned types are never memory-scoped and project to the ambient org lane.
     const adapterLane = deriveProjectionGroupId(input.orgId ?? row.org_id);
-    if (!(await enterLane(row, adapterLane))) return { episodeUuid: null, skipped: true };
-    const result = await adapter.export(storedObject, {} as never);
+    if (!(await enterLane(row, adapterLane, ADAPTER_HAND_OVER_LIMIT))) return { episodeUuid: null, skipped: true };
+    const result = await runHandOver(
+      { version: row.version, until: Date.now() + ADAPTER_HAND_OVER_MS },
+      () => adapter.export(storedObject, {} as never),
+    );
     if (!result.ok) {
       // Adapter export failed — let processProjectionOutbox surface this as
       // a failed outbox row (same retry semantics as the generic path).
@@ -993,7 +1008,7 @@ export async function projectObjectToGraphiti(input: {
 
   if (!(await enterLane(row, groupId))) return { episodeUuid: null, skipped: true };
   await addEpisode({
-    name: `${entityName}${entryTag(row.id)}`,
+    name: entryName(entityName, row.id, row.version),
     episode_body: episodeBody,
     source: "json",
     source_description: `objects projection (run ${row.run_id ?? "n/a"})`,

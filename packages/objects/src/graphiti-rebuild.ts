@@ -183,6 +183,8 @@ function ambientBaseLaneSql(a: string): string {
  * never created — the codex-caught raw/none -> artifact-safe regression). A
  * correctly-nested row (`projected_group_id` = its nested lane) IS excluded (its
  * surviving nested episode must not be duplicated — the #1379 invariant). The
+ * projector notes the lane before it hands an entry over: a row with a noted
+ * hand-over and no projected version is not written there yet, so it is replayed. The
  * VERIFYING phase deliberately uses the pure-scope `nonAmbientLaneSql`: it runs
  * only AFTER the drain settles, by which point every replayed transition row has
  * been projected into its nested lane (its `projected_group_id` now nested), so
@@ -191,7 +193,8 @@ function nonAmbientLaneReplaySql(a: string, laneTypesParam: string): string {
   return `(${nonAmbientLaneSql(a, laneTypesParam)} AND (
         ${a}.visibility = 'public'
         OR (${a}.projected_group_id IS NOT NULL
-            AND ${a}.projected_group_id IS DISTINCT FROM ${ambientBaseLaneSql(a)})
+            AND ${a}.projected_group_id IS DISTINCT FROM ${ambientBaseLaneSql(a)}
+            AND (${a}.graphiti_projected_version IS NOT NULL OR ${a}.graphiti_projected_at IS NULL))
       ))`;
 }
 

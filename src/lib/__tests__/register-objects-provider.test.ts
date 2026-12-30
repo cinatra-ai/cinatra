@@ -39,6 +39,7 @@ vi.mock("@cinatra-ai/objects/mcp-handlers", () => ({
   createObjectsPrimitiveHandlers: () => ({ objects_save: objectsSaveMock }),
 }));
 
+import { runHandOver } from "@cinatra-ai/objects/graphiti-projection-policy";
 import {
   requireObjectsProvider,
   getObjectsProviderOrNull,
@@ -113,14 +114,29 @@ describe("register-objects-provider (host objects DI binder)", () => {
     expect(episodeUuid).toBe("uuid:obj-2:cinatra-default");
   });
 
-  it("ends the name of an entry with the tag of its row, once", async () => {
+  describe("the name of an adapter's entry", () => {
     const send = async (name: string) => {
       await provider.addGraphitiEpisodeForObject({ objectId: "obj-1", orgId: "org-1", name, episodeBody: "[1]", sourceDescription: "s" });
       return (addEpisodeMock.mock.lastCall![0] as { name: string }).name;
     };
-    expect(await send("Alice")).toBe("Alice [oid:obj-1]");
-    expect(await send("Alice [oid:obj-1]")).toBe("Alice [oid:obj-1]");
-    expect(await send("Alice [oid:obj-1] and Bob")).toBe("Alice [oid:obj-1] and Bob [oid:obj-1]");
+    const later = Date.now() + 3_600_000;
+
+    it("ends with the version that is projected and the id of the row, each once", async () => {
+      await runHandOver({ version: 7, until: later }, async () => {
+        expect(await send("Alice")).toBe("Alice [v:7] [oid:obj-1]");
+        expect(await send("Alice [oid:obj-1]")).toBe("Alice [v:7] [oid:obj-1]");
+        expect(await send("Alice [oid:obj-1] and Bob")).toBe("Alice [oid:obj-1] and Bob [v:7] [oid:obj-1]");
+      });
+    });
+
+    it("carries the oldest version outside a projection", async () => {
+      expect(await send("Alice [v:9] [oid:obj-1]")).toBe("Alice [v:9] [v:0] [oid:obj-1]");
+    });
+
+    it("is not handed over when the time for the hand-over is over", async () => {
+      await expect(runHandOver({ version: 7, until: Date.now() - 1 }, () => send("Alice"))).rejects.toThrow("the time for this hand-over is over");
+      expect(addEpisodeMock).not.toHaveBeenCalled();
+    });
   });
 
   it("registerObjectType / registerSyncAdapter delegate to the host registries", () => {

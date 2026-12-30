@@ -335,7 +335,7 @@ describe("the clearing phase and rows that leave the graph (cinatra#5114)", () =
   it("keeps the time of the last hand-over, which a lane move waits by", async () => {
     const reset = (await clearing()).find((text) => /SET graphiti_projected_version = NULL/.test(text));
     expect(reset).toBeDefined();
-    expect(reset).not.toContain("graphiti_projected_at");
+    expect(reset).not.toMatch(/graphiti_projected_at\s*=/);
   });
 });
 

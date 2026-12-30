@@ -170,10 +170,10 @@ describe("projection - one decision for what reaches the graph", () => {
         mime: "text/html",
         ...(artifact ? { artifactType: "connector-ref" } : {}),
       });
-      expect(episode.name).toBe("A page [oid:obj-1]");
+      expect(episode.name).toBe("A page [v:1] [oid:obj-1]");
       return;
     }
-    expect(episode.name).toBe("row-name [oid:obj-1]");
+    expect(episode.name).toBe("row-name [v:1] [oid:obj-1]");
     if (sent === "full") expect(body).toEqual(data);
     if (sent === "artifact-safe") {
       expect(body).toMatchObject({ latestRepresentationRevisionId: "rev-1", excerpt: "excerpt-value" });

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
 
@@ -26,11 +28,38 @@ export const REBUILD_JOURNAL_PHASES = ["clearing", "replaying", "verifying", "do
 export type RebuildJournalPhase = (typeof REBUILD_JOURNAL_PHASES)[number];
 
 /**
- * What the name of every entry of a row ends with. The host writes it, also for an
- * adapter's entry, so a removal recognises the row whatever the entry holds.
+ * The name of an entry: the host ends it with the version and the id of its row, also
+ * for an adapter's entry. A removal goes by these two, whatever the entry holds.
  */
-export function entryTag(objectId: string): string {
-  return ` [oid:${objectId}]`;
+export function entryName(name: string, objectId: string, version: number): string {
+  const tag = ` [oid:${objectId}]`;
+  return `${name.endsWith(tag) ? name.slice(0, -tag.length) : name} [v:${version}]${tag}`;
+}
+
+/** The version of the row that an entry was made from, or null for an entry of another row. */
+export function entryVersion(name: string, objectId: string): number | null {
+  const tag = ` [oid:${objectId}]`;
+  if (!name.endsWith(tag)) return null;
+  return Number(/ \[v:(\d+)\]$/.exec(name.slice(0, -tag.length))?.[1] ?? 0);
+}
+
+/** The projection that calls an adapter: the row's version, and until when the adapter may hand over (ms). */
+type HandOver = { version: number; until: number };
+
+// On globalThis: the worker bundle and the provider's bundle can each hold a copy of this module.
+const handOverKey = Symbol.for("@cinatra-ai/objects:hand-over");
+const handOvers = ((globalThis as Record<symbol, unknown>)[handOverKey] ??=
+  new AsyncLocalStorage<HandOver>()) as AsyncLocalStorage<HandOver>;
+
+export function runHandOver<T>(handOver: HandOver, call: () => Promise<T>): Promise<T> {
+  return handOvers.run(handOver, call);
+}
+
+/** The version an adapter's entry gets. Outside a projection it is 0, older than every version of a row. */
+export function handOverVersion(): number {
+  const handOver = handOvers.getStore();
+  if (handOver && Date.now() > handOver.until) throw new Error("the time for this hand-over is over");
+  return handOver?.version ?? 0;
 }
 
 /** Org-group derivation — the projector's group naming, shared. */
