@@ -1757,6 +1757,7 @@ describe("wordpress-mcp dev writers bind the dev owner host-side (cinatra#4720)"
     vi.restoreAllMocks();
   });
 
+  // red-first-expect: to deeply equal
   it("dev boot with an owner: devSaveInstance and the unvalidated persist hand the connector the owner's orgId and runBy, and answer the id, the connection and the provider of the site", async () => {
     devBoot(DEV_OWNER);
     await expect(wordpress().devSaveInstance!({ ...HOOK_INPUT })).resolves.toEqual({
