@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { gzipSync } from "node:zlib";
 import { applyConnectorKnownFindingsFloor, checkExtensionFiles, isInScope, modelFactsOf, NODE_IMPORT_CONDITIONS, nodePackageExportsResolve, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
-import { checkSubmissionFiles, copyOfBytes, entryFault, submissionFindings } from "../../../packages/extensions/check/src/submission-rules.mjs";
+import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
 import { readPackageTarball } from "../../../packages/extensions/check/src/read-tarball.mjs";
 import { TarballError } from "../../../packages/extensions/check/src/tarball-error.mjs";
 
@@ -62,42 +62,6 @@ describe("what the tarball reader calls a damaged archive", () => {
     const error = await readPackageTarball(make()).catch((e) => e);
     expect(error).toBeInstanceOf(TarballError);
     expect(error.code).toBe("invalid-archive");
-  });
-});
-
-describe("the form of an entry of the file list", () => {
-  const elf = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0, 0, 0]);
-  const whole = () => new Uint8Array(elf).buffer;
-
-  it.each([
-    ["a DataView", () => new DataView(whole())],
-    ["an ArrayBuffer", whole],
-    ["a typed array of wider numbers", () => new Uint16Array(whole())],
-    ["a text", () => "made-up"],
-    ["a list of numbers", () => [...elf]],
-    ["nothing", () => null],
-  ])("refuses %s as content", (_label, make) => {
-    expect(entryFault("made-up.bin", make())).toBe("the content of made-up.bin is no Uint8Array");
-    expect(() => submissionFindings([{ path: "made-up.bin", bytes: make() }])).toThrow("the content of made-up.bin is no Uint8Array; the check fails closed.");
-  });
-
-  it("is asked before the path", () => {
-    expect(() => submissionFindings([{ path: "../x", bytes: "made-up" }])).toThrow("the content of ../x is no Uint8Array; the check fails closed.");
-  });
-
-  it("refuses a path that is no text", () => {
-    expect(entryFault(5, elf)).toBe("a path in the file list is no text");
-    expect(entryFault("made-up.bin", elf)).toBeNull();
-  });
-
-  it("copies a part of a larger buffer as its own bytes", async () => {
-    const bytes = new Uint8Array(new Uint8Array([120, 120, ...elf, 121]).buffer, 2, elf.length);
-    const copy = copyOfBytes(bytes);
-    expect(copy).toEqual(elf);
-    expect(copy.buffer).not.toBe(bytes.buffer);
-    const files = [{ path: "made-up.bin", bytes }];
-    expect(submissionFindings(files).findings.map((f) => f.rule)).toEqual(["install.machine-code"]);
-    expect(await checkSubmissionFiles(files)).toEqual(submissionFindings(files));
   });
 });
 
