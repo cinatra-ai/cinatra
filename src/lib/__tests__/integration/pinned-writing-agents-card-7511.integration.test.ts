@@ -22,10 +22,16 @@
  * An agent that does not pass yet stands in `scripts/audit/pinned-writing-agents-card.known-gaps.json` with the
  * failure it is known for and the open issue. That list only shrinks, also against the base branch.
  *
- * A flow's template is filled for its `tojson` filters and the backtick `replace` after them; any other filter fails
- * the test. A filed item is read
- * where its content is one `{{ name | tojson }}`; another filing form leaves an ordinary item in its place. A writing
- * call outside every publishing step is judged by the publishing-step checks, not here.
+ * A flow is read with the product's readers: its data edges (`readStepDataEdges`), its component references
+ * (`resolveHeldComponent`), its review (`readArtifactReviewTargetsInput`) and a step's `data` (`readStepData`, the
+ * checks' copy of the compiler's reading). Above every publishing step, along the written data edges of the flow,
+ * every template and check program is run. A value comes from a `PluginTemplateNode`, a `PluginExtractNode`, or, as a
+ * sample, from a `StartNode`, `ApiNode`, `InputMessageNode` or `FlowNode`; what a `FlowNode` holds inside is not read.
+ * A template is read in the forms `{{ name | tojson }}` with more `tojson` and the backtick `replace` after it, a
+ * step's `data.input` as `{{ name }}` or `{{ name | tojson }}`. The item of an items row is read where its step, or the
+ * step an `artifacts_get` takes its id from, is an `artifact_materialize` step whose content is one
+ * `{{ name | tojson }}`; a row fed by a step of another kind or tool gets an ordinary item. Another form of any of
+ * these fails the test. A writing call outside every publishing step is judged by the publishing-step checks, not here.
  *
  * A publishing step has to list a tool that acts outward. A listed tool that states nothing about acting outward is
  * not taken for a write: it is a failure of its own that names the tool.
@@ -51,6 +57,12 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { CONDITIONS } from "../helpers/served-connector-tool-statements";
 import { endPublishDecisionSuite } from "../../../../packages/agents/src/__tests__/__fixtures__/publish-decision-suite-teardown";
 import type { PublishRowsMap } from "../../../../packages/agents/src/publish-decision-card";
+
+// The product's flow readers. They are loaded in a hook: its modules read the schema name as they load, so they come
+// after the stubbed environment.
+let binding: typeof import("../../../../packages/agents/src/artifact-binding");
+let invariants: typeof import("../../../../packages/agents/src/validate-oas-runtime-invariants");
+let steps: typeof import("../../../../scripts/ci/lib/passthrough-steps.mjs");
 
 const url = process.env.SUPABASE_DB_URL ?? "";
 const enabled = !!url && !isPlaceholderDbUrl(url);
@@ -215,6 +227,12 @@ beforeAll(async () => {
   (await import("../../../../packages/agents/src/artifact-review-gate-seam")).bindArtifactReviewGateSeam();
 }, 120_000);
 
+beforeAll(async () => {
+  binding = await import("../../../../packages/agents/src/artifact-binding");
+  invariants = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
+  steps = await import("../../../../scripts/ci/lib/passthrough-steps.mjs");
+}, 120_000);
+
 afterAll(async () => {
   if (!enabled) return;
   try {
@@ -328,6 +346,16 @@ function inputs(t: Trial, items: Item[], config: unknown) {
   return { values, args };
 }
 
+/** Fills the slots of a form this test reads; any other template syntax, or a name nothing gives, fails. */
+function fill(text: string, slot: RegExp, values: Values, put: (value: unknown, filters: string) => string): string {
+  const written = text.replace(/\{#[\s\S]*?#\}/g, "");
+  if (/\{[{%#]/.test(written.replace(slot, ""))) throw new Error(`a template this test cannot fill: ${text}`);
+  return written.replace(slot, (_, name: string, filters = "") => {
+    if (!(name in values)) throw new Error(`a template this test cannot fill, nothing gives ${name}: ${text}`);
+    return put(values[name], filters);
+  });
+}
+
 // Render only the substitutions admitted for deterministic step arguments.
 function render(value: unknown, values: Values): unknown {
   if (Array.isArray(value)) return value.map(v => render(v, values));
@@ -335,8 +363,8 @@ function render(value: unknown, values: Values): unknown {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, render(v, values)]));
   }
   if (typeof value !== "string") return value;
-  return value.replace(/\{#[\s\S]*?#\}/g, "").replace(/\{\{\s*(\w+)\s*(\|\s*tojson\s*)?\}\}/g,
-    (_, name, json) => json ? JSON.stringify(values[name]) : String(values[name]));
+  return fill(value, /\{\{\s*(\w+)\s*(\|\s*tojson\s*)?\}\}/g, values,
+    (given, json) => json ? JSON.stringify(given) : String(given));
 }
 
 type Proof = Pick<import("../../../../packages/agents/src/agent-run-serde").RunStepToolPolicy,
@@ -349,7 +377,7 @@ async function passthrough(t: Trial, proof: Proof, runId: string, decision: stri
   const signed = [contextId, stepId, executionAttemptId, sourceSha256, executedSourceSha256, declarationSourceSha256].join("\n");
   const expiry = Math.floor(Date.now() / 1000) + 300;
   const s2 = mac(`s2\n${signed}\n${expiry}`);
-  const data = typeof t.step.data === "string" ? JSON.parse(t.step.data) : t.step.data;
+  const data = dataOf(t.step as Part);
   return POST(new Request("http://localhost:3000/api/agents/passthrough", {
     method: "POST",
     headers: {
@@ -361,35 +389,75 @@ async function passthrough(t: Trial, proof: Proof, runId: string, decision: stri
       "x-cinatra-publish-decision": decision,
       "x-cinatra-publish-decision-attestation": `s3:${expiry}:${mac(`s3\n${signed}\n${decision}\n${s2}\n${expiry}`)}`,
     },
-    body: JSON.stringify({ agent_run_id: runId, tool: t.tool, input: render(data?.input ?? {}, values) }),
+    body: JSON.stringify({ agent_run_id: runId, tool: t.tool, input: render(data.input ?? {}, values) }),
   }));
 }
 
 type Port = { title: string; type?: string; default?: unknown; json_schema?: { properties?: Record<string, unknown> } };
 type Part = {
-  component_type?: string; inputs?: Port[]; outputs?: Port[]; template?: string;
-  output_values?: Record<string, string>; data?: { tool?: string; input?: Record<string, string> };
+  id?: string; name?: string; component_type?: string; url?: unknown; inputs?: Port[]; outputs?: Port[];
+  template?: string; output_values?: Record<string, string>; data?: unknown; subflow?: unknown;
 };
 type Flow = {
-  $referenced_components: Record<string, Part>;
-  data_flow_connections?: { source_node: { $component_ref: string }; source_output: string;
-    destination_node: { $component_ref: string }; destination_input: string }[];
+  component_type?: string; start_node?: unknown; nodes?: unknown[];
+  $referenced_components: Record<string, Part>; data_flow_connections?: unknown[];
 };
+type Edge = { source: Part; output: string; destination: Part; input: string };
 
-const edgesInto = (flow: Flow, ref: string) =>
-  (flow.data_flow_connections ?? []).filter(edge => edge.destination_node.$component_ref === ref);
+const nameOf = (part: Part) => part.id ?? part.name ?? String(part.component_type);
+
+/** The component a reference of the flow holds, by the product's reading. */
+function partOf(flow: Flow, held: unknown): Part {
+  const found = binding.resolveHeldComponent(held, [flow.$referenced_components]);
+  if (!found) throw new Error(`the flow names a component it does not hold: ${JSON.stringify(held)}`);
+  return found as Part;
+}
+
+/** The data edges into one step, by the product's edge reader. That reader leaves out what it cannot read, so every
+ * written edge has to be among those it gives. */
+function edgesInto(flow: Flow, to: Part): Edge[] {
+  const written = flow.data_flow_connections;
+  if (!Array.isArray(written)) throw new Error("the flow writes no list of data edges, which this test does not read");
+  const read = invariants.readStepDataEdges(flow) as Edge[];
+  for (const entry of written) {
+    const edge = partOf(flow, entry) as { source_node?: unknown; source_output?: unknown;
+      destination_node?: unknown; destination_input?: unknown };
+    const source = partOf(flow, edge.source_node), destination = partOf(flow, edge.destination_node);
+    if (!read.some(r => r.source === source && r.destination === destination &&
+      r.output === edge.source_output && r.input === edge.destination_input)) {
+      throw new Error(`the flow holds a data edge this test cannot read: ${JSON.stringify(entry)}`);
+    }
+  }
+  return read.filter(edge => edge.destination === to);
+}
+
+/** The `data` of a step, read as the compiler reads it. */
+function dataOf(part: Part): { tool?: unknown; input?: Record<string, unknown> } {
+  const reading = steps.readStepData(part.data);
+  if (!reading.data) throw new Error(`${nameOf(part)} holds data this test cannot read`);
+  return reading.data;
+}
+
+/** The tool and input of a step of the passthrough route; nothing for a step of another kind. */
+function passedCall(part: Part) {
+  if (part.component_type !== "ApiNode" || !binding.isHostPassthroughUrl(part.url)) return undefined;
+  const { tool, input } = dataOf(part);
+  if (typeof tool !== "string" || !tool || tool.includes("{{")) {
+    throw new Error(`${nameOf(part)} names its tool in a form this test cannot read`);
+  }
+  return { tool, input };
+}
 
 /** What the data edges hand to one step, over its declared defaults. */
-function handed(flow: Flow, ref: string, words: string): Values {
+function handed(flow: Flow, to: Part, words: string): Values {
   const values: Values = {};
-  for (const port of flow.$referenced_components[ref]?.inputs ?? []) {
+  for (const port of to.inputs ?? []) {
     if (port.default !== undefined) values[port.title] = port.default;
   }
   // Where two roads feed one input, the one a check program makes wins.
-  const checked = (edge: { source_node: { $component_ref: string } }) =>
-    Number(!!flow.$referenced_components[edge.source_node.$component_ref]?.output_values);
-  for (const edge of [...edgesInto(flow, ref)].sort((a, b) => checked(a) - checked(b))) {
-    values[edge.destination_input] = made(flow, edge.source_node.$component_ref, edge.source_output, words);
+  const checked = (edge: Edge) => Number(edge.source.component_type === "PluginExtractNode");
+  for (const edge of [...edgesInto(flow, to)].sort((a, b) => checked(a) - checked(b))) {
+    values[edge.input] = made(flow, edge.source, edge.output, words);
   }
   return values;
 }
@@ -402,37 +470,57 @@ const SAMPLE_READS: Record<string, (words: string) => Values> = {
   }),
 };
 
-/** One output of the flow: a template and a check program run as written; everything else answers sample words. */
-function made(flow: Flow, ref: string, output: string, words: string): unknown {
-  const part = flow.$referenced_components[ref]!;
-  const program = part.output_values?.[output];
-  if (program) {
-    const run = spawnSync("jq", ["-c", program], { input: String(handed(flow, ref, words).text), encoding: "utf8" });
-    if (run.status !== 0) throw new Error(`${ref}.${output}: ${run.error ?? run.stderr}`);
+/** One output of a step: a template and a check program run as written; the other kinds named above answer a sample. */
+function made(flow: Flow, part: Part, output: string, words: string): unknown {
+  const unread = (what: string) => new Error(`${nameOf(part)}.${output}: ${what}, which this test cannot read`);
+  if (part.component_type === "PluginExtractNode") {
+    const program = part.output_values?.[output];
+    if (!program) throw unread("a check step without a program for the output");
+    const values = handed(flow, part, words);
+    if (typeof values.text !== "string") throw unread("a check step without a text to read");
+    const run = spawnSync("jq", ["-c", program], { input: values.text, encoding: "utf8" });
+    if (run.status !== 0) throw new Error(`${nameOf(part)}.${output}: ${run.error ?? run.stderr}`);
     return JSON.parse(run.stdout);
   }
-  if (part.template !== undefined) {
-    const values = handed(flow, ref, words);
-    const text = part.template.replace(/\{#[\s\S]*?#\}/g, "")
-      .replace(/\{\{\s*(\w+)((?:\s*\|\s*(?:tojson|replace\('`', '\\\\u0060'\)))+)\s*\}\}/g,
-        (_, name: string, filters: string) =>
-          // Each filter takes what the one before it made, as the flow runs them.
-          filters.match(/tojson|replace/g)!.reduce<unknown>((written, filter) => filter === "tojson"
-            ? JSON.stringify(written) : String(written).replaceAll("`", "\\u0060"), values[name] ?? "") as string);
-    if (/\{[{%]/.test(text)) throw new Error(`${ref} holds a template this test cannot fill`);
-    return text;
+  if (part.component_type === "PluginTemplateNode") {
+    if (typeof part.template !== "string") throw unread("a template step without a template");
+    return fill(part.template, /\{\{\s*(\w+)((?:\s*\|\s*(?:tojson|replace\('`', '\\\\u0060'\)))+)\s*\}\}/g,
+      handed(flow, part, words),
+      // Each filter takes what the one before it made, as the flow runs them.
+      (given, filters) => filters.match(/tojson|replace/g)!.reduce<unknown>((written, filter) => filter === "tojson"
+        ? JSON.stringify(written) : String(written).replaceAll("`", "\\u0060"), given) as string);
   }
-  const sample = SAMPLE_READS[part.data?.tool ?? ""]?.(words);
+  if (!["StartNode", "ApiNode", "InputMessageNode", "FlowNode"].includes(part.component_type ?? "")) {
+    throw unread(`a value from a ${part.component_type}`);
+  }
+  const sample = SAMPLE_READS[passedCall(part)?.tool ?? ""]?.(words);
   if (sample && output in sample) return sample[output];
   // A read that answered reports no error.
   if (output === "error") return {};
-  const start = Object.values(flow.$referenced_components).find(p => p.component_type === "StartNode");
-  const declared = start?.inputs?.find(p => p.title === output)?.default;
+  const declared = partOf(flow, flow.start_node).inputs?.find(p => p.title === output)?.default;
   if (typeof declared === "string" && declared !== "") return declared;
-  const port = (part.outputs?.length ? part.outputs : part.inputs)?.find(p => p.title === output);
-  if (port?.type === "array") return [];
-  if (port?.type === "object") return Object.fromEntries(Object.keys(port.json_schema?.properties ?? {}).map(k => [k, words]));
+  // A step that holds a flow gives that flow's outputs.
+  const outputs = part.component_type === "FlowNode" ? partOf(flow, part.subflow).outputs : part.outputs;
+  const port = (outputs?.length ? outputs : part.inputs)?.find(p => p.title === output);
+  if (!port) throw unread("an output the step does not declare");
+  if (port.type === "array") return [];
+  if (port.type === "object") return Object.fromEntries(Object.keys(port.json_schema?.properties ?? {}).map(k => [k, words]));
   return "42";
+}
+
+/** Runs every template and check program above a publishing step, whatever its rows show. */
+function runAbove(flow: Flow, nodeId: string, words: string) {
+  const seen = new Set<Part>();
+  const open = [partOf(flow, nodeId)];
+  while (open.length) {
+    const to = open.pop()!;
+    if (seen.has(to)) continue;
+    seen.add(to);
+    for (const edge of edgesInto(flow, to)) {
+      made(flow, edge.source, edge.output, words);
+      open.push(edge.source);
+    }
+  }
 }
 
 /** For a step that passes its values on: the page the flow files for its items row, and the values its check step
@@ -440,22 +528,30 @@ function made(flow: Flow, ref: string, output: string, words: string): unknown {
 function filed(t: Pick<Trial, "flow" | "rows" | "nodeId" | "kind">, words: string) {
   if (t.kind !== "passthrough") return undefined;
   const flow = t.flow as Flow;
-  const into = edgesInto(flow, t.nodeId);
+  const into = edgesInto(flow, partOf(flow, t.nodeId));
+  const feeding = (to: Part, input: string): Part | undefined => {
+    const sources = [...new Set(edgesInto(flow, to).filter(edge => edge.input === input).map(edge => edge.source))];
+    if (sources.length > 1) throw new Error(`${nameOf(to)}.${input} is fed by two steps, which this test cannot read`);
+    return sources[0];
+  };
   for (const row of t.rows[t.nodeId] ?? []) {
     if (row.kind !== "artifacts") continue;
-    let source = into.find(edge => edge.destination_input === row.input)?.source_node.$component_ref;
-    let filing = source ? flow.$referenced_components[source]?.data : undefined;
+    let source = feeding(partOf(flow, t.nodeId), row.input);
+    let call = source && passedCall(source);
     // A step that only reads the filed item on: follow its id back to the step that files it.
-    if (filing?.tool === "artifacts_get") {
-      const id = /\{\{\s*(\w+)/.exec(filing.input?.artifactId ?? "")?.[1];
-      source = edgesInto(flow, source!).find(edge => edge.destination_input === id)?.source_node.$component_ref;
-      filing = source ? flow.$referenced_components[source]?.data : undefined;
+    if (call?.tool === "artifacts_get") {
+      const id = /^\{\{\s*(\w+)\s*\}\}$/.exec(String(call.input?.artifactId))?.[1];
+      source = id ? feeding(source!, id) : undefined;
+      if (!source) throw new Error(`${t.nodeId}: the item is read in a form this test cannot read`);
+      call = passedCall(source);
     }
-    if (filing?.tool !== "artifact_materialize") continue;
-    const written = (filing.input?.content ?? "").replace(/\{#[\s\S]*?#\}/g, "").trim();
+    if (call?.tool !== "artifact_materialize") continue;
+    const input = call.input ?? {};
+    const written = String(input.content ?? "").replace(/\{#[\s\S]*?#\}/g, "").trim();
     const member = /^\{\{\s*(\w+)\s*\|\s*tojson\s*\}\}$/.exec(written)?.[1];
-    // Another form, or one field of each member, is not read: the step gets an ordinary item.
-    if (!member || filing.input?.memberContentField) continue;
+    if (!member || input.memberContentField) {
+      throw new Error(`${nameOf(source!)} files in a form this test cannot read`);
+    }
     const given = handed(flow, source!, words);
     // A list of pages files its first member; one page as an object files itself under the step's title.
     const content = given[member] as { title: string; content: string }[] | object | undefined;
@@ -463,17 +559,14 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId" | "kind">, words: strin
       : content && { title: String(given.pageTitle), content: JSON.stringify(content) };
     if (!first) throw new Error(`${t.nodeId}: the flow's check step files nothing for the sample words`);
     const page: Page = { title: first.title, content: first.content,
-      objectType: filing.input!.objectTypeId!, declaredMime: filing.input!.declaredMime! };
+      objectType: String(input.objectTypeId), declaredMime: String(input.declaredMime) };
     const values: Values = {};
     // A check program's values, and every other value the flow hands to an input that no row shows: the product holds
     // the latter against what the shown page says. Where two roads feed one input, the check program's wins.
     const rowed = new Set((t.rows[t.nodeId] ?? []).map(r => r.input));
-    const checked = (from: string) => Number(!!flow.$referenced_components[from]?.output_values);
-    for (const edge of [...into].sort((a, b) => checked(a.source_node.$component_ref) - checked(b.source_node.$component_ref))) {
-      const from = edge.source_node.$component_ref;
-      if (checked(from) || !rowed.has(edge.destination_input)) {
-        values[edge.destination_input] = made(flow, from, edge.source_output, words);
-      }
+    const checked = (edge: Edge) => Number(edge.source.component_type === "PluginExtractNode");
+    for (const edge of [...into].sort((a, b) => checked(a) - checked(b))) {
+      if (checked(edge) || !rowed.has(edge.input)) values[edge.input] = made(flow, edge.source, edge.output, words);
     }
     return { page, values };
   }
@@ -563,36 +656,88 @@ it("reads an outward declaration from any package, not only from a connector", (
   expect(read({}, "@made-up/chat-connector")).toEqual({ writes: false, served: true });
 });
 
+/** A made-up flow of the given steps and data edges `[from, output, to, input]`, each written as a reference. */
+function madeUpFlow(held: Record<string, Part>, edges: [string, string, string, string][] = []): Flow {
+  const refs = Object.fromEntries(Object.entries({ start: { component_type: "StartNode" }, ...held })
+    .map(([id, part]) => [id, { id, ...part } as Part]));
+  const ref = (id: string) => ({ $component_ref: id });
+  return { component_type: "Flow", start_node: ref("start"), nodes: Object.keys(refs).map(ref),
+    $referenced_components: refs, data_flow_connections: edges.map(([from, output, to, input]) =>
+      ({ source_node: ref(from), source_output: output, destination_node: ref(to), destination_input: input })) };
+}
+
+const passing = (tool: string, input: Record<string, unknown> = {}) =>
+  ({ component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", data: { tool, input } });
+const template = (text: string, given?: string): Part =>
+  ({ component_type: "PluginTemplateNode", template: text, inputs: [{ title: "x", default: given }] });
+
 /** A made-up step that files a page in the given form and hands a read's answer on to an input no row shows. */
-function madeUpFiling(input: Record<string, string>) {
-  const edge = (from: string, output: string, to: string, port: string) =>
-    ({ source_node: { $component_ref: from }, source_output: output, destination_node: { $component_ref: to }, destination_input: port });
-  const flow = { $referenced_components: {
-    read: { data: { tool: "note_read" }, outputs: [{ title: "binding", type: "object", json_schema: { properties: { id: {} } } }] },
-    form: { template: '{"title": {{ words | tojson | tojson }}}' },
-    file: { data: { tool: "artifact_materialize", input: { objectTypeId: "note", declaredMime: "text/plain", ...input } } },
-  }, data_flow_connections: [
-    edge("file", "items", "publish", "items"), edge("read", "binding", "publish", "binding"),
-    edge("form", "output", "file", "page"),
-  ] };
+function madeUpFiling(input: Record<string, string>, words = '{"title": {{ x | tojson | tojson }}}') {
+  const flow = madeUpFlow({
+    read: { ...passing("note_read"), outputs: [{ title: "binding", type: "object", json_schema: { properties: { id: {} } } }] },
+    form: { ...template(words, "a"), outputs: [{ title: "output" }] },
+    file: { ...passing("artifact_materialize", { objectTypeId: "note", declaredMime: "text/plain", ...input }),
+      outputs: [{ title: "items", type: "array" }] },
+    publish: passing("note_send"),
+  }, [["file", "items", "publish", "items"], ["read", "binding", "publish", "binding"], ["form", "output", "file", "page"]]);
   const rows = { publish: [{ kind: "artifacts", input: "items" }] } as unknown as PublishRowsMap;
   return { flow, rows, nodeId: "publish", kind: "passthrough" as const };
 }
 
-it("hands an input without a row what the flow feeds it, and reads only a filing form it knows", () => {
+it("hands an input without a row what the flow feeds it, and fails on a filing form it does not know", () => {
   const known = madeUpFiling({ content: "{# hint #}{{ page | tojson }}" });
   expect(filed(known, "w")?.values).toEqual({ binding: { id: "w" } });
-  expect(filed(madeUpFiling({ content: "{{ page }}" }), "w")).toBeUndefined();
-  expect(filed(madeUpFiling({ content: "{{ page.members | tojson }}" }), "w")).toBeUndefined();
-  expect(filed(madeUpFiling({ content: "{{ page | tojson }}", memberContentField: "body" }), "w")).toBeUndefined();
+  for (const input of [{ content: "{{ page }}" }, { content: "{{ page.members | tojson }}" },
+    { content: "{{ page | tojson }}", memberContentField: "body" }] as Record<string, string>[]) {
+    expect(() => filed(madeUpFiling(input), "w")).toThrow("files in a form this test cannot read");
+  }
 });
 
-it("fills a template's filters in their order, and no other filter", () => {
-  const filled = (template: string) => made({ $referenced_components: { a: { template,
-    inputs: [{ title: "x", default: "a`b" }] } } }, "a", "output", "w");
+it("reads a filing step whose data is written as a text, and fails on a text that is no object", () => {
+  const known = madeUpFiling({ content: "{{ page | tojson }}" });
+  const file = known.flow.$referenced_components.file!;
+  file.data = JSON.stringify(file.data);
+  expect(filed(known, "w")?.page.objectType).toBe("note");
+  file.data = "{{ payload }}";
+  expect(() => filed(known, "w")).toThrow("file holds data this test cannot read");
+});
+
+it("reads an edge written as a reference and an end written as a bare id, and fails on an edge it cannot read", () => {
+  const flow = madeUpFlow({ form: template("{{ x | tojson }}", "a"), publish: passing("note_send") });
+  flow.$referenced_components.road = { source_node: "form", source_output: "output",
+    destination_node: "publish", destination_input: "words" } as unknown as Part;
+  flow.data_flow_connections = [{ $component_ref: "road" }];
+  expect(handed(flow, flow.$referenced_components.publish!, "w")).toEqual({ words: '"a"' });
+  flow.data_flow_connections = [{ source_node: "form", destination_node: "publish", destination_input: "words" }];
+  expect(() => runAbove(flow, "publish", "w")).toThrow("holds a data edge this test cannot read");
+  flow.data_flow_connections = [{ $component_ref: "elsewhere" }];
+  expect(() => runAbove(flow, "publish", "w")).toThrow("names a component it does not hold");
+  delete flow.data_flow_connections;
+  expect(() => runAbove(flow, "publish", "w")).toThrow("writes no list of data edges");
+});
+
+it("runs every template above a publishing step, also behind a read and where no row shows an item", () => {
+  const above = (words: string) => madeUpFlow({
+    form: template(words, "a"),
+    read: { ...passing("note_read"), outputs: [{ title: "text" }] },
+    publish: passing("note_send"),
+  }, [["form", "output", "read", "x"], ["read", "text", "publish", "words"]]);
+  expect(() => runAbove(above("{{ x | tojson }}"), "publish", "w")).not.toThrow();
+  expect(() => runAbove(above("{{ x | upper }}"), "publish", "w")).toThrow("cannot fill");
+});
+
+it("fills a template's filters in their order, and fails on any other form", () => {
+  const filled = (text: string) => {
+    const flow = madeUpFlow({ a: template(text, "a`b") });
+    return made(flow, flow.$referenced_components.a!, "output", "w");
+  };
   expect(filled("{{ x | tojson | tojson }}")).toBe(JSON.stringify(JSON.stringify("a`b")));
   expect(filled("{{ x | tojson | replace('`', '\\\\u0060') }}")).toBe('"a\\u0060b"');
-  expect(() => filled("{{ x | tojson | upper }}")).toThrow("holds a template this test cannot fill");
+  for (const text of ["{{ x | tojson | upper }}", "{{ x }}", "{% if x %}a{% endif %}", "{{ y | tojson }}"]) {
+    expect(() => filled(text), text).toThrow("cannot fill");
+  }
+  expect(() => render("{{ x.y }}", { x: 1 })).toThrow("cannot fill");
+  expect(() => render("{{ y }}", { x: 1 })).toThrow("cannot fill");
 });
 
 it("gives each row of a publishing step its own item and value", () => {
@@ -745,7 +890,6 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
     await import("../../../../scripts/audit/outward-tool-publishing-step-gate.mjs");
   const { namedTools } = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
   const product = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
-  const { readArtifactReviewTargetsInput } = await import("../../../../packages/agents/src/artifact-binding");
   const { collectPublishingSteps, collectPublishRows } = await import("../../../../packages/agents/src/oas-compiler");
   const agents: Agent[] = [];
   const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (name: string, flow: Agent["flow"], pkg: Pack) => {
@@ -760,10 +904,9 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
   for (const { name, flow, pkg } of agents) {
     const reasons = new Set<string>();
     const steps = new Map<string, Step>();
-    const refs = flow.$referenced_components ?? {};
     const review = flow.nodes?.some(entry => {
-      const step = refs[entry.$component_ref];
-      return step?.component_type === "InputMessageNode" && readArtifactReviewTargetsInput(step) !== undefined;
+      const step = partOf(flow as unknown as Flow, entry);
+      return step.component_type === "InputMessageNode" && binding.readArtifactReviewTargetsInput(step) !== undefined;
     });
     product.forEachRunStep(flow, ({ node, id, path }) => {
       const step = node as Step;
@@ -800,6 +943,11 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
         [randomUUID(), name, orgId, JSON.stringify(publishing.steps), JSON.stringify(compiled.rows)]);
       const templateId: string = template.rows[0].id;
       for (const nodeId of publishing.steps) {
+        try {
+          runAbove(flow as unknown as Flow, nodeId, "New words");
+        } catch (error) {
+          failures.push(`${name} ${nodeId} — ${String(error)}`);
+        }
         const listed = named.filter(call => {
           const parent = product.findPublishingAncestor(flow, call.stepId);
           return !call.reason && parent.kind === "resolved" && parent.nodeId === nodeId;
@@ -809,7 +957,7 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
           failures.push(`${name} ${nodeId} ${problem}`);
         }
         for (const call of writes) {
-          const trial = { ...call, nodeId, gate: refs[nodeId]!, step: steps.get(call.stepId)!,
+          const trial = { ...call, nodeId, gate: partOf(flow as unknown as Flow, nodeId) as Step, step: steps.get(call.stepId)!,
             templateId, flow, rows: compiled.rows };
           try {
             await exercise(trial);
