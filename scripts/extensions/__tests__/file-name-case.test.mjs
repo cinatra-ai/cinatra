@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkExtensionFiles, fileNameCaseFindings } from "../../../packages/extensions/check/src/index.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
-import { resolvePacklist } from "../lib/conformance-rules.mjs";
+import { packageFileOf, resolvePacklist, runtimeLoads } from "../lib/conformance-rules.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const RULE = "manifest.file-name-case";
@@ -295,6 +295,7 @@ describe("the file that an import below the server entry names", () => {
     for (const load of Object.values(FORMS)) {
       expect(named(inList(loading(load("./lib/"), { "src/Lib.ts": code })))).toEqual([]);
       expect(named(inList(loading(load("./lib/"), { "src/lib.ts": code, "src/lib/Index.ts": code })))).toEqual([["src/lib/Index.ts", "src/lib/index.ts"]]);
+      for (const spec of ["..", "../.", "../sub/.."]) expect(named(inList(loading('import "./sub/loads";', { "src/sub/loads.ts": load(spec), "Src.ts": code }))), spec).toEqual([]);
     }
   });
 
@@ -315,9 +316,11 @@ describe("the file that an import below the server entry names", () => {
   });
 
   it("an address that Node refuses names no file", () => {
-    for (const spec of ["./lib%2Fhelper.mjs", "./lib%5Chelper.mjs", "./%helper.mjs"]) {
-      for (const name of ["src/lib/Helper.mjs", "src/lib\\Helper.mjs", "src/%Helper.mjs"]) expect(named(inList(loading(FORMS.import(spec), { [name]: code }))), spec).toEqual([]);
+    // Asked of the lookup itself: a package with a file name like the second one is refused before any rule reads it.
+    for (const [spec, name] of [["./lib%2Fhelper.mjs", "src/lib/helper.mjs"], ["./lib%5Chelper.mjs", "src/lib\\helper.mjs"], ["./%helper.mjs", "src/%helper.mjs"]]) {
+      expect(packageFileOf({}, new Set([name]), "src/register.ts", spec, "import"), spec).toBe(null);
     }
+    expect(packageFileOf({}, new Set(["src/lib/helper.mjs"]), "src/register.ts", "./lib/h%65lper.mjs", "import")).toBe("src/lib/helper.mjs");
   });
 
   // [what the name is, the text of the server entry]
@@ -327,6 +330,8 @@ describe("the file that an import below the server entry names", () => {
     ["a part of a parameter", 'export function run({ require }) { require("./helper"); }'],
     ["a function", 'require("./helper");\nfunction require(name: string) { return name; }'],
     ["a variable", 'const require = (name: string) => name;\nrequire("./helper");'],
+    ["a variable made by a call", 'const require = makeLoader();\nrequire("./helper");'],
+    ["a variable of a loop", 'for (const require of loaders) require("./helper");'],
     ["a named import", 'import { require } from "helper";\nrequire("./helper");'],
     ["a default import", 'import require from "helper";\nrequire("./helper");'],
     ["a parameter called module", 'export function run(module) { module.require("./helper"); }'],
@@ -340,6 +345,8 @@ describe("the file that an import below the server entry names", () => {
     ["is made with createRequire", 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire("./helper");'],
     ["is made with createRequire under another name", 'import { createRequire as make } from "node:module";\nconst require = make(import.meta.url);\nrequire("./helper");'],
     ["is made with createRequire of the module", 'import * as node from "node:module";\nconst require = node.createRequire(import.meta.url);\nrequire("./helper");'],
+    ["is made with createRequire taken out of the module", 'const { createRequire: make } = process.getBuiltinModule("node:module");\nconst require = make(import.meta.url);\nrequire("./helper");'],
+    ["is declared for every file", 'declare global { function require(name: string): unknown; }\nrequire("./helper");'],
     ["is only declared", 'declare const require: (name: string) => unknown;\nrequire("./helper");'],
     ["is a declared function", 'declare function require(name: string): unknown;\nrequire("./helper");'],
     ["is that of the module", 'module.require("./helper");'],
@@ -347,6 +354,31 @@ describe("the file that an import below the server entry names", () => {
     expect(named(inList(loading(entry, { "src/Helper.ts": code })))).toEqual([["src/Helper.ts", "src/helper.ts"]]);
     // In a file that is JavaScript, where the names of the module are known to the parser.
     if (!/declare|: /.test(entry)) expect(named(inList(loading('import "./other.cjs";', { "src/other.cjs": `${entry}\nmodule.exports = {};\n`, "src/Helper.ts": code })))).toEqual([["src/Helper.ts", "src/helper.ts"]]);
+  });
+
+  it("a require of a file's own loads nothing, whatever the capitals of the file's ending", () => {
+    const own = 'export function run(require) { require("./helper"); }\n';
+    for (const name of ["a.TS", "a.JS", "a.Mjs"]) expect(runtimeLoads(name, own), name).toEqual([]);
+  });
+
+  it("the static imports of a .cts file and import x = require() are loads by require", () => {
+    const text = 'import "./a";\nexport * from "./b";\nimport c = require("./c");\nexport const d = () => import("./d");\nimport type { E } from "./e";\n';
+    const loads = (name) => runtimeLoads(name, text).map(({ spec, form }) => [spec, form]);
+    expect(loads("a.cts")).toEqual([["./a", "require"], ["./b", "require"], ["./c", "require"], ["./d", "import"]]);
+    expect(loads("a.ts")).toEqual([["./a", "import"], ["./b", "import"], ["./c", "require"], ["./d", "import"]]);
+  });
+
+  it("a require without an ending finds a .json file, and its capitals count", () => {
+    const beside = { "src/Config.tsx": code };
+    expect(named(inList(loading(FORMS.require("./config"), { "src/config.json": "{}", ...beside })))).toEqual([]);
+    expect(named(inList(loading(FORMS.require("./config"), { "src/Config.json": "{}" })))).toEqual([["src/Config.json", "src/config.json"]]);
+    expect(named(inList(loading(FORMS.import("./config"), { "src/Config.json": "{}" })))).toEqual([]);
+  });
+
+  it("an exports map of paths and conditions, which Node refuses, leads to no file", () => {
+    const files = (exports) => loading(FORMS.require(`${NAME}/helper`), { "lib/Helper.cjs": code }, { exports });
+    expect(named(inList(files({ "./helper": "./lib/helper.cjs", require: "./lib/other.cjs" })))).toEqual([]);
+    expect(named(inList(files({ "./helper": "./lib/helper.cjs" })))).toEqual([["lib/Helper.cjs", "lib/helper.cjs"]]);
   });
 
   it("is looked up at the target of the form in which the package's own name is loaded", () => {

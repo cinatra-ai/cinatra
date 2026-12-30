@@ -37,6 +37,7 @@ describe("reads a code file that is one long chain", () => {
     ["an import", (code) => rules.moduleSpecifiers("a.ts", code), inChain('import("made-up")'), Array(2).fill(["made-up"])],
     ["an import at run time", (code) => rules.runtimeLoads("a.ts", code).map(({ spec }) => spec), inChain('import("made-up")'), Array(2).fill(["made-up"])],
     ["a require() at run time", (code) => rules.runtimeLoads("a.ts", code).map(({ spec }) => spec), inChain('require("made-up")'), Array(2).fill(["made-up"])],
+    ["a require() beside a chain of calls on one value", (code) => rules.runtimeLoads("a.ts", code).map(({ spec }) => spec), [`require("made-up");\nq${".a()".repeat(20_000)};\n`], [["made-up"]]],
     ["the name of a rule", (code) => [...rules.ruleNamesInCode("a.ts", code)], inChain('({ rule: "made.up" })'), Array(2).fill(["made.up"])],
     ["a call of a chat route", connector, inChain('fetch("/api/chat")'), Array(2).fill(["connector.calls-chat-route"])],
     ["a provider that an assistant may not register", assistant, inChain('ctx.capabilities.registerProvider("chat-user-context", {})'), Array(2).fill(["chat-user-context"])],
