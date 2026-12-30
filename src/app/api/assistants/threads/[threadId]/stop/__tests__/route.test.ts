@@ -58,28 +58,41 @@ describe("POST /api/assistants/threads/[threadId]/stop", () => {
     seen.door.mockReset();
   });
 
-  it("stops for the owner, for a platform administrator and for a member of the team", async () => {
-    signIn("u-owner");
-    expect(await stop()).toBe(TOLD);
-    signIn("u-admin");
-    seen.admin = true;
-    expect(await stop()).toBe(TOLD);
-    seen.admin = false;
-    seen.owner = { ownerUserId: null, teamId: "team-1" };
-    signIn("u-member");
-    expect(await stop()).toBe(TOLD);
-    expect(seen.stopAnswer.mock.calls).toEqual([ASKED, ASKED, ASKED]);
+  // Whoever may ask a question in a conversation may stop its answer. Everybody else gets the
+  // reply for an answer that is not there, and nobody looks for it.
+  it("stops for the persons who may write in the conversation, and for nobody else", async () => {
+    const conversations = {
+      "of a person": { owner: { ownerUserId: "u-owner", teamId: null } },
+      "of a team": { owner: { ownerUserId: null, teamId: "team-1" } },
+      "of nobody": { owner: { ownerUserId: null, teamId: null } },
+      "of a person, before the page has saved it": { owner: null, row: { orgId: "org-1", ownerUserId: "u-owner" } },
+      "of nobody, before the page has saved it": { owner: null, row: { orgId: "org-1", ownerUserId: null } },
+      "that is not stored yet": { owner: null, row: null },
+    };
+    const replies: Record<string, Record<string, string>> = {};
+    for (const [conversation, stored] of Object.entries(conversations)) {
+      Object.assign(seen, stored);
+      replies[conversation] = {};
+      for (const person of ["owner", "admin", "member", "other"]) {
+        signIn(`u-${person}`);
+        seen.admin = person === "admin";
+        seen.stopAnswer.mockClear();
+        const reply = await stop();
+        expect(seen.stopAnswer.mock.calls, `${conversation}, ${person}`).toEqual(reply === TOLD ? [ASKED] : []);
+        replies[conversation][person] = reply;
+      }
+    }
+    expect(replies).toEqual({
+      "of a person": { owner: TOLD, admin: NOT_FOUND, member: NOT_FOUND, other: NOT_FOUND },
+      "of a team": { owner: NOT_FOUND, admin: TOLD, member: TOLD, other: NOT_FOUND },
+      "of nobody": { owner: TOLD, admin: TOLD, member: TOLD, other: TOLD },
+      "of a person, before the page has saved it": { owner: TOLD, admin: NOT_FOUND, member: NOT_FOUND, other: NOT_FOUND },
+      "of nobody, before the page has saved it": { owner: NOT_FOUND, admin: TOLD, member: NOT_FOUND, other: NOT_FOUND },
+      "that is not stored yet": { owner: TOLD, admin: TOLD, member: TOLD, other: TOLD },
+    });
   });
 
-  it("gives everybody else the reply for an answer that is not there, and does not look for it", async () => {
-    signIn("u-other");
-    expect(await stop()).toBe(NOT_FOUND);
-    seen.owner = { ownerUserId: null, teamId: "team-1" };
-    expect(await stop()).toBe(NOT_FOUND);
-    seen.owner = null; // Stored, but not yet by the page.
-    expect(await stop()).toBe(NOT_FOUND);
-    expect(seen.stopAnswer).not.toHaveBeenCalled();
-
+  it("gives the same reply when the conversation has no such answer", async () => {
     signIn("u-owner");
     seen.stopAnswer.mockResolvedValue(false);
     expect(await stop()).toBe(NOT_FOUND);

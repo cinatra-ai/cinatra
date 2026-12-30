@@ -508,7 +508,7 @@ export async function storedEnd(runId: string, reason: EndReason): Promise<EndRe
 /**
  * Ask the run of an answer to stop; it reads this wherever it runs. `answer` is
  * the run, or the message that shows it: a page knows that one before the answer
- * has begun. Null: this conversation has no such answer, or not yet.
+ * has begun. Null: this conversation has no such answer now. The next look can find one.
  */
 export async function requestAnswerStop(input: {
   threadId: string;
@@ -518,9 +518,10 @@ export async function requestAnswerStop(input: {
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        // The second SELECT sees the rows as they were before the UPDATE. It also names
-        // a row that was still running then: when the UPDATE had to wait for it, and the
-        // answer ended in the meantime, this is the only place that knows it.
+        // The one that runs, or the one that has ended. An answer that was lost does not stand
+        // for its message any more: a new one can be on its way. The second SELECT sees the
+        // rows as they were before the UPDATE. So an answer that ended while the UPDATE waited
+        // for its row is in neither, and the next look finds how it ended.
         text: `WITH asked AS (
                  UPDATE ${TURNS}
                     SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
@@ -530,7 +531,7 @@ export async function requestAnswerStop(input: {
                UNION ALL
                SELECT run_id, false FROM ${TURNS}
                 WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND run_id IS NOT NULL
-               ORDER BY running DESC LIMIT 1`,
+                  AND status <> 'running' AND end_reason IS DISTINCT FROM 'lost'`,
         values: [input.threadId, input.answer],
       },
     ],

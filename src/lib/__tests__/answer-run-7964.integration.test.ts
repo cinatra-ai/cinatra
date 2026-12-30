@@ -540,19 +540,144 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       .toEqual([["completed", reason, "Half an answer"]]);
   });
 
-  it("stops an answer that runs on another server than the request", async () => {
+  it.each([
+    ["its page reads it", "stopped"],
+    ["its page went away", "left"],
+  ])("stops an answer that runs on another server than the request: %s", async (_page, reason) => {
     const threadId = await conversation();
+    const page = new AbortController();
     const answer = held("Half an answer");
-    const one = await ask(threadId, answer.producer, "m-1");
+    const one = await ask(threadId, answer.producer, "m-1", page.signal);
     await expect.poll(answer.asked, { interval: 10 }).toBe(1);
+    if (reason === "left") {
+      page.abort();
+      await expect.poll(async () => (await turns(threadId))[0].end_reason).toBe("left");
+    }
     // What the request does on a server without this answer: it writes the row only.
     const { requestAnswerStop } = await import("@/lib/assistant-answer-store");
     const from = Date.now();
     const [{ run_id: runId }] = await turns(threadId);
     expect(await requestAnswerStop({ threadId, answer: "m-1" })).toEqual({ runId, running: true });
-    expect(typesOf(await one.text())).toEqual(WHOLE);
+    if (reason === "stopped") expect(typesOf(await one.text())).toEqual(WHOLE);
+    await expect.poll(() => turns(threadId)).toEqual([{ run_id: runId, status: "completed", end_reason: reason, text: "Half an answer" }]);
     expect(Date.now() - from).toBeLessThan(2_500);
-    expect(await turns(threadId)).toEqual([{ run_id: runId, status: "completed", end_reason: "stopped", text: "Half an answer" }]);
+  });
+
+  it("asks no model and starts no tool in a run that had its place, but did not listen yet, when it was told to stop", async () => {
+    const { keepAnswer, stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const { claimAnswer, CONVERSATION_SLOT } = await import("@/lib/assistant-answer-store");
+    const threadId = await conversation();
+    const got = await claimAnswer({
+      threadId, checked: MINE, askedBy: "u-1", assistantUserId: null, messageId: "m-1", promptMessageId: "p-1", slot: CONVERSATION_SLOT,
+    });
+    if (got.kind !== "started") throw new Error(`expected a new answer, got ${got.kind}`);
+    expect(await stopAnswer({ threadId, answer: "m-1", waitMs: 0 })).toBe(true);
+    for (const before of ["beforeModel", "beforeTool"] as const) {
+      const orders: string[] = [];
+      const run = keepAnswer(got.runId, (order) => orders.push(order));
+      await expect(run[before](), before).rejects.toThrow();
+      expect(orders, before).toEqual(["stop"]);
+    }
+  });
+
+  it("knows for every state of the answers of a conversation what \"Stop\" for the message m-1 does", async () => {
+    const { keepAnswer, stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const store = await import("@/lib/assistant-answer-store");
+    /** One answer after the other: what came before "Stop". Each has a name. */
+    type Answers = {
+      threadId: string;
+      /** `here`: its run is in this process, as the request is. Else the row is all that this process has. */
+      start: (name: string, over?: { messageId?: string; leaseMs?: number; here?: boolean; at?: string }) => Promise<string>;
+    };
+    const lose = async ({ start }: Answers, name: string) => void await start(name, { leaseMs: 1 });
+    const end = (runId: string, reason: "done" | "stopped" | "error", left = false) => store.endAnswer({ runId, reason, left, content: null });
+    /** What came before; is the request told that it has stopped an answer; which runs in this
+     *  process ended at once; every answer afterwards: name, state, end, was told to stop. */
+    const states: Record<string, [(answers: Answers) => Promise<unknown>, boolean, string[], [string, string, string | null, boolean][]]> = {
+      "it runs here": [({ start }) => start("one", { here: true }), true, ["one"], [["one", "running", null, true]]],
+      "it runs on another server": [({ start }) => start("one"), true, [], [["one", "running", null, true]]],
+      "it runs here, and its page went away": [async ({ start }) => {
+        await store.checkAnswer(await start("one", { here: true }), { renew: true, left: true });
+      }, true, ["one"], [["one", "running", "left", true]]],
+      "it runs on another server, and its page went away": [async ({ start }) => {
+        await store.checkAnswer(await start("one"), { renew: true, left: true });
+      }, true, [], [["one", "running", "left", true]]],
+      "its page went away, and another request reads it": [async ({ start }) => {
+        const runId = await start("one");
+        await store.checkAnswer(runId, { renew: true, left: true });
+        await store.readAgain(runId, "reader-1");
+      }, true, [], [["one", "running", null, true]]],
+      "it was told to stop before": [async ({ start, threadId }) => {
+        await start("one");
+        await store.requestAnswerStop({ threadId, answer: "m-1" });
+      }, true, [], [["one", "running", null, true]]],
+      "its server is gone, and nobody knows it yet": [(answers) => lose(answers, "one"), true, [], [["one", "running", null, true]]],
+      "it ended well": [async ({ start }) => end(await start("one"), "done"), true, [], [["one", "completed", "done", false]]],
+      "it ended as stopped": [async ({ start }) => end(await start("one"), "stopped"), true, [], [["one", "completed", "stopped", false]]],
+      "it ended with an error": [async ({ start }) => end(await start("one"), "error"), true, [], [["one", "error", "error", false]]],
+      "it ended without its page": [async ({ start }) => end(await start("one"), "done", true), true, [], [["one", "completed", "left", false]]],
+      "it was lost": [async (answers) => {
+        await lose(answers, "one");
+        await answers.start("two", { messageId: "m-2" });
+      }, false, [], [["one", "error", "lost", false], ["two", "running", null, false]]],
+      "it was lost, and its message was asked again": [async (answers) => {
+        await lose(answers, "one");
+        await answers.start("again", { here: true });
+      }, true, ["again"], [["one", "error", "lost", false], ["again", "running", null, true]]],
+      "it was lost, and the answer to the second request has ended": [async (answers) => {
+        await lose(answers, "one");
+        await end(await answers.start("again"), "done");
+      }, true, [], [["one", "error", "lost", false], ["again", "completed", "done", false]]],
+      "it was told to stop, and then it was lost": [async (answers) => {
+        await lose(answers, "one");
+        await store.requestAnswerStop({ threadId: answers.threadId, answer: "m-1" });
+        await answers.start("two", { messageId: "m-2" });
+      }, false, [], [["one", "error", "lost", true], ["two", "running", null, false]]],
+      "it ended, and the next answer runs": [async ({ start }) => {
+        await end(await start("one"), "done");
+        await start("two", { messageId: "m-2", here: true });
+      }, true, [], [["one", "completed", "done", false], ["two", "running", null, false]]],
+      "several assistants answer": [async ({ start, threadId }) => {
+        await db.query(`UPDATE ${THREADS} SET scalars = '{"slackMode": true}' WHERE id = $1`, [threadId]);
+        await start("one", { here: true });
+        await start("two", { messageId: "m-2", here: true });
+        await start("three", { messageId: "m-3" });
+      }, true, ["one"], [["one", "running", null, true], ["two", "running", null, false], ["three", "running", null, false]]],
+      "only another conversation has this message": [async ({ start }) => start("one", { at: await conversation(), here: true }),
+        false, [], [["one", "running", null, false]]],
+      "nobody has asked": [async () => {}, false, [], []],
+    };
+    const seen = await Promise.all(Object.entries(states).map(async ([state, [before]]) => {
+      const names = new Map<string, string>();
+      const ended: string[] = [];
+      const runs: Array<{ stop: () => void }> = [];
+      const threadId = await conversation();
+      const rows = async () => (await db.query(
+        `SELECT run_id, status, end_reason, stop_requested_at AS told FROM ${TURNS} WHERE run_id = ANY($1) ORDER BY created_at`, [[...names.keys()]],
+      )).rows;
+      await before({
+        threadId,
+        start: async (name, { messageId = "m-1", leaseMs, here = false, at = threadId } = {}) => {
+          const got = await store.claimAnswer({
+            threadId: at, checked: MINE, askedBy: "u-1", assistantUserId: null, messageId, promptMessageId: "p-1",
+            slot: store.CONVERSATION_SLOT, ...(leaseMs ? { leaseMs } : {}),
+          });
+          if (got.kind !== "started") throw new Error(`${state}: expected a new answer, got ${got.kind}`);
+          names.set(got.runId, name);
+          if (here) runs.push(keepAnswer(got.runId, (order) => ended.push(order === "stop" ? name : `${name} ${order}`)));
+          return got.runId;
+        },
+      });
+      const already = await rows();
+      const told = await stopAnswer({ threadId, answer: "m-1", waitMs: 0 });
+      const endedAtOnce = [...ended];
+      for (const run of runs) run.stop();
+      const after = await rows();
+      // The time of the first request stays.
+      for (const [i, { told: time }] of already.entries()) if (time) expect(after[i].told, state).toEqual(time);
+      return [state, [told, endedAtOnce, after.map((row) => [names.get(row.run_id), row.status, row.end_reason, row.told !== null])]];
+    }));
+    expect(Object.fromEntries(seen)).toEqual(Object.fromEntries(Object.entries(states).map(([state, [, ...then]]) => [state, then])));
   });
 
   it("lets a running tool end after Stop, and starts no further one", async () => {

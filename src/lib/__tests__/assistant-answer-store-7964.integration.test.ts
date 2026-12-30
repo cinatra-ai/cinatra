@@ -212,20 +212,24 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await stop(mine, "m-shown")).toEqual({ runId, running: false });
   });
 
-  it("knows an answer that ends while the request to stop waits for its row", async () => {
+  it.each([
+    ["completed", "done", true],
+    ["error", "lost", false],
+  ])("finds at its next look how an answer ended while the request to stop waited for its row: %s, %s", async (status, reason, found) => {
     const threadId = await conversation();
     const { runId } = await start(threadId, { messageId: "m-ending" });
     const ending = new Client({ connectionString: DB_URL });
     await ending.connect();
     await ending.query("BEGIN");
-    await ending.query(`UPDATE ${TURNS} SET status = 'completed', end_reason = 'done' WHERE run_id = $1`, [runId]);
+    await ending.query(`UPDATE ${TURNS} SET status = $2, end_reason = $3 WHERE run_id = $1`, [runId, status, reason]);
     const asked = stop(threadId, "m-ending");
     await delay(200);
     await ending.query("COMMIT");
     await ending.end();
-    expect(await asked).toEqual({ runId, running: false });
+    expect(await asked).toBeNull();
+    expect(await stop(threadId, "m-ending")).toEqual(found ? { runId, running: false } : null);
     expect((await db.query(`SELECT status, end_reason, stop_requested_at FROM ${TURNS} WHERE run_id = $1`, [runId])).rows)
-      .toEqual([{ status: "completed", end_reason: "done", stop_requested_at: null }]);
+      .toEqual([{ status, end_reason: reason, stop_requested_at: null }]);
   });
 
   it("keeps nothing of a stop that comes before the answer", async () => {
@@ -251,7 +255,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     // A late writer of the dead answer changes nothing, not even with a text.
     expect(await store.checkAnswer(runId, { renew: true })).toBe("ended");
     expect(await store.endAnswer({ runId, reason: "done", content: { content: "Too late" } })).toBe(null);
-    expect(await stop(threadId, runId)).toEqual({ runId, running: false });
+    expect(await stop(threadId, runId)).toBeNull();
     expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost", content: null });
     expect(await store.checkAnswer(next.runId, { renew: false })).toBe("go-on");
   });
