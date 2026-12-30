@@ -54,6 +54,13 @@ function parts(row: Element): string[] {
     .map((node) => (node instanceof SVGElement ? "icon" : node instanceof HTMLElement && node.dataset.slot === "switch" ? "switch" : (node.textContent ?? "")));
 }
 
+/** A size that a class or a rule states in spacing steps. Any other form (pixels, a missing value) fails here: without a
+ *  number there is nothing to compare. */
+function steps(value: string | undefined): number {
+  expect(value, "a size in spacing steps").toMatch(/^\d+(\.\d+)?$/);
+  return Number(value);
+}
+
 beforeEach(() => window.localStorage.clear());
 afterEach(() => {
   cleanup();
@@ -88,7 +95,7 @@ describe("the open menu behind the plus (#8745)", () => {
 
   it("starts the words beside the switch where the words beside an icon start", () => {
     const menu = openMenu();
-    const spacing = (row: Element, pattern: RegExp) => Number(pattern.exec(row.className)![1]);
+    const spacing = (row: Element, pattern: RegExp) => steps(pattern.exec(row.className)?.[1]);
     const withIcon = within(menu).getByRole("menuitem", { name: "Upload files" });
     const wordsAfterIcon =
       spacing(withIcon, /(?:^|\s)px-(\S+)/) + spacing(withIcon, /\]:size-(\S+)/) + spacing(withIcon, /(?:^|\s)gap-(\S+)/);
@@ -99,16 +106,18 @@ describe("the open menu behind the plus (#8745)", () => {
   it("starts them on one line in the retro theme too", () => {
     document.documentElement.dataset.theme = "retro";
     const menu = openMenu();
-    // The value of the last rule of the retro stylesheet that matches the row, as a number of spacing steps.
-    const steps = (row: Element, property: string) => {
+    // The last rule of the retro stylesheet that matches the row and sets the property, in whatever form it does.
+    const ruled = (row: Element, property: RegExp) => {
       const values = RETRO_RULES.filter(({ selector }) => selector.includes("dropdown-menu-") && row.matches(selector))
-        .map(({ declarations }) => new RegExp(`(?:^|; ?)${property}: calc\\(var\\(--spacing\\) \\* ([\\d.]+)\\)`).exec(declarations)?.[1])
-        .filter((value) => value !== undefined);
-      return Number(values.at(-1));
+        .flatMap(({ declarations }) => declarations.split(";").map((line) => line.split(/:(.*)/).map((part) => part.trim())))
+        .filter(([name]) => property.test(name));
+      return steps(/^calc\(var\(--spacing\) \* (\S+)\)$/.exec(values.at(-1)?.[1] ?? "")?.[1]);
     };
+    const left = /^padding(-left|-inline|-inline-start)?$/;
+    const gap = /^(column-)?gap$/;
     const withIcon = within(menu).getByRole("menuitem", { name: "Upload files" });
-    const icon = Number(/\]:size-(\S+)/.exec(withIcon.className)![1]);
+    const icon = steps(/\]:size-(\S+)/.exec(withIcon.className)?.[1]);
     const withSwitch = within(menu).getByRole("menuitemcheckbox");
-    expect(steps(withSwitch, "padding-left")).toBe(steps(withIcon, "padding-inline") + icon + steps(withIcon, "gap"));
+    expect(ruled(withSwitch, left)).toBe(ruled(withIcon, left) + icon + ruled(withIcon, gap));
   });
 });
