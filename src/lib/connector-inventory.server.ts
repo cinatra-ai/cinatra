@@ -60,7 +60,7 @@ import "server-only";
 // is unconnected for EVERY person, FOREVER — which dropped its chat primitives
 // from every turn and made this tool answer "not connected" for a connector
 // with no connect road to offer. So the connector DECLARES the connection it
-// consumes (`consumesConnectionFrom`, a package id) and this module
+// consumes (`consumesConnectionFrom`, a catalog connector key) and this module
 // judges it on that connection instead. The declaration is the connector's and
 // the reading is generic: no connector is named in this file.
 //
@@ -127,7 +127,7 @@ export type ConnectorInventoryRow = {
   /**
    * The connector key whose connection gates this connector, when this
    * connector holds NONE of its own (cinatra#3108) — `null` for a connector
-   * judged on its own connection. An unknown package keeps its declared name.
+   * judged on its own connection, which is nearly all of them.
    *
    * WHY IT IS ON THE ROW. It is the difference between "no connection YOU are
    * authorized to use" and "this connector holds no connection at all", and a
@@ -137,7 +137,8 @@ export type ConnectorInventoryRow = {
    * this row can never tell a person to connect something unconnectable.
    *
    * MODEL-FACING, AND DELIBERATELY SO — like `mcpPrimitivePrefixes` above, this
-   * is public catalog data, carrying no actor, tenant, connection or credential
+   * is public build-time CATALOG data (the same string the CLI-importable
+   * descriptor file ships), carrying no actor, tenant, connection or credential
    * material, and it grants nothing.
    */
   consumesConnectionFrom: string | null;
@@ -174,7 +175,7 @@ export function projectConnectorInventoryRow(input: {
   displayName: string;
   authorizedConnectionIds: string[];
   mcpPrimitivePrefixes?: readonly string[];
-  /** The consumed connector key or the unresolved package name. */
+  /** The catalog's `consumesConnectionFrom` for this connector, if it declares one. */
   consumesConnectionFrom?: string | null;
   /**
    * Whether the CONSUMED connection is authorized for this actor — already
@@ -219,7 +220,7 @@ export type ConnectorInventoryCatalogEntry = {
   /** The descriptor's `mcpPrimitivePrefixes`. Absent reads as "gates nothing". */
   mcpPrimitivePrefixes?: readonly string[];
   /**
-   * The descriptor's `consumesConnectionFrom` — the package id whose
+   * The descriptor's `consumesConnectionFrom` — the connector key whose
    * connection gates this one. Absent reads as "judged on its own connection".
    */
   consumesConnectionFrom?: string | null;
@@ -306,19 +307,24 @@ export async function buildConnectorInventory(
   // false either — a connector that does hold an authorized connection of its
   // own still reads exactly as it did before this change, whatever it
   // declares, because the person genuinely holds that connection.
-  const byPackageId = new Map(catalog.map((entry) => [entry.packageId, entry]));
+  const packageIdByConnectorKey = new Map(catalog.map((e) => [e.connectorKey, e.packageId]));
+  const hasOwnAuthorized = (packageId: string | undefined) =>
+    packageId != null && (authorizedByPackageId.get(packageId)?.length ?? 0) > 0;
+
   const connectors = catalog.map((entry) => {
-    const from = entry.consumesConnectionFrom;
-    const consumed = from == null ? undefined : byPackageId.get(from);
+    const consumesConnectionFrom = entry.consumesConnectionFrom ?? null;
+    const declaresAnother =
+      consumesConnectionFrom != null && consumesConnectionFrom !== entry.connectorKey;
     return projectConnectorInventoryRow({
       connectorKey: entry.connectorKey,
       displayName: entry.displayName,
       // Sorted so the same workspace state serializes identically turn to turn.
       authorizedConnectionIds: [...(authorizedByPackageId.get(entry.packageId) ?? [])].sort(),
       mcpPrimitivePrefixes: entry.mcpPrimitivePrefixes,
-      consumesConnectionFrom: consumed?.connectorKey ?? from ?? null,
+      consumesConnectionFrom,
       consumedConnectionAuthorized:
-        consumed != null && consumed.packageId !== entry.packageId && authorizedByPackageId.has(consumed.packageId),
+        declaresAnother &&
+        hasOwnAuthorized(packageIdByConnectorKey.get(consumesConnectionFrom)),
     });
   });
 
@@ -353,7 +359,10 @@ export async function buildConnectorInventory(
 //
 // LONGEST PREFIX WINS. Prefixes may nest (`google_` vs `google_calendar_`), so
 // the most specific declaration decides and the result is independent of
-// catalog order. The build rejects duplicate prefix ownership.
+// catalog order. Ties on length break on connector key so the derivation is
+// total and deterministic rather than order-dependent; a catalog declaring the
+// SAME prefix on two connectors is a catalog defect, and picking arbitrarily
+// would make it unreproducible instead of merely wrong.
 //
 // The returned key is the CONNECTOR KEY, because that is what the availability
 // set is keyed by — the same `connectorKey` the row above carries.
@@ -385,7 +394,10 @@ export function buildCapabilityKeyResolver(
         .filter((prefix) => typeof prefix === "string" && prefix.length > 0)
         .map((prefix) => ({ prefix, connectorKey: entry.connectorKey })),
     )
-    .sort((a, b) => b.prefix.length - a.prefix.length);
+    .sort(
+      (a, b) =>
+        b.prefix.length - a.prefix.length || a.connectorKey.localeCompare(b.connectorKey),
+    );
 
   return (primitiveName: string): string | null =>
     ordered.find((entry) => primitiveName.startsWith(entry.prefix))?.connectorKey ?? null;

@@ -1,30 +1,25 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { ActorContext } from "@/lib/authz/actor-context";
 import {
   getConnectorDescriptorByPackageId, getConnectorDescriptorBySlug, listConnectorDescriptors,
 } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
 vi.mock("server-only", () => ({}));
-vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
-  listNangoConnectionsForScopeFilter: vi.fn(),
-}));
 
 const key = Symbol.for("cinatra.built-in-connector-descriptors");
 const host = globalThis as Record<symbol, unknown>;
 const previous = host[key];
-const owner = {
-  packageId: "@one/owner", slug: "owner", displayName: "Owner", setupSubroute: "setup",
-  mcpPrimitivePrefixes: ["owner_"], connectionConfigurationOnly: true,
+const first = {
+  packageId: "@one/first", slug: "first", displayName: "First", setupSubroute: "setup",
+  mcpPrimitivePrefixes: ["first_"],
 };
-const consumer = {
-  packageId: "@two/consumer", slug: "consumer", displayName: "Consumer", setupSubroute: "setup",
-  mcpPrimitivePrefixes: ["consumer_"], consumesConnectionFrom: owner.packageId,
+const second = {
+  packageId: "@two/second", slug: "second", displayName: "Second", setupSubroute: "setup",
+  mcpPrimitivePrefixes: ["second_"],
 };
 
 afterEach(() => {
   if (previous === undefined) delete host[key];
   else host[key] = previous;
-  vi.doUnmock("@/lib/generated/extensions.server");
 });
 
 it("loads the generated descriptors with the server map", async () => {
@@ -35,37 +30,13 @@ it("loads the generated descriptors with the server map", async () => {
 });
 
 it("includes published descriptors in all three lookups", () => {
-  host[key] = [consumer, owner];
-  expect(getConnectorDescriptorByPackageId(consumer.packageId)).toEqual(consumer);
-  expect(getConnectorDescriptorBySlug(owner.slug)).toEqual(owner);
-  const row = listConnectorDescriptors().find((d) => d.packageId === owner.packageId)!;
-  expect(row).toEqual(owner);
+  host[key] = [second, first];
+  expect(getConnectorDescriptorByPackageId(second.packageId)).toEqual(second);
+  expect(getConnectorDescriptorBySlug(first.slug)).toEqual(first);
+  const row = listConnectorDescriptors().find((d) => d.packageId === first.packageId)!;
+  expect(row).toEqual(first);
   row.mcpPrimitivePrefixes.push("changed_");
-  expect(owner.mcpPrimitivePrefixes).toEqual(["owner_"]);
-});
-
-it("resolves the declared package on the first connection check", async () => {
-  vi.resetModules();
-  delete host[key];
-  vi.doMock("@/lib/generated/extensions.server", () => {
-    host[key] = [consumer, owner];
-    return {};
-  });
-  const { hasRequiredConnectorConnectionForUse, ConnectionAvailabilityUnknownError } = await import("@/lib/connection-use-gate");
-  const { registerCapabilityProvider, invalidateProvidersForPackage } = await import("@/lib/extension-capabilities-registry");
-  const readPresence = vi.fn(async () => ({ state: "present" }));
-  registerCapabilityProvider("connection-configuration-presence", { packageName: owner.packageId, impl: { readPresence } });
-  try {
-    expect(getConnectorDescriptorBySlug(consumer.slug)).toBeUndefined();
-    const actor = { principalType: "HumanUser", principalId: "user", organizationId: "org" } as ActorContext;
-    await expect(hasRequiredConnectorConnectionForUse({ packageId: consumer.packageId, actor })).resolves.toBe(true);
-    host[key] = [{ ...consumer, consumesConnectionFrom: "@other/owner" }, owner];
-    await expect(hasRequiredConnectorConnectionForUse({ packageId: consumer.packageId, actor }))
-      .rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
-    expect(readPresence).toHaveBeenCalledOnce();
-  } finally {
-    invalidateProvidersForPackage(owner.packageId);
-  }
+  expect(first.mcpPrimitivePrefixes).toEqual(["first_"]);
 });
 
 it("checks setup loaders for published connectors", async () => {
@@ -73,17 +44,27 @@ it("checks setup loaders for published connectors", async () => {
   const { assertSetupPagesParityWithCatalog } = await import("@/lib/connector-setup-pages");
   const { GENERATED_CONNECTOR_SETUP_PAGES: loaders } = await import("@/lib/generated/connector-setup-pages");
   const { slugRequiresSetupPageLoader, getConnectorSetupHref } = await import("@/lib/connectors-registry.server");
-  host[key] = [owner];
+  host[key] = [first];
   const check = () => assertSetupPagesParityWithCatalog(slugRequiresSetupPageLoader);
-  expect(check).toThrow('descriptor for "owner" has no generated setup-page loader');
-  loaders[owner.slug] = Object.values(loaders)[0];
+  expect(check).toThrow('descriptor for "first" has no generated setup-page loader');
+  loaders[first.slug] = Object.values(loaders)[0];
   try {
     expect(check).not.toThrow();
-    expect(getConnectorSetupHref(owner.slug)).toBe("/connectors/one/owner/setup");
+    expect(getConnectorSetupHref(first.slug)).toBe("/connectors/one/first/setup");
     const { buildCatalogCapabilityKeyResolver } = await import("@/lib/connector-inventory.server");
     const resolve = await buildCatalogCapabilityKeyResolver();
-    expect(resolve("owner_list")).toBe(owner.slug);
+    expect(resolve("first_list")).toBe(first.slug);
   } finally {
-    delete loaders[owner.slug];
+    delete loaders[first.slug];
   }
+});
+
+// red-first-pin: has one loader per setup page
+it("has one loader per setup page", async () => {
+  const { STATIC_EXTENSION_RECORDS } = await import("@/lib/generated/extensions.server");
+  const { listConnectorSetupPageSlugs } = await import("@/lib/connector-setup-pages");
+  const pages = STATIC_EXTENSION_RECORDS
+    .filter((r) => r.kind === "connector" && r.hasSetupPage)
+    .map((r) => r.packageName.slice(r.packageName.lastIndexOf("/") + 1));
+  expect(listConnectorSetupPageSlugs().sort()).toEqual(pages.sort());
 });

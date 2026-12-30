@@ -7,7 +7,8 @@
 // CLI importer never pulls in `@/lib/database` and friends.
 //
 // The three lookups also cover built-in connectors with a setup page or a
-// schema-config surface. They need no hand entry here (cinatra#5317).
+// schema-config surface. They need no hand entry here (cinatra#5317), except one
+// that declares `consumesConnectionFrom` or `connectionConfigurationOnly`.
 //
 // IDENTITY SURFACE (identity-surface ruling, "accept the normal"):
 // this file IS the single SANCTIONED hand-maintained slug -> packageId catalog.
@@ -28,7 +29,7 @@
  * @property {string[]} mcpPrimitivePrefixes - prefix list used by the connectorDependencies backfill (e.g. `["apollo_"]`)
  * @property {string} setupSubroute - dispatch sub-route segment (always `"setup"`; reserved for future use)
  * @property {boolean} [connectionConfigurationOnly] - The owning setup is an OAuth-client configuration, not an account connection.
- * @property {string} [consumesConnectionFrom] - the full package name of the connector whose
+ * @property {string} [consumesConnectionFrom] - the SLUG of the connector whose
  *   connection gates this one, for a connector that holds NO connection of its
  *   own (cinatra#3108). Omitted — the normal case — means the connector is
  *   judged on its own connection. A connector that can never own a connection
@@ -231,7 +232,7 @@ const RAW_DESCRIPTORS = [
 ];
 
 /**
- * The public catalog derives both package names from raw slugs. Derivation is
+ * The public catalog: RAW entries + the slug-derived packageId. Derivation is
  * BY CONSTRUCTION (no entry can carry a hand-pinned package-name literal):
  * the derived packageId is assigned AFTER the spread, so a raw entry can
  * never override it.
@@ -240,7 +241,6 @@ const RAW_DESCRIPTORS = [
 export const CONNECTOR_DESCRIPTORS = RAW_DESCRIPTORS.map((d) => ({
   ...d,
   packageId: packageIdForSlug(d.slug),
-  ...(d.consumesConnectionFrom ? { consumesConnectionFrom: packageIdForSlug(d.consumesConnectionFrom) } : {}),
 }));
 
 // The server map publishes only additions. The CLI uses the hand entries alone.
@@ -253,8 +253,8 @@ function descriptors() {
 }
 
 /**
- * Every known connector: the hand entries, then the built-in ones
- * without an entry.
+ * The connectors of the catalog: the hand entries, then the built-in ones that the
+ * server map publishes (see the head of this file).
  * @returns {ConnectorDescriptor[]} defensive copy
  */
 export function listConnectorDescriptors() {

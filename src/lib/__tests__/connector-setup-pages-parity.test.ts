@@ -14,7 +14,7 @@ import {
   hasConnectorSetupPage,
   listConnectorSetupPageSlugs,
 } from "@/lib/connector-setup-pages";
-import { STATIC_EXTENSION_RECORDS } from "@/lib/generated/extensions.server";
+import { GENERATED_CONNECTOR_SETUP_PAGES } from "@/lib/generated/connector-setup-pages";
 import { slugRequiresSetupPageLoader } from "@/lib/connectors-registry.server";
 
 describe("connector setup-page loader map parity", () => {
@@ -33,19 +33,23 @@ describe("connector setup-page loader map parity", () => {
     }
   });
 
-  it("has one loader per setup page", () => {
-    const pages = STATIC_EXTENSION_RECORDS
-      .filter((r) => r.kind === "connector" && r.hasSetupPage)
-      .map((r) => r.packageName.slice(r.packageName.lastIndexOf("/") + 1));
-    expect(listConnectorSetupPageSlugs().sort()).toEqual(pages.sort());
-  });
-
-  it("the loader map has no entries that are not in the catalog", () => {
-    const catalogSlugs = new Set(listConnectorDescriptors().map((d) => d.slug));
-    for (const loaderSlug of listConnectorSetupPageSlugs()) {
-      expect(catalogSlugs.has(loaderSlug), `orphan loader ${loaderSlug}`).toBe(
-        true,
-      );
+  it("the loader map has no entries that are not in the catalog, a connector without a hand entry included", () => {
+    // red-first-expect: orphan loader example-connector
+    const key = Symbol.for("cinatra.built-in-connector-descriptors");
+    const host = globalThis as Record<symbol, unknown>;
+    const published = host[key] as unknown[] | undefined;
+    host[key] = [...(published ?? []), { packageId: "@example/example-connector", slug: "example-connector", mcpPrimitivePrefixes: [] }];
+    GENERATED_CONNECTOR_SETUP_PAGES["example-connector"] = Object.values(GENERATED_CONNECTOR_SETUP_PAGES)[0];
+    try {
+      const catalogSlugs = new Set(listConnectorDescriptors().map((d) => d.slug));
+      expect(listConnectorSetupPageSlugs()).toContain("example-connector");
+      for (const loaderSlug of listConnectorSetupPageSlugs()) {
+        expect(catalogSlugs.has(loaderSlug), `orphan loader ${loaderSlug}`).toBe(true);
+      }
+    } finally {
+      delete GENERATED_CONNECTOR_SETUP_PAGES["example-connector"];
+      if (published === undefined) delete host[key];
+      else host[key] = published;
     }
   });
 
