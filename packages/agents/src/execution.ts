@@ -635,6 +635,7 @@ import {
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
 import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
+import { HELD_CALLS_GATE_NODE_PREFIX, StopReportNotEndedError, tellStopForHeldCalls } from "./run-held-calls";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -840,6 +841,14 @@ type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 export function extractCinatraGateNodeClaim(
   history: ReadonlyArray<GateNodeHistoryMessage> | undefined,
 ): { node: string; attestation: string } | null {
+  const claim = readGateNodeClaim(history);
+  return claim?.attestation ? claim : null;
+}
+
+/** The same claim, also when its signature is missing: `attestation` is then "". */
+function readGateNodeClaim(
+  history: ReadonlyArray<GateNodeHistoryMessage> | undefined,
+): { node: string; attestation: string } | null {
   if (!history || history.length === 0) return null;
   const lastAgent = history
     .slice()
@@ -851,8 +860,7 @@ export function extractCinatraGateNodeClaim(
   if (!claim || typeof claim !== "object" || Array.isArray(claim)) return null;
   const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
   if (typeof node !== "string" || node.length === 0) return null;
-  if (typeof attestation !== "string" || attestation.length === 0) return null;
-  return { node, attestation };
+  return { node, attestation: typeof attestation === "string" ? attestation : "" };
 }
 
 /**
@@ -2415,11 +2423,26 @@ export function runAnswerText(
 export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; mayRecordEnd?: () => boolean }): Promise<void> {
   let receiptNotStored = false;
   let fromBeforeRetry = false;
-  await handleWayflowTaskState({
-    ...args,
-    onSegmentReceiptNotStored: () => { receiptNotStored = true; },
-    onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
-  });
+  // cinatra#6469: the stop for held calls. Only the first dispatch names the generation of its attempt. A resume, and the
+  // answer behind a review that is waived (the handler below), take such a stop as any other pause; they follow.
+  const { runId, run, fromStatus, task, authority, attemptGeneration } = args;
+  const history = (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history;
+  const claim = attemptGeneration !== undefined && task.status?.state === "input-required" ? readGateNodeClaim(history) : null;
+  if (attemptGeneration !== undefined && claim?.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
+    const told = await tellStopForHeldCalls({ run, fromStatus, task, claim, attemptGeneration, authority,
+      storeStepOutputs: async () => {
+        await persistStepSnapshots({ runId, orgId: run.orgId, history });
+        receiptNotStored = (await persistSegmentReceipt({ runId, orgId: run.orgId, history })) === "not-stored";
+      },
+      announceFailed: (error) => announceFailedEnd({ runId, error, attemptGeneration }) });
+    if (told === "changed-nothing") return;
+  } else {
+    await handleWayflowTaskState({
+      ...args,
+      onSegmentReceiptNotStored: () => { receiptNotStored = true; },
+      onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
+    });
+  }
   // cinatra#6469: an answer from before a retry records nothing, the end of its leg included.
   if (fromBeforeRetry) return;
   // cinatra#5961: work whose valid receipt could not be written cannot be claimed by its repair, so this leg did not
@@ -5782,7 +5805,8 @@ async function runAgentBuilderExecutionJobInner(
       // no terminal status may be written for this run yet. Re-throwing keeps
       // the attempt a retryable failure instead of converting it into the
       // `failed` write the hold exists to prevent.
-      if (err instanceof ProducedReviewHoldUnpersistedError) throw err;
+      // cinatra#6469: the same for a stop for held calls that could be neither recorded nor ended.
+      if (err instanceof ProducedReviewHoldUnpersistedError || err instanceof StopReportNotEndedError) throw err;
       const runError = describeWayflowDispatchError(err, wayflowUrl, {
         // Read here (the single I/O point) and threaded in: the guidance
         // must match what THIS install recorded, not assume every install
