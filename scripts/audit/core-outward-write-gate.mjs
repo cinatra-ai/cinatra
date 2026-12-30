@@ -442,6 +442,24 @@ export function scan(repoRoot = REPO_ROOT) {
   /** False for a member that is only ever a function, never there or not known, and for one of TypeScript's own types (`name` of an `Error`). */
   const isField = (member) => TASK_WORDS.has(plain(member.name)) && !(member.declarations?.length && member.declarations.every(isTypeScripts))
     && waysOf(known(checker.getTypeOfSymbol(member))).some((t) => !(t.flags & NO_VALUE) && !t.getCallSignatures().length);
+  /**
+   * The fields for tasks of each way a type can turn out: each part of a union, each branch of a condition that
+   * TypeScript leaves open because it depends on a type parameter, and what a type parameter extends.
+   */
+  const fieldsOf = (type, before = []) => {
+    if (before.includes(type)) return [[]]; // nothing is known about it
+    const next = (t) => fieldsOf(t, [...before, type]);
+    if (type.isUnion()) return type.types.flatMap(next);
+    if (type.flags & ts.TypeFlags.Instantiable) {
+      const { trueType, falseType } = type.flags & ts.TypeFlags.Conditional ? type.root.node : {};
+      // The branches as they are written, and with the types that are given here.
+      return [...[trueType, falseType].filter(Boolean).map((branch) => checker.getTypeFromTypeNode(branch)), known(type)].flatMap(next);
+    }
+    if (type.isIntersection() && type.types.some((t) => t.flags & ts.TypeFlags.Instantiable)) {
+      return type.types.reduce((ways, part) => ways.flatMap((way) => next(part).map((more) => [...way, ...more])), [[]]);
+    }
+    return [checker.getPropertiesOfType(type).filter(isField).map((m) => m.name)];
+  };
   /** The names a key is written with: `"a"` or `"a" | "b"`. Undefined for a computed key. */
   const namesOfKey = (key) => {
     if (ts.isLiteralTypeNode(key) && ts.isStringLiteralLike(key.literal)) return [key.literal.text];
@@ -545,8 +563,7 @@ export function scan(repoRoot = REPO_ROOT) {
   const taskTypeAt = (n) => {
     if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassDeclaration(n)) || !n.name) return undefined;
     const symbol = checker.getSymbolAtLocation(n.name);
-    const isForTasks = (t) => forTasks(checker.getPropertiesOfType(t).filter(isField).map((m) => m.name));
-    return waysOf(checker.getDeclaredTypeOfSymbol(symbol)).some(isForTasks) && !takesUnread(symbol) ? n.name.text : undefined;
+    return fieldsOf(checker.getDeclaredTypeOfSymbol(symbol)).some(forTasks) && !takesUnread(symbol) ? n.name.text : undefined;
   };
 
   const imports = [];
