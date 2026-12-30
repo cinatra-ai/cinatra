@@ -19,12 +19,13 @@ import { checkExtensionFiles, loadTypeScriptParser } from "../../extensions/chec
 import { readZipBytes } from "./zip-helpers";
 
 export type ImportCheck = {
-  state: "checked" | "could-not-run";
+  /** `incomplete`: the check ended before the rules about the package, with the findings that ended it. */
+  state: "checked" | "incomplete" | "could-not-run";
   /** Why the check did not run; only with `could-not-run`. */
   reason?: string;
   /** The kind the rules judged the package as: the one it states, else an agent. Only with `checked`. */
   checkedAs?: string;
-  /** Only with `checked`. */
+  /** Absent only with `could-not-run`. */
   findings?: Array<{ rule: string; severity: "error" | "warning"; file: string; message: string }>;
   /** The required dependencies with no live install that the caller's organization can use. */
   missingDependencies?: Array<{ packageName: string; kind: string | null; version: string }>;
@@ -70,11 +71,13 @@ function checkFiles(files: Map<string, Buffer>, kind: unknown): ImportCheck {
     // The rules use the application's own copy of the parser, as at an install.
     loadTypeScriptParser(() => ts);
     const list = [...files].filter(([path]) => !path.endsWith("/")).map(([path, bytes]) => ({ path, bytes }));
-    const findings = checkExtensionFiles(list, (kind == null ? { expectedKind: "agent" } : {}) as object).findings as Finding[];
+    const answer: { findings: Finding[]; endedEarly?: boolean } = checkExtensionFiles(
+      list,
+      (kind == null ? { expectedKind: "agent" } : {}) as object,
+    );
     return {
-      state: "checked",
-      checkedAs: String(kind ?? "agent"),
-      findings: findings.map(({ rule, severity, file, detail }) => ({
+      ...(answer.endedEarly ? { state: "incomplete" } : { state: "checked", checkedAs: typeof kind === "string" ? kind : kind == null ? "agent" : JSON.stringify(kind) }),
+      findings: answer.findings.map(({ rule, severity, file, detail }) => ({
         rule,
         severity: WARNINGS.has(severity ?? "") ? "warning" : "error",
         file,

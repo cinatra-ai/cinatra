@@ -942,11 +942,12 @@ describe("agent_import reports what the common check finds", () => {
         { path: "LICENSE", bytes: Buffer.from("MIT License\n") },
         { path: "tools/run.py", bytes: Buffer.from("print(1)\n") },
       ],
-    ).findings as Array<{ rule: string; file: string; detail: string }>;
+    ).findings as Array<{ rule: string; severity?: string; file: string; detail: string }>;
     expect(expected.some((finding) => finding.file === "tools/run.py")).toBe(true);
     expect(check).toMatchObject({ state: "checked", checkedAs: "agent" });
-    expect(check.findings?.map(({ rule, file, message }) => ({ rule, file, detail: message }))).toEqual(
-      expected.map(({ rule, file, detail }) => ({ rule, file, detail })),
+    // The check names a finding that blocks nothing "advisory"; one without a severity is an error.
+    expect(check.findings).toEqual(
+      expected.map(({ rule, severity, file, detail }) => ({ rule, severity: severity === "advisory" ? "warning" : "error", file, message: detail })),
     );
     expect(new Set(check.findings?.map((finding) => finding.severity))).toEqual(new Set(["error", "warning"]));
     expect(state.createCalls[0]!.status ?? "draft").toBe("draft");
@@ -956,6 +957,7 @@ describe("agent_import reports what the common check finds", () => {
   it.each([
     ["connector", "connector", ["manifest.connector-missing-access-config"]],
     ["no-such-kind", "no-such-kind", ["manifest.kind-missing-or-unknown"]],
+    [["agent"], '["agent"]', ["manifest.kind-missing-or-unknown"]],
     ["agent", "agent", ["roles.migrations-dir-declared-in-agent"]],
     [undefined, "agent", ["roles.migrations-dir-declared-in-agent"]],
   ])("judges a package of the kind %j as %s", async (kind, checkedAs, rules) => {
@@ -1011,14 +1013,37 @@ describe("agent_import reports what the common check finds", () => {
     expect(check.sdkVersion).toEqual({ declared: sdkAbiRange ?? null, host: SDK_EXTENSIONS_ABI_VERSION, admitsHost });
   });
 
+  it("says that an archive without a package.json was not checked when the import takes it", async () => {
+    // A license file that names its license by identifier is enough for the import.
+    const check = await checkOf(null, [{ name: "LICENSE", content: "SPDX-License-Identifier: MIT\n" }]);
+    expect(check).toEqual({ state: "could-not-run", reason: expect.stringContaining("package.json") });
+  });
+
   it.each<[string, Manifest]>([
     ["has no package.json", null],
     ["has a package.json that is no JSON", "{"],
   ])("says that an archive was not checked when it %s", async (_what, pkg) => {
-    // The import refuses such an archive, because it names no license.
+    // The import refuses these archives, because neither the manifest nor the license file names a license.
     const answer = await importArchive(pkg);
     expect(answer.error).toContain("package.json");
     expect(answer.check).toEqual({ state: "could-not-run", reason: expect.stringContaining("package.json") });
+  });
+
+  it("says that the check is not complete when it ended before the rules, and keeps its findings", async () => {
+    const check = await checkOf(manifest({ dependencies: [dependency("@acme/absent-connector")] }), [{ name: "./README.md", content: "# Notes\n" }]);
+    expect(check).toMatchObject({ state: "incomplete", findings: [{ rule: "files.unsafe-path", severity: "error", file: "./README.md" }] });
+    expect(check.findings).toHaveLength(1);
+    expect(check).not.toHaveProperty("checkedAs");
+    expect(check.missingDependencies).toHaveLength(1);
+  });
+
+  it("says the same of a package.json in other capitals, which the import refuses", async () => {
+    const answer = await importArchive(null, [{ name: "Package.json", content: JSON.stringify(manifest()) }]);
+    expect(answer.error).toContain("package.json");
+    expect(answer.check).toEqual({
+      state: "incomplete",
+      findings: [{ rule: "manifest.file-name-case", severity: "error", file: "Package.json", message: expect.stringContaining("package.json") }],
+    });
   });
 
   it("says so when a code file cannot be read, and still answers the rest", async () => {
