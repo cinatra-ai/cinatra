@@ -20,7 +20,8 @@
 //     of a chat view (any kind), with the endings and the index files the check
 //     tries for it, where none of them is there under its exact name;
 //   - the file of the package that an import names, from the server entry on and
-//     from code file to code file: `import` and re-export that are not type-only, and
+//     from code file to code file, a file with a finding included (what it imports is
+//     looked up from the name it should have): `import` and re-export that are not type-only, and
 //     `import()` with a plain string, by a relative path, read as an address; where the
 //     caller hands over `readText` and no file has a name that is tried for it.
 //
@@ -42,8 +43,8 @@
 // static imports of a .cts file, and the files that are loaded only so (next stage);
 // an import of the package by its own name, and of a name that starts with "#" (next
 // stage); the imports of a file without an ending; the imports of a file that the
-// server entry does not import, those of a file below node_modules, and those of the
-// misnamed file itself, until it has its name; the targets of an exports key;
+// server entry does not import, and those of a file below node_modules; the targets of
+// an exports key;
 // the folder src/ of a package that is no agent; a folder within a
 // package below node_modules.
 
@@ -128,11 +129,17 @@ function misnamedEntries(pkg, present, sameFold) {
 
 /** The paths that the imports below the server entry name in a package with the files `present` only when capitals are ignored. */
 function misnamedImports(pkg, present, sameFold, readText) {
-  const own = [...present].filter((name) => !name.split("/").includes("node_modules"));
+  const entry = pkg?.cinatra ? declaredServerEntry(pkg)?.rel : null;
+  if (!entry) return [];
   const anyCapitals = { has: (rel) => sameFold.has(lower(rel)) };
-  return [...serverEntryImports(pkg, own, readText)].flatMap(({ rel, spec, path, next }) => {
-    const expected = path !== null && next === null && importedFile(present, path) === null ? importedFile(anyCapitals, path, { anyCapitals: true }) : null;
-    return expected === null ? [] : [[expected, `the module ${JSON.stringify(spec)} that ${rel} imports`]];
+  // The name that a path leads to: the exact one, or the one that is there in other capitals.
+  const nameAt = (path) => importedFile(present, path) ?? importedFile(anyCapitals, path, { anyCapitals: true });
+  const filesUnder = (as) => (present.has(as) ? [as] : (sameFold.get(lower(as)) ?? [])).map((rel) => ({ rel, as }));
+  // The entry is a name already, so no ending is tried for it.
+  const filesAt = (path) => (path === entry ? filesUnder(entry) : [nameAt(path)].filter((name) => name !== null).flatMap(filesUnder));
+  return [...serverEntryImports(entry, filesAt, readText)].flatMap(({ rel, spec, path }) => {
+    const expected = nameAt(path);
+    return expected === null || present.has(expected) ? [] : [[expected, `the module ${JSON.stringify(spec)} that ${rel} imports`]];
   });
 }
 

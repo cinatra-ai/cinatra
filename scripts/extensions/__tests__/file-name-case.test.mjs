@@ -285,9 +285,12 @@ describe("the file that an import below the server entry names", () => {
     ["an import of a folder whose index file has an ending in capitals", 'import "./lib";', "src/lib/index.TSX", "src/lib/index.tsx"],
     ["an import of a folder with an index file in JSX", 'import "./lib";', "src/lib/Index.tsx", "src/lib/index.tsx"],
   ])("is reported for %s", (_, entry, spelled, exact) => {
-    expect(named(inList(loading(entry, { [spelled]: code })))).toEqual([[spelled, exact]]);
-    expect(named(inList(loading(entry, { [exact]: code })))).toEqual([]);
-    expect(named(inList(loading(entry, { [exact]: code, [spelled]: code })))).toEqual([]);
+    // The file that is found imports another one, whose name is wrong too: it is read, with a finding of its own or without.
+    const files = (...names) => loading(entry, Object.fromEntries(names.flatMap((name) => [[name, 'export const child = () => import("./child");\n'], [join(dirname(name), "Child.ts"), code]])));
+    const child = (name) => [join(dirname(name), "Child.ts"), join(dirname(exact), "child.ts")];
+    expect(named(inList(files(spelled)))).toEqual([[spelled, exact], child(spelled)]);
+    expect(named(inList(files(exact)))).toEqual([child(exact)]);
+    expect(named(inList(files(exact, spelled)))).toEqual([...new Set([exact, spelled].map(dirname))].map((folder) => child(join(folder, "x"))).sort());
   });
 
   const FORMS = { import: (spec) => `import "${spec}";`, "import()": (spec) => `export const a = () => import("${spec}");` };
@@ -377,8 +380,7 @@ describe("the file that an import below the server entry names", () => {
   it("is reported for a file that the entry loads through another, and says which import names it", () => {
     const files = loading('import "./a";', { "src/a.ts": 'import "./b";\n', "src/B.ts": 'import "./c";\n', "src/C.ts": code });
     const findings = inList(files);
-    // What src/B.ts loads is followed once it has its name.
-    expect(named(findings)).toEqual([["src/B.ts", "src/b.ts"]]);
+    expect(named(findings)).toEqual([["src/B.ts", "src/b.ts"], ["src/C.ts", "src/c.ts"]]);
     expect(findings.find((f) => f.rule === RULE).detail).toContain('(the module "./b" that src/a.ts imports)');
   });
 
@@ -395,6 +397,21 @@ describe("the file that an import below the server entry names", () => {
       expect(named(inList(loud)), text).toEqual([[`src/${name}.ts`, `src/${name.toLowerCase()}.ts`]]);
     }
     expect(named(inList(without(quiet, "src/two.mjs")))).toEqual([["src/Two.ts", "src/two.ts"]]);
+  });
+
+  it("is reported below a server entry whose own name is wrong", () => {
+    const files = { ...loading("", { "src/Helper.ts": code }), "src/register.ts": null, "src/Register.ts": 'import "./helper";\n' };
+    expect(named(inList(Object.fromEntries(Object.entries(files).filter(([, text]) => text !== null))))).toEqual([["src/Register.ts", "src/register.ts"], ["src/Helper.ts", "src/helper.ts"]]);
+  });
+
+  it("is reported below each file that differs only in capitals from the name, and once below files that import each other", () => {
+    const both = loading('import "./helper";', { "src/HELPER.ts": 'import "./one";\n', "src/Helper.ts": 'import "./two";\nimport "./helper";\n', "src/One.ts": code, "src/Two.ts": code });
+    expect(named(inList(both))).toEqual([["src/HELPER.ts", "src/helper.ts"], ["src/Helper.ts", "src/helper.ts"], ["src/One.ts", "src/one.ts"], ["src/Two.ts", "src/two.ts"]]);
+  });
+
+  it("is looked up beside the name that the importing file should have", () => {
+    const files = loading('import "./lib/a";', { "src/Lib/a.ts": 'import "./b";\n', "src/Lib/b.ts": code });
+    expect(named(inList(files))).toEqual([["src/Lib/a.ts", "src/lib/a.ts"], ["src/Lib/b.ts", "src/lib/b.ts"]]);
   });
 
   it("is reported below two files that import each other, and below a file in JSX", () => {

@@ -3349,22 +3349,23 @@ export function importedFile(files, path, options) {
 }
 
 /**
- * What the server entry imports by a relative name, followed through the package's own code files:
- * each `spec` of a file `rel`, the `path` in the package it names, and `next`, the file there; both
- * null where there is none. `require()` is not read.
+ * What the server entry imports by a relative name, followed through the package's own code files: each
+ * `spec` of a file `rel`, and the `path` in the package it names. `filesAt(path)` gives the files that are
+ * read there, each under the name `as` that it should have: its own imports are looked up from that name.
+ * No file below node_modules is read. `require()` is not read.
  */
-export function* serverEntryImports(pkg, files, readText) {
-  const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
-  const all = new Set(files);
-  if (!entry?.rel || !all.has(entry.rel)) return;
-  const queue = new Set([entry.rel]);
-  for (const rel of queue) {
-    if (!CODE_FILE_RE.test(rel)) continue;
+export function* serverEntryImports(entry, filesAt, readText) {
+  const queue = new Map();
+  const follow = (path) => {
+    for (const { rel, as } of filesAt(path)) if (CODE_FILE_RE.test(rel) && !rel.split("/").includes("node_modules")) queue.set(JSON.stringify([rel, as]), { rel, as });
+  };
+  follow(entry);
+  for (const { rel, as } of queue.values()) {
     for (const spec of runtimeModuleSpecifiers(rel, readText(rel), { byRequire: false })) {
-      const path = importedPath(rel, spec);
-      const next = path === null ? null : importedFile(all, path);
-      yield { rel, spec, path, next };
-      if (next !== null) queue.add(next);
+      const path = importedPath(as, spec);
+      if (path === null) continue;
+      yield { rel, spec, path };
+      follow(path);
     }
   }
 }
