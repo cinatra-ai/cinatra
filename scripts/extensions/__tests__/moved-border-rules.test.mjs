@@ -1,6 +1,6 @@
 // cinatra#7012: the rules on a connector's source live in the check package. The first cases fail when
 // the gate, or the file that reads a package folder for it, writes a rule of its own into a finding,
-// in the forms `ownRules` reads. A rule given another way, such as by a function's answer, is not read.
+// in the forms `ownRules` reads. A rule that a function answers with is not one of its own.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,18 +18,45 @@ const moved = () => {
   return import("../../../packages/extensions/check/src/connector-border.mjs");
 };
 
+/** The place that declares the name used at `node`, in the nearest scope around it. */
+function declarationOf(node) {
+  const declares = (n) => ts.isVariableDeclaration(n) || ts.isBindingElement(n) || ts.isParameter(n);
+  const within = (n) =>
+    declares(n) && ts.isIdentifier(n.name) && n.name.text === node.text
+      ? n
+      : ts.forEachChild(n, (child) => (ts.isBlock(child) || ts.isFunctionLike(child) ? undefined : within(child)));
+  for (let scope = node.parent; scope; scope = scope.parent) {
+    const found = ts.forEachChild(scope, (child) => (ts.isBlock(child) || ts.isFunctionLike(child) ? undefined : within(child)));
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** Whether a value is taken over: the `rule` of another finding, the answer of a function, or a name for one of the two. */
+function takenOver(node) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text === "rule";
+  if (ts.isCallExpression(node)) return true;
+  if (!ts.isIdentifier(node)) return false;
+  const declared = declarationOf(node);
+  if (!declared) return false;
+  if (ts.isVariableDeclaration(declared)) return Boolean(declared.initializer) && takenOver(declared.initializer);
+  if (!ts.isBindingElement(declared)) return false;
+  if (ts.isObjectBindingPattern(declared.parent)) return (declared.propertyName ?? declared.name).getText() === "rule";
+  const list = declared.parent.parent.initializer;
+  return Boolean(list) && takenOver(list);
+}
+
 /**
  * The places where a text gives a finding a rule of its own: each `rule` of an object, and each
- * value given to a `.rule`, that is not taken over from another finding (`<finding>.rule`).
+ * value given to a `.rule`, that is not taken over (see `takenOver`).
  */
 function ownRules(text) {
   const file = ts.createSourceFile("gate.mjs", text, ts.ScriptTarget.Latest, true);
   const found = [];
-  const takenOver = (node) => ts.isPropertyAccessExpression(node) && node.name.text === "rule";
   const visit = (node) => {
-    if (ts.isShorthandPropertyAssignment(node) && node.name.text === "rule") found.push(node.getText());
+    if (ts.isShorthandPropertyAssignment(node) && node.name.text === "rule" && !takenOver(node.name)) found.push(node.getText());
     if (ts.isPropertyAssignment(node) && /^["']?rule["']?$/.test(node.name.getText()) && !takenOver(node.initializer)) found.push(node.getText());
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && takenOver(node.left) && !takenOver(node.right)) found.push(node.getText());
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left) && node.left.name.text === "rule" && !takenOver(node.right)) found.push(node.getText());
     ts.forEachChild(node, visit);
   };
   visit(file);
@@ -46,7 +73,17 @@ function ownRules(text) {
 // red-first-pin: a rule of its own is found: findings.push({ rule: PLUM_RULES.a, file });
 // red-first-pin: a rule of its own is found: const rule = "plum.a"; findings.push({ rule, file });
 // red-first-pin: a rule of its own is found: const finding = {}; finding.rule = "plum.a";
+// red-first-pin: a rule of its own is found: const { a: rule } = PLUM_RULES; findings.push({ rule, file });
+// red-first-pin: a rule of its own is found: const add = (f) => { const rule = f.rule; return { rule, file }; }; const rule = "plum.a"; findings.push({ rule, file });
 // red-first-pin: a finding that is handed on is none
+// red-first-pin: a rule taken over is none of its own: findings.push({ rule: getRule(f), file });
+// red-first-pin: a rule taken over is none of its own: findings.push({ rule: names.getRule(f), file });
+// red-first-pin: a rule taken over is none of its own: finding.rule = getRule(f);
+// red-first-pin: a rule taken over is none of its own: const rule = getRule(f); findings.push({ rule, file });
+// red-first-pin: a rule taken over is none of its own: const { rule, file } = f; findings.push({ rule, file });
+// red-first-pin: a rule taken over is none of its own: const [rule] = key.split("::"); findings.push({ rule, file });
+// red-first-pin: a rule taken over is none of its own: for (const { rule } of known) { findings.push({ rule, file }); }
+// red-first-pin: a rule taken over is none of its own: const rule = "plum.a"; const add = (f) => { const rule = f.rule; findings.push({ rule, file }); };
 // red-first-pin: the suite gate reads the names of the moved rules in the checkout
 describe("the gate", () => {
   it.each(SHARED_RULE_FILES)("writes no rule of its own into a finding: %s", (rel) => {
@@ -62,12 +99,27 @@ describe("the gate", () => {
     'findings.push({ rule: PLUM_RULES.a, file });',
     'const rule = "plum.a"; findings.push({ rule, file });',
     'const finding = {}; finding.rule = "plum.a";',
+    "const { a: rule } = PLUM_RULES; findings.push({ rule, file });",
+    'const add = (f) => { const rule = f.rule; return { rule, file }; }; const rule = "plum.a"; findings.push({ rule, file });',
   ])("a rule of its own is found: %s", (text) => {
     expect(ownRules(text)).toHaveLength(1);
   });
 
   it("a finding that is handed on is none", () => {
     expect(ownRules('known.push({ rule: f.rule, file: f.file }); const [rule] = key.split("::"); if (f.rule === rule) g.rule = f.rule;')).toEqual([]);
+  });
+
+  it.each([
+    "findings.push({ rule: getRule(f), file });",
+    "findings.push({ rule: names.getRule(f), file });",
+    "finding.rule = getRule(f);",
+    "const rule = getRule(f); findings.push({ rule, file });",
+    "const { rule, file } = f; findings.push({ rule, file });",
+    'const [rule] = key.split("::"); findings.push({ rule, file });',
+    "for (const { rule } of known) { findings.push({ rule, file }); }",
+    'const rule = "plum.a"; const add = (f) => { const rule = f.rule; findings.push({ rule, file }); };',
+  ])("a rule taken over is none of its own: %s", (text) => {
+    expect(ownRules(text)).toEqual([]);
   });
 
   it("the suite gate reads the names of the moved rules in the checkout", () => {
