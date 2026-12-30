@@ -6,10 +6,16 @@ const world = vi.hoisted(() => ({
   revisions: {} as Record<string, string[]>,
   cached: {} as Record<string, string>,
   uploads: [] as string[],
+  /** The step that fails, with an error that names what is inside the server. */
+  broken: "",
 }));
+const breakAt = vi.hoisted(() => (step: string) => {
+  if (world.broken === step) throw new Error(`INSIDE select "role" from "member" /srv/data/orgs/org-1`);
+});
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/llm", () => ({
   uploadFile: async (input: { filename: string }) => {
+    breakAt("the provider");
     world.uploads.push(input.filename);
     return { id: `new-${input.filename}` };
   },
@@ -22,21 +28,29 @@ vi.mock("@/lib/artifacts/provider-file-cache", () => ({
   putCachedProviderFile: () => {},
 }));
 vi.mock("@/lib/artifacts/artifact-read", () => ({
-  readArtifactRowForActor: (input: { artifactId: string; orgId: string; actor?: { principalId: string } }) =>
-    input.orgId === "org-1" && (!input.actor || world.readers[input.artifactId]?.includes(input.actor.principalId))
+  readArtifactRowForActor: (input: { artifactId: string; orgId: string; actor?: { principalId: string } }) => {
+    breakAt("the decision on the file");
+    return input.orgId === "org-1" && (!input.actor || world.readers[input.artifactId]?.includes(input.actor.principalId))
       ? { id: input.artifactId }
-      : null,
-  resolveArtifactVersionForServe: (input: { orgId: string; artifactId: string; representationRevisionId: string; liveOnly?: boolean }) =>
-    input.orgId === "org-1" && input.liveOnly && world.revisions[input.artifactId]?.includes(input.representationRevisionId)
+      : null;
+  },
+  resolveArtifactVersionForServe: (input: { orgId: string; artifactId: string; representationRevisionId: string; liveOnly?: boolean }) => {
+    breakAt("the revision");
+    return input.orgId === "org-1" && input.liveOnly && world.revisions[input.artifactId]?.includes(input.representationRevisionId)
       ? { storageKey: "orgs/org-1/x.bin", mime: "application/pdf", sizeBytes: 3, originKind: "upload" }
-      : null,
+      : null;
+  },
 }));
 vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
   createLocalDiskBlobStore: () => ({
-    openByStorageKey: async () => ({ stream: (async function* () { yield new Uint8Array(3); })() }),
+    openByStorageKey: async () => {
+      breakAt("the store");
+      return { stream: (async function* () { breakAt("the reading of the bytes"); yield new Uint8Array(3); })() };
+    },
   }),
 }));
 
+import { manifestToModelText, resolveAttachments } from "@cinatra-ai/llm/attachment-capability";
 import { buildAttachmentResolverPorts, type AttachmentReader } from "../attachment-resolver-ports";
 
 const fileOf = (artifactId: string, revision = `${artifactId}-r1`) => ({
@@ -73,6 +87,7 @@ beforeEach(() => {
   world.revisions = { plan: ["plan-r1"], note: ["note-r1"] };
   world.cached = {};
   world.uploads = [];
+  world.broken = "";
 });
 
 describe("a file is opened for the person of the turn", () => {
@@ -131,5 +146,52 @@ describe("a file is opened for the person of the turn", () => {
   it("works without a person only with a reason", async () => {
     expect(await open({ withoutPerson: "the matcher" }, fileOf("plan"))).toBe("new-plan.pdf");
     expect(await open({ withoutPerson: " " }, fileOf("plan"))).toBe(NOT_THERE);
+  });
+});
+
+describe("what the model is told of a file that did not open", () => {
+  const TAKES_PDF = {
+    rules: [{ modelPrefixes: ["test-model"], mimeTypes: ["application/pdf", "text/markdown"], nativeKind: "file", maxBytes: 100, cacheTtlMs: 60_000 }],
+  };
+  /** The text of the model for one file, through the product's own walk. */
+  async function told(ref: ReturnType<typeof fileOf>, maxBytes = 100) {
+    const { readable, manifest } = await resolveAttachments({
+      attachments: [ref],
+      provider: "openai",
+      model: "test-model",
+      declaredAttachmentInput: { rules: [{ ...TAKES_PDF.rules[0]!, maxBytes }] },
+      ports: buildAttachmentResolverPorts({
+        orgId: "org-1",
+        reader: { currentActor: async () => { breakAt("the reading of the person"); return { principalId: "ada" } as never; } },
+      }),
+    });
+    expect(readable).toEqual([]);
+    return manifestToModelText(manifest!).split("\n").find((line) => line.startsWith("- "));
+  }
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  beforeEach(() => void log.mockClear());
+
+  it.each(["the reading of the person", "the decision on the file", "the revision", "the store", "the reading of the bytes", "the provider"])(
+    "is one fixed sentence when %s fails, and the server's log has the failure",
+    async (step) => {
+      world.broken = step;
+      expect(await told(fileOf("plan"))).toBe(
+        "- plan.pdf (application/pdf): NOT readable — provider upload failed: the file could not be opened",
+      );
+      expect(log.mock.calls).toEqual([["[attachments] opening plan/plan-r1 failed", expect.objectContaining({ message: expect.stringContaining("INSIDE") })]]);
+    },
+  );
+
+  // red-first-pin: is the refusal itself when the file is not there
+  it("is the refusal itself when the file is not there", async () => {
+    expect(await told(fileOf("nowhere"))).toContain("artifact version not resolvable for upload");
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: is the refusal itself when the file is too large or of a different type
+  it("is the refusal itself when the file is too large or of a different type", async () => {
+    expect(await told(fileOf("plan"), 2)).toContain("exceeds the 2-byte limit");
+    expect(await told({ ...fileOf("plan"), mime: "text/markdown" })).toContain("artifact mime mismatch");
+    expect(log).not.toHaveBeenCalled();
   });
 });

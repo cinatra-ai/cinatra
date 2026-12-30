@@ -19,7 +19,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { AttachmentResolverPorts, LlmAttachmentRef } from "@cinatra-ai/llm";
-import { resolveAttachments } from "@cinatra-ai/llm/attachment-capability";
+import { resolveStreamMessageAttachments } from "../../../../packages/llm/src/attachments/entry-resolve";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { WidgetPrincipal } from "../widget-principal";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -270,6 +270,9 @@ const websitePrincipal = (userId: string): WidgetPrincipal => ({
   platformRole: "member",
 });
 
+/** The system text of the model at the end of the last turn. It names each file that did not open. */
+let told = "";
+
 /** What the provider takes: every text, whatever the model. */
 const TAKES_TEXT = {
   rules: [{ modelPrefixes: ["test-model"], mimeTypes: ["text/markdown"], nativeKind: "file", maxBytes: 1_000_000, cacheTtlMs: 60_000 }],
@@ -277,9 +280,11 @@ const TAKES_TEXT = {
 
 /** Send one message with its files, and say of each what became of it: `new` (sent to the provider now), `stored`
  *  (the provider has it already), or why the product refused it. Anything else that happens is an error of the test.
- *  `meanwhile` happens while the turn goes on, after its first file. */
+ *  The product walks over the whole list; the test only sees each step go by. `meanwhile` happens at the moment the
+ *  first file is done, so a turn that asks for the rights of all its files at the start opens the later ones too. */
 async function send(actor: ActorContext, refs: LlmAttachmentRef | LlmAttachmentRef[], meanwhile?: () => Promise<unknown>) {
   sent.length = 0;
+  told = "";
   way.refusals.length = 0;
   tokens.chat.mockClear();
   tokens.website.mockClear();
@@ -289,36 +294,63 @@ async function send(actor: ActorContext, refs: LlmAttachmentRef | LlmAttachmentR
   const events: string[] = [];
   streamBehaviour = async (input) => {
     const ports = input.attachmentResolverPorts as AttachmentResolverPorts;
-    const [message] = input.messages as { attachments: LlmAttachmentRef[] }[];
-    for (const named of message!.attachments) {
-      if (became.length === 1) await meanwhile?.();
+    let cacheFailed: unknown;
+    const reasons: string[] = [];
+    const ids: string[] = [];
+    const done = async (what: string) => {
+      became.push(what);
       way.refusals.length = 0;
-      let cacheFailed: unknown;
-      const before = sent.length;
-      const { readable, manifest } = await resolveAttachments({
-        attachments: [named],
-        provider: "openai",
-        model: "test-model",
-        declaredAttachmentInput: TAKES_TEXT,
-        // The walk goes on after a cache that failed; the test does not.
-        ports: { ...ports, cacheGet: async (...asked) => {
-          try { return await ports.cacheGet(...asked); } catch (error) { cacheFailed = error; throw error; }
-        } },
-      });
-      if (cacheFailed) throw cacheFailed;
-      if (readable.length === 1) {
-        became.push(sent.length > before ? "new" : "stored");
-        continue;
-      }
-      // Refused: once before the cache and once before the upload, both times by the same decision.
-      const reason = manifest?.attachedButNotReadable[0]?.reason;
-      const refusal = `artifact version not resolvable for upload: ${named.artifactId}/${named.representationRevisionId} (orgId scope)`;
-      if (reason !== `provider upload failed: ${refusal}`) throw new Error(`this is no refusal: ${reason}`);
-      expect(way.refusals).toHaveLength(2);
-      expect(way.refusals[1]).toBe(way.refusals[0]);
-      expect(sent).toHaveLength(before);
-      became.push(way.refusals[0]!);
-    }
+      if (became.length === 1) await meanwhile?.();
+    };
+    const { messages, system } = await resolveStreamMessageAttachments({
+      messages: input.messages as Parameters<typeof resolveStreamMessageAttachments>[0]["messages"],
+      provider: "openai",
+      model: "test-model",
+      system: "",
+      declaredAttachmentInput: TAKES_TEXT,
+      ports: {
+        cacheGet: async (...asked) => {
+          let hit;
+          // The walk goes on after a cache that failed; the test does not.
+          try { hit = await ports.cacheGet(...asked); } catch (error) { cacheFailed = error; throw error; }
+          if (hit) {
+            ids.push(hit.providerFileId);
+            await done("stored");
+          }
+          return hit;
+        },
+        providerUpload: async (ref, ...asked) => {
+          const before = sent.length;
+          try { return await ports.providerUpload(ref, ...asked); } catch (error) {
+            const reason = (error as Error).message;
+            reasons.push(reason);
+            if (reason !== `artifact version not resolvable for upload: ${ref.artifactId}/${ref.representationRevisionId} (orgId scope)`) {
+              await done(`no refusal: ${reason}`);
+              throw error;
+            }
+            // Refused: once before the cache and once before the upload, both times by the same decision.
+            expect(way.refusals).toHaveLength(2);
+            expect(way.refusals[1]).toBe(way.refusals[0]);
+            expect(sent).toHaveLength(before);
+            await done(way.refusals[0]!);
+            throw error;
+          }
+        },
+        // The last step of a file that is new to the provider.
+        cachePut: async (ref, provider, value) => {
+          await ports.cachePut(ref, provider, value);
+          ids.push(value.providerFileId);
+          await done("new");
+        },
+      },
+    });
+    told = system;
+    if (cacheFailed) throw cacheFailed;
+    const broken = became.find((what) => what.startsWith("no refusal: "));
+    if (broken) throw new Error(broken);
+    // What the model gets is what the steps gave: each opened file, and a reason for each other one.
+    expect(messages.flatMap((message) => message.resolvedAttachments ?? []).map((part) => part.providerFileId)).toEqual(ids);
+    expect(system.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.replace(/^.* — provider upload failed: /, ""))).toEqual(reasons);
   };
   const [{ runAssistantTurn }, { buildCinatraAssistantRuntimeConfig }] = await Promise.all([
     import("../runtime"),
@@ -494,16 +526,23 @@ describeDb("the files of a message, opened with the rights of the person of the 
   );
 
   it.each([
-    ["decision", COLLEAGUE, NOT_READABLE],
-    ["cache", PERSON, "stored"], // The product goes on with an upload, so the provider has the file.
-    ["upload", PERSON, "new"],
-  ])("does not take a broken %s for a refusal", async (what, who, afterwards) => {
+    ["decision", COLLEAGUE, NOT_READABLE, "the decision is broken"],
+    ["cache", PERSON, "stored", "the cache is broken"], // The product goes on with an upload, so the provider has the file.
+    ["upload", PERSON, "new", "no refusal: the file could not be opened"],
+  ])("does not take a broken %s for a refusal, and tells the model nothing of the failure", async (what, who, afterwards, seen) => {
     const own = await file(`own, with a broken ${what}`);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     way.broken = what;
     try {
-      await expect(send(inTheChat(who), own)).rejects.toThrow(`the ${what} is broken`);
+      await expect(send(inTheChat(who), own)).rejects.toThrow(seen);
+      expect(told).not.toContain("broken");
+      if (what !== "cache") {
+        expect(told).toContain("provider upload failed: the file could not be opened");
+        expect(log.mock.calls).toContainEqual([expect.stringContaining(own.artifactId), expect.objectContaining({ message: `the ${what} is broken` })]);
+      }
     } finally {
       way.broken = "";
+      log.mockRestore();
     }
     expect((await send(inTheChat(who), own)).files).toEqual([afterwards]);
   });
