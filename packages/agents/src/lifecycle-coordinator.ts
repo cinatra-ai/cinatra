@@ -55,6 +55,7 @@ import {
   createAgentRun,
   createAgentRunPendingInput,
   readAgentRunById,
+  readAgentRunLaunchScopeAnchor,
   recordRunLifecycleMoment,
   transitionRunStatus,
   RunTransitionError,
@@ -650,8 +651,7 @@ async function startPlaceOf(input: LaunchInput): Promise<unknown> {
   const startingRunId =
     create.kind === "full" ? (create.input.startedByRunId ?? create.input.parentRunId ?? null) : null;
   if (startingRunId === null) return input.launchScopeAnchor ?? null;
-  const startingRun = await readAgentRunById(startingRunId);
-  return startingRun?.orgId === create.input.orgId ? (startingRun.launchScopeAnchor ?? null) : null;
+  return readAgentRunLaunchScopeAnchor(startingRunId, create.input.orgId);
 }
 
 /**

@@ -103,6 +103,7 @@ const storeMock = vi.hoisted(() => ({
     type: "leaf",
   })),
   readAgentRunById: vi.fn(),
+  readAgentRunLaunchScopeAnchor: vi.fn(async () => null),
   readAgentRuns: vi.fn(),
   readAgentRunsByTemplate: vi.fn(),
   readAgentRunMessages: vi.fn(),
@@ -497,7 +498,9 @@ describe("agent_run records its verified starter independently of an orchestrato
       expect(result).toMatchObject({ status: "queued" });
     }
     expect(storeMock.createAgentRun).toHaveBeenCalledTimes(3);
+    expect(storeMock.readAgentRunLaunchScopeAnchor).toHaveBeenCalledWith("curator-3749", "org-1");
     for (const [input] of storeMock.createAgentRun.mock.calls) {
+      expect(input).toHaveProperty("launchScopeAnchor", null);
       expect(input).toMatchObject({ startedByRunId: "curator-3749" });
       expect(input).not.toHaveProperty("parentRunId");
     }

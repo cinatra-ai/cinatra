@@ -135,6 +135,7 @@ describe("run-creation call sites — every entry states its dispositions", () =
 });
 
 describe("run-creation call sites — the producers behind them", () => {
+  // red-first-pin: accounts for the start place of every producer
   it("accounts for the start place of every producer", () => {
     const inheritanceTest = "start-place-of-a-started-run-7660.integration.test.ts";
     type Coverage =
