@@ -1596,7 +1596,7 @@ function OrderedPartsSection({
               key={`text-${idx}`}
               data-embed-content
               data-transcript-slot={idx}
-              className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
+              className="max-w-none break-words text-message leading-relaxed text-foreground [&_table]:my-0"
               dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
             />
           );
@@ -2568,7 +2568,7 @@ function FlatAssistantContent({
   return (
     <div
       data-embed-content
-      className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
+      className="max-w-none break-words text-message leading-relaxed text-foreground [&_table]:my-0"
       dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
       /* renderMarkdown strips mermaid blocks; they are rendered separately below */
       onClick={onMarkdownClick}
