@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1466,
+    "/chat": 1472,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,10 +27,10 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1463,
-      "to": 1466,
-      "reason": "Issue 6304 (a member proposes an artifact type or a skill package, with every file of the package, from the chat). The agents tool server, which this route reaches, registers the eight proposal tools: their handler module (packages/agents/src/mcp/extension-creation-request-handlers.ts), and the proposal store (src/lib/extension-creation-request-store.ts) and the propose-time file check (src/lib/extension-creation-request-files.ts) that the handlers load on call. The bootstrap DDL of the new table adds no module: it sits in src/lib/extension-update-read-model-schema.ts, which the route reached before. The install gate modules the file check runs were on the route before. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 8ccedf6ef6: 1466 against 1463 on main alone (+3), these three modules.",
-      "pr": 6528
+      "from": 1466,
+      "to": 1472,
+      "reason": "One raise for five changes that each bring modules to this route, so that they do not change this line one after the other. This change (issue 6437) brings 1: packages/agents/src/membership-role-sql.ts, imported by packages/agents/src/run-co-owners-store.ts. The four that follow: pull request 8467 brings 1, src/lib/authz/project-read-gate.ts; pull request 8366 brings 2, src/lib/artifacts/artifact-item-rows.ts and src/lib/lifecycle/review-reader-mark.ts; pull request 8590 brings 1, packages/agents/src/verdaccio/template-license.ts; the change for issue 6469 that replaces pull request 8817 brings 1, packages/agents/src/run-held-calls.ts. No module leaves the route. The route walk follows dynamic imports, so a lazy import does not keep a module off. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on main at 37b7e6586: 1466; with this change 1467, with 8467 too 1468, with 8366 too 1470, with 8590 too 1471, with the module of 8817 too 1472.",
+      "pr": 8733
     },
     "/sign-in": {
       "from": 165,
