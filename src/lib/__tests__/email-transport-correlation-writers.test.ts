@@ -57,15 +57,27 @@ vi.mock("@cinatra-ai/objects", () => ({
 // registers the sent-mail type.
 let packsRead: Promise<void> = Promise.resolve();
 let typeRegistered = true;
+// The type is there only after the packs are asked anew.
+let registeredAnew = false;
+let identityField = "idempotencyKey";
 const registryAsks: string[] = [];
+const asksAnew: unknown[] = [];
 vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
-  ensureArtifactTypesRegisteredWithStore: () => packsRead,
+  ensureArtifactTypesRegisteredWithStore: async (options?: { anew?: boolean }) => {
+    if (options?.anew) {
+      asksAnew.push(options);
+      if (registeredAnew) typeRegistered = true;
+    }
+    await packsRead;
+  },
 }));
 vi.mock("@cinatra-ai/objects/registry", () => ({
   objectTypeRegistry: {
     resolve: (type: string) => {
       registryAsks.push(type);
-      return typeRegistered ? { type } : null;
+      return typeRegistered
+        ? { type, identityKey: (data: Record<string, unknown>) => data[identityField] }
+        : null;
     },
   },
 }));
@@ -113,6 +125,12 @@ const MATCH = {
 };
 
 beforeEach(() => {
+  packsRead = Promise.resolve();
+  typeRegistered = true;
+  registeredAnew = false;
+  identityField = "idempotencyKey";
+  registryAsks.length = 0;
+  asksAnew.length = 0;
   saveCalls.length = 0;
   sessionActors.length = 0;
   saveImpl = async (inp) => {
@@ -292,6 +310,7 @@ describe("saveSentEmailObject — correlation population", () => {
       // The save is the one road to the model that sorts unknown objects.
       expect(saveCalls).toHaveLength(before);
       expect(registryAsks).toContain("@cinatra-ai/email:sent-email");
+      expect(asksAnew).toHaveLength(1);
       expect(warn).toHaveBeenCalledTimes(1);
       const line = warn.mock.calls[0]!.join(" ");
       expect(line).not.toContain(MSG.to[0]);
@@ -299,6 +318,54 @@ describe("saveSentEmailObject — correlation population", () => {
     } finally {
       warn.mockRestore();
       typeRegistered = true;
+    }
+  });
+
+  it("saves the record when asking the packs anew finds the type", async () => {
+    typeRegistered = false;
+    registeredAnew = true;
+    const before = saveCalls.length;
+    await routing().saveSentEmailObject!({
+      msg: MSG,
+      receipt: RECEIPT,
+      routing: { connectorId: "gmailish", orgId: ORG, userId: OWNER },
+    });
+    expect(asksAnew).toHaveLength(1);
+    expect(saveCalls).toHaveLength(before + 1);
+  });
+
+  it("does not ask anew where the type is there", async () => {
+    await routing().saveSentEmailObject!({
+      msg: MSG,
+      receipt: RECEIPT,
+      routing: { connectorId: "gmailish", orgId: ORG, userId: OWNER },
+    });
+    expect(asksAnew).toHaveLength(0);
+  });
+
+  it("asks the save for the registered type only", async () => {
+    await routing().saveSentEmailObject!({
+      msg: MSG,
+      receipt: RECEIPT,
+      routing: { connectorId: "gmailish", orgId: ORG, userId: OWNER },
+    });
+    expect((saveCalls.at(-1) as { registeredTypeOnly?: boolean }).registeredTypeOnly).toBe(true);
+  });
+
+  it("saves nothing under a type that identifies a record by another field, and says why", async () => {
+    identityField = "connectorId";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const before = saveCalls.length;
+    try {
+    await routing().saveSentEmailObject!({
+      msg: MSG,
+      receipt: RECEIPT,
+      routing: { connectorId: "gmailish", orgId: ORG, userId: OWNER },
+    });
+      expect(saveCalls).toHaveLength(before);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("does not identify a record by the send"));
+    } finally {
+      warn.mockRestore();
     }
   });
 

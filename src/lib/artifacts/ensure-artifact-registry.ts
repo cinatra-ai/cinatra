@@ -68,9 +68,13 @@ let _storeInFlight: Promise<void> | null = null;
  * Best-effort: a rescan failure degrades to the bundled/authoring types (the
  * boot rescan stays the durable path) and never turns a read into an error.
  */
-export async function ensureArtifactTypesRegisteredWithStore(): Promise<void> {
+export async function ensureArtifactTypesRegisteredWithStore(
+  options: { anew?: boolean } = {},
+): Promise<void> {
   ensureArtifactTypesRegistered();
-  if (_storeReady) return;
+  // `anew`: a caller that misses a type asks the store again. A discovery that
+  // failed returns like one that found nothing, so the mark alone cannot tell.
+  if (_storeReady && !options.anew) return;
   if (!_storeInFlight) {
     _storeInFlight = (async () => {
       const { rescanArtifactBridgeFromStore } = await import(

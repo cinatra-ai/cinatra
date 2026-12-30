@@ -2421,7 +2421,13 @@ export function createObjectsPrimitiveHandlers() {
       // unclassifiable save is rejected, never persisted under a catch-all.
       let classification: ClassifierOutput | null = null;
       try {
-        classification = await classifyObject(rawData, input.typeHint);
+        // With `registeredTypeOnly`, a type that is not registered now is not
+        // classified: it is refused below. No await stands between this read
+        // and the classifier's own read of the same registry.
+        classification =
+          input.registeredTypeOnly && !objectTypeRegistry.resolve(input.typeHint ?? "")
+            ? null
+            : await classifyObject(rawData, input.typeHint);
       } catch (err) {
         // Memory-concept saves MUST fail closed with their own envelope error
         // (cinatra#1376). A memory-declared save never actually reaches here —

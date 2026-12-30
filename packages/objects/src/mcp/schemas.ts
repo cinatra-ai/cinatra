@@ -54,6 +54,9 @@ export const objectsSaveSchema = z.object({
   // (of typeHint) are removed. Use `rawData` + `typeHint` only; no
   // compatibility wrapper is provided.
   typeHint: z.string().optional().describe("Namespaced type identifier of the form '@<scope>/<package>:<type>'. Must be a type ID, not a description of the data."),
+  // For a writer that knows its type: save under `typeHint` as a registered
+  // type, or refuse. The classifier is not asked.
+  registeredTypeOnly: z.boolean().optional().describe("Save only under `typeHint`, and only when that type is registered. Never classify."),
   parentId: z.string().optional(),
   // Optional explicit ownership inputs. The server re-derives defaults
   // from actor and rejects any client-supplied values that the actor cannot

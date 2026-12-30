@@ -454,52 +454,62 @@ async function saveSentEmailObject(input: {
     // id. Omitted when the provider surfaced no thread id. Uses the SHARED
     // derivation (email-thread-key.ts) so writer + query seam never drift.
     const sentThreadId = deriveThreadId(input.routing.connectorId, receipt.providerThreadId);
+    const record = {
+      auditId: idempotencyKey, // synthetic — standalone email_send path has no real audit row
+      idempotencyKey,
+      connectorId: input.routing.connectorId,
+      // The package of the provider that sent (cinatra#5121), kept and
+      // never interpreted: a reply lookup hands it back to the email
+      // facade to reach the same provider. Absent when the send named none.
+      ...nonEmptyStringFields(input.routing, ["providerPackageName"]),
+      fromEmail: msg.fromEmail,
+      toEmail: msg.to[0] ?? "",
+      subject: msg.subject,
+      providerMessageId: receipt.providerMessageId,
+      providerThreadId: receipt.providerThreadId,
+      internetMessageId: receipt.internetMessageId,
+      sentAt: receipt.sentAt,
+      ...(sentThreadId ? { threadId: sentThreadId } : {}),
+      // Soft-provenance correlation (cinatra#1456). Spread AFTER the transport
+      // fields; each key is present only when a non-empty id was carried.
+      ...nonEmptyStringFields(input.correlation, [
+        "campaignId",
+        "contactId",
+        "runId",
+        // #1625 — the run-scoped test-delivery send correlation. Both
+        // persisted onto the sent-email record so the send primitive's
+        // crash-reconciliation can query by submissionId and confirm per-draft
+        // coverage. Soft provenance; omitted on ordinary sends.
+        "submissionId",
+        "draftId",
+      ]),
+    };
     // The type of this record comes from the artifact pack that brings it, so a
-    // process that has not read the packs yet reads them before the save.
+    // process that has not read the packs yet reads them before the save, and
+    // asks once more where the type is missing.
     const { ensureArtifactTypesRegisteredWithStore } = await import(
       "@/lib/artifacts/ensure-artifact-registry"
     );
-    await ensureArtifactTypesRegisteredWithStore();
-    // Without the pack nobody has registered the type. A save would then hand
-    // the address and the subject to the model that sorts unknown objects, so
-    // nothing is saved.
     const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
-    if (!objectTypeRegistry.resolve("@cinatra-ai/email:sent-email")) {
-      console.warn("[email-routing] no sent-email record kept: no installed artifact pack registers the type");
+    const registered = () => objectTypeRegistry.resolve("@cinatra-ai/email:sent-email");
+    await ensureArtifactTypesRegisteredWithStore();
+    if (!registered()) await ensureArtifactTypesRegisteredWithStore({ anew: true });
+    const definition = registered();
+    // Kept only under a type that tells records apart by the mail's own id:
+    // under another identity, one send would overwrite another.
+    if (definition?.identityKey?.(record as never) !== idempotencyKey) {
+      console.warn(
+        "[email-routing] no sent-email record kept: " +
+          (definition
+            ? "the registered type does not identify a record by the send"
+            : "no installed artifact pack registers the type"),
+      );
       return;
     }
     await client.save({
       typeHint: "@cinatra-ai/email:sent-email",
-      rawData: {
-        auditId: idempotencyKey, // synthetic — standalone email_send path has no real audit row
-        idempotencyKey,
-        connectorId: input.routing.connectorId,
-        // The package of the provider that sent (cinatra#5121), kept and
-        // never interpreted: a reply lookup hands it back to the email
-        // facade to reach the same provider. Absent when the send named none.
-        ...nonEmptyStringFields(input.routing, ["providerPackageName"]),
-        fromEmail: msg.fromEmail,
-        toEmail: msg.to[0] ?? "",
-        subject: msg.subject,
-        providerMessageId: receipt.providerMessageId,
-        providerThreadId: receipt.providerThreadId,
-        internetMessageId: receipt.internetMessageId,
-        sentAt: receipt.sentAt,
-        ...(sentThreadId ? { threadId: sentThreadId } : {}),
-        // Soft-provenance correlation (cinatra#1456). Spread AFTER the transport
-        // fields; each key is present only when a non-empty id was carried.
-        ...nonEmptyStringFields(input.correlation, [
-          "campaignId",
-          "contactId",
-          "runId",
-          // #1625 — the run-scoped test-delivery send correlation. Both
-          // persisted onto the sent-email record so the send primitive's
-          // crash-reconciliation can query by submissionId and confirm per-draft
-          // coverage. Soft provenance; omitted on ordinary sends.
-          "submissionId",
-          "draftId",
-        ]),
-      },
+      registeredTypeOnly: true,
+      rawData: record,
     });
   } catch (err) {
     // cinatra#1983 AC4: strictly best-effort — a GENUINE objects-layer failure is

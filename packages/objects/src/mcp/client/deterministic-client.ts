@@ -31,6 +31,7 @@ export function createDeterministicObjectsClient(input: {
     save: (inp: {
       rawData: Record<string, unknown>;
       typeHint?: string;
+      registeredTypeOnly?: boolean;
       parentId?: string;
       // Ownership + project fields, at PARITY with `objectsSaveSchema`
       // (cinatra#1377). None of them is a grant: the handler re-derives the

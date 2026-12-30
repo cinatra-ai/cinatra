@@ -345,3 +345,33 @@ describe("a typeHint in the reserved dynamic-type namespace refuses with its nam
     expect(mockUpsert.mock.calls[0][0].upsertInput.type).toBe(INSTALLED_TYPE);
   });
 });
+
+describe("a save that asks for its registered type only", () => {
+  const UNREGISTERED = "@example/field-note-artifact:post";
+
+  it("is refused without the classifier when the type is not registered, and nothing is persisted", async () => {
+    mockClassify.mockResolvedValue(matched());
+    const err = await saveExpectingRefusal({
+      typeHint: UNREGISTERED,
+      registeredTypeOnly: true,
+      rawData: { name: "Test" },
+    });
+    expect(err.code).toBe("OBJECTS_TYPE_NOT_REGISTERED");
+    expect(mockClassify).not.toHaveBeenCalled();
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+
+  it("persists under a registered type as any save does", async () => {
+    mockClassify.mockResolvedValue(matched());
+    const res = await save({ typeHint: INSTALLED_TYPE, registeredTypeOnly: true, rawData: { name: "Test" } });
+    expect(res.type).toBe(INSTALLED_TYPE);
+    expect(mockUpsert).toHaveBeenCalledOnce();
+  });
+
+  it("is refused when it names no type at all", async () => {
+    mockClassify.mockResolvedValue(matched());
+    await saveExpectingRefusal({ registeredTypeOnly: true, rawData: { name: "Test" } });
+    expect(mockClassify).not.toHaveBeenCalled();
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+});
