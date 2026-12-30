@@ -241,7 +241,9 @@ export type McpRequestContext = {
   userIsCaller?: boolean;
   /**
    * The person who makes this call, in their own session or with their own verified
-   * token. Absent or null for every other caller. Only the transport writes it.
+   * token. Absent or null for every other caller. Only the transport writes it, for the
+   * tool that the request calls. A call that this tool makes by name inside the host
+   * (`callHostPrimitive`) and a run that starts in the request do not get it.
    */
   personOfCall?: PersonOfCall | null;
   /**

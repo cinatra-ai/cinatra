@@ -44,28 +44,48 @@ vi.mock("../../../../../packages/mcp-server/src/delegated-chat-admission", async
   evaluateDelegatedChatAdmission: () => ({ allowed: true, admittedClass: "read" }),
 }));
 vi.mock("@/lib/extension-host-context", () => ({ prepareDeclaredRunToolArguments: async (_name: string, args: unknown) => args }));
+// What the host has registered: the tool that a nested call reaches.
+const host = vi.hoisted(() => ({ tools: new Map<string, unknown>() }));
+vi.mock("@/lib/mcp-server", () => ({ buildHostSelfPrimitiveHandlers: async () => host.tools }));
 vi.mock("@/lib/mcp-logging", () => ({ writeMcpServerLogFile: async () => undefined }));
 
 import { createMcpServerMount } from "../../../../../packages/mcp-server/src/index";
 import { mcpRequestContextStorage, type DelegatedMcpActor } from "../../../../../packages/mcp-server/src/request-context";
+import { personWhoCalls } from "../../../../../packages/agents/src/frame-role-hints";
+import { buildReplayedExtensionToolConfig, createSelfPrimitiveRecordingServer } from "@/lib/extension-mcp-registry";
+import { __resetHostSelfPrimitiveHandlers, callHostPrimitive } from "@/lib/extension-self-mcp";
 
 const token = (claims: object) => ["{}", JSON.stringify(claims), "s"].map((part) => Buffer.from(part).toString("base64url")).join(".");
 const PERSON_TOKEN = token({ sub: "person-1", azp: "client-1" });
 const MACHINE_TOKEN = token({ azp: "machine" });
 
-async function callTool(input: { bearer?: string; session?: object | null; delegated?: Partial<DelegatedMcpActor> }) {
+/** A tool of the host that answers with the person its caller is, as `agent_compile` reads it. */
+const compile = (server: { registerTool: (...args: never[]) => unknown }, seen: unknown[]) =>
+  (server.registerTool as (...args: unknown[]) => unknown)("agent_compile", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
+    const store = mcpRequestContextStorage.getStore();
+    seen.push(personWhoCalls({ actorType: "model", userId: store?.userId }));
+    return { content: [{ type: "text", text: "ok" }] };
+  });
+
+async function callTool(input: Call) {
   const seen: unknown[] = [];
+  const { text } = await postTo("agent_compile", input, (srv) => {
+    srv.registerTool("agent_compile", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
+      const store = mcpRequestContextStorage.getStore();
+      seen.push({ personOfCall: store?.personOfCall, orgId: store?.orgId });
+      return { content: [{ type: "text", text: "ok" }] };
+    });
+  });
+  return { seen, text };
+}
+
+type Call = { bearer?: string; session?: object | null; delegated?: Partial<DelegatedMcpActor> };
+async function postTo(tool: string, input: Call, registerCapabilities: Parameters<typeof createMcpServerMount>[0]["registerCapabilities"]) {
   const mount = createMcpServerMount({
     auth: {} as never,
     getSession: async () => (input.session ?? null) as never,
     verifyDelegatedActorToken: async () => (input.delegated ?? null) as never,
-    registerCapabilities: (srv) => {
-      srv.registerTool("agent_compile", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
-        const store = mcpRequestContextStorage.getStore();
-        seen.push({ personOfCall: store?.personOfCall, orgId: store?.orgId });
-        return { content: [{ type: "text", text: "ok" }] };
-      });
-    },
+    registerCapabilities,
   });
   const response = await mount.TransportHandlers.POST(new Request("http://localhost/api/mcp", {
     method: "POST",
@@ -75,10 +95,10 @@ async function callTool(input: { bearer?: string; session?: object | null; deleg
       "mcp-protocol-version": "2025-11-25",
       ...(input.bearer ? { authorization: `Bearer ${input.bearer}` } : {}),
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "agent_compile", arguments: {} } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: {} } }),
   }));
   expect(response.status, await response.clone().text()).toBe(200);
-  return { seen, text: await response.text() };
+  return { text: await response.text() };
 }
 
 async function contextOfCall(input: Parameters<typeof callTool>[0]) {
@@ -151,4 +171,28 @@ describe("the person of a call", () => {
     // red-first-expect: to be null
     expect((await contextOfCall(call)).personOfCall).toBeNull();
   });
+
+  it.each([["host", false], ["extension", true]] as const)(
+    "is nobody for a call that a tool of the %s makes inside the request of a person", async (_owner, isOfExtension) => {
+      const nested: unknown[] = [];
+      const own: unknown[] = [];
+      host.tools = new Map();
+      __resetHostSelfPrimitiveHandlers();
+      compile(createSelfPrimitiveRecordingServer(host.tools as never), nested);
+      const config = { title: "Outer", description: "outer", inputSchema: z.object({}) };
+      const provenance = {
+        ownerPackage: "@acme/outer", resolvedVersion: "1.0.0",
+        dispatchTarget: { kind: "extension-default" as const, packageName: "@acme/outer", version: "1.0.0", name: "agent_list" },
+      };
+      const { text } = await postTo("agent_list", { bearer: PERSON_TOKEN, session: session("org-session") }, (srv) => {
+        srv.registerTool("agent_list", (isOfExtension ? buildReplayedExtensionToolConfig("agent_list", { delegatedChat: undefined } as never, provenance) : config) as typeof config, async () => {
+          own.push(mcpRequestContextStorage.getStore()?.personOfCall);
+          await callHostPrimitive("agent_compile", {});
+          return { content: [{ type: "text", text: "ok" }] };
+        });
+      });
+      expect(own, text).toEqual([{ userId: "person-2", organizationId: "org-session" }]);
+      // red-first-expect: to deeply equal
+      expect(nested, text).toEqual([null]);
+    });
 });
