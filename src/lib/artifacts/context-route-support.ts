@@ -89,7 +89,7 @@ export type ContextSlotMeta = {
   minItems: number;
   maxItems?: number;
   readableOnly: boolean;
-  acceptedArtifactExtensions: string[];
+  acceptedArtifactExtensions: AgentContextSlot["acceptedArtifactExtensions"];
 };
 
 export class ContextRouteError extends Error {

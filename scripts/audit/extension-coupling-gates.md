@@ -572,6 +572,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `manifest.agent-llm-requirements-differs`. `flow.model-step-data-as-text`, a
      warning as well, names each model step whose `data` is a text with `{{`, `{%`
      or `{#`, since a need stated there is not read.
+   - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
+     `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`
+     and `flow.publish-step-without-item`. They read every `cinatra/*.json` whose root is
+     a Flow, less what `scripts/audit/lifecycle-content-gate.recorded.json` records for
+     the package; where that file is missing, as in an extension's own repository today,
+     the findings are warnings. The product's import does not run them. What they read and
+     their limits: `scripts/audit/lifecycle-content-gate.md`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1377,16 +1384,19 @@ fail-closed reader; the build map, never a manifest's `ui` block, is the
 authority. Or by a content-type display (cinatra#3092): the extension's
 `cinatra.artifact.accepts` declares at least one form, names no key the SDK's
 contract does not name (`file`, `connectorRef`, `dashboard`), and every
-declared form is served — the form is in the application's preview-inline MIME
-allowlist (`src/lib/artifacts/artifact-read.ts`), in a transport class with a
-byte cap (`preview-transport-class-caps-mb.json` beside it) and not able to run script, and a build-map entry of
-`resolution: "required"` in the `detail` slot declares a representation that
-matches it exactly or by type wildcard, which is what the runtime binds as a
+declared form is served — a build-map entry of `resolution: "required"` in the
+`detail` slot declares a representation that matches it exactly or by type
+wildcard, and that entry's package may serve the form inline: the form is in the
+application's preview-inline MIME allowlist (`src/lib/artifacts/artifact-read.ts`)
+or the package's own `preview` display names it exactly, it is in a transport
+class with a byte cap (`preview-transport-class-caps-mb.json` beside the
+allowlist), and it is not able to run script. That is what the runtime binds as a
 system representation provider for every organization. The report prints each
 such extension on a `drawn by a content-type display` line with every form and
 the display that serves it. The gate reads the allowlist, the dashboard MIME
 and the build map through the floor gate's own readers, and names no
-extension and no type in code.
+extension and no type in code. Both audits read the allowlist where it is
+declared; a later `add`, `delete` or `clear` is not read.
 
 **Outside the gate by construction.** An artifact extension that declares no
 writable claim (no `objectTypes`, or only malformed claims or claims of
@@ -1728,6 +1738,22 @@ An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRang
 gets a warning that says what to write and refuses nothing
 (`manifest.sdk-abi-range-missing`, cinatra#7023).
 
+**What only the finished package shows** (cinatra#7704,
+`packages/extensions/check/src/finished-package.mjs`). These rules run when the caller says that
+the files are the finished package (`finished: true`), so at a submission. The check of a
+repository does not run them: it reads the sources, before the build.
+
+| Refused | Rule |
+|---|---|
+| a name in `dependencies` whose library is not in `node_modules` of the package | `manifest.library-not-in-package` |
+| a start file whose path, as it is written, does not end in `.mjs`, `.cjs` or `.js` | `manifest.start-file-not-built` |
+| a path that the header of a package file has no room for | `files.path-too-long` |
+
+Only `node_modules` at the root of the package counts for a library, as at an installation. With
+`cinatra.dependencyMode: "closure"` the declared libraries come from a signed plan that is made
+when the package is published. The files do not show it, so they are not judged. What a file of the
+package imports is not read.
+
 **What the manifest says alone** (cinatra#7704,
 `packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with
 functions of its own; the check says it before. The kind rules of the installation do not
@@ -1742,6 +1768,9 @@ refuses another one for a connector.
 | a `cinatra.agentDependencies` that is no map of names to ranges, names the package itself, or names a package that `cinatra.dependencies` does not have as needed | `manifest.agent-dependencies-invalid` |
 | a needed package in `cinatra.dependencies`, no peer, at a Git reference | `manifest.dependency-git-reference` |
 | in `cinatra/config.json` of a connector: an unknown key at the top, in `access` or in `access.scope`; an unknown scope; a `protected` that is not true or false | `manifest.connector-access-config-invalid` |
+| a connector whose scope the SDK fixes (`PROTECTED_CONNECTOR_SLUGS`), with another scope in `cinatra/config.json` or with that scope as a default | `manifest.connector-fixed-scope` |
+| a connector without `cinatra.serverEntry` that does not declare `cinatra.uiSurface: "bundled-react"` | `manifest.connector-start-file-missing` |
+| a connector with `cinatra.visibility`, whatever its value | `manifest.connector-visibility` |
 | the retired field `cinatra.migrations` | `manifest.migrations-retired` |
 | in a connector or a skill, a `cinatra.migrationsDir` that is no path below the package, that has a backslash, that names no folder with a shipped file, or whose folder holds a visible entry that is no migration of this package (`ext_<scope>_<name>__NNNN_<description>.mjs`, each number once) | `manifest.migrations-folder-invalid` |
 
@@ -1751,9 +1780,13 @@ installation and the runner use too: `migration-files.mjs`, once in `packages/mi
 and once in `packages/extensions/check/src/`, compared by a test. A link in the folder is not
 seen: the list of the shipped files holds none.
 
-Not read yet: a connector without a start
-file, a connector with `cinatra.visibility`, and that a connector with a fixed scope
-declares that one. The form of a version and of a range is not judged, and neither is the
+A connector without a start file runs only from the image of the application. An uploaded
+package and a repository are refused without one, also with `"bundled-react"`; the check
+lets that form pass, because it is right for such a connector.
+
+The check package names no connector whose scope is
+fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
+hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and neither is the
 form of the name of an agent or a skill.
 
 **Stated limits.**

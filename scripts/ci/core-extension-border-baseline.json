@@ -3012,11 +3012,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "packages/llm/src/batch-v2.ts::value of constant V1_CANONICAL_BATCH_PROVIDER carries openai",
-      "reason": "The one LLM provider the first batch contract is written for. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "packages/llm/src/errors.ts::constant ANTHROPIC_SKILL_DELIVERY_ERROR_CODES carries anthropic",
       "reason": "A constant of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
     },
@@ -4279,16 +4274,6 @@
       "rule": "vendor-name-in-call-argument",
       "key": "packages/llm/src/tools/anthropic-skill-sync-map.ts::argument @cinatra-ai/llm:anthropic-skill-sync-map/v1 of for carries anthropic",
       "reason": "A call of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
-      "key": "packages/metric-cost-api/src/actions.ts::argument apifyMonthlyUsd of get carries apify",
-      "reason": "A form field for the price of one outside service. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
-      "key": "packages/metric-cost-api/src/actions.ts::argument apolloMonthlyUsd of get carries apollo",
-      "reason": "A form field for the price of one outside service. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
     },
     {
       "rule": "vendor-name-in-call-argument",

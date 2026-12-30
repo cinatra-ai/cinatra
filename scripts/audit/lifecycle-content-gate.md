@@ -2,6 +2,8 @@
 
 Check: `scripts/audit/lifecycle-content-gate.mjs` (cinatra#7909).
 It reads the steps of a flow with `packages/extensions/check/src/agent-flow-steps.mjs`.
+The shared check in an agent's own repository reads them with the same functions, see
+"In an agent's own repository".
 
 An item handles its content. Its own view draws it, in pages when it is long,
 and that view is the same in the review, on the publish card and on the item's
@@ -181,6 +183,33 @@ counted too; write it as `import type`.
 The check reads which module is imported and which element is written, not which
 name is taken or what the element shows.
 
+## In an agent's own repository
+
+The shared conformance check (`scripts/extensions/conformance-gate.mjs`, called by the
+workflow of the agent's repository) finds the same four things in a flow file, with
+`flowStepFindings` of `packages/extensions/check/src/conformance-rules.mjs`:
+
+| Rule | Finds |
+| --- | --- |
+| `flow.publish-list-row` | more rows of kind `list` than recorded |
+| `flow.step-reached-again` | a review or publish step that one run can reach more than once |
+| `flow.two-steps-of-one-kind` | two review steps, or two publish steps, that one run can pass both |
+| `flow.publish-step-without-item` | a publish step with no row of kind `artifacts` |
+
+It reads every `cinatra/*.json` whose root is a Flow, in a package of any kind. Where the
+recorded list below stands beside the check, a finding is refused, less what is recorded for
+the package. Where the list is missing, the same findings are warnings, which say that core
+refuses them at the pin. Both checks read the list with one function, `readRecorded` of
+`packages/extensions/check/src/agent-flow-recorded.mjs`, so a list that is there and is not
+well formed is an error of both. Today the workflow of an agent's repository does not take
+the list along, so the author gets warnings there; next stage: one line in the file list of
+`.github/workflows/extension-conformance-gate-reusable.yml` turns them into refusals. A new exception is then recorded in core only with the pin of the commit
+that needs it, so that stage also has to say how such a commit gets to its pin.
+
+A recorded entry whose step is gone is no finding there, so an agent can be cured before
+core pins the cure. A flow file that is no JSON, or is a link, gives nothing there, while core's
+check fails on it. The import of a package in the product does not run these four rules.
+
 ## The recorded list
 
 `scripts/audit/lifecycle-content-gate.recorded.json` holds today's places. Those
@@ -226,8 +255,8 @@ Not read, and so not caught:
   path, or a string in parentheses);
 - content read through another module than the four named, or through a
   re-export elsewhere, and a run result drawing handed on by another module;
-- a new list row, a new way back or a new pair in an agent's repository until core
-  pins that commit;
+- a new list row, way back, pair or publish step without its item in an agent's repository,
+  which is a warning there until core pins that commit;
 - which part of an item a flow hands to a step: every way back to a review or
   publish step is refused, also one with a new revision, until it is recorded;
 - whether a recorded reason is true: a person reads it in the review;

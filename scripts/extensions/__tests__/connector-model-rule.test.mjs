@@ -33,7 +33,7 @@ const connector = (code, { manifest = {}, block = {}, more = {} } = {}) => ({
     license: "MIT",
     files: ["src", "cinatra"],
     ...manifest,
-    cinatra: { kind: "connector", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", ...block },
+    cinatra: { kind: "connector", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", serverEntry: "./src/index.ts", ...block },
   }),
   "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
   "README.md": README,
@@ -350,6 +350,36 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     ["another page with the address in its query", "https://www.example.com/?next=https://api.spark.example/v1"],
   ])("passes with a string that is a link to %s", (_what, link) => {
     expect(beside(connector(`export const LINK = "${link}";\n`))).toEqual([]);
+  });
+
+  it.each([
+    ["as an option of a request", 'import { request } from "node:https";\nexport const ask = () => request({ hostname: "api.spark.example", path: "/v1/ask" });\n'],
+    ["as a constant", "const HOST = `api.spark.example`;\nexport const ask = () => fetch(`https://${HOST}/v1/ask`);\n"],
+  ])("is refused with the provider's host without a scheme, %s", (_what, code) => {
+    expect(beside(connector(code))).toEqual([HOST]);
+  });
+
+  it.each(["spark.4models", "4.spark", "api.spark.4m", "10-20.30-40"])("is refused with the host %s without a scheme, which has digits in it", (host) => {
+    const provider = { ...PROVIDER, "src/index.ts": `${PROVIDER["src/index.ts"]}\nexport const more = "https://${host}/v1";\n` };
+    expect(beside(connector(`export const options = { hostname: "${host}" };\n`), provider)).toEqual([["src/index.ts", `host ${host}`]]);
+  });
+
+  // red-first-pin: passes with a number with dots, also when a provider has it as its host
+  it("passes with a number with dots, also when a provider has it as its host", () => {
+    const { pkg, files, readText } = asPackage(connector('export const versions = ["1.2.3", "1.5"];\n'));
+    expect(rules.connectorModelFindings(pkg, files, readText, { libraries: [], hosts: ["1.2.3", "1.5"] })).toEqual([]);
+  });
+
+  // red-first-pin: passes with a text that is not as a whole a host of the provider's addresses
+  it("passes with a text that is not as a whole a host of the provider's addresses", () => {
+    const code = `// "api.spark.example"
+type Host = "api.spark.example";
+export const texts: Array<Host | string> = ["spark.example", "docs.api.spark.example", "api.spark.example.org", "Ask api.spark.example for it", "node.spark.example", "localhost"];
+`;
+    const provider = { ...PROVIDER, "src/index.ts": `${PROVIDER["src/index.ts"]}\nexport const more = ["http://localhost:1234/v1", "node.spark.example"];\n` };
+    const { pkg, files, readText } = asPackage(provider);
+    expect(rules.modelFactsOf(pkg, files, readText).hosts).toEqual(["api.spark.example", "localhost"]);
+    expect(beside(connector(code), provider)).toEqual([]);
   });
 
   it("passes with the provider's host in a link of a page, as the plain value of an attribute", () => {
