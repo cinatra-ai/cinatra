@@ -308,18 +308,3 @@ export async function updateOpenAILoggingEnabled(loggingEnabled: boolean): Promi
   }));
   revalidateConnectionRoutes(["/configuration", "/configuration/development"]);
 }
-
-export async function updateOpenAIPromptCaching(enabled: boolean): Promise<void> {
-  mutateOpenAIConnection((current) => ({
-    ...current,
-    defaultModel: current.defaultModel,
-    serviceTier: current.serviceTier ?? getDefaultOpenAIServiceTier(),
-    // Unrelated toggle — carries the CURRENT body-logging preference forward
-    // (never freezing an unexpressed one, never undoing an explicit opt-out).
-    loggingEnabled: current.loggingEnabled,
-    promptCachingEnabled: enabled,
-    availableModels: current.availableModels ?? [],
-    lastValidatedAt: current.lastValidatedAt,
-  }));
-  revalidateConnectionRoutes(["/configuration/llm"]);
-}

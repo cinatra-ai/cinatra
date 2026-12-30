@@ -219,4 +219,20 @@ describe.skipIf(!HAS_DB)("a run that goes on after it ended keeps its event log"
     expect(await redis.ttl(logKey(runId))).toBe(NO_EXPIRY);
     expect((await log.readRecentRunEventsReverse(runId, 5)).map((entry) => entry.event)).toEqual([QUESTION]);
   });
+
+  it("a force-delete sets the expiry on the logs of the runs it deletes, ended or not", async () => {
+    const [waiting, ended] = [randomUUID(), randomUUID()];
+    runs.push(waiting, ended);
+    for (const [runId, status] of [[waiting, "pending_input"], [ended, "failed"]] as const) {
+      await admin.query(
+        `INSERT INTO ${S}.agent_runs (id, template_id, org_id, status, input_params, run_by) VALUES ($1, 'tpl-7854-gone', $2, $3, '{}', $4)`,
+        [runId, ORG, status, USER],
+      );
+      await log.xaddRunEvent(runId, QUESTION);
+      expect(await redis.ttl(logKey(runId))).toBe(NO_EXPIRY);
+    }
+    const { removeReferencingRunRows } = await import("../store-force-delete-runs");
+    expect((await removeReferencingRunRows("tpl-7854-gone")).agent_runs).toBe(2);
+    for (const runId of [waiting, ended]) await waitForTtl(runId, (ttl) => expect(ttl).toBeGreaterThan(0));
+  });
 });
