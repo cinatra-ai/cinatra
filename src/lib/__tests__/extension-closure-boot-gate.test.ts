@@ -19,6 +19,10 @@ vi.mock("@cinatra-ai/extensions/required-in-prod", () => ({
   verifyRequiredInProdInstalled: (...args: unknown[]) => verifyMock(...args),
 }));
 
+vi.mock("@/lib/generated/extensions.server", () => ({
+  STATIC_EXTENSION_RECORDS: [{ packageName: "@x/agent", version: "2.0.0" }, { packageName: "@x/no-version" }],
+}));
+
 import {
   assertClosureBootReport,
   buildClosureBootReport,
@@ -209,7 +213,11 @@ describe("buildClosureBootReport", () => {
       },
     ]);
     // Snapshot-shared verification: the SAME rows array, no second store read.
-    expect(verifyMock).toHaveBeenCalledWith(rows);
+    // With it goes the version of each package the image carries.
+    expect(verifyMock).toHaveBeenCalledWith(
+      rows,
+      new Map([["@x/agent", "2.0.0"], ["@x/no-version", "0.0.0"]]),
+    );
     expect(listInstalledExtensionsMock).not.toHaveBeenCalled();
   });
 

@@ -91,6 +91,12 @@ export async function buildClosureBootReport(
   const { verifyRequiredInProdInstalled } = await import(
     "@cinatra-ai/extensions/required-in-prod"
   );
+  // What the image itself carries: a record can still name an older version, when the
+  // start of the application could not bring it to the image's (cinatra#7308).
+  const { STATIC_EXTENSION_RECORDS } = await import("@/lib/generated/extensions.server");
+  const imageVersions = new Map(
+    STATIC_EXTENSION_RECORDS.map((r) => [r.packageName, r.version ?? "0.0.0"]),
+  );
   const live = rows.filter((r) => r.status === "active" || r.status === "locked");
   const optionalAdvisories: ClosureBootReport["optionalAdvisories"] = [];
   for (const row of live) {
@@ -116,7 +122,7 @@ export async function buildClosureBootReport(
   }
   return {
     brokenClosures: findBrokenClosures(rows),
-    verification: await verifyRequiredInProdInstalled(rows),
+    verification: await verifyRequiredInProdInstalled(rows, imageVersions),
     optionalAdvisories,
   };
 }

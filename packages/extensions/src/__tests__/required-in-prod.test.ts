@@ -346,6 +346,44 @@ describe("verifyRequiredInProdInstalled — version mismatch reporting", () => {
     }
   });
 
+  // The start of the application goes on when a record could not be brought to the version
+  // of the image, so for the image's copy the version of the image decides.
+  async function mismatchesWith(rows: unknown[], image: [string, string][]) {
+    primeRequired(["@cinatra-ai/a@^1.0.0"]);
+    const res = await verifyRequiredInProdInstalled(rows as never, new Map(image));
+    return res.ok ? [] : res.mismatched.map((m) => m.installedVersion);
+  }
+
+  it("a built-in record behind the image does not satisfy the pin with its old version", async () => {
+    const record = anchorRow("@cinatra-ai/a", "1.0.0", "active");
+    expect(await mismatchesWith([record], [["@cinatra-ai/a", "2.0.0"]])).toEqual(["2.0.0"]);
+  });
+
+  it("a built-in record behind the image passes when the image's version is in range", async () => {
+    const record = anchorRow("@cinatra-ai/a", "0.9.0", "active");
+    expect(await mismatchesWith([record], [["@cinatra-ai/a", "1.2.0"]])).toEqual([]);
+  });
+
+  it("a built-in record of a package the image does not carry is a mismatch", async () => {
+    const record = anchorRow("@cinatra-ai/a", "1.0.0", "active");
+    expect(await mismatchesWith([record], [["@cinatra-ai/b", "1.0.0"]])).toEqual([null]);
+  });
+
+  it("a platform default the start could not take over needs its own version and the image's in range", async () => {
+    const installed = (version: string) => ({ ...(row("@cinatra-ai/a", version) as object), ownerLevel: "platform", isDefault: true });
+    expect(await mismatchesWith([installed("1.0.0")], [["@cinatra-ai/a", "2.0.0"]])).toEqual(["2.0.0"]);
+    expect(await mismatchesWith([installed("0.9.0")], [["@cinatra-ai/a", "1.0.0"]])).toEqual(["0.9.0"]);
+    expect(await mismatchesWith([installed("1.0.0")], [["@cinatra-ai/a", "1.2.0"]])).toEqual([]);
+  });
+
+  // red-first-pin: an installed record of an organization or beside the default one is judged by its own version
+  it("an installed record of an organization or beside the default one is judged by its own version", async () => {
+    const image: [string, string][] = [["@cinatra-ai/a", "2.0.0"]];
+    const installed = row("@cinatra-ai/a", "1.0.0") as object;
+    expect(await mismatchesWith([{ ...installed, ownerLevel: "organization", isDefault: true }], image)).toEqual([]);
+    expect(await mismatchesWith([{ ...installed, ownerLevel: "platform", isDefault: false }], image)).toEqual([]);
+  });
+
   it("a static-bundle anchor with an out-of-range bundled version is a mismatch", async () => {
     primeRequired(["@cinatra-ai/a@^0.1.0"]);
     mocked.mockResolvedValueOnce([anchorRow("@cinatra-ai/a", "0.2.0")] as never);

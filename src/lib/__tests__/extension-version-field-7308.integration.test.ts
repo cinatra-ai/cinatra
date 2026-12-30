@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -16,6 +19,13 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
     readInstalledExtensionsByPackageName: async (packageName: string) =>
       (await real.readInstalledExtensionsByPackageName(packageName)).sort((a, b) => Number(a.isDefault) - Number(b.isDefault)),
   };
+});
+
+// What the image carries: the generated list, unless a test names one package of its own.
+const image = vi.hoisted(() => ({ records: null as unknown[] | null }));
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/generated/extensions.server")>();
+  return { ...real, get STATIC_EXTENSION_RECORDS() { return image.records ?? real.STATIC_EXTENSION_RECORDS; } };
 });
 
 const TEST_SCHEMA = "cinatra_test_version_field_7308";
@@ -283,5 +293,81 @@ describe.skipIf(!HAS_DB)("the source and the version field of a record name the 
     await extensionRegistry.update(kind, refTo("3.0.0"), ORG_ADMIN);
     expect(await versionsOf(id)).toEqual({ field: "3.0.0", source: "3.0.0" });
     expect(await versionsOf(beside)).toEqual({ field: "2.0.0", source: "2.0.0" });
+  });
+});
+
+describe.skipIf(!HAS_DB)("the check of the required extensions after a start of the application", () => {
+  const required = async () => import("@cinatra-ai/extensions/required-in-prod");
+
+  /** A live built-in record at 1.0.0, then a start with an image that carries `bundled`. */
+  async function startWith(bundled: string, archivedBeside?: string) {
+    const { staticBundleAnchorSource } = await import("@cinatra-ai/extensions/static-bundle-anchor");
+    const record = {
+      packageName: PKG, ownerLevel: "platform", ownerId: null, organizationId: null, kind: "skill",
+      requiredInProd: false, dependencies: [], manifestHash: null,
+    };
+    const id = `iext_${randomUUID().slice(0, 12)}`;
+    await lifecycle.installExtensionManifest(
+      { ...record, id, source: staticBundleAnchorSource(PKG, "1.0.0"), status: "active" } as never, ACTOR as never,
+    );
+    if (archivedBeside) {
+      const beside = `iext_${randomUUID().slice(0, 12)}`;
+      await lifecycle.installExtensionManifest(
+        { ...record, id: beside, source: source(archivedBeside), version: archivedBeside, isDefault: false, status: "active" } as never,
+        ACTOR as never,
+      );
+      await lifecycle.transitionExtensionLifecycle(beside, "archive", ACTOR as never);
+    }
+    image.records = [{ packageName: PKG, kind: "skill", version: bundled, serverEntry: "./register", requestedHostPorts: [], sdkAbiRange: null, dependencies: [] }];
+
+    const { readRequiredInProdEntries, _resetCachedRequiredForTesting } = await required();
+    _resetCachedRequiredForTesting();
+    const dir = mkdtempSync(join(tmpdir(), "required-7308-"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ cinatra: { extensions: [`${PKG}@^1.0.0`] } }));
+    readRequiredInProdEntries(join(dir, "package.json"));
+    rmSync(dir, { recursive: true });
+
+    const { ensureStaticBundleLifecycleAnchors } = await import("@/lib/static-bundle-lifecycle");
+    const started = await ensureStaticBundleLifecycleAnchors();
+    // The loader starts the image's copy of each package with this status.
+    const status = (await canonicalStore.readEffectiveStatusByPackageNames([PKG])).get(PKG);
+    const { buildClosureBootReport } = await import("@/lib/extension-closure-boot-gate");
+    const { verification } = await buildClosureBootReport(await canonicalStore.listInstalledExtensions({}));
+    return { started, status, verification, versions: await versionsOf(id) };
+  }
+
+  afterEach(async () => {
+    image.records = null;
+    (await required())._resetCachedRequiredForTesting();
+    vi.restoreAllMocks();
+  });
+
+  it("a built-in record that could not follow the image does not pass with its old version", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { started, status, verification, versions } = await startWith("2.0.0", "2.0.0");
+    // The archived version holds the place, so the record stays, and the image's copy starts.
+    expect(started.refreshFailed).toEqual([PKG]);
+    expect(versions).toEqual({ field: "1.0.0", source: "1.0.0" });
+    expect(status).toBe("active");
+    expect(verification).toMatchObject({
+      ok: false,
+      mismatched: [{ packageName: PKG, requiredRange: "^1.0.0", installedVersion: "2.0.0" }],
+    });
+  });
+
+  it("a built-in record that could not follow the image passes when the image's version is in range", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { started, verification } = await startWith("1.1.0", "1.1.0");
+    expect(started.refreshFailed).toEqual([PKG]);
+    expect(verification).toMatchObject({ ok: true, installed: [PKG] });
+  });
+
+  // red-first-pin: a built-in record that follows the image to 1.0.0 passes
+  it.each([["1.0.0", []], ["1.1.0", [PKG]]])("a built-in record that follows the image to %s passes", async (bundled, refreshed) => {
+    const { started, status, verification, versions } = await startWith(bundled);
+    expect(started.refreshed).toEqual(refreshed);
+    expect(versions).toEqual({ field: bundled, source: bundled });
+    expect(status).toBe("active");
+    expect(verification).toMatchObject({ ok: true, installed: [PKG] });
   });
 });

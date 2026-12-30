@@ -258,12 +258,21 @@ export function checkRequiredExtensionVersionPin(
  * beside the default one that carries the bundled source: that source names
  * the version of the built-in record, not its own.
  *
+ * `imageVersions` names the version of each package this image carries. A record
+ * can be behind it: the start of the application goes on when a record could not
+ * be brought to the image's version. So where the image's copy runs, its own
+ * version decides, not the record's: for the built-in record alone, and next to
+ * the record's version for another default record of the platform, which the start
+ * of the application did not manage to take over. A built-in record of a package
+ * the image does not carry has no verifiable version.
+ *
  * `rowsSnapshot` lets a caller that already read the canonical manifest (the
  * boot closure gate) verify against the SAME snapshot its other checks used —
  * one store read, no torn decision. When omitted, the store is read here.
  */
 export async function verifyRequiredInProdInstalled(
   rowsSnapshot?: InstalledExtension[],
+  imageVersions?: ReadonlyMap<string, string>,
 ): Promise<RequiredVerificationResult> {
   const entries = readRequiredInProdEntries();
   const required = entries.map((e) => e.packageName);
@@ -291,14 +300,19 @@ export async function verifyRequiredInProdInstalled(
     }
     installed.push(entry.packageName);
     if (entry.versionRange === null) continue;
+    const imageVersion = imageVersions?.get(entry.packageName);
     for (const row of rows) {
-      const version =
-        row.source.type === "verdaccio"
-          ? row.source.version
-          : isBuiltInRecord(row)
-            ? staticBundleAnchorVersion(row.source)
-            : null;
-      if (version === null || !satisfiesRequiredVersionRange(version, entry.versionRange)) {
+      const versions: (string | null)[] = [];
+      if (isBuiltInRecord(row)) {
+        versions.push(imageVersions ? (imageVersion ?? null) : staticBundleAnchorVersion(row.source));
+      } else {
+        versions.push(row.source.type === "verdaccio" ? row.source.version : null);
+        if (imageVersion !== undefined && row.ownerLevel === "platform" && row.isDefault !== false) {
+          versions.push(imageVersion);
+        }
+      }
+      for (const version of versions) {
+        if (version !== null && satisfiesRequiredVersionRange(version, entry.versionRange)) continue;
         mismatched.push({
           packageName: entry.packageName,
           requiredRange: entry.versionRange,
