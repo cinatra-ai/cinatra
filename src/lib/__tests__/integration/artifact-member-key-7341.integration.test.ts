@@ -6,7 +6,7 @@
  * upgrade): that row keeps its data and reads NULL, and the next claim with a
  * key is stored as on the fresh install.
  *
- *   CINATRA_DB_INTEGRATION_TESTS=1 SUPABASE_DB_URL=<live> pnpm exec vitest run <this file>
+ *   SUPABASE_DB_URL=<live> pnpm test:lifecycle-c-w4-object-backed
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
