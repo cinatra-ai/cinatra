@@ -4,6 +4,9 @@
 //
 // `readCode(rel)` gives the text of a file without its comments. `tree` is the package as in
 // ./package-files.mjs; only its `isFile` is asked for. The caller says which files are read.
+//
+// The rules are patterns over a text. What they read, and which ordinary forms they do not read,
+// stands in scripts/audit/extension-coupling-gates.md, "The rules over the source text of a package".
 
 import { posix } from "node:path";
 import { CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile } from "./conformance-rules.mjs";

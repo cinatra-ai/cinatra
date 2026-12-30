@@ -80,7 +80,7 @@ const at = (exports, serverEntry = "./register") => ({ ...pkg, exports, cinatra:
 it.each([
   ["a built name for a source file", at({ "./register": "./src/register.js" }), "src/register.ts"],
   ["the default of the conditions", at({ "./register": { types: "./src/a.d.ts", default: "./src/register.ts" } }), "src/register.ts"],
-  ["the first text of the conditions", at({ "./register": { node: {}, import: "./src/register.ts" } }), "src/register.ts"],
+  ["the first text of the conditions", at({ "./register": { node: {}, import: "./src/register.ts", require: "./src/a.ts" } }), "src/register.ts"],
   ["a path without exports", at(undefined, "./src/register"), "src/register.ts"],
   ["a path beside exports of another name", at({ ".": "./src/a.ts" }, "src/register"), "src/register.ts"],
   ["the index file of a folder", at(undefined, "./src/start"), "src/start/index.mjs"],
