@@ -32,6 +32,19 @@ describe("built-in connector descriptors", () => {
     expect(() => emit(first, second)).toThrow('Tool prefix "shared_" is claimed by @one/first and @two/second');
   });
 
+  it("checks a schema prefix on a reserved slug", () => {
+    const other = connector("@other/gmail-connector", "gmail_", {
+      hasSetupPage: false, uiSurface: "schema-config",
+    });
+    expect(() => emit(other)).toThrow(`Tool prefix "gmail_" is claimed by ${gmail.packageId} and ${other.packageName}`);
+  });
+
+  it("checks prefixes shared by ambiguous packages", () => {
+    const first = connector("@one/twin", "shared_");
+    const second = connector("@two/twin", "shared_");
+    expect(() => emit(first, second)).toThrow('Tool prefix "shared_" is claimed by @one/twin and @two/twin');
+  });
+
   it("publishes only new setup surfaces with unique slugs", () => {
     const page = connector("@one/page", "mail_", { displayName: "Mail" });
     const form = connector("@two/form", "mail_send_", { hasSetupPage: false, uiSurface: "schema-config" });
@@ -69,6 +82,10 @@ it("checks prefix ownership during inventory", () => {
     });
     write("gmail_");
     expect(() => loadConnectorCatalog(entries)).toThrow(/gmail_.*gmail-connector.*@other\/alpha-connector/);
+    writeFileSync(pkgPath, JSON.stringify({
+      name: "@other/gmail-connector", cinatra: { kind: "connector", mcpPrimitivePrefixes: ["gmail_"] },
+    }));
+    expect(() => loadConnectorCatalog(entries)).toThrow(/gmail_.*gmail-connector.*@other\/gmail-connector/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

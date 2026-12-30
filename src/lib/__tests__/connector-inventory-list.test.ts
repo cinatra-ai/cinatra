@@ -574,6 +574,7 @@ describe("connector_inventory_list — a connector that consumes another's conne
   });
 
   it("fails closed when the declaration names a connector the catalog has not got", async () => {
+    const missing = "@made-up/no-such-connector";
     const result = await buildConnectorInventory(
       deps({
         listCatalog: async () => [
@@ -581,14 +582,15 @@ describe("connector_inventory_list — a connector that consumes another's conne
             packageId: "@cinatra-ai/dangling-connector",
             connectorKey: "dangling-connector",
             displayName: "Dangling",
-            consumesConnectionFrom: "@made-up/no-such-connector",
+            consumesConnectionFrom: missing,
           },
         ],
         listConnectionRows: async () => [
-          identity({ id: "conn-0", connectorPackageId: PROVIDER_PACKAGE_ID }),
+          identity({ id: "conn-0", connectorPackageId: missing }),
         ],
       }),
     );
+    expect(result.connectors[0].consumesConnectionFrom).toBe(missing);
     expect(result.connectors[0].hasAuthorizedConnection).toBe(false);
   });
 
