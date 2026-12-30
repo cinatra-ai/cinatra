@@ -66,6 +66,7 @@ const EMBED_ASSISTANT_PATH = "/embed/assistant";
 const PUBLIC_EXACT_PATHS = [
   "/api/agents/optional-step-failure", // The flow runtime records the tolerated failure of a step its agent declared optional (cinatra#6415) — bridge-token auth plus the failing call's signed step identity over the run's bound source, all enforced inside. EXACT path, never a prefix.
   "/api/agents/waiting-conversation", // The flow runtime keeps and takes a waiting run's conversation (cinatra#5989) — bridge-token auth plus the run's own run token and conversation id, all enforced inside. EXACT path, never a prefix.
+  "/api/knowledge-graph/indexer-key", // The knowledge-graph indexer asks the running application for its provider key (cinatra#5114) — a request sealed with the instance key, all enforced inside. EXACT path, never a prefix.
   "/favicon.ico",
   "/sign-in",
   "/sign-up",
