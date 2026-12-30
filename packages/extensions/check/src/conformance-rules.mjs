@@ -3292,15 +3292,25 @@ export function importedFile(files, path) {
   return fileTried(files, path);
 }
 
-/** What the server entry imports, followed through the package's own files: each `spec` of a file `rel`, the `path` in the package it names, and `next`, the file there; both null where there is none. Read are the code files (`CODE_FILE_RE`) and, in a package of the type "module", the files without an ending, which Node loads as modules; not one whose whole name starts with a dot. `require()` is not read. */
+/** What the server entry imports, followed through the package's own files: each `spec` of a file `rel`, the `path` in the package it names, and `next`, the file there; both null where there is none. Read are the code files (`CODE_FILE_RE`) and, in a package of the type "module", the files without an ending, which Node loads as modules; not one whose whole name starts with a dot, nor one that does not parse. `require()` is not read. */
 export function* serverEntryImports(pkg, files, readText) {
   const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
   const all = new Set(files);
   if (!entry?.rel || !all.has(entry.rel)) return;
   const queue = new Set([entry.rel]);
   for (const rel of queue) {
-    if (!CODE_FILE_RE.test(rel) && !(pkg.type === "module" && !rel.slice(rel.lastIndexOf("/") + 1).includes("."))) continue;
-    for (const spec of runtimeModuleSpecifiers(rel, readText(rel), { byRequire: false })) {
+    const hasCodeEnding = CODE_FILE_RE.test(rel);
+    if (!hasCodeEnding && !(pkg.type === "module" && !rel.slice(rel.lastIndexOf("/") + 1).includes("."))) continue;
+    const text = readText(rel);
+    loadTypeScriptParser(); // a missing parser is an error for every file
+    let specs;
+    try {
+      specs = runtimeModuleSpecifiers(rel, text, { byRequire: false });
+    } catch (error) {
+      if (hasCodeEnding) throw error;
+      continue; // no code: a text, or a module in another form
+    }
+    for (const spec of specs) {
       const path = importedPath(pkg, all, rel, spec);
       const next = path === null ? null : importedFile(all, path);
       yield { rel, spec, path, next };

@@ -43,7 +43,7 @@
 // where the check would try it before that file; `require()` in every form, with the
 // static imports of a .cts file, and the files that are loaded only so (next stage);
 // an import of the own name below a folder with a package.json of its own; a name that
-// starts with "#" (`imports` of the manifest, next stage); the imports of a file without an ending whose name starts with a dot;
+// starts with "#" (`imports` of the manifest, next stage); the imports of a file without an ending whose name starts with a dot or that does not parse, and in a package without a `type` those of every file without an ending;
 // the imports of a file that the server entry does not import, those of a file below node_modules, and those of the
 // misnamed file itself, until it has its name; the targets of an exports key that
 // no such import goes through; the folder src/ of a package that is no agent; a folder within a
@@ -133,7 +133,7 @@ function misnamedImports(pkg, present, sameFold, readText) {
   const own = [...present].filter((name) => !name.split("/").includes("node_modules"));
   const anyCapitals = { has: (rel) => sameFold.has(lower(rel)) };
   return [...serverEntryImports(pkg, own, readText)].flatMap(({ rel, spec, path, next }) => {
-    const expected = path !== null && next === null ? importedFile(anyCapitals, path) : null;
+    const expected = path !== null && next === null && importedFile(present, path) === null ? importedFile(anyCapitals, path) : null;
     return expected === null ? [] : [[expected, `the module ${JSON.stringify(spec)} that ${rel} imports`]];
   });
 }
