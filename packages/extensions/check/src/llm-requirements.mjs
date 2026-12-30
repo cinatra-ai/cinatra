@@ -89,7 +89,7 @@ function partsOf(/** @type {string} */ text) {
   let rest = "";
   let writesKey = false;
   let at = 0;
-  const behind = (/** @type {string} */ part, /** @type {number} */ end) => (part.at(-3) === "-" ? text.length - text.slice(end).trimStart().length : end);
+  const behind = (/** @type {string} */ part, /** @type {number} */ end) => (part.length > 5 && part.at(-3) === "-" ? text.length - text.slice(end).trimStart().length : end);
   const before = (/** @type {number} */ from) => (text[from + 2] === "-" ? text.slice(at, from).trimEnd() : text.slice(at, from));
   for (;;) {
     const from = text.slice(at).search(TEMPLATE) + at;
@@ -172,7 +172,9 @@ function settingsInText(/** @type {string} */ text, /** @type {string} */ place)
   }
   // A placeholder for the whole text can write the settings; one for a member writes them below that member only.
   if (!isPlainObject(value)) return writesKey ? refuse() : undefined;
-  return settingsAmong(value, place);
+  const settings = settingsAmong(value, place);
+  // The key can be spelled with an escaped sign, so that it is seen only now.
+  return settings !== undefined && statements.length ? refuse() : settings;
 }
 
 /** The model settings in the data of a step. */
