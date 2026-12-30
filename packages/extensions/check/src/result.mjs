@@ -35,6 +35,10 @@ export const FIXES = Object.freeze({
   "imports.deep-dist": "Import the package by one of the subpaths that its exports declare, not by a path with dist/.",
   "imports.undeclared-sdk-subpath": "Import only a subpath that @cinatra-ai/sdk-extensions or @cinatra-ai/sdk-ui declares in its exports. The message lists them.",
   "imports.non-sdk-first-party": "Remove the import of the named package. Of the @cinatra-ai packages, import only @cinatra-ai/sdk-extensions, @cinatra-ai/sdk-ui, the package itself and a host-served module written exactly as the message names it.",
+  "flow.publish-list-row": "File what the flow publishes as an item and give the publish card that item in a row of kind artifacts. Remove its rows of kind list.",
+  "flow.step-reached-again": "Connect the steps so that one run reaches the named review or publish step only once. If the flow has to come back to it, propose an entry with the reason under returns in packages/extensions/check/src/agent-flow-recorded.json in the cinatra-ai/cinatra repository.",
+  "flow.two-steps-of-one-kind": "Put all parts of the item into one whole revision with one review step and one publish step. If the two named steps carry different items, propose an entry with the reason under pairs in packages/extensions/check/src/agent-flow-recorded.json in the cinatra-ai/cinatra repository.",
+  "flow.publish-step-without-item": "File the item and give the named publish step a row of kind artifacts with it. If the step releases no item, propose an entry with the reason under withoutItem in packages/extensions/check/src/agent-flow-recorded.json in the cinatra-ai/cinatra repository.",
   "imports.host-peer-value-import": "Remove cinatra.serverEntry from agents and artifacts and omit program files from agents. Elsewhere, remove runtime imports, re-exports and require calls for this package. Use import type for types and the register context for values.",
   "imports.sharing-panels-in-extension": "In an agent, omit the program file. Elsewhere remove all imports, re-exports and require calls for the sharing panels. The application draws the Sharing tab.",
 
