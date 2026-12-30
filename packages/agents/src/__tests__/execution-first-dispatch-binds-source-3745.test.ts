@@ -183,9 +183,12 @@ vi.mock("../run-transition", async (orig) => ({
   bindDispatchAnswer,
 }));
 
+// No AI call of these runs waits for a person: a look for one finds no row.
+vi.mock("../db", async (orig) => ({ ...(await orig<typeof import("../db")>()), db: { execute: vi.fn(async () => ({ rows: [] })) } }));
 // The publish hold that a waived review reads before it sends: no decision is open.
 vi.mock("../publish-decision-store", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
+  readDecisionOfStop: async () => null,
   readLatestDecisionForRun: async () => null,
 }));
 // Its resume gets the client double of this suite; the send is the real one.
@@ -1051,6 +1054,33 @@ describe("cinatra#6469 - an answer from before a retry", () => {
       expect(moves().map(([, from, to]) => [from, to])).toEqual([["running", "failed"]]);
       expect(vi.mocked(publishAgUiEvent).mock.calls.filter(([, event]) => (event as { type: string }).type === "RUN_ERROR")).toHaveLength(times);
     });
+
+  it("a pause at a review that names no step is turned down in its move when a call waits by then", async () => {
+    const heldCalls = await import("../run-held-calls");
+    const told = vi.spyOn(heldCalls, "tellStopForHeldCalls").mockResolvedValueOnce("handled");
+    const run = makeRun({ status: "running", a2aTaskId: "task-late", a2aContextId: "ctx-late", inputParams: { notes: [{ artifactId: "note-1", representationRevisionId: "note-1-rev-1" }] } });
+    const seam = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+    bindTemplate({ ...makeTemplate(), approvalPolicy: { steps: [{ stepNumber: 1, nodeType: "input_message", requiresApproval: true,
+      hitlOwnedBy: "self", xRenderer: "@example-org/notes-agent:review", artifactReviewTargetsInput: "notes" }] } });
+    seam.__cinatraArtifactReviewGateSeam = {
+      decideDeclaredReview: async (input: { targets: unknown }) => ({ review: true, targets: input.targets, reason: "review" }),
+      emit: async () => ({ ok: true }), emitFamily: async () => ({ ok: true }), readGate: async () => null, listGates: async () => [] };
+    const asked: unknown[] = [];
+    storeMock.transitionRunStatus.mockImplementationOnce(async (...args: unknown[]) => {
+      const meta = args[3] as { inTransaction: (tx: unknown) => Promise<void> };
+      await meta.inTransaction({ execute: async () => ({ rows: [{}] }) }).catch((reason: unknown) => { asked.push(reason); throw reason; });
+    });
+    try {
+      await handleFirstDispatchTaskState({ runId: RUN_ID, run: run as never, fromStatus: "running", task: answered("input-required"),
+        authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 0 });
+      expect(asked).toEqual([expect.objectContaining({ code: "stale_from_status" })]);
+      expect(told).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ claim: { node: "", attestation: "" } }));
+      expect(moves().map(([, from, to]) => [from, to])).toEqual([["running", "pending_approval"]]);
+    } finally {
+      delete seam.__cinatraArtifactReviewGateSeam;
+      told.mockRestore();
+    }
+  });
 
   // cinatra#5961: the repair of a stopped run reads this end; no later answer of the leg records it.
   describe("a run that was stopped at a review that the policy waives", () => {

@@ -635,7 +635,7 @@ import {
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
 import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
-import { HELD_CALLS_GATE_NODE_PREFIX, StopReportNotEndedError, tellStopForHeldCalls } from "./run-held-calls";
+import { HELD_CALLS_GATE_NODE_PREFIX, namelessPauseIsForHeldCalls, namesAStep, StopReportNotEndedError, tellStopForHeldCalls } from "./run-held-calls";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -2110,6 +2110,9 @@ export type HandleWayflowTaskStateArgs = {
   onAnswerNotApplied?: () => void;
   /** cinatra#6469: called when the answer to a first dispatch was not applied: a retry has set the run back since it sent. */
   onAnswerFromBeforeRetry?: () => void;
+  /** cinatra#6469: asked in the transaction of the move that parks the run, while its row is locked. What it throws rolls
+   *  that move back; a `stale_from_status` leaves the run to the caller, as when another one moved it first. */
+  beforePark?: (tx: NonNullable<Parameters<typeof namelessPauseIsForHeldCalls>[1]>) => Promise<void>;
   /**
    * cinatra#1939 wave 2 (§2d) — the org-write authority grounding this handler's
    * internal transitions (→pending_approval / →failed / →completed). Each of the
@@ -2428,23 +2431,36 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   // answer behind a review that is waived (the handler below), take such a stop as any other pause; they follow.
   const { runId, run, fromStatus, task, authority, attemptGeneration } = args;
   const history = (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history;
-  const claim = attemptGeneration !== undefined && task.status?.state === "input-required" ? readGateNodeClaim(history) : null;
-  if (attemptGeneration !== undefined && claim?.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
-    const told = await tellStopForHeldCalls({ run, fromStatus, task, claim, attemptGeneration, authority,
-      storeStepOutputs: async (refused) => {
-        const write: StepSnapshotWriter = (row) => writeStepSnapshotRow(row, { attemptGeneration, refused });
-        receiptNotStored = true;
-        await persistStepSnapshots({ runId, orgId: run.orgId, history, write });
-        receiptNotStored = (await persistSegmentReceipt({ runId, orgId: run.orgId, history, write })) === "not-stored";
-      },
-      announceFailed: (error) => announceFailedEnd({ runId, error, attemptGeneration }) });
-    if (told === "changed-nothing") return;
-  } else {
+  const read = readGateNodeClaim(history);
+  const claim = read && namesAStep(read.node) ? read : { node: "", attestation: "" };
+  const pauseGeneration = task.status?.state === "input-required" ? attemptGeneration : undefined;
+  const nameless = pauseGeneration !== undefined && claim.node === "";
+  const pause = { runId, orgId: run.orgId, taskId: task.id };
+  // When this look fails, the stop's own road looks again before it writes. A call that is left after it is found by the
+  // same look in the move that parks the run.
+  let isStop = pauseGeneration !== undefined && (claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX)
+    || (nameless && (await namelessPauseIsForHeldCalls(pause).catch(() => true))));
+  if (!isStop) {
     await handleWayflowTaskState({
       ...args,
       onSegmentReceiptNotStored: () => { receiptNotStored = true; },
       onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
+      ...(nameless ? { beforePark: async (tx) => {
+        isStop = await namelessPauseIsForHeldCalls(pause, tx);
+        if (isStop) throw new RunTransitionError({ code: "stale_from_status", runId, from: fromStatus, to: "pending_approval" });
+      } } satisfies Partial<HandleWayflowTaskStateArgs> : {}),
     });
+  }
+  if (isStop && pauseGeneration !== undefined) {
+    const told = await tellStopForHeldCalls({ run, fromStatus, task, claim, attemptGeneration: pauseGeneration, authority,
+      storeStepOutputs: async (refused) => {
+        const write: StepSnapshotWriter = (row) => writeStepSnapshotRow(row, { attemptGeneration: pauseGeneration, refused });
+        receiptNotStored = true;
+        await persistStepSnapshots({ runId, orgId: run.orgId, history, write });
+        receiptNotStored = (await persistSegmentReceipt({ runId, orgId: run.orgId, history, write })) === "not-stored";
+      },
+      announceFailed: (error) => announceFailedEnd({ runId, error, attemptGeneration: pauseGeneration }) });
+    if (told === "changed-nothing") return;
   }
   // cinatra#6469: an answer from before a retry records nothing, the end of its leg included.
   if (fromBeforeRetry) return;
@@ -3492,7 +3508,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         // winning is the only proof the run is really parked here.
         let parkedAtReview = false;
         try {
-          await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence }, authority);
+          await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence, ...(args.beforePark ? { inTransaction: args.beforePark } : {}) }, authority);
           parkedAtReview = true;
         } catch (e) {
           if (!(e instanceof RunTransitionError && e.code === "stale_from_status")) throw e;
@@ -3665,7 +3681,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       },
       parkRun: async () => {
         try {
-          await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence }, authority);
+          await transitionRunStatus(runId, fromStatus, "pending_approval", { pauseTaskId: task.id, ...legFence, ...(args.beforePark ? { inTransaction: args.beforePark } : {}) }, authority);
         } catch (e) {
           if (e instanceof RunTransitionError && e.code === "stale_from_status") return;
           throw e;

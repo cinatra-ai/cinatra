@@ -573,23 +573,24 @@ export async function readDecisionOfRun(runId: string, decisionId: string): Prom
   return row ? deserialize(row) : null;
 }
 
-/** The decision of exactly this stop (the key insertParkedDecision writes), whatever its status and its attempt. The ids
+/** The decision of exactly this stop (the key insertParkedDecision writes), whatever its status and its attempt. An answer
+ *  that names no step asks for the stop of any step at its task whose name begins with a prefix. The ids
  *  come from an answer of the flow runtime: one that no row can hold (empty, too long, with a zero byte) names no decision.
  *  `executor`: a transaction to read in. */
 export async function readDecisionOfStop(
   runId: string,
-  nodeId: string,
+  node: string | { prefix: string },
   gateTaskId: string,
   executor: Pick<typeof db, "select"> = db,
 ): Promise<PublishDecisionRow | null> {
-  if (![runId, nodeId, gateTaskId].every((id) => isText(id, PUBLISH_DECISION_MAX_ID_LENGTH) && !id.includes("\0"))) return null;
+  if (![runId, typeof node === "string" ? node : node.prefix, gateTaskId].every((id) => isText(id, PUBLISH_DECISION_MAX_ID_LENGTH) && !id.includes("\0"))) return null;
   const [row] = await executor
     .select()
     .from(agentRunPublishDecisions)
     .where(
       and(
         eq(agentRunPublishDecisions.runId, runId),
-        eq(agentRunPublishDecisions.nodeId, nodeId),
+        typeof node === "string" ? eq(agentRunPublishDecisions.nodeId, node) : sql`starts_with(${agentRunPublishDecisions.nodeId}, ${node.prefix})`,
         eq(agentRunPublishDecisions.gateTaskId, gateTaskId),
       ),
     )

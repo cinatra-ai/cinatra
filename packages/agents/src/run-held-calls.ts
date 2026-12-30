@@ -8,7 +8,7 @@ import { rememberLatestWayflowGateTask, rememberWayflowGateNodeClaim } from "@ci
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { orgWriteLeaseSchemaName } from "@/lib/org-write/schema-name";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
-import type { db } from "./db";
+import { db } from "./db";
 import { insertParkedDecision, readDecisionOfStop } from "./publish-decision-store";
 import { runIsAtGeneration, transitionRunStatus } from "./run-transition";
 import { RunTransitionError } from "./run-status";
@@ -33,6 +33,29 @@ export async function waitingCallIdsInTx(
        AND c.run_generation = r.reset_generation AND c.run_attempt_id = r.execution_attempt_id
      ORDER BY c.created_at, c.id`);
   return (rowsOf(answer) as Array<{ id: string }>).map((row) => row.id);
+}
+
+/** The name of a step begins with a letter, a digit or an underscore. */
+export const namesAStep = (node: string): boolean => /^[\p{L}\p{N}_]/u.test(node);
+
+/**
+ * Does an answer that says "waiting" but names no step belong to the stop for held calls? Yes when a call of any step of
+ * the run's present attempt waits, or when a stop for held calls is recorded at its task: any other pause would let the
+ * run wait with no decision for its calls. Asked with the `tx` of the move that parks the run, the answer is final: that
+ * move locks the run row, and a call is only left on a run that runs.
+ */
+export async function namelessPauseIsForHeldCalls(
+  pause: { runId: string; orgId: string; taskId: string },
+  tx: typeof db = db,
+): Promise<boolean> {
+  const schema = sql.identifier(orgWriteLeaseSchemaName());
+  const waiting = await tx.execute(sql`
+    SELECT 1 FROM ${schema}.connector_instance_pending_call c
+      JOIN ${schema}.agent_runs r ON r.id = c.run_id AND r.org_id = c.org_id
+     WHERE c.run_id = ${pause.runId} AND c.org_id = ${pause.orgId} AND c.status = 'pending'
+       AND c.run_generation = r.reset_generation AND c.run_attempt_id = r.execution_attempt_id
+     LIMIT 1`);
+  return rowsOf(waiting).length > 0 || (await readDecisionOfStop(pause.runId, { prefix: HELD_CALLS_GATE_NODE_PREFIX }, pause.taskId, tx)) !== null;
 }
 
 /** Why a stop is not recorded. Thrown inside the move of the run, it rolls the move back. */
@@ -87,7 +110,8 @@ export async function tellStopForHeldCalls(args: {
   run: AgentRunRecord;
   fromStatus: Parameters<typeof transitionRunStatus>[1];
   task: { id: string; contextId?: string | null };
-  /** What the pause claims, as the answer carries it. The signature may be missing or wrong. */
+  /** What the pause claims, as the answer carries it. The signature may be missing or wrong. An empty `node`: the answer
+   *  names no step. Such a stop is never recorded. */
   claim: { node: string; attestation: string };
   attemptGeneration: number;
   authority: OrgWriteAuthority;
@@ -98,7 +122,7 @@ export async function tellStopForHeldCalls(args: {
   announceFailed: (error: string) => Promise<void>;
 }): Promise<"handled" | "changed-nothing"> {
   const { run, fromStatus, task, claim, attemptGeneration, authority } = args;
-  const recorded = async (tx?: typeof db) => (await readDecisionOfStop(run.id, claim.node, task.id, tx)) !== null;
+  const recorded = async (tx?: typeof db) => (await readDecisionOfStop(run.id, claim.node || { prefix: HELD_CALLS_GATE_NODE_PREFIX }, task.id, tx)) !== null;
   const refuseIfRecorded = async (tx: typeof db) => {
     if (await recorded(tx)) throw new StopRefused("recorded_already");
   };
