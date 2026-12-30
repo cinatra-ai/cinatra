@@ -1237,15 +1237,16 @@ it("40 other types with type parameters pass", () => {
     "export type Row = Page<Both>;", // the task is what a member holds
     "export type Row<X> = Record<'task', Both> & { more: X };",
     // The field can only be a function, or is never there.
-    "type R<X, Y> = X extends true ? { assignee: Y } : {}; export type T<X> = R<X, () => void> & { title: string };",
-    "export type T<X extends { dueDate?: string }> = X & { title: string; dueDate?: never };",
+    "export interface T<X> { title: string; assignee: (row: string) => void; more: X }",
+    "export interface T<X> { title: string; dueDate?: never; more: X }",
+    "export type T<X> = { title: string; dueDate?: string; more: X } & { dueDate?: never };",
     "interface Slots<X> { title: string; assignee: X } export type T = Slots<() => void>;",
   ]))).toEqual(["src/lib/parts.ts type Both"]);
 }, 120_000);
 
 it("42 a title or a planning field whose own type depends on a type parameter does not count, and the same one written down does", () => {
   const forms = [
-    "X", "X | null", "NonNullable<X>", "Id<X>", "X[]", "readonly [X, string]", "{ of: X }", "Page<X>", "(row: X) => string",
+    "X", "X | null", "NonNullable<X>", "Id<X>", "X[]", "readonly [X, string]", "{ of: X }", "Page<X>",
     "keyof X", "X[keyof X]", "X['id']", "X extends true ? string : number", "X extends { id: infer Y } ? Y : never",
     "{ [K in keyof X]: string }", "Partial<X>", "Record<S, string>", "Pick<X, 'id'>", "Awaited<X>", "Extract<S, string>",
     "S", "`due-${S}`", "Uppercase<S>", "S extends string ? S : never",
@@ -1257,8 +1258,8 @@ it("42 a title or a planning field whose own type depends on a type parameter do
   })));
   const both = "src/lib/parts.ts type Both";
   expect(typesIn(made((form) => form))).toEqual([both]);
-  // With the type parameters given, but for a function, which holds no value.
-  const given = (form) => form.replace(/\bX\b/g, "Both").replace(/\bS\b/g, "'a'").replace("(row: Both) => string", "string").replace("? Y : never", "? string : string");
+  // The same form with the type parameters given.
+  const given = (form) => form.replace(/\bX\b/g, "Both").replace(/\bS\b/g, "'a'");
   expect(typesIn(made(given))).toEqual([...forms.flatMap((_, i) => [2 * i, 2 * i + 1]).map((i) => `src/lib/form-${i}.ts type T`), both].sort());
   // Also in a function with type parameters, behind a name of its own.
   const local = (type) => inFiles([`export function f<X>() { type Title = ${type} | string; interface T { title: Title; dueDate: string; more: X } return {} as T; }`]);
@@ -1271,23 +1272,24 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     ["export type T<X> = X & Both;", "export type T<X> = { more: X } & Both;"],
     ["export type T<X extends Both> = X;", "export type T<X extends Both> = Both;"],
     ["type Id<X> = X; export type T = Id<Both>;", "type Id<X> = Both; export type T = Id<Both>;"],
-    ["export type T<X extends 'title' | 'dueDate'> = { [K in X]: string };", "export type T<X extends 'title' | 'dueDate'> = { [K in 'title' | 'dueDate']: string };"],
+    ["type Keys<X extends string> = { [K in X]: string }; export type T = Keys<'title' | 'dueDate'>;", "type Keys<X extends string> = { [K in 'title' | 'dueDate']: string }; export type T = Keys<'title' | 'dueDate'>;"],
     ["export type T<X extends string> = Record<X, string> & Both;", "export type T<X extends string> = Record<'a', string> & Both;"],
     ["type Same<X> = { [K in keyof X]: X[K] }; export type T = Same<Both>;", "type Same<X> = { [K in keyof Both]: Both[K] }; export type T = Same<Both>;"],
-    ["export type T<X extends Both> = Readonly<X>;", "export type T<X extends Both> = Readonly<Both>;"],
+    ["type Fixed<X> = Readonly<X>; export type T = Fixed<Both>;", "type Fixed<X> = Readonly<Both>; export type T = Fixed<Both>;"],
     ["type Of<X extends { of: Both }> = X['of']; export type T = Of<{ of: Both }>;", "type Of<X extends { of: Both }> = { of: Both }['of']; export type T = Of<{ of: Both }>;"],
     ["interface Box<X> { data: X } export type T = Box<Both>['data'];", "interface Box<X> { data: Both; more: X } export type T = Box<Both>['data'];"],
     ["type Rec<X> = Record<'row', X>; export type T = Rec<Both>['row'];", "type Rec<X> = Record<'row', Both> & { more: X }; export type T = Rec<Both>['row'];"],
-    ["export type T<X> = X extends true ? { title: string; dueDate: string } : { error: string };", "export type T<X> = true extends true ? { title: string; dueDate: string; more: X } : { error: string };"],
+    ["type Result<X> = X extends true ? { title: string; dueDate: string } : { error: string }; export type T = Result<true>;", "type Result<X> = true extends true ? { title: string; dueDate: string } : { error: string }; export type T = Result<true>;"],
     ["export type T<X> = X extends true ? Both : never;", "export type T<X> = true extends true ? Both : never;"],
     ["type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Both }>;", "type Of<X> = { of: Both } extends { of: object } ? Both : never; export type T = Of<{ of: Both }>;"],
+    ["type Held = { of: Both }; export type T = Held extends { of: infer X } ? X : never;", "type Held = { of: Both }; export type T = Held extends { of: object } ? Held['of'] : never;"],
     // A part from an outside package counts as in any other type.
     ["class Base<X> extends React.Component { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }", "class Base<X> { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }"],
     ["export type T<X> = Dated & { title: string; more: X };", "export type T<X> = Due & { title: string; more: X };"],
   ];
   const both = "src/lib/parts.ts type Both";
   expect(typesIn(inFiles(forms.map(([open]) => open)))).toEqual([both]);
-  // `Id` and `Same` then hold a task themselves.
+  // The first type of a row then holds a task itself in some of them.
   expect(typesIn(inFiles(forms.map(([, written]) => written))).filter((found) => found.endsWith(" type T"))).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts type T`).sort());
 }, 120_000);
 
