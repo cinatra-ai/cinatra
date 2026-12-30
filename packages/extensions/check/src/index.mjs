@@ -5,6 +5,7 @@ import { fileNameCaseFindings } from "./file-name-case.mjs";
 import { licenseDeclarationFindings } from "./license-declaration.mjs";
 import { licenseTextFindings } from "./license-text.mjs";
 import { fileListFindings } from "./list-limits.mjs";
+import { manifestValueFindings } from "./manifest-values.mjs";
 import { packageTree } from "./package-files.mjs";
 import {
   SETUP_PAGE_FILES,
@@ -30,6 +31,7 @@ export { builtInRules } from "./constants.mjs";
 export { FILE_LIST_LIMITS, fileListFindings, isPlainPath } from "./list-limits.mjs";
 export { fileNameCaseFindings } from "./file-name-case.mjs";
 export { licenseDeclarationFindings };
+export { manifestValueFindings } from "./manifest-values.mjs";
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 
@@ -101,12 +103,13 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
       ...uiImportFindings(pkg, regular, readText),
       ...connectorWorkFindings(pkg, regular, readText),
       ...checkManifestShape(pkg, regular, rules),
+      ...manifestValueFindings(hasManifest ? pkg : written, readText, rules),
       ...hostPeerValueImportFindings(pkg, regular, readText),
       ...sdkCopyFindings(pkg, tree.paths),
       ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
       ...checkMoreRoleRules(pkg, regular, readText),
       ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
-      ...agentFlowFindings(pkg, regular, readText),
+      ...agentFlowFindings(pkg, regular, readText, rules),
     ],
   };
 }

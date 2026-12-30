@@ -124,7 +124,7 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { personWhoCalls, resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { withRunAccess } from "../run-access";
 import { runAuthorityRefusal } from "../org-write-run-seam";
 import { readReadableRuns } from "../readable-run-ids";
@@ -506,7 +506,8 @@ async function handleAgentBuilderCompile(
     // Best-effort: append external MCP tool names. Failures are logged and skipped
     // inside fetchExternalMcpToolNames — they never block compilation.
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    const externalToolNames = await fetchExternalMcpToolNames();
+    const person = personWhoCalls(request.actor);
+    const externalToolNames = person ? await fetchExternalMcpToolNames({ ...person, authSource: "mcp" }) : [];
     const toolNames = [...primitiveToolNames, ...externalToolNames];
     const result = await compileWorkflow(sourceNl, toolNames, {
       executionProvider: executionProvider ?? "wayflow",

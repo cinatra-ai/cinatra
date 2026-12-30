@@ -30,8 +30,10 @@ import "server-only";
 // Context handling: when the call originates inside a live MCP request, the
 // existing `mcpRequestContextStorage` frame is PRESERVED verbatim (so
 // delegated-chat / A2A / run / project restrictions carry through — never
-// widened). Off the transport (worker/cookie), a minimal frame is derived from
-// the trusted actor so the boundary + handler resolve the right tenant.
+// widened). Only the person of the call is taken out: that is the maker of the
+// outer call, not of this one (cinatra#7169). Off the transport (worker/cookie), a
+// minimal frame is derived from the trusted actor so the boundary + handler resolve
+// the right tenant.
 //
 // Result envelope: the captured handler returns a `CallToolResult`
 // ({ content, structuredContent }). `callHostPrimitive` returns the
@@ -431,7 +433,7 @@ export async function callHostPrimitive(
   if (existing) {
     // Already inside a live MCP request — PRESERVE the full trusted context
     // (delegated-chat / A2A / run / project restrictions). Never rebuild/widen it.
-    return invoke();
+    return existing.personOfCall ? mcpRequestContextStorage.run({ ...existing, personOfCall: null }, invoke) : invoke();
   }
 
   // Off the MCP transport (worker/cookie): derive a minimal request-context from
@@ -475,7 +477,8 @@ export async function readDeclaredStepOf(primitiveName: string): Promise<Planned
  */
 export async function callDeclaredStepPrimitive(primitiveName: string, input: unknown): Promise<unknown> {
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
-  const ctx = mcpRequestContextStorage.getStore();
+  const outer = mcpRequestContextStorage.getStore();
+  const ctx = outer?.personOfCall ? { ...outer, personOfCall: null } : outer;
   const { OutwardActionRefusal, prepareDeclaredRunToolArguments } = await import("@/lib/extension-host-context");
   const refuse = (code: string): never => { throw new OutwardActionRefusal(code); };
   const captured = (await getHandlers()).get(primitiveName);
