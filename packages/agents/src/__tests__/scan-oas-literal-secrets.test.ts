@@ -377,28 +377,67 @@ describe("a value with a reference in it (cinatra#8339)", () => {
     for (const form of forms) expect(detectCredentialPattern(tail.slice(0, 16) + form("HOST") + tail.slice(16))).toBeNull();
   });
 
-  it("lets a sample behind Bearer excuse only itself, however it is joined to a key", () => {
-    const withBeginning = keys.slice(0, 5);
-    for (const sample of ["REDACTED", "EXAMPLE", "placeholder"]) {
-      for (const [joints, found] of [[[",", ":", "/", ";", "|"], keys], [["", "-", "_", ".", "="], withBeginning]] as const) {
-        for (const joint of joints) {
-          for (const [pattern, key] of found) {
-            for (const pair of [key + joint + sample, sample + joint + key]) {
-              for (const text of [pair, ...references.slice(0, 2).flatMap((ref) => [pair + ref, ref + pair, `${pair} ${ref}`])]) {
-                expect([text, detectCredentialPattern(`Bearer ${text}`)]).toEqual([text, pattern]);
+  // Every order of a real key, a sample, a masked token and a reference, joined by every
+  // sign that separates words. Each kind of key has its shortest length and each last
+  // sign it can have.
+  const shortest: Array<[string, string, number, string[]]> = [
+    ["openai-sk", ["s", "k-"].join(""), 16, ["B", "8", "_", "-"]],
+    ["github-pat", ["gh", "p_"].join(""), 20, ["B", "8"]],
+    ["google-oauth", ["ya", "29."].join(""), 20, ["B", "8", "_", "-"]],
+    ["slack-token", ["xo", "xb-"].join(""), 16, ["B", "8", "-"]],
+    ["aws-access-key", ["AK", "IA"].join(""), 12, ["B", "8"]],
+    ["jwt", ["ey" + "Ja", "ey" + "Jb", ""].join("."), 1, ["B", "8", "_", "-"]],
+    ["high-entropy-token", "", 24, ["1", "_", "-", "=", ".", "+"]],
+  ];
+  const real = shortest.flatMap(([kind, start, length, ends]) =>
+    ends.map((end) => [kind, start + (kind === "aws-access-key" ? "QZ7LM2XC9RVT" : tail).slice(0, length - 1) + end] as const),
+  );
+  const ordersOf = (parts: string[]): string[][] =>
+    parts.flatMap((part, i) => [[part], ...ordersOf(parts.filter((_, k) => k !== i)).map((rest) => [part, ...rest])]);
+  const masked = [["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiJsYW50ZXJuIn0", "redacted"].join("."), ["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiJsYW50ZXJuIn0", "ey" + "Jredacted"].join("."), "***"];
+
+  it.each([
+    ["behind Bearer", "Bearer ", ["REDACTED", ["sk", "example", "0123456789abcdef"].join("-"), "ey" + "J-placeholder"], [" ", "\n", ",", ";", ":", "|", "(", ")", "[", "]", "<", ">", "{", "}", '"', "'", "`", ", ", "/", ".", "=", "&", "?", "+", "@", "%", "#", "!", "~", "^", "\\"]],
+    ["elsewhere", "", ["REDACTED", "sk-EXAMPLE", "ey" + "J-placeholder"], [" ", "\n", ",", ";", ":", "|", "(", ")", "[", "]", "<", ">", "{", "}", '"', "'", "`", ", "]],
+  ])("finds the real key %s in every order and with every separator, and nothing without one", (_where, start, samples, separators) => {
+    const wrong: string[] = [];
+    for (const sample of samples) {
+      for (const mask of masked) {
+        for (const ref of references) {
+          for (const separator of separators) {
+            for (const order of ordersOf(["real", sample, mask, ref])) {
+              const write = (key: string) => start + order.map((part) => (part === "real" ? key : part)).join(separator);
+              if (!order.includes("real")) {
+                if (detectCredentialPattern(write("")) !== null) wrong.push(write(""));
+                continue;
               }
+              for (const [kind, key] of real) if (detectCredentialPattern(write(key)) !== kind) wrong.push(`${kind}: ${write(key)}`);
+              if (detectCredentialPattern(write("lantern")) !== null) wrong.push(write("lantern"));
             }
           }
         }
       }
     }
+    expect(wrong.slice(0, 12)).toEqual([]);
+  }, 60_000);
+
+  it("finds a token of three parts behind a piece that begins like one", () => {
+    const token = keys.find(([kind]) => kind === "jwt")![1];
+    const [head, body] = token.split(".");
+    for (const piece of ["ey" + "J", head, `${head}.${body}`, `${head}.${body}.`, "tokens start with ey" + "J, so"]) {
+      for (const joint of [" ", ", ", "/", "=", ": ", "\n"]) {
+        for (const text of [piece + joint + token, piece + joint + token + joint + piece, `${piece}${joint}\${HOST}${joint}${token}`]) {
+          for (const value of [text, `Bearer ${text}`]) expect([value, detectCredentialPattern(value)]).toEqual([value, "jwt"]);
+        }
+      }
+    }
   });
 
-  it("lets a sample token behind Bearer excuse no real one beside it", () => {
-    const [header, payload] = keys[5]![1].split(".");
-    const sample = `${header}.${payload}.redacted`;
-    for (const text of [`${keys[5]![1]},${sample}`, `${sample},${keys[5]![1]}`]) expect(detectCredentialPattern(`Bearer ${text}`)).toBe("jwt");
-    expect(detectCredentialPattern(`Bearer ${sample},${sample}`)).toBeNull();
+  it("finds an opaque key behind Bearer with each of ten signs in it", () => {
+    for (const sign of ["/", "+", "=", ".", "*", "$", "~", "%", "-", "_"]) {
+      const key = `${tail.slice(0, 12)}${sign}${tail.slice(12, 23)}`;
+      for (const text of [key, `Bearer ${key}`, `Bearer REDACTED ${key}`, `Bearer ${key} \${HOST}`]) expect([text, detectCredentialPattern(text)]).toEqual([text, "high-entropy-token"]);
+    }
   });
 
   it("lets a reference whose name is a sample word excuse no key it is written together with", () => {

@@ -158,27 +158,30 @@ const KNOWN_PREFIX_PATTERNS: Array<{ name: string; re: RegExp }> = [
 // OAS/JSON string values (see scanOasForLiteralSecrets -> walkOasForScannableStrings),
 // that quadratic blowup is a reachable ReDoS (js/polynomial-redos).
 //
-// This scanner is behaviorally identical to the old regex (verified against the
-// original via a 500k-case fuzz, including the exact matched substring) but
+// The first shape it returns is the one that regex finds (verified against the
+// original via a 500k-case fuzz, including the exact matched substring), and it
 // runs in O(n): it splits on "." once and checks consecutive segment triples.
+const JWT_SEGMENT_BREAK_RE = /[^A-Za-z0-9_-]/;
 const JWT_FULL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/; // anchored => linear
 const JWT_LEADING_SEGMENT_RE = /^[A-Za-z0-9_-]+/; // leading base64url run
 
 /**
- * Returns `[matchedToken]` when `value` contains a JWT-shaped substring
- * (`eyJ<b64url>.eyJ<b64url>.<b64url>`), else `null`. The single-element tuple
- * mirrors the `RegExpMatchArray` shape the caller relies on (`jwtMatch[0]`).
+ * Returns every JWT-shaped substring of `value`
+ * (`eyJ<b64url>.eyJ<b64url>.<b64url>`), so that a masked one hides no other.
  */
-function matchJwtShape(value: string): [string] | null {
-  if (value.indexOf("eyJ") === -1) return null;
+function jwtShapes(value: string): string[] {
+  const shapes: string[] = [];
+  if (value.indexOf("eyJ") === -1) return shapes;
   const parts = value.split(".");
   for (let i = 0; i + 2 < parts.length; i++) {
-    // First segment: take the leftmost `eyJ` header start, then require the
-    // rest of that inter-dot segment to be base64url with >=1 char after `eyJ`.
-    const headerIdx = parts[i].indexOf("eyJ");
+    // First segment: the base64url run that ends at the dot, from its leftmost
+    // `eyJ` header start on, with >=1 char after `eyJ`. An `eyJ` further ahead in
+    // the text belongs to another word.
+    const run = parts[i].split(JWT_SEGMENT_BREAK_RE).at(-1) ?? "";
+    const headerIdx = run.indexOf("eyJ");
     if (headerIdx === -1) continue;
-    const seg0 = parts[i].slice(headerIdx);
-    if (seg0.length < 4 || !JWT_FULL_SEGMENT_RE.test(seg0)) continue;
+    const seg0 = run.slice(headerIdx);
+    if (seg0.length < 4) continue;
     // Second segment must also start `eyJ` and be entirely base64url.
     const seg1 = parts[i + 1];
     if (seg1.length < 4 || !seg1.startsWith("eyJ") || !JWT_FULL_SEGMENT_RE.test(seg1)) {
@@ -188,9 +191,9 @@ function matchJwtShape(value: string): [string] | null {
     // non-base64url char, matching the old `[A-Za-z0-9_-]+`).
     const tail = parts[i + 2].match(JWT_LEADING_SEGMENT_RE);
     if (tail === null) continue;
-    return [`${seg0}.${seg1}.${tail[0]}`];
+    shapes.push(`${seg0}.${seg1}.${tail[0]}`);
   }
-  return null;
+  return shapes;
 }
 
 // Placeholder patterns that short-circuit a scanned value to "no finding".
@@ -204,7 +207,6 @@ const PLACEHOLDER_PATTERNS: RegExp[] = [
 // Substrings whose presence (case-insensitive) marks a token as a doc example
 // and prevents flagging.
 const PLACEHOLDER_SUBSTRINGS = ["example", "redacted", "placeholder"];
-const PLACEHOLDER_SUBSTRINGS_RE = new RegExp(PLACEHOLDER_SUBSTRINGS.join("|"), "i");
 
 // Min length for an opaque entropy-based token candidate.
 const ENTROPY_MIN_LENGTH = 24;
@@ -217,6 +219,15 @@ const ENTROPY_THRESHOLD = 4.5;
 // a value that is kept elsewhere, ${TOKEN} or <API_KEY>, separates words too: it
 // excuses only itself, never the text beside it (cinatra#8339).
 const TOKEN_SPLIT_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|[\s,;:|()\[\]<>{}"'`]/;
+
+// How a word behind `Bearer` is cut further. Every sign but
+// letters, digits, `_`, `-` and `$` separates; the dot behind `ya29` belongs to the key.
+const KEY_PART_SPLIT_RE = /(?<!ya29(?=\.))[^A-Za-z0-9_$-]/;
+// A token in JWT shape is one word with its dots.
+const JWT_WORD_RE = /(?<![A-Za-z0-9_$-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/;
+// A sample or a mask. Without it the text beside it is judged like the text beside
+// a reference; an opaque token may hold signs that separate other words.
+const SAMPLE_WORD_RE = new RegExp(`(?<![A-Za-z0-9_$-])[A-Za-z0-9_$-]*(?:${PLACEHOLDER_SUBSTRINGS.join("|")})[A-Za-z0-9_$-]*|\\*+`, "i");
 
 function computeShannonEntropy(s: string): number {
   if (!s) return 0;
@@ -255,26 +266,23 @@ function isPlaceholderToken(token: string): boolean {
   return false;
 }
 
-/** The first key in one word behind `Bearer`. A sample excuses only the part of
- *  the word between two slashes that it stands in, and there no whole key with a
- *  known beginning that only signs join to it (cinatra#8339). Such a key has a
- *  digit; a sample that is written out, like "sk-your-key-placeholder", has none. */
-function detectInBearerWord(word: string): string | null {
-  if (!isPlaceholderToken(word)) return detectCredentialPattern(word);
-  for (const part of word.split("/")) {
-    if (isPlaceholderValue(part)) continue;
-    if (!isPlaceholderToken(part)) {
-      const found = detectCredentialPattern(part);
-      if (found) return found;
-      continue;
-    }
-    for (const rest of part.split(PLACEHOLDER_SUBSTRINGS_RE)) {
-      // Without the signs that join the two, such as "-" or "=".
-      const text = /[A-Za-z0-9](?:.*[A-Za-z0-9])?/.exec(rest)?.[0] ?? "";
-      for (const { name, re } of KNOWN_PREFIX_PATTERNS) if (/\d/.test(text) && re.test(text)) return name;
-    }
+/** The kind of key that one word is, or null. */
+function detectInWord(word: string): string | null {
+  // Known prefix match — flag immediately regardless of entropy. The
+  // KNOWN_PREFIX_PATTERNS regexes already require sufficient length, so
+  // short placeholder tokens like `sk-EXAMPLE` (10 chars) won't match.
+  // Real AWS example keys (20 chars, with "EXAMPLE" at their end) DO match
+  // — they are intentionally flagged as positive fixtures even though
+  // they contain the substring "EXAMPLE", because the AKIA prefix +
+  // length is high-signal enough on its own.
+  for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
+    if (re.test(word)) return name;
   }
-  return null;
+  if (isPlaceholderToken(word)) return null;
+
+  // High-entropy opaque token.
+  const random = word.length >= ENTROPY_MIN_LENGTH && computeShannonEntropy(word) >= ENTROPY_THRESHOLD;
+  return random ? "high-entropy-token" : null;
 }
 
 // Inspect a single scanned string value and return the first detected
@@ -288,54 +296,28 @@ export function detectCredentialPattern(value: string): string | null {
   if (typeof value !== "string" || value.length === 0) return null;
   if (isPlaceholderValue(value)) return null;
 
-  // JWT scan operates on the whole value (its body fragments are not always
-  // word-split friendly).
-  const jwtMatch = matchJwtShape(value);
-  if (jwtMatch && !isPlaceholderToken(jwtMatch[0])) {
-    return "jwt";
-  }
+  if (jwtShapes(value).some((shape) => !isPlaceholderToken(shape))) return "jwt";
 
-  // Bearer-token handling: when the value starts with `Bearer `, extract the
-  // suffix and re-evaluate against the same skip list / pattern set.
-  const bearerMatch = /^\s*Bearer\s+(\S+)\s*$/i.exec(value);
+  // Behind `Bearer` a placeholder or a sample excuses its own word, whatever kind
+  // of key the word looks like, and no other word (cinatra#8339).
+  const bearerMatch = /^\s*Bearer\s+/i.exec(value);
   if (bearerMatch) {
-    const inner = bearerMatch[1];
-    if (isPlaceholderValue(inner)) return null;
-    for (const word of inner.split(TOKEN_SPLIT_RE)) {
-      const found = detectInBearerWord(word);
-      if (found) return found;
-    }
-    return null;
+    const inner = value.slice(bearerMatch[0].length).trimEnd();
+    if (!/\s/.test(inner) && isPlaceholderValue(inner)) return null;
+    const words = inner.split(JWT_WORD_RE).flatMap((text) => text.split(TOKEN_SPLIT_RE));
+    const parts = words.flatMap((word) => word.split(KEY_PART_SPLIT_RE));
+    const besideSamples = words.flatMap((word) => word.split(SAMPLE_WORD_RE));
+    return firstKeyIn([...parts, ...words, ...besideSamples].filter((word) => !isPlaceholderToken(word)));
   }
+  return firstKeyIn(value.split(TOKEN_SPLIT_RE));
+}
 
-  // Tokenize, then score each candidate token independently.
-  const behindBearer = /^\s*Bearer\s/i.test(value);
-  const tokens = value.split(TOKEN_SPLIT_RE).filter((t) => t.length > 0);
-  for (const token of tokens) {
-    // Known prefix match — flag immediately regardless of entropy. The
-    // KNOWN_PREFIX_PATTERNS regexes already require sufficient length, so
-    // short placeholder tokens like `sk-EXAMPLE` (10 chars) won't match.
-    // Real AWS example keys like `AKIAIOSFODNN7EXAMPLE` (20 chars) DO match
-    // — they are intentionally flagged as positive fixtures even though
-    // they contain the substring "EXAMPLE", because the AKIA prefix +
-    // length is high-signal enough on its own.
-    for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
-      if (re.test(token)) return name;
-    }
-
-    if (isPlaceholderToken(token)) {
-      const found = behindBearer ? detectInBearerWord(token) : null;
-      if (found) return found;
-      continue;
-    }
-
-    // High-entropy opaque token.
-    if (token.length >= ENTROPY_MIN_LENGTH) {
-      const h = computeShannonEntropy(token);
-      if (h >= ENTROPY_THRESHOLD) return "high-entropy-token";
-    }
+/** The first kind of key in a list of words, each judged by itself. */
+function firstKeyIn(words: string[]): string | null {
+  for (const word of words) {
+    const found = detectInWord(word);
+    if (found) return found;
   }
-
   return null;
 }
 
