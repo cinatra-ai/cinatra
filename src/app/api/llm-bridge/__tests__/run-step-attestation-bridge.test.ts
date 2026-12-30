@@ -848,7 +848,6 @@ describe("the model bridge uses optional step membership for tool offers (cinatr
   });
 
   const builtinTools = ["web_search"];
-  // red-first-expect: expected 403 to be 200
   it("an optional model step gets the served reads once for both the policy and the server, plus the web search", async () => {
     const { readTrustedOptionalModelStep } = await import("../../../../../packages/agents/src/agent-run-serde");
     readTrustedOptionalModelStepMock.mockImplementation(readTrustedOptionalModelStep);
