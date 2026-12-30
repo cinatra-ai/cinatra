@@ -64,6 +64,9 @@ export const GENERATED_MANIFEST_FILES = Object.freeze([
   // hand-kept build configuration names no package a connector owns.
   // Import-free data.
   "src/lib/generated/server-external-packages.json",
+  // The libraries and hosts that the model providers core pins name
+  // (cinatra#7999). It ships with the extension check.
+  "packages/extensions/check/src/model-provider-facts.mjs",
   // Declared artifact-kind labels (cinatra#2926 / #3023 — the core/extension
   // border): the import-free map from a kind:"artifact" package to the label
   // the PACK declares for its own kind (`cinatra.displayName`). Carried

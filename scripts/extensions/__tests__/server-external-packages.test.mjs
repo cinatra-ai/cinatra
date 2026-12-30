@@ -1,3 +1,6 @@
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 // The server-only dependencies a connector declares (cinatra#5318).
 //
 // A connector names, in `cinatra.serverExternalPackages`, the dependencies the
@@ -11,6 +14,7 @@ import {
   serverExternalPackagesOf,
   serverExternalPackageEntries,
   emitServerExternalPackages,
+  emitModelProviderFacts,
 } from "../generate-extension-manifest.mjs";
 import {
   renderNextConfig,
@@ -153,5 +157,47 @@ describe("the build configuration appends the generated server externals", () =>
     expect(() => withGeneratedServerExternalPackages(manifest, { nextServerExternalPackages: [{}] })).toThrow(
       /non-empty package name/,
     );
+  });
+});
+
+describe("the list of what the pinned model providers name (cinatra#7999)", () => {
+  const lay = (root) => {
+    const pack = (name, cinatra, manifest, code) => {
+      mkdirSync(join(root, name, "src"), { recursive: true });
+      writeFileSync(join(root, name, "package.json"), JSON.stringify({ name, files: ["src"], ...manifest, cinatra: { kind: "connector", ...cinatra } }));
+      writeFileSync(join(root, name, "src/index.ts"), code);
+      return { packageName: name, kind: "connector", sourceDir: name };
+    };
+    const spark = pack("spark", { llmProvider: {}, serverExternalPackages: ["@spark/sdk"] }, { dependencies: { "@spark/sdk": "1" } }, 'export const A = "https://api.spark.example/v1";\n');
+    const other = pack("other", { llmProvider: {}, serverExternalPackages: ["zod"] }, { dependencies: { zod: "1" } }, 'export const B = "https://other.example";\n');
+    writeFileSync(join(root, "cinatra-dev-extensions.lock.json"), JSON.stringify({ packages: [{ packageName: "spark" }] }));
+    writeFileSync(join(root, "cinatra-required-extensions.lock.json"), JSON.stringify({ packages: [] }));
+    return { spark, other };
+  };
+  const inRoot = (run) => {
+    const root = mkdtempSync(join(tmpdir(), "model-facts-"));
+    try {
+      run(root, lay(root));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it("takes the pinned providers only, by the check's own reading", () => {
+    // red-first-expect: is not a function
+    inRoot((root, { spark, other }) => {
+      const text = emitModelProviderFacts([spark, other], root);
+      expect(text).toContain('libraries: Object.freeze(["@spark/sdk"])');
+      expect(text).toContain('hosts: Object.freeze(["api.spark.example"])');
+      expect(text).not.toContain("zod");
+      expect(text).not.toContain("other.example");
+    });
+  });
+
+  it("writes nothing where a pinned package is absent", () => {
+    // red-first-expect: is not a function
+    inRoot((root, { other }) => {
+      expect(emitModelProviderFacts([other], root)).toBeNull();
+    });
   });
 });

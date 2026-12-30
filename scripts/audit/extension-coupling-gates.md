@@ -537,13 +537,22 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - The connector model rule (`connector.asks-model`, cinatra#7999,
      `connectorModelFindings`): a connector asks no model unless its manifest
      declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
-     package, in CI and at the installation, and reads there the ids of the two
-     host services that reach a model. Core's tests run it over all pinned
+     package, in CI and at the installation. It reads the ids of the two host
+     services that reach a model everywhere. Core's tests run it over all pinned
      extensions together (`connectorModelFindingsTogether`) and read the
-     libraries and hosts too. The rule holds no name of a provider: the libraries
-     are what the declared providers list in `cinatra.serverExternalPackages` and
-     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
-     the rule. No pinned package breaks it.
+     libraries and hosts too. The check of one package (on the command line, for a
+     submitted package and at an installation) reads them from
+     `packages/extensions/check/src/model-provider-facts.mjs`, which the manifest
+     generator writes with `modelFactsOf` from the providers that core pins; a
+     test compares it with the pins. Only these providers count: one that core
+     does not pin teaches nothing, and an installed package that declares itself
+     a provider adds nothing. A refusal names the file, the line and what to do
+     instead. A library is read from a static `import`,
+     `import()` and `require()`. Not read, since nobody writes it today, 28
+     connectors read: a model host in a JSON file, an alias in the dependencies,
+     `createRequire`, `import x = require()`, a computed `import()` or
+     `require()`, and a service id taken from a constant of the SDK. The next
+     stage and the other limits stand at the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in

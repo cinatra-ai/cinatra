@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { PINNED_MODEL_FACTS } from "../../../packages/extensions/check/src/model-provider-facts.mjs";
 import { pinnedPacks } from "../../audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../audit/lib/tool-names-stale-entries.mjs";
 import { optionalPackages, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
@@ -469,6 +470,48 @@ function pinnedExtensions(base = root, requiredOnly = requiredOnlyTree()) {
   });
 }
 
+describe("the refusal", () => {
+  const facts = { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] };
+  const judged = (all) => rules.connectorModelFindings(asPackage(all).pkg, Object.keys(all), asPackage(all).readText, facts);
+
+  it("names the file, the line and what to do instead", () => {
+    const all = connector(`// made up\n\n${SUMMARY}${REQUEST}`, { manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } });
+    const lineOf = (file, text) => all[file].split("\n").findIndex((line) => line.includes(text)) + 1;
+    const found = judged(all);
+    expect(found.map((f) => [f.file, f.item, Number(/^line (\d+): /.exec(f.detail)?.[1])])).toEqual([
+      ["package.json", "dependencies @spark/sdk", lineOf("package.json", "@spark/sdk")],
+      ["src/index.ts", "host api.spark.example", lineOf("src/index.ts", "https://api.spark.example")],
+      ["src/index.ts", "library @spark/sdk", lineOf("src/index.ts", 'from "@spark/sdk"')],
+    ]);
+    for (const f of found) expect(f.detail).toContain("declare cinatra.llmProvider; otherwise take it out and let an agent with a skill do the work");
+  });
+
+  it.each(['const { Spark } = require("@spark/sdk");\n', 'exports.ask = () => require("@spark/sdk/ask").ask();\n'])("reads require of a library: %s", (code) => {
+    const all = { ...connector(NONE), "src/ask.cjs": code };
+    expect(refusals(judged(all))).toEqual([["src/ask.cjs", "library @spark/sdk"]]);
+  });
+
+  it("is fine with a method of that name", () => {
+    expect(judged(connector('export const ask = (host: any) => host.require("@spark/sdk");\n'))).toEqual([]);
+  });
+});
+
+describe("the check of one package alone reads the list that ships with it", () => {
+  const files = (all) => Object.entries(all).map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
+  const found = (all) => refusals(checkExtensionFiles(files(all)).findings);
+  const [library] = PINNED_MODEL_FACTS.libraries;
+  const [host] = PINNED_MODEL_FACTS.hosts;
+
+  it("refuses a library and a host of a pinned provider", () => {
+    const code = `import Client from ${JSON.stringify(library)};\nexport const ask = () => [Client, fetch(${JSON.stringify(`https://${host}/v1`)})];\n`;
+    expect(found(connector(code))).toEqual([["src/index.ts", `host ${host}`], ["src/index.ts", `library ${library}`]]);
+  });
+
+  it("refuses nothing that no pinned provider names", () => {
+    expect(found(connector(SUMMARY + REQUEST))).toEqual([]);
+  });
+});
+
 describe("the pinned extensions", () => {
   const REQUIRED = "@example-org/needed-connector";
   const OPTIONAL = "@example-org/further-connector";
@@ -515,6 +558,17 @@ describe("the pinned extensions", () => {
   ])("a tree is fine in which %s, and the host's services are still refused in it", (_what, tree) => {
     expect(judge(tree.map(asPackage))).toEqual(ACCEPTED);
     expect(judge([...tree, connector(SERVICE)].map(asPackage)).findings).toEqual([["@example-org/report-connector", "src/index.ts", "service llm-provider-adapter"]]);
+  });
+
+  it("the list that ships with the check is what the pinned providers name", () => {
+    const facts = pinnedExtensions().map(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText));
+    const union = (key) => [...new Set(facts.flatMap((f) => f[key]))].sort();
+    const complete = pinnedExtensions().length === pinnedPacks(root).length;
+    for (const key of ["libraries", "hosts"]) {
+      // With only the required packages on disk the list may hold more than they name, never less.
+      if (complete) expect([...PINNED_MODEL_FACTS[key]]).toEqual(union(key));
+      else expect([...PINNED_MODEL_FACTS[key]]).toEqual(expect.arrayContaining(union(key)));
+    }
   });
 
   it("no connector asks a model but the declared providers, and what these name is refused in any other connector", () => {
